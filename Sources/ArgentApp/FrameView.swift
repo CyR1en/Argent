@@ -353,7 +353,8 @@ private struct FramePicture: View {
     private var stock: Int? { model.films == nil ? nil : model.stockIndex(for: frame) }
 
     private var currentAutomaticRequest: FilmRequest? {
-        stock.map { FilmRequest(frame: frame.url, stock: $0, settings: model.automaticSettings(for: frame, stock: $0),
+        stock.map { FilmRequest(frame: frame.url, stock: $0, stockKey: model.filmStockKey(at: $0),
+            settings: model.automaticSettings(for: frame, stock: $0),
             space: model.output.space, pixelSize: pixels, analyzed: model.analysis(for: frame) != nil, source: model.sourceStamp(for: frame),
             refined: refined) }
     }
@@ -634,7 +635,8 @@ private struct FramePicture: View {
                 .onAppear(perform: view.takeCached)
                 .onChange(of: showsNeutral, initial: true) { model.isNeutralShown = showsNeutral }
                 .task(id: PreviewRequest(frame: frame.url, pixelSize: view.previewPixels, source: model.sourceStamp(for: frame))) { await view.loadPreview() }
-                .task(id: view.stock.map { FilmRequest(frame: frame.url, stock: $0, settings: view.printing ?? model.printSettings(for: frame, stock: $0),
+                .task(id: view.stock.map { FilmRequest(frame: frame.url, stock: $0, stockKey: model.filmStockKey(at: $0),
+                                                       settings: view.printing ?? model.printSettings(for: frame, stock: $0),
                                                        space: model.output.space, pixelSize: view.pixels, analyzed: model.isMeasured(frame),
                                                        source: model.sourceStamp(for: frame), refined: view.refined) }) { await view.loadFilm() }
                 .task(id: PreviewRequest(frame: frame.url, pixelSize: view.pixels, source: model.sourceStamp(for: frame),
@@ -786,6 +788,7 @@ private struct FramePicture: View {
         if model.hasManualAdjustments(frame), model.manualIssue(for: frame) != nil { return }
         let aim = model.printAim(for: frame)
         let settings = model.printSettings(for: frame, stock: stock), space = model.output.space
+        let stockKey = model.filmStockKey(at: stock)
         let fromRefined = refined
         // During a live resize the old render stays up; render the new size once it
         // settles. Cached choices still pass through frameFilm to cancel obsolete work.
@@ -799,7 +802,8 @@ private struct FramePicture: View {
         defer { if printing == settings { printing = nil } }
         let requested = CACurrentMediaTime()
         guard let image = await films.frameFilm(frame, stock: stock, settings: settings, space: space, pixels: size),
-              !Task.isCancelled, SourceStamp.of(frame.url) == source, model.output.space == space else { return }
+              !Task.isCancelled, SourceStamp.of(frame.url) == source, model.output.space == space,
+              model.filmStockKey(at: stock) == stockKey else { return }
         show(image, at: size, settings: settings, space: space)
         // What the print cost, for the ceiling on a moving gradient's next flushes.
         model.maskEditor.filmShown(for: frame, settings: settings, renderedIn: CACurrentMediaTime() - requested)

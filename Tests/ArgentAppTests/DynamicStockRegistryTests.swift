@@ -69,6 +69,40 @@ import Testing
         }
     }
 
+    @Test func warmthOnlyStockEditChangesFilmRequestWithoutChangingSettings() async throws {
+        try await AutoDecisionStateTests.withRoll { fixture in
+            try AutoDecisionStateTests.writeToyStock("argent-neutral", in: fixture.stocks)
+            let userStocks = fixture.folder.appendingPathComponent("UserStocks", isDirectory: true)
+            let store = UserStockStore(folder: userStocks)
+            let model = Self.makeModel(fixture: fixture, userStocks: userStocks)
+            await model.open(fixture.roll)
+            let frame = try #require(model.roll?.frames.first)
+            let id = "user-warmth"
+            var spec = CustomStockSpec()
+            let original = try CustomStockCompiler.compile(spec, id: id, name: "Warmth", size: 17)
+            try store.install(original, specData: JSONEncoder().encode(spec))
+            model.reloadUserStocks()
+            let index = try #require(model.films?.stocks.firstIndex { $0.id == id })
+            let unaffected = try #require(model.films?.stocks.firstIndex { $0.id == "argent-neutral" })
+            func request(_ index: Int) -> FilmRequest {
+                FilmRequest(frame: frame.url, stock: index, stockKey: model.filmStockKey(at: index),
+                            settings: model.settings(for: frame, stock: index), space: model.output.space, pixelSize: 240)
+            }
+            let before = request(index)
+            let neutral = request(unaffected)
+
+            spec.warmth = 0.5
+            let updated = try CustomStockCompiler.compile(spec, id: id, name: "Warmth", size: 17)
+            try store.save(updated, specData: JSONEncoder().encode(spec))
+            model.reloadUserStocks()
+            let after = request(index)
+            #expect(before.stockKey?.id == id && after.stockKey?.id == id)
+            #expect(before.settings == after.settings)
+            #expect(before != after)
+            #expect(request(unaffected) == neutral)
+        }
+    }
+
     @Test func reloadUserStocksPicksUpAddedUpdatedAndDeletedStocks() async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             try AutoDecisionStateTests.writeToyStock("argent-neutral", in: fixture.stocks)
