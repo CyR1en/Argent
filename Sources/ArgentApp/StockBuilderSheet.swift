@@ -93,6 +93,13 @@ struct StockBuilderSheet: View {
         return model.manualEdits[frame.url]?.baseline.aim.level ?? model.printAim(for: frame).level
     }
 
+    static func previewLabBalance(for recipe: CustomStockSpec, base: Stock?, level: Float) -> SIMD3<Float> {
+        guard let look = recipe.frameLook, let base, level != 0 else { return .zero }
+        let rating = DevelopSettings(ratedAt: look.ratedAt).exposureStops(boxSpeed: base.boxSpeed)
+        return RollControls.grayCompensation(base, exposureStops: SIMD3(repeating: rating + level))
+            - RollControls.grayCompensation(base, exposureStops: SIMD3(repeating: rating))
+    }
+
     private var preview: some View {
         VStack {
             GeometryReader { geometry in
@@ -294,7 +301,7 @@ struct StockBuilderSheet: View {
             let stock = try await withTaskCancellationHandler { try await compile.value } onCancel: { compile.cancel() }
             try Task.checkCancellation()
             let geometry = ManualAdjustments.identity.settingLens(model.lensSettings(for: frame))
-            let balance = RollControls(labBalance: .neutral).settings(for: stock, level: level).labBalance
+            let balance = Self.previewLabBalance(for: recipe, base: base, level: level)
             let settings = DevelopSettings(labBalance: balance, grain: stock.grain == nil ? 0 : 1, grainSeed: frame.grainSeed,
                                           halation: stock.halation != nil, sharpen: true,
                                           manual: try .init(adjustments: geometry.withoutRemovals, referenceStops: 0))

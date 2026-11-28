@@ -120,6 +120,29 @@ import Testing
         }
     }
 
+    @Test func bakedStockPreviewMetersBeforeManualExposure() throws {
+        let size = 5
+        let values = (0..<(size * size * size)).flatMap { index -> [Float] in
+            [index % size, index / size % size, index / (size * size)].map {
+                let value = Float($0) / Float(size - 1)
+                return value * value
+            }
+        }
+        let stock = Stock(id: "nonlinear", displayName: "Nonlinear", status: "synthetic", boxSpeed: 400,
+                          densityRange: 2.5, exposurePerUnit: SIMD3(repeating: 0.8),
+                          negative: try LUT3D(size: size, values: values), print: .identity(size: 2))
+        let controls = RollControls(ratedAt: .oneStopOver, labBalance: .neutral)
+        var settings = controls.settings(for: stock)
+        settings.manual = try .init(adjustments: ManualAdjustments(exposureEV: 2), referenceStops: 0)
+        let spec = try CustomStockSpec(baking: stock, settings: settings)
+        let baked = try CustomStockCompiler.compile(spec, id: "user-nonlinear", name: "Baked", base: stock, size: 27)
+        let expected = controls.settings(for: stock, level: 1).labBalance
+        let oldPreview = RollControls(labBalance: .neutral).settings(for: baked, level: 1).labBalance
+        #expect(abs((oldPreview + settings.labBalance - expected).x) > 0.01)
+        let preview = StockBuilderSheet.previewLabBalance(for: spec, base: stock, level: 1)
+        #expect(abs((preview + settings.labBalance - expected).x) < 0.00001)
+    }
+
     @Test func warmthOnlyStockEditChangesFilmRequestWithoutChangingSettings() async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             try AutoDecisionStateTests.writeToyStock("argent-neutral", in: fixture.stocks)
