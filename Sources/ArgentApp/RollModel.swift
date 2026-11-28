@@ -1397,6 +1397,7 @@ final class RollModel {
         developedFrames = [:]
         developOutcomes = [:]
         quickDevelop = nil
+        presetPresentation = nil
         areIssuesDismissed = false
         isIssueDetailsShown = false
         isFrameOpen = false

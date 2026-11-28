@@ -20,6 +20,30 @@ import Testing
         }
     }
 
+    @Test func replacingTheRollDismissesItsPresetLibrary() async throws {
+        try await AutoDecisionStateTests.withRoll { fixture in
+            let model = fixture.model(), gate = MeasurementGate()
+            try await AutoDecisionStateTests.open(fixture, in: model, through: gate)
+            defer { AutoDecisionStateTests.close(model, gate) }
+            let frames = try #require(model.roll?.frames)
+            gate.openAll(frames)
+            _ = try #require(await model.settledDecision())
+            model.showPresetLibrary(for: [frames[0]])
+            try #require(model.presetPresentation?.id == "library")
+
+            let other = fixture.folder.appendingPathComponent("Other Roll")
+            try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+            let raw = other.resolvingSymlinksInPath().appendingPathComponent(frames[0].url.lastPathComponent)
+            try FileManager.default.copyItem(at: frames[0].url, to: raw)
+            gate.release(raw)
+            await model.open(other)
+            if let restoration = model.manualRestoreTask { await restoration.value }
+
+            #expect(model.roll?.frames.map(\.url) == [raw])
+            #expect(model.presetPresentation == nil)
+        }
+    }
+
     @Test func capturesEffectiveFilmSettingsAndAppliesStockSeparatelyFromFilmSettings() async throws {
         try await withRoll { model, frames in
             let source = frames[0], target = frames[1]
