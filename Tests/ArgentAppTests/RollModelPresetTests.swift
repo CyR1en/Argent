@@ -44,6 +44,26 @@ import Testing
         }
     }
 
+    @Test func lookPresetsCommandUsesTheDevelopGridSelection() async throws {
+        try await withRoll { model, frames in
+            model.showWorkspacePage(.develop)
+            model.select(frames[1])
+            model.select(frames[3], .toggle)
+            let state = model.menuState
+            try #require(state.page == .develop && state.actsOnFrames)
+            try #require(model.selectedFrames.map(\.url) == [frames[1].url, frames[3].url])
+
+            ArgentCommands(model: model, state: state).showPresetLibrary()
+
+            let presentation = try #require(model.presetPresentation)
+            guard case .library(let selected) = presentation else {
+                Issue.record("Expected the preset library")
+                return
+            }
+            #expect(selected.map(\.url) == [frames[1].url, frames[3].url])
+        }
+    }
+
     @Test func capturesEffectiveFilmSettingsAndAppliesStockSeparatelyFromFilmSettings() async throws {
         try await withRoll { model, frames in
             let source = frames[0], target = frames[1]

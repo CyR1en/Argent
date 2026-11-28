@@ -243,6 +243,10 @@ struct ArgentCommands: Commands {
         action()
     }
 
+    func showPresetLibrary() {
+        model.showPresetLibrary(for: state.actsOnFrames ? model.selectedFrames : [])
+    }
+
     @ViewBuilder private func ratedAtItems(frame: Bool) -> some View {
         let box = (frame ? model.shownStock : model.currentStock)?.boxSpeed ?? 0
         ForEach(RollControls.RatedAt.allCases, id: \.self) { position in
@@ -409,7 +413,7 @@ struct ArgentCommands: Commands {
                 if let frame = model.selectedFrame { model.showSavePreset(from: frame) }
             }
             .disabled(!state.actsOnRoll || state.isSeveralSelected || model.selectedFrame.map(model.canSavePreset) != true)
-            Button("Look Presets…") { model.showPresetLibrary(for: state.actsOnRoll ? model.selectedFrames : []) }
+            Button("Look Presets…", action: showPresetLibrary)
                 .disabled(state.isShowingOnboarding)
             Divider()
             // One item whose title follows the frame, on the sheet and in the frame view. Plain F, as the
