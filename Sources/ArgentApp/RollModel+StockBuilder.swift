@@ -68,9 +68,8 @@ extension RollModel {
     private func bakedStock(from frame: Frame, name: String? = nil, canisterColor: [Float]? = nil) throws -> StockBuilderPresentation {
         guard canMakeBakedStock(from: frame), let stock = stock(for: frame) else { throw CocoaError(.featureUnsupported) }
         var render = settings(for: frame, stock: stockIndex(for: frame))
-        // The reusable look carries the chosen rating and filtration, not this image's automatic white balance.
-        let daylight = controls(for: frame).settings(for: stock)
-        render.labBalance = daylight.labBalance
+        // Keep rating and fixed filtration; each frame supplies its own automatic print aim.
+        render.labBalance = controls(for: frame).settings(for: stock).labBalance
         var spec = try CustomStockSpec(baking: stock, settings: render)
         if let canisterColor { spec.canisterColor = canisterColor }
         return .init(name: name ?? "\(stock.displayName) Custom", spec: spec, frame: frame)

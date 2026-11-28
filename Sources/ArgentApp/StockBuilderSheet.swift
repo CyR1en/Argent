@@ -77,12 +77,26 @@ struct StockBuilderSheet: View {
         .frame(width: 872, height: 660)
         .interactiveDismissDisabled(saving)
         .task(id: model.output.space) { await renderBefore() }
-        .task(id: PreviewKey(spec: spec, space: model.output.space)) { await renderAfter(spec, in: model.output.space) }
+        .task(id: previewKey) { await renderAfter(spec, in: model.output.space) }
     }
 
     private struct PreviewKey: Equatable {
         let spec: CustomStockSpec
         let space: OutputSpace
+        let aim: PrintAim?
+        let controls: RollControls?
+        let manual: ManualEdit?
+    }
+
+    private var previewKey: PreviewKey {
+        let frame = spec.frameLook == nil ? nil : presentation.frame
+        return PreviewKey(spec: spec, space: model.output.space, aim: frame.map { model.printAim(for: $0) },
+                          controls: frame.map { model.controls(for: $0) }, manual: frame.flatMap { model.manualEdits[$0.url] })
+    }
+
+    nonisolated static func compilePreview(_ recipe: CustomStockSpec, draftID: UUID, base: Stock?) throws -> Stock {
+        try CustomStockCompiler.compile(recipe, id: "preview-\(draftID.uuidString)", name: "Stock Builder Preview", base: base,
+                                        size: recipe.frameLook == nil ? CustomStockCompiler.previewSize : CustomStockCompiler.saveSize)
     }
 
     private var preview: some View {
@@ -277,18 +291,23 @@ struct StockBuilderSheet: View {
     private func renderAfter(_ recipe: CustomStockSpec, in space: OutputSpace) async {
         guard let frame = presentation.frame, let films = model.films else { return }
         let base = self.base
+        let draftID = presentation.id
         do {
             try await Task.sleep(for: .milliseconds(75))
             let compile = Task.detached(priority: .userInitiated) {
-                try CustomStockCompiler.compile(recipe, id: "user-builder-preview", name: "Stock Builder Preview",
-                                                base: base, size: CustomStockCompiler.previewSize)
+                try Self.compilePreview(recipe, draftID: draftID, base: base)
             }
             let stock = try await withTaskCancellationHandler { try await compile.value } onCancel: { compile.cancel() }
             try Task.checkCancellation()
-            let geometry = ManualAdjustments.identity.settingLens(model.lensSettings(for: frame))
-            let settings = DevelopSettings(grain: stock.grain == nil ? 0 : 1, grainSeed: frame.grainSeed,
-                                          halation: stock.halation != nil, sharpen: true,
-                                          manual: try .init(adjustments: geometry.withoutRemovals, referenceStops: 0))
+            let settings: DevelopSettings
+            if recipe.frameLook != nil {
+                settings = model.draftSettings(for: frame, stock: stock)
+            } else {
+                let geometry = ManualAdjustments.identity.settingLens(model.lensSettings(for: frame))
+                settings = DevelopSettings(grain: stock.grain == nil ? 0 : 1, grainSeed: frame.grainSeed,
+                                           halation: stock.halation != nil, sharpen: true,
+                                           manual: try .init(adjustments: geometry.withoutRemovals, referenceStops: 0))
+            }
             let image = try await films.uninstalledStockPreview(frame, stock: stock, settings: settings, space: space)
             try Task.checkCancellation()
             after = image

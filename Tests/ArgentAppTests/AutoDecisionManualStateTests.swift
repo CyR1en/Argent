@@ -25,7 +25,8 @@ import Testing
             model.manualReadySources[frame.url] = try SourceDigests.shared.digest(of: frame.url)
             let shownAim = model.printAim(for: frame), shownSettings = model.settings(for: frame, stock: stock)
             model.recordVisibleAutomatic(for: frame, stock: stock, aim: shownAim, settings: shownSettings)
-            let before = FilmRequest(frame: frame.url, stock: stock, settings: shownSettings, space: model.output.space,
+            let before = FilmRequest(frame: frame.url, stock: stock, stockKey: model.filmStockKey(at: stock),
+                                     settings: shownSettings, space: model.output.space,
                                      pixelSize: 960, analyzed: model.isMeasured(frame), source: model.sourceStamp(for: frame))
             #expect(!model.canAdjust(frame))
 
@@ -34,7 +35,8 @@ import Testing
             let settledAim = try #require(decision.aims[frame.url])
             #expect(settledAim.level == shownAim.level)
             #expect(settledAim.cast != shownAim.cast)
-            let after = FilmRequest(frame: frame.url, stock: stock, settings: model.settings(for: frame, stock: stock),
+            let after = FilmRequest(frame: frame.url, stock: stock, stockKey: model.filmStockKey(at: stock),
+                                    settings: model.settings(for: frame, stock: stock),
                                     space: model.output.space, pixelSize: 960, analyzed: model.isMeasured(frame), source: model.sourceStamp(for: frame))
             // FramePicture's .task(id:) does not run again: the pixels already show the settled render.
             #expect(before == after)

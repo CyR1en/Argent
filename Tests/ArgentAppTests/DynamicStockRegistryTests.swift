@@ -70,6 +70,187 @@ import Testing
         }
     }
 
+    @Test func bakedStockLeavesAutomaticPrintAimToTheFrame() async throws {
+        try await AutoDecisionStateTests.withRoll { fixture in
+            let model = Self.makeModel(fixture: fixture, userStocks: fixture.folder.appendingPathComponent("UserStocks"))
+            await model.open(fixture.roll)
+            if let restoration = model.manualRestoreTask { await restoration.value }
+            let frame = try #require(model.roll?.frames.first)
+            let stock = try #require(model.stock(for: frame))
+            let index = model.stockIndex(for: frame)
+            model.manualLoaded.insert(frame.url)
+            let measured = PrintAim(level: 1, cast: SIMD3(-0.2, 0, 0.2))
+
+            model.controls.labBalance = .neutral
+            model.printAims[frame.url] = measured
+            let neutral = model.controls(for: frame)
+            let expected = neutral.settings(for: stock, level: measured.level).labBalance
+            #expect(expected != neutral.settings(for: stock).labBalance)
+            model.bakeFrameAsStock(frame)
+            let spec = try #require(model.stockBuilder?.spec)
+            #expect(spec.frameLook?.labBalance == .zero)
+            let baked = try CustomStockCompiler.compile(spec, id: "user-test", name: "Baked", base: stock, size: 17)
+            let live = neutral.settings(for: baked, level: measured.level)
+            #expect(live.labBalance == expected)
+            let dye = SIMD3<Float>(repeating: stock.negative.encoding.encode(0.36))
+            let offset = live.printOffset(densityRange: baked.densityRange, exposurePerUnit: baked.exposurePerUnit)
+            let actual = baked.print.sample(encoded: dye + offset)
+            let original = stock.print.sample(encoded: dye + offset)
+            #expect(abs(actual.x - original.x) < 0.0001)
+            model.stockBuilder = nil
+
+            model.controls.labBalance = .auto
+            model.printAims[frame.url] = measured
+            #expect(model.settings(for: frame, stock: index).labBalance != expected)
+            model.bakeFrameAsStock(frame)
+            #expect(model.stockBuilder?.spec.frameLook?.labBalance == .zero)
+            model.stockBuilder = nil
+
+            model.controls.labBalance = .warm
+            model.controls.ratedAt = .oneStopOver
+            let warm = model.controls(for: frame)
+            let pinned = PrintAim(level: -0.5, cast: measured.cast)
+            let baseline = AutomaticBaseline(sourceSHA256: "test", stockID: stock.id, stockDigest: model.stockDigests[index],
+                                             controls: warm, aim: pinned, analysisVersion: ExposureAnalysis.currentVersion,
+                                             baseRender: Recipe.Render(settings: warm.settings(for: stock, aim: pinned), grain: .off))
+            model.manualEdits[frame.url] = ManualEdit(adjustments: try ManualAdjustments(exposureEV: 0.25), baseline: baseline)
+            model.bakeFrameAsStock(frame)
+            #expect(model.stockBuilder?.spec.frameLook?.labBalance == warm.settings(for: stock).labBalance)
+            #expect(model.stockBuilder?.spec.frameLook?.manual.adjustments.exposureEV == 0.25)
+        }
+    }
+
+    @Test func bakedStockPreviewMatchesAppliedBrightnessForFreshAndSavedEdits() async throws {
+        try await AutoDecisionStateTests.withRoll { fixture in
+            var negative = LUT3D.identity(size: 5)
+            negative.values = negative.values.map { $0 * $0 }
+            let nonlinear = Stock(id: "toy", displayName: "Toy", status: "synthetic", boxSpeed: 400,
+                                  densityRange: 2.5, exposurePerUnit: SIMD3(repeating: 0.8),
+                                  negative: negative, print: .identity(size: 2))
+            try nonlinear.write(to: fixture.stocks.appendingPathComponent("toy"))
+            let model = Self.makeModel(fixture: fixture, userStocks: fixture.folder.appendingPathComponent("UserStocks"))
+            await model.open(fixture.roll)
+            if let restoration = model.manualRestoreTask { await restoration.value }
+            model.selection = 0
+            let frame = try #require(model.selectedFrame)
+            let base = try #require(model.stock(for: frame))
+            let store = try #require(model.userStockStore)
+            let aim = PrintAim(level: 1)
+            model.controls.labBalance = .neutral
+            model.controls.ratedAt = .oneStopOver
+            model.printAims[frame.url] = aim
+            model.manualLoaded.insert(frame.url)
+            let controls = model.controls(for: frame)
+            let baseline = AutomaticBaseline(sourceSHA256: "test", stockID: base.id,
+                                             stockDigest: model.stockDigests[model.stockIndex(for: frame)],
+                                             controls: controls, aim: aim, analysisVersion: ExposureAnalysis.currentVersion,
+                                             baseRender: Recipe.Render(settings: controls.settings(for: base, aim: aim), grain: .off))
+            model.manualEdits[frame.url] = ManualEdit(adjustments: try ManualAdjustments(exposureEV: 2), baseline: baseline)
+            let source = model.settings(for: frame, stock: model.stockIndex(for: frame))
+            model.bakeFrameAsStock(frame)
+            let fresh = try #require(model.stockBuilder)
+            #expect(fresh.spec.frameLook?.manual.adjustments.exposureEV == 2)
+            #expect(fresh.spec.frameLook?.ratedAt == source.ratedAt)
+            model.stockBuilder = nil
+
+            let id = "user-preview-brightness"
+            func checkPreview(_ previewStock: Stock, recipe: CustomStockSpec, replacing: Bool) throws -> Stock {
+                let preview = model.draftSettings(for: frame, stock: previewStock)
+                let compiled = try CustomStockCompiler.compile(recipe, id: id, name: "Baked", base: base)
+                let data = try JSONEncoder().encode(recipe)
+                if replacing { try store.save(compiled, specData: data) }
+                else { try store.install(compiled, specData: data) }
+                model.reloadUserStocks()
+                let index = try #require(model.installedStocks.firstIndex { $0.id == id })
+                model.setStock(index, for: frame)
+                let appliedStock = try #require(model.stock(for: frame))
+                #expect(appliedStock.id == id)
+                let applied = model.settings(for: frame, stock: model.stockIndex(for: frame))
+                #expect(preview == applied)
+                #expect(applied.labBalance == controls.settings(for: appliedStock, aim: aim).labBalance)
+                #expect(abs((applied.labBalance - controls.settings(for: base, aim: aim).labBalance).x) > 0.01)
+                return appliedStock
+            }
+
+            let freshDraft = try StockBuilderSheet.compilePreview(fresh.spec, draftID: fresh.id, base: base)
+            let freshSettings = model.draftSettings(for: frame, stock: freshDraft)
+            let sourceGain = source.manual.adjustments.exposureEV + source.exposureStops(boxSpeed: base.boxSpeed)
+            let draftGain = freshSettings.manual.adjustments.exposureEV + freshSettings.exposureStops(boxSpeed: freshDraft.boxSpeed)
+            #expect(sourceGain == 3)
+            #expect(draftGain == sourceGain)
+            let scene: Float = 0.045
+            let once = base.negative.sample(encoded: SIMD3(repeating: base.negative.encoding.encode(scene * exp2(sourceGain))))
+            let bakedOnly = freshDraft.negative.sample(encoded: SIMD3(repeating: freshDraft.negative.encoding.encode(scene)))
+            let asApplied = freshDraft.negative.sample(encoded: SIMD3(repeating: freshDraft.negative.encoding.encode(scene * exp2(draftGain))))
+            #expect(abs((bakedOnly - once).x) < 0.002)
+            #expect(abs((asApplied - once).x) > 0.1)
+            let saved = try checkPreview(freshDraft, recipe: fresh.spec, replacing: false)
+            model.manualEdits[frame.url] = nil
+            let reopened = try model.stockRecipe(for: saved)
+            #expect(reopened.frame == frame)
+            var edited = reopened.spec
+            edited.warmth = 0.2
+            edited.halation.enabled = true
+            #expect(edited.frameLook?.manual.adjustments.exposureEV == 2)
+            let editedDraft = try StockBuilderSheet.compilePreview(edited, draftID: reopened.id, base: base)
+            #expect(editedDraft.id != saved.id)
+            let savedSettings = model.settings(for: frame, stock: model.stockIndex(for: frame))
+            let savedPin = AutomaticBaseline(sourceSHA256: "test", stockID: saved.id, stockDigest: saved.digest,
+                                             controls: controls, aim: aim, analysisVersion: ExposureAnalysis.currentVersion,
+                                             baseRender: Recipe.Render(settings: savedSettings, grain: .off))
+            let pinnedEdit = ManualEdit(adjustments: try ManualAdjustments(exposureEV: 0.25), baseline: savedPin)
+            model.manualEdits[frame.url] = pinnedEdit
+            model.manualRecipes[frame.url] = try Recipe.make(frame: frame, byteCount: 1, stock: saved, stockDigest: saved.digest,
+                                                            roll: model.controls, own: model.frameControls(frame), manual: pinnedEdit)
+            #expect(model.manualRecipes[frame.url]?.render.settings.halation == false)
+            let editedSettings = model.draftSettings(for: frame, stock: editedDraft)
+            #expect(editedSettings.halation)
+            #expect(editedSettings.halationAmount > 0)
+            #expect(editedSettings.manual.adjustments.exposureEV == 0.25)
+
+            model.manualEdits[frame.url] = nil
+            let replaced = try checkPreview(editedDraft, recipe: edited, replacing: true)
+            #expect(replaced.digest != saved.digest)
+            model.manualEdits[frame.url] = pinnedEdit
+            #expect(!model.settings(for: frame, stock: model.stockIndex(for: frame)).halation)
+            #expect(model.draftSettings(for: frame, stock: editedDraft).halation)
+        }
+    }
+
+    @Test func warmthOnlyStockEditChangesFilmRequestWithoutChangingSettings() async throws {
+        try await AutoDecisionStateTests.withRoll { fixture in
+            try AutoDecisionStateTests.writeToyStock("argent-neutral", in: fixture.stocks)
+            let userStocks = fixture.folder.appendingPathComponent("UserStocks", isDirectory: true)
+            let store = UserStockStore(folder: userStocks)
+            let model = Self.makeModel(fixture: fixture, userStocks: userStocks)
+            await model.open(fixture.roll)
+            let frame = try #require(model.roll?.frames.first)
+            let id = "user-warmth"
+            var spec = CustomStockSpec()
+            let original = try CustomStockCompiler.compile(spec, id: id, name: "Warmth", size: 17)
+            try store.install(original, specData: JSONEncoder().encode(spec))
+            model.reloadUserStocks()
+            let index = try #require(model.films?.stocks.firstIndex { $0.id == id })
+            let unaffected = try #require(model.films?.stocks.firstIndex { $0.id == "argent-neutral" })
+            func request(_ index: Int) -> FilmRequest {
+                FilmRequest(frame: frame.url, stock: index, stockKey: model.filmStockKey(at: index),
+                            settings: model.settings(for: frame, stock: index), space: model.output.space, pixelSize: 240)
+            }
+            let before = request(index)
+            let neutral = request(unaffected)
+
+            spec.warmth = 0.5
+            let updated = try CustomStockCompiler.compile(spec, id: id, name: "Warmth", size: 17)
+            try store.save(updated, specData: JSONEncoder().encode(spec))
+            model.reloadUserStocks()
+            let after = request(index)
+            #expect(before.stockKey?.id == id && after.stockKey?.id == id)
+            #expect(before.settings == after.settings)
+            #expect(before != after)
+            #expect(request(unaffected) == neutral)
+        }
+    }
+
     @Test func reloadUserStocksPicksUpAddedUpdatedAndDeletedStocks() async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             try AutoDecisionStateTests.writeToyStock("argent-neutral", in: fixture.stocks)
@@ -178,6 +359,12 @@ import Testing
             await model.open(fixture.roll)
             let frame = try #require(model.roll?.frames.first)
             model.manualLoaded.insert(frame.url)
+            model.controls.labBalance = .neutral
+            model.printAims[frame.url] = PrintAim(level: 1)
+            let stock = try #require(model.stock(for: frame))
+            let controls = model.controls(for: frame)
+            let expected = controls.settings(for: stock, level: 1).labBalance
+            #expect(expected != controls.settings(for: stock).labBalance)
             model.showSavePreset(from: frame)
             #expect(!model.canBakeFrameAsStock(frame) && model.canMakeBakedStock(from: frame))
             try model.bakePresetAsStock(from: frame, name: "Soft Stock", canisterColor: source.canisterColor)
@@ -188,6 +375,7 @@ import Testing
             #expect(builder.name == "Soft Stock")
             #expect(builder.spec.canisterColor == source.canisterColor)
             #expect(builder.spec.frameLook != nil)
+            #expect(builder.spec.frameLook?.labBalance == .zero)
             #expect(try model.presetStore.loadAll().presets.map(\.id) == [source.id])
         }
     }
