@@ -30,7 +30,8 @@ import Testing
         RollModel(bookmarks: BookmarkStore(file: folder.appendingPathComponent("bookmarks.json"), securityScoped: false),
                   stocksDirectory: folder, decisions: AutoDecisionStore(library: folder),
                   flagStore: FlagStore(library: folder), recipeLibrary: folder,
-                  previewCache: folder.appendingPathComponent("Previews"), digestsFile: nil)
+                  previewCache: folder.appendingPathComponent("Previews"), digestsFile: nil,
+                  presetStore: PresetStore(folder: folder.appendingPathComponent("Presets", isDirectory: true)))
     }
 
     private nonisolated static func image(width: Int = 8) -> CGImage {

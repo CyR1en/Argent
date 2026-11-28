@@ -31,7 +31,8 @@ private func writeRefreshHeader(_ url: URL, iso: UInt16, orientation: UInt16, da
         let bookmarks = BookmarkStore(file: folder.appendingPathComponent("bookmarks.json"), securityScoped: false)
         let model = RollModel(bookmarks: bookmarks, stocksDirectory: folder, decisions: AutoDecisionStore(library: folder),
                               flagStore: FlagStore(library: folder), recipeLibrary: folder,
-                              previewCache: folder.appendingPathComponent("Linear Previews"), digestsFile: nil)
+                              previewCache: folder.appendingPathComponent("Linear Previews"), digestsFile: nil,
+                              presetStore: PresetStore(folder: folder.appendingPathComponent("Presets", isDirectory: true)))
         await model.open(folder)
         model.selection = 1
         model.openFrame()
@@ -59,7 +60,8 @@ private func writeRefreshHeader(_ url: URL, iso: UInt16, orientation: UInt16, da
         try writeRefreshHeader(raw, iso: 100, orientation: 1, date: "2026:10:09 10:00:00")
         let model = RollModel(bookmarks: BookmarkStore(file: folder.appendingPathComponent("bookmarks.json"), securityScoped: false),
                               stocksDirectory: folder, decisions: AutoDecisionStore(library: folder), flagStore: FlagStore(library: folder),
-                              recipeLibrary: folder, previewCache: folder.appendingPathComponent("Linear Previews"), digestsFile: nil)
+                              recipeLibrary: folder, previewCache: folder.appendingPathComponent("Linear Previews"), digestsFile: nil,
+                              presetStore: PresetStore(folder: folder.appendingPathComponent("Presets", isDirectory: true)))
         await model.open(folder)
         let frame = try #require(model.selectedFrame)
         let oldSource = try #require(model.sourceStamp(for: frame))

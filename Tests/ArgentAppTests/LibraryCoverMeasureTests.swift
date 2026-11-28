@@ -60,7 +60,8 @@ import Testing
         }
         let model = RollModel(bookmarks: bookmarks, stocksDirectory: folder,
                               decisions: AutoDecisionStore(library: folder), flagStore: FlagStore(library: folder),
-                              recipeLibrary: folder, previewCache: folder.appendingPathComponent("Previews"), digestsFile: nil)
+                              recipeLibrary: folder, previewCache: folder.appendingPathComponent("Previews"), digestsFile: nil,
+                              presetStore: PresetStore(folder: folder.appendingPathComponent("Presets", isDirectory: true)))
         model.library = bookmarks.rolls
         #expect(model.library.count == count)
         if env["ARGENT_COVER_SETUP"] == "1" {

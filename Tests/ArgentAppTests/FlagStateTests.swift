@@ -36,7 +36,8 @@ import Testing
         let model = RollModel(bookmarks: BookmarkStore(file: fixture.folder.appendingPathComponent("bookmarks.json"), securityScoped: false),
                               stocksDirectory: fixture.stocks, decisions: AutoDecisionStore(library: fixture.library),
                               flagStore: FlagStore(library: flags ?? fixture.library), recipeLibrary: fixture.library,
-                              previewCache: fixture.folder.appendingPathComponent("Linear Previews"), digestsFile: nil)
+                              previewCache: fixture.folder.appendingPathComponent("Linear Previews"), digestsFile: nil,
+                              presetStore: PresetStore(folder: fixture.folder.appendingPathComponent("Presets", isDirectory: true)))
         fixture.made.models.append(model)
         return model
     }
@@ -834,7 +835,8 @@ import Testing
             let whole = RollModel(bookmarks: BookmarkStore(file: library.appendingPathComponent("bookmarks.json"), securityScoped: false),
                                   stocksDirectory: fixture.stocks, decisions: AutoDecisionStore(library: library),
                                   flagStore: FlagStore(library: library), recipeLibrary: library,
-                                  previewCache: library.appendingPathComponent("Linear Previews"), digestsFile: nil)
+                                  previewCache: library.appendingPathComponent("Linear Previews"), digestsFile: nil,
+                                  presetStore: PresetStore(folder: library.appendingPathComponent("Presets", isDirectory: true)))
             fixture.made.models.append(whole)
             let byFrame = Dictionary(uniqueKeysWithValues: try await firstDevelop(whole, flags: []).map { ($0.frame.url, $0) })
             #expect(byFrame.count == 8)

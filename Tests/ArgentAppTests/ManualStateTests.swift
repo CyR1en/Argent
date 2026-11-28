@@ -23,7 +23,8 @@ import Testing
         try header(folder.appendingPathComponent("DSC2.ARW"))
         let model = RollModel(bookmarks: BookmarkStore(file: folder.appendingPathComponent("bookmarks.json"), securityScoped: false),
                               stocksDirectory: folder, decisions: AutoDecisionStore(library: folder), flagStore: FlagStore(library: folder),
-                              recipeLibrary: folder, previewCache: folder.appendingPathComponent("Linear Previews"), digestsFile: nil)
+                              recipeLibrary: folder, previewCache: folder.appendingPathComponent("Linear Previews"), digestsFile: nil,
+                              presetStore: PresetStore(folder: folder.appendingPathComponent("Presets", isDirectory: true)))
         await model.open(folder)
         if let restore = model.manualRestoreTask { await restore.value }
         let frame = try #require(model.selectedFrame)
@@ -734,7 +735,8 @@ import Testing
         let model = RollModel(bookmarks: BookmarkStore(file: folder.appendingPathComponent("bookmarks.json"), securityScoped: false),
                               stocksDirectory: try toyStocks(in: folder), decisions: AutoDecisionStore(library: library),
                               flagStore: FlagStore(library: library), recipeLibrary: library,
-                              previewCache: folder.appendingPathComponent("Linear Previews"), digestsFile: nil)
+                              previewCache: folder.appendingPathComponent("Linear Previews"), digestsFile: nil,
+                              presetStore: PresetStore(folder: folder.appendingPathComponent("Presets", isDirectory: true)))
         var failure: (any Error)?
         do { try await body(folder, model) } catch { failure = error }
         // A measurement under way when the test ends still balances the roll and saves its decision.

@@ -97,7 +97,8 @@ func writeSequenceHeader(_ url: URL, captured: String, iso: Int = 400, flash: Bo
             let model = RollModel(bookmarks: BookmarkStore(file: folder.appendingPathComponent("bookmarks.json"), securityScoped: false),
                                   stocksDirectory: stocks, decisions: AutoDecisionStore(library: library ?? self.library),
                                   flagStore: FlagStore(library: library ?? self.library), recipeLibrary: library ?? self.library,
-                                  previewCache: folder.appendingPathComponent("Linear Previews"), digestsFile: nil)
+                                  previewCache: folder.appendingPathComponent("Linear Previews"), digestsFile: nil,
+                                  presetStore: PresetStore(folder: folder.appendingPathComponent("Presets", isDirectory: true)))
             made.models.append(model)
             return model
         }

@@ -88,7 +88,8 @@ final class SessionSmartEngine: SmartMaskEngine, @unchecked Sendable {
         let library = folder.appendingPathComponent("library", isDirectory: true)
         let model = RollModel(bookmarks: BookmarkStore(file: folder.appendingPathComponent("bookmarks.json"), securityScoped: false),
                               stocksDirectory: folder, decisions: AutoDecisionStore(library: library), flagStore: FlagStore(library: library),
-                              recipeLibrary: library, previewCache: folder.appendingPathComponent("Linear Previews"), digestsFile: nil)
+                              recipeLibrary: library, previewCache: folder.appendingPathComponent("Linear Previews"), digestsFile: nil,
+                              presetStore: PresetStore(folder: folder.appendingPathComponent("Presets", isDirectory: true)))
         await model.open(folder)
         if let restore = model.manualRestoreTask { await restore.value }
         let frames = try #require(model.roll?.frames)

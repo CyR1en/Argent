@@ -116,7 +116,8 @@ import Testing
                                   stocksDirectory: fixture.stocks, decisions: AutoDecisionStore(library: fixture.library),
                                   flagStore: FlagStore(library: fixture.library), recipeLibrary: fixture.library,
                                   previewCache: fixture.folder.appendingPathComponent("Linear Previews"), digestsFile: nil,
-                                  developMemory: memory)
+                                  developMemory: memory,
+                                  presetStore: PresetStore(folder: fixture.folder.appendingPathComponent("Presets", isDirectory: true)))
             fixture.made.models.append(model)
             let gate = MeasurementGate()
             let frames = try await FlagStateTests.open(fixture, in: model, through: gate)
@@ -168,7 +169,8 @@ import Testing
                                   stocksDirectory: fixture.stocks, decisions: AutoDecisionStore(library: fixture.library),
                                   flagStore: FlagStore(library: fixture.library), recipeLibrary: fixture.library,
                                   previewCache: fixture.folder.appendingPathComponent("Linear Previews"), digestsFile: nil,
-                                  developMemory: memory)
+                                  developMemory: memory,
+                                  presetStore: PresetStore(folder: fixture.folder.appendingPathComponent("Presets", isDirectory: true)))
             fixture.made.models.append(model)
             #expect(model.films?.learnedDecodeTile == 1024)
 
@@ -187,7 +189,8 @@ import Testing
                                      stocksDirectory: fixture.stocks, decisions: AutoDecisionStore(library: fixture.library),
                                      flagStore: FlagStore(library: fixture.library), recipeLibrary: fixture.library,
                                      previewCache: fixture.folder.appendingPathComponent("Linear Previews 2"), digestsFile: nil,
-                                     developMemory: memory)
+                                     developMemory: memory,
+                                     presetStore: PresetStore(folder: fixture.folder.appendingPathComponent("Presets", isDirectory: true)))
             fixture.made.models.append(reopened)
             #expect(reopened.films?.learnedDecodeTile == 2048)
         }

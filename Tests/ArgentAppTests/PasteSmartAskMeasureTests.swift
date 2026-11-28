@@ -142,7 +142,8 @@ struct PasteBatchMeasureTests {
         let model = RollModel(bookmarks: BookmarkStore(file: folder.appendingPathComponent("bookmarks.json"), securityScoped: false),
                               stocksDirectory: folder.appendingPathComponent("Stocks"), decisions: AutoDecisionStore(library: library),
                               flagStore: FlagStore(library: library), recipeLibrary: library,
-                              previewCache: folder.appendingPathComponent("Linear Previews"), digestsFile: nil)
+                              previewCache: folder.appendingPathComponent("Linear Previews"), digestsFile: nil,
+                              presetStore: PresetStore(folder: folder.appendingPathComponent("Presets", isDirectory: true)))
         let gate = MeasurementGate()
         for (index, name) in names.enumerated() {
             gate.analyses[name] = ExposureAnalysis(meanStops: Float(index % 7) * 0.2 - 0.6, validWeight: 1, grayEstimate: [0, 0, 0])

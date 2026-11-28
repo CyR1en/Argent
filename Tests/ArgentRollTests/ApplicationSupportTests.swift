@@ -18,6 +18,7 @@ import Testing
             await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) { _ = BookmarkStore.defaultFile },
             await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) { _ = AutoDecisionStore() },
             await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) { _ = FlagStore() },
+            await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) { _ = PresetStore.defaultFolder },
             await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
                 _ = try await RecipeWriter().flush()
             },
