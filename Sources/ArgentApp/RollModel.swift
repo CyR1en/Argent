@@ -1048,9 +1048,16 @@ final class RollModel {
 
     private func settings(for frame: Frame, stock: Int, manual: ManualEdit?) -> DevelopSettings {
         guard let films, films.stocks.indices.contains(stock) else { return DevelopSettings() }
-        let selectedStock = films.stocks[stock]
+        return settings(for: frame, stock: films.stocks[stock], digest: stockDigests[stock], manual: manual)
+    }
+
+    func settings(for frame: Frame, stock: Stock) -> DevelopSettings {
+        settings(for: frame, stock: stock, digest: stock.digest, manual: manualEdits[frame.url])
+    }
+
+    private func settings(for frame: Frame, stock: Stock, digest: String, manual: ManualEdit?) -> DevelopSettings {
         do {
-            return try DevelopmentResolver.resolve(stock: selectedStock, stockDigest: stockDigests[stock],
+            return try DevelopmentResolver.resolve(stock: stock, stockDigest: digest,
                 controls: controls(for: frame), aim: printAim(for: frame), manual: Self.printable(manual),
                 grain: grain(for: frame).amount, halation: OutputSettings.halationAmount(halation(for: frame)),
                 grainSeed: frame.grainSeed, sharpen: true)
@@ -1059,11 +1066,11 @@ final class RollModel {
             // explicit baseline update. Export rejects this unresolved recipe.
             if let render = manualRecipes[frame.url]?.render { return render.settings }
         }
-        var settings = controls(for: frame).settings(for: selectedStock, aim: printAim(for: frame))
+        var settings = controls(for: frame).settings(for: stock, aim: printAim(for: frame))
         settings.grain = grain(for: frame).amount
         settings.grainSeed = frame.grainSeed
         // As the resolver has them: a stock without halation takes none of the control.
-        settings.halation = selectedStock.halation != nil
+        settings.halation = stock.halation != nil
         settings.halationAmount = settings.halation ? OutputSettings.halationAmount(halation(for: frame)) : 1
         settings.sharpen = true
         return settings

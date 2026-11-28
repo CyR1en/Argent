@@ -120,27 +120,65 @@ import Testing
         }
     }
 
-    @Test func bakedStockPreviewMetersBeforeManualExposure() throws {
-        let size = 5
-        let values = (0..<(size * size * size)).flatMap { index -> [Float] in
-            [index % size, index / size % size, index / (size * size)].map {
-                let value = Float($0) / Float(size - 1)
-                return value * value
+    @Test func bakedStockPreviewMatchesAppliedBrightnessForFreshAndSavedEdits() async throws {
+        try await AutoDecisionStateTests.withRoll { fixture in
+            var negative = LUT3D.identity(size: 5)
+            negative.values = negative.values.map { $0 * $0 }
+            let nonlinear = Stock(id: "toy", displayName: "Toy", status: "synthetic", boxSpeed: 400,
+                                  densityRange: 2.5, exposurePerUnit: SIMD3(repeating: 0.8),
+                                  negative: negative, print: .identity(size: 2))
+            try nonlinear.write(to: fixture.stocks.appendingPathComponent("toy"))
+            let model = Self.makeModel(fixture: fixture, userStocks: fixture.folder.appendingPathComponent("UserStocks"))
+            await model.open(fixture.roll)
+            if let restoration = model.manualRestoreTask { await restoration.value }
+            model.selection = 0
+            let frame = try #require(model.selectedFrame)
+            let base = try #require(model.stock(for: frame))
+            let store = try #require(model.userStockStore)
+            let aim = PrintAim(level: 1)
+            model.controls.labBalance = .neutral
+            model.printAims[frame.url] = aim
+            model.manualLoaded.insert(frame.url)
+            let controls = model.controls(for: frame)
+            let baseline = AutomaticBaseline(sourceSHA256: "test", stockID: base.id,
+                                             stockDigest: model.stockDigests[model.stockIndex(for: frame)],
+                                             controls: controls, aim: aim, analysisVersion: ExposureAnalysis.currentVersion,
+                                             baseRender: Recipe.Render(settings: controls.settings(for: base, aim: aim), grain: .off))
+            model.manualEdits[frame.url] = ManualEdit(adjustments: try ManualAdjustments(exposureEV: 2), baseline: baseline)
+            model.bakeFrameAsStock(frame)
+            let fresh = try #require(model.stockBuilder)
+            #expect(fresh.spec.frameLook?.manual.adjustments.exposureEV == 2)
+            model.stockBuilder = nil
+
+            let id = "user-preview-brightness"
+            func checkPreview(_ recipe: CustomStockSpec, replacing: Bool) throws -> Stock {
+                let previewStock = try StockBuilderSheet.compilePreview(recipe, id: id, base: base)
+                let preview = model.settings(for: frame, stock: previewStock)
+                let compiled = try CustomStockCompiler.compile(recipe, id: id, name: "Baked", base: base)
+                let data = try JSONEncoder().encode(recipe)
+                if replacing { try store.save(compiled, specData: data) }
+                else { try store.install(compiled, specData: data) }
+                model.reloadUserStocks()
+                let index = try #require(model.installedStocks.firstIndex { $0.id == id })
+                model.setStock(index, for: frame)
+                let appliedStock = try #require(model.stock(for: frame))
+                #expect(appliedStock.id == id)
+                let applied = model.settings(for: frame, stock: model.stockIndex(for: frame))
+                #expect(preview == applied)
+                #expect(applied.labBalance == controls.settings(for: appliedStock, aim: aim).labBalance)
+                #expect(abs((applied.labBalance - controls.settings(for: base, aim: aim).labBalance).x) > 0.01)
+                return appliedStock
             }
+
+            let saved = try checkPreview(fresh.spec, replacing: false)
+            model.manualEdits[frame.url] = nil
+            let reopened = try model.stockRecipe(for: saved)
+            #expect(reopened.frame == frame)
+            var edited = reopened.spec
+            edited.warmth = 0.2
+            #expect(edited.frameLook?.manual.adjustments.exposureEV == 2)
+            _ = try checkPreview(edited, replacing: true)
         }
-        let stock = Stock(id: "nonlinear", displayName: "Nonlinear", status: "synthetic", boxSpeed: 400,
-                          densityRange: 2.5, exposurePerUnit: SIMD3(repeating: 0.8),
-                          negative: try LUT3D(size: size, values: values), print: .identity(size: 2))
-        let controls = RollControls(ratedAt: .oneStopOver, labBalance: .neutral)
-        var settings = controls.settings(for: stock)
-        settings.manual = try .init(adjustments: ManualAdjustments(exposureEV: 2), referenceStops: 0)
-        let spec = try CustomStockSpec(baking: stock, settings: settings)
-        let baked = try CustomStockCompiler.compile(spec, id: "user-nonlinear", name: "Baked", base: stock, size: 27)
-        let expected = controls.settings(for: stock, level: 1).labBalance
-        let oldPreview = RollControls(labBalance: .neutral).settings(for: baked, level: 1).labBalance
-        #expect(abs((oldPreview + settings.labBalance - expected).x) > 0.01)
-        let preview = StockBuilderSheet.previewLabBalance(for: spec, base: stock, level: 1)
-        #expect(abs((preview + settings.labBalance - expected).x) < 0.00001)
     }
 
     @Test func warmthOnlyStockEditChangesFilmRequestWithoutChangingSettings() async throws {

@@ -77,27 +77,26 @@ struct StockBuilderSheet: View {
         .frame(width: 872, height: 660)
         .interactiveDismissDisabled(saving)
         .task(id: model.output.space) { await renderBefore() }
-        .task(id: PreviewKey(spec: spec, space: model.output.space, level: previewLevel)) {
-            await renderAfter(spec, in: model.output.space, level: previewLevel)
-        }
+        .task(id: previewKey) { await renderAfter(spec, in: model.output.space) }
     }
 
     private struct PreviewKey: Equatable {
         let spec: CustomStockSpec
         let space: OutputSpace
-        let level: Float
+        let aim: PrintAim?
+        let controls: RollControls?
+        let manual: ManualEdit?
     }
 
-    private var previewLevel: Float {
-        guard spec.frameLook != nil, let frame = presentation.frame else { return 0 }
-        return model.manualEdits[frame.url]?.baseline.aim.level ?? model.printAim(for: frame).level
+    private var previewKey: PreviewKey {
+        let frame = spec.frameLook == nil ? nil : presentation.frame
+        return PreviewKey(spec: spec, space: model.output.space, aim: frame.map { model.printAim(for: $0) },
+                          controls: frame.map { model.controls(for: $0) }, manual: frame.flatMap { model.manualEdits[$0.url] })
     }
 
-    static func previewLabBalance(for recipe: CustomStockSpec, base: Stock?, level: Float) -> SIMD3<Float> {
-        guard let look = recipe.frameLook, let base, level != 0 else { return .zero }
-        let rating = DevelopSettings(ratedAt: look.ratedAt).exposureStops(boxSpeed: base.boxSpeed)
-        return RollControls.grayCompensation(base, exposureStops: SIMD3(repeating: rating + level))
-            - RollControls.grayCompensation(base, exposureStops: SIMD3(repeating: rating))
+    nonisolated static func compilePreview(_ recipe: CustomStockSpec, id: String, base: Stock?) throws -> Stock {
+        try CustomStockCompiler.compile(recipe, id: id, name: "Stock Builder Preview", base: base,
+                                        size: recipe.frameLook == nil ? CustomStockCompiler.previewSize : CustomStockCompiler.saveSize)
     }
 
     private var preview: some View {
@@ -289,22 +288,26 @@ struct StockBuilderSheet: View {
                                   space: model.output.space, maxPixelSize: 800, priority: .high)
     }
 
-    private func renderAfter(_ recipe: CustomStockSpec, in space: OutputSpace, level: Float) async {
+    private func renderAfter(_ recipe: CustomStockSpec, in space: OutputSpace) async {
         guard let frame = presentation.frame, let films = model.films else { return }
         let base = self.base
+        let id = presentation.stockID ?? "user-builder-preview"
         do {
             try await Task.sleep(for: .milliseconds(75))
             let compile = Task.detached(priority: .userInitiated) {
-                try CustomStockCompiler.compile(recipe, id: "user-builder-preview", name: "Stock Builder Preview",
-                                                base: base, size: CustomStockCompiler.previewSize)
+                try Self.compilePreview(recipe, id: id, base: base)
             }
             let stock = try await withTaskCancellationHandler { try await compile.value } onCancel: { compile.cancel() }
             try Task.checkCancellation()
-            let geometry = ManualAdjustments.identity.settingLens(model.lensSettings(for: frame))
-            let balance = Self.previewLabBalance(for: recipe, base: base, level: level)
-            let settings = DevelopSettings(labBalance: balance, grain: stock.grain == nil ? 0 : 1, grainSeed: frame.grainSeed,
-                                          halation: stock.halation != nil, sharpen: true,
-                                          manual: try .init(adjustments: geometry.withoutRemovals, referenceStops: 0))
+            let settings: DevelopSettings
+            if recipe.frameLook != nil {
+                settings = model.settings(for: frame, stock: stock)
+            } else {
+                let geometry = ManualAdjustments.identity.settingLens(model.lensSettings(for: frame))
+                settings = DevelopSettings(grain: stock.grain == nil ? 0 : 1, grainSeed: frame.grainSeed,
+                                           halation: stock.halation != nil, sharpen: true,
+                                           manual: try .init(adjustments: geometry.withoutRemovals, referenceStops: 0))
+            }
             let image = try await films.uninstalledStockPreview(frame, stock: stock, settings: settings, space: space)
             try Task.checkCancellation()
             after = image
