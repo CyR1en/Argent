@@ -48,9 +48,12 @@ extension RollModel {
         guard canBakeFrameAsStock(frame), let stock = stock(for: frame) else { return }
         do {
             var render = settings(for: frame, stock: stockIndex(for: frame))
-            // The reusable look carries the chosen rating and filtration, not this image's automatic white balance.
-            let daylight = controls(for: frame).settings(for: stock)
-            render.labBalance = daylight.labBalance
+            let controls = controls(for: frame)
+            if controls.labBalance == .auto, stock.monochrome == nil {
+                // Recompute without the measured cast, but keep the level the frame actually prints at.
+                let level = manualEdits[frame.url]?.baseline.aim.level ?? printAim(for: frame).level
+                render.labBalance = controls.settings(for: stock, level: level).labBalance
+            }
             let spec = try CustomStockSpec(baking: stock, settings: render)
             stockBuilder = .init(name: "\(stock.displayName) Custom", spec: spec, frame: frame)
         } catch {

@@ -69,6 +69,45 @@ import Testing
         }
     }
 
+    @Test func builderKeepsGlobalBrightnessButDropsAutomaticCast() async throws {
+        try await AutoDecisionStateTests.withRoll { fixture in
+            try AutoDecisionStateTests.writeToyStock("argent-neutral", in: fixture.stocks)
+            let model = Self.makeModel(fixture: fixture, userStocks: fixture.folder.appendingPathComponent("UserStocks"))
+            await model.open(fixture.roll)
+            if let restoration = model.manualRestoreTask { await restoration.value }
+            let frame = try #require(model.roll?.frames.first)
+            let stock = try #require(model.stock(for: frame))
+            let index = model.stockIndex(for: frame)
+            model.manualLoaded.insert(frame.url)
+            let measured = PrintAim(level: 1, cast: SIMD3(-0.2, 0, 0.2))
+
+            model.controls.labBalance = .neutral
+            model.printAims[frame.url] = measured
+            let neutral = model.controls(for: frame)
+            let expected = neutral.settings(for: stock, level: measured.level).labBalance
+            #expect(expected != neutral.settings(for: stock).labBalance)
+            model.bakeFrameAsStock(frame)
+            #expect(model.stockBuilder?.spec.frameLook?.labBalance == expected)
+            model.stockBuilder = nil
+
+            model.controls.labBalance = .auto
+            model.printAims[frame.url] = measured
+            let auto = model.controls(for: frame)
+            #expect(model.settings(for: frame, stock: index).labBalance != expected)
+            model.bakeFrameAsStock(frame)
+            #expect(model.stockBuilder?.spec.frameLook?.labBalance == expected)
+            model.stockBuilder = nil
+
+            let pinned = PrintAim(level: -0.5, cast: measured.cast)
+            let baseline = AutomaticBaseline(sourceSHA256: "test", stockID: stock.id, stockDigest: model.stockDigests[index],
+                                             controls: auto, aim: pinned, analysisVersion: ExposureAnalysis.currentVersion,
+                                             baseRender: Recipe.Render(settings: auto.settings(for: stock, aim: pinned), grain: .off))
+            model.manualEdits[frame.url] = ManualEdit(adjustments: try ManualAdjustments(exposureEV: 0.25), baseline: baseline)
+            model.bakeFrameAsStock(frame)
+            #expect(model.stockBuilder?.spec.frameLook?.labBalance == auto.settings(for: stock, level: pinned.level).labBalance)
+        }
+    }
+
     @Test func warmthOnlyStockEditChangesFilmRequestWithoutChangingSettings() async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             try AutoDecisionStateTests.writeToyStock("argent-neutral", in: fixture.stocks)
