@@ -68,12 +68,8 @@ extension RollModel {
     private func bakedStock(from frame: Frame, name: String? = nil, canisterColor: [Float]? = nil) throws -> StockBuilderPresentation {
         guard canMakeBakedStock(from: frame), let stock = stock(for: frame) else { throw CocoaError(.featureUnsupported) }
         var render = settings(for: frame, stock: stockIndex(for: frame))
-        let controls = controls(for: frame)
-        if controls.labBalance == .auto, stock.monochrome == nil {
-            // Recompute without the measured cast, but keep the level the frame actually prints at.
-            let level = manualEdits[frame.url]?.baseline.aim.level ?? printAim(for: frame).level
-            render.labBalance = controls.settings(for: stock, level: level).labBalance
-        }
+        // Keep rating and fixed filtration; each frame supplies its own automatic print aim.
+        render.labBalance = controls(for: frame).settings(for: stock).labBalance
         var spec = try CustomStockSpec(baking: stock, settings: render)
         if let canisterColor { spec.canisterColor = canisterColor }
         return .init(name: name ?? "\(stock.displayName) Custom", spec: spec, frame: frame)

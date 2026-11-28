@@ -77,12 +77,20 @@ struct StockBuilderSheet: View {
         .frame(width: 872, height: 660)
         .interactiveDismissDisabled(saving)
         .task(id: model.output.space) { await renderBefore() }
-        .task(id: PreviewKey(spec: spec, space: model.output.space)) { await renderAfter(spec, in: model.output.space) }
+        .task(id: PreviewKey(spec: spec, space: model.output.space, level: previewLevel)) {
+            await renderAfter(spec, in: model.output.space, level: previewLevel)
+        }
     }
 
     private struct PreviewKey: Equatable {
         let spec: CustomStockSpec
         let space: OutputSpace
+        let level: Float
+    }
+
+    private var previewLevel: Float {
+        guard spec.frameLook != nil, let frame = presentation.frame else { return 0 }
+        return model.manualEdits[frame.url]?.baseline.aim.level ?? model.printAim(for: frame).level
     }
 
     private var preview: some View {
@@ -274,7 +282,7 @@ struct StockBuilderSheet: View {
                                   space: model.output.space, maxPixelSize: 800, priority: .high)
     }
 
-    private func renderAfter(_ recipe: CustomStockSpec, in space: OutputSpace) async {
+    private func renderAfter(_ recipe: CustomStockSpec, in space: OutputSpace, level: Float) async {
         guard let frame = presentation.frame, let films = model.films else { return }
         let base = self.base
         do {
@@ -286,7 +294,8 @@ struct StockBuilderSheet: View {
             let stock = try await withTaskCancellationHandler { try await compile.value } onCancel: { compile.cancel() }
             try Task.checkCancellation()
             let geometry = ManualAdjustments.identity.settingLens(model.lensSettings(for: frame))
-            let settings = DevelopSettings(grain: stock.grain == nil ? 0 : 1, grainSeed: frame.grainSeed,
+            let balance = RollControls(labBalance: .neutral).settings(for: stock, level: level).labBalance
+            let settings = DevelopSettings(labBalance: balance, grain: stock.grain == nil ? 0 : 1, grainSeed: frame.grainSeed,
                                           halation: stock.halation != nil, sharpen: true,
                                           manual: try .init(adjustments: geometry.withoutRemovals, referenceStops: 0))
             let image = try await films.uninstalledStockPreview(frame, stock: stock, settings: settings, space: space)

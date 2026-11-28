@@ -70,9 +70,8 @@ import Testing
         }
     }
 
-    @Test func builderKeepsGlobalBrightnessButDropsAutomaticCast() async throws {
+    @Test func bakedStockLeavesAutomaticPrintAimToTheFrame() async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
-            try AutoDecisionStateTests.writeToyStock("argent-neutral", in: fixture.stocks)
             let model = Self.makeModel(fixture: fixture, userStocks: fixture.folder.appendingPathComponent("UserStocks"))
             await model.open(fixture.roll)
             if let restoration = model.manualRestoreTask { await restoration.value }
@@ -88,24 +87,36 @@ import Testing
             let expected = neutral.settings(for: stock, level: measured.level).labBalance
             #expect(expected != neutral.settings(for: stock).labBalance)
             model.bakeFrameAsStock(frame)
-            #expect(model.stockBuilder?.spec.frameLook?.labBalance == expected)
+            let spec = try #require(model.stockBuilder?.spec)
+            #expect(spec.frameLook?.labBalance == .zero)
+            let baked = try CustomStockCompiler.compile(spec, id: "user-test", name: "Baked", base: stock, size: 17)
+            let live = neutral.settings(for: baked, level: measured.level)
+            #expect(live.labBalance == expected)
+            let dye = SIMD3<Float>(repeating: stock.negative.encoding.encode(0.36))
+            let offset = live.printOffset(densityRange: baked.densityRange, exposurePerUnit: baked.exposurePerUnit)
+            let actual = baked.print.sample(encoded: dye + offset)
+            let original = stock.print.sample(encoded: dye + offset)
+            #expect(abs(actual.x - original.x) < 0.0001)
             model.stockBuilder = nil
 
             model.controls.labBalance = .auto
             model.printAims[frame.url] = measured
-            let auto = model.controls(for: frame)
             #expect(model.settings(for: frame, stock: index).labBalance != expected)
             model.bakeFrameAsStock(frame)
-            #expect(model.stockBuilder?.spec.frameLook?.labBalance == expected)
+            #expect(model.stockBuilder?.spec.frameLook?.labBalance == .zero)
             model.stockBuilder = nil
 
+            model.controls.labBalance = .warm
+            model.controls.ratedAt = .oneStopOver
+            let warm = model.controls(for: frame)
             let pinned = PrintAim(level: -0.5, cast: measured.cast)
             let baseline = AutomaticBaseline(sourceSHA256: "test", stockID: stock.id, stockDigest: model.stockDigests[index],
-                                             controls: auto, aim: pinned, analysisVersion: ExposureAnalysis.currentVersion,
-                                             baseRender: Recipe.Render(settings: auto.settings(for: stock, aim: pinned), grain: .off))
+                                             controls: warm, aim: pinned, analysisVersion: ExposureAnalysis.currentVersion,
+                                             baseRender: Recipe.Render(settings: warm.settings(for: stock, aim: pinned), grain: .off))
             model.manualEdits[frame.url] = ManualEdit(adjustments: try ManualAdjustments(exposureEV: 0.25), baseline: baseline)
             model.bakeFrameAsStock(frame)
-            #expect(model.stockBuilder?.spec.frameLook?.labBalance == auto.settings(for: stock, level: pinned.level).labBalance)
+            #expect(model.stockBuilder?.spec.frameLook?.labBalance == warm.settings(for: stock).labBalance)
+            #expect(model.stockBuilder?.spec.frameLook?.manual.adjustments.exposureEV == 0.25)
         }
     }
 
@@ -267,7 +278,7 @@ import Testing
             #expect(builder.name == "Soft Stock")
             #expect(builder.spec.canisterColor == source.canisterColor)
             #expect(builder.spec.frameLook != nil)
-            #expect(builder.spec.frameLook?.labBalance == expected)
+            #expect(builder.spec.frameLook?.labBalance == .zero)
             #expect(try model.presetStore.loadAll().presets.map(\.id) == [source.id])
         }
     }
