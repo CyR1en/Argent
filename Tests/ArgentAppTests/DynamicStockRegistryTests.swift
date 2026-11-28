@@ -154,7 +154,7 @@ import Testing
             model.stockBuilder = nil
 
             let id = "user-preview-brightness"
-            func checkPreview(_ previewStock: Stock, recipe: CustomStockSpec, replacing: Bool) throws -> Stock {
+            @MainActor func checkPreview(_ previewStock: Stock, recipe: CustomStockSpec, replacing: Bool) throws -> Stock {
                 let preview = model.draftSettings(for: frame, stock: previewStock)
                 let compiled = try CustomStockCompiler.compile(recipe, id: id, name: "Baked", base: base)
                 let data = try JSONEncoder().encode(recipe)
@@ -232,7 +232,7 @@ import Testing
             model.reloadUserStocks()
             let index = try #require(model.films?.stocks.firstIndex { $0.id == id })
             let unaffected = try #require(model.films?.stocks.firstIndex { $0.id == "argent-neutral" })
-            func request(_ index: Int) -> FilmRequest {
+            @MainActor func request(_ index: Int) -> FilmRequest {
                 FilmRequest(frame: frame.url, stock: index, stockKey: model.filmStockKey(at: index),
                             settings: model.settings(for: frame, stock: index), space: model.output.space, pixelSize: 240)
             }
