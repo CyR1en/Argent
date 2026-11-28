@@ -53,10 +53,10 @@ import Testing
             try #require(state.page == .develop && state.actsOnFrames)
             try #require(model.selectedFrames.map(\.url) == [frames[1].url, frames[3].url])
 
-            ArgentCommands(model: model, state: state).showPresetLibrary()
+            model.showPresetLibrary(for: model.presetTargetFrames)
 
             let presentation = try #require(model.presetPresentation)
-            guard case .library(let selected) = presentation else {
+            guard case .library(let selected, _, _) = presentation else {
                 Issue.record("Expected the preset library")
                 return
             }

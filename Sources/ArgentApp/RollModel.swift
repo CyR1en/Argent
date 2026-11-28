@@ -77,7 +77,8 @@ final class RollModel {
     var importDirectory: URL?
     var isDropTargeted = false
     /// Index into `stockNames`, in library order; Portra 400 is the default.
-    var stockIndex = 0 { didSet { settingsChanged() } }
+    var stockIndex = 0 { didSet { if !isReindexingStocks { settingsChanged() } } }
+    @ObservationIgnored private var isReindexingStocks = false
     /// The roll's Rated at and Lab balance: box speed and Auto for a new roll, as its recipes
     /// left them for a roll developed before.
     var controls = RollControls() { didSet { settingsChanged() } }
@@ -162,6 +163,12 @@ final class RollModel {
     var isRestoringManual = false
     var isQuitting = false
     var presetPresentation: PresetPresentation?
+    let presetStore: PresetStore
+    var lookPresets: [UserPreset] = []
+    var presetDocumentImportError: String?
+    var presetSelectionAfterStockImport: UUID?
+    var stockImportSource: StockImportSource?
+    var stockBuilder: StockBuilderPresentation?
     /// Sparkle 2 over-the-air updater; inactive until `AppDelegate.attach(_:)` starts it in eligible builds.
     let updates = UpdateController()
     var editLineage = UUID().uuidString
@@ -316,7 +323,10 @@ final class RollModel {
     private(set) var isAskingToDevelop = false
     /// A modal sheet is up over the workspace (Quick Develop, the mask models' licence screen, or onboarding): keys and menus leave
     /// the roll and frame under it alone.
-    var isSheetShown: Bool { isAskingToDevelop || maskModels.isShown || onboarding.isPresented }
+    var isSheetShown: Bool {
+        isAskingToDevelop || maskModels.isShown || onboarding.isPresented || stockImportSource != nil || stockBuilder != nil
+            || presetPresentation != nil
+    }
     /// The launch sweep removing any orphaned `.install-*` folders beside the downloaded models, awaited before a download starts.
     @ObservationIgnored var maskModelStagingSweep: Task<Void, Never>?
     /// An in-flight Settings removal of downloaded mask models, awaited before a new download starts or on quit.
@@ -503,6 +513,7 @@ final class RollModel {
          flagStore: FlagStore = FlagStore(), recipeLibrary: URL = RecipeStore.defaultLibrary,
          previewCache: URL = LinearDiskCache.defaultFolder, digestsFile: URL? = SourceDigests.defaultFile,
          developMemory: DevelopMemorySettings = .shared,
+         presetStore: PresetStore = PresetStore(folder: PresetStore.defaultFolder),
          onboarding: OnboardingController = OnboardingController()) {
         self.bookmarks = bookmarks
         self.onboarding = onboarding
@@ -511,6 +522,7 @@ final class RollModel {
         self.flagStore = flagStore
         self.recipeLibrary = recipeLibrary
         self.developMemory = developMemory
+        self.presetStore = presetStore
         let directory = stocksDirectory ?? Self.stocksDirectory()
         let resolvedUserStocks = userStocksDirectory
             ?? (stocksDirectory == nil && !ProcessInfo.isRunningTests ? UserStockStore.defaultFolder : nil)
@@ -612,14 +624,21 @@ final class RollModel {
         userStocksDirectory.map { UserStockStore(folder: $0) }
     }
 
+    var installedStocks: [Stock] {
+        _ = stockVersion
+        return films?.stocks ?? []
+    }
+
     /// Reloads bundled and user stocks from disk, updating `films` in place without clearing decoded RAWs.
     /// Preserves the active stock selection by id, recovers automatically if a missing roll stock was reinstalled,
     /// and records `missingRollStockID` if the currently selected roll stock was removed.
     @discardableResult
     func reloadUserStocks() -> StockLibrary.LoadResult? {
         guard let directory = bundledStocksDirectory else { return nil }
-        let previousRollID = missingRollStockID ?? currentStock?.id
+        let previousActiveID = currentStock?.id
+        let previousRollID = missingRollStockID ?? previousActiveID
         let previousRollName = missingRollStockName ?? currentStock?.displayName
+        let previousDigests = Dictionary(uniqueKeysWithValues: zip(films?.stocks.map(\.id) ?? [], stockDigests))
         let library = StockLibrary.load(from: directory, userDirectory: userStocksDirectory,
                                         includeMonochrome: includeMonochromeStocks)
         for failure in library.failures {
@@ -630,21 +649,33 @@ final class RollModel {
         stockDigests = stocks.map(\.digest)
         stockNames = films?.stocks.map(\.displayName) ?? []
         stockAfterLines = films?.stocks.map(\.afterLine) ?? []
+        let nextIndex: Int
         if let previousRollID {
             if let index = films?.stocks.firstIndex(where: { $0.id == previousRollID }) {
-                stockIndex = index
+                nextIndex = index
                 missingRollStockID = nil
                 missingRollStockName = nil
             } else {
                 missingRollStockID = previousRollID
                 missingRollStockName = previousRollName
                 isMissingStockNoticeDismissed = false
-                stockIndex = films?.stocks.firstIndex(where: { $0.id == "argent-neutral" })
+                nextIndex = films?.stocks.firstIndex(where: { $0.id == "argent-neutral" })
                     ?? films?.stocks.firstIndex(where: { $0.id == "kodak-portra-400" })
                     ?? 0
             }
         } else {
-            stockIndex = min(stockIndex, max(0, stockNames.count - 1))
+            nextIndex = min(stockIndex, max(0, stockNames.count - 1))
+        }
+        if nextIndex != stockIndex {
+            isReindexingStocks = true
+            stockIndex = nextIndex
+            isReindexingStocks = false
+        }
+        let activeID = currentStock?.id
+        let nextDigests = Dictionary(uniqueKeysWithValues: zip(stocks.map(\.id), stockDigests))
+        let referencedIDs = Set(overrides.values.compactMap(\.stock)).union([previousRollID, activeID].compactMap { $0 })
+        if previousActiveID != activeID || referencedIDs.contains(where: { previousDigests[$0] != nextDigests[$0] }) {
+            settingsChanged()
         }
         stockVersion &+= 1
         return library
@@ -720,7 +751,7 @@ final class RollModel {
 
     /// The stock the dock, the stock panel and the Stock menu show: the open frame's, else the roll's.
     var shownStockIndex: Int { shownFrame.map(stockIndex(for:)) ?? stockIndex }
-    var shownStock: Stock? { films?.stocks[safe: shownStockIndex] }
+    var shownStock: Stock? { installedStocks[safe: shownStockIndex] }
     var shownStockName: String? { stockNames[safe: shownStockIndex] }
 
     /// The stock `frame` develops through, in library order: its own, or the roll's.
@@ -1397,7 +1428,10 @@ final class RollModel {
         developedFrames = [:]
         developOutcomes = [:]
         quickDevelop = nil
-        presetPresentation = nil
+        switch presetPresentation {
+        case .save, .library: presetPresentation = nil
+        case .builder, nil: break
+        }
         areIssuesDismissed = false
         isIssueDetailsShown = false
         isFrameOpen = false
@@ -1434,10 +1468,11 @@ final class RollModel {
     }
 
     /// A roll is a folder or a card; loose files are refused rather than guessed at, because
-    /// the sandbox grants the files and not the folder around them. Returns whether a folder
-    /// was taken.
+    /// the sandbox grants the files and not the folder around them. Look and stock documents
+    /// are imported instead. Returns whether an input was taken.
     @discardableResult
     func open(_ urls: [URL]) -> Bool {
+        if let handled = openStockOrPresets(urls) { return handled }
         guard let folder = urls.first(where: { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true })
         else {
             closeImport()
@@ -1446,6 +1481,15 @@ final class RollModel {
         }
         Task { await open(folder) }
         return true
+    }
+
+    func openStockOrPresets(_ urls: [URL]) -> Bool? {
+        let source = urls.lazy.compactMap(StockImportSource.init(url:)).first
+        let presets = urls.filter(isPresetFile)
+        guard source != nil || !presets.isEmpty else { return nil }
+        let openedStock = source.map { presentStockImport($0) } ?? false
+        let importedPresets = openPresets(presets)
+        return importedPresets || openedStock
     }
 
     func canChangeSize(by delta: Int) -> Bool {
@@ -1510,6 +1554,7 @@ final class RollModel {
     var menuState: MenuState {
         let open = shownFrame, selected = selectionFlag
         let developing = isDeveloping
+        let canManageStocks = canShowStockBuilder
         return MenuState(hasRoll: roll != nil, openFrame: open, rollUsesOnlyMonochrome: rollUsesOnlyMonochrome,
                          frameUsesMonochrome: shownStock?.monochrome != nil, frameIsOverridden: open.map(isOverridden) ?? false,
                          canResetManual: open.map(canResetManual) == true,
@@ -1545,6 +1590,13 @@ final class RollModel {
                          moveTargets: moveTargets, isAskingToDevelop: isAskingToDevelop,
                          isShowingMaskModels: maskModels.isShown,
                          isShowingOnboarding: onboarding.isPresented,
+                         isShowingStockImport: stockImportSource != nil,
+                         isShowingStockBuilder: stockBuilder != nil,
+                         isShowingPresetSheet: presetPresentation != nil,
+                         canShowPresetLibrary: canShowPresetLibrary,
+                         canImportStock: canManageStocks,
+                         canEditStock: canManageStocks && shownStock?.isUserStock == true && shownStock?.hasSpec == true,
+                         canExportStock: canManageStocks && shownStock?.isUserStock == true,
                          canCheckForUpdates: updates.canCheckForUpdates)
     }
 

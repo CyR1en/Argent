@@ -34,6 +34,8 @@ enum ShaderSource {
         float silverR;
         float silverG;
         float silverB;
+        float4 domainMin;
+        float4 domainMax;
     };
 
     struct PrintParams {
@@ -61,6 +63,9 @@ enum ShaderSource {
         float scalingAmount;
         uint  scalingRadius;
         float silverContrast;
+        uint monochromeGrain;
+        float4 domainMin;
+        float4 domainMax;
     };
 
     // ManualRenderSettings 2026-10-09-1, 2026-10-29-1 and 2026-11-06-1. The block mirrors
@@ -258,18 +263,23 @@ enum ShaderSource {
     // 1 = logMax stops above. Matches LogEncoding in LUT3D.swift. exposureStops
     // shifts the negative's exposure before encoding, which is how Rated at arrives.
     static inline float3 encode_log(float3 linear, constant LUTParams &p) {
+        float floor = min(1e-6f, p.midGray * exp2(p.logMin));
         if (p.silverR > 0.0f) {
-            float gray = max(dot(compress_scene_gamut(linear), float3(p.silverR, p.silverG, p.silverB)), 1e-6f);
+            float gray = max(dot(compress_scene_gamut(linear), float3(p.silverR, p.silverG, p.silverB)), floor);
             float stops = log2(gray / p.midGray) + p.exposureStops;
             return float3(saturate((stops - p.logMin) / (p.logMax - p.logMin)));
         }
-        float3 v = max(compress_scene_gamut(linear), float3(1e-6f));
+        float3 v = max(compress_scene_gamut(linear), float3(floor));
         float3 stops = log2(v / p.midGray) + p.exposureStops;
         return saturate((stops - p.logMin) / (p.logMax - p.logMin));
     }
 
     static inline float3 fetch(texture3d<half, access::read> lut, uint x, uint y, uint z) {
         return float3(lut.read(uint3(x, y, z)).rgb);
+    }
+
+    static inline float3 unit_lut_domain(float3 input, float3 lower, float3 upper) {
+        return (clamp(input, lower, upper) - lower) / (upper - lower);
     }
 
     // Tetrahedral interpolation: four fetches per pixel and no hue skew on the
@@ -327,6 +337,7 @@ enum ShaderSource {
         float2 uv = (float2(gid) + 0.5f) / float2(outTexture.get_width(), outTexture.get_height());
         half4 pixel = inTexture.read(gid);
         float3 encoded = encode_log(scene_at(float3(pixel.rgb), \(sceneArguments)), params);
+        encoded = unit_lut_domain(encoded, params.domainMin.xyz, params.domainMax.xyz);
         float3 rgb = sample_tetrahedral(lut, encoded, params.lutSize);
         outTexture.write(half4(half3(rgb), pixel.a), gid);
     }
@@ -360,16 +371,20 @@ enum ShaderSource {
                                   float(sigmas.read(uint2(index.b, 0)).b));
             if (params.silverContrast > 0.0f) {
                 amounts.r += (a.r + b.r) * 0.70710678f * sigma.r * params.grainScale;
+            } else if (params.monochromeGrain != 0u) {
+                amounts += (a.r + b.r) * 0.70710678f * sigma * params.grainScale;
             } else {
                 amounts += (a + b) * 0.70710678f * sigma * params.grainScale;
             }
         }
         if (params.silverContrast > 0.0f) {
             float silver = (amounts.r + params.offsetR - 0.5f) * params.silverContrast + 0.5f;
-            return sample_tetrahedral(lut, float3(saturate(silver), 0.0f, 0.0f), params.lutSize);
+            float3 density = unit_lut_domain(float3(saturate(silver), 0.0f, 0.0f), params.domainMin.xyz, params.domainMax.xyz);
+            return sample_tetrahedral(lut, density, params.lutSize);
         }
         float3 offset = float3(params.offsetR, params.offsetG, params.offsetB);
         float3 density = saturate(amounts + offset);
+        density = unit_lut_domain(density, params.domainMin.xyz, params.domainMax.xyz);
         return sample_tetrahedral(lut, density, params.lutSize);
     }
 
@@ -569,6 +584,7 @@ enum ShaderSource {
         half4 pixel = inTexture.read(gid);
         float3 linear = scene_at(float3(pixel.rgb), \(sceneArguments)) + halation.sample(field, uv).rgb;
         float3 encoded = encode_log(linear, params);
+        encoded = unit_lut_domain(encoded, params.domainMin.xyz, params.domainMax.xyz);
         float3 rgb = sample_tetrahedral(lut, encoded, params.lutSize);
         outTexture.write(half4(half3(rgb), pixel.a), gid);
     }
