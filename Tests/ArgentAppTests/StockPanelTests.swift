@@ -62,6 +62,12 @@ import Testing
         #expect(StockCharacter.line(for: "kodak-portra-400") == "warm neutral skin, soft highlight roll-off")
         #expect(StockCharacter.sentence(for: "unknown-stock") == nil)
         #expect(StockCharacter.sentence(for: nil) == nil)
+        #expect(StockCharacter.sentence(forStock: nil) == nil)
+
+        let custom = Stock(id: "custom", displayName: "Custom", status: "synthetic",
+                           boxSpeed: 400, densityRange: 1, negative: .identity(), print: .identity(),
+                           characterLine: "warm amber tones")
+        #expect(StockCharacter.sentence(forStock: custom) == "Warm amber tones")
     }
 
     @Test func theStockChooserSharesItsNumberKeysWithTheMenu() {
