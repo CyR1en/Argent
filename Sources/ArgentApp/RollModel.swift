@@ -1486,25 +1486,39 @@ final class RollModel {
 
     /// A roll is a folder or a card; loose files are refused rather than guessed at, because
     /// the sandbox grants the files and not the folder around them. Look and stock documents
-    /// are imported instead. Returns whether an input was taken.
+    /// can be imported in the same batch. Returns whether an input was taken.
     @discardableResult
-    func open(_ urls: [URL]) -> Bool {
-        if let handled = openStockOrPresets(urls) { return handled }
-        guard let folder = urls.first(where: { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true })
-        else {
-            closeImport()
-            message = "Drop a folder or a card, not single files"
-            return false
+    func open(_ urls: [URL], requiresDocument: Bool = false) -> Bool {
+        var folder: URL?
+        var stock: StockImportSource?
+        var presets: [URL] = []
+        for url in urls {
+            if isPresetFile(url) {
+                presets.append(url)
+            } else if let source = StockImportSource(url: url) {
+                if stock == nil { stock = source }
+            } else if folder == nil, (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
+                folder = url
+            }
         }
-        Task { await open(folder) }
-        return true
+        let hasDocuments = stock != nil || !presets.isEmpty
+        if requiresDocument, !hasDocuments { return false }
+        if let folder {
+            Task {
+                await open(folder)
+                openDocuments(stock: stock, presets: presets)
+            }
+            return true
+        }
+        if hasDocuments { return openDocuments(stock: stock, presets: presets) }
+        closeImport()
+        message = "Drop a folder or a card, not single files"
+        return false
     }
 
-    func openStockOrPresets(_ urls: [URL]) -> Bool? {
-        let source = urls.lazy.compactMap(StockImportSource.init(url:)).first
-        let presets = urls.filter(isPresetFile)
-        guard source != nil || !presets.isEmpty else { return nil }
-        let openedStock = source.map { presentStockImport($0) } ?? false
+    @discardableResult
+    private func openDocuments(stock: StockImportSource?, presets: [URL]) -> Bool {
+        let openedStock = stock.map { presentStockImport($0) } ?? false
         let importedPresets = openPresets(presets)
         return importedPresets || openedStock
     }

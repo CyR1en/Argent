@@ -1,6 +1,7 @@
 import ArgentCore
 import ArgentRoll
 import Foundation
+import Observation
 import Testing
 @testable import ArgentApp
 
@@ -441,6 +442,54 @@ import Testing
                 }
                 #expect(targets == (page == .roll ? [frame] : []))
                 model.presetPresentation = nil
+            }
+        }
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: [(false, false), (true, false), (false, true)])
+    func openingRollWithStockOrPresetHandlesBoth(isPreset: Bool, isEmptyRoll: Bool) async throws {
+        try await AutoDecisionStateTests.withRoll { fixture in
+            let model = Self.makeModel(fixture: fixture, userStocks: fixture.folder.appendingPathComponent("UserStocks"))
+            let preset = UserPreset(name: "Soft")
+            let document: URL
+            if isPreset {
+                let source = PresetStore(folder: fixture.folder.appendingPathComponent("Shared Presets"))
+                document = try source.save(preset)
+            } else {
+                document = fixture.folder.appendingPathComponent("Look.cube")
+            }
+
+            let folder = isEmptyRoll ? fixture.folder.appendingPathComponent("Empty", isDirectory: true) : fixture.roll
+            if isEmptyRoll { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false) }
+            #expect(model.open([document, folder]))
+            let (presented, signal) = AsyncStream<Void>.makeStream()
+            let isPresented = withObservationTracking {
+                isPreset ? model.presetPresentation != nil : model.stockImportSource != nil
+            } onChange: {
+                signal.finish()
+            }
+            if !isPresented {
+                for await _ in presented {}
+            }
+
+            if isEmptyRoll {
+                #expect(model.roll == nil)
+                #expect(model.message == "No ARW files in Empty")
+                #expect(model.stockImportSource?.url == document)
+                return
+            }
+            let roll = try #require(model.roll)
+            #expect(roll.folder == folder)
+            #expect(roll.frames.count == AutoDecisionStateTests.names.count)
+            if isPreset {
+                guard case .library(let targets, let selection, _) = model.presetPresentation else {
+                    Issue.record("Opening the roll should show the imported preset.")
+                    return
+                }
+                #expect(targets == Array(roll.frames.prefix(1)))
+                #expect(selection == preset.id)
+            } else {
+                #expect(model.stockImportSource?.url == document)
             }
         }
     }
