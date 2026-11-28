@@ -1428,6 +1428,10 @@ final class RollModel {
         developedFrames = [:]
         developOutcomes = [:]
         quickDevelop = nil
+        switch presetPresentation {
+        case .save, .library: presetPresentation = nil
+        case .builder, nil: break
+        }
         areIssuesDismissed = false
         isIssueDetailsShown = false
         isFrameOpen = false

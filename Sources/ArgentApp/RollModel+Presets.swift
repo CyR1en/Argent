@@ -37,7 +37,8 @@ extension RollModel {
     var canShowPresetLibrary: Bool { !isSheetShown && !isQuitting }
 
     var presetTargetFrames: [Frame] {
-        workspacePage == .roll ? selectedFrames : []
+        let page = workspacePage
+        return page == .roll || page == .develop ? selectedFrames : []
     }
 
     func reloadLookPresets() {
