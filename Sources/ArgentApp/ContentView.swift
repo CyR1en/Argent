@@ -100,6 +100,18 @@ struct ContentView: View {
             }
         }
         .fileDialogDefaultDirectory(model.importDirectory)
+        .sheet(item: $model.presetPresentation) { presentation in
+            let store = PresetStore(folder: PresetStore.defaultFolder)
+            switch presentation {
+            case .save(let frame): SavePresetSheet(model: model, frame: frame, store: store)
+            case .library(let frames): PresetLibrarySheet(model: model, frames: frames, store: store)
+            }
+        }
+        .sheet(item: $model.stockImportSource) { source in
+            if let store = model.userStockStore {
+                ImportStockSheet(model: model, source: source, store: store, frame: model.shownFrame ?? model.selectedFrame)
+            }
+        }
     }
 
     /// The Develop page's panel shows with its page.

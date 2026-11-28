@@ -113,6 +113,8 @@ struct MenuState: Equatable {
     var hasRoll = false
     /// The frame the frame view shows, while it is open.
     var openFrame: Frame?
+    var rollUsesOnlyMonochrome = false
+    var frameUsesMonochrome = false
     var frameIsOverridden = false
     var canResetManual = false
     var canSetDistortion = false
@@ -200,12 +202,17 @@ struct MenuState: Equatable {
     var isShowingMaskModels = false
     /// First-launch onboarding is up over the workspace (`OnboardingController.isPresented`).
     var isShowingOnboarding = false
+    var isShowingStockImport = false
+    var canImportStock = false
+    var canExportStock = false
     /// Any modal sheet or overlay is up over the workspace.
-    var isSheetShown: Bool { isAskingToDevelop || isShowingMaskModels || isShowingOnboarding }
+    var isSheetShown: Bool { isAskingToDevelop || isShowingMaskModels || isShowingOnboarding || isShowingStockImport }
     /// Argent > Check for Updates…: Sparkle updater started and is idle enough to check now.
     var canCheckForUpdates = false
     /// The commands for the roll, its frames and the selection act: on the roll's page, with no dialog over it.
     var actsOnRoll: Bool { page == .roll && !isSheetShown }
+    var canSetRollLabBalance: Bool { actsOnRoll && !rollUsesOnlyMonochrome }
+    var canSetFrameLabBalance: Bool { actsOnRoll && openFrame != nil && !frameUsesMonochrome }
     /// As `showsFrames`, with no dialog over the roll.
     var actsOnFrames: Bool { showsFrames && !isSheetShown }
 
@@ -335,6 +342,14 @@ struct ArgentCommands: Commands {
                 .disabled(!state.canPasteToShown || !state.actsOnRoll)
         }
         CommandMenu("Stock") {
+            Button("Import LUT or Stock…") {
+                openWindow(id: "main")
+                model.chooseStockImport()
+            }
+            .disabled(!state.canImportStock)
+            Button("Export Current Custom Stock…") { model.chooseStockExport() }
+                .disabled(!state.canExportStock)
+            Divider()
             Toggle("Stock Panel", isOn: Binding(get: { model.isStockPanelShown && model.workspacePage == .roll },
                                                 set: { if $0 != (model.isStockPanelShown && model.workspacePage == .roll) { model.toggleStockPanel() } }))
                 .keyboardShortcut("k", modifiers: [.command, .shift])
@@ -368,7 +383,7 @@ struct ArgentCommands: Commands {
             Picker("Lab Balance", selection: Binding(get: { model.controls.labBalance }, set: { model.controls.labBalance = $0 })) {
                 labBalanceItems
             }
-            .disabled(!state.actsOnRoll)
+            .disabled(!state.canSetRollLabBalance)
             // Every frame's and develop's, as in the stock panel, the sheet's dock and the Develop page.
             Picker("Grain", selection: Binding(get: { model.output.grain }, set: { model.output.grain = $0 })) {
                 ForEach(OutputSettings.Grain.allCases, id: \.self) { Text($0.title).tag($0) }
@@ -401,6 +416,13 @@ struct ArgentCommands: Commands {
                 .keyboardShortcut(.upArrow, modifiers: .command)
                 .disabled(state.openFrame == nil || !state.actsOnRoll)
             Divider()
+            Button("Save Look as Preset…") {
+                if let frame = model.selectedFrame { model.showSavePreset(from: frame) }
+            }
+            .disabled(!state.actsOnRoll || state.isSeveralSelected || model.selectedFrame.map(model.canSavePreset) != true)
+            Button("Look Presets…") { model.showPresetLibrary(for: state.actsOnRoll ? model.selectedFrames : []) }
+                .disabled(state.isShowingOnboarding)
+            Divider()
             // One item whose title follows the frame, on the sheet and in the frame view. Plain F, as the
             // number keys switch stocks: a focused text field takes the key first, and so does the
             // curve graph, which keeps F as it keeps its own keys (CurveGraphView.keyDown). A key held
@@ -423,7 +445,7 @@ struct ArgentCommands: Commands {
                                                      set: { value in model.shownFrame.map { model.setLabBalance(value, for: $0) } })) {
                 labBalanceItems
             }
-            .disabled(state.openFrame == nil || !state.actsOnRoll)
+            .disabled(!state.canSetFrameLabBalance)
             Button("Reset to Current Auto") { model.shownFrame.map { model.resetManualAdjustments(for: $0) } }
                 .disabled(!state.canResetManual || !state.actsOnRoll)
             // The frame as shot, with none of Auto's corrections (docs/manual-development.md, "Starting

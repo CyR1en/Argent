@@ -341,6 +341,24 @@ class TestCommandLine:
             assert len(captured.err.splitlines()) == 1
             assert captured.err.startswith(f"error: cannot read profile {path}:")
 
+    @pytest.mark.parametrize("stock_id", [["synthetic-v0"], 7, None], ids=["array", "integer", "null"])
+    @pytest.mark.parametrize("command", ["check", "bake"])
+    def test_invalid_primary_stock_id_fails_cleanly(self, tmp_path, capsys, stock_id, command):
+        path = tmp_path / "invalid.json"
+        path.write_text(json.dumps(dict(synthetic.profile_dict(), id=stock_id)))
+        out = tmp_path / "baked"
+        args = [command, "--profile", str(path)]
+        if command == "bake":
+            args += ["--size", "2", "--out", str(out)]
+
+        assert main(args) == 2
+
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert len(captured.err.splitlines()) == 1
+        assert captured.err.startswith(f"error: profile {path}: id must be")
+        assert not (out / "stock.json").exists()
+
     @pytest.mark.parametrize("document", [b"[]", b"null", b"\xff\xfe{", b"{"])
     def test_bake_all_continues_after_invalid_profile_document(self, tmp_path, capsys, monkeypatch, document):
         import argent_bake.__main__ as cli
@@ -363,6 +381,25 @@ class TestCommandLine:
         assert (out / "synthetic-v0" / "stock.json").is_file()
         assert (out / "synthetic-v0" / "print.lut3d").is_file()
 
+    def test_bake_all_continues_after_invalid_primary_stock_id(self, tmp_path, capsys, monkeypatch):
+        import argent_bake.__main__ as cli
+
+        stocks = tmp_path / "stocks"
+        stocks.mkdir()
+        invalid = stocks / "a-invalid.json"
+        invalid.write_text(json.dumps(dict(synthetic.profile_dict(), id=["synthetic-v0"])))
+        (stocks / "z-valid.json").write_text(json.dumps(synthetic.profile_dict()))
+        monkeypatch.setattr(cli, "STOCKS_DIR", stocks)
+        out = tmp_path / "baked"
+
+        assert main(["bake", "--all", "--size", "2", "--out", str(out)]) == 2
+
+        captured = capsys.readouterr()
+        assert len(captured.err.splitlines()) == 1
+        assert captured.err.startswith(f"error: profile {invalid}: id must be")
+        manifests = {path.parent.name for path in out.glob("*/stock.json")}
+        assert manifests == {"argent-neutral", "synthetic-v0"}
+
     def test_bake_reports_working_directory_output_cleanly(self, tmp_path, capsys, monkeypatch):
         monkeypatch.chdir(tmp_path)
 
@@ -374,6 +411,61 @@ class TestCommandLine:
             f"error: refusing to rebake {tmp_path.resolve()}: it is the current working directory or contains it\n"
         )
         assert not list(tmp_path.iterdir())
+
+    @pytest.mark.parametrize("source", ["--synthetic", "--neutral", "--all"])
+    def test_bake_reports_file_as_output_cleanly(self, tmp_path, capsys, source):
+        out = tmp_path / "blocked"
+        out.write_text("keep me")
+
+        assert main(["bake", source, "--size", "2", "--out", str(out)]) == 2
+
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert "Traceback" not in captured.err
+        assert len(captured.err.splitlines()) == 1
+        assert captured.err.startswith("error:")
+        assert str(out) in captured.err
+        assert out.read_text() == "keep me"
+        assert list(tmp_path.iterdir()) == [out]
+
+    @pytest.mark.parametrize("source", ["--synthetic", "--neutral", "--all"])
+    def test_bake_reports_output_symlink_loop_cleanly(self, tmp_path, capsys, source):
+        out = tmp_path / "loop"
+        out.symlink_to(out.name)
+
+        assert main(["bake", source, "--size", "2", "--out", str(out)]) == 2
+
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert "Traceback" not in captured.err
+        assert len(captured.err.splitlines()) == 1
+        assert captured.err.startswith("error:")
+        assert str(out) in captured.err
+        assert out.readlink() == Path(out.name)
+        assert list(tmp_path.iterdir()) == [out]
+
+    def test_bake_all_continues_after_blocked_stock_output(self, tmp_path, capsys, monkeypatch):
+        import argent_bake.__main__ as cli
+
+        stocks = tmp_path / "stocks"
+        stocks.mkdir()
+        (stocks / "synthetic.json").write_text(json.dumps(synthetic.profile_dict()))
+        monkeypatch.setattr(cli, "STOCKS_DIR", stocks)
+        out = tmp_path / "baked"
+        out.mkdir()
+        blocked = out / "argent-neutral"
+        blocked.write_text("keep me")
+
+        assert main(["bake", "--all", "--size", "2", "--out", str(out)]) == 2
+
+        captured = capsys.readouterr()
+        assert "Traceback" not in captured.out + captured.err
+        assert len(captured.err.splitlines()) == 1
+        assert captured.err.startswith("error:")
+        assert str(blocked) in captured.err
+        assert blocked.read_text() == "keep me"
+        assert (out / "synthetic-v0" / "stock.json").is_file()
+        assert sorted(p.name for p in out.iterdir()) == ["argent-neutral", "synthetic-v0"]
 
     def test_bake_synthetic(self, tmp_path, capsys):
         assert main(["bake", "--synthetic", "--size", "9", "--out", str(tmp_path / "s")]) == 0
