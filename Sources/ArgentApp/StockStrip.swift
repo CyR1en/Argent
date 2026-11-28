@@ -310,7 +310,7 @@ private struct StockSample: View {
         .accessibilityHint([
             isRollsOwn && !current ? "Makes this frame follow the roll's stock again." : "Develops \(scope) through \(name).",
             key.map { "Key \($0)." },
-            current ? StockCharacter.sentence(for: model.shownStock) : nil,
+            current ? StockCharacter.sentence(forStock: model.shownStock) : nil,
             stock.afterLine
         ].compactMap { $0 }.joined(separator: " "))
         .accessibilityAddTraits(current ? .isSelected : [])
@@ -373,7 +373,7 @@ enum StockCharacter {
 
     /// The current stock's description in the command bar, starting with a capital: "Warm
     /// neutral skin, soft highlight roll-off".
-    static func sentence(for stock: Stock?) -> String? {
+    static func sentence(forStock stock: Stock?) -> String? {
         guard let line = line(for: stock), let first = line.first else { return nil }
         return first.uppercased() + line.dropFirst()
     }
