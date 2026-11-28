@@ -494,6 +494,44 @@ import Testing
         }
     }
 
+    @Test(.timeLimit(.minutes(1)))
+    func supersededRollOpenDoesNotImportItsPreset() async throws {
+        try await AutoDecisionStateTests.withRoll { fixture in
+            let model = Self.makeModel(fixture: fixture, userStocks: fixture.folder.appendingPathComponent("UserStocks"))
+            let source = PresetStore(folder: fixture.folder.appendingPathComponent("Shared Presets"))
+            let preset = UserPreset(name: "Superseded Preset")
+            let document = try source.save(preset)
+            let newer = fixture.folder.appendingPathComponent("Newer Roll", isDirectory: true)
+            try FileManager.default.copyItem(at: fixture.roll, to: newer)
+
+            let release = AsyncStream<Void>.makeStream()
+            let cancelled = AsyncStream<Void>.makeStream()
+            defer { release.continuation.finish() }
+            let developWork = Task {
+                for await _ in release.stream { }
+            }
+            model.developTask = Task {
+                await withTaskCancellationHandler {
+                    await developWork.value
+                } onCancel: {
+                    cancelled.continuation.finish()
+                }
+            }
+            let olderOpen = Task { await model.open(fixture.roll, presets: [document]) }
+            for await _ in cancelled.stream { }
+            model.developTask = nil
+            await model.open(newer)
+            #expect(model.roll?.folder == newer)
+            #expect(model.presetTargetFrames.first?.url.deletingLastPathComponent().canonicalPath == newer.canonicalPath)
+
+            release.continuation.finish()
+            await olderOpen.value
+            #expect(model.roll?.folder == newer)
+            #expect(model.presetPresentation == nil)
+            #expect(!model.lookPresets.contains { $0.id == preset.id })
+        }
+    }
+
     @Test func mixedStockDropKeepsRejectedPresetErrorOnTheStockSheet() async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             let model = Self.makeModel(fixture: fixture, userStocks: fixture.folder.appendingPathComponent("UserStocks"))

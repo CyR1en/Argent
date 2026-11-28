@@ -1297,11 +1297,16 @@ final class RollModel {
     /// first. No raw is read whole here: a recipe's measurement comes back only for a raw whose
     /// version `SourceDigests` already knows to be the recipe's, and the other frames are measured
     /// again from their decodes.
-    func open(_ folder: URL) async {
+    func open(_ folder: URL, stock: StockImportSource? = nil, presets: [URL] = []) async {
         closeImport()
         let request = OpenRequest()
         opening?.supersede()
         opening = request
+        defer {
+            if stock != nil || !presets.isEmpty, !request.isSuperseded {
+                openDocuments(stock: stock, presets: presets)
+            }
+        }
         isScanning = true
         message = nil
         let accessing = folder.startAccessingSecurityScopedResource()
@@ -1504,10 +1509,7 @@ final class RollModel {
         let hasDocuments = stock != nil || !presets.isEmpty
         if requiresDocument, !hasDocuments { return false }
         if let folder {
-            Task {
-                await open(folder)
-                openDocuments(stock: stock, presets: presets)
-            }
+            Task { await open(folder, stock: stock, presets: presets) }
             return true
         }
         if hasDocuments { return openDocuments(stock: stock, presets: presets) }
