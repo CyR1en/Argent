@@ -494,13 +494,22 @@ import Testing
         }
     }
 
+    private final class BatchOpenLifetime: Sendable {
+        @TaskLocal static var current: BatchOpenLifetime?
+        private let completion: AsyncStream<Void>.Continuation
+
+        init(_ completion: AsyncStream<Void>.Continuation) { self.completion = completion }
+
+        deinit { completion.finish() }
+    }
+
     @Test(.timeLimit(.minutes(1)))
     func supersededRollOpenDoesNotImportItsPreset() async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             let model = Self.makeModel(fixture: fixture, userStocks: fixture.folder.appendingPathComponent("UserStocks"))
             let source = PresetStore(folder: fixture.folder.appendingPathComponent("Shared Presets"))
             let preset = UserPreset(name: "Superseded Preset")
-            let document = try source.save(preset)
+            let presetURL = try source.save(preset)
             let newer = fixture.folder.appendingPathComponent("Newer Roll", isDirectory: true)
             try FileManager.default.copyItem(at: fixture.roll, to: newer)
 
@@ -517,7 +526,11 @@ import Testing
                     cancelled.continuation.finish()
                 }
             }
-            let olderOpen = Task { await model.open(fixture.roll, presets: [document]) }
+            let olderOpen = AsyncStream<Void>.makeStream()
+            // The batch task inherits this value and releases it when it finishes.
+            try BatchOpenLifetime.$current.withValue(BatchOpenLifetime(olderOpen.continuation)) {
+                try #require(model.open([presetURL, fixture.roll]))
+            }
             for await _ in cancelled.stream { }
             model.developTask = nil
             await model.open(newer)
@@ -525,7 +538,7 @@ import Testing
             #expect(model.presetTargetFrames.first?.url.deletingLastPathComponent().canonicalPath == newer.canonicalPath)
 
             release.continuation.finish()
-            await olderOpen.value
+            for await _ in olderOpen.stream { }
             #expect(model.roll?.folder == newer)
             #expect(model.presetPresentation == nil)
             #expect(!model.lookPresets.contains { $0.id == preset.id })
