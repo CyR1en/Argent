@@ -94,8 +94,8 @@ struct StockBuilderSheet: View {
                           controls: frame.map { model.controls(for: $0) }, manual: frame.flatMap { model.manualEdits[$0.url] })
     }
 
-    nonisolated static func compilePreview(_ recipe: CustomStockSpec, id: String, base: Stock?) throws -> Stock {
-        try CustomStockCompiler.compile(recipe, id: id, name: "Stock Builder Preview", base: base,
+    nonisolated static func compilePreview(_ recipe: CustomStockSpec, draftID: UUID, base: Stock?) throws -> Stock {
+        try CustomStockCompiler.compile(recipe, id: "preview-\(draftID.uuidString)", name: "Stock Builder Preview", base: base,
                                         size: recipe.frameLook == nil ? CustomStockCompiler.previewSize : CustomStockCompiler.saveSize)
     }
 
@@ -291,17 +291,17 @@ struct StockBuilderSheet: View {
     private func renderAfter(_ recipe: CustomStockSpec, in space: OutputSpace) async {
         guard let frame = presentation.frame, let films = model.films else { return }
         let base = self.base
-        let id = presentation.stockID ?? "user-builder-preview"
+        let draftID = presentation.id
         do {
             try await Task.sleep(for: .milliseconds(75))
             let compile = Task.detached(priority: .userInitiated) {
-                try Self.compilePreview(recipe, id: id, base: base)
+                try Self.compilePreview(recipe, draftID: draftID, base: base)
             }
             let stock = try await withTaskCancellationHandler { try await compile.value } onCancel: { compile.cancel() }
             try Task.checkCancellation()
             let settings: DevelopSettings
             if recipe.frameLook != nil {
-                settings = model.settings(for: frame, stock: stock)
+                settings = model.draftSettings(for: frame, stock: stock)
             } else {
                 let geometry = ManualAdjustments.identity.settingLens(model.lensSettings(for: frame))
                 settings = DevelopSettings(grain: stock.grain == nil ? 0 : 1, grainSeed: frame.grainSeed,

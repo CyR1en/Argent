@@ -1048,14 +1048,16 @@ final class RollModel {
 
     private func settings(for frame: Frame, stock: Int, manual: ManualEdit?) -> DevelopSettings {
         guard let films, films.stocks.indices.contains(stock) else { return DevelopSettings() }
-        return settings(for: frame, stock: films.stocks[stock], digest: stockDigests[stock], manual: manual)
+        return settings(for: frame, stock: films.stocks[stock], digest: stockDigests[stock], manual: manual,
+                        recordedRender: manualRecipes[frame.url]?.render)
     }
 
-    func settings(for frame: Frame, stock: Stock) -> DevelopSettings {
-        settings(for: frame, stock: stock, digest: stock.digest, manual: manualEdits[frame.url])
+    func draftSettings(for frame: Frame, stock: Stock) -> DevelopSettings {
+        settings(for: frame, stock: stock, digest: stock.digest, manual: manualEdits[frame.url], recordedRender: nil)
     }
 
-    private func settings(for frame: Frame, stock: Stock, digest: String, manual: ManualEdit?) -> DevelopSettings {
+    private func settings(for frame: Frame, stock: Stock, digest: String, manual: ManualEdit?,
+                          recordedRender: Recipe.Render?) -> DevelopSettings {
         do {
             return try DevelopmentResolver.resolve(stock: stock, stockDigest: digest,
                 controls: controls(for: frame), aim: printAim(for: frame), manual: Self.printable(manual),
@@ -1064,7 +1066,7 @@ final class RollModel {
         } catch {
             // Keep the last recorded rendering available while the inspector asks for an
             // explicit baseline update. Export rejects this unresolved recipe.
-            if let render = manualRecipes[frame.url]?.render { return render.settings }
+            if let recordedRender { return recordedRender.settings }
         }
         var settings = controls(for: frame).settings(for: stock, aim: printAim(for: frame))
         settings.grain = grain(for: frame).amount

@@ -137,6 +137,7 @@ import Testing
             let store = try #require(model.userStockStore)
             let aim = PrintAim(level: 1)
             model.controls.labBalance = .neutral
+            model.controls.ratedAt = .oneStopOver
             model.printAims[frame.url] = aim
             model.manualLoaded.insert(frame.url)
             let controls = model.controls(for: frame)
@@ -145,15 +146,16 @@ import Testing
                                              controls: controls, aim: aim, analysisVersion: ExposureAnalysis.currentVersion,
                                              baseRender: Recipe.Render(settings: controls.settings(for: base, aim: aim), grain: .off))
             model.manualEdits[frame.url] = ManualEdit(adjustments: try ManualAdjustments(exposureEV: 2), baseline: baseline)
+            let source = model.settings(for: frame, stock: model.stockIndex(for: frame))
             model.bakeFrameAsStock(frame)
             let fresh = try #require(model.stockBuilder)
             #expect(fresh.spec.frameLook?.manual.adjustments.exposureEV == 2)
+            #expect(fresh.spec.frameLook?.ratedAt == source.ratedAt)
             model.stockBuilder = nil
 
             let id = "user-preview-brightness"
-            func checkPreview(_ recipe: CustomStockSpec, replacing: Bool) throws -> Stock {
-                let previewStock = try StockBuilderSheet.compilePreview(recipe, id: id, base: base)
-                let preview = model.settings(for: frame, stock: previewStock)
+            func checkPreview(_ previewStock: Stock, recipe: CustomStockSpec, replacing: Bool) throws -> Stock {
+                let preview = model.draftSettings(for: frame, stock: previewStock)
                 let compiled = try CustomStockCompiler.compile(recipe, id: id, name: "Baked", base: base)
                 let data = try JSONEncoder().encode(recipe)
                 if replacing { try store.save(compiled, specData: data) }
@@ -170,14 +172,48 @@ import Testing
                 return appliedStock
             }
 
-            let saved = try checkPreview(fresh.spec, replacing: false)
+            let freshDraft = try StockBuilderSheet.compilePreview(fresh.spec, draftID: fresh.id, base: base)
+            let freshSettings = model.draftSettings(for: frame, stock: freshDraft)
+            let sourceGain = source.manual.adjustments.exposureEV + source.exposureStops(boxSpeed: base.boxSpeed)
+            let draftGain = freshSettings.manual.adjustments.exposureEV + freshSettings.exposureStops(boxSpeed: freshDraft.boxSpeed)
+            #expect(sourceGain == 3)
+            #expect(draftGain == sourceGain)
+            let scene: Float = 0.045
+            let once = base.negative.sample(encoded: SIMD3(repeating: base.negative.encoding.encode(scene * exp2(sourceGain))))
+            let bakedOnly = freshDraft.negative.sample(encoded: SIMD3(repeating: freshDraft.negative.encoding.encode(scene)))
+            let asApplied = freshDraft.negative.sample(encoded: SIMD3(repeating: freshDraft.negative.encoding.encode(scene * exp2(draftGain))))
+            #expect(abs((bakedOnly - once).x) < 0.002)
+            #expect(abs((asApplied - once).x) > 0.1)
+            let saved = try checkPreview(freshDraft, recipe: fresh.spec, replacing: false)
             model.manualEdits[frame.url] = nil
             let reopened = try model.stockRecipe(for: saved)
             #expect(reopened.frame == frame)
             var edited = reopened.spec
             edited.warmth = 0.2
+            edited.halation.enabled = true
             #expect(edited.frameLook?.manual.adjustments.exposureEV == 2)
-            _ = try checkPreview(edited, replacing: true)
+            let editedDraft = try StockBuilderSheet.compilePreview(edited, draftID: reopened.id, base: base)
+            #expect(editedDraft.id != saved.id)
+            let savedSettings = model.settings(for: frame, stock: model.stockIndex(for: frame))
+            let savedPin = AutomaticBaseline(sourceSHA256: "test", stockID: saved.id, stockDigest: saved.digest,
+                                             controls: controls, aim: aim, analysisVersion: ExposureAnalysis.currentVersion,
+                                             baseRender: Recipe.Render(settings: savedSettings, grain: .off))
+            let pinnedEdit = ManualEdit(adjustments: try ManualAdjustments(exposureEV: 0.25), baseline: savedPin)
+            model.manualEdits[frame.url] = pinnedEdit
+            model.manualRecipes[frame.url] = try Recipe.make(frame: frame, byteCount: 1, stock: saved, stockDigest: saved.digest,
+                                                            roll: model.controls, own: model.frameControls(frame), manual: pinnedEdit)
+            #expect(model.manualRecipes[frame.url]?.render.settings.halation == false)
+            let editedSettings = model.draftSettings(for: frame, stock: editedDraft)
+            #expect(editedSettings.halation)
+            #expect(editedSettings.halationAmount > 0)
+            #expect(editedSettings.manual.adjustments.exposureEV == 0.25)
+
+            model.manualEdits[frame.url] = nil
+            let replaced = try checkPreview(editedDraft, recipe: edited, replacing: true)
+            #expect(replaced.digest != saved.digest)
+            model.manualEdits[frame.url] = pinnedEdit
+            #expect(!model.settings(for: frame, stock: model.stockIndex(for: frame)).halation)
+            #expect(model.draftSettings(for: frame, stock: editedDraft).halation)
         }
     }
 
