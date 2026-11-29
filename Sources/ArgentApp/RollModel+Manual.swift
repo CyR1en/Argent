@@ -186,12 +186,26 @@ extension RollModel {
 
     func beginManualGesture(for frame: Frame) {
         guard manualGestures[frame.url] == nil else { return }
+        // Any print left after a rejected handoff belongs to the previous gesture.
+        takePrintedLight(for: frame, writing: false)
         manualGestures[frame.url] = undoState(for: frame)
     }
 
-    func setManualAdjustments(_ values: ManualAdjustments, for frame: Frame) {
-        guard values != manualAdjustments(for: frame), canAdjust(frame) else { return }
+    @discardableResult
+    func setManualAdjustments(_ values: ManualAdjustments, for frame: Frame, finishingLightGesture: Bool = false) -> Bool {
+        let current = manualAdjustments(for: frame)
+        if !finishingLightGesture, values == current { return true }
         let standalone = manualGestures[frame.url] == nil
+        if finishingLightGesture, isScanning || isQuitting {
+            // Opening and quitting block new input before they flush. The active Light gesture can
+            // still write to its existing edit while the frame and its RAW are ready in this session.
+            guard !standalone, manualEdits[frame.url] != nil, !isRestoringManual, frameMove == nil,
+                  manualLoaded.contains(frame.url), adjustmentIssue(for: frame) == nil, analysis(for: frame) != nil,
+                  let verified = manualReadySources[frame.url], SourceStamp.of(frame.url) == verified.source else { return false }
+        } else {
+            guard canAdjust(frame) else { return false }
+        }
+        if values == current { return true }
         if standalone { beginManualGesture(for: frame) }
         if var edit = manualEdits[frame.url] {
             edit.adjustments = values
@@ -205,6 +219,7 @@ extension RollModel {
         }
         if developPhase == .done { developPhase = .idle }
         if standalone { endManualGesture(for: frame) }
+        return true
     }
 
     /// Ends the frame's gesture as one undo step called `actionName`. An edit from Auto left with no
