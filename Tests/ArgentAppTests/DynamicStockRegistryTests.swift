@@ -1,6 +1,7 @@
 import ArgentCore
 import ArgentRoll
 import Foundation
+import Observation
 import Testing
 @testable import ArgentApp
 
@@ -442,6 +443,105 @@ import Testing
                 #expect(targets == (page == .roll ? [frame] : []))
                 model.presetPresentation = nil
             }
+        }
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: [(false, false), (true, false), (false, true)])
+    func openingRollWithStockOrPresetHandlesBoth(isPreset: Bool, isEmptyRoll: Bool) async throws {
+        try await AutoDecisionStateTests.withRoll { fixture in
+            let model = Self.makeModel(fixture: fixture, userStocks: fixture.folder.appendingPathComponent("UserStocks"))
+            let preset = UserPreset(name: "Soft")
+            let document: URL
+            if isPreset {
+                let source = PresetStore(folder: fixture.folder.appendingPathComponent("Shared Presets"))
+                document = try source.save(preset)
+            } else {
+                document = fixture.folder.appendingPathComponent("Look.cube")
+            }
+
+            let folder = isEmptyRoll ? fixture.folder.appendingPathComponent("Empty", isDirectory: true) : fixture.roll
+            if isEmptyRoll { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false) }
+            #expect(model.open([document, folder]))
+            let (presented, signal) = AsyncStream<Void>.makeStream()
+            let isPresented = withObservationTracking {
+                isPreset ? model.presetPresentation != nil : model.stockImportSource != nil
+            } onChange: {
+                signal.finish()
+            }
+            if !isPresented {
+                for await _ in presented {}
+            }
+
+            if isEmptyRoll {
+                #expect(model.roll == nil)
+                #expect(model.message == "No ARW files in Empty")
+                #expect(model.stockImportSource?.url == document)
+                return
+            }
+            let roll = try #require(model.roll)
+            #expect(roll.folder == folder)
+            #expect(roll.frames.count == AutoDecisionStateTests.names.count)
+            if isPreset {
+                guard case .library(let targets, let selection, _) = model.presetPresentation else {
+                    Issue.record("Opening the roll should show the imported preset.")
+                    return
+                }
+                #expect(targets == Array(roll.frames.prefix(1)))
+                #expect(selection == preset.id)
+            } else {
+                #expect(model.stockImportSource?.url == document)
+            }
+        }
+    }
+
+    private final class BatchOpenLifetime: Sendable {
+        @TaskLocal static var current: BatchOpenLifetime?
+        private let completion: AsyncStream<Void>.Continuation
+
+        init(_ completion: AsyncStream<Void>.Continuation) { self.completion = completion }
+
+        deinit { completion.finish() }
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func supersededRollOpenDoesNotImportItsPreset() async throws {
+        try await AutoDecisionStateTests.withRoll { fixture in
+            let model = Self.makeModel(fixture: fixture, userStocks: fixture.folder.appendingPathComponent("UserStocks"))
+            let source = PresetStore(folder: fixture.folder.appendingPathComponent("Shared Presets"))
+            let preset = UserPreset(name: "Superseded Preset")
+            let presetURL = try source.save(preset)
+            let newer = fixture.folder.appendingPathComponent("Newer Roll", isDirectory: true)
+            try FileManager.default.copyItem(at: fixture.roll, to: newer)
+
+            let release = AsyncStream<Void>.makeStream()
+            let cancelled = AsyncStream<Void>.makeStream()
+            defer { release.continuation.finish() }
+            let developWork = Task {
+                for await _ in release.stream { }
+            }
+            model.developTask = Task {
+                await withTaskCancellationHandler {
+                    await developWork.value
+                } onCancel: {
+                    cancelled.continuation.finish()
+                }
+            }
+            let olderOpen = AsyncStream<Void>.makeStream()
+            // The batch task inherits this value and releases it when it finishes.
+            try BatchOpenLifetime.$current.withValue(BatchOpenLifetime(olderOpen.continuation)) {
+                try #require(model.open([presetURL, fixture.roll]))
+            }
+            for await _ in cancelled.stream { }
+            model.developTask = nil
+            await model.open(newer)
+            #expect(model.roll?.folder == newer)
+            #expect(model.presetTargetFrames.first?.url.deletingLastPathComponent().canonicalPath == newer.canonicalPath)
+
+            release.continuation.finish()
+            for await _ in olderOpen.stream { }
+            #expect(model.roll?.folder == newer)
+            #expect(model.presetPresentation == nil)
+            #expect(!model.lookPresets.contains { $0.id == preset.id })
         }
     }
 

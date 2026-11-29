@@ -92,7 +92,7 @@ struct StockShelf: View {
             Text("Frames already updated with this preset keep their adjustments.")
         }
         .dropDestination(for: URL.self) { urls, _ in
-            model.openStockOrPresets(urls) ?? false
+            model.open(urls, requiresDocument: true)
         }
     }
 
