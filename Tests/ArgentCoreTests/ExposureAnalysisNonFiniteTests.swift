@@ -34,14 +34,17 @@ import ArgentCore
         #expect(abs(analysis.meanStops - (2 - log2(Float(0.18)))) < 0.001)
         #expect(analysis.validWeight == 0)
         #expect(analysis.histogram[0] == 0)
+        #expect(analysis.histogram.max() == 1)
     }
 
     @Test func aFrameWithoutFiniteSamplesHasNoHistogram() {
         let pixels = frame(16, 16) { _, _ in SIMD3(0.18, .nan, 0.18) }
         let analysis = ExposureAnalyzer.analyze(pixels: pixels, width: 16, height: 16)
+        let black = ExposureAnalyzer.analyze(pixels: frame(16, 16) { _, _ in .zero }, width: 16, height: 16)
         #expect(analysis.meanStops == 0)
         #expect(analysis.validWeight == 0)
-        #expect(analysis.histogram == Array(repeating: 0, count: ExposureAnalysis.histogramBins))
+        #expect(analysis.histogram.isEmpty)
+        #expect(analysis.histogramDistance(to: black) == nil)
         #expect(analysis.grayEstimate.isEmpty)
     }
 

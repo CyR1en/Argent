@@ -55,7 +55,8 @@ public struct ExposureAnalysis: Sendable, Equatable, Codable {
     public var validWeight: Float
     /// The centre-weighted distribution of log2 luminance against mid-gray over `histogramBins`
     /// half-stop bins, including clipped light, for telling one scene from the next when the
-    /// roll is smoothed. The bins sum to 1 if any cell holds finite light.
+    /// roll is smoothed. The bins sum to 1 if any cell holds finite light. The histogram is
+    /// empty when no cell holds finite light.
     public var histogram: [Float]
     /// The camera's own white balance for the frame, in kelvin, from the decoder's read-back:
     /// a change of light between frames shows here even though the decode ignores it.
@@ -387,7 +388,7 @@ public enum ExposureAnalyzer {
             }
         }
         let usedWeight = used.reduce(0) { $0 + $1.weight }
-        guard usedWeight > 0 else { return ExposureAnalysis(meanStops: 0, validWeight: 0, histogram: histogram) }
+        guard usedWeight > 0 else { return ExposureAnalysis(meanStops: 0, validWeight: 0) }
 
         used.sort { $0.value < $1.value }
         let lower = usedWeight * darkTrim, upper = usedWeight * (1 - brightTrim)
