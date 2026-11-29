@@ -100,9 +100,10 @@ public struct ManualAdjustments: Sendable, Equatable, Hashable, Codable {
         return result
     }
 
-    /// These values as another picture takes them (`MaskSet.forAnotherPicture`).
+    /// These values with masks converted for the new picture (`MaskSet.forAnotherPicture`). Removals stay with the
+    /// original picture because their patches contain its pixels.
     public func forAnotherPicture(freshIDs: Bool, geometry: LensGeometry? = nil) throws -> Self {
-        settingMasks(try masks.forAnotherPicture(freshIDs: freshIDs, geometry: geometry))
+        settingMasks(try masks.forAnotherPicture(freshIDs: freshIDs, geometry: geometry)).withoutRemovals
     }
 
     public func value(for control: Control) -> Float {
