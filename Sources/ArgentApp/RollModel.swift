@@ -1325,6 +1325,9 @@ final class RollModel {
             }
             return true
         }
+        // A move may still be adding or removing raws. Wait so the scan sees the files after the move.
+        await frameMoveTask?.value
+        guard isCurrent() else { return }
         let opened = await Task.detached(priority: .userInitiated) {
             let scanned = await RollScanner.scan(folder)
             var sources: [URL: SourceStamp] = [:]
@@ -1644,11 +1647,15 @@ final class RollModel {
     /// to open.
     var canOpenFrame: Bool { roll != nil && !isFrameOpen && frameMove == nil && (selectionFlag.isSelected || !shownFrames.isEmpty) }
 
-    /// Before the app quits: a develop stops after its frames in flight, and the roll's settled
-    /// decision and its flags are written, so the next open finds them.
+    /// Before the app quits, a develop stops after its frames in flight. A cancelled import
+    /// keeps its completed copies and removes its partial files before returning. The roll's
+    /// decision and flags are written so the next open finds them.
     func finishWritesForQuit() async {
         stopDevelop()
+        let importing = importTask
+        importing?.cancel()
         if let task = developTask { await task.value }
+        await importing?.value
         // Frames on their way out of the roll arrive first.
         if let task = frameMoveTask { await task.value }
         await decisionSave?.value
