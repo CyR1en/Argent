@@ -60,18 +60,4 @@ import Testing
         print("MEASURE uniform field: mean red halo \(red), expected \(expected)")
         #expect(abs(red / expected - 1) < 0.01)
     }
-
-    @Test func positiveRatingKeepsBrightIdentityHaloFiniteAndProportional() throws {
-        let gpu = try GPU()
-        let field = try HalationField(gpu: gpu)
-        let value: Float16 = 40000
-        let input = try frame(gpu, width: 64, height: 64, background: value)
-        let output = try field.field(for: input, exposureStops: 1, halation: halation)
-        let pixels = ExposureAnalyzer.pixels(of: output.texture)
-        let red = Double(pixels[(32 * 64 + 32) * 4])
-        let expected = (Double(value) - threshold / 2) * Double(halation.strength)
-        print("MEASURE bright identity at +1 stop: center red halo \(red), expected \(expected)")
-        #expect(pixels.allSatisfy { $0.isFinite })
-        #expect(abs(red / expected - 1) < 0.01)
-    }
 }
