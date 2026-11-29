@@ -65,6 +65,58 @@ import Testing
         }
     }
 
+    @Test(arguments: [145_224_192, 999_999_998, 999_999_999])
+    func importPreservesTimestampsInTheEarliestRepresentableSecond(nanoseconds: Int) async throws {
+        let root = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let raw = root.appendingPathComponent("DSC00001.ARW")
+        let destination = root.appendingPathComponent("keepers")
+        let copy = destination.appendingPathComponent(raw.lastPathComponent)
+        let bytes = Data([1, 2, 3])
+        try bytes.write(to: raw)
+
+        let modified = timespec(tv_sec: -9_223_372_037, tv_nsec: nanoseconds)
+        var times = [timespec(tv_sec: 0, tv_nsec: Int(UTIME_OMIT)), modified]
+        try #require(utimensat(AT_FDCWD, raw.path, &times, 0) == 0)
+        let expected = Int64.min + Int64(nanoseconds - 145_224_192)
+        try #require(SourceStamp.of(raw)?.modified == expected)
+
+        let outcomes = try await KeeperCopy.run([raw], to: destination, allowsRawsVolume: true)
+
+        try #require(outcomes.count == 1)
+        guard case .copied = outcomes[0] else {
+            Issue.record("Import did not copy the RAW: \(outcomes)")
+            return
+        }
+        #expect(try Data(contentsOf: copy) == bytes)
+        #expect(SourceStamp.of(copy)?.modified == expected)
+    }
+
+    @Test func importLeavesNoCopyWhenWritingTheTimestampFails() async throws {
+        let root = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let raw = root.appendingPathComponent("DSC00001.ARW")
+        let destination = root.appendingPathComponent("keepers")
+        try Data([1, 2, 3]).write(to: raw)
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: false)
+        // The partial file can receive bytes but cannot have its modification time set.
+        let chmod = try Process.run(URL(fileURLWithPath: "/bin/chmod"), arguments: [
+            "+a", "everyone deny writeattr,file_inherit,only_inherit", destination.path,
+        ])
+        chmod.waitUntilExit()
+        try #require(chmod.terminationStatus == 0)
+
+        let stopped = await #expect(throws: KeeperCopy.Stopped.self) {
+            try await KeeperCopy.run([raw], to: destination, allowsRawsVolume: true)
+        }
+
+        guard case .failed(.unwritable) = stopped?.outcome else {
+            Issue.record("Expected an unwritable destination, got \(String(describing: stopped?.outcome))")
+            return
+        }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: destination.path).isEmpty)
+    }
+
     @Test func unrepresentableFileTimesCannotMakeAStamp() async {
         await #expect(processExitsWith: .success) {
             var info = stat()

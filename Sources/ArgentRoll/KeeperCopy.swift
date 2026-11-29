@@ -199,10 +199,17 @@ public enum KeeperCopy {
             }
             sha256 = digest
         }
-        let modified = timespec(tv_sec: Int(stamp.modified / 1_000_000_000), tv_nsec: Int(stamp.modified % 1_000_000_000))
+        let (seconds, nanoseconds) = stamp.modified.quotientAndRemainder(dividingBy: 1_000_000_000)
+        var modified = timespec(tv_sec: Int(seconds), tv_nsec: Int(nanoseconds))
+        // Keep the fraction nonnegative so Darwin cannot read it as UTIME_NOW or UTIME_OMIT.
+        if modified.tv_nsec < 0 {
+            modified.tv_sec -= 1
+            modified.tv_nsec += 1_000_000_000
+        }
         var times = [timespec(tv_sec: 0, tv_nsec: Int(UTIME_OMIT)), modified]
-        futimens(output, &times)
-        guard fsync(output) == 0 else { return .failed(.unwritable(lastError())) }
+        guard futimens(output, &times) == 0, fsync(output) == 0 else {
+            return .failed(.unwritable(lastError()))
+        }
 
         let readBack = open(partial.path, O_RDONLY)
         guard readBack >= 0 else { return .failed(.unwritable(lastError())) }
