@@ -88,6 +88,34 @@ import Testing
         }
     }
 
+    @Test func openingTheMoveDestinationLetsAMoveFinishSavingFirst() async throws {
+        try await withModel { model, source, destination in
+            let raw = try writeRaw("DSC01.ARW", in: source)
+            let target = try #require(model.bookmarks.addRoll(destination, origin: .inPlace))
+            await model.open(source)
+            await model.manualRestoreTask?.value
+            let frame = try #require(model.roll?.frames.first)
+
+            let (savePending, finishSave) = AsyncStream.makeStream(of: Void.self)
+            defer { finishSave.finish() }
+            let saving = Task { for await _ in savePending {} }
+            model.manualSaveTasks[frame.url] = saving
+            model.moveFrames([frame], toRoll: target.id)
+            let moving = try #require(model.frameMoveTask)
+
+            // Keep the save pending until the destination open first suspends on the main actor.
+            let release = Task { finishSave.finish() }
+            await model.open(destination)
+
+            let arrival = destination.appendingPathComponent(raw.lastPathComponent)
+            #expect(model.roll?.folder.canonicalPath == destination.canonicalPath)
+            #expect(model.roll?.frames.map(\.url.canonicalPath) == [arrival.canonicalPath])
+            await release.value
+            await moving.value
+            #expect(!FileManager.default.fileExists(atPath: raw.path))
+        }
+    }
+
     private func withModel(_ body: (RollModel, URL, URL) async throws -> Void) async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("argent-in-flight-\(UUID().uuidString)")
         let source = root.appendingPathComponent("Source", isDirectory: true)

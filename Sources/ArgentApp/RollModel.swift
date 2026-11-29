@@ -1314,7 +1314,6 @@ final class RollModel {
                 openDocuments(stock: stock, presets: presets)
             }
         }
-        isScanning = true
         message = nil
         let accessing = folder.startAccessingSecurityScopedResource()
         /// Whether this open is still the newest; when it is not, it gives back its access.
@@ -1325,9 +1324,13 @@ final class RollModel {
             }
             return true
         }
-        // A move may still be adding or removing raws. Wait so the scan sees the files after the move.
-        await frameMoveTask?.value
-        guard isCurrent() else { return }
+        // A move may still be saving adjustments. Marking the scan active now would stop the move
+        // after the save, before any files reach their destination.
+        while let moving = frameMoveTask {
+            await moving.value
+            guard isCurrent() else { return }
+        }
+        isScanning = true
         let opened = await Task.detached(priority: .userInitiated) {
             let scanned = await RollScanner.scan(folder)
             var sources: [URL: SourceStamp] = [:]
