@@ -528,8 +528,9 @@ enum ShaderSource {
     }
 
     // Halation (HalationField). The source: each pixel's light, times the Rated at gain, past
-    // a soft knee at threshold, averaged over the block of frame pixels that make one field
-    // pixel, so a small specular highlight keeps its energy.
+    // a soft knee at threshold, averaged over the exact footprint of each field pixel. A frame
+    // pixel cut by a footprint edge contributes in proportion to its overlap, so a small specular
+    // highlight keeps its energy wherever it falls.
     struct HalationSourceParams {
         float threshold;
         float knee;
@@ -548,20 +549,26 @@ enum ShaderSource {
         uint ow = out.get_width(), oh = out.get_height();
         if (gid.x >= ow || gid.y >= oh) { return; }
         uint fw = frame.get_width(), fh = frame.get_height();
-        uint x0 = gid.x * fw / ow, x1 = max(x0 + 1, (gid.x + 1) * fw / ow);
-        uint y0 = gid.y * fh / oh, y1 = max(y0 + 1, (gid.y + 1) * fh / oh);
+        // As in area_resize, the edges lie on an integer grid where frame pixels are ow by oh
+        // and field pixels are fw by fh. Convert each overlap back to a share of a frame pixel.
+        uint x0 = gid.x * fw, x1 = x0 + fw, y0 = gid.y * fh, y1 = y0 + fh;
+        uint ix1 = (x1 + ow - 1) / ow, iy1 = (y1 + oh - 1) / oh;
         float3 sum = float3(0.0f);
-        for (uint y = y0; y < y1; y++) {
-            for (uint x = x0; x < x1; x++) {
+        for (uint y = y0 / oh; y < iy1; y++) {
+            float wy = float(min((y + 1) * oh, y1) - max(y * oh, y0)) / float(oh);
+            for (uint x = x0 / ow; x < ix1; x++) {
+                float wx = float(min((x + 1) * ow, x1) - max(x * ow, x0)) / float(ow);
                 float2 uv = (float2(x, y) + 0.5f) / float2(fw, fh);
                 float3 adjusted = scene_at(float3(frame.read(uint2(x, y)).rgb), \(sceneArguments));
                 float3 v = max(adjusted, float3(0.0f)) * p.gain;
                 float3 d = v - p.threshold;
                 float3 soft = (d + p.knee) * (d + p.knee) / (4.0f * p.knee);
-                sum += select(select(soft, d, d > p.knee), float3(0.0f), d < -p.knee);
+                float3 excess = select(select(soft, d, d > p.knee), float3(0.0f), d < -p.knee);
+                sum += (wx * wy) * excess;
             }
         }
-        float3 averaged = sum / float((x1 - x0) * (y1 - y0));
+        float area = (float(fw) / float(ow)) * (float(fh) / float(oh));
+        float3 averaged = sum / area;
         if (p.storageScale != 1.0f) { averaged *= p.storageScale; }
         out.write(half4(float4(averaged, 1.0f)), gid);
     }

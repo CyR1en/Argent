@@ -118,11 +118,11 @@ public final class HalationField {
         return output
     }
 
-    /// The stops the source is stored under. Scene EV can move a finite half-float sample past the source texture's range. Store the
-    /// halo source in power-of-two scaled units and undo that scale in the mix. This preserves its energy without extra textures; identity
-    /// keeps the old units and rounding. The two logistic region weights sum to less than one; the gain-table compilers' tables carry
-    /// their own largest gain, and masks bring a bound of their own, from their sliders, since their law's limits are +32 and +8.
-    /// Presence's scene stages add the most they can raise light; without them every storage scale is today's.
+    /// The stops the source is stored under. Rating and scene gains can move finite light past the source texture's range. Store the
+    /// halo source in power-of-two scaled units and undo that scale in the mix to preserve its energy. With an idle scene map and a
+    /// rating that adds no exposure, the source keeps its original units and rounding. The two logistic region weights sum to less
+    /// than one. Gain tables carry their largest gain, and masks bring a bound from their sliders since their law's limits are +32
+    /// and +8. Presence adds the most its scene stages can raise light.
     static func storageStops(exposureStops: Float, scene: ManualSceneInputs) -> Float {
         let a = scene.adjustments
         let presence = scene.presence.maximumGainStops
@@ -132,7 +132,8 @@ public final class HalationField {
         }
         let sceneStops = scene.parameters.sceneTables != 0 ? scene.maximumGain : max(0, max(a.highlights, a.shadows)) * 0.015
         guard presence > 0 else {
-            return scene.parameters.sceneActive == 0 ? 0 : ceil(max(0, exposureStops + max(0, a.exposureEV) + sceneStops))
+            return scene.parameters.sceneActive == 0 ? ceil(max(0, exposureStops))
+                : ceil(max(0, exposureStops + max(0, a.exposureEV) + sceneStops))
         }
         let light = scene.parameters.sceneActive == 0 ? 0 : sceneStops
         return ceil(max(0, exposureStops + max(0, a.exposureEV) + light + presence))
