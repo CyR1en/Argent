@@ -1668,33 +1668,43 @@ final class RollModel {
 
     /// Before the app quits, after `finishWritesForQuit`: saves the adjustments not saved yet, asking what
     /// to do while they cannot be (`askAboutUnsavedAdjustments`). Retry saves them again, Keep Open keeps
-    /// the app and its roll open, and Quit Without Saving quits without them. Then, since a frame a mask's
+    /// the app and its roll open, and Quit Without Saving quits without them. A pending save for a
+    /// missing RAW needs this check even after its roll closes. Then, since a frame a mask's
     /// missing seed holds back cannot be saved by any retry and its edit would end with the app, asks once
     /// more (`askAboutUnsavableAdjustments`): Cancel keeps the app open, Quit Anyway quits without them. An
     /// edit is never lost without being asked. Whether the app may quit.
     func saveAdjustmentsForQuit() async -> Bool {
         while true {
+            let error: any Error
             do {
                 try await flushManualSaves()
-                guard !maskSeedUnsaved.isEmpty else { return true }
-                switch askAboutUnsavableAdjustments(UnsavableAdjustments(frames: maskSeedUnsaved.count, proceed: "Quit Anyway",
-                                                                         removals: isUnsavedForMissingPatches)) {
-                case .proceed: return true
-                case .cancel:
-                    isQuitting = false
-                    return false
+                let revision = editRevision
+                let hasUnsaved = await RecipeWriter.shared.hasUnsavedAdjustments(library: recipeLibrary)
+                guard revision == editRevision, manualGestures.isEmpty else { continue }
+                if hasUnsaved {
+                    error = ManualSaveError.missingSource
+                } else {
+                    guard !maskSeedUnsaved.isEmpty else { return true }
+                    switch askAboutUnsavableAdjustments(UnsavableAdjustments(frames: maskSeedUnsaved.count, proceed: "Quit Anyway",
+                                                                             removals: isUnsavedForMissingPatches)) {
+                    case .proceed: return true
+                    case .cancel:
+                        isQuitting = false
+                        return false
+                    }
                 }
-            } catch {
-                manualSaveMessage = "Could not save adjustments: \(error.localizedDescription)"
+            } catch let failure {
+                error = failure
+                manualSaveMessage = "Could not save adjustments: \(failure.localizedDescription)"
                 manualSaveFailed = true
-                switch askAboutUnsavedAdjustments(UnsavedAdjustments(error: error, keep: "Keep Open",
-                                                                     discard: "Quit Without Saving")) {
-                case .retry: retryManualSave()
-                case .discard: return true
-                case .keep:
-                    isQuitting = false
-                    return false
-                }
+            }
+            switch askAboutUnsavedAdjustments(UnsavedAdjustments(error: error, keep: "Keep Open",
+                                                                 discard: "Quit Without Saving")) {
+            case .retry: retryManualSave()
+            case .discard: return true
+            case .keep:
+                isQuitting = false
+                return false
             }
         }
     }

@@ -76,6 +76,79 @@ import Testing
         }
     }
 
+    @Test(arguments: [false, true])
+    func quittingWarnsAboutAnUnsavedEditOnAMissingRaw(afterSwitch: Bool) async throws {
+        try await AutoDecisionStateTests.withRoll { fixture in
+            let model = fixture.model(), gate = MeasurementGate()
+            try await AutoDecisionStateTests.open(fixture, in: model, through: gate)
+            defer { AutoDecisionStateTests.close(model, gate) }
+            let frame = try #require(model.roll?.frames.first)
+            let edit = try await saveEdit(for: frame, in: model)
+            let journal = RecipeWriter.journalURL(sha256: edit.baseline.sourceSHA256, lineage: "locked", library: model.recipeLibrary)
+            let directory = journal.deletingLastPathComponent()
+            try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: directory.path)
+            defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: directory.path) }
+            model.manualEdits[frame.url]?.adjustments = try ManualAdjustments(exposureEV: 1)
+            model.saveManualFrame(frame)
+            await model.manualSaveTasks[frame.url]?.value
+            try #require(model.manualSaveFailed)
+
+            let raw = try Data(contentsOf: frame.url)
+            try FileManager.default.removeItem(at: frame.url)
+            #expect(model.forgetChangedSources())
+            try await model.flushManualSaves()
+
+            var warnings: [String] = []
+            model.askAboutUnsavedAdjustments = { unsaved in
+                warnings.append(unsaved.discard)
+                return .keep
+            }
+            if afterSwitch {
+                await model.open(fixture.roll)
+                #expect(model.roll?.frames.contains(frame) == false)
+                #expect(warnings.isEmpty)
+            }
+            model.isQuitting = true
+            #expect(await model.saveAdjustmentsForQuit() == false)
+            #expect(warnings == ["Quit Without Saving"])
+            #expect(model.isQuitting == false)
+            try await model.flushManualSaves()
+
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: directory.path)
+            try raw.write(to: frame.url)
+            model.isQuitting = true
+            #expect(await model.saveAdjustmentsForQuit())
+            #expect(warnings == ["Quit Without Saving"])
+            #expect(try await RecipeWriter.shared.load(for: frame, library: model.recipeLibrary)?.manual?.adjustments.exposureEV == 1)
+        }
+    }
+
+    @Test func quittingDoesNotWarnWhenTheMissingRawAlreadyHasItsLatestEdit() async throws {
+        try await AutoDecisionStateTests.withRoll { fixture in
+            let model = fixture.model(), gate = MeasurementGate()
+            try await AutoDecisionStateTests.open(fixture, in: model, through: gate)
+            defer { AutoDecisionStateTests.close(model, gate) }
+            let frame = try #require(model.roll?.frames.first)
+            let edit = try await saveEdit(for: frame, in: model)
+            let journal = RecipeWriter.journalURL(sha256: edit.baseline.sourceSHA256, lineage: "locked", library: model.recipeLibrary)
+            let directory = journal.deletingLastPathComponent()
+            try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: directory.path)
+            defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: directory.path) }
+            model.saveManualFrame(frame)
+            await model.manualSaveTasks[frame.url]?.value
+            try #require(model.manualSaveFailed)
+
+            try FileManager.default.removeItem(at: frame.url)
+            try await model.flushManualSaves()
+            model.askAboutUnsavedAdjustments = { _ in
+                Issue.record("The current adjustments were saved before the RAW disappeared")
+                return .keep
+            }
+            #expect(await model.saveAdjustmentsForQuit())
+            await RecipeWriter.shared.discardPending(for: [frame], library: model.recipeLibrary)
+        }
+    }
+
     @Test func rollFilmChoicesAreRefusedWhileAnotherRollIsOpening() async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             try AutoDecisionStateTests.writeToyStock("other", in: fixture.stocks)

@@ -472,6 +472,25 @@ public actor RecipeWriter {
         return persisted
     }
 
+    /// Whether a pending edit still needs saving after a flush, including edits from a roll no longer open.
+    /// A failed repeat of a save, or a failure after the journal was written, leaves the adjustments durable.
+    public func hasUnsavedAdjustments(library: URL) -> Bool {
+        let path = library.canonicalPath
+        for write in pending.values where !write.isReceipt && write.library.canonicalPath == path {
+            let recipe = write.recipe
+            guard let sha = recipe.raw.sha256, let lineage = recipe.editLineage else { return true }
+            let journal = Self.journalURL(sha256: sha, lineage: lineage, library: write.library)
+            let saved = (try? readFile(journal)) ?? (try? readFile(RecipeStore.besideRaw(write.frame.url)))
+            guard let saved, saved.raw.sha256 == sha, saved.editLineage == nil || saved.editLineage == lineage else { return true }
+            if saved.manual != recipe.manual || saved.heldManual != recipe.heldManual || saved.frame != recipe.frame
+                || saved.roll != recipe.roll || saved.stock.id != recipe.stock.id
+                || (saved.rollStock ?? saved.stock.id) != (recipe.rollStock ?? recipe.stock.id) {
+                return true
+            }
+        }
+        return false
+    }
+
     /// An explicit Open Without Saving discards only retry state for these frames.
     /// Acknowledged journals, RAW sidecars, and backups remain intact.
     public func discardPending(for frames: [Frame], library: URL? = nil) {

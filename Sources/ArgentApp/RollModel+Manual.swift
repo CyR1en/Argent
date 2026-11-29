@@ -1317,11 +1317,12 @@ struct UnsavedAdjustments {
     }
 }
 
-private enum ManualSaveError: LocalizedError {
-    case sourceChanged, failed(String)
+enum ManualSaveError: LocalizedError {
+    case sourceChanged, missingSource, failed(String)
     var errorDescription: String? {
         switch self {
         case .sourceChanged: "The RAW changed while adjustments were saving. Reapply the adjustments to its new version."
+        case .missingSource: "A RAW with unsaved adjustments is missing. Put it back and retry."
         case .failed(let message): message
         }
     }
