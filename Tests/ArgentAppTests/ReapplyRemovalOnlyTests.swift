@@ -262,6 +262,62 @@ import Testing
         }
     }
 
+    @Test func olderHeldSaveCannotDisarmReapplyWhenTheOriginalReturns() async throws {
+        try await AutoDecisionStateTests.withRoll { fixture in
+            let model = fixture.model(), gate = MeasurementGate()
+            try await AutoDecisionStateTests.open(fixture, in: model, through: gate)
+            defer { AutoDecisionStateTests.close(model, gate) }
+            let frames = try #require(model.roll?.frames), original = frames[0], url = original.url
+            gate.openAll(frames)
+            _ = try #require(await model.settledDecision())
+            let (_, originalRecipe) = try await Self.saveRemoval(on: original, in: model)
+            let originalEdit = try #require(originalRecipe.manual)
+            let originalBytes = try Data(contentsOf: url), sidecar = RecipeStore.besideRaw(url)
+
+            // Queue the held save behind a gate so Reapply can queue its reset before either save writes.
+            let (wait, finish) = AsyncStream<Void>.makeStream()
+            defer { finish.finish() }
+            model.manualSaveTasks[url] = Task { for await _ in wait {} }
+            try fixture.replace(0)
+            try #require(model.forgetChangedSources())
+            let replacement = try #require(model.roll?.frames.first { $0.url == url })
+            let heldSave = try #require(model.manualSaveTasks[url])
+            model.reapplyManualAdjustments(for: replacement)
+            let deadline = ContinuousClock.now + .seconds(10)
+            while model.manualIssueRequiresReapply(for: replacement), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try #require(!model.manualIssueRequiresReapply(for: replacement))
+            let resetSave = try #require(model.manualSaveTasks[url])
+            try #require(resetSave != heldSave)
+
+            // Acknowledging the held save updates the session's recipe before the reset can read the RAW.
+            withObservationTracking { _ = model.manualRecipes[url] } onChange: {
+                MainActor.assumeIsolated {
+                    do {
+                        let saved = try Recipe.decodeStrict(Data(contentsOf: sidecar))
+                        #expect(saved.heldManual == originalEdit && saved.raw.sha256 != originalRecipe.raw.sha256)
+                        #expect(model.releasedHeldEdits[url]?.edit == originalEdit)
+                        try originalBytes.write(to: url, options: .atomic)
+                    } catch { Issue.record("Could not return the original RAW after the held save: \(error)") }
+                }
+            }
+            finish.finish()
+            await resetSave.value
+            try #require(try Data(contentsOf: url) == originalBytes)
+            _ = model.forgetChangedSources()
+            try await model.flushManualSaves()
+
+            let saved = try Recipe.decodeStrict(Data(contentsOf: sidecar))
+            #expect(saved.raw.sha256 == originalRecipe.raw.sha256 && saved.manual == originalEdit)
+            #expect(model.manualEdits[url] == originalEdit && model.heldManualEdits[url] == nil)
+            let reopened = fixture.model(), reopenedGate = MeasurementGate()
+            defer { AutoDecisionStateTests.close(reopened, reopenedGate) }
+            try await AutoDecisionStateTests.open(fixture, in: reopened, through: reopenedGate)
+            #expect(reopened.manualEdits[url] == originalEdit && reopened.heldManualEdits[url] == nil)
+        }
+    }
+
     @Test func rollAutosaveKeepsReapplyAndItsUndo() async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             let model = fixture.model(), gate = MeasurementGate()
@@ -381,9 +437,11 @@ import Testing
             try Self.setWritable(true, at: journals)
 
             if flushFirst {
+                let releaseRevision = try #require(model.releasedHeldEdits[url]?.revision)
                 try await model.flushManualSaves()
                 let flushed = try Recipe.decodeStrict(Data(contentsOf: journal))
                 #expect(flushed.manual == nil && flushed.heldManual == nil)
+                #expect(flushed.editRevision == releaseRevision)
                 #expect(model.releasedHeldEdits[url] == nil)
             }
             try #require(undo.canUndo)

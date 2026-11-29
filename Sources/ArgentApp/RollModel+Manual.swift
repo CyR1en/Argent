@@ -362,7 +362,7 @@ extension RollModel {
                 }
 
                 let before = undoState(for: current)
-                releasedHeldEdits[url] = (sha256: verified.sha256, edit: old)
+                releasedHeldEdits[url] = (sha256: verified.sha256, edit: old, revision: editRevision &+ 1)
                 heldManualEdits[url] = nil
                 manualErrors[url] = nil
                 registerManualUndo(before, for: current)
@@ -621,7 +621,9 @@ extension RollModel {
                 recipe.raw.sha256 = verified.sha256
                 let committed = try await RecipeWriter.shared.commit(recipe: recipe, for: frame, library: recipeLibrary, replacing: released)
                 guard generation == manualGeneration else { return }
-                if releasedHeldEdits[frame.url]?.sha256 == verified.sha256 { releasedHeldEdits[frame.url] = nil }
+                if let release = releasedHeldEdits[frame.url], release.sha256 == verified.sha256, revision >= release.revision {
+                    releasedHeldEdits[frame.url] = nil
+                }
                 manualLineages[frame.url] = committed.editLineage
                 maskSeedUnsaved.remove(frame.url)
                 if restored, SourceStamp.of(frame.url) == verified.source { releaseHeldManual(frame.url, sha256: verified.sha256) }
@@ -688,7 +690,9 @@ extension RollModel {
         for (url, recipe) in persisted where manualLoaded.contains(url) {
             let saved = recipe.editRevision ?? 0
             if manualRecipes[url]?.editRevision ?? 0 <= saved { manualRecipes[url] = recipe }
-            if let released = releasedHeldEdits[url], released.sha256 == recipe.raw.sha256 { releasedHeldEdits[url] = nil }
+            if let release = releasedHeldEdits[url], release.sha256 == recipe.raw.sha256, saved >= release.revision {
+                releasedHeldEdits[url] = nil
+            }
             if let failure = manualSaveFailures[url], failure.revision <= saved {
                 manualSaveFailures[url] = nil
                 cleared = true
