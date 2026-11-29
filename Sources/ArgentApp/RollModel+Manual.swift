@@ -326,6 +326,7 @@ extension RollModel {
 
     /// Update Automatic Baseline: the edit's values on its starting point taken again at the current
     /// versions, an Original's at the neutral aim, so an Original with no refinement can update too.
+    /// A changed edit takes precedence while the request waits for the frame or the roll.
     func updateAutomaticBaseline(for frame: Frame) {
         guard let edit = manualEdits[frame.url], !edit.isEmpty else { return }
         replaceBaseline(for: frame, values: edit.adjustments, notes: edit.maskNotes, origin: edit.baseline.origin)
@@ -343,18 +344,22 @@ extension RollModel {
 
     private func replaceBaseline(for frame: Frame, values: ManualAdjustments, notes: MaskNotes, origin: AutomaticBaseline.Origin) {
         let generation = manualGeneration
-        Task {
+        let startingState = undoState(for: frame), source = SourceStamp.of(frame.url)
+        baselineReplacementTasks[frame.url]?.cancel()
+        baselineReplacementTasks[frame.url] = Task {
+            defer { if !Task.isCancelled { baselineReplacementTasks[frame.url] = nil } }
             guard !Task.isCancelled, generation == manualGeneration else { return }
             await prepareManualAdjustments(for: frame)
+            guard !Task.isCancelled, generation == manualGeneration, undoState(for: frame) == startingState else { return }
             // Pinned to the roll's settled decision, never to an aim it is about to leave. An Original
             // reads no decision.
             if origin == .auto { guard await settledDecision(priority: .veryHigh) != nil else { return } }
             guard !Task.isCancelled, generation == manualGeneration, !isScanning, !isQuitting,
+                  undoState(for: frame) == startingState,
                   let current = roll?.frames.first(where: { $0.url == frame.url }),
-                  let verified = manualReadySources[frame.url], SourceStamp.of(frame.url) == verified.source,
+                  let verified = manualReadySources[frame.url], verified.source == source, SourceStamp.of(frame.url) == verified.source,
                   let stock = stock(for: current),
                   analysis(for: frame) != nil else { return }
-            let before = undoState(for: frame)
             let aim = origin == .original ? PrintAim() : printAim(for: frame), controls = controls(for: frame)
             let digest = stockDigests[stockIndex(for: current)], grain = grain(for: current)
             do {
@@ -365,8 +370,18 @@ extension RollModel {
                     stockDigest: digest, controls: controls, aim: aim,
                     analysisVersion: ExposureAnalysis.currentVersion, resolverVersion: DevelopmentResolver.currentVersion,
                     baseRender: Recipe.Render(settings: base, grain: grain), origin: origin)
+                // The held Light drag's printed values go into the upgrade, and the rest of the drag starts from it.
+                let held = suspendLightAdjusting(on: [frame.url])
+                defer { resumeLightAdjusting(on: held) }
+                let before = undoState(for: frame)
+                var currentValues = values
+                if held != nil, startingState.edit != nil {
+                    // A drag that cleared the last Auto adjustment released its pin.
+                    guard let edit = before.edit else { return }
+                    currentValues = values.setting(.sliders, from: edit.adjustments)
+                }
                 // The current baseline and the current compilers, Light, curves, masks and Presence alike.
-                let updated = try values.updatingVersions()
+                let updated = try currentValues.updatingVersions()
                 manualEdits[frame.url] = ManualEdit(adjustments: updated, baseline: baseline,
                                                     curveVersion: ManualRenderSettings.currentVersion, maskNotes: notes)
                 heldManualEdits[frame.url] = nil

@@ -289,6 +289,8 @@ final class RollModel {
     @ObservationIgnored var manualSaveTasks: [URL: Task<Void, Never>] = [:]
     @ObservationIgnored var manualRestoreTask: Task<Void, Never>?
     @ObservationIgnored var manualGeneration = UUID()
+    /// A new baseline request for a frame cancels that frame's pending replacement.
+    @ObservationIgnored var baselineReplacementTasks: [URL: Task<Void, Never>] = [:]
     @ObservationIgnored var manualChoicesChangedDuringRestore = false
     @ObservationIgnored var isApplyingRestoredChoices = false
 
