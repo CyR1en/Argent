@@ -150,6 +150,18 @@ import Testing
             session.recipe.boxSpeed = 75
             #expect(session.boxSpeeds.count == speeds.count + 1 && session.boxSpeeds == session.boxSpeeds.sorted())
             #expect(session.boxSpeeds.contains(75))
+
+            // Custom takes any whole speed a recipe may have, and a text that is none changes nothing.
+            #expect(session.setBoxSpeed(typed: " 90 ") && session.recipe.boxSpeed == 90 && session.boxSpeeds.contains(90))
+            #expect(session.setBoxSpeed(typed: "ISO 3000") && session.recipe.boxSpeed == 3000)
+            for refused in ["", "ISO", "49", "3201", "9999999999999999999999", "64.5", "-100", "fast", "1 00"] {
+                #expect(!session.setBoxSpeed(typed: refused) && session.recipe.boxSpeed == 3000, "\(refused)")
+            }
+            #expect(StockBuilderSession.boxSpeed(typed: "50") == 50 && StockBuilderSession.boxSpeed(typed: "iso3200") == 3200)
+            // Digits of another script are the same speed.
+            #expect(StockBuilderSession.boxSpeed(typed: "٦٤") == 64)
+            // One of the menu's own speeds, typed, is that speed and no extra choice.
+            #expect(session.setBoxSpeed(typed: "125") && session.boxSpeeds == speeds)
         }
     }
 

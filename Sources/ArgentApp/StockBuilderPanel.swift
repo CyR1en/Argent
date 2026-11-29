@@ -91,8 +91,6 @@ struct StockBuilderPanel: View {
 
     // MARK: The film
 
-    private static let labelWidth: CGFloat = 84
-
     /// What the stock starts from, and the speed on its box.
     private var film: some View {
         VStack(alignment: .leading, spacing: Graphite.Metric.s) {
@@ -103,11 +101,7 @@ struct StockBuilderPanel: View {
                                : "The film this stock starts from: its curves and colour, and its own grain and halation.")
                     .disabled(session.isBaked)
             }
-            row("Box speed") {
-                OutputMenu(title: "Box speed", selection: $session.recipe.boxSpeed, options: session.boxSpeeds,
-                           name: { "ISO \($0.formatted(.number.grouping(.never)))" },
-                           help: "The speed printed on the box, which Rated at counts its stops from.")
-            }
+            StockBuilderBoxSpeed(session: session)
             if session.isBaked {
                 note("Baked from the frame’s look. Its masks, lens corrections and Auto’s local tone stay with the frame.")
             }
@@ -127,16 +121,7 @@ struct StockBuilderPanel: View {
     }
 
     private func row(_ title: String, @ViewBuilder control: () -> some View) -> some View {
-        HStack(spacing: 0) {
-            Text(title)
-                .font(Graphite.Typeface.label)
-                .foregroundStyle(Graphite.text)
-                .frame(width: Self.labelWidth, alignment: .leading)
-                .accessibilityHidden(true)
-            control()
-                .frame(maxWidth: .infinity)
-        }
-        .frame(minHeight: Graphite.Metric.controlHeight)
+        StockBuilderFilmRow(title: title, control: control)
     }
 
     private func note(_ text: String) -> some View {
@@ -339,18 +324,30 @@ private struct StockBuilderIdentity: View {
             VStack(alignment: .leading, spacing: 2) {
                 // The panel's title is the stock's name, written where it is read: "New stock" until it has one.
                 HStack(spacing: Graphite.Metric.s) {
-                    TextField("Stock name", text: $session.name,
-                              prompt: Text(verbatim: session.title).foregroundStyle(Graphite.tertiaryText))
+                    // No title, which a plain field shows as its prompt. A prompt of the field's own in this face is set above
+                    // the line a name is written on, and loses its top to the field's edge: this one is drawn where the name is.
+                    TextField("", text: $session.name)
                         .textFieldStyle(.plain)
                         .font(DisplayFace.font(size: 19, face: "SemiBold"))
                         .foregroundStyle(Graphite.text)
+                        .overlay(alignment: .leading) {
+                            if session.name.isEmpty {
+                                Text(verbatim: session.title)
+                                    .font(DisplayFace.font(size: 19, face: "SemiBold"))
+                                    .foregroundStyle(Graphite.tertiaryText)
+                                    .lineLimit(1)
+                                    .allowsHitTesting(false)
+                                    .accessibilityHidden(true)
+                            }
+                        }
                         .focused($focus, equals: .name)
                         .onSubmit { focus = nil }
                         .accessibilityLabel("Stock name")
                         .help("The stock’s name on your shelf. Click to write it.")
                     CloseButton(help: "Close the Stock Builder") { session.close() }
-                        // Escape anywhere in the builder, as a panel's close does; an open pop-up takes it first.
-                        .keyboardShortcut(.cancelAction)
+                        // Escape anywhere in the builder, as a panel's close does; an open pop-up takes it first, and so does
+                        // the Custom box speed's field (`StockBuilderBoxSpeed`).
+                        .keyboardShortcut(session.isEnteringBoxSpeed ? nil : .cancelAction)
                         .padding(.trailing, -6)
                         .disabled(session.isSaving)
                 }
@@ -587,5 +584,132 @@ private struct StockBuilderHueDot: View {
         .accessibilityLabel("\(hue.rawValue.capitalized)s")
         .accessibilityValue(isMoved ? "Changed" : "")
         .accessibilityAddTraits(isChosen ? .isSelected : [])
+    }
+}
+
+/// A line of the panel's film rows: its name in a column of its own, and its control filling the rest.
+private struct StockBuilderFilmRow<Control: View>: View {
+    static var labelWidth: CGFloat { 84 }
+
+    let title: String
+    @ViewBuilder let control: Control
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Text(title)
+                .font(Graphite.Typeface.label)
+                .foregroundStyle(Graphite.text)
+                .frame(width: Self.labelWidth, alignment: .leading)
+                .accessibilityHidden(true)
+            control
+                .frame(maxWidth: .infinity)
+        }
+        .frame(minHeight: Graphite.Metric.controlHeight)
+    }
+}
+
+/// The speed on the stock's box: the speeds a box carries in a menu, and Custom…, which turns the menu's face into a field for
+/// any speed a recipe may have. What is typed there is taken at Return, when the field loses the keyboard, and when Save asks
+/// for it (`ValueEntryCommit`). A text that is no speed stays in the field with why under it, and holds that save; Escape puts
+/// the menu back with the speed as it was.
+private struct StockBuilderBoxSpeed: View {
+    @Bindable var session: StockBuilderSession
+    @Environment(\.valueEntryCommit) private var entryCommit
+    @Environment(\.colorSchemeContrast) private var contrast
+    @FocusState private var isTyping: Bool
+    @State private var text = ""
+    @State private var isRefused = false
+
+    private enum Choice: Hashable { case speed(Float), custom }
+
+    private static let help = "The speed printed on the box, which Rated at counts its stops from."
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            StockBuilderFilmRow(title: "Box speed") {
+                if session.isEnteringBoxSpeed { field } else { menu }
+            }
+            if session.isEnteringBoxSpeed, isRefused {
+                Text(verbatim: StockBuilderSession.boxSpeedLimits)
+                    .font(Graphite.Typeface.caption)
+                    .foregroundStyle(Graphite.secondaryText)
+                    .padding(.leading, StockBuilderFilmRow<EmptyView>.labelWidth)
+            }
+        }
+        .onChange(of: isTyping) { _, typing in
+            if !typing, session.isEnteringBoxSpeed { commit() }
+        }
+        // Save is about to read the recipe: the speed typed here is part of it, or is refused.
+        .onChange(of: entryCommit.requests) {
+            guard session.isEnteringBoxSpeed else { return }
+            commit()
+            if session.isEnteringBoxSpeed { entryCommit.rejected?() }
+        }
+        // Another base brought its own speed, or the recipe was reset: what was being typed is of the speed before.
+        .onChange(of: session.recipe.boxSpeed) { leave() }
+        .onDisappear { leave() }
+    }
+
+    private var menu: some View {
+        OutputMenu(title: "Box speed",
+                   selection: Binding(get: { Choice.speed(session.recipe.boxSpeed) }, set: { choose($0) }),
+                   options: session.boxSpeeds.map(Choice.speed) + [.custom], name: name,
+                   help: Self.help + " Custom takes any speed from ISO 50 to 3200.", dividerBefore: .custom)
+    }
+
+    private var field: some View {
+        let shape = RoundedRectangle(cornerRadius: Graphite.Metric.controlRadius, style: .continuous)
+        return HStack(spacing: 6) {
+            Text(verbatim: "ISO")
+                .font(Graphite.Typeface.label)
+                .foregroundStyle(Graphite.secondaryText)
+                .accessibilityHidden(true)
+            TextField("Custom box speed", text: $text, prompt: Text(verbatim: "50–3200").foregroundStyle(Graphite.tertiaryText))
+                .textFieldStyle(.plain)
+                .font(Graphite.Typeface.number)
+                .foregroundStyle(Graphite.text)
+                .focused($isTyping)
+                .onSubmit { commit() }
+                .onExitCommand { leave() }
+                .accessibilityLabel("Custom box speed")
+                .accessibilityHint(StockBuilderSession.boxSpeedLimits)
+                .help(StockBuilderSession.boxSpeedLimits + " " + Self.help + " Escape keeps the speed as it was.")
+        }
+        .padding(.horizontal, 12)
+        .frame(minHeight: Graphite.Metric.controlHeight)
+        .background(shape.fill(isTyping ? Graphite.control : Graphite.ink(0.05)))
+        .overlay {
+            shape.strokeBorder(isTyping ? Graphite.selection.opacity(0.7)
+                               : contrast == .increased ? Graphite.strongBorder : Graphite.border, lineWidth: 1)
+        }
+        // The field is made with the keyboard in it, and the speed as it is selected to type over.
+        .onAppear { isTyping = true }
+    }
+
+    private func name(_ choice: Choice) -> String {
+        switch choice {
+        case .speed(let speed): "ISO \(speed.formatted(.number.grouping(.never)))"
+        case .custom: "Custom…"
+        }
+    }
+
+    private func choose(_ choice: Choice) {
+        switch choice {
+        case .speed(let speed): session.recipe.boxSpeed = speed
+        case .custom:
+            text = session.recipe.boxSpeed.formatted(.number.grouping(.never))
+            isRefused = false
+            session.isEnteringBoxSpeed = true
+        }
+    }
+
+    private func commit() {
+        if session.setBoxSpeed(typed: text) { leave() } else { isRefused = true }
+    }
+
+    private func leave() {
+        guard session.isEnteringBoxSpeed else { return }
+        session.isEnteringBoxSpeed = false
+        isRefused = false
     }
 }

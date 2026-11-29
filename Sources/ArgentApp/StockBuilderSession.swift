@@ -317,6 +317,38 @@ import SwiftUI
         Self.boxSpeeds.contains(recipe.boxSpeed) ? Self.boxSpeeds : (Self.boxSpeeds + [recipe.boxSpeed]).sorted()
     }
 
+    /// The speeds a recipe may have (`CustomStockCompiler`).
+    static let boxSpeedRange: ClosedRange<Float> = 50...3200
+
+    /// What the Box speed row says of a text typed in its Custom field that is no speed.
+    static let boxSpeedLimits = "Enter ISO 50 to 3200."
+
+    /// The speed typed in the Box speed row's Custom field: a whole number in the range a recipe may have, with or without
+    /// "ISO" before it. Nothing for any other text.
+    static func boxSpeed(typed text: String) -> Float? {
+        var text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.lowercased().hasPrefix("iso") { text = text.dropFirst(3).trimmingCharacters(in: .whitespaces) }
+        guard !text.isEmpty else { return nil }
+        var speed = 0
+        for character in text {
+            // A digit of any script; a number above the range is refused before it can overflow.
+            guard let digit = character.wholeNumberValue, digit < 10, speed < 100_000 else { return nil }
+            speed = speed * 10 + digit
+        }
+        return boxSpeedRange.contains(Float(speed)) ? Float(speed) : nil
+    }
+
+    /// The Box speed row's Custom field is up, with a speed being typed in it. Escape is that field's while it is, to put the
+    /// menu back, and not the builder's to close.
+    var isEnteringBoxSpeed = false
+
+    /// Takes the speed typed in the Custom field as the recipe's; false for a text that is none, which changes nothing.
+    @discardableResult func setBoxSpeed(typed text: String) -> Bool {
+        guard let speed = Self.boxSpeed(typed: text) else { return false }
+        if speed != recipe.boxSpeed { recipe.boxSpeed = speed }
+        return true
+    }
+
     var curves: ToneCurves { recipe.toneCurve ?? .identity }
 
     func setCurve(_ curve: ChannelCurve) {
