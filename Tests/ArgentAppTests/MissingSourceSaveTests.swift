@@ -149,6 +149,45 @@ import Testing
         }
     }
 
+    @Test(arguments: [false, true])
+    func rollChoicesSaveOnASurvivingRawWhenTheOnlyRecipeCarrierDisappears(refreshFirst: Bool) async throws {
+        try await AutoDecisionStateTests.withRoll { fixture in
+            let model = fixture.model(), gate = MeasurementGate()
+            let unreadableSidecar = RecipeStore.besideRaw(fixture.raw(1))
+            let unreadable = Data("unreadable recipe".utf8)
+            try unreadable.write(to: unreadableSidecar)
+            try await AutoDecisionStateTests.open(fixture, in: model, through: gate)
+            defer { AutoDecisionStateTests.close(model, gate) }
+            let frames = try #require(model.roll?.frames)
+            let removed = frames[0], survivor = frames[2]
+            let survivorSidecar = RecipeStore.besideRaw(survivor.url)
+            let files = FileManager.default
+
+            model.controls.labBalance = .cool
+            try await model.flushManualSaves()
+            #expect(!files.fileExists(atPath: survivorSidecar.path))
+            _ = try await saveEdit(for: removed, in: model)
+            try files.removeItem(at: removed.url)
+            if refreshFirst {
+                #expect(model.forgetChangedSources())
+                try await model.flushManualSaves()
+                #expect(!files.fileExists(atPath: survivorSidecar.path))
+            }
+
+            model.controls.ratedAt = .oneStopOver
+            model.controls.labBalance = .warm
+            let choices = model.controls
+            try await model.flushManualSaves()
+            #expect(try Data(contentsOf: unreadableSidecar) == unreadable)
+            #expect(try await RecipeWriter.shared.load(for: survivor, library: model.recipeLibrary)?.roll == choices)
+
+            await model.open(fixture.roll)
+            if let restore = model.manualRestoreTask { await restore.value }
+            #expect(model.controls == choices)
+            #expect(model.roll?.frames.contains(removed) == false)
+        }
+    }
+
     @Test func rollFilmChoicesAreRefusedWhileAnotherRollIsOpening() async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             try AutoDecisionStateTests.writeToyStock("other", in: fixture.stocks)

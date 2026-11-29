@@ -190,6 +190,8 @@ final class RollModel {
     var manualSaveMessage: String?
     var manualSaveFailed = false
     var manualSaveFailures: [URL: ManualSaveFailure] = [:]
+    /// The last recipes of absent raws, kept for comparing the roll choices they carry.
+    @ObservationIgnored var missingSourceRecipes: [URL: Recipe] = [:]
     private var rollControls = RollControls()
     var isComparingAuto = false
     var isAutoComparisonReady = false
@@ -1211,6 +1213,11 @@ final class RollModel {
         guard !changed.isEmpty else { return false }
         var kept = analyses
         for url in changed {
+            if seen[url] == nil, SourceStamp.isMissing(url) {
+                missingSourceRecipes[url] = manualRecipes[url] ?? missingSourceRecipes[url]
+            } else {
+                missingSourceRecipes[url] = nil
+            }
             holdManualForChangedSource(url)
             kept[url] = nil
             measuredFrom[url] = nil
