@@ -120,7 +120,8 @@ public struct ARWFrameInfo: Sendable, Equatable {
         return log2(n * n / t) - log2(Double(iso) / 100)
     }
 
-    /// "2023:10:19 16:13:48" and "776" as an instant, read in UTC.
+    /// "2023:10:19 16:13:48" and "776" as an instant, read in UTC. An invalid fraction
+    /// leaves the whole-second time intact.
     static func captureDate(_ text: String, subseconds: String?) -> Date? {
         let parts = text.split(whereSeparator: { $0 == ":" || $0 == " " }).compactMap { Int($0) }
         guard parts.count == 6 else { return nil }
@@ -131,7 +132,8 @@ public struct ARWFrameInfo: Sendable, Equatable {
         calendar.timeZone = TimeZone(secondsFromGMT: 0)!
         guard let date = calendar.date(from: components) else { return nil }
         guard let digits = subseconds?.trimmingCharacters(in: .whitespaces), !digits.isEmpty,
-              let fraction = Double("0." + digits) else { return date }
+              digits.utf8.allSatisfy({ (0x30...0x39).contains($0) }),
+              let fraction = Double("0." + digits), (0..<1).contains(fraction) else { return date }
         return date.addingTimeInterval(fraction)
     }
 }
