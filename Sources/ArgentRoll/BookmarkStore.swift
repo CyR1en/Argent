@@ -83,15 +83,25 @@ public final class BookmarkStore {
     public let file: URL
     private let creation: URL.BookmarkCreationOptions
     private let resolution: URL.BookmarkResolutionOptions
+    private let canSave: Bool
     private var contents: Contents
 
     /// `securityScoped` is false only for tests run outside the sandbox.
+    /// If the saved library cannot be loaded, changes stay in memory for the session so the file can be recovered.
     public init(file: URL = BookmarkStore.defaultFile, securityScoped: Bool = true) {
         self.file = file
         creation = securityScoped ? [.withSecurityScope] : []
         resolution = securityScoped ? [.withSecurityScope] : []
-        let decoded = (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(Contents.self, from: $0) }
-        contents = decoded ?? Contents()
+        do {
+            contents = try JSONDecoder().decode(Contents.self, from: Data(contentsOf: file))
+            canSave = true
+        } catch CocoaError.fileReadNoSuchFile {
+            contents = Contents(rolls: [])
+            canSave = true
+        } catch {
+            contents = Contents(rolls: [])
+            canSave = false
+        }
         if contents.rolls == nil {
             // The rolls opened before the library are its first rolls, added where they are.
             // A card opened as a roll is a whole volume, which comes and goes: it is not kept as a roll.
@@ -100,7 +110,7 @@ public final class BookmarkStore {
                             source: nil, volume: Self.volumeName(ofPath: recent.path), added: recent.opened, opened: recent.opened,
                             firstCapture: nil, frameCount: nil)
             }
-            if decoded != nil { save() }
+            save()
         }
         // Older subfolder choices used the roll's path. Its library ID follows it when Finder moves it.
         for index in contents.destinations.indices {
@@ -392,6 +402,7 @@ public final class BookmarkStore {
     }
 
     private func save() {
+        guard canSave else { return }
         do {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             let encoder = JSONEncoder()
