@@ -345,9 +345,17 @@ private struct StockBuilderIdentity: View {
                         .accessibilityLabel("Stock name")
                         .help("The stock’s name on your shelf. Click to write it.")
                     CloseButton(help: "Close the Stock Builder") { session.close() }
-                        // Escape anywhere in the builder, as a panel's close does; an open pop-up takes it first, and so does
-                        // the Custom box speed's field (`StockBuilderBoxSpeed`).
-                        .keyboardShortcut(session.isEnteringBoxSpeed ? nil : .cancelAction)
+                        // Escape anywhere in the builder, as a panel's close does; an open pop-up takes it first. It is a key of
+                        // its own and not the button's: where the Custom box speed's field is up it puts the menu back, which a
+                        // click on the button does not wait for (`StockBuilderSession.escape`).
+                        .background {
+                            Button("Close the Stock Builder") { session.escape() }
+                                .keyboardShortcut(.cancelAction)
+                                .buttonStyle(.plain)
+                                .opacity(0)
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                        }
                         .padding(.trailing, -6)
                         .disabled(session.isSaving)
                 }
@@ -611,7 +619,8 @@ private struct StockBuilderFilmRow<Control: View>: View {
 /// The speed on the stock's box: the speeds a box carries in a menu, and Custom…, which turns the menu's face into a field for
 /// any speed a recipe may have. What is typed there is taken at Return, when the field loses the keyboard, and when Save asks
 /// for it (`ValueEntryCommit`). A text that is no speed stays in the field with why under it, and holds that save; Escape puts
-/// the menu back with the speed as it was.
+/// the menu back with the speed as it was, and so do another base and Reset, which give the recipe a speed of their own
+/// (`StockBuilderSession.isEnteringBoxSpeed`).
 private struct StockBuilderBoxSpeed: View {
     @Bindable var session: StockBuilderSession
     @Environment(\.valueEntryCommit) private var entryCommit
@@ -645,8 +654,6 @@ private struct StockBuilderBoxSpeed: View {
             commit()
             if session.isEnteringBoxSpeed { entryCommit.rejected?() }
         }
-        // Another base brought its own speed, or the recipe was reset: what was being typed is of the speed before.
-        .onChange(of: session.recipe.boxSpeed) { leave() }
         .onDisappear { leave() }
     }
 

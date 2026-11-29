@@ -165,6 +165,38 @@ import Testing
         }
     }
 
+    /// A speed left in the Custom field is for the recipe it was typed for. Another base and Reset end it even where they leave
+    /// the speed as it was, so a text the field refused does not go on holding Save; and Escape, wherever the keyboard is, puts
+    /// the menu back before it closes the builder.
+    @Test func aSpeedBeingTypedEndsWithItsRecipeAndAtEscape() async throws {
+        try await AutoDecisionStateTests.withRoll { fixture in
+            let userStocks = fixture.folder.appendingPathComponent("UserStocks", isDirectory: true)
+            let model = Self.makeModel(fixture: fixture, userStocks: userStocks)
+            await model.open(fixture.roll)
+            model.showStockBuilder()
+            let session = try #require(model.stockBuilderSession)
+            session.name = "Draft"
+
+            // Neutral and Monochrome are both ISO 400.
+            session.isEnteringBoxSpeed = true
+            session.changeBase(.monochrome)
+            #expect(session.recipe.boxSpeed == 400 && !session.isEnteringBoxSpeed)
+            // The base it already has changes nothing, and ends nothing.
+            session.isEnteringBoxSpeed = true
+            session.changeBase(.monochrome)
+            #expect(session.isEnteringBoxSpeed)
+            session.resetAll()
+            #expect(session.recipe.boxSpeed == 400 && !session.isEnteringBoxSpeed)
+
+            // Escape leaves the field first, and the builder at the next: at once, for a stock nothing was done to.
+            session.isEnteringBoxSpeed = true
+            session.escape()
+            #expect(!session.isEnteringBoxSpeed && model.stockBuilderSession === session && !session.isAskingToDiscard)
+            session.escape()
+            #expect(model.stockBuilderSession == nil)
+        }
+    }
+
     /// Save reads what is still being typed in a row (`ValueEntryCommit`). A row that refused its text holds that save, and the
     /// next one asked for is made.
     @Test(.timeLimit(.minutes(1))) func aSaveARowRefusedWaitsToBeAskedForAgain() async throws {

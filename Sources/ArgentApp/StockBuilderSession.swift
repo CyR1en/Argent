@@ -273,6 +273,8 @@ import SwiftUI
         name = presentation.name
         recipe = presentation.spec
         curvePoint = -1
+        // A speed being typed was for the recipe before, whether or not this one's speed is another.
+        isEnteringBoxSpeed = false
     }
 
     /// Gives the recipe another base: its speed, grain and halation become that base's, as a film's are its own, and a
@@ -289,6 +291,8 @@ import SwiftUI
         changed.monochromeMixer = nil
         changed.paperTone = nil
         recipe = changed
+        // The base brings its own speed, and what was being typed for the last one goes with it, even where the two are one.
+        isEnteringBoxSpeed = false
         if !sections.contains(where: { $0 == openSection }) { openSection = .tone }
     }
 
@@ -338,8 +342,8 @@ import SwiftUI
         return boxSpeedRange.contains(Float(speed)) ? Float(speed) : nil
     }
 
-    /// The Box speed row's Custom field is up, with a speed being typed in it. Escape is that field's while it is, to put the
-    /// menu back, and not the builder's to close.
+    /// The Box speed row's Custom field is up, with a speed being typed in it, or one it refused left in it. Escape puts the
+    /// menu back while it is (`escape`), and closes the builder once it is not.
     var isEnteringBoxSpeed = false
 
     /// Takes the speed typed in the Custom field as the recipe's; false for a text that is none, which changes nothing.
@@ -619,7 +623,14 @@ import SwiftUI
         }
     }
 
-    /// Cancel, the close button and Escape: at once for a stock nothing was done to, and after asking for one that was.
+    /// Escape, wherever the keyboard is in the builder: it puts the Box speed menu back where the Custom field is up, with
+    /// the speed as it was, and closes the builder otherwise.
+    func escape() {
+        if isEnteringBoxSpeed { isEnteringBoxSpeed = false } else { close() }
+    }
+
+    /// The close button, and Escape with nothing of its own to leave (`escape`): at once for a stock nothing was done to, and
+    /// after asking for one that was.
     func close() {
         guard !isSaving else { return }
         if isChanged { isAskingToDiscard = true } else { model.closeStockBuilder() }
