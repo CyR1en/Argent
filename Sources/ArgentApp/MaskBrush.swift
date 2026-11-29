@@ -364,14 +364,12 @@ final class MaskBrush {
         return target
     }
 
-    /// Taken up again for a new mask, or for a component of the selected mask: ⇧K and ⌥K on a selected brush component of their own
-    /// operation go on painting it.
-    func takeUp(operation: MaskOperation?, model: RollModel, frame: Frame) {
-        target = nil
-        guard let operation, let selection = editor?.selection, let index = selection.component,
+    /// The brush that ⇧K or ⌥K would resume. A component made by a press under way must land before it can be resumed.
+    fileprivate func selectedBrush(matching operation: MaskOperation?, model: RollModel, frame: Frame) -> MaskEditor.Selection? {
+        guard let operation, let selection = editor?.selection, selection != making?.target, let index = selection.component,
               let component = model.mask(selection.mask, for: frame)?.components[safe: index],
-              case .brush = component.shape, component.operation == operation || index == 0 && operation == .add else { return }
-        target = selection
+              case .brush = component.shape, component.operation == operation || index == 0 && operation == .add else { return nil }
+        return selection
     }
 
     // MARK: The press
@@ -691,17 +689,27 @@ final class MaskBrush {
 // MARK: - Taking it up
 
 extension RollModel {
-    /// K, the Brush tile, ⇧K and ⌥K: the Masks tab comes up and the brush is in hand, for a new mask that its first stroke makes, or
-    /// with `operation` for a component of the selected mask, if the frame can take one. The keyboard goes to the photograph, and the
-    /// brush's kernels compile meanwhile, Follow edges' among them whether or not it is on, so neither the first press nor the first press after
-    /// A waits for them.
+    /// K and the Brush tile prepare a new mask. ⇧K and ⌥K resume a matching selected brush or prepare a new component if the mask has
+    /// room. The first stroke makes the pending mask or component. The keyboard goes to the photograph, and the brush's kernels
+    /// compile meanwhile, Follow edges' among them whether or not it is on, so neither the first press nor the first press after A
+    /// waits for them.
     func armBrush(adding operation: MaskOperation? = nil) {
         guard let frame = shownFrame else { return }
-        showInspector(tab: .masks)
-        guard operation == nil ? canAddMask(frame) : canAddComponent(for: frame) else { return }
         let editor = maskEditor
+        let wasPainting = editor.brush.isPainting
+        // Opening Masks ends the frame's manual gesture. A refused command leaves the active stroke open for Escape.
+        if !wasPainting { showInspector(tab: .masks) }
+        let canArm = if operation == nil {
+            canAddMask(frame)
+        } else if editor.brush.selectedBrush(matching: operation, model: self, frame: frame) != nil {
+            canAdjust(frame)
+        } else {
+            canAddComponent(for: frame)
+        }
+        guard canArm else { return }
         editor.finishPress()
-        editor.brush.takeUp(operation: operation, model: self, frame: frame)
+        if wasPainting { showInspector(tab: .masks) }
+        editor.brush.target = editor.brush.selectedBrush(matching: operation, model: self, frame: frame)
         // A new mask: nothing else's panel shows while its row waits for the first stroke.
         if operation == nil { editor.selection = nil }
         editor.arm(.brush, operation: operation)
