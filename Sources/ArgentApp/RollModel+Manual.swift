@@ -514,30 +514,9 @@ extension RollModel {
 
     func saveManualChoices() {
         guard !isScanning, manualRestoreTask == nil, let roll else { return }
-        // New untouched rolls do not need sidecars. Once a recipe exists, choices and resets
-        // are durable without requiring a Develop, including roll-level changes.
-        var missing: [Frame] = []
-        var scheduled = false
-        for frame in roll.frames where !movingFrames.contains(frame.url) {
-            let carriesChoices = savesWithChoices(frame.url)
-            guard carriesChoices || missingSourceRecipes[frame.url] != nil else { continue }
-            if SourceStamp.isMissing(frame.url) {
-                missing.append(frame)
-            } else if carriesChoices {
-                saveManualFrame(frame)
-                scheduled = true
-            }
-        }
-        guard !scheduled, !missing.isEmpty else { return }
-        // If the roll's recipes are all on missing raws, a readable survivor can carry new
-        // roll choices. Refreshing sources alone does not make a new recipe.
-        let previous = RestoredRoll(frames: missing, recipes: missing.map { manualRecipes[$0.url] ?? missingSourceRecipes[$0.url] })
-        guard let last = previous.controls, last != controls || previous.stockID != (missingRollStockID ?? currentStock?.id),
-              let survivor = roll.frames.first(where: {
-                  manualLoaded.contains($0.url) && manualErrors[$0.url] == nil && !movingFrames.contains($0.url)
-                      && !SourceStamp.isMissing($0.url)
-              }) else { return }
-        saveManualFrame(survivor)
+        // Save roll choices through frames that already need a recipe. A first save on an
+        // untouched copy of a missing raw can overwrite the missing raw's journal.
+        for frame in roll.frames where savesWithChoices(frame.url) { saveManualFrame(frame) }
     }
 
     /// Whether saving the roll's choices saves the frame: its recipe was read, and it has an edit, a held one, its own controls
@@ -715,7 +694,6 @@ extension RollModel {
         manualEdits = [:]; heldManualEdits = [:]; manualErrors = [:]
         manualPreparationErrors = [:]
         manualReadySources = [:]; visibleAutomatic = [:]; manualRecipes = [:]; manualLineages = [:]; manualLoaded = []
-        missingSourceRecipes = [:]
         manualGestures = [:]; manualSaveTasks = [:]
         manualSaveMessage = nil; manualSaveFailed = false; manualSaveFailures = [:]; isComparingAuto = false; isAutoComparisonReady = false
         curveHistogram = nil; curveHistogramFrame = nil

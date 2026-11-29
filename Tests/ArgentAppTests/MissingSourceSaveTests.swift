@@ -1,5 +1,5 @@
 import ArgentCore
-import ArgentRoll
+@testable import ArgentRoll
 import Foundation
 import Testing
 @testable import ArgentApp
@@ -149,8 +149,48 @@ import Testing
         }
     }
 
+    @Test func rollChoicesPreserveTheMissingRawsJournalWhenAnUntouchedCopyRemains() async throws {
+        try await AutoDecisionStateTests.withRoll { fixture in
+            let files = FileManager.default
+            let originalURL = fixture.raw(0), copyURL = fixture.raw(1)
+            try files.removeItem(at: copyURL)
+            try files.copyItem(at: originalURL, to: copyURL)
+            for index in AutoDecisionStateTests.names.indices.dropFirst(2) {
+                try files.removeItem(at: fixture.raw(index))
+            }
+
+            let model = fixture.model(), gate = MeasurementGate()
+            try await AutoDecisionStateTests.open(fixture, in: model, through: gate)
+            defer { AutoDecisionStateTests.close(model, gate) }
+            let frames = try #require(model.roll?.frames)
+            let original = try #require(frames.first { $0.url.lastPathComponent == originalURL.lastPathComponent })
+            let copy = try #require(frames.first { $0.url.lastPathComponent == copyURL.lastPathComponent })
+            let faults = MaskWriteFaults.shared
+            faults.inject(.sidecarBesideRaw, library: model.recipeLibrary)
+            defer { faults.clear(library: model.recipeLibrary) }
+
+            let edit = try await saveEdit(for: original, in: model)
+            try #require(!files.fileExists(atPath: RecipeStore.besideRaw(original.url).path))
+            let recipe = try #require(model.manualRecipes[original.url])
+            let lineage = try #require(recipe.editLineage)
+            let journal = RecipeWriter.journalURL(sha256: edit.baseline.sourceSHA256, lineage: lineage, library: model.recipeLibrary)
+            let saved = try Data(contentsOf: journal)
+            let moved = fixture.folder.appendingPathComponent(original.url.lastPathComponent)
+            try files.moveItem(at: original.url, to: moved)
+            #expect(model.forgetChangedSources())
+
+            model.controls.labBalance = .warm
+            try await model.flushManualSaves()
+            #expect(try Data(contentsOf: journal) == saved)
+
+            try files.moveItem(at: moved, to: original.url)
+            #expect(try await RecipeWriter.shared.load(for: original, library: model.recipeLibrary)?.manual == edit)
+            #expect(try await RecipeWriter.shared.load(for: copy, library: model.recipeLibrary) == nil)
+        }
+    }
+
     @Test(arguments: [false, true])
-    func rollChoicesSaveOnASurvivingRawWhenTheOnlyRecipeCarrierDisappears(refreshFirst: Bool) async throws {
+    func rollChoicesStayInTheSessionWithoutASurvivingRecipe(refreshFirst: Bool) async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             let model = fixture.model(), gate = MeasurementGate()
             let unreadableSidecar = RecipeStore.besideRaw(fixture.raw(1))
@@ -162,6 +202,7 @@ import Testing
             let removed = frames[0], survivor = frames[2]
             let survivorSidecar = RecipeStore.besideRaw(survivor.url)
             let files = FileManager.default
+            let defaults = model.controls
 
             model.controls.labBalance = .cool
             try await model.flushManualSaves()
@@ -176,14 +217,15 @@ import Testing
 
             model.controls.ratedAt = .oneStopOver
             model.controls.labBalance = .warm
-            let choices = model.controls
             try await model.flushManualSaves()
+            #expect(model.controls.ratedAt == .oneStopOver)
+            #expect(model.controls.labBalance == .warm)
             #expect(try Data(contentsOf: unreadableSidecar) == unreadable)
-            #expect(try await RecipeWriter.shared.load(for: survivor, library: model.recipeLibrary)?.roll == choices)
+            #expect(try await RecipeWriter.shared.load(for: survivor, library: model.recipeLibrary) == nil)
 
             await model.open(fixture.roll)
             if let restore = model.manualRestoreTask { await restore.value }
-            #expect(model.controls == choices)
+            #expect(model.controls == defaults)
             #expect(model.roll?.frames.contains(removed) == false)
         }
     }
