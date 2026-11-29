@@ -22,6 +22,33 @@ extension RollModel {
         !isSheetShown && userStockStore != nil && !isQuitting
     }
 
+    /// The stock the Stock Builder is open on, whichever way it was asked for: by its own commands (`stockBuilder`), or from
+    /// Save Look's Bake as Stock and the library's Edit, which hand a recipe on from their sheet (`PresetPresentation.builder`).
+    /// The builder takes the workspace and the inspector's column rather than a sheet (`StockBuilderStage`), and the rest of
+    /// the window waits for it as for one (`isSheetShown`).
+    var activeStockBuilder: StockBuilderPresentation? {
+        if let stockBuilder { return stockBuilder }
+        if case .builder(let presentation) = presetPresentation { return presentation }
+        return nil
+    }
+
+    func closeStockBuilder() {
+        stockBuilder = nil
+        if case .builder = presetPresentation { presetPresentation = nil }
+    }
+
+    /// Keeps `stockBuilderSession` the session of the stock the builder is open on: a new one for each recipe it is asked
+    /// for, and none once it closes, so nothing of a stock that was not saved is left.
+    func syncStockBuilderSession() {
+        guard let presentation = activeStockBuilder, let store = userStockStore else {
+            if stockBuilderSession != nil { stockBuilderSession = nil }
+            return
+        }
+        if stockBuilderSession?.id != presentation.id {
+            stockBuilderSession = StockBuilderSession(model: self, store: store, presentation: presentation)
+        }
+    }
+
     func showStockBuilder(from stock: Stock? = nil) {
         guard canShowStockBuilder else { return }
         stockBuilder = .init(name: stock.map { "\($0.displayName) Custom" } ?? "",

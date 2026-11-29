@@ -135,12 +135,25 @@ enum CompareTags: Equatable {
 /// while it is held, leans the way it is moved, and settles past its rest when let go. The line under it is always
 /// where the pointer put it.
 struct SplitDivider: View {
+    /// What the divider stands between, in its help tag's and VoiceOver's words: the frame view's neutral raw and film,
+    /// unless another view says its own.
+    struct Sides: Equatable {
+        var help = "Drag to move the divider between the neutral RAW and film."
+        /// What has the picture left of the line, before its share of the width: "Neutral RAW 40 percent".
+        var leading = "Neutral RAW"
+        var hint = "Moves the line between the neutral RAW on the left and film on the right."
+    }
+
     let geometry: SplitGeometry
     /// Where the divider is drawn, as a fraction of the area's width: the model's, unless the split is on its way in
     /// from the picture's edge or back to it (`FramePicture`).
     var position: CGFloat?
     /// How far the split has come in, 0 to 1: the handle grows as the line leaves the picture's edge.
     var reveal: CGFloat = 1
+    /// Where the divider stands, for a comparison that is not the frame view's own (`RollModel.splitPosition`): the Stock
+    /// Builder's, whose divider is its own to move.
+    var standing: Binding<CGFloat>?
+    var sides = Sides()
     @Environment(RollModel.self) private var model
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -159,7 +172,7 @@ struct SplitDivider: View {
     private static let leanSpeed: CGFloat = 1400
 
     var body: some View {
-        let x = geometry.dividerX(at: position ?? model.splitPosition)
+        let x = geometry.dividerX(at: position ?? stood)
         let picture = geometry.picture
         // The handle sits in the middle of the picture as far as the area shows it.
         let top = max(0, picture.minY), bottom = min(geometry.area.height, picture.maxY)
@@ -191,16 +204,16 @@ struct SplitDivider: View {
                 .gesture(drag)
                 .onHover { isHovered = $0 }
                 .pointerStyle(.columnResize)
-                .help("Drag to move the divider between the neutral RAW and film.")
+                .help(sides.help)
                 // A slider to VoiceOver: how much of the picture is the neutral raw, in steps of five.
                 .accessibilityRepresentation {
-                    Slider(value: Binding(get: { Double(geometry.neutralPercent(at: model.splitPosition)) },
-                                          set: { model.splitPosition = geometry.position(neutralPercent: $0) }),
+                    Slider(value: Binding(get: { Double(geometry.neutralPercent(at: stood)) },
+                                          set: { stand(at: geometry.position(neutralPercent: $0)) }),
                            in: 0...100, step: 5) {
                         Text("Compare divider")
                     }
-                    .accessibilityValue("Neutral RAW \(geometry.neutralPercent(at: model.splitPosition)) percent")
-                    .accessibilityHint("Moves the line between the neutral RAW on the left and film on the right.")
+                    .accessibilityValue("\(sides.leading) \(geometry.neutralPercent(at: stood)) percent")
+                    .accessibilityHint(sides.hint)
                 }
                 // Tab reaches it; a click does not take the arrows from the frame view.
                 .focusable(interactions: .activate)
@@ -241,15 +254,22 @@ struct SplitDivider: View {
         DragGesture(minimumDistance: 0, coordinateSpace: .named(FramePictureSpace.name))
             .onChanged { value in
                 isDragging = true
-                model.splitPosition = geometry.position(atX: value.location.x)
+                stand(at: geometry.position(atX: value.location.x))
                 lean(with: value.velocity.width)
             }
             .onEnded { value in
                 isDragging = false
-                model.splitPosition = geometry.position(atX: value.location.x)
+                stand(at: geometry.position(atX: value.location.x))
                 upright?.cancel()
                 lean = 0
             }
+    }
+
+    /// Where the divider stands: its own view's, or the frame view's.
+    private var stood: CGFloat { standing?.wrappedValue ?? model.splitPosition }
+
+    private func stand(at position: CGFloat) {
+        if let standing { standing.wrappedValue = position } else { model.splitPosition = position }
     }
 
     /// Leans the handle by how fast it is moved, and stands it up once no move has come for a moment: a pointer held
@@ -266,7 +286,7 @@ struct SplitDivider: View {
     }
 
     private func move(by steps: Int) {
-        model.splitPosition = geometry.position(model.splitPosition, steppedBy: steps)
+        stand(at: geometry.position(stood, steppedBy: steps))
     }
 }
 

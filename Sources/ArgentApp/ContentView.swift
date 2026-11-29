@@ -12,6 +12,9 @@ import UniformTypeIdentifiers
 /// Settings, an import's review, the roll, as its contact sheet or one frame, or the roll's Develop page. Over the roll
 /// float any notices at the top and at the bottom one dock, by context: the frame view's filmstrip or
 /// the sheet's whole-roll controls, or the stock panel in place of either while it is open.
+///
+/// The Stock Builder takes both while it is open: the workspace for the frame the stock is tried on (`StockBuilderStage`) and
+/// the panel's column for its controls (`StockBuilderPanel`), over whatever page was there, which comes back as it closes.
 struct ContentView: View {
     @Environment(RollModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -24,8 +27,10 @@ struct ContentView: View {
 
     var body: some View {
         @Bindable var model = model
+        // The stock being made, while the Stock Builder has the workspace and the panel's column.
+        let stockBuilder = model.stockBuilderSession
         VStack(spacing: 0) {
-            TitleStrip(dockShowsAuto: dockShowsAuto)
+            TitleStrip(dockShowsAuto: dockShowsAuto, stockBuilder: stockBuilder)
                 // First for clicks: a scroll view beside it, the inspector's, runs up under the window's
                 // title bar, its clip hiding that part but not stopping it from taking them.
                 .zIndex(1)
@@ -35,8 +40,17 @@ struct ContentView: View {
                     .zIndex(1)
                 workspace
                     .padding(.bottom, Graphite.Metric.workspaceInset)
-                    .padding(.trailing, showsInspector || showsDevelopPanel || showsImportPanel ? 0 : Graphite.Metric.workspaceInset)
-                if showsInspector, let frame = model.adjustInspectorFrame {
+                    .padding(.trailing, stockBuilder != nil || showsInspector || showsDevelopPanel || showsImportPanel ? 0 : Graphite.Metric.workspaceInset)
+                if let stockBuilder {
+                    // The Stock Builder's controls, in the inspector's column whatever page it opened over.
+                    StockBuilderPanel(session: stockBuilder)
+                        .id(stockBuilder.id)
+                        .padding(.horizontal, Graphite.Metric.inspectorGutter)
+                        .padding(.bottom, Graphite.Metric.workspaceInset)
+                        .frame(width: Graphite.Metric.inspectorWidth)
+                        .frame(maxHeight: .infinity)
+                        .transition(.move(edge: .trailing).combined(with: .opacity))
+                } else if showsInspector, let frame = model.adjustInspectorFrame {
                     // The Adjust panel sits clear of the workspace and the window's edge, its top and foot
                     // level with the workspace's.
                     ManualAdjustmentsView(frame: frame)
@@ -73,6 +87,7 @@ struct ContentView: View {
         .animation(reduceMotion ? nil : Graphite.Motion.surface, value: showsInspector)
         .animation(reduceMotion ? nil : Graphite.Motion.surface, value: showsDevelopPanel)
         .animation(reduceMotion ? nil : Graphite.Motion.surface, value: showsImportPanel)
+        .animation(reduceMotion ? nil : Graphite.Motion.surface, value: stockBuilder?.id)
         .background {
             WindowShellBackground(space: model.output.space)
         }
@@ -100,14 +115,14 @@ struct ContentView: View {
             }
         }
         .fileDialogDefaultDirectory(model.importDirectory)
-        .sheet(item: $model.presetPresentation) { presentation in
+        .sheet(item: presetSheet) { presentation in
             switch presentation {
             case .save(let frame):
                 SavePresetSheet(model: model, frame: frame, store: model.presetStore)
             case .library(let frames, let selection, let managing):
                 PresetLibrarySheet(model: model, frames: frames, store: model.presetStore, selection: selection, managing: managing)
-            case .builder(let presentation):
-                if let store = model.userStockStore { StockBuilderSheet(model: model, store: store, presentation: presentation) }
+            case .builder:
+                EmptyView()
             }
         }
         .sheet(item: $model.stockImportSource, onDismiss: model.showPresetsAfterStockImport) { source in
@@ -115,9 +130,18 @@ struct ContentView: View {
                 ImportStockSheet(model: model, source: source, store: store, frame: model.shownFrame ?? model.selectedFrame)
             }
         }
-        .sheet(item: $model.stockBuilder) { presentation in
-            if let store = model.userStockStore { StockBuilderSheet(model: model, store: store, presentation: presentation) }
-        }
+    }
+
+    /// The look presets' sheets. A recipe they hand on to the Stock Builder (`PresetPresentation.builder`) is not theirs to
+    /// show: the sheet closes and the builder takes the workspace, and the sheet's closing does not clear what it handed on.
+    private var presetSheet: Binding<PresetPresentation?> {
+        Binding(get: {
+            if case .builder = model.presetPresentation { return nil }
+            return model.presetPresentation
+        }, set: { presentation in
+            if presentation == nil, case .builder = model.presetPresentation { return }
+            model.presetPresentation = presentation
+        })
     }
 
     /// The Develop page's panel shows with its page.
@@ -146,27 +170,39 @@ struct ContentView: View {
 
     private var workspace: some View {
         let shape = RoundedRectangle(cornerRadius: Graphite.Metric.workspaceRadius, style: .continuous)
+        let stockBuilder = model.stockBuilderSession
         return ZStack {
             Graphite.workspace
-            switch model.workspacePage {
-            case .settings:
-                SettingsPage()
-            case .rolls:
-                RollsPage()
-            case .importReview:
-                ImportReviewPage()
-            case .roll:
-                if let roll = model.roll {
-                    RollWorkspace(roll: roll, sheetRoom: sheetRoom)
+            Group {
+                switch model.workspacePage {
+                case .settings:
+                    SettingsPage()
+                case .rolls:
+                    RollsPage()
+                case .importReview:
+                    ImportReviewPage()
+                case .roll:
+                    if let roll = model.roll {
+                        RollWorkspace(roll: roll, sheetRoom: sheetRoom)
+                    }
+                case .develop:
+                    if let roll = model.roll {
+                        DevelopPage(roll: roll)
+                    }
                 }
-            case .develop:
-                if let roll = model.roll {
-                    DevelopPage(roll: roll)
+                // Over the roll, its sheet or one frame: what a menu's Develop This Frame asks before it develops.
+                if model.workspacePage == .roll {
+                    QuickDevelopLayer()
                 }
             }
-            // Over the roll, its sheet or one frame: what a menu's Develop This Frame asks before it develops.
-            if model.workspacePage == .roll {
-                QuickDevelopLayer()
+            // Under the Stock Builder the page is as it was, and waits: nothing of it is there for the pointer or VoiceOver.
+            .allowsHitTesting(stockBuilder == nil)
+            .accessibilityHidden(stockBuilder != nil)
+            // The Stock Builder's photograph, over whatever page it was asked for from, which stays as it was under it.
+            if let stockBuilder {
+                StockBuilderStage(session: stockBuilder)
+                    .id(stockBuilder.id)
+                    .transition(.opacity)
             }
             // The mask models' licences and download, asked for by a Sky, Subject or Background tile or Settings.
             if model.maskModels.isShown {
@@ -186,6 +222,7 @@ struct ContentView: View {
         }
         .animation(reduceMotion ? nil : Graphite.Motion.panel, value: model.maskModels.isShown)
         .animation(reduceMotion ? nil : Graphite.Motion.panel, value: model.onboarding.isPresented)
+        .animation(reduceMotion ? nil : Graphite.Motion.panel, value: stockBuilder?.id)
         .clipShape(shape)
         // Clicks too: a clip hides what runs past the workspace (a zoomed photograph, the frame view's
         // drag and taps) but would still let it take clicks over the title strip and the rail.

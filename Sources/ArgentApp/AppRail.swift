@@ -72,7 +72,8 @@ struct AppRail: View {
                 model.showWorkspacePage(page == .settings ? .roll : .settings)
             }
         }
-        .disabled(model.onboarding.isPresented)
+        // The Stock Builder holds the workspace until it is saved or closed, as a sheet over the window would.
+        .disabled(model.onboarding.isPresented || model.activeStockBuilder != nil)
         // Over the hover's fill and under the items: the lens of where you are.
         .background(alignment: .topLeading) {
             if let frame = frames[here] { lens(on: here, at: frame) }

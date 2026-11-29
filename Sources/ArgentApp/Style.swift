@@ -31,9 +31,9 @@ enum Motion {
     static let filmArrives = Animation.easeOut(duration: 0.4)
 }
 
-/// The one display face, Hanken Grotesk (SIL Open Font License 1.1, its licence beside it),
-/// used in exactly two places: stock names in the stock panel and the About window.
-/// Everything else is SF Pro.
+/// The one display face, Hanken Grotesk (SIL Open Font License 1.1, its licence beside it), used
+/// where a name is the subject: a stock's on the dock's chooser and at the head of the Stock Builder's
+/// panel, and Argent's own in the About window and the welcome. Everything else is SF Pro.
 enum DisplayFace {
     static let family = "Hanken Grotesk"
     private static let log = Logger(subsystem: "camera.argent.Argent", category: "type")
