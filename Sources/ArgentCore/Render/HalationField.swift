@@ -18,6 +18,9 @@ import MetalPerformanceShaders
 /// now half lies inside 170 and nine tenths inside 360. Red takes the halo whole, green the
 /// stock's share, blue none; the total is the stock's strength times the source's energy.
 public final class HalationField {
+    /// The halation source weights each pixel by its overlap with the field texel.
+    public static let currentVersion = "2026-11-29-1"
+
     /// The field's long side; smaller frames use their own size.
     public static let fieldLongSide = 1024
     public static let thresholdStops: Float = 2.5

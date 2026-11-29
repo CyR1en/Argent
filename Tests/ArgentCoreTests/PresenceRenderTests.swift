@@ -116,7 +116,8 @@ import Testing
                                                                                 referenceStops: reference))
         #expect(autoOnly.manual.isIdentity)
         #expect(autoOnly.effectivePresence == polish && autoOnly.presenceReferenceStops == reference)
-        #expect(RenderGraph.version(for: autoOnly) == RenderGraph.version + "+presence-" + Presence.currentVersion)
+        #expect(RenderGraph.version(for: autoOnly) == RenderGraph.version + "+presence-" + Presence.currentVersion
+                + "+halation-" + HalationField.currentVersion)
         #expect(try Self.bits(renderer, gpu, autoOnly, presence: nil) == (try Self.bits(renderer, gpu, manualEquivalent, presence: nil)))
 
         // User Presence stacks additively on top of AutoPresence and cancels cleanly at the opposite values.
@@ -134,7 +135,8 @@ import Testing
         let cancelling = try Presence([.vibrance: -12, .clarity: -8])
         autoOnly.manual = try ManualRenderSettings(adjustments: ManualAdjustments(presence: cancelling), referenceStops: reference)
         #expect(autoOnly.effectivePresence.isIdentity)
-        #expect(RenderGraph.version(for: autoOnly) == RenderGraph.version + "+manual-" + ManualRenderSettings.currentVersion)
+        #expect(RenderGraph.version(for: autoOnly) == RenderGraph.version + "+manual-" + ManualRenderSettings.currentVersion
+                + "+halation-" + HalationField.currentVersion)
         let plain = DevelopSettings(ratedAt: 200, labBalance: SIMD3(0.1, -0.05, 0.03), printExposure: 0.3,
                                     grain: 1, grainSeed: 37, halation: true, sharpen: true)
         #expect(try Self.bits(renderer, gpu, autoOnly, presence: nil) == (try Self.bits(renderer, gpu, plain, presence: nil)))

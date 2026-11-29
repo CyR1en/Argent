@@ -21,6 +21,7 @@ public struct RenderedFrame {
 /// with masks names their compiler (`MaskSet.currentVersion`), and a frame with Presence its constants' version
 /// (`Presence.version`), so a develop without it keeps its version. 2026-11-19-1: scene gamut
 /// compression before Negative LUT log encoding, preserving extreme-color detail without a print-side mapping.
+/// A develop with halation names `HalationField.currentVersion` when the renderer builds its field.
 public enum RenderGraph {
     public static let version = "2026-11-19-1"
 
@@ -36,6 +37,7 @@ public enum RenderGraph {
         }
         let presence = settings.effectivePresence
         if !presence.isIdentity { base += "+presence-" + presence.version }
+        if settings.halation, settings.halationAmount > 0 { base += "+halation-" + HalationField.currentVersion }
         return lens.map { base + "+lens-" + $0.digest } ?? base
     }
 

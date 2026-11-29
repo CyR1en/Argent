@@ -7,6 +7,33 @@ import Testing
     private let halation = Stock.Halation(strength: 0.015, greenShare: 0.25, radiusMicrometres: 180)
     private let threshold = 0.18 * exp2(Double(HalationField.thresholdStops))
 
+    @Test func renderGraphNamesHalationOnlyWhenItApplies() {
+        #expect(RenderGraph.version(for: DevelopSettings(halation: false)) == RenderGraph.version)
+        #expect(RenderGraph.version(for: DevelopSettings(halation: true, halationAmount: 0)) == RenderGraph.version)
+        #expect(RenderGraph.version(for: DevelopSettings(halation: true, halationAmount: 0.5))
+                == RenderGraph.version + "+halation-2026-11-29-1")
+    }
+
+    @Test func renderGraphNamesHalationAfterPresenceAndBeforeLens() throws {
+        let gradient = MaskShape.LinearGradient(full: MaskPoint(x: 0.25, y: 0.5), zero: MaskPoint(x: 0.75, y: 0.5))
+        let masks = try MaskSet(masks: [Mask(components: [MaskComponent(shape: .linear(gradient))])])
+        let presence = try Presence([.clarity: 8])
+        let adjustments = try ManualAdjustments(exposureEV: 0.5, masks: masks, presence: presence)
+        let manual = try ManualRenderSettings(adjustments: adjustments, referenceStops: 0)
+        let tone = PrintTone(burn: 0.5, dodge: 0.5)
+        let lens = ResolvedLensCorrection.identity
+        let base = RenderGraph.version + "+tone-" + tone.version + "+manual-" + manual.version
+            + "+masks-" + masks.version + "+presence-" + presence.version
+        let lensSuffix = "+lens-" + lens.digest
+        var settings = DevelopSettings(manual: manual, tone: tone)
+        #expect(RenderGraph.version(for: settings, lens: lens) == base + lensSuffix)
+
+        settings.halation = true
+        let version = RenderGraph.version(for: settings, lens: lens)
+        #expect(version == base + "+halation-2026-11-29-1" + lensSuffix)
+        #expect(RenderGraph.namesLens(version))
+    }
+
     private func frame(_ gpu: GPU, width: Int, height: Int, background: Float16 = 0,
                        highlight: (x: Int, y: Int, value: Float16)? = nil) throws -> LinearFrame {
         let image = try gpu.texturePool.acquire(width: width, height: height)
