@@ -62,6 +62,13 @@ struct AdjustmentSliderSpec: Equatable, Sendable {
         case warmth
         /// A mask's Magenta: green to magenta.
         case magenta
+        /// A hue chosen round the whole wheel, 0 to 360 degrees of Oklab's (`OklabHue`): the track is the wheel laid out.
+        case hue
+        /// A hue turned either way from `center`, in Oklab's degrees: the track runs between the hues at its two ends, by
+        /// `reach` degrees each way.
+        case hueShift(center: Float, reach: Float)
+        /// The colours of the hue `hue` muted or intensified: grey at the lower end, vivid at the upper.
+        case chroma(hue: Float)
     }
 
     /// The place in its group (`order`) of the slider it shares one track with, when it is one end of a range: the two are
@@ -837,6 +844,12 @@ private final class AdjustmentSliderCell: NSSliderCell {
         switch tint {
         case .warmth: return [NSColor(srgbRed: 0.31, green: 0.53, blue: 0.85, alpha: 1), neutral, NSColor(srgbRed: 0.88, green: 0.64, blue: 0.24, alpha: 1)]
         case .magenta: return [NSColor(srgbRed: 0.30, green: 0.69, blue: 0.42, alpha: 1), neutral, NSColor(srgbRed: 0.78, green: 0.35, blue: 0.75, alpha: 1)]
+        // A wheel is no straight line through colour: a stop every 30 degrees keeps the hues between true.
+        case .hue: return stride(from: Float(0), through: 360, by: 30).map { OklabHue.nsColor($0) }
+        case .hueShift(let center, let reach):
+            return stride(from: -reach, through: reach, by: reach / 2).map { OklabHue.nsColor(center + $0) }
+        case .chroma(let hue):
+            return [OklabHue.nsColor(hue, chroma: 0.012), OklabHue.nsColor(hue, chroma: OklabHue.vivid / 2), OklabHue.nsColor(hue)]
         }
     }
 

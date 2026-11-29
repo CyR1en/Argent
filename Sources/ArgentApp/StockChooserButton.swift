@@ -64,6 +64,8 @@ struct StockChooserButton: View {
 struct FilmCanister: View {
     let stockID: String?
     var canisterColor: Stock.CanisterColor? = nil
+    /// How many times its 13 by 19 points it is drawn: 1 beside a stock's name, more where the canister is the subject.
+    var scale: CGFloat = 1
 
     private var label: Color {
         if let canisterColor {
@@ -87,26 +89,26 @@ struct FilmCanister: View {
     }
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 3, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 3 * scale, style: .continuous)
         VStack(spacing: 0) {
-            Color(white: 0.50).frame(height: 2)
-            Color(white: 0.18).frame(height: 3)
+            Color(white: 0.50).frame(height: 2 * scale)
+            Color(white: 0.18).frame(height: 3 * scale)
             label.overlay(alignment: .trailing) {
-                VStack(spacing: 2) {
+                VStack(spacing: 2 * scale) {
                     Rectangle()
                     Rectangle()
                 }
                 .foregroundStyle(.black.opacity(0.44))
-                .frame(width: 4, height: 4)
+                .frame(width: 4 * scale, height: 4 * scale)
             }
-            Color(white: 0.20).frame(height: 2)
-            Color(white: 0.48).frame(height: 2)
+            Color(white: 0.20).frame(height: 2 * scale)
+            Color(white: 0.48).frame(height: 2 * scale)
         }
         .overlay {
             LinearGradient(colors: [.black.opacity(0.23), .clear, .white.opacity(0.19), .black.opacity(0.28)],
                            startPoint: .leading, endPoint: .trailing)
         }
-        .frame(width: 13, height: 19)
+        .frame(width: 13 * scale, height: 19 * scale)
         .clipShape(shape)
         .overlay { shape.strokeBorder(.black.opacity(0.25), lineWidth: 0.5) }
         .accessibilityHidden(true)

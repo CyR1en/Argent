@@ -653,6 +653,22 @@ struct LightAdjustmentRow: View {
     }
 }
 
+/// A panel's request that its rows take what is still being typed in them, before it reads the values they are part of. A row
+/// writes a typed value when its field gives up the keyboard, which a press of the panel's own button or its key does not make
+/// it do: the Stock Builder's Save would compile the recipe as it was before the number was typed. The panel counts its requests
+/// here; at each, the row whose field has the keyboard commits its text in the same update, so what the panel starts once that
+/// update is over (a `task` on the count) reads the value. A text the row cannot take stays in its field with the row's own
+/// message, and `rejected` says so, so the panel does not go on as if it had been taken.
+struct ValueEntryCommit: Sendable {
+    var requests = 0
+    var rejected: (@MainActor @Sendable () -> Void)?
+}
+
+extension EnvironmentValues {
+    /// No requests, and no one to tell: a row in the Adjust inspector, whose values are written as they change.
+    @Entry var valueEntryCommit = ValueEntryCommit()
+}
+
 /// How an inspector slider's row is laid out.
 enum ManualAdjustmentRowLayout: Equatable, Sendable {
     /// Its name and its value on a line, its track under them.
@@ -735,6 +751,7 @@ struct ManualAdjustmentRow<Snapshot: Equatable & Sendable>: View {
     @State private var arrivals = ValueArrivals()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.valueEntryCommit) private var entryCommit
 
     init(spec: AdjustmentSliderSpec, help: String, value: Binding<Float>, snapshot: Snapshot, gesture: Int = 0,
          beginGesture: @escaping () -> Void, endGesture: @escaping () -> Void, groupReset: (@MainActor () -> MenuEntry)? = nil, menuSwitch: (@MainActor () -> MenuEntry)? = nil,
@@ -855,6 +872,12 @@ struct ManualAdjustmentRow<Snapshot: Equatable & Sendable>: View {
                 commitNumber()
                 numberSnapshot = nil
             }
+        }
+        // Its panel is about to read the values (`ValueEntryCommit`): what is typed here is one of them, or is refused.
+        .onChange(of: entryCommit.requests) {
+            guard numberFocused else { return }
+            commitNumber()
+            if validationMessage != nil { entryCommit.rejected?() }
         }
         .onDisappear {
             if numberFocused { commitNumber() }

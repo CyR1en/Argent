@@ -404,7 +404,7 @@ private struct CurveRegionRow: View {
 /// One of the four curves over the graph: a dot in the colour its line is drawn in, Tone's half dark and half light, on a
 /// small face that is lifted for the one chosen. A curve that is shaped has a dot at the face's corner. The keys 1 to 4
 /// choose them too, with the graph focused.
-private struct CurveChannelDot: View {
+struct CurveChannelDot: View {
     let channel: ToneCurves.Channel
     let isChosen: Bool
     let isShaped: Bool

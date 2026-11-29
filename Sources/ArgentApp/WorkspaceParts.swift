@@ -10,12 +10,20 @@ import SwiftUI
 struct TitleStrip: View {
     /// The dock under the sheet says whether Auto is ready, so the title need not.
     var dockShowsAuto = false
+    /// The stock being made, while the Stock Builder has the workspace: the strip then says so, and holds no action.
+    var stockBuilder: StockBuilderSession?
     @Environment(RollModel.self) private var model
 
     var body: some View {
         Group {
             if model.onboarding.isPresented {
                 TitleStripLayout { Wordmark() }
+            } else if let stockBuilder {
+                TitleStripLayout {
+                    Wordmark()
+                    ContextTitle(title: "Stock Builder",
+                                 subtitle: [stockBuilder.shownName, stockBuilder.frame?.name].compactMap { $0 }.joined(separator: " · "))
+                }
             } else if model.workspacePage == .roll || model.workspacePage == .develop, model.roll != nil {
                 WorkspaceTopBar(dockShowsAuto: dockShowsAuto)
             } else if model.workspacePage == .importReview {

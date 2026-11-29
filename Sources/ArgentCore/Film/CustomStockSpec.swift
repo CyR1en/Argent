@@ -21,7 +21,8 @@ public struct CustomStockSpec: Codable, Equatable, Sendable {
     public enum Hue: String, Codable, CaseIterable, Sendable {
         case red, orange, yellow, green, cyan, blue
 
-        var center: Float {
+        /// The hue's middle, in degrees round Oklab's a and b.
+        public var center: Float {
             switch self {
             case .red: 28
             case .orange: 55

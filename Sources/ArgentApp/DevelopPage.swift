@@ -433,8 +433,8 @@ struct DevelopPageButton: View {
 
 /// A panel's one action, drawn on its glass: the primary colour lit from above, since glass is not
 /// stacked on glass and an inactive window's glass would drop a tint, or plain as a secondary action
-/// is there. It answers hover and press and dims when disabled.
-private struct PanelActionButtonStyle: ButtonStyle {
+/// is there. It answers hover and press and dims when disabled. The Develop panel's button, and the Stock Builder's Save.
+struct PanelActionButtonStyle: ButtonStyle {
     var isPrimary = true
 
     func makeBody(configuration: Configuration) -> some View {

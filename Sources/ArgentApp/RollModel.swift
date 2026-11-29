@@ -162,13 +162,20 @@ final class RollModel {
     var editRevision: UInt64 = UInt64(Date().timeIntervalSince1970 * 1_000_000)
     var isRestoringManual = false
     var isQuitting = false
-    var presetPresentation: PresetPresentation?
+    var presetPresentation: PresetPresentation? {
+        didSet { syncStockBuilderSession() }
+    }
     let presetStore: PresetStore
     var lookPresets: [UserPreset] = []
     var presetDocumentImportError: String?
     var presetSelectionAfterStockImport: UUID?
     var stockImportSource: StockImportSource?
-    var stockBuilder: StockBuilderPresentation?
+    var stockBuilder: StockBuilderPresentation? {
+        didSet { syncStockBuilderSession() }
+    }
+    /// The stock being made while the Stock Builder is open (`activeStockBuilder`), which its photograph and its panel
+    /// both show. Only `syncStockBuilderSession` sets it.
+    var stockBuilderSession: StockBuilderSession?
     /// Sparkle 2 over-the-air updater; inactive until `AppDelegate.attach(_:)` starts it in eligible builds.
     let updates = UpdateController()
     var editLineage = UUID().uuidString
@@ -1624,7 +1631,7 @@ final class RollModel {
                          isShowingMaskModels: maskModels.isShown,
                          isShowingOnboarding: onboarding.isPresented,
                          isShowingStockImport: stockImportSource != nil,
-                         isShowingStockBuilder: stockBuilder != nil,
+                         isShowingStockBuilder: activeStockBuilder != nil,
                          isShowingPresetSheet: presetPresentation != nil,
                          canShowPresetLibrary: canShowPresetLibrary,
                          canImportStock: canManageStocks,

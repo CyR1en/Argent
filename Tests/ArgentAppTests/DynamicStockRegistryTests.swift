@@ -38,6 +38,193 @@ import Testing
         return model
     }
 
+    /// The Stock Builder is one session while it is open, whichever way it was asked for, and nothing of it is left once it
+    /// closes: a stock that was changed asks before it is discarded.
+    @Test func theBuilderIsOneSessionUntilItCloses() async throws {
+        try await AutoDecisionStateTests.withRoll { fixture in
+            let userStocks = fixture.folder.appendingPathComponent("UserStocks", isDirectory: true)
+            let model = Self.makeModel(fixture: fixture, userStocks: userStocks)
+            await model.open(fixture.roll)
+            #expect(model.stockBuilderSession == nil && model.activeStockBuilder == nil)
+
+            model.showStockBuilder()
+            let session = try #require(model.stockBuilderSession)
+            #expect(session.id == model.stockBuilder?.id && model.isSheetShown && model.menuState.isShowingStockBuilder)
+            #expect(session.title == "New stock" && session.shownName == "New stock")
+            #expect(!session.isChanged && !session.canSave && session.saveObstacle != nil)
+            session.name = "  Harbour Dusk "
+            #expect(session.canSave && session.isChanged && session.shownName == "Harbour Dusk")
+
+            // Closing a stock that was changed asks first, and Discard leaves nothing.
+            session.close()
+            #expect(session.isAskingToDiscard && model.stockBuilderSession === session)
+            session.discard()
+            #expect(model.stockBuilderSession == nil && model.stockBuilder == nil && !model.isSheetShown)
+
+            // A recipe the presets' sheet hands on opens the same builder, and closing it clears what was handed on.
+            let handed = StockBuilderPresentation(name: "Baked", frame: nil)
+            model.presetPresentation = .builder(handed)
+            let second = try #require(model.stockBuilderSession)
+            #expect(second.id == handed.id && second.name == "Baked" && model.activeStockBuilder?.id == handed.id)
+            #expect(second.frame == nil && second.position == nil && !second.canStep(by: 1))
+            second.close()
+            #expect(model.stockBuilderSession == nil && model.presetPresentation == nil)
+        }
+    }
+
+    /// What the builder's panel says of a recipe and does to it: a section's summary and reset, the base's own speed, grain
+    /// and halation, and a monochrome base's channel mix.
+    @Test func theBuildersSectionsSummariseAndReset() async throws {
+        try await AutoDecisionStateTests.withRoll { fixture in
+            let userStocks = fixture.folder.appendingPathComponent("UserStocks", isDirectory: true)
+            let model = Self.makeModel(fixture: fixture, userStocks: userStocks)
+            await model.open(fixture.roll)
+            model.showStockBuilder()
+            let session = try #require(model.stockBuilderSession)
+            #expect(session.sections == [.tone, .color, .grain, .halation])
+            #expect(session.summary(of: .tone) == "No changes" && session.summary(of: .grain) == "None"
+                    && session.summary(of: .halation) == "Off")
+
+            session.set(.contrast, to: 50)
+            #expect(session.recipe.contrast == 2 && session.value(of: .contrast) == 50)
+            #expect(session.summary(of: .tone) == "Contrast +50" && session.changeCount(in: .tone) == 1)
+            session.set(.shadowToe, to: 20)
+            #expect(session.summary(of: .tone) == "2 changes")
+            session.reset(.tone)
+            #expect(session.summary(of: .tone) == "No changes" && session.recipe.contrast == 1 && session.recipe.shadowToe == 0)
+
+            session.set(.splitHue(.shadows), to: 240)
+            // A hue with no strength colours nothing.
+            #expect(session.changeCount(in: .color) == 0)
+            session.set(.splitStrength(.shadows), to: 40)
+            session.set(.mixerHue(.green), to: -25)
+            #expect(session.changeCount(in: .color) == 3 && session.summary(of: .color) == "3 changes")
+            session.set(.mixerHue(.green), to: 0)
+            #expect(session.recipe.colorShift[.green] == nil)
+            session.reset(.color)
+            #expect(session.changeCount(in: .color) == 0 && session.recipe.splitTone == CustomStockSpec().splitTone)
+
+            session.recipe.halation.enabled = true
+            #expect(session.summary(of: .halation) == "On" && session.changeCount(in: .halation) == 1)
+            session.recipe.grain.preset = .medium
+            #expect(session.summary(of: .grain) == "Medium")
+            session.set(.grainStrength, to: 150)
+            #expect(session.recipe.grain.strength == 1.5 && session.summary(of: .grain) == "Strength 150")
+
+            // Another base brings its own speed, grain and halation; a monochrome one a channel mix that never goes dark.
+            let toy = try #require(session.baseChoices.first)
+            session.changeBase(.derived(stockID: toy.id))
+            #expect(session.baseTitle == toy.displayName && session.recipe.boxSpeed == toy.boxSpeed && !session.isBaseMissing)
+            #expect(session.recipe.grain == CustomStockSpec(derivedFrom: toy).grain && !session.recipe.halation.enabled)
+            session.changeBase(.monochrome)
+            #expect(session.isMonochrome && session.sections.last == .monochrome)
+            for channel in 0..<3 { session.set(.monochromeMix(channel), to: 0) }
+            #expect((session.recipe.monochromeMixer?.sum() ?? 0) > 0)
+            session.openSection = .monochrome
+            session.changeBase(.neutral)
+            #expect(!session.isMonochrome && session.recipe.monochromeMixer == nil && session.openSection == .tone)
+
+            session.resetAll()
+            #expect(!session.isChanged && session.recipe == session.presentation.spec)
+        }
+    }
+
+    /// The Box speed menu holds every speed a box carries over the range a recipe may have, in thirds of a stop, and a recipe's
+    /// own where it is none of them.
+    @Test func theBoxSpeedMenuHoldsEverySpeedABoxCarries() async throws {
+        try await AutoDecisionStateTests.withRoll { fixture in
+            let userStocks = fixture.folder.appendingPathComponent("UserStocks", isDirectory: true)
+            let model = Self.makeModel(fixture: fixture, userStocks: userStocks)
+            await model.open(fixture.roll)
+            model.showStockBuilder()
+            let session = try #require(model.stockBuilderSession)
+            let speeds = StockBuilderSession.boxSpeeds
+            #expect(speeds.first == 50 && speeds.last == 3200 && speeds == speeds.sorted() && Set(speeds).count == speeds.count)
+            // Each a third of a stop from the last, as a box's speeds are rounded.
+            for (slower, faster) in zip(speeds, speeds.dropFirst()) {
+                #expect(abs(log2(faster / slower) - 1.0 / 3) < 0.06)
+            }
+            for common: Float in [50, 100, 125, 160, 200, 250, 400, 500, 800, 1600, 3200] { #expect(speeds.contains(common)) }
+            #expect(session.boxSpeeds == speeds)
+            // A speed of the recipe's own, a base's or one typed before the menu, is kept and offered in its place.
+            session.recipe.boxSpeed = 75
+            #expect(session.boxSpeeds.count == speeds.count + 1 && session.boxSpeeds == session.boxSpeeds.sorted())
+            #expect(session.boxSpeeds.contains(75))
+
+            // Custom takes any whole speed a recipe may have, and a text that is none changes nothing.
+            #expect(session.setBoxSpeed(typed: " 90 ") && session.recipe.boxSpeed == 90 && session.boxSpeeds.contains(90))
+            #expect(session.setBoxSpeed(typed: "ISO 3000") && session.recipe.boxSpeed == 3000)
+            for refused in ["", "ISO", "49", "3201", "9999999999999999999999", "64.5", "-100", "fast", "1 00"] {
+                #expect(!session.setBoxSpeed(typed: refused) && session.recipe.boxSpeed == 3000, "\(refused)")
+            }
+            #expect(StockBuilderSession.boxSpeed(typed: "50") == 50 && StockBuilderSession.boxSpeed(typed: "iso3200") == 3200)
+            // Digits of another script are the same speed.
+            #expect(StockBuilderSession.boxSpeed(typed: "٦٤") == 64)
+            // One of the menu's own speeds, typed, is that speed and no extra choice.
+            #expect(session.setBoxSpeed(typed: "125") && session.boxSpeeds == speeds)
+        }
+    }
+
+    /// A speed left in the Custom field is for the recipe it was typed for. Another base and Reset end it even where they leave
+    /// the speed as it was, so a text the field refused does not go on holding Save; and Escape, wherever the keyboard is, puts
+    /// the menu back before it closes the builder.
+    @Test func aSpeedBeingTypedEndsWithItsRecipeAndAtEscape() async throws {
+        try await AutoDecisionStateTests.withRoll { fixture in
+            let userStocks = fixture.folder.appendingPathComponent("UserStocks", isDirectory: true)
+            let model = Self.makeModel(fixture: fixture, userStocks: userStocks)
+            await model.open(fixture.roll)
+            model.showStockBuilder()
+            let session = try #require(model.stockBuilderSession)
+            session.name = "Draft"
+
+            // Neutral and Monochrome are both ISO 400.
+            session.isEnteringBoxSpeed = true
+            session.changeBase(.monochrome)
+            #expect(session.recipe.boxSpeed == 400 && !session.isEnteringBoxSpeed)
+            // The base it already has changes nothing, and ends nothing.
+            session.isEnteringBoxSpeed = true
+            session.changeBase(.monochrome)
+            #expect(session.isEnteringBoxSpeed)
+            session.resetAll()
+            #expect(session.recipe.boxSpeed == 400 && !session.isEnteringBoxSpeed)
+
+            // Escape leaves the field first, and the builder at the next: at once, for a stock nothing was done to.
+            session.isEnteringBoxSpeed = true
+            session.escape()
+            #expect(!session.isEnteringBoxSpeed && model.stockBuilderSession === session && !session.isAskingToDiscard)
+            session.escape()
+            #expect(model.stockBuilderSession == nil)
+        }
+    }
+
+    /// Save reads what is still being typed in a row (`ValueEntryCommit`). A row that refused its text holds that save, and the
+    /// next one asked for is made.
+    @Test(.timeLimit(.minutes(1))) func aSaveARowRefusedWaitsToBeAskedForAgain() async throws {
+        try await AutoDecisionStateTests.withRoll { fixture in
+            let userStocks = fixture.folder.appendingPathComponent("UserStocks", isDirectory: true)
+            let model = Self.makeModel(fixture: fixture, userStocks: userStocks)
+            await model.open(fixture.roll)
+            model.showStockBuilder()
+            let session = try #require(model.stockBuilderSession)
+            session.name = "Held"
+            session.set(.contrast, to: 50)
+
+            session.prepareToSave()
+            session.holdSave()
+            session.save()
+            #expect(!session.isSaving && model.stockBuilderSession === session)
+
+            session.prepareToSave()
+            session.save()
+            #expect(session.isSaving)
+            for _ in 0..<1_000 where model.stockBuilderSession != nil { try await Task.sleep(for: .milliseconds(20)) }
+            #expect(model.stockBuilderSession == nil && session.saveError == nil)
+            let saved = try #require(model.films?.stocks.first { $0.displayName == "Held" })
+            let recipe = try JSONDecoder().decode(CustomStockSpec.self, from: #require(UserStockStore(folder: userStocks).specData(for: saved.id)))
+            #expect(recipe.contrast == 2)
+        }
+    }
+
     @Test func builderBakesFrameAndReopensSavedSpec() async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             try AutoDecisionStateTests.writeToyStock("argent-neutral", in: fixture.stocks)
@@ -173,7 +360,7 @@ import Testing
                 return appliedStock
             }
 
-            let freshDraft = try StockBuilderSheet.compilePreview(fresh.spec, draftID: fresh.id, base: base)
+            let freshDraft = try StockBuilderSession.compilePreview(fresh.spec, draftID: fresh.id, base: base)
             let freshSettings = model.draftSettings(for: frame, stock: freshDraft)
             let sourceGain = source.manual.adjustments.exposureEV + source.exposureStops(boxSpeed: base.boxSpeed)
             let draftGain = freshSettings.manual.adjustments.exposureEV + freshSettings.exposureStops(boxSpeed: freshDraft.boxSpeed)
@@ -193,7 +380,7 @@ import Testing
             edited.warmth = 0.2
             edited.halation.enabled = true
             #expect(edited.frameLook?.manual.adjustments.exposureEV == 2)
-            let editedDraft = try StockBuilderSheet.compilePreview(edited, draftID: reopened.id, base: base)
+            let editedDraft = try StockBuilderSession.compilePreview(edited, draftID: reopened.id, base: base)
             #expect(editedDraft.id != saved.id)
             let savedSettings = model.settings(for: frame, stock: model.stockIndex(for: frame))
             let savedPin = AutomaticBaseline(sourceSHA256: "test", stockID: saved.id, stockDigest: saved.digest,

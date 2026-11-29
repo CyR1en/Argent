@@ -221,7 +221,13 @@ extension RollModel {
         NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : Graphite.Motion.settle
     }
 
+    /// View > Zoom In, Zoom Out, Actual Size and Zoom to Fit: the frame view's, or the Stock Builder's photograph's while
+    /// that has the workspace.
     func zoomFrame(_ step: FrameZoom.Step) {
+        if let stockBuilderSession {
+            stockBuilderSession.zoom(step)
+            return
+        }
         guard let room = frameZoomRoom else { return }
         withAnimation(zoomAnimation) { frameZoom = frameZoom.stepped(step, in: room) }
     }

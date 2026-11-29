@@ -41,11 +41,16 @@ struct OutputMenu<Value: Hashable>: View {
     let options: [Value]
     let name: (Value) -> String
     let help: String
+    /// A choice set apart from the ones before it by a rule: one that asks for something more, as Custom… does.
+    var dividerBefore: Value?
 
     var body: some View {
         Menu {
             Picker(title, selection: $selection) {
-                ForEach(options, id: \.self) { Text(name($0)).tag($0) }
+                ForEach(options, id: \.self) { option in
+                    if option == dividerBefore { Divider() }
+                    Text(name(option)).tag(option)
+                }
             }
             .pickerStyle(.inline)
             .labelsHidden()
