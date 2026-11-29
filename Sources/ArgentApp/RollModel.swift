@@ -139,6 +139,10 @@ final class RollModel {
     /// Frame refinements, kept separately from the untouched automatic measurements.
     var manualEdits: [URL: ManualEdit] = [:]
     var heldManualEdits: [URL: ManualEdit] = [:]
+    /// Held edits Reapply released with nothing to carry over, with the SHA of the raw they were released on.
+    /// Until a save lands on that raw, its record still belongs to the earlier picture. The entry lets a save
+    /// with no edit replace that record and gives the held edit back if the raw changes first.
+    @ObservationIgnored var releasedHeldEdits: [URL: (sha256: String, edit: ManualEdit)] = [:]
     var manualErrors: [URL: String] = [:]
     var manualPreparationErrors: [URL: String] = [:]
     /// The smart masks' seeds a frame's edit names that were found damaged when its recipe was read (`verifyMaskSeeds`).

@@ -6,7 +6,7 @@ import Testing
 @testable import ArgentApp
 
 @MainActor @Suite(.serialized) struct ReapplyRemovalOnlyTests {
-    @Test(arguments: [(AutomaticBaseline.Origin.auto, false), (.original, false), (.original, true)])
+    @Test(arguments: [(AutomaticBaseline.Origin.auto, false), (.auto, true), (.original, false), (.original, true)])
     func reapplyWithOnlyRemovalsKeepsTheStartingPoint(origin: AutomaticBaseline.Origin, missingPatch: Bool) async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             let model = fixture.model(), gate = MeasurementGate()
@@ -30,7 +30,9 @@ import Testing
             let replacement = try #require(model.roll?.frames.first { $0.url == original.url })
             try #require(model.manualIssueRequiresReapply(for: replacement))
             _ = try #require(await model.settledDecision())
+            try await model.flushManualSaves()
             let aimBefore = model.printAim(for: replacement)
+            let revisionBefore = model.editRevision
 
             let undo = UndoManager()
             undo.groupsByEvent = false
@@ -43,6 +45,8 @@ import Testing
             }
             undo.endUndoGrouping()
             try #require(!model.manualIssueRequiresReapply(for: replacement))
+            // Wait for Reapply's own write before flushing. A flush also retries older missing-patch saves.
+            await model.manualSaveTasks[replacement.url]?.value
             try await model.flushManualSaves()
             #expect(model.manualIssue(for: replacement) == nil)
             #expect(model.startingPoint(for: replacement) == origin)
@@ -52,6 +56,7 @@ import Testing
             #expect(saved.raw.sha256 == replacementSHA && replacementSHA != originalRecipe.raw.sha256)
             #expect(saved.heldManual == nil)
             if origin == .auto {
+                #expect(saved.editRevision == revisionBefore + 1)
                 #expect(saved.manual == nil)
                 #expect(!model.hasManualAdjustments(replacement))
 
@@ -91,13 +96,14 @@ import Testing
             #expect(undone.manual == nil && undone.heldManual == originalEdit)
             undo.redo()
             try await model.flushManualSaves()
+            #expect(!model.manualIssueRequiresReapply(for: replacement))
             let redone = try #require(try await RecipeWriter.shared.load(for: replacement, library: fixture.library))
             #expect(redone.manual == saved.manual && redone.heldManual == nil)
         }
     }
 
-    @Test(arguments: [false, true])
-    func reapplyWithMissingPatchesKeepsTheSavedEdit(replacementAlreadySaved: Bool) async throws {
+    @Test(arguments: [(false, false), (false, true), (true, false), (true, true)])
+    func quittingDuringReapplyWithMissingPatchesKeepsACompleteRecord(replacementAlreadySaved: Bool, resetFails: Bool) async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             let model = fixture.model(), gate = MeasurementGate()
             try await AutoDecisionStateTests.open(fixture, in: model, through: gate)
@@ -107,45 +113,54 @@ import Testing
             _ = try #require(await model.settledDecision())
             let (removal, originalRecipe) = try await Self.saveRemoval(on: original, in: model)
             let originalEdit = try #require(originalRecipe.manual)
+            let url = original.url
+            let patch = PatchStore(library: fixture.library).url(for: removal.patch.id)
+            let pack = RecipeStore.patchesBesideRaw(url)
+            if !replacementAlreadySaved {
+                try FileManager.default.removeItem(at: patch)
+                try FileManager.default.removeItem(at: pack)
+            }
             try fixture.replace(0)
             try #require(model.forgetChangedSources())
-            let url = original.url, replacement = try #require(model.roll?.frames.first { $0.url == url })
+            let replacement = try #require(model.roll?.frames.first { $0.url == url })
             _ = try #require(await model.settledDecision())
+            try await model.flushManualSaves()
             if replacementAlreadySaved {
-                model.saveManualFrame(replacement)
-                try await model.flushManualSaves()
                 try #require(model.manualRecipes[url]?.heldManual == originalEdit)
+                try FileManager.default.removeItem(at: patch)
+                try FileManager.default.removeItem(at: pack)
             }
 
-            let patch = PatchStore(library: fixture.library).url(for: removal.patch.id)
-            try FileManager.default.removeItem(at: patch)
-            try FileManager.default.removeItem(at: RecipeStore.patchesBesideRaw(url))
             let sidecar = RecipeStore.besideRaw(url), savedBefore = try Data(contentsOf: sidecar)
-            let issueBefore = try #require(model.manualIssue(for: replacement))
+            let previous = try Recipe.decodeStrict(savedBefore)
+            if replacementAlreadySaved { try #require(previous.heldManual == originalEdit) }
+            else { try #require(previous.manual == originalEdit) }
+            let (journals, _) = try Self.replacementJournal(for: replacement, in: model)
+            if resetFails { try Self.setWritable(false, at: journals) }
+            defer { try? Self.setWritable(true, at: journals) }
 
-            // Start quitting as soon as Reapply tries to alter the held edit. The quit flush still
-            // waits for a write already queued by that main-actor turn.
+            // Quit when the frame follows Auto again, before its new recipe can reach disk.
             withObservationTracking { _ = model.manualIssueRequiresReapply(for: replacement) } onChange: {
                 MainActor.assumeIsolated { model.isQuitting = true }
             }
             model.reapplyManualAdjustments(for: replacement)
             let deadline = ContinuousClock.now + .seconds(10)
-            while !model.isQuitting, !model.maskSeedUnsaved.contains(url), ContinuousClock.now < deadline {
-                try await Task.sleep(for: .milliseconds(10))
-            }
-            try #require(model.isQuitting || model.maskSeedUnsaved.contains(url))
-            model.isQuitting = true
-            model.askAboutUnsavableAdjustments = { _ in .proceed }
-            #expect(await model.saveAdjustmentsForQuit())
+            while !model.isQuitting, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+            try #require(model.isQuitting)
+            #expect(!model.manualIssueRequiresReapply(for: replacement))
+            model.askAboutUnsavedAdjustments = { _ in .discard }
 
-            #expect(model.heldManualEdits[url] == originalEdit)
-            #expect(model.manualIssue(for: replacement) == issueBefore)
-            #expect(try Data(contentsOf: sidecar) == savedBefore)
+            #expect(await model.saveAdjustmentsForQuit())
+            #expect(model.manualSaveFailed == resetFails)
+            // A new app process cannot read the failed commit still pending in this process.
+            await RecipeWriter.shared.discardPending(for: [replacement], library: fixture.library)
+            if resetFails { #expect(try Data(contentsOf: sidecar) == savedBefore) }
 
             let reopened = fixture.model(), reopenedGate = MeasurementGate()
             defer { AutoDecisionStateTests.close(reopened, reopenedGate) }
             try await AutoDecisionStateTests.open(fixture, in: reopened, through: reopenedGate)
-            #expect(reopened.heldManualEdits[url] == originalEdit)
+            #expect(reopened.manualEdits[url] == nil)
+            #expect(reopened.heldManualEdits[url] == (resetFails ? originalEdit : nil))
         }
     }
 
@@ -164,6 +179,8 @@ import Testing
             try #require(model.forgetChangedSources())
             let replacement = try #require(model.roll?.frames.first { $0.url == url })
             _ = try #require(await model.settledDecision())
+            try await model.flushManualSaves()
+            let sidecar = RecipeStore.besideRaw(url), savedBefore = try Data(contentsOf: sidecar)
 
             // Put back the old RAW at the transition out of the held state, before a save
             // that picks its source bytes after that transition can read the replacement.
@@ -177,14 +194,105 @@ import Testing
                 try await Task.sleep(for: .milliseconds(10))
             }
             try #require(!model.manualIssueRequiresReapply(for: replacement))
-            try await model.flushManualSaves()
             try #require(try Data(contentsOf: url) == originalBytes)
+            await model.manualSaveTasks[url]?.value
+            #expect(try Data(contentsOf: sidecar) == savedBefore)
+            try #require(model.forgetChangedSources())
+            try await model.flushManualSaves()
+            #expect(model.manualEdits[url] == originalEdit && model.heldManualEdits[url] == nil)
 
             let reopened = fixture.model(), reopenedGate = MeasurementGate()
             defer { AutoDecisionStateTests.close(reopened, reopenedGate) }
             try await AutoDecisionStateTests.open(fixture, in: reopened, through: reopenedGate)
             #expect(reopened.manualEdits[url] == originalEdit)
         }
+    }
+
+    @Test func rollAutosaveKeepsReapplyAndItsUndo() async throws {
+        try await AutoDecisionStateTests.withRoll { fixture in
+            let model = fixture.model(), gate = MeasurementGate()
+            try await AutoDecisionStateTests.open(fixture, in: model, through: gate)
+            defer { AutoDecisionStateTests.close(model, gate) }
+            let (replacement, originalEdit) = try await Self.replaceAfterSavingRemoval(in: fixture, model: model, gate: gate)
+            let url = replacement.url
+            let undo = UndoManager()
+            undo.groupsByEvent = false
+            model.manualUndoManager = undo
+            undo.beginUndoGrouping()
+
+            let choice: RollControls.LabBalance = .warm
+            let firstRevision = model.editRevision
+            let sidecar = RecipeStore.besideRaw(url)
+            let changeRollChoice: @MainActor @Sendable () -> Void = {
+                do {
+                    let beforeAutosave = try Recipe.decodeStrict(Data(contentsOf: sidecar))
+                    try #require(beforeAutosave.manual == originalEdit || beforeAutosave.heldManual == originalEdit)
+                    let resetSave = model.manualSaveTasks[url]
+                    model.controls.labBalance = choice
+                    #expect(model.manualSaveTasks[url] != resetSave)
+                } catch { Issue.record("Could not queue roll autosave during Reapply: \(error)") }
+            }
+            withObservationTracking { _ = model.editRevision } onChange: {
+                Task { @MainActor in
+                    // Follow the reset revision if Reapply first queues a write of the held edit.
+                    if model.manualIssueRequiresReapply(for: replacement), model.editRevision == firstRevision + 1 {
+                        withObservationTracking { _ = model.editRevision } onChange: {
+                            Task { @MainActor in changeRollChoice() }
+                        }
+                    } else { changeRollChoice() }
+                }
+            }
+            model.reapplyManualAdjustments(for: replacement)
+            let deadline = ContinuousClock.now + .seconds(10)
+            while model.controls.labBalance != choice, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+            try #require(model.controls.labBalance == choice)
+            try await model.flushManualSaves()
+            undo.endUndoGrouping()
+
+            #expect(!model.manualIssueRequiresReapply(for: replacement))
+            let reopened = fixture.model(), reopenedGate = MeasurementGate()
+            defer { AutoDecisionStateTests.close(reopened, reopenedGate) }
+            try await AutoDecisionStateTests.open(fixture, in: reopened, through: reopenedGate)
+            #expect(reopened.controls.labBalance == choice)
+            #expect(reopened.manualRecipes[url]?.roll.labBalance == choice)
+            #expect(reopened.manualEdits[url] == nil && reopened.heldManualEdits[url] == nil)
+
+            try #require(undo.canUndo)
+            undo.undo()
+            try await model.flushManualSaves()
+            #expect(model.heldManualEdits[url] == originalEdit)
+            let undone = try Recipe.decodeStrict(Data(contentsOf: sidecar))
+            #expect(undone.manual == nil && undone.heldManual == originalEdit)
+        }
+    }
+
+    private static func replaceAfterSavingRemoval(in fixture: AutoDecisionStateTests.Fixture, model: RollModel,
+                                                  gate: MeasurementGate) async throws -> (Frame, ManualEdit) {
+        let frames = try #require(model.roll?.frames), original = frames[0]
+        gate.openAll(frames)
+        _ = try #require(await model.settledDecision())
+        let (_, recipe) = try await saveRemoval(on: original, in: model)
+        let edit = try #require(recipe.manual)
+        try fixture.replace(0)
+        try #require(model.forgetChangedSources())
+        let replacement = try #require(model.roll?.frames.first { $0.url == original.url })
+        _ = try #require(await model.settledDecision())
+        try await model.flushManualSaves()
+        try #require(model.heldManualEdits[replacement.url] == edit)
+        return (replacement, edit)
+    }
+
+    private static func replacementJournal(for frame: Frame, in model: RollModel) throws -> (URL, URL) {
+        let sha = try SourceDigests.shared.digest(of: frame.url).sha256
+        let lineage = try #require(model.manualLineages[frame.url])
+        let journal = RecipeWriter.journalURL(sha256: sha, lineage: lineage, library: model.recipeLibrary)
+        let directory = journal.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        return (directory, journal)
+    }
+
+    private nonisolated static func setWritable(_ writable: Bool, at directory: URL) throws {
+        try FileManager.default.setAttributes([.posixPermissions: writable ? 0o755 : 0o555], ofItemAtPath: directory.path)
     }
 
     private static func saveRemoval(on frame: Frame, in model: RollModel,
