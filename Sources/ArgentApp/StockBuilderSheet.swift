@@ -108,6 +108,10 @@ struct StockBuilderSheet: View {
         let spec: CustomStockSpec
         let space: OutputSpace
         let pixels: Int?
+        /// A develop holds the decode's refinement back (`renderAfter`). Unzoomed, the preview's pixels are the same during
+        /// one and after it, so this is what renders the preview again, refined, once the develop ends, as the frame view's
+        /// own refinement waits on it (`RefineRequest`).
+        let isDeveloping: Bool
         let aim: PrintAim?
         let controls: RollControls?
         let manual: ManualEdit?
@@ -115,7 +119,8 @@ struct StockBuilderSheet: View {
 
     private var previewKey: PreviewKey {
         let frame = spec.frameLook == nil ? nil : presentation.frame
-        return PreviewKey(spec: spec, space: model.output.space, pixels: previewPixels, aim: frame.map { model.printAim(for: $0) },
+        return PreviewKey(spec: spec, space: model.output.space, pixels: previewPixels, isDeveloping: model.isDeveloping,
+                          aim: frame.map { model.printAim(for: $0) },
                           controls: frame.map { model.controls(for: $0) }, manual: frame.flatMap { model.manualEdits[$0.url] })
     }
 
