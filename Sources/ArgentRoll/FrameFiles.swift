@@ -132,7 +132,7 @@ public enum FrameFiles {
         let folder = raw.deletingLastPathComponent()
         guard let files = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) else { return nil }
         let entries = files.filter { $0.lastPathComponent.hasPrefix(arrivalFilePrefix) }.flatMap { (try? arrivals(at: $0)) ?? [] }
-        return matchingArrival(in: entries, inode: nil, name: raw.lastPathComponent)?.identifier
+        return matchingArrival(in: entries, inode: SourceStamp.of(raw)?.inode, name: raw.lastPathComponent)?.identifier
     }
 
     private static func matchingArrival(in entries: [Arrival], inode: UInt64?, name: String) -> Arrival? {

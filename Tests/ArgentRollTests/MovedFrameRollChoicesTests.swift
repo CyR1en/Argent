@@ -428,8 +428,8 @@ import Testing
         #expect(reason.hasPrefix("the raw could not be read: "))
     }
 
-    @Test(arguments: [false, true])
-    func aFirstRecipeRecordsItsArrival(digestKnown: Bool) async throws {
+    @Test(arguments: [false, true], [false, true])
+    func aFirstRecipeRecordsItsArrival(digestKnown: Bool, rename: Bool) async throws {
         let files = FileManager.default
         let root = files.temporaryDirectory.appendingPathComponent("argent-move-\(UUID().uuidString)")
         let source = root.appendingPathComponent("Source")
@@ -441,21 +441,15 @@ import Testing
         let target = destination.appendingPathComponent(incoming.url.lastPathComponent)
         if !digestKnown {
             // A prior arrival under the same name can leave its record behind.
-            let oldDigest = try RecipeStore.sha256(of: incoming.url)
             try #require(FrameFiles.move([incoming.url], into: destination) == [.moved(target)])
             try files.removeItem(at: target)
-            let old = destination.appendingPathComponent(".argent-arrival-\(oldDigest)")
-            try files.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_700_000_000)], ofItemAtPath: old.path)
             try Data("A different exposure".utf8).write(to: incoming.url)
         }
         try #require(FrameFiles.move([incoming.url], into: destination) == [.moved(target)])
-        let url = digestKnown ? destination.appendingPathComponent("Renamed.ARW") : target
-        if digestKnown {
-            try files.moveItem(at: target, to: url)
-            try await cacheDigest(of: url)
-        } else {
-            try #require(SourceDigests.shared.known(url) == nil)
-        }
+        let url = rename ? destination.appendingPathComponent("Renamed.ARW") : target
+        if rename { try files.moveItem(at: target, to: url) }
+        if digestKnown { try await cacheDigest(of: url) }
+        else { try #require(SourceDigests.shared.known(url) == nil) }
         let moved = Frame(id: 0, url: url, info: incoming.info)
         let chosenStock = stock("destination")
         let recipe = Recipe(frame: moved, byteCount: RecipeStore.byteCount(of: url),
@@ -467,6 +461,7 @@ import Testing
         let writer = RecipeWriter()
         _ = try await writer.commit(recipe: recipe, for: moved, library: library)
         let loaded = try #require(try await writer.load(for: moved, library: library))
+        #expect(!FrameFiles.isIncoming(loaded, for: moved))
         let restored = RestoredRoll(frames: [moved], recipes: [loaded])
         #expect(restored.stockID == chosenStock.id)
         #expect(restored.overrides.isEmpty)
