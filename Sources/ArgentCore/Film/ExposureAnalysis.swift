@@ -50,12 +50,12 @@ public struct ExposureAnalysis: Sendable, Equatable, Codable {
 
     public var version: String
     public var meanStops: Float
-    /// The share of the frame's centre weight that took part, after clipped pixels were set
-    /// aside and before the trim.
+    /// The share of the frame's finite cells' centre weight that took part, after clipped pixels
+    /// were set aside and before the trim.
     public var validWeight: Float
-    /// The centre-weighted distribution of log2 luminance against mid-gray over
-    /// `histogramBins` half-stop bins, summing to 1, clipped light included; for telling
-    /// one scene from the next when the roll is smoothed.
+    /// The centre-weighted distribution of log2 luminance against mid-gray over `histogramBins`
+    /// half-stop bins, including clipped light, for telling one scene from the next when the
+    /// roll is smoothed. The bins sum to 1 if any cell holds finite light.
     public var histogram: [Float]
     /// The camera's own white balance for the frame, in kelvin, from the decoder's read-back:
     /// a change of light between frames shows here even though the decode ignores it.
@@ -203,12 +203,12 @@ public enum ExposureAnalyzer {
         public var frameHeight: Int
         /// Each cell's mean light over its pixels that are not clipped, RGB; zero when all are.
         public var light: [SIMD3<Float>]
-        /// Each cell's mean light over all its pixels.
+        /// Each cell's mean light over all its finite pixels.
         public var all: [SIMD3<Float>]
-        /// The share of each cell's pixels that are not clipped.
+        /// The share of each cell's finite pixels that are not clipped.
         public var unclipped: [Float]
         /// Each cell's centre weight: rings of 1, 0.5 and 0.25 by the elliptical radius of its
-        /// sample, 1 at the middle of each edge.
+        /// sample, 1 at the middle of each edge. A cell without finite light has weight zero.
         public var weight: [Float]
 
         /// The pixel at the middle of cell `index`, column and row.
@@ -271,7 +271,7 @@ public enum ExposureAnalyzer {
     public static func grid(pixels: [Float16], width: Int, height: Int, sampling: Sampling = .cells,
                             noise: DecodedNoise? = nil) -> Grid {
         let step = max(1, max(width, height) / samplesOnLongSide)
-        // A pixel that is not a number, or infinite, is left out of everything (review 5).
+        // Only pixels with finite RGB contribute to a cell's light and exposure weight.
         func finite(_ v: SIMD3<Float>) -> Bool { v.x.isFinite && v.y.isFinite && v.z.isFinite }
         var brightest: Float = 0
         for index in stride(from: 0, to: pixels.count, by: 4) {
@@ -299,7 +299,7 @@ public enum ExposureAnalyzer {
                 let x = min(column * step + step / 2, width - 1), y = min(row * step + step / 2, height - 1)
                 let dx = (Float(x) - cx) / max(cx, 1), dy = (Float(y) - cy) / max(cy, 1)
                 let radius = (dx * dx + dy * dy).squareRoot()
-                grid.weight.append(radius < 1.0 / 3 ? 1 : radius < 2.0 / 3 ? 0.5 : 0.25)
+                let weight: Float = radius < 1.0 / 3 ? 1 : radius < 2.0 / 3 ? 0.5 : 0.25
                 var all = SIMD3<Float>(repeating: 0), kept = SIMD3<Float>(repeating: 0), n: Float = 0, k: Float = 0
                 switch sampling {
                 case .points:
@@ -319,6 +319,7 @@ public enum ExposureAnalyzer {
                     }
                 }
                 var light = k > 0 ? kept / k : SIMD3<Float>(repeating: 0)
+                grid.weight.append(n > 0 ? weight : 0)
                 n = max(n, 1)
                 all /= n
                 if let noise {
@@ -341,15 +342,19 @@ public enum ExposureAnalyzer {
         struct Sample { var value: Float; var weight: Float }
         var histogram = [Float](repeating: 0, count: ExposureAnalysis.histogramBins)
         // Shades of gray: the weighted mean of each channel to the sixth power over mid-tones,
-        // four stops under to three over mid-gray, in units of mid-gray so nothing underflows.
+        // four stops under to three over mid-gray, in units of mid-gray.
         var power = SIMD3<Float>(repeating: 0), powerWeight: Float = 0
         var allPower = SIMD3<Float>(repeating: 0), allWeight: Float = 0
         let midLow: Float = 0.18 * exp2(-4), midHigh: Float = 0.18 * exp2(3)
+        func isGrayMidtone(_ rgb: SIMD3<Float>, luminance: Float) -> Bool {
+            luminance > midLow && luminance < midHigh && rgb.min() > 0
+        }
         var samples: [Sample] = []
         samples.reserveCapacity(grid.light.count)
         var totalWeight: Float = 0
         for index in grid.light.indices {
             let weight = grid.weight[index]
+            guard weight > 0 else { continue }
             totalWeight += weight
             let lowest = 0.18 * exp2(ExposureAnalysis.histogramLowStops)
             let stops = log2(max((grid.all[index] * Rec2020.luma).sum(), lowest)) - log2(0.18)
@@ -360,7 +365,7 @@ public enum ExposureAnalyzer {
             guard share > 0 else { continue }
             let rgb = grid.light[index]
             let luminance = (rgb * Rec2020.luma).sum()
-            if luminance > midLow, luminance < midHigh, rgb.min() > 0 {
+            if isGrayMidtone(rgb, luminance: luminance) {
                 let unit = rgb / 0.18
                 let squared = unit * unit
                 let sixth = squared * squared * squared * weight * share
@@ -373,10 +378,13 @@ public enum ExposureAnalyzer {
             }
             samples.append(Sample(value: log2(max(luminance, floor)), weight: weight * share))
         }
-        // A frame clipped everywhere is measured as it is.
+        // A frame clipped everywhere is measured from all its finite light.
         var used = samples
         if used.isEmpty {
-            used = grid.all.map { Sample(value: log2(max(($0 * Rec2020.luma).sum(), floor)), weight: 1) }
+            used = zip(grid.all, grid.weight).compactMap { rgb, weight in
+                guard weight > 0 else { return nil }
+                return Sample(value: log2(max((rgb * Rec2020.luma).sum(), floor)), weight: 1)
+            }
         }
         let usedWeight = used.reduce(0) { $0 + $1.weight }
         guard usedWeight > 0 else { return ExposureAnalysis(meanStops: 0, validWeight: 0, histogram: histogram) }
@@ -397,14 +405,37 @@ public enum ExposureAnalyzer {
         let histogramTotal = histogram.reduce(0, +)
         // Under a light the gamut leaves out, a gray falls outside it too; when no mid-tone is
         // left, every mid-tone counts, rather than no estimate and so no filtration.
-        if grayGamutFallback, powerWeight == 0 {
+        let useAllMidtones = grayGamutFallback && powerWeight == 0
+        if useAllMidtones {
             power = allPower
             powerWeight = allWeight
         }
         var gray: [Float] = []
         if powerWeight > 0 {
             let mean = power / powerWeight
-            gray = [log2(mean.x) / 6, log2(mean.y) / 6, log2(mean.z) / 6]
+            if mean.min() > 0 {
+                gray = [log2(mean.x) / 6, log2(mean.y) / 6, log2(mean.z) / 6]
+            } else {
+                // A mid-tone can have a channel whose sixth power rounds to zero in Float.
+                // Recompute those channels from the same cells in Double to preserve the bits
+                // of estimates that the Float calculation can already represent.
+                var precisePower = SIMD3<Double>(repeating: 0), preciseWeight: Double = 0
+                for index in grid.light.indices {
+                    let weight = Double(grid.weight[index]) * Double(grid.unclipped[index])
+                    let rgb = grid.light[index]
+                    guard weight > 0, isGrayMidtone(rgb, luminance: (rgb * Rec2020.luma).sum()),
+                          useAllMidtones || (grayGamut?.contains(rgb) ?? true) else { continue }
+                    let unit = SIMD3<Double>(rgb) / 0.18
+                    let squared = unit * unit
+                    precisePower += squared * squared * squared * weight
+                    preciseWeight += weight
+                }
+                let preciseMean = precisePower / preciseWeight
+                gray = (0..<3).map { channel in
+                    mean[channel] > 0 ? log2(mean[channel]) / 6 : Float(log2(preciseMean[channel]) / 6)
+                }
+            }
+            if !gray.allSatisfy(\.isFinite) { gray = [] }
         }
         return ExposureAnalysis(meanStops: mean - log2(0.18), validWeight: samples.isEmpty ? 0 : usedWeight / totalWeight,
                                 histogram: histogramTotal > 0 ? histogram.map { $0 / histogramTotal } : histogram,
