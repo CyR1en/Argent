@@ -724,7 +724,9 @@ extension RollModel {
                 if let controls = latest.controls { self.controls = controls }
                 for (frame, recipe) in zip(roll.frames, restored) where recipe != nil {
                     // A local journal save can clear the overrides inferred from a stale incoming sidecar.
-                    setRestoredFrameControls(latest.overrides[frame.url] ?? FrameControls(), url: frame.url)
+                    let own = latest.overrides[frame.url] ?? FrameControls()
+                    guard own != (overrides[frame.url] ?? FrameControls()) else { continue }
+                    setRestoredFrameControls(own, url: frame.url)
                 }
                 isApplyingRestoredChoices = false
             }
