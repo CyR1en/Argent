@@ -129,7 +129,7 @@ struct RollsPage: View {
                         .padding(.top, 72)
                 }
             } else {
-                ForEach(RollMonth.grouping(rolls)) { month in
+                ForEach(RollMonth.grouping(rolls, oldestFirst: oldestFirst)) { month in
                     PageSectionHeading(title: month.title, detail: month.rolls.count == 1 ? "1 roll" : "\(month.rolls.count) rolls")
                         .padding(.top, 34)
                         .padding(.bottom, 14)
@@ -191,31 +191,33 @@ struct RollMonth: Identifiable, Equatable {
     let title: String
     let rolls: [BookmarkStore.LibraryRoll]
 
-    /// `rolls`, in their order, cut into their months: "November 2026".
-    static func grouping(_ rolls: [BookmarkStore.LibraryRoll]) -> [RollMonth] {
-        var months: [RollMonth] = []
-        for roll in rolls {
-            let date = roll.date
-            let calendar = RollDates.calendar(for: roll)
-            let parts = calendar.dateComponents([.year, .month], from: date)
-            let id = "\(parts.year ?? 0)-\(parts.month ?? 0)"
-            if let last = months.last, last.id == id {
-                months[months.count - 1] = RollMonth(id: id, title: last.title, rolls: last.rolls + [roll])
-            } else {
-                let title = date.formatted(Date.FormatStyle(timeZone: calendar.timeZone).month(.wide).year())
-                months.append(RollMonth(id: id, title: title, rolls: [roll]))
-            }
+    /// Capture and added dates can cross month boundaries at different instants. Collect all rolls in each displayed
+    /// month, then sort the sections by year and month. The rolls in each section keep their input order.
+    static func grouping(_ rolls: [BookmarkStore.LibraryRoll], oldestFirst: Bool = false,
+                         localTimeZone: TimeZone = .current) -> [RollMonth] {
+        let months = Dictionary(grouping: rolls) { roll in
+            RollDates.calendar(for: roll, localTimeZone: localTimeZone).dateComponents([.year, .month], from: roll.date)
         }
-        return months
+        return months.sorted { lhs, rhs in
+            let left = (lhs.key.year ?? 0, lhs.key.month ?? 0)
+            let right = (rhs.key.year ?? 0, rhs.key.month ?? 0)
+            return oldestFirst ? left < right : left > right
+        }.map { parts, rolls in
+            let id = "\(parts.year ?? 0)-\(parts.month ?? 0)"
+            let first = rolls[0]
+            let calendar = RollDates.calendar(for: first, localTimeZone: localTimeZone)
+            let title = first.date.formatted(Date.FormatStyle(timeZone: calendar.timeZone).month(.wide).year())
+            return RollMonth(id: id, title: title, rolls: rolls)
+        }
     }
 }
 
 /// A roll's date as the page writes it. A first frame's time is the camera's clock, kept as if it were UTC; a roll
 /// without one has the time it was added, in the Mac's own zone.
 enum RollDates {
-    static func calendar(for roll: BookmarkStore.LibraryRoll) -> Calendar {
+    static func calendar(for roll: BookmarkStore.LibraryRoll, localTimeZone: TimeZone = .current) -> Calendar {
         var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = roll.firstCapture == nil ? .current : TimeZone(secondsFromGMT: 0)!
+        calendar.timeZone = roll.firstCapture == nil ? localTimeZone : TimeZone(secondsFromGMT: 0)!
         return calendar
     }
 
