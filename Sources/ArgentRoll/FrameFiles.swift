@@ -1,12 +1,11 @@
 import CryptoKit
-import Darwin
 import Foundation
 
 /// A frame's files, moved together: its raw, and beside it its recipe (`DSC00601.argent`), the seeds of the masks that
 /// recipe names (`DSC00601.argentmasks`) and the patches of its removals (`DSC00601.argentpatches`). A roll is a folder, so a frame leaves a roll when its raw leaves the folder, and
 /// joins another when its raw arrives there; its recipe goes with it, so the frame arrives as it was left
-/// (`RecipeWriter.read` finds a moved raw's record by its bytes). Nothing is ever written over: a folder that already
-/// holds a file under one of the frame's names keeps it, and the frame stays where it was.
+/// (`RecipeWriter.read` finds a moved raw's record by its bytes). A folder that already holds a file under the raw's
+/// or a companion's name keeps it, and the frame stays where it was.
 public enum FrameFiles {
     public struct CompanionFailure: Sendable, Equatable {
         public let file: URL
@@ -44,9 +43,9 @@ public enum FrameFiles {
     }
 
     /// Moves each of `raws` into `folder` with its companions, one frame after another, and says what came of each, in
-    /// their order. A frame is moved whole or not at all as far as its raw goes: the raw first, and only then its
-    /// recipe, masks and patches, which a raw that stayed keeps. Across volumes the raw is copied under a hidden name, checked
-    /// for its length, given its name, and only then removed from where it was.
+    /// their order. The hidden arrival record is in place when the raw takes its destination name, before its recipe,
+    /// masks and patches move. Across volumes the raw is copied under a hidden name, checked for its length, given
+    /// its name, and only then removed from where it was.
     public static func move(_ raws: [URL], into folder: URL) -> [Outcome] {
         guard !raws.isEmpty else { return [] }
         // A new roll takes its first arrivals' choices until it has choices saved here.
@@ -60,9 +59,7 @@ public enum FrameFiles {
         guard manager.fileExists(atPath: raw.path) else { return .failed("The file is no longer there") }
         let files = [raw] + companions(of: raw)
         let targets = files.map { folder.appendingPathComponent($0.lastPathComponent) }
-        guard (targets + [arrivalFile(beside: targets[0])]).allSatisfy({ !manager.fileExists(atPath: $0.path) }) else {
-            return .nameTaken
-        }
+        guard targets.allSatisfy({ !manager.fileExists(atPath: $0.path) }) else { return .nameTaken }
         do {
             try relocate(raw, to: targets[0], arrival: arrival)
         } catch {
@@ -114,20 +111,10 @@ public enum FrameFiles {
     }
 
     static let firstArrivalPrefix = "first-"
-    private static let arrivalAttribute = "camera.argent.roll-arrival"
 
     /// The token travels with the raw and applies even when only the protected journal holds its recipe.
     static func arrival(of raw: URL) -> String? {
-        if let recorded = try? String(contentsOf: arrivalFile(beside: raw), encoding: .utf8) { return recorded }
-        return embeddedArrival(of: raw)
-    }
-
-    private static func embeddedArrival(of raw: URL) -> String? {
-        let capacity = firstArrivalPrefix.utf8.count + 36
-        var bytes = [UInt8](repeating: 0, count: capacity)
-        let count = getxattr(raw.path, arrivalAttribute, &bytes, capacity, 0, 0)
-        guard count > 0 else { return nil }
-        return String(bytes: bytes.prefix(count), encoding: .utf8)
+        try? String(contentsOf: arrivalFile(beside: raw), encoding: .utf8)
     }
 
     /// A recipe saved before this move is the frame's record, but its roll snapshot belongs to the source.
@@ -140,34 +127,11 @@ public enum FrameFiles {
         return raw.deletingLastPathComponent().appendingPathComponent(".argent-arrival-\(name)")
     }
 
-    /// Prepares the token before revealing the raw, with a companion for read-only files or volumes without attributes.
-    private static func prepareArrival(_ arrival: String, on raw: URL, at target: URL) throws -> () -> Void {
-        let old = embeddedArrival(of: raw)
-        do {
-            try setArrival(arrival, on: raw)
-        } catch {
-            let file = arrivalFile(beside: target)
-            let staged = file.appendingPathExtension(UUID().uuidString)
-            let manager = FileManager.default
-            defer { try? manager.removeItem(at: staged) }
-            try Data(arrival.utf8).write(to: staged)
-            try manager.moveItem(at: staged, to: file)
-            return { try? manager.removeItem(at: file) }
-        }
-        return { try? setArrival(old, on: raw) }
-    }
-
-    private static func setArrival(_ arrival: String?, on raw: URL) throws {
-        let result: Int32
-        if let arrival {
-            result = arrival.utf8CString.withUnsafeBufferPointer { bytes in
-                setxattr(raw.path, arrivalAttribute, bytes.baseAddress, bytes.count - 1, 0, 0)
-            }
-        } else {
-            result = removexattr(raw.path, arrivalAttribute, 0)
-            if result == -1 && errno == ENOATTR { return }
-        }
-        guard result == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+    /// Replaces any stale record left when a raw was removed outside Argent.
+    private static func prepareArrival(_ arrival: String, at target: URL) throws -> () -> Void {
+        let file = arrivalFile(beside: target)
+        try Data(arrival.utf8).write(to: file, options: .atomic)
+        return { try? FileManager.default.removeItem(at: file) }
     }
 
     /// The user's Trash. A test may not use it, as it may not use Application Support: it gives its own.
@@ -185,7 +149,7 @@ public enum FrameFiles {
         let manager = FileManager.default
         let folder = target.deletingLastPathComponent()
         if let from = device(file), let to = device(folder), from == to {
-            let undoArrival = try arrival.map { try prepareArrival($0, on: file, at: target) }
+            let undoArrival = try arrival.map { try prepareArrival($0, at: target) }
             do {
                 try manager.moveItem(at: file, to: target)
             } catch {
@@ -199,7 +163,7 @@ public enum FrameFiles {
         do {
             try manager.copyItem(at: file, to: partial)
             guard byteCount(partial) == byteCount(file) else { throw CocoaError(.fileWriteUnknown) }
-            undoArrival = try arrival.map { try prepareArrival($0, on: partial, at: target) }
+            undoArrival = try arrival.map { try prepareArrival($0, at: target) }
             try manager.moveItem(at: partial, to: target)
         } catch {
             undoArrival?()
@@ -210,8 +174,8 @@ public enum FrameFiles {
             try manager.removeItem(at: file)
         } catch {
             // The frame would be in both folders: it stays in the one it was in.
-            undoArrival?()
             try? manager.removeItem(at: target)
+            undoArrival?()
             throw error
         }
     }

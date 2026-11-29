@@ -1,9 +1,100 @@
 import ArgentCore
+import CryptoKit
+import Darwin
 import Foundation
 import Testing
 @testable import ArgentRoll
 
 @Suite struct MovedFrameRollChoicesTests {
+    @Test func aMovePreservesTheRawsBytesModificationDateAndExtendedAttributes() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent("argent-move-\(UUID().uuidString)")
+        let source = root.appendingPathComponent("Source")
+        let destination = root.appendingPathComponent("Destination")
+        defer { try? files.removeItem(at: root) }
+        for folder in [source, destination] { try files.createDirectory(at: folder, withIntermediateDirectories: true) }
+        let raw = try frame("DSC00001.ARW", in: source).url
+        let target = destination.appendingPathComponent(raw.lastPathComponent)
+        let attribute = "camera.argent.test"
+        try #require(setxattr(raw.path, attribute, [UInt8(1)], 1, 0, 0) == 0)
+        try files.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_700_000_000)], ofItemAtPath: raw.path)
+        let names = try attributeNames(of: raw)
+        let digest = try SHA256.hash(data: Data(contentsOf: raw))
+        let date = try #require(raw.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
+
+        try #require(FrameFiles.move([raw], into: destination) == [.moved(target)])
+        let movedNames = try attributeNames(of: target)
+        #expect(movedNames == names)
+        #expect(try SHA256.hash(data: Data(contentsOf: target)) == digest)
+        #expect(try target.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate == date)
+    }
+
+    @Test func aNewArrivalReplacesTheRecordLeftByADeletedRaw() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent("argent-move-\(UUID().uuidString)")
+        let source = root.appendingPathComponent("Source")
+        let destination = root.appendingPathComponent("Destination")
+        defer { try? files.removeItem(at: root) }
+        for folder in [source, destination] { try files.createDirectory(at: folder, withIntermediateDirectories: true) }
+        let incoming = try frame("DSC00001.ARW", in: source)
+        let target = destination.appendingPathComponent(incoming.url.lastPathComponent)
+        let name = SHA256.hash(data: Data(incoming.url.lastPathComponent.utf8)).map { String(format: "%02x", $0) }.joined()
+        let record = destination.appendingPathComponent(".argent-arrival-\(name)")
+        let earlier = "first-" + UUID().uuidString
+        try Data(earlier.utf8).write(to: record)
+        let chosenStock = stock("source")
+        var recipe = Recipe(frame: incoming, byteCount: RecipeStore.byteCount(of: incoming.url),
+                            stock: chosenStock, stockDigest: chosenStock.digest, roll: RollControls(), own: FrameControls())
+        recipe.rollArrival = earlier
+
+        try #require(FrameFiles.move([incoming.url], into: destination) == [.moved(target)])
+        let arrived = Frame(id: incoming.id, url: target, info: incoming.info)
+        let identifier = try String(contentsOf: record, encoding: .utf8)
+        #expect(identifier != earlier)
+        #expect(FrameFiles.isIncoming(recipe, for: arrived))
+
+        try files.setAttributes([.immutable: true], ofItemAtPath: target.path)
+        let blocked = FrameFiles.move([target], into: source)
+        try files.setAttributes([.immutable: false], ofItemAtPath: target.path)
+        #expect(blocked.allSatisfy { !$0.isMoved })
+        #expect(try files.contentsOfDirectory(atPath: source.path).isEmpty)
+        #expect(try String(contentsOf: record, encoding: .utf8) == identifier)
+
+        try #require(FrameFiles.move([target], into: source) == [.moved(incoming.url)])
+        #expect(!files.fileExists(atPath: record.path))
+        let returnedIdentifier = try #require(FrameFiles.arrival(of: incoming.url))
+        #expect(returnedIdentifier != identifier)
+
+        let trashed = FrameFiles.trash([incoming.url]) { file in
+            let placed = destination.appendingPathComponent(file.lastPathComponent)
+            try files.moveItem(at: file, to: placed)
+            return placed
+        }
+        #expect(trashed == [.moved(target)])
+        #expect(FrameFiles.arrival(of: incoming.url) == nil)
+        #expect(try String(contentsOf: record, encoding: .utf8) == returnedIdentifier)
+    }
+
+    @Test func aRecipeRecordsAnArrivalWithoutRequiringANewerVersion() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("argent-move-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let plain = try frame("DSC00001.ARW", in: root)
+        let chosenStock = stock("source")
+        var recipe = Recipe(frame: plain, byteCount: RecipeStore.byteCount(of: plain.url),
+                            stock: chosenStock, stockDigest: chosenStock.digest, roll: RollControls(), own: FrameControls())
+        let version = recipe.requiredVersion
+        let before = try #require(JSONSerialization.jsonObject(with: recipe.encoded()) as? [String: Any])
+        #expect(before["rollArrival"] == nil)
+        #expect(version < Recipe.currentVersion)
+
+        let identifier = UUID().uuidString
+        recipe.rollArrival = identifier
+        let after = try #require(JSONSerialization.jsonObject(with: recipe.encoded()) as? [String: Any])
+        #expect(after["rollArrival"] as? String == identifier)
+        #expect(recipe.requiredVersion == version)
+    }
+
     @Test(arguments: [false, true])
     func aNewerIncomingRecipeKeepsItsPrintWithoutChangingTheDestinationRoll(journalOnly: Bool) async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("argent-move-\(UUID().uuidString)")
@@ -98,6 +189,16 @@ import Testing
         #expect(restored.stockID == first.name)
         #expect(restored.overrides[arrived[0].url]?.stock == first.name)
         #expect(restored.overrides[arrived[1].url]?.stock == second.name)
+    }
+
+    private func attributeNames(of url: URL) throws -> Set<String> {
+        let count = listxattr(url.path, nil, 0, 0)
+        try #require(count >= 0)
+        guard count > 0 else { return [] }
+        var bytes = [UInt8](repeating: 0, count: count)
+        let read = listxattr(url.path, &bytes, count, 0)
+        try #require(read == count)
+        return Set(bytes.split(separator: 0).map { String(decoding: $0, as: UTF8.self) })
     }
 
     private func frame(_ name: String, in folder: URL) throws -> Frame {
