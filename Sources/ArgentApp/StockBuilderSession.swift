@@ -91,6 +91,8 @@ import SwiftUI
 
     private(set) var isSaving = false
     private(set) var saveError: String?
+    /// A row refused the value typed in it since Save was last asked for (`ValueEntryCommit`): that save waits for another press.
+    @ObservationIgnored private var isSaveHeld = false
 
     /// The preview's stock and what it was compiled from, so a zoom or another frame renders the same stock and compiles
     /// nothing. `faithful` once it is the stock as Save compiles it (`compilePreview`).
@@ -306,10 +308,13 @@ import SwiftUI
         }
     }
 
-    /// The speeds a box carries, for the Box speed menu, with the recipe's own where it is none of them.
+    /// The speeds a box carries, in thirds of a stop over the range a recipe may have (50 to 3200, `CustomStockCompiler`).
+    static let boxSpeeds: [Float] = [50, 64, 80, 100, 125, 160, 200, 250, 320, 400, 500, 640, 800, 1000, 1250, 1600, 2000, 2500, 3200]
+
+    /// The Box speed menu's choices: every speed a box carries, with the recipe's own where it is none of them, as a recipe
+    /// made before the menu or a base's own speed may be.
     var boxSpeeds: [Float] {
-        let standard: [Float] = [50, 100, 125, 160, 200, 250, 320, 400, 500, 640, 800, 1600, 3200]
-        return standard.contains(recipe.boxSpeed) ? standard : (standard + [recipe.boxSpeed]).sorted()
+        Self.boxSpeeds.contains(recipe.boxSpeed) ? Self.boxSpeeds : (Self.boxSpeeds + [recipe.boxSpeed]).sorted()
     }
 
     var curves: ToneCurves { recipe.toneCurve ?? .identity }
@@ -546,10 +551,16 @@ import SwiftUI
 
     var canSave: Bool { !isSaving && saveObstacle == nil }
 
+    /// Save was pressed: the panel asks its rows for what is still being typed in them, and saves once they have answered.
+    func prepareToSave() { isSaveHeld = false }
+
+    /// A row could not take what was typed in it: the save it was asked for is not made, and the row says why.
+    func holdSave() { isSaveHeld = true }
+
     /// Compiles the stock as it is saved and installs it with its recipe, so it can be opened here again; then closes the
     /// builder and says so over the roll.
     func save() {
-        guard canSave else { return }
+        guard canSave, !isSaveHeld else { return }
         let name = trimmedName, recipe = recipe, base = base, store = store
         let existing = presentation.stockID
         let reserved = Set(stocks.map(\.id))

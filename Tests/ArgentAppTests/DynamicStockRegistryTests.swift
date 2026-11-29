@@ -129,6 +129,58 @@ import Testing
         }
     }
 
+    /// The Box speed menu holds every speed a box carries over the range a recipe may have, in thirds of a stop, and a recipe's
+    /// own where it is none of them.
+    @Test func theBoxSpeedMenuHoldsEverySpeedABoxCarries() async throws {
+        try await AutoDecisionStateTests.withRoll { fixture in
+            let userStocks = fixture.folder.appendingPathComponent("UserStocks", isDirectory: true)
+            let model = Self.makeModel(fixture: fixture, userStocks: userStocks)
+            await model.open(fixture.roll)
+            model.showStockBuilder()
+            let session = try #require(model.stockBuilderSession)
+            let speeds = StockBuilderSession.boxSpeeds
+            #expect(speeds.first == 50 && speeds.last == 3200 && speeds == speeds.sorted() && Set(speeds).count == speeds.count)
+            // Each a third of a stop from the last, as a box's speeds are rounded.
+            for (slower, faster) in zip(speeds, speeds.dropFirst()) {
+                #expect(abs(log2(faster / slower) - 1.0 / 3) < 0.06)
+            }
+            for common: Float in [50, 100, 125, 160, 200, 250, 400, 500, 800, 1600, 3200] { #expect(speeds.contains(common)) }
+            #expect(session.boxSpeeds == speeds)
+            // A speed of the recipe's own, a base's or one typed before the menu, is kept and offered in its place.
+            session.recipe.boxSpeed = 75
+            #expect(session.boxSpeeds.count == speeds.count + 1 && session.boxSpeeds == session.boxSpeeds.sorted())
+            #expect(session.boxSpeeds.contains(75))
+        }
+    }
+
+    /// Save reads what is still being typed in a row (`ValueEntryCommit`). A row that refused its text holds that save, and the
+    /// next one asked for is made.
+    @Test(.timeLimit(.minutes(1))) func aSaveARowRefusedWaitsToBeAskedForAgain() async throws {
+        try await AutoDecisionStateTests.withRoll { fixture in
+            let userStocks = fixture.folder.appendingPathComponent("UserStocks", isDirectory: true)
+            let model = Self.makeModel(fixture: fixture, userStocks: userStocks)
+            await model.open(fixture.roll)
+            model.showStockBuilder()
+            let session = try #require(model.stockBuilderSession)
+            session.name = "Held"
+            session.set(.contrast, to: 50)
+
+            session.prepareToSave()
+            session.holdSave()
+            session.save()
+            #expect(!session.isSaving && model.stockBuilderSession === session)
+
+            session.prepareToSave()
+            session.save()
+            #expect(session.isSaving)
+            for _ in 0..<1_000 where model.stockBuilderSession != nil { try await Task.sleep(for: .milliseconds(20)) }
+            #expect(model.stockBuilderSession == nil && session.saveError == nil)
+            let saved = try #require(model.films?.stocks.first { $0.displayName == "Held" })
+            let recipe = try JSONDecoder().decode(CustomStockSpec.self, from: #require(UserStockStore(folder: userStocks).specData(for: saved.id)))
+            #expect(recipe.contrast == 2)
+        }
+    }
+
     @Test func builderBakesFrameAndReopensSavedSpec() async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             try AutoDecisionStateTests.writeToyStock("argent-neutral", in: fixture.stocks)

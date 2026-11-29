@@ -147,6 +147,10 @@ private struct StockBuilderPicture: View {
         var isBaseMissing: Bool
         var space: OutputSpace
         var pixels: Int
+        /// A develop holds the decode's refinement back (`StockBuilderSession.renderAfter`). Fitted, the pixels are the same
+        /// during one and after it, so this is what renders the picture again, refined, once the develop ends, as the frame
+        /// view's own refinement waits on it (`RefineRequest`).
+        var isDeveloping: Bool
         var aim: PrintAim?
         var controls: RollControls?
         var manual: ManualEdit?
@@ -187,7 +191,7 @@ private struct StockBuilderPicture: View {
             await session.loadBefore(pixels: pixels, space: space)
         }
         .task(id: AfterRequest(frame: source, recipe: session.recipe, isBaseMissing: session.isBaseMissing, space: space, pixels: pixels,
-                               aim: baked ? model.printAim(for: frame) : nil, controls: baked ? model.controls(for: frame) : nil,
+                               isDeveloping: isDeveloping, aim: baked ? model.printAim(for: frame) : nil, controls: baked ? model.controls(for: frame) : nil,
                                manual: baked ? model.manualEdits[frame.url] : nil)) {
             await session.renderAfter(pixels: pixels, space: space)
         }

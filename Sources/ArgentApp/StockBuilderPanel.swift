@@ -15,6 +15,9 @@ struct StockBuilderPanel: View {
     @Bindable var session: StockBuilderSession
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// Save's presses. A value still being typed in a row is not in the recipe yet: each press asks the rows for it
+    /// (`ValueEntryCommit`), and the save begins once they have answered.
+    @State private var saveRequests = 0
 
     var body: some View {
         let panel = RoundedRectangle(cornerRadius: Graphite.Metric.workspaceRadius, style: .continuous)
@@ -69,6 +72,11 @@ struct StockBuilderPanel: View {
             }
         }
         .environment(\.isOnGlass, true)
+        .environment(\.valueEntryCommit, ValueEntryCommit(requests: saveRequests, rejected: { [session] in session.holdSave() }))
+        // The rows take what is typed in them in the update the request comes in; this begins once that update is over.
+        .task(id: saveRequests) {
+            if saveRequests > 0 { session.save() }
+        }
         .foregroundStyle(Graphite.text)
         .animation(reduceMotion ? nil : Graphite.Motion.quick, value: session.openSection)
         .accessibilityElement(children: .contain)
@@ -286,7 +294,8 @@ struct StockBuilderPanel: View {
                     .disabled(!session.isChanged || session.isSaving)
                     .help(session.isEditing ? "Put the stock back as it was saved." : "Put the stock back as the builder opened on it.")
                 Button {
-                    session.save()
+                    session.prepareToSave()
+                    saveRequests += 1
                 } label: {
                     // One line for the two, so the words change in place as a save begins.
                     RollingText(text: session.isSaving ? "Saving…" : session.isEditing ? "Save changes" : "Save stock")
