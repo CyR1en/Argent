@@ -8,17 +8,18 @@ import Testing
     @Test func aJobThatArrivesDuringPreparationRunsPastTheOldIdleDeadline() async throws {
         let root = try Helper.folder()
         defer { try? FileManager.default.removeItem(at: root) }
-        let helper = Helper(["--fake", "--idle", "3", "--fake-compile-seconds", "4"])
+        // The compile takes longer than the idle interval, even if preparation starts as soon as the model loads.
+        let helper = Helper(["--fake", "--idle", "3", "--fake-compile-seconds", "8"])
         defer { helper.stopAll() }
         let engine = FolderEngine(root: root, launcher: helper.launcher, unloadLimit: 20)
         let job = try Helper.job(width: 96, height: 64)
         engine.load()
-        await Helper.until("the helper is ready") { engine.state == .ready }
-
-        // The compile takes longer than the idle interval, even if preparation starts as soon as the model loads.
-        engine.prepare(width: job.width, height: job.height)
-        await Helper.until("the helper is compiling", seconds: 10) { Helper.engineFile(root)?.state == .preparing }
-        try #require(Helper.engineFile(root)?.state == .preparing)
+        let compiling = await Self.onItsOwnThread {
+            guard Self.wait(60, until: { engine.state == .ready }) else { return false }
+            engine.prepare(width: job.width, height: job.height)
+            return Self.wait(8, until: { Helper.engineFile(root)?.state == .preparing })
+        }
+        try #require(compiling, "the helper never began compiling")
         let output = try await engine.run(job) { _, _ in }
         #expect(output == (try await FakeRemovalEngine().run(job) { _, _ in }))
         #expect(helper.processes.count == 1)
@@ -31,21 +32,37 @@ import Testing
         defer { helper.stopAll() }
         let engine = FolderEngine(root: root, launcher: helper.launcher, unloadLimit: 20)
         engine.load()
-        await Helper.until("the helper is ready") { engine.state == .ready }
+        let keptServing = await Self.onItsOwnThread { () -> Bool? in
+            guard Self.wait(60, until: { engine.state == .ready }), let process = helper.processes.first else { return nil }
+            engine.prepare(width: 96, height: 64)
+            guard Self.wait(4, until: { Helper.engineFile(root)?.state == .preparing }),
+                  Self.wait(10, until: { Helper.engineFile(root)?.state == .ready || !process.isRunning }),
+                  let ready = Helper.engineFile(root) else { return nil }
+            // The helper may briefly say ready before exiting. A later ready beat shows it kept serving.
+            _ = Self.wait(5, until: { (Helper.engineFile(root)?.beat ?? 0) > ready.beat || !process.isRunning })
+            return engine.state == .ready
+        }
+        #expect(keptServing == true)
         let process = try #require(helper.processes.first)
+        await Helper.until("the helper unloads after the new idle interval", seconds: 30) { !process.isRunning }
+    }
 
-        engine.prepare(width: 96, height: 64)
-        await Helper.until("the helper is compiling", seconds: 10) { Helper.engineFile(root)?.state == .preparing }
-        await Helper.until("the helper is ready again or has unloaded", seconds: 10) {
-            Helper.engineFile(root)?.state == .ready || !process.isRunning
+    /// The suites run side by side and can hold every thread of the cooperative pool for seconds, longer than the idle
+    /// interval these tests give the helper. What must happen inside that interval runs on a thread of its own.
+    private static func onItsOwnThread<Value: Sendable>(_ body: @escaping @Sendable () -> Value) async -> Value {
+        await withCheckedContinuation { continuation in
+            Thread.detachNewThread { continuation.resume(returning: body()) }
         }
-        let ready = try #require(Helper.engineFile(root))
-        // The helper may briefly say ready before exiting. A later ready beat shows it kept serving.
-        await Helper.until("the next beat or the helper's exit", seconds: 5) {
-            (Helper.engineFile(root)?.beat ?? 0) > ready.beat || !process.isRunning
+    }
+
+    /// Asks `condition` each hundredth of a second, on the calling thread, for `seconds` at most.
+    private static func wait(_ seconds: TimeInterval, until condition: () -> Bool) -> Bool {
+        let deadline = Date(timeIntervalSinceNow: seconds)
+        while Date() < deadline {
+            if condition() { return true }
+            Thread.sleep(forTimeInterval: 0.01)
         }
-        #expect(engine.state == .ready)
-        await Helper.until("the helper unloads after the new idle interval", seconds: 5) { !process.isRunning }
+        return condition()
     }
 
     @Test(arguments: [RemovalFolder.outputFile, RemovalFolder.attentionFile])
