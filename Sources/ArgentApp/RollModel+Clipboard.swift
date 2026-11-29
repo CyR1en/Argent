@@ -456,7 +456,7 @@ extension RollModel {
                 if !isBalanced { _ = await settledDecision(priority: .veryHigh) }
             }
         }
-        guard isCurrentPaste(generation) else { return nil }
+        guard isCurrentPaste(generation), frameMove == nil else { return nil }
         guard !isScanning, !isQuitting, !isRestoringManual else {
             showClipboardNotice(ClipboardNotice(kind: .failed, text: "Paste Adjustments stopped: the roll is closing"))
             return nil

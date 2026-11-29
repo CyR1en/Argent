@@ -65,8 +65,8 @@ extension RollModel {
     }
 
     /// Whether `frames` can leave the roll now, to the Trash or to another roll: on the sheet, with no develop, open or
-    /// move under way. While they go nothing else changes a frame either: no frame opens, no flag, paste or reset is
-    /// taken and no develop starts, since a change to a frame whose files are on their way would be lost.
+    /// move under way. While they go, no frame opens, no flag changes, no paste, reset, Undo or Redo changes an edit,
+    /// and no develop starts. A change to a frame whose files are on their way would be lost.
     func canChangeFrames(_ frames: [Frame]) -> Bool {
         guard !frames.isEmpty, !isFrameOpen, !isScanning, !isQuitting, !isDeveloping, !isRestoringManual, frameMove == nil else { return false }
         return rollAllowsChangingFrames
@@ -256,15 +256,17 @@ extension RollModel {
     }
 
     /// Moves `frames`' files with `work`, away from the main actor, and then takes those that moved out of the roll
-    /// on screen. Their adjustments are saved first, so the recipes that go with the raws are as the frames were left; a
-    /// save that fails stops the move before any file has gone. `scope` is the folder whose access the move needs,
-    /// held from before the files move until `finished` has run.
+    /// on screen. Their adjustments are saved first, so the recipes that go with the raws are as the frames were left.
+    /// A save that fails or waits for a missing asset stops the move before any file has gone. `scope` is the folder
+    /// whose access the move needs, held from before the files move until `finished` has run.
     private func relocate(_ frames: [Frame], saying line: String, scope: URL?, work: @escaping @Sendable ([URL]) -> FrameMoveResult,
                           finished: @escaping @MainActor (Set<URL>, FrameMoveResult) -> Void) {
         guard let folder = roll?.folder else { return }
         let urls = frames.map(\.url)
+        let paste = pasteTask, notice = ClipboardNotice(kind: .working, text: line)
         frameMove = line
-        showClipboardNotice(ClipboardNotice(kind: .working, text: line))
+        paste?.cancel()
+        showClipboardNotice(notice)
         frameMoveTask = Task { [weak self] in
             guard let self else { return }
             defer {
@@ -272,6 +274,9 @@ extension RollModel {
                 frameMoveTask = nil
                 movingFrames = []
             }
+            // Wait for a paste that was still preparing to stop before flushing saves.
+            _ = await paste?.value
+            if clipboardNotice != notice { showClipboardNotice(notice) }
             // A press or a gesture open on a frame ends as its own step, and every save under way lands, before its recipe goes.
             do {
                 try await flushManualSaves()
@@ -281,6 +286,12 @@ extension RollModel {
             }
             guard roll?.folder == folder, !isDeveloping, !isScanning else {
                 dismissClipboardNotice()
+                return
+            }
+            // A missing mask seed or removal patch holds back its frame's save without making the flush throw.
+            guard maskSeedUnsaved.isDisjoint(with: urls) else {
+                showClipboardNotice(ClipboardNotice(kind: .failed,
+                    text: "The frames stay because a missing mask seed or removal patch prevents saving their adjustments"))
                 return
             }
             // Saved, and from here not saved again until they have gone (`saveManualFrame`).
