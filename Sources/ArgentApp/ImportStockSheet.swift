@@ -10,6 +10,7 @@ struct ImportStockSheet: View {
     let frame: Frame?
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.displayScale) private var displayScale
     @State private var cube: LUT3D?
     @State private var name: String
     @State private var inputSpace = CubeImporter.InputSpace.displaySRGB
@@ -41,7 +42,14 @@ struct ImportStockSheet: View {
         let cubeLoaded: Bool
         let options: CubeImporter.Options
         let space: OutputSpace
+        /// The longer side the preview is rendered at: its pane's own pixels.
+        let pixels: Int?
     }
+
+    /// The preview's pane, in points.
+    private static let pane = CGSize(width: 330, height: 300)
+
+    private var previewLayout: StockPreviewLayout { StockPreviewLayout(pane: Self.pane, displayScale: displayScale) }
 
     private var options: CubeImporter.Options {
         let profile: CubeImporter.Halation = switch halation {
@@ -54,7 +62,8 @@ struct ImportStockSheet: View {
     }
 
     private var previewRequest: PreviewRequest {
-        .init(cubeLoaded: cube != nil, options: options, space: model.output.space)
+        .init(cubeLoaded: cube != nil, options: options, space: model.output.space,
+              pixels: frame.flatMap { previewLayout.pixels($0) })
     }
 
     var body: some View {
@@ -96,9 +105,13 @@ struct ImportStockSheet: View {
     private var previewPane: some View {
         ZStack {
             RoundedRectangle(cornerRadius: 8).fill(.quaternary)
-            if let preview {
-                Image(decorative: preview, scale: 1)
-                    .resizable().scaledToFit()
+            if let preview, let frame {
+                let box = previewLayout.box(frame, showing: preview), corner = previewLayout.corner(of: box)
+                StockPreviewPicture(image: preview, displayScale: displayScale)
+                    .frame(width: box.width, height: box.height)
+                    .padding(.leading, corner.x)
+                    .padding(.top, corner.y)
+                    .frame(width: Self.pane.width, height: Self.pane.height, alignment: .topLeading)
                     .accessibilityLabel("Imported stock preview")
             } else if let previewError {
                 Text(previewError).foregroundStyle(.secondary).padding()
@@ -110,7 +123,7 @@ struct ImportStockSheet: View {
                 ProgressView("Preparing preview")
             }
         }
-        .frame(width: 330, height: 300)
+        .frame(width: Self.pane.width, height: Self.pane.height)
         .clipShape(RoundedRectangle(cornerRadius: 8))
     }
 
@@ -165,7 +178,7 @@ struct ImportStockSheet: View {
     }
 
     private func updatePreview(_ request: PreviewRequest) async {
-        guard let frame, let cube else { return }
+        guard let frame, let cube, let pixels = request.pixels else { return }
         guard let films = model.films else {
             previewError = "The film renderer is unavailable."
             return
@@ -177,7 +190,7 @@ struct ImportStockSheet: View {
                 try CubeImporter.bake(cube, id: "user-import-preview", name: "LUT Preview", options: request.options)
             }.value
             try Task.checkCancellation()
-            let image = try await films.importPreview(frame, stock: stock, space: request.space)
+            let image = try await films.importPreview(frame, stock: stock, space: request.space, pixels: pixels)
             guard !Task.isCancelled else { return }
             preview = image
             if image == nil { previewError = "Could not render this frame." }

@@ -455,6 +455,29 @@ private final class Counter: @unchecked Sendable {
         #expect(sheet.width == FilmPreviews.previewLongSide && films.decodeCount == 2)
     }
 
+    /// A sheet that is making a stock shows the frame at its pane's own pixels, from the frame view's decode of them: its
+    /// picture and the frame's film beside it are one decode's, each that many pixels long, and neither is the sheet's
+    /// 960-pixel decode resized.
+    @Test(.enabled(if: FilmPreviewSampleTests.hasSamples))
+    func aStockBeingMadeIsShownAtItsPanesPixelsFromTheFrameViewsDecode() async throws {
+        let (films, directory) = try previews()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let roll = await RollScanner.scan(Self.samples)
+        let frame = try #require(roll.frames.first { $0.name.contains("Large") })
+        let stock = try #require(films.stocks.first)
+        let settings = DevelopSettings(sharpen: true)
+        for (pixels, decodes) in [(946, 1), (2838, 2)] {
+            let made = try #require(try await films.uninstalledStockPreview(frame, stock: stock, settings: settings, space: .displayP3,
+                                                                              pixels: pixels))
+            #expect(made.width == pixels && films.decodeCount == decodes)
+            #expect(films.hasFrameDecode(frame, lens: .default, pixels: pixels) && !films.hasLinearPreview(frame, lens: .default))
+            let film = try #require(await films.frameFilm(frame, stock: 0, settings: settings, pixels: pixels))
+            #expect(film.width == made.width && film.height == made.height && films.decodeCount == decodes)
+        }
+        let imported = try #require(try await films.importPreview(frame, stock: stock, space: .displayP3, pixels: 660))
+        #expect(imported.width == 660 && films.decodeCount == 3)
+    }
+
     /// A frame is measured from the sheet's own decode whichever view asks first: with the frame
     /// view's decode up and the strip's picture scaled from it, its measurement and descriptor are
     /// a fresh sheet decode's, bit for bit (docs/research/auto/sequence-consistency.md, stage 4). A
