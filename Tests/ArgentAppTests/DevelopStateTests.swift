@@ -22,7 +22,8 @@ import Testing
         }
         body(RollModel(bookmarks: BookmarkStore(file: folder.appendingPathComponent("bookmarks.json"), securityScoped: false),
                        stocksDirectory: folder, decisions: AutoDecisionStore(library: folder), flagStore: FlagStore(library: folder),
-                       recipeLibrary: folder, previewCache: folder.appendingPathComponent("Linear Previews"), digestsFile: nil))
+                       recipeLibrary: folder, previewCache: folder.appendingPathComponent("Linear Previews"), digestsFile: nil,
+                       presetStore: PresetStore(folder: folder.appendingPathComponent("Presets", isDirectory: true))))
     }
 
     private static func report(_ outcomes: [RollDeveloper.Outcome] = [.developed(URL(fileURLWithPath: "/tmp/develop-state/DSC1.jpg"))]) -> DevelopReport {
@@ -81,7 +82,8 @@ import Testing
         try JSONSerialization.data(withJSONObject: manifest).write(to: stock.appendingPathComponent(Stock.manifestName))
         let model = RollModel(bookmarks: BookmarkStore(file: folder.appendingPathComponent("bookmarks.json"), securityScoped: false),
                               stocksDirectory: stocks, decisions: AutoDecisionStore(library: folder), flagStore: FlagStore(library: folder),
-                              recipeLibrary: folder, previewCache: folder.appendingPathComponent("Linear Previews"), digestsFile: nil)
+                              recipeLibrary: folder, previewCache: folder.appendingPathComponent("Linear Previews"), digestsFile: nil,
+                              presetStore: PresetStore(folder: folder.appendingPathComponent("Presets", isDirectory: true)))
         defer {
             model.stopDevelop()
             model.clearManualSession()
@@ -214,7 +216,8 @@ import Testing
         try Self.writeHeader(raw, iso: 100)
         let model = RollModel(bookmarks: BookmarkStore(file: folder.appendingPathComponent("bookmarks.json"), securityScoped: false),
                               stocksDirectory: folder, decisions: AutoDecisionStore(library: folder), flagStore: FlagStore(library: folder),
-                              recipeLibrary: folder, previewCache: folder.appendingPathComponent("Linear Previews"), digestsFile: nil)
+                              recipeLibrary: folder, previewCache: folder.appendingPathComponent("Linear Previews"), digestsFile: nil,
+                              presetStore: PresetStore(folder: folder.appendingPathComponent("Presets", isDirectory: true)))
         await model.open(folder)
         let frame = try #require(model.selectedFrame)
         let source = try #require(model.sourceStamp(for: frame))

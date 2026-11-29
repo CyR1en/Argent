@@ -39,7 +39,7 @@ import Testing
             await model.open(other)
             if let restoration = model.manualRestoreTask { await restoration.value }
 
-            #expect(model.roll?.frames.map(\.url) == [raw])
+            #expect(model.roll?.frames.map(\.url.canonicalPath) == [raw.canonicalPath])
             #expect(model.presetPresentation == nil)
         }
     }

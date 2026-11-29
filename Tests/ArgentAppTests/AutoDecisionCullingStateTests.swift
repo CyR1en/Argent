@@ -118,7 +118,8 @@ import Testing
         let model = RollModel(bookmarks: BookmarkStore(file: folder.appendingPathComponent("bookmarks.json"), securityScoped: false),
                               stocksDirectory: stocks, decisions: AutoDecisionStore(library: library),
                               flagStore: FlagStore(library: library), recipeLibrary: library,
-                              previewCache: folder.appendingPathComponent("Cache"), digestsFile: nil)
+                              previewCache: folder.appendingPathComponent("Cache"), digestsFile: nil,
+                              presetStore: PresetStore(folder: folder.appendingPathComponent("Presets", isDirectory: true)))
         let gate = MeasurementGate()
         gate.analyses = [
             names[0]: ExposureAnalysis(meanStops: -1.0, validWeight: 1, grayEstimate: [0.2, 0, -0.2]),

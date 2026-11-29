@@ -23,6 +23,7 @@ import Testing
             recipeLibrary: library,
             previewCache: folder.appendingPathComponent("Linear Previews"),
             digestsFile: nil,
+            presetStore: PresetStore(folder: folder.appendingPathComponent("Presets", isDirectory: true)),
             onboarding: OnboardingController(defaults: defaults)
         )
     }

@@ -20,7 +20,8 @@ import Testing
         try (Data(bytes) + Data(UUID().uuidString.utf8)).write(to: second.appendingPathComponent("B.ARW"))
         let model = RollModel(bookmarks: BookmarkStore(file: folder.appendingPathComponent("bookmarks.json"), securityScoped: false),
                               stocksDirectory: folder, decisions: AutoDecisionStore(library: folder), flagStore: FlagStore(library: folder),
-                              recipeLibrary: folder, previewCache: folder.appendingPathComponent("Linear Previews"), digestsFile: nil)
+                              recipeLibrary: folder, previewCache: folder.appendingPathComponent("Linear Previews"), digestsFile: nil,
+                              presetStore: PresetStore(folder: folder.appendingPathComponent("Presets", isDirectory: true)))
         await model.open(first)
         if let restoration = model.manualRestoreTask { await restoration.value }
         defer { model.clearManualSession() }

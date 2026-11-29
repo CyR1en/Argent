@@ -200,7 +200,8 @@ import Testing
         defer { try? FileManager.default.removeItem(at: folder) }
         let model = RollModel(bookmarks: BookmarkStore(file: folder.appendingPathComponent("bookmarks.json"), securityScoped: false),
                               stocksDirectory: folder, decisions: AutoDecisionStore(library: folder), flagStore: FlagStore(library: folder),
-                              recipeLibrary: folder, previewCache: folder.appendingPathComponent("Linear Previews"), digestsFile: nil)
+                              recipeLibrary: folder, previewCache: folder.appendingPathComponent("Linear Previews"), digestsFile: nil,
+                              presetStore: PresetStore(folder: folder.appendingPathComponent("Presets", isDirectory: true)))
         let state = model.menuState
         #expect(!state.canCopyAdjustments && !state.canPasteAdjustments && state.pasteOnlyParts.isEmpty && !state.canPasteToShown)
         #expect(!state.canDevelopFrame && !state.canShowRAW && !state.canShowDevelopedFile)

@@ -15,7 +15,8 @@ import Testing
                 await MainActor.run {
                     _ = RollModel(bookmarks: BookmarkStore(file: folder.appendingPathComponent("bookmarks.json"), securityScoped: false),
                                   stocksDirectory: folder, decisions: AutoDecisionStore(library: folder),
-                                  flagStore: FlagStore(library: folder), recipeLibrary: folder, digestsFile: nil)
+                                  flagStore: FlagStore(library: folder), recipeLibrary: folder, digestsFile: nil,
+                                  presetStore: PresetStore(folder: folder.appendingPathComponent("Presets", isDirectory: true)))
                 }
             },
             await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
@@ -24,7 +25,8 @@ import Testing
                     _ = RollModel(bookmarks: BookmarkStore(file: folder.appendingPathComponent("bookmarks.json"), securityScoped: false),
                                   stocksDirectory: folder, decisions: AutoDecisionStore(library: folder),
                                   flagStore: FlagStore(library: folder), recipeLibrary: folder,
-                                  previewCache: folder.appendingPathComponent("Linear Previews"))
+                                  previewCache: folder.appendingPathComponent("Linear Previews"),
+                                  presetStore: PresetStore(folder: folder.appendingPathComponent("Presets", isDirectory: true)))
                 }
             },
         ]

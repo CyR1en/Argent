@@ -27,7 +27,8 @@ import Testing
         let library = folder.appendingPathComponent("library", isDirectory: true)
         let model = RollModel(bookmarks: BookmarkStore(file: folder.appendingPathComponent("bookmarks.json"), securityScoped: false),
                               stocksDirectory: folder, decisions: AutoDecisionStore(library: library), flagStore: FlagStore(library: library),
-                              recipeLibrary: library, previewCache: folder.appendingPathComponent("Linear Previews"), digestsFile: nil)
+                              recipeLibrary: library, previewCache: folder.appendingPathComponent("Linear Previews"), digestsFile: nil,
+                              presetStore: PresetStore(folder: folder.appendingPathComponent("Presets", isDirectory: true)))
         await model.open(folder)
         if let restore = model.manualRestoreTask { await restore.value }
         let frame = try #require(model.selectedFrame)
@@ -62,7 +63,8 @@ import Testing
         let model = RollModel(bookmarks: BookmarkStore(file: folder.appendingPathComponent("bookmarks.json"), securityScoped: false),
                               stocksDirectory: folder.appendingPathComponent("Stocks"), decisions: AutoDecisionStore(library: library),
                               flagStore: FlagStore(library: library), recipeLibrary: library,
-                              previewCache: folder.appendingPathComponent("Linear Previews"), digestsFile: nil)
+                              previewCache: folder.appendingPathComponent("Linear Previews"), digestsFile: nil,
+                              presetStore: PresetStore(folder: folder.appendingPathComponent("Presets", isDirectory: true)))
         var failure: (any Error)?
         do { try await body(folder, model) } catch { failure = error }
         model.analysisTask?.cancel()

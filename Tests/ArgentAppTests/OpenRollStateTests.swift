@@ -25,7 +25,8 @@ import Testing
         try writeHeader(other.appendingPathComponent("DSC1.ARW"))
         let model = RollModel(bookmarks: BookmarkStore(file: folder.appendingPathComponent("bookmarks.json"), securityScoped: false),
                               stocksDirectory: library, decisions: AutoDecisionStore(library: library), flagStore: FlagStore(library: library),
-                              recipeLibrary: library, previewCache: folder.appendingPathComponent("Linear Previews"), digestsFile: nil)
+                              recipeLibrary: library, previewCache: folder.appendingPathComponent("Linear Previews"), digestsFile: nil,
+                              presetStore: PresetStore(folder: folder.appendingPathComponent("Presets", isDirectory: true)))
         try await body(model, roll, other)
         await model.flagSave?.value
     }

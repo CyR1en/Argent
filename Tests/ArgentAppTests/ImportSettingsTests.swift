@@ -103,7 +103,8 @@ import Testing
 
         let model = RollModel(bookmarks: BookmarkStore(file: file, securityScoped: false), stocksDirectory: folder,
                               decisions: AutoDecisionStore(library: folder), flagStore: FlagStore(library: folder),
-                              recipeLibrary: folder, previewCache: folder.appendingPathComponent("Linear Previews"), digestsFile: nil)
+                              recipeLibrary: folder, previewCache: folder.appendingPathComponent("Linear Previews"), digestsFile: nil,
+                              presetStore: PresetStore(folder: folder.appendingPathComponent("Presets", isDirectory: true)))
         model.setImportDestination(.folder(destination))
         #expect(ImportSettings(defaults: .standard).destination == .folder(destination))
         #expect(BookmarkStore(file: file, securityScoped: false).destination(atPath: destination.path)?.standardizedFileURL
