@@ -37,4 +37,33 @@ import Testing
                 startingAt: .identity, current: .identity, locale: locale) == .value(value), "\(identifier) \(text)")
         }
     }
+
+    @Test func untouchedLocalizedStockFieldKeepsItsInheritedWeight() {
+        let locale = Locale(identifier: "ar_EG")
+        let initial = CustomStockSpec(base: .monochrome)
+        var recipe = initial
+        let red = StockBuilderControl.monochromeMix(0)
+        let spec = red.slider(foundation: initial, base: nil)
+        let value = red.value(in: initial, base: nil)
+        let text = value.formatted(.number.precision(.fractionLength(spec.fractionDigits)).locale(locale))
+        #expect(text == "٢٦")
+        #expect(value != spec.snapped(value))
+
+        let entryStart = (snapshot: initial, text: text)
+        let result = ManualAdjustmentNumberInput.resolve(text, spec: spec,
+            entryStart: entryStart, current: recipe, locale: locale)
+        #expect(result != .invalid && result != .superseded)
+        if case .value(let stepped) = result { red.set(stepped, in: &recipe, base: nil) }
+        #expect(recipe.monochromeMixer == nil)
+        #expect(red.value(in: recipe, base: nil) == value)
+
+        #expect(ManualAdjustmentNumberInput.resolve("٢٦٫٤", spec: spec,
+            entryStart: entryStart, current: recipe, locale: locale) == .value(26))
+        #expect(ManualAdjustmentNumberInput.resolve("١٠١", spec: spec,
+            entryStart: entryStart, current: recipe, locale: locale) == .invalid)
+
+        recipe.contrast = 1.25
+        #expect(ManualAdjustmentNumberInput.resolve(text, spec: spec,
+            entryStart: entryStart, current: recipe, locale: locale) == .superseded)
+    }
 }

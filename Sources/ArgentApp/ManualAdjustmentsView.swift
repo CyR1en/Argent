@@ -508,6 +508,14 @@ enum ManualAdjustmentNumberInput {
         return .value(spec.snapped(parsed))
     }
 
+    /// An untouched field has no edit to apply, even if the display rounds the stored value.
+    static func resolve<Snapshot: Equatable>(_ text: String, spec: AdjustmentSliderSpec,
+                                             entryStart: (snapshot: Snapshot, text: String)?, current: Snapshot,
+                                             locale: Locale = .current) -> Result? {
+        if let entryStart, text == entryStart.text, entryStart.snapshot == current { return nil }
+        return resolve(text, spec: spec, startingAt: entryStart?.snapshot, current: current, locale: locale)
+    }
+
     /// Normalize the locale's signs, which may include direction marks, and decimal digits for Swift's float parser.
     static func parse(_ text: String, locale: Locale = .current) -> Float? {
         let formatter = NumberFormatter()
@@ -756,7 +764,7 @@ struct ManualAdjustmentRow<Snapshot: Equatable & Sendable>: View {
     @FocusState private var numberFocused: Bool
     @FocusState private var resetFocused: Bool
     @State private var number = ""
-    @State private var numberSnapshot: Snapshot?
+    @State private var numberEntryStart: (snapshot: Snapshot, text: String)?
     @State private var validationMessage: String?
     @State private var isDragging = false
     @State private var isHovered = false
@@ -875,19 +883,20 @@ struct ManualAdjustmentRow<Snapshot: Equatable & Sendable>: View {
             if written != nil, written != new { written = nil }
         }
         .onChange(of: snapshot) { _, updated in
-            if numberFocused, updated != numberSnapshot { numberFocused = false }
+            if numberFocused, updated != numberEntryStart?.snapshot { numberFocused = false }
             // The field's own text is written when it takes the keyboard (`numberFocused`), not at each step of a drag: rewriting an
             // AppKit text field 30 times a second cost a mask slider's drag about a twelfth of the main thread (measured, G).
             if !numberFocused { validationMessage = nil }
         }
         .onChange(of: numberFocused) { _, focused in
             if focused {
-                number = spec.formatted(value)
-                numberSnapshot = snapshot
+                let text = spec.formatted(value)
+                numberEntryStart = (snapshot, text)
+                number = text
                 validationMessage = nil
             } else {
                 commitNumber()
-                numberSnapshot = nil
+                numberEntryStart = nil
             }
         }
         // Its panel is about to read the values (`ValueEntryCommit`): what is typed here is one of them, or is refused.
@@ -1017,12 +1026,12 @@ struct ManualAdjustmentRow<Snapshot: Equatable & Sendable>: View {
     }
 
     private func commitNumber() {
-        switch ManualAdjustmentNumberInput.resolve(number, spec: spec, startingAt: numberSnapshot, current: snapshot) {
+        switch ManualAdjustmentNumberInput.resolve(number, spec: spec, entryStart: numberEntryStart, current: snapshot) {
         case .value(let stepped):
             setValue(stepped)
         case .invalid:
             validationMessage = spec.entryLimits
-        case .superseded:
+        case nil, .superseded:
             number = spec.formatted(value)
             validationMessage = nil
         }
