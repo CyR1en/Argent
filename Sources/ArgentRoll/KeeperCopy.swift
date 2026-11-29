@@ -289,8 +289,10 @@ public enum KeeperCopy {
     private static func removeStalePartials(in folder: URL, of names: Set<String>) {
         guard let entries = try? FileManager.default.contentsOfDirectory(atPath: folder.path) else { return }
         for entry in entries where entry.hasPrefix(".") {
+            let nameStart = entry.index(after: entry.startIndex)
             guard let marker = entry.range(of: partialMarker, options: .backwards),
-                  names.contains(String(entry[entry.index(after: entry.startIndex)..<marker.lowerBound])),
+                  marker.lowerBound > nameStart,
+                  names.contains(String(entry[nameStart..<marker.lowerBound])),
                   entry[marker.upperBound...].count == partialTagLength,
                   entry[marker.upperBound...].allSatisfy("0123456789ABCDEF".contains) else { continue }
             let path = folder.appendingPathComponent(entry).path

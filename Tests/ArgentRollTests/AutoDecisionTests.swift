@@ -34,7 +34,7 @@ import Testing
         info.st_size = 1_000_000 + Int64(index)
         info.st_mtimespec = timespec(tv_sec: 1_792_000_000, tv_nsec: index)
         info.st_ctimespec = info.st_mtimespec
-        return SourceStamp(info, keepsChangeTime: true)
+        return SourceStamp(info, keepsChangeTime: true)!
     }
 
     private static func identity(_ frame: Frame, sha256: String? = nil, inode: UInt64 = 0) -> AutoDecisions.Identity {
