@@ -152,11 +152,13 @@ public final class SmartPictureHandle: @unchecked Sendable {
 }
 
 /// What makes selections: the input picture and the models. `BundledSmartMasks` is the app's; tests give their own. Called from the
-/// inference queue's thread, one call at a time, except `picture(of:)`, which a Masks tab opening may call beside a run.
+/// inference queue's thread, one call at a time, except `pictureKey(of:lens:)` and `picture(of:lens:stopped:)`, which can be called beside a run.
 public protocol SmartMaskEngine: AnyObject, Sendable {
     func availability(of kind: SmartKind) -> SmartAvailability
     /// What it would make each kind with now.
     var pins: SmartModelPins { get }
+    /// The key the engine keeps its input picture by, without making the picture. With `nil`, the queue keys by the lens settings.
+    func pictureKey(of frame: Frame, lens: LensSettings) -> String?
     /// The frame's input picture, made or found made; `nil` when its raw changed or `stopped` says so. It takes its own decode
     /// turn, so the queue asks for it before it takes a turn of its own. The tab's ask ahead (`MaskInference.tabShows`) is on a task
     /// that is cancelled when the tab leaves the frame: an engine should then give the picture up unless a click waits for it too.
@@ -173,6 +175,8 @@ public protocol SmartMaskEngine: AnyObject, Sendable {
 }
 
 extension SmartMaskEngine {
+    public func pictureKey(of frame: Frame, lens: LensSettings) -> String? { nil }
+
     /// An engine that loads no bundled model has none to let go.
     public func takeReleasedModels() -> Bool { false }
 }
@@ -184,8 +188,8 @@ extension SmartMaskEngine {
 ///
 /// - **On demand**: nothing runs until a tile is clicked, except the input picture, which `tabShows` makes ahead for the frame the
 ///   Masks tab shows (about 0.4 s; plan section 11 rules out running at a frame's opening) and lets go of when it shows another.
-/// - **Coalesced**: a selection is keyed by its frame, the raw's stamp and its kind (Background is Subject's), so a second click on
-///   the same frame and kind while one runs joins it, and one already made is answered at once from `kept`.
+/// - **Coalesced**: a selection is keyed by its frame, the raw's stamp, the input scene and its kind (Background is Subject's).
+///   A second ask with that key joins a run or gets the outcome at once from `kept`.
 /// - **Cancellable**: each asker holds a `Ticket`; when the last one goes the run stops between its steps. A Vision request or a
 ///   model's inference cannot be stopped inside, so its result is dropped.
 /// - **Keyed by the source**: the result goes to the frame and the raw it was asked of, whatever frame is on screen by then.
@@ -198,13 +202,19 @@ extension SmartMaskEngine {
 public final class MaskInference: @unchecked Sendable {
     /// How long the footprint takes to settle after a model is let go (task A: 83 to 90 MB two seconds after).
     public static let unloadSettle: TimeInterval = 2
-    /// Selections kept made, by frame, stamp and kind, so a second mask of the same kind is immediate: a few hundred bytes of
-    /// provenance and one seed each, at most 5 MB (a low-light Subject's 2560 px alpha).
+    /// Selections kept for another mask of the same kind on the same scene: a few hundred bytes of provenance and one seed each,
+    /// at most 5 MB (a low-light Subject's 2560 px alpha).
     public static let keptOutcomes = 8
 
     public struct Key: Hashable, Sendable {
+        fileprivate enum Scene: Hashable, Sendable {
+            case picture(String)
+            case lens(LensSettings)
+        }
+
         public let frame: URL
         public let source: SourceStamp?
+        fileprivate let scene: Scene
         /// The run's kind: Background asks for Subject.
         public let kind: SmartKind
     }
@@ -269,7 +279,8 @@ public final class MaskInference: @unchecked Sendable {
     /// once and as it moves, on no particular thread. The outcome is `.cancelled` if the ticket is cancelled first.
     public func ask(_ kind: SmartKind, on frame: Frame, sourceSHA256: String, lens: LensSettings,
                     stage: @escaping @Sendable (SmartStage) -> Void = { _ in }) -> Asked {
-        let key = Key(frame: frame.url, source: SourceStamp.of(frame.url), kind: kind == .background ? .subject : kind)
+        let scene = engine.pictureKey(of: frame, lens: lens).map(Key.Scene.picture) ?? .lens(lens)
+        let key = Key(frame: frame.url, source: SourceStamp.of(frame.url), scene: scene, kind: kind == .background ? .subject : kind)
         let ticket = Ticket(id: UUID(), key: key, kind: kind)
         let (run, made, first): (Run?, SmartOutcome?, SmartStage) = lock.withLock {
             if let found = kept.first(where: { $0.key == key })?.outcome {

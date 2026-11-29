@@ -1,0 +1,86 @@
+import ArgentCore
+import Foundation
+import Testing
+@testable import ArgentRoll
+
+@Suite struct MaskInferenceSceneKeyTests {
+    @Test func aPersonMaskAfterRemoveMeasuresTheRepairedScene() async throws {
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let frame = try raw(in: folder)
+        let engine = try SceneSmartEngine()
+        let inference = MaskInference(engine: engine, turns: DecodeTurns())
+        let patchID = try #require(PatchID(hex: String(repeating: "a", count: 64)))
+        let removal = Removal(patch: try PatchRef(id: patchID, width: 16, height: 16))
+        let hidden = try LensSettings.default.settingRemovals([removal.setting(isOn: false)])
+        let repaired = try LensSettings.default.settingRemovals([removal])
+        let maskFrame = try FakeSmartEngine.maskFrame()
+
+        let before = await inference.ask(.person, on: frame, sourceSHA256: "abc", lens: .default).outcome.value
+        let withHiddenRemoval = await inference.ask(.person, on: frame, sourceSHA256: "abc", lens: hidden).outcome.value
+        let after = await inference.ask(.person, on: frame, sourceSHA256: "abc", lens: repaired).outcome.value
+        let unchanged = await inference.ask(.person, on: frame, sourceSHA256: "abc", lens: repaired).outcome.value
+
+        #expect(before == .found(FakeSmartEngine.seed(.person), maskFrame))
+        #expect(withHiddenRemoval == before)
+        #expect(after == .nothingFound(.person, FakeSmartEngine.provenance(.person), maskFrame))
+        #expect(unchanged == after)
+        #expect(inference.statistics.runs == 2 && inference.statistics.kept == 2)
+    }
+
+    @Test func aLensChangeDoesNotJoinASelectionOfTheEarlierScene() async throws {
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let frame = try raw(in: folder)
+        let corrected = try LensSettings(arguments: "defringe-purple=8")
+        let engine = try SceneSmartEngine()
+        let turns = DecodeTurns()
+        let inference = MaskInference(engine: engine, turns: turns)
+        turns.isDevelopRunning = true
+        // Both asks are pending while the develop holds its frame's turn.
+        try #require(turns.admitFrame(fits: { _ in true }, stopped: { false }) == false)
+        let original = inference.ask(.subject, on: frame, sourceSHA256: "abc", lens: .default)
+        let changed = inference.ask(.subject, on: frame, sourceSHA256: "abc", lens: corrected)
+        turns.frameLeft()
+        turns.isDevelopRunning = false
+
+        let maskFrame = try FakeSmartEngine.maskFrame()
+        #expect(await original.outcome.value == .found(FakeSmartEngine.seed(.subject), maskFrame))
+        #expect(await changed.outcome.value == .found(FakeSmartEngine.seed(.subject, value: 128), maskFrame))
+        #expect(inference.statistics.runs == 2 && inference.statistics.joined == 0)
+    }
+
+    private func raw(in folder: URL) throws -> Frame {
+        let url = folder.appendingPathComponent("DSC1.ARW")
+        try Data([1, 2, 3]).write(to: url)
+        return Frame(id: 0, url: url, info: ARWFrameInfo())
+    }
+
+    /// Uses the preview's scene identity, with a selection that makes the input scene observable without a model or real RAW.
+    private final class SceneSmartEngine: SmartMaskEngine {
+        let films: FilmPreviews
+
+        init() throws { films = try FilmPreviews(stocks: [], decoderChoices: DecoderChoices(route: .apple)) }
+
+        func availability(of kind: SmartKind) -> SmartAvailability { .available }
+        var pins: SmartModelPins { SmartModelPins() }
+        func pictureKey(of frame: Frame, lens: LensSettings) -> String? { films.key(frame, lens: lens) }
+        func picture(of frame: Frame, lens: LensSettings, stopped: @escaping @Sendable () -> Bool) async -> SmartPictureHandle? {
+            SmartPictureHandle(frame: frame.url, content: lens)
+        }
+
+        func find(_ kind: SmartKind, on picture: SmartPictureHandle, frame: Frame, sourceSHA256: String,
+                  stage: @escaping @Sendable (SmartStage) -> Void) async throws -> (SmartResult, MaskFrame) {
+            let lens = try #require(picture.content as? LensSettings)
+            let maskFrame = try FakeSmartEngine.maskFrame()
+            if lens.removals.contains(where: \.isOn) {
+                return (.nothingFound(kind, FakeSmartEngine.provenance(kind)), maskFrame)
+            }
+            let value: UInt8 = lens.defringe.purpleAmount > 0 ? 128 : 255
+            return (.seed(FakeSmartEngine.seed(kind, value: value)), maskFrame)
+        }
+
+        func unloadSky() async -> Bool { false }
+        func releasePictures() {}
+    }
+}
