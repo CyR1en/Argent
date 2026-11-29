@@ -81,7 +81,15 @@ final class RollModel {
     @ObservationIgnored private var isReindexingStocks = false
     /// The roll's Rated at and Lab balance: box speed and Auto for a new roll, as its recipes
     /// left them for a roll developed before.
-    var controls = RollControls() { didSet { settingsChanged() } }
+    var controls: RollControls {
+        get { rollControls }
+        set {
+            // The roll on screen is still being saved before the switch. Its restoration can finish.
+            guard opening == nil || roll == nil || isApplyingRestoredChoices else { return }
+            rollControls = newValue
+            settingsChanged()
+        }
+    }
     /// Each frame's auto-development measurement, keyed by file, as it arrives from its sheet
     /// decode; a frame's settings include it.
     private(set) var analyses: [URL: ExposureAnalysis] = [:] { didSet { refreshAims() } }
@@ -182,6 +190,7 @@ final class RollModel {
     var manualSaveMessage: String?
     var manualSaveFailed = false
     var manualSaveFailures: [URL: ManualSaveFailure] = [:]
+    private var rollControls = RollControls()
     var isComparingAuto = false
     var isAutoComparisonReady = false
     /// Lightroom's clipping view over the frame view's film, while Option is held as a Light slider
@@ -628,6 +637,7 @@ final class RollModel {
         if let frame = shownFrame {
             setStock(index, for: frame)
         } else {
+            guard opening == nil || roll == nil else { return }
             missingRollStockID = nil
             missingRollStockName = nil
             stockIndex = index
@@ -1209,6 +1219,7 @@ final class RollModel {
         self.roll = Roll(folder: roll.folder, frames: frames, unreadable: roll.unreadable)
         sourceVersions = versions
         seenSources = seen
+        clearMissingSourceSaveFailures()
         refreshFlags(changed)
         analyses = kept
         // Removing files from a settled roll preserves the surviving prints. Replacements,

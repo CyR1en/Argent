@@ -441,7 +441,8 @@ public actor RecipeWriter {
     }
 
     /// All calls for `library` before this actor barrier have either persisted or remain here for
-    /// retry. Another library's writes are left as they are: they are another model's to flush, and a
+    /// retry. Writes whose raws are missing wait here until those raws return.
+    /// Another library's writes are left as they are: they are another model's to flush, and a
     /// failure of theirs is not this one's. Returns the recipes it persisted, by their raws, so a
     /// failure they leave behind can be cleared.
     @discardableResult
@@ -452,7 +453,13 @@ public actor RecipeWriter {
         let writes = pending.filter { $0.value.library.canonicalPath == library }
         var persisted: [URL: Recipe] = [:]
         for (id, write) in writes {
-            let verified = try digests.digest(of: write.frame.url)
+            guard !SourceStamp.isMissing(write.frame.url) else { continue }
+            let verified: SourceDigests.Verified
+            do {
+                verified = try digests.digest(of: write.frame.url)
+            } catch where SourceStamp.isMissing(write.frame.url) {
+                continue
+            }
             guard verified.sha256 == write.recipe.raw.sha256 else {
                 // A receipt of bytes the raw no longer has goes with them, as a save of the frame would replace it.
                 if write.isReceipt { pending.removeValue(forKey: id); continue }

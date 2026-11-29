@@ -56,6 +56,12 @@ public struct SourceStamp: Sendable, Hashable, Codable {
     public func isSameFile(atSamePathAs other: SourceStamp) -> Bool {
         inode == other.inode && size == other.size && modified == other.modified
     }
+
+    /// Whether the path is absent. A permission or I/O error still needs to be reported by a save.
+    public static func isMissing(_ url: URL) -> Bool {
+        var info = stat()
+        return stat(url.path, &info) != 0 && (errno == ENOENT || errno == ENOTDIR)
+    }
 }
 
 /// Which volumes' status times say a file changed, by device: a local volume's do; a network share's
