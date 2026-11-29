@@ -117,29 +117,42 @@ public enum FrameFiles {
     private struct Arrival: Codable, Equatable {
         let identifier: String
         let inode: UInt64
+        /// The volume the inode was read on; absent where the volume has no identity.
+        let volume: String?
         let name: String
         let arrivedAt: Date
     }
 
-    /// One digest record can describe several raws with identical bytes. The inode follows a raw through a rename,
-    /// and its name still identifies it if the roll is copied. A recipe without a digest searches the roll's records.
+    /// One digest record can describe several raws with identical bytes. The inode follows a raw through a rename
+    /// on the volume it was read on, and its name still identifies it if the roll is copied. A recipe without a
+    /// digest searches the roll's records.
     static func arrival(of raw: URL, sha256: String?) -> String? {
         if let sha256 {
             guard sha256.count == 64, sha256.allSatisfy("0123456789abcdef".contains) else { return nil }
             guard let entries = try? arrivals(at: arrivalFile(beside: raw, sha256: sha256)), !entries.isEmpty else { return nil }
-            return matchingArrival(in: entries, inode: SourceStamp.of(raw)?.inode, name: raw.lastPathComponent)?.identifier
+            return matchingArrival(in: entries, inode: SourceStamp.of(raw)?.inode, volume: volumeIdentity(of: raw.deletingLastPathComponent()),
+                                   name: raw.lastPathComponent)?.identifier
         }
         let folder = raw.deletingLastPathComponent()
         guard let files = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) else { return nil }
         let entries = files.filter { $0.lastPathComponent.hasPrefix(arrivalFilePrefix) }.flatMap { (try? arrivals(at: $0)) ?? [] }
-        return matchingArrival(in: entries, inode: SourceStamp.of(raw)?.inode, name: raw.lastPathComponent)?.identifier
+        return matchingArrival(in: entries, inode: SourceStamp.of(raw)?.inode, volume: volumeIdentity(of: folder), name: raw.lastPathComponent)?.identifier
     }
 
-    private static func matchingArrival(in entries: [Arrival], inode: UInt64?, name: String) -> Arrival? {
+    /// An inode names a file only on the volume it was read on, and another volume can give the same number to another
+    /// file: there, as after the roll is copied to another disk, only the name tells. Where the volume has no identity
+    /// the name is asked first.
+    private static func matchingArrival(in entries: [Arrival], inode: UInt64?, volume: String?, name: String) -> Arrival? {
         // A departed raw can leave the same name in an older record. Use the entry's date since other arrivals
         // with the same bytes can change the record file's modification date.
-        entries.lazy.filter { $0.inode == inode }.max { $0.arrivedAt < $1.arrivedAt }
-            ?? entries.lazy.filter { $0.name == name }.max { $0.arrivedAt < $1.arrivedAt }
+        func newest(_ matches: (Arrival) -> Bool) -> Arrival? { entries.lazy.filter(matches).max { $0.arrivedAt < $1.arrivedAt } }
+        let followed = { newest { $0.inode == inode && $0.volume == volume } }, named = { newest { $0.name == name } }
+        return volume == nil ? named() ?? followed() : followed() ?? named()
+    }
+
+    /// The identity of the volume `folder` is on, which a file's inode belongs to.
+    private static func volumeIdentity(of folder: URL) -> String? {
+        (try? folder.resourceValues(forKeys: [.volumeUUIDStringKey]))?.volumeUUIDString
     }
 
     private static func arrivals(at file: URL) throws -> [Arrival] {
@@ -172,11 +185,11 @@ public enum FrameFiles {
     /// The name is free, so replace any entry left under it, and keep entries for the other copies.
     private static func prepareArrival(_ arrival: (identifier: String, sha256: String), from raw: URL, to target: URL) throws -> () -> Void {
         guard let inode = SourceStamp.of(raw)?.inode else { throw CocoaError(.fileReadUnknown) }
-        let name = target.lastPathComponent
+        let name = target.lastPathComponent, volume = volumeIdentity(of: target.deletingLastPathComponent())
         let file = arrivalFile(beside: target, sha256: arrival.sha256)
         let previous = try arrivals(at: file)
-        var entries = previous.filter { $0.inode != inode && $0.name != name }
-        entries.append(Arrival(identifier: arrival.identifier, inode: inode, name: name, arrivedAt: Date()))
+        var entries = previous.filter { !($0.inode == inode && $0.volume == volume) && $0.name != name }
+        entries.append(Arrival(identifier: arrival.identifier, inode: inode, volume: volume, name: name, arrivedAt: Date()))
         try writeArrivals(entries, to: file)
         // If the raw cannot move, restore even the entries it would have replaced.
         return { try? writeArrivals(previous, to: file) }
@@ -185,7 +198,8 @@ public enum FrameFiles {
     private static func removeArrival(beside raw: URL, verified: SourceDigests.Verified) throws {
         let file = arrivalFile(beside: raw, sha256: verified.sha256)
         let entries = try arrivals(at: file)
-        guard let departing = matchingArrival(in: entries, inode: verified.source.inode, name: raw.lastPathComponent) else { return }
+        guard let departing = matchingArrival(in: entries, inode: verified.source.inode, volume: volumeIdentity(of: raw.deletingLastPathComponent()),
+                                              name: raw.lastPathComponent) else { return }
         try writeArrivals(entries.filter { $0 != departing }, to: file)
     }
 

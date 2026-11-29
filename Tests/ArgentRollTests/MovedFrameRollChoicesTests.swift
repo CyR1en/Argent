@@ -229,6 +229,51 @@ import Testing
         #expect(restored.overrides.isEmpty)
     }
 
+    /// A roll copied to another disk keeps its files' names and gets inodes of that volume's own, which can be the
+    /// numbers the record holds for other files: there the name tells which arrival a raw is.
+    @Test func anInodeRecordedOnAnotherVolumeDoesNotChooseTheArrival() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent("argent-move-\(UUID().uuidString)")
+        let source = root.appendingPathComponent("Source")
+        let destination = root.appendingPathComponent("Destination")
+        defer { try? files.removeItem(at: root) }
+        for folder in [source, destination] { try files.createDirectory(at: folder, withIntermediateDirectories: true) }
+        let first = try frame("A.ARW", in: source).url
+        let second = source.appendingPathComponent("B.ARW")
+        try files.copyItem(at: first, to: second)
+        let arrivedFirst = destination.appendingPathComponent("A.ARW"), arrivedSecond = destination.appendingPathComponent("B.ARW")
+        let digest = try RecipeStore.sha256(of: first)
+        try #require(FrameFiles.move([first], into: destination) == [.moved(arrivedFirst)])
+        try #require(FrameFiles.move([second], into: destination) == [.moved(arrivedSecond)])
+        let firstIdentifier = try #require(FrameFiles.arrival(of: arrivedFirst, sha256: digest))
+        let secondIdentifier = try #require(FrameFiles.arrival(of: arrivedSecond, sha256: digest))
+        try #require(firstIdentifier != secondIdentifier)
+
+        // The record as another volume wrote it, where each file's number was the other's here.
+        let record = destination.appendingPathComponent(".argent-arrival-\(digest)")
+        var entries = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: record)) as? [[String: Any]])
+        try #require(entries.count == 2)
+        let inodes = try [arrivedFirst, arrivedSecond].map { try #require(SourceStamp.of($0)?.inode) }
+        for index in entries.indices {
+            let name = try #require(entries[index]["name"] as? String)
+            entries[index]["inode"] = name == "A.ARW" ? inodes[1] : inodes[0]
+            entries[index]["volume"] = "another-volume"
+        }
+        try JSONSerialization.data(withJSONObject: entries).write(to: record, options: .atomic)
+
+        #expect(FrameFiles.arrival(of: arrivedFirst, sha256: digest) == firstIdentifier)
+        #expect(FrameFiles.arrival(of: arrivedSecond, sha256: digest) == secondIdentifier)
+        // Without a digest every record of the roll is searched, and the same holds.
+        #expect(FrameFiles.arrival(of: arrivedFirst, sha256: nil) == firstIdentifier)
+        #expect(FrameFiles.arrival(of: arrivedSecond, sha256: nil) == secondIdentifier)
+
+        // Leaving takes the entry of the file that left, not the one whose number it has.
+        let onward = root.appendingPathComponent("Onward")
+        try files.createDirectory(at: onward, withIntermediateDirectories: true)
+        try #require(FrameFiles.move([arrivedFirst], into: onward) == [.moved(onward.appendingPathComponent("A.ARW"))])
+        #expect(FrameFiles.arrival(of: arrivedSecond, sha256: digest) == secondIdentifier)
+    }
+
     @Test func aRecipeRecordsAnArrivalWithoutRequiringANewerVersion() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("argent-move-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
