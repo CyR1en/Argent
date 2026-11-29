@@ -140,14 +140,16 @@ public enum FrameFiles {
     }
 
     /// The entry of the raw with `inode` on `volume`, now called `name`. An inode names a file only on the volume it was
-    /// read on, and there it follows the raw through a rename, whatever another raw with the same bytes is now called.
-    /// Another volume can give the same number to another file: there, as after the roll is copied to another disk,
-    /// only the name tells.
+    /// read on, so it decides first only where that volume is known to be this one, and there it follows the raw through
+    /// a rename, whatever another raw with the same bytes is now called. Another volume can give the same number to
+    /// another file, and a volume with no name cannot be told from another: there, as after the roll is copied to
+    /// another disk, the name decides, and the inode only for a raw whose name no entry has.
     static func matchingArrival(in entries: [Arrival], inode: UInt64?, volume: String?, name: String) -> Arrival? {
         // A departed raw can leave the same name in an older record. Use the entry's date since other arrivals
         // with the same bytes can change the record file's modification date.
         func newest(_ matches: (Arrival) -> Bool) -> Arrival? { entries.lazy.filter(matches).max { $0.arrivedAt < $1.arrivedAt } }
-        return newest { $0.inode == inode && $0.volume == volume } ?? newest { $0.name == name }
+        let here = volume == nil ? nil : newest { $0.inode == inode && $0.volume == volume }
+        return here ?? newest { $0.name == name } ?? newest { $0.inode == inode }
     }
 
     private static func arrivals(at file: URL) throws -> [Arrival] {
@@ -183,7 +185,7 @@ public enum FrameFiles {
         let name = target.lastPathComponent, volume = SourceDigests.volumeName(of: target.deletingLastPathComponent())
         let file = arrivalFile(beside: target, sha256: arrival.sha256)
         let previous = try arrivals(at: file)
-        var entries = previous.filter { !($0.inode == inode && $0.volume == volume) && $0.name != name }
+        var entries = previous.filter { !(volume != nil && $0.inode == inode && $0.volume == volume) && $0.name != name }
         entries.append(Arrival(identifier: arrival.identifier, inode: inode, volume: volume, name: name, arrivedAt: Date()))
         try writeArrivals(entries, to: file)
         // If the raw cannot move, restore even the entries it would have replaced.

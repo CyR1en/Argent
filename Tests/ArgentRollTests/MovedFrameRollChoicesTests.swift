@@ -313,24 +313,43 @@ import Testing
         #expect(left.map { $0["identifier"] as? String } == [secondIdentifier])
     }
 
-    /// The rule itself, where a test cannot make the volume: a share with no name of its own, and another volume.
-    @Test func anInodeChoosesTheArrivalOnlyOnItsOwnVolume() {
-        func entry(_ identifier: String, _ inode: UInt64, _ volume: String?, _ name: String) -> FrameFiles.Arrival {
-            FrameFiles.Arrival(identifier: identifier, inode: inode, volume: volume, name: name, arrivedAt: Date(timeIntervalSince1970: 1000))
+    /// The rule itself, where a test cannot make the volume: a share named by its address, a volume with no name,
+    /// and another volume.
+    @Test func anInodeDecidesFirstOnlyOnAVolumeKnownToBeItsOwn() {
+        func entries(on volume: String?) -> [FrameFiles.Arrival] {
+            [("first", 1, "A.ARW"), ("second", 2, "B.ARW")].map {
+                FrameFiles.Arrival(identifier: $0.0, inode: $0.1, volume: volume, name: $0.2, arrivedAt: Date(timeIntervalSince1970: 1000))
+            }
         }
-        for volume in ["smb://server/Shared", nil] as [String?] {
-            // Recorded here, and the two have since traded names: the inode tells, named volume or not.
-            let here = [entry("first", 1, volume, "A.ARW"), entry("second", 2, volume, "B.ARW")]
-            #expect(FrameFiles.matchingArrival(in: here, inode: 1, volume: volume, name: "B.ARW")?.identifier == "first")
-            #expect(FrameFiles.matchingArrival(in: here, inode: 2, volume: volume, name: "A.ARW")?.identifier == "second")
-            // A raw with neither is no arrival.
-            #expect(FrameFiles.matchingArrival(in: here, inode: 3, volume: volume, name: "C.ARW") == nil)
+        func arrival(_ entries: [FrameFiles.Arrival], inode: UInt64, volume: String?, name: String) -> String? {
+            FrameFiles.matchingArrival(in: entries, inode: inode, volume: volume, name: name)?.identifier
         }
+        let share = "smb://server.local/Shared", alias = "smb://10.0.0.2/Shared"
+
+        // Recorded on this share, and the two have since traded names: the inode tells.
+        #expect(arrival(entries(on: share), inode: 1, volume: share, name: "B.ARW") == "first")
+        #expect(arrival(entries(on: share), inode: 2, volume: share, name: "A.ARW") == "second")
+
+        // A volume with no name cannot be told from the one a roll was copied from, where a copy that kept its name can
+        // have the number another entry holds: the name tells.
+        #expect(arrival(entries(on: nil), inode: 2, volume: nil, name: "A.ARW") == "first")
+        #expect(arrival(entries(on: nil), inode: 1, volume: nil, name: "B.ARW") == "second")
+        // Renamed there, it is still found by its inode.
+        #expect(arrival(entries(on: nil), inode: 1, volume: nil, name: "C.ARW") == "first")
+
         // Recorded on another volume, whose numbers mean nothing here: the name tells.
-        let elsewhere = [entry("first", 1, "another-volume", "A.ARW"), entry("second", 2, "another-volume", "B.ARW")]
-        for volume in ["smb://server/Shared", nil] as [String?] {
-            #expect(FrameFiles.matchingArrival(in: elsewhere, inode: 2, volume: volume, name: "A.ARW")?.identifier == "first")
-            #expect(FrameFiles.matchingArrival(in: elsewhere, inode: 1, volume: volume, name: "B.ARW")?.identifier == "second")
+        for volume in [share, nil] as [String?] {
+            #expect(arrival(entries(on: "another-volume"), inode: 2, volume: volume, name: "A.ARW") == "first")
+            #expect(arrival(entries(on: "another-volume"), inode: 1, volume: volume, name: "B.ARW") == "second")
+        }
+        // The same share mounted under another address is another volume by name: a raw that kept its name is found by
+        // it, and one renamed by its inode.
+        #expect(arrival(entries(on: share), inode: 1, volume: alias, name: "A.ARW") == "first")
+        #expect(arrival(entries(on: share), inode: 1, volume: alias, name: "C.ARW") == "first")
+
+        // A raw with neither is no arrival.
+        for volume in [share, alias, nil] as [String?] {
+            #expect(arrival(entries(on: share), inode: 3, volume: volume, name: "C.ARW") == nil)
         }
     }
 
