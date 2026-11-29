@@ -36,7 +36,7 @@ final class MaskModelsDownload {
     @ObservationIgnored var folder: () -> URL = { MaskModelPack.installedFolder }
     /// Awaited before a download creates its staging folder, so the launch sweep never deletes it.
     @ObservationIgnored var beforeStart: @MainActor () async -> Void = {}
-    /// Told once the models are in place, so the tiles ask again.
+    /// Refreshes model availability after successful placement, including placement that finishes after Stop.
     @ObservationIgnored var onInstalled: () -> Void = {}
     /// Performs the install; tests replace this to drive state without network or disk I/O.
     @ObservationIgnored var installer: @Sendable (MaskModelPack, URL, @escaping @Sendable (MaskModelPack.Step) -> Void) async throws -> Void = { pack, folder, step in
@@ -143,6 +143,7 @@ final class MaskModelsDownload {
                     Task { @MainActor in self.advance(to: step, run: run) }
                 }
                 finish(.done, run: run)
+                onInstalled()
             } catch is CancellationError {
                 finish(.idle, run: run)
             } catch {
@@ -213,10 +214,7 @@ final class MaskModelsDownload {
             hasUnseenFailure = true
             isNoticeDismissed = false
         }
-        if next == .done {
-            hasUnseenFailure = false
-            onInstalled()
-        }
+        if next == .done { hasUnseenFailure = false }
     }
 
     // MARK: Words
