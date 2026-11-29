@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 
 /// A frame's files, moved together: its raw, and beside it its recipe (`DSC00601.argent`), the seeds of the masks that
@@ -60,12 +59,14 @@ public enum FrameFiles {
         let files = [raw] + companions(of: raw)
         let targets = files.map { folder.appendingPathComponent($0.lastPathComponent) }
         guard targets.allSatisfy({ !manager.fileExists(atPath: $0.path) }) else { return .nameTaken }
+        let sha256: String
         do {
-            try relocate(raw, to: targets[0], arrival: arrival)
+            sha256 = try SourceDigests.shared.known(raw)?.sha256 ?? SourceDigests.shared.digest(of: raw).sha256
+            try relocate(raw, to: targets[0], arrival: (arrival, sha256))
         } catch {
             return .failed(error.localizedDescription)
         }
-        try? manager.removeItem(at: arrivalFile(beside: raw))
+        try? manager.removeItem(at: arrivalFile(beside: raw, sha256: sha256))
         var failures: [CompanionFailure] = []
         for (companion, target) in zip(files, targets).dropFirst() where manager.fileExists(atPath: companion.path) {
             do {
@@ -78,8 +79,8 @@ public enum FrameFiles {
     }
 
     /// Moves each of `raws` to the Trash with its companions, where Finder's Put Back returns them, and says what came
-    /// of each, in their order; `.moved` carries where the raw is in the Trash. `trashing` moves one file and returns
-    /// where it went: the system's Trash, or a test's own folder.
+    /// of each, in their order. The arrival record stays in the roll so Put Back recovers the same arrival.
+    /// `.moved` carries where the raw is in the Trash. `trashing` returns the file's place in the Trash.
     public static func trash(_ raws: [URL], trashing: (URL) throws -> URL = systemTrash) -> [Outcome] {
         raws.map { raw in
             let manager = FileManager.default
@@ -91,7 +92,7 @@ public enum FrameFiles {
                 return .failed(error.localizedDescription)
             }
             var failures: [CompanionFailure] = []
-            for companion in companions(of: raw) + [arrivalFile(beside: raw)] where manager.fileExists(atPath: companion.path) {
+            for companion in companions(of: raw) where manager.fileExists(atPath: companion.path) {
                 do {
                     _ = try trashing(companion)
                 } catch {
@@ -111,26 +112,46 @@ public enum FrameFiles {
     }
 
     static let firstArrivalPrefix = "first-"
+    private static let arrivalFilePrefix = ".argent-arrival-"
 
-    /// The token travels with the raw and applies even when only the protected journal holds its recipe.
-    static func arrival(of raw: URL) -> String? {
-        try? String(contentsOf: arrivalFile(beside: raw), encoding: .utf8)
+    /// The roll records the arrival by the raw's bytes so its recipe can be restored after a rename.
+    /// A recipe without a digest uses the raw's name at arrival.
+    static func arrival(of raw: URL, sha256: String?) -> String? {
+        if let sha256 {
+            guard sha256.count == 64, sha256.allSatisfy("0123456789abcdef".contains) else { return nil }
+            return arrivalRecord(at: arrivalFile(beside: raw, sha256: sha256))?.identifier
+        }
+        let folder = raw.deletingLastPathComponent()
+        let keys: Set<URLResourceKey> = [.contentModificationDateKey]
+        guard let files = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: Array(keys)) else { return nil }
+        // A departed raw can leave the same name in an older record.
+        return files.filter { $0.lastPathComponent.hasPrefix(arrivalFilePrefix) }
+            .compactMap { file -> (identifier: String, date: Date)? in
+                guard let record = arrivalRecord(at: file), record.name == raw.lastPathComponent else { return nil }
+                let date = (try? file.resourceValues(forKeys: keys).contentModificationDate) ?? .distantPast
+                return (record.identifier, date)
+            }.max { $0.date < $1.date }?.identifier
+    }
+
+    private static func arrivalRecord(at file: URL) -> (identifier: String, name: String)? {
+        guard let text = try? String(contentsOf: file, encoding: .utf8),
+              let newline = text.firstIndex(of: "\n"), newline != text.startIndex else { return nil }
+        return (String(text[..<newline]), String(text[text.index(after: newline)...]))
     }
 
     /// A recipe saved before this move is the frame's record, but its roll snapshot belongs to the source.
     public static func isIncoming(_ recipe: Recipe, for frame: Frame) -> Bool {
-        arrival(of: frame.url).map { $0 != recipe.rollArrival } ?? false
+        arrival(of: frame.url, sha256: recipe.raw.sha256).map { $0 != recipe.rollArrival } ?? false
     }
 
-    private static func arrivalFile(beside raw: URL) -> URL {
-        let name = SHA256.hash(data: Data(raw.lastPathComponent.utf8)).map { String(format: "%02x", $0) }.joined()
-        return raw.deletingLastPathComponent().appendingPathComponent(".argent-arrival-\(name)")
+    private static func arrivalFile(beside raw: URL, sha256: String) -> URL {
+        raw.deletingLastPathComponent().appendingPathComponent(arrivalFilePrefix + sha256)
     }
 
     /// Replaces any stale record left when a raw was removed outside Argent.
-    private static func prepareArrival(_ arrival: String, at target: URL) throws -> () -> Void {
-        let file = arrivalFile(beside: target)
-        try Data(arrival.utf8).write(to: file, options: .atomic)
+    private static func prepareArrival(_ arrival: (identifier: String, sha256: String), at target: URL) throws -> () -> Void {
+        let file = arrivalFile(beside: target, sha256: arrival.sha256)
+        try Data("\(arrival.identifier)\n\(target.lastPathComponent)".utf8).write(to: file, options: .atomic)
         return { try? FileManager.default.removeItem(at: file) }
     }
 
@@ -145,7 +166,7 @@ public enum FrameFiles {
     /// Moves `file` to `target`, which must not be there: a rename on one volume; across volumes a copy under a hidden
     /// name, never read as a raw (`RollScanner.rawFiles`), that takes the file's name once it is whole, after which the
     /// file is removed from where it was. A copy that cannot be finished is removed, and the file stays.
-    private static func relocate(_ file: URL, to target: URL, arrival: String? = nil) throws {
+    private static func relocate(_ file: URL, to target: URL, arrival: (identifier: String, sha256: String)? = nil) throws {
         let manager = FileManager.default
         let folder = target.deletingLastPathComponent()
         if let from = device(file), let to = device(folder), from == to {

@@ -411,7 +411,7 @@ public struct Recipe: Sendable, Equatable, Codable {
         self.editRevision = editRevision
         self.editLineage = editLineage ?? (sameSize ? previous?.editLineage : nil)
         editDate = sameSize ? previous?.editDate : nil
-        rollArrival = FrameFiles.arrival(of: frame.url)
+        rollArrival = FrameFiles.arrival(of: frame.url, sha256: raw.sha256 ?? SourceDigests.shared.known(frame.url)?.sha256)
         develops = sameSize ? previous?.develops ?? [] : []
         version = requiredVersion
     }
@@ -936,7 +936,7 @@ public struct RestoredRoll: Sendable, Equatable {
         let found = zip(frames, recipes).compactMap { frame, recipe in recipe.map { (frame, $0) } }
         var incoming: [URL: String] = [:]
         for (frame, recipe) in found {
-            if let arrival = FrameFiles.arrival(of: frame.url), arrival != recipe.rollArrival {
+            if let arrival = FrameFiles.arrival(of: frame.url, sha256: recipe.raw.sha256), arrival != recipe.rollArrival {
                 incoming[frame.url] = arrival
             }
         }
