@@ -682,6 +682,7 @@ extension RollModel {
         for (url, recipe) in persisted where manualLoaded.contains(url) {
             let saved = recipe.editRevision ?? 0
             if manualRecipes[url]?.editRevision ?? 0 <= saved { manualRecipes[url] = recipe }
+            if let released = releasedHeldEdits[url], released.sha256 == recipe.raw.sha256 { releasedHeldEdits[url] = nil }
             if let failure = manualSaveFailures[url], failure.revision <= saved {
                 manualSaveFailures[url] = nil
                 cleared = true

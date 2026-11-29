@@ -266,6 +266,88 @@ import Testing
         }
     }
 
+    @Test func retryAfterFailedReapplySavesTheReset() async throws {
+        try await AutoDecisionStateTests.withRoll { fixture in
+            let model = fixture.model(), gate = MeasurementGate()
+            try await AutoDecisionStateTests.open(fixture, in: model, through: gate)
+            defer { AutoDecisionStateTests.close(model, gate) }
+            let (replacement, originalEdit) = try await Self.replaceAfterSavingRemoval(in: fixture, model: model, gate: gate)
+            let url = replacement.url
+            let (journals, journal) = try Self.replacementJournal(for: replacement, in: model)
+            defer { try? Self.setWritable(true, at: journals) }
+            let sidecar = RecipeStore.besideRaw(url)
+
+            // Lock the journal after any held write lands and before the reset can write.
+            withObservationTracking {
+                _ = model.manualRecipes[url]
+                _ = model.manualIssueRequiresReapply(for: replacement)
+            } onChange: {
+                do { try Self.setWritable(false, at: journals) }
+                catch { Issue.record("Could not lock the journal: \(error)") }
+            }
+            model.reapplyManualAdjustments(for: replacement)
+            try await Self.waitForSaveFailure(in: model)
+            let stillHeld = try Recipe.decodeStrict(Data(contentsOf: journal))
+            #expect(stillHeld.heldManual == originalEdit && stillHeld.manual == nil)
+            #expect(try Data(contentsOf: sidecar) == Data(contentsOf: journal))
+
+            try Self.setWritable(true, at: journals)
+            model.retryManualSave()
+            try await model.flushManualSaves()
+            #expect(!model.manualSaveFailed && model.manualSaveMessage == nil)
+            #expect(!model.manualIssueRequiresReapply(for: replacement))
+            let reopened = fixture.model(), reopenedGate = MeasurementGate()
+            defer { AutoDecisionStateTests.close(reopened, reopenedGate) }
+            try await AutoDecisionStateTests.open(fixture, in: reopened, through: reopenedGate)
+            #expect(reopened.manualRecipes[url]?.raw.sha256 == stillHeld.raw.sha256)
+            #expect(reopened.manualEdits[url] == nil && reopened.heldManualEdits[url] == nil)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func undoAndRedoAfterFailedReapplyMatchDisk(flushFirst: Bool) async throws {
+        try await AutoDecisionStateTests.withRoll { fixture in
+            let model = fixture.model(), gate = MeasurementGate()
+            try await AutoDecisionStateTests.open(fixture, in: model, through: gate)
+            defer { AutoDecisionStateTests.close(model, gate) }
+            let (replacement, originalEdit) = try await Self.replaceAfterSavingRemoval(in: fixture, model: model, gate: gate)
+            let url = replacement.url
+            let (journals, journal) = try Self.replacementJournal(for: replacement, in: model)
+            try Self.setWritable(false, at: journals)
+            defer { try? Self.setWritable(true, at: journals) }
+            let undo = UndoManager()
+            undo.groupsByEvent = false
+            model.manualUndoManager = undo
+            undo.beginUndoGrouping()
+            model.reapplyManualAdjustments(for: replacement)
+            try await Self.waitForSaveFailure(in: model)
+            undo.endUndoGrouping()
+            #expect(!model.manualIssueRequiresReapply(for: replacement))
+            #expect(try Recipe.decodeStrict(Data(contentsOf: journal)).heldManual == originalEdit)
+            try Self.setWritable(true, at: journals)
+
+            if flushFirst {
+                try await model.flushManualSaves()
+                let flushed = try Recipe.decodeStrict(Data(contentsOf: journal))
+                #expect(flushed.manual == nil && flushed.heldManual == nil)
+                #expect(model.releasedHeldEdits[url] == nil)
+            }
+            try #require(undo.canUndo)
+            undo.undo()
+            try await model.flushManualSaves()
+            #expect(model.heldManualEdits[url] == originalEdit)
+            let undone = try Recipe.decodeStrict(Data(contentsOf: journal))
+            #expect(undone.manual == nil && undone.heldManual == originalEdit)
+
+            try #require(undo.canRedo)
+            undo.redo()
+            try await model.flushManualSaves()
+            #expect(!model.manualIssueRequiresReapply(for: replacement))
+            let redone = try Recipe.decodeStrict(Data(contentsOf: journal))
+            #expect(redone.manual == nil && redone.heldManual == nil)
+        }
+    }
+
     private static func replaceAfterSavingRemoval(in fixture: AutoDecisionStateTests.Fixture, model: RollModel,
                                                   gate: MeasurementGate) async throws -> (Frame, ManualEdit) {
         let frames = try #require(model.roll?.frames), original = frames[0]
@@ -293,6 +375,12 @@ import Testing
 
     private nonisolated static func setWritable(_ writable: Bool, at directory: URL) throws {
         try FileManager.default.setAttributes([.posixPermissions: writable ? 0o755 : 0o555], ofItemAtPath: directory.path)
+    }
+
+    private static func waitForSaveFailure(in model: RollModel) async throws {
+        let deadline = ContinuousClock.now + .seconds(10)
+        while !model.manualSaveFailed, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(model.manualSaveFailed)
     }
 
     private static func saveRemoval(on frame: Frame, in model: RollModel,
