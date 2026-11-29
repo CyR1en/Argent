@@ -407,6 +407,8 @@ final class RollModel {
     @ObservationIgnored let developMemory: DevelopMemorySettings
     @ObservationIgnored var developer: RollDeveloper?
     @ObservationIgnored var developTask: Task<Void, Never>?
+    /// Restarts visible film and neutral requests once the develop that trimmed their caches ends.
+    var developTrimGeneration = 0
     /// The frame view is showing the selected frame, in place of the contact sheet.
     private(set) var isFrameOpen = false {
         didSet {

@@ -13,6 +13,7 @@ struct PreviewRequest: Equatable {
     /// A neutral raw's colour space, which follows the film's; nil for an embedded JPEG, which keeps its own.
     var space: OutputSpace? = nil
     var lens: LensSettings = .default
+    var developTrimGeneration = 0
 }
 
 struct FrameSourceRequest: Hashable {
@@ -38,6 +39,7 @@ struct FilmRequest: Equatable {
     var source: SourceStamp? = nil
     /// The frame view's decode at this size has been refined (`FilmPreviews.refineFrame`).
     var refined = false
+    var developTrimGeneration = 0
 }
 
 extension RollModel {
@@ -146,7 +148,8 @@ struct FrameCell: View {
         .task(id: isActive ? stock.map { FilmRequest(frame: frame.url, stock: $0, stockKey: model.filmStockKey(at: $0),
                                                      settings: model.settings(for: frame, stock: $0),
                                                      space: model.output.space, pixelSize: pixelSize, analyzed: model.isMeasured(frame),
-                                                     source: model.sourceStamp(for: frame)) } : nil) {
+                                                     source: model.sourceStamp(for: frame),
+                                                     developTrimGeneration: model.developTrimGeneration) } : nil) {
             guard isActive else { return }
             resetPicturesIfNeeded()
             guard let stock, let films = model.films else {

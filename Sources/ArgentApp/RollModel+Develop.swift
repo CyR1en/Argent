@@ -375,7 +375,11 @@ extension RollModel {
             // The model that removes objects is sent away first, and is gone before the develop's gate reads the footprint; its
             // runs wait for the develop and go on when it ends, however it ends.
             await self.removalsYieldToDevelop()
-            defer { self.removalsResumeAfterDevelop() }
+            defer {
+                self.removalsResumeAfterDevelop()
+                // Ask again for the pictures the trim cancelled once the develop has released its memory.
+                self.developTrimGeneration &+= 1
+            }
             self.trimForDevelop()
             let analyses = self.analyses, aims = settled.aims, autoRevision = settled.revision, sources = self.measuredFrom
             let savedRollStockID = self.missingRollStockID ?? rollStock.id

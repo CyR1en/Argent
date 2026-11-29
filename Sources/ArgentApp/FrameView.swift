@@ -638,9 +638,11 @@ private struct FramePicture: View {
                 .task(id: view.stock.map { FilmRequest(frame: frame.url, stock: $0, stockKey: model.filmStockKey(at: $0),
                                                        settings: view.printing ?? model.printSettings(for: frame, stock: $0),
                                                        space: model.output.space, pixelSize: view.pixels, analyzed: model.isMeasured(frame),
-                                                       source: model.sourceStamp(for: frame), refined: view.refined) }) { await view.loadFilm() }
+                                                       source: model.sourceStamp(for: frame), refined: view.refined,
+                                                       developTrimGeneration: model.developTrimGeneration) }) { await view.loadFilm() }
                 .task(id: PreviewRequest(frame: frame.url, pixelSize: view.pixels, source: model.sourceStamp(for: frame),
-                                         refined: view.refined, space: model.output.space, lens: view.pictureLensSettings)) { await view.loadNeutral() }
+                                         refined: view.refined, space: model.output.space, lens: view.pictureLensSettings,
+                                         developTrimGeneration: model.developTrimGeneration)) { await view.loadNeutral() }
                 .task(id: RefineRequest(frame: frame.url, pixelSize: view.pixels, source: model.sourceStamp(for: frame),
                                         filmShown: view.film != nil && view.filmPixels == view.pixels,
                                         developing: model.isDeveloping,
