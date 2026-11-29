@@ -331,14 +331,57 @@ extension RollModel {
         replaceBaseline(for: frame, values: edit.adjustments, notes: edit.maskNotes, origin: edit.baseline.origin)
     }
 
-    /// Reapply Adjustments onto new bytes: placed shapes come across with their ids and names, and a
-    /// smart mask's seed stays behind, since it measured the old picture.
+    /// Reapply Adjustments onto new bytes: placed shapes come across with their ids and names. Smart mask seeds
+    /// and removal patches belong to the old picture. An Auto edit with nothing left follows the roll again.
     func reapplyManualAdjustments(for frame: Frame) {
-        guard let old = heldManualEdits[frame.url] else { return }
+        let url = frame.url
+        guard let old = heldManualEdits[url] else { return }
         do {
-            replaceBaseline(for: frame, values: try old.adjustments.forAnotherPicture(freshIDs: false, geometry: maskLens(for: frame, settings: old.adjustments.lens)?.picture),
-                            notes: old.maskNotes, origin: old.baseline.origin)
-        } catch { manualErrors[frame.url] = error.localizedDescription }
+            var converted = old
+            converted.adjustments = try old.adjustments.forAnotherPicture(freshIDs: false,
+                geometry: maskLens(for: frame, settings: old.adjustments.lens)?.picture)
+            guard converted.isEmpty else {
+                replaceBaseline(for: frame, values: converted.adjustments, notes: old.maskNotes, origin: old.baseline.origin)
+                return
+            }
+
+            let before = undoState(for: frame), generation = manualGeneration, source = SourceStamp.of(url)
+            Task { [converted] in
+                @MainActor func isCurrent() -> Bool {
+                    !Task.isCancelled && generation == manualGeneration && !isScanning && !isQuitting
+                        && !movingFrames.contains(url) && undoState(for: frame) == before && SourceStamp.of(url) == source
+                }
+                guard isCurrent() else { return }
+                await prepareManualAdjustments(for: frame)
+                guard isCurrent(), await settledDecision(priority: .veryHigh) != nil, isCurrent(),
+                      let current = roll?.frames.first(where: { $0.url == url }),
+                      let verified = manualReadySources[url], verified.source == source,
+                      analysis(for: current) != nil, stock(for: current) != nil else { return }
+
+                if verified.sha256 != old.baseline.sourceSHA256, manualRecipes[url]?.raw.sha256 != verified.sha256 {
+                    // The held edit authorizes replacing the old sidecar. Keep it until the replacement has a saved record.
+                    saveManualFrame(current)
+                    await manualSaveTasks[url]?.value
+                    guard isCurrent() else { return }
+                    if maskSeedUnsaved.contains(url), manualSaveFailures[url] == nil {
+                        // If the old pixels are gone, the held baseline alone can authorize the replacement.
+                        // Undo keeps the full edit.
+                        heldManualEdits[url] = converted
+                        saveManualFrame(current)
+                        heldManualEdits[url] = old
+                        await manualSaveTasks[url]?.value
+                    }
+                    guard isCurrent(), manualRecipes[url]?.raw.sha256 == verified.sha256, stock(for: current) != nil else { return }
+                }
+
+                manualEdits[url] = nil
+                heldManualEdits[url] = nil
+                manualErrors[url] = nil
+                registerManualUndo(before, for: current)
+                saveManualFrame(current)
+                if developPhase == .done { developPhase = .idle }
+            }
+        } catch { manualErrors[url] = error.localizedDescription }
     }
 
     private func replaceBaseline(for frame: Frame, values: ManualAdjustments, notes: MaskNotes, origin: AutomaticBaseline.Origin) {
