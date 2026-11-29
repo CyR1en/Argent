@@ -394,7 +394,7 @@ private struct CurveRegionRow: View {
     }
     private func commit() {
         guard numberCurve == curve else { return }
-        guard let parsed = Float(number.trimmingCharacters(in: .whitespacesAndNewlines)), parsed.isFinite, (-100...100).contains(parsed) else {
+        guard let parsed = ManualAdjustmentNumberInput.parse(number), (-100...100).contains(parsed) else {
             message = "Enter −100 to +100."; return
         }
         set(parsed.rounded())

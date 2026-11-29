@@ -504,11 +504,28 @@ enum ManualAdjustmentNumberInput {
         // A field may still own focus when Reset, Undo or a source refresh replaces its edit.
         // Even an unchanged control belongs to the old entry if another adjustment changed.
         guard let startingAt, startingAt == current else { return .superseded }
-        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let decimal = locale.decimalSeparator ?? "."
-        let normalized = decimal == "." ? text : text.replacingOccurrences(of: decimal, with: ".")
-        guard let parsed = Float(normalized), parsed.isFinite, spec.range.contains(parsed) else { return .invalid }
+        guard let parsed = parse(text, locale: locale), spec.range.contains(parsed) else { return .invalid }
         return .value(spec.snapped(parsed))
+    }
+
+    /// Normalize the locale's signs, which may include direction marks, and decimal digits for Swift's float parser.
+    static func parse(_ text: String, locale: Locale = .current) -> Float? {
+        let formatter = NumberFormatter()
+        formatter.locale = locale
+        formatter.numberStyle = .decimal
+        let symbols = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: formatter.plusSign ?? "+", with: "+")
+            .replacingOccurrences(of: formatter.minusSign ?? "-", with: "-")
+            .replacingOccurrences(of: locale.decimalSeparator ?? ".", with: ".")
+        let normalized = symbols.unicodeScalars.map { scalar in
+            if scalar.properties.numericType == .decimal, let digit = scalar.properties.numericValue {
+                return String(Int(digit))
+            }
+            return String(scalar)
+        }.joined()
+        // The float parser can stop at a NUL even if the field contains more text.
+        guard !normalized.utf8.contains(0), let parsed = Float(normalized), parsed.isFinite else { return nil }
+        return parsed
     }
 }
 
