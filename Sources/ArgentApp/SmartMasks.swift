@@ -27,8 +27,8 @@ final class SmartMasks {
         case working(SmartStage, update: Bool)
         /// Nothing of the kind in the frame, with the frame it looked at, for a brush in its place.
         case empty(MaskFrame?)
-        /// The engine failed, with why.
-        case failed(String)
+        /// A failed request keeps its mode so Try Again can repeat an Update with the old seed in place.
+        case failed(String, update: Bool)
         /// An Update that found nothing: the mask keeps its seed.
         case updateFoundNothing
     }
@@ -66,7 +66,8 @@ final class SmartMasks {
     /// Advances when the installed models or the engine change, so views reading `availability(of:)` or `pins` re-evaluate.
     private(set) var modelsVersion = 0
 
-    @ObservationIgnored var arrived: [UUID: Arrival] = [:]
+    /// Each mask keeps separate arrivals for the RAWs on which it was measured, keyed by verified digest.
+    @ObservationIgnored var arrived: [UUID: [String: Arrival]] = [:]
     /// The tasks that put each selection into its mask when it comes, by the ask's id, so a develop can wait for them.
     @ObservationIgnored var fills: [RunKey: (id: UUID, task: Task<Void, Never>)] = [:]
     @ObservationIgnored var timings: [UUID: Timing] = [:]
