@@ -9,10 +9,16 @@ struct StockBuilderSheet: View {
     let presentation: StockBuilderPresentation
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.displayScale) private var displayScale
     @State private var name: String
     @State private var spec: CustomStockSpec
     @State private var before: CGImage?
     @State private var after: CGImage?
+    /// The preview's pane, in points, once it is laid out.
+    @State private var pane = CGSize.zero
+    /// The preview's stock and what it was compiled from, so a zoom renders the same stock at another size and compiles nothing.
+    /// `faithful` once it is the stock as Save compiles it (`compilePreview`).
+    @State private var compiled: (recipe: CustomStockSpec, base: String?, faithful: Bool, stock: Stock)?
     @State private var previewMessage: String?
     @State private var saveError: String?
     @State private var saving = false
@@ -76,13 +82,32 @@ struct StockBuilderSheet: View {
         .padding(22)
         .frame(width: 872, height: 660)
         .interactiveDismissDisabled(saving)
-        .task(id: model.output.space) { await renderBefore() }
+        .task(id: BeforeKey(space: model.output.space, pixels: previewPixels)) { await renderBefore() }
         .task(id: previewKey) { await renderAfter(spec, in: model.output.space) }
+    }
+
+    private var previewLayout: StockPreviewLayout {
+        StockPreviewLayout(pane: pane, zoom: zoom, displayScale: displayScale)
+    }
+
+    /// The longer side the preview's two pictures are rendered at, the pane's own pixels at this zoom, so each is shown one to
+    /// one; `nil` with no frame, and until the pane is laid out.
+    private var previewPixels: Int? {
+        presentation.frame.flatMap { previewLayout.renderPixels($0, isDeveloping: model.isDeveloping) }
+    }
+
+    /// How long the zoom stays the same before the pictures are rendered for it; the ones up are scaled meanwhile.
+    private static let previewSettle = Duration.milliseconds(75)
+
+    private struct BeforeKey: Equatable {
+        let space: OutputSpace
+        let pixels: Int?
     }
 
     private struct PreviewKey: Equatable {
         let spec: CustomStockSpec
         let space: OutputSpace
+        let pixels: Int?
         let aim: PrintAim?
         let controls: RollControls?
         let manual: ManualEdit?
@@ -90,45 +115,31 @@ struct StockBuilderSheet: View {
 
     private var previewKey: PreviewKey {
         let frame = spec.frameLook == nil ? nil : presentation.frame
-        return PreviewKey(spec: spec, space: model.output.space, aim: frame.map { model.printAim(for: $0) },
+        return PreviewKey(spec: spec, space: model.output.space, pixels: previewPixels, aim: frame.map { model.printAim(for: $0) },
                           controls: frame.map { model.controls(for: $0) }, manual: frame.flatMap { model.manualEdits[$0.url] })
     }
 
-    nonisolated static func compilePreview(_ recipe: CustomStockSpec, draftID: UUID, base: Stock?) throws -> Stock {
+    /// The preview's stock. While a control moves it is a draft with `CustomStockCompiler.previewSize` points a side, compiled in
+    /// a few milliseconds; `faithful` is the stock as Save compiles it, fifty times the work, which the preview shows once the
+    /// controls rest. A draft's points are most of a stop apart and its tones run straight between them: over gray and tinted
+    /// ramps it prints up to 11 of 255 levels from the saved stock on a neutral base and 6 on Portra 400, and its local
+    /// contrast is up to 2.7 times the saved stock's or as little as 1/2.7 of it (measured, 2026-11-28). A baked frame's look
+    /// is always the saved size, whose settings are read from its tables.
+    nonisolated static func compilePreview(_ recipe: CustomStockSpec, draftID: UUID, base: Stock?, faithful: Bool = false) throws -> Stock {
         try CustomStockCompiler.compile(recipe, id: "preview-\(draftID.uuidString)", name: "Stock Builder Preview", base: base,
-                                        size: recipe.frameLook == nil ? CustomStockCompiler.previewSize : CustomStockCompiler.saveSize)
+                                        size: isFaithfulDraft(recipe) || faithful ? CustomStockCompiler.saveSize : CustomStockCompiler.previewSize)
     }
+
+    /// Whether `recipe`'s draft is already the stock as Save compiles it.
+    nonisolated static func isFaithfulDraft(_ recipe: CustomStockSpec) -> Bool { recipe.frameLook != nil }
 
     private var preview: some View {
         VStack {
-            GeometryReader { geometry in
-                let width = geometry.size.width * zoom
-                let height = geometry.size.height * zoom
-                ScrollView([.horizontal, .vertical]) {
-                    ZStack {
-                        if let after {
-                            canvas(after).accessibilityLabel("After")
-                            if let before {
-                                canvas(before)
-                                    .mask(alignment: .leading) { Rectangle().frame(width: width * split) }
-                                    .accessibilityLabel("Before")
-                                Rectangle().fill(.white).frame(width: 1, height: height)
-                                    .position(x: width * split, y: height / 2)
-                                    .accessibilityHidden(true)
-                            }
-                        } else if let previewMessage {
-                            Text(previewMessage).foregroundStyle(.secondary).padding()
-                        } else if presentation.frame == nil {
-                            Text("Open or select a frame to see a live preview.").foregroundStyle(.secondary).padding()
-                        } else {
-                            ProgressView("Preparing preview")
-                        }
-                    }
-                    .frame(width: width, height: height)
-                }
-            }
-            .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
-            .clipShape(RoundedRectangle(cornerRadius: 8))
+            ScrollView([.horizontal, .vertical]) { previewContent }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .onGeometryChange(for: CGSize.self) { $0.size } action: { pane = $0 }
+                .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
             HStack {
                 Text("Before")
                 Slider(value: $split, in: 0...1) { Text("Compare divider") }.labelsHidden()
@@ -141,9 +152,39 @@ struct StockBuilderSheet: View {
         }
     }
 
-    private func canvas(_ image: CGImage) -> some View {
-        Image(decorative: image, scale: 1).resizable().scaledToFit()
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+    /// What the pane scrolls: the two pictures in the box the layout gives them, the frame's film under the divider's left and
+    /// the stock being made on its right.
+    @ViewBuilder private var previewContent: some View {
+        if let frame = presentation.frame, let after {
+            let layout = previewLayout
+            let box = layout.box(frame, showing: after), corner = layout.corner(of: box), content = layout.content(for: box)
+            ZStack {
+                StockPreviewPicture(image: after, displayScale: displayScale).accessibilityLabel("After")
+                if let before {
+                    StockPreviewPicture(image: before, displayScale: displayScale)
+                        .mask(alignment: .leading) { Rectangle().frame(width: box.width * split) }
+                        .accessibilityLabel("Before")
+                    Rectangle().fill(.white).frame(width: 1, height: box.height)
+                        .position(x: box.width * split, y: box.height / 2)
+                        .accessibilityHidden(true)
+                }
+            }
+            .frame(width: box.width, height: box.height)
+            .padding(.leading, corner.x)
+            .padding(.top, corner.y)
+            .frame(width: content.width, height: content.height, alignment: .topLeading)
+        } else {
+            Group {
+                if let previewMessage {
+                    Text(previewMessage).foregroundStyle(.secondary).padding()
+                } else if presentation.frame == nil {
+                    Text("Open or select a frame to see a live preview.").foregroundStyle(.secondary).padding()
+                } else {
+                    ProgressView("Preparing preview")
+                }
+            }
+            .frame(width: pane.width, height: pane.height)
+        }
     }
 
     private var foundation: some View {
@@ -281,37 +322,77 @@ struct StockBuilderSheet: View {
         })
     }
 
+    /// The frame as it develops now, at the preview's pixels: the frame view's own film of that size (`FilmPreviews.frameFilm`).
     private func renderBefore() async {
-        guard let frame = presentation.frame, let films = model.films else { return }
-        let index = model.stockIndex(for: frame)
-        before = await films.film(frame, stock: index, settings: model.settings(for: frame, stock: index),
-                                  space: model.output.space, maxPixelSize: 800, priority: .high)
+        guard let frame = presentation.frame, let films = model.films, let pixels = previewPixels else { return }
+        let space = model.output.space
+        if before != nil {
+            do { try await Task.sleep(for: Self.previewSettle) } catch { return }
+        }
+        await loadBefore(frame, films: films, space: space, pixels: pixels)
     }
 
-    private func renderAfter(_ recipe: CustomStockSpec, in space: OutputSpace) async {
-        guard let frame = presentation.frame, let films = model.films else { return }
+    private func loadBefore(_ frame: Frame, films: FilmPreviews, space: OutputSpace, pixels: Int) async {
+        let index = model.stockIndex(for: frame)
+        guard let image = await films.frameFilm(frame, stock: index, settings: model.settings(for: frame, stock: index),
+                                                space: space, pixels: pixels, priority: .high),
+              !Task.isCancelled else { return }
+        before = image
+    }
+
+    /// The preview's stock for `recipe`, a draft or the `faithful` one, compiled when the one kept is of another recipe or base, or
+    /// is a draft where the faithful one is asked for.
+    private func previewStock(for recipe: CustomStockSpec, faithful: Bool) async throws -> Stock {
         let base = self.base
+        if let compiled, compiled.recipe == recipe, compiled.base == base?.id, compiled.faithful || !faithful { return compiled.stock }
         let draftID = presentation.id
+        let compile = Task.detached(priority: .userInitiated) {
+            try Self.compilePreview(recipe, draftID: draftID, base: base, faithful: faithful)
+        }
+        let stock = try await withTaskCancellationHandler { try await compile.value } onCancel: { compile.cancel() }
+        try Task.checkCancellation()
+        compiled = (recipe, base?.id, faithful || Self.isFaithfulDraft(recipe), stock)
+        return stock
+    }
+
+    /// What `frame` is rendered with through the preview's `stock`.
+    private func previewSettings(for frame: Frame, stock: Stock, recipe: CustomStockSpec) throws -> DevelopSettings {
+        if recipe.frameLook != nil { return model.draftSettings(for: frame, stock: stock) }
+        let geometry = ManualAdjustments.identity.settingLens(model.lensSettings(for: frame))
+        return DevelopSettings(grain: stock.grain == nil ? 0 : 1, grainSeed: frame.grainSeed,
+                               halation: stock.halation != nil, sharpen: true,
+                               manual: try .init(adjustments: geometry.withoutRemovals, referenceStops: 0))
+    }
+
+    /// The frame through the stock being made, at the preview's pixels from the frame view's decode of them: through a draft of
+    /// the stock at once, so the picture follows a control as it moves. Once nothing has changed for `FilmPreviews.refineSettle`
+    /// it is rendered through the stock as Save compiles it, and that decode is refined as the frame view refines its own, the
+    /// frame's film beside it rendered from it again; no refinement during a develop, whose memory gate does not count it.
+    private func renderAfter(_ recipe: CustomStockSpec, in space: OutputSpace) async {
+        guard let frame = presentation.frame, let films = model.films, let pixels = previewPixels else { return }
         do {
-            try await Task.sleep(for: .milliseconds(75))
-            let compile = Task.detached(priority: .userInitiated) {
-                try Self.compilePreview(recipe, draftID: draftID, base: base)
+            try await Task.sleep(for: Self.previewSettle)
+            func show(_ stock: Stock) async throws -> DevelopSettings {
+                let settings = try previewSettings(for: frame, stock: stock, recipe: recipe)
+                let image = try await films.uninstalledStockPreview(frame, stock: stock, settings: settings, space: space, pixels: pixels)
+                try Task.checkCancellation()
+                after = image
+                previewMessage = image == nil ? "Could not render this frame." : nil
+                return settings
             }
-            let stock = try await withTaskCancellationHandler { try await compile.value } onCancel: { compile.cancel() }
-            try Task.checkCancellation()
-            let settings: DevelopSettings
-            if recipe.frameLook != nil {
-                settings = model.draftSettings(for: frame, stock: stock)
-            } else {
-                let geometry = ManualAdjustments.identity.settingLens(model.lensSettings(for: frame))
-                settings = DevelopSettings(grain: stock.grain == nil ? 0 : 1, grainSeed: frame.grainSeed,
-                                           halation: stock.halation != nil, sharpen: true,
-                                           manual: try .init(adjustments: geometry.withoutRemovals, referenceStops: 0))
+            let draft = try await previewStock(for: recipe, faithful: false)
+            let settings = try await show(draft)
+            guard after != nil else { return }
+            try await Task.sleep(for: FilmPreviews.refineSettle)
+            let wasDraft = compiled?.faithful != true
+            let stock = try await previewStock(for: recipe, faithful: true)
+            var refined = false
+            if !model.isDeveloping, !films.isFrameDecodeRefined(frame, lens: settings.lens, pixels: pixels) {
+                refined = await films.refineFrame(frame, lens: settings.lens, pixels: pixels)
+                try Task.checkCancellation()
             }
-            let image = try await films.uninstalledStockPreview(frame, stock: stock, settings: settings, space: space)
-            try Task.checkCancellation()
-            after = image
-            previewMessage = image == nil ? "Could not render this frame." : nil
+            if wasDraft || refined { _ = try await show(stock) }
+            if refined { await loadBefore(frame, films: films, space: space, pixels: pixels) }
         } catch {
             guard !Task.isCancelled else { return }
             previewMessage = "Preview unavailable: \(error)"

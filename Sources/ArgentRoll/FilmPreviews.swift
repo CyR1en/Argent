@@ -490,16 +490,23 @@ public final class FilmPreviews: @unchecked Sendable {
         }
     }
 
-    /// Renders an uninstalled LUT import without enrolling it in the stock registry or render caches.
-    public func importPreview(_ frame: Frame, stock: Stock, space: OutputSpace) async throws -> CGImage? {
+    /// Renders an uninstalled LUT import for its sheet's preview (`uninstalledStockPreview`).
+    public func importPreview(_ frame: Frame, stock: Stock, space: OutputSpace, pixels: Int) async throws -> CGImage? {
         let settings = DevelopSettings(grain: stock.grain == nil ? 0 : 1, halation: stock.halation != nil, sharpen: true)
-        return try await uninstalledStockPreview(frame, stock: stock, settings: settings, space: space)
+        return try await uninstalledStockPreview(frame, stock: stock, settings: settings, space: space, pixels: pixels)
     }
 
+    /// `frame` through a stock that is not installed, for the sheet that is making it: upright, its longer side `pixels`, the
+    /// picture's own size on screen, or the raw's own if that is smaller. Rendered at those pixels from the frame view's decode of
+    /// them, as the frame view's film is (`frameFilm`), so the sheet's picture is as sharp as the frame view's, and that decode's
+    /// refinement (`refineFrame`) reaches it. A fixed 800 pixels from the contact sheet's 960-pixel decode would be stretched
+    /// by the Stock Builder's pane, 946 pixels wide on a 2x display and three times that at its full zoom. Enrolled in neither
+    /// the stock registry nor the rendered pictures.
     public func uninstalledStockPreview(_ frame: Frame, stock: Stock, settings: DevelopSettings,
-                                         space: OutputSpace) async throws -> CGImage? {
+                                         space: OutputSpace, pixels: Int) async throws -> CGImage? {
         let generation = lock.withLock { decodeGeneration }
-        guard let preview = await linearPreview(frame, lens: settings.lens, priority: .high, frameViewSide: nil, generation: generation),
+        guard let entry = await frameDecode(frame, lens: settings.lens, longSide: Self.frameDecodeSide(forPixels: pixels),
+                                           priority: .high, generation: generation),
               !Task.isCancelled, isCurrentDecode(generation) else { return nil }
         let result: Result<CGImage, Error>? = await QueuedWork.runStoppable(on: renderQueue, priority: .high) { [self] stopped in
             guard !stopped(), isCurrentDecode(generation) else { return nil }
@@ -507,7 +514,7 @@ public final class FilmPreviews: @unchecked Sendable {
             defer { decodeTurns.endRender() }
             return Result {
                 let renderer = try FilmRenderer(gpu: gpu, stock: stock)
-                return try render(preview.frame, with: renderer, settings: settings, space: space, maxPixelSize: 800)
+                return try render(entry.frame, with: renderer, settings: settings, space: space, maxPixelSize: pixels)
             }
         }
         guard !Task.isCancelled, isCurrentDecode(generation) else { return nil }
