@@ -272,6 +272,66 @@ import Testing
         try files.createDirectory(at: onward, withIntermediateDirectories: true)
         try #require(FrameFiles.move([arrivedFirst], into: onward) == [.moved(onward.appendingPathComponent("A.ARW"))])
         #expect(FrameFiles.arrival(of: arrivedSecond, sha256: digest) == secondIdentifier)
+        let left = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: record)) as? [[String: Any]])
+        #expect(left.map { $0["name"] as? String } == ["B.ARW"])
+    }
+
+    /// Two arrivals with the same bytes trade names in Finder: each is still found by its inode, and the one that
+    /// leaves takes its own entry, not the one under the name it has now.
+    @Test func arrivalsThatTradedNamesKeepTheirOwnEntries() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent("argent-move-\(UUID().uuidString)")
+        let source = root.appendingPathComponent("Source")
+        let destination = root.appendingPathComponent("Destination")
+        let onward = root.appendingPathComponent("Onward")
+        defer { try? files.removeItem(at: root) }
+        for folder in [source, destination, onward] { try files.createDirectory(at: folder, withIntermediateDirectories: true) }
+        let first = try frame("A.ARW", in: source).url
+        let second = source.appendingPathComponent("B.ARW")
+        try files.copyItem(at: first, to: second)
+        let nameA = destination.appendingPathComponent("A.ARW"), nameB = destination.appendingPathComponent("B.ARW")
+        let digest = try RecipeStore.sha256(of: first)
+        try #require(FrameFiles.move([first], into: destination) == [.moved(nameA)])
+        try #require(FrameFiles.move([second], into: destination) == [.moved(nameB)])
+        let firstIdentifier = try #require(FrameFiles.arrival(of: nameA, sha256: digest))
+        let secondIdentifier = try #require(FrameFiles.arrival(of: nameB, sha256: digest))
+        try #require(firstIdentifier != secondIdentifier)
+
+        let aside = destination.appendingPathComponent("aside.ARW")
+        try files.moveItem(at: nameA, to: aside)
+        try files.moveItem(at: nameB, to: nameA)
+        try files.moveItem(at: aside, to: nameB)
+        // The first arrival is now B.ARW and the second A.ARW.
+        #expect(FrameFiles.arrival(of: nameB, sha256: digest) == firstIdentifier)
+        #expect(FrameFiles.arrival(of: nameA, sha256: digest) == secondIdentifier)
+        #expect(FrameFiles.arrival(of: nameB, sha256: nil) == firstIdentifier)
+
+        try #require(FrameFiles.move([nameB], into: onward) == [.moved(onward.appendingPathComponent("B.ARW"))])
+        #expect(FrameFiles.arrival(of: nameA, sha256: digest) == secondIdentifier)
+        let record = destination.appendingPathComponent(".argent-arrival-\(digest)")
+        let left = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: record)) as? [[String: Any]])
+        #expect(left.map { $0["identifier"] as? String } == [secondIdentifier])
+    }
+
+    /// The rule itself, where a test cannot make the volume: a share with no name of its own, and another volume.
+    @Test func anInodeChoosesTheArrivalOnlyOnItsOwnVolume() {
+        func entry(_ identifier: String, _ inode: UInt64, _ volume: String?, _ name: String) -> FrameFiles.Arrival {
+            FrameFiles.Arrival(identifier: identifier, inode: inode, volume: volume, name: name, arrivedAt: Date(timeIntervalSince1970: 1000))
+        }
+        for volume in ["smb://server/Shared", nil] as [String?] {
+            // Recorded here, and the two have since traded names: the inode tells, named volume or not.
+            let here = [entry("first", 1, volume, "A.ARW"), entry("second", 2, volume, "B.ARW")]
+            #expect(FrameFiles.matchingArrival(in: here, inode: 1, volume: volume, name: "B.ARW")?.identifier == "first")
+            #expect(FrameFiles.matchingArrival(in: here, inode: 2, volume: volume, name: "A.ARW")?.identifier == "second")
+            // A raw with neither is no arrival.
+            #expect(FrameFiles.matchingArrival(in: here, inode: 3, volume: volume, name: "C.ARW") == nil)
+        }
+        // Recorded on another volume, whose numbers mean nothing here: the name tells.
+        let elsewhere = [entry("first", 1, "another-volume", "A.ARW"), entry("second", 2, "another-volume", "B.ARW")]
+        for volume in ["smb://server/Shared", nil] as [String?] {
+            #expect(FrameFiles.matchingArrival(in: elsewhere, inode: 2, volume: volume, name: "A.ARW")?.identifier == "first")
+            #expect(FrameFiles.matchingArrival(in: elsewhere, inode: 1, volume: volume, name: "B.ARW")?.identifier == "second")
+        }
     }
 
     @Test func aRecipeRecordsAnArrivalWithoutRequiringANewerVersion() throws {
