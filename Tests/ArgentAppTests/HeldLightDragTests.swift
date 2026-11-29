@@ -231,6 +231,34 @@ import Testing
         }
     }
 
+    /// The baseline upgrade takes the newest slider value before replacing the gesture, even when the preceding step was zero.
+    @Test(arguments: [Float(0), 20])
+    func aBaselineUpdateKeepsTheQueuedSliderValue(_ delivered: Float) async throws {
+        let start = try ManualAdjustments(presence: Presence([.clarity: 10], version: "2026-11-11-1"))
+        try await withInspector(start) { inspector, _ in
+            let model = inspector.model, frame = inspector.frame
+            model.manualEdits[frame.url]?.curveVersion = ManualRenderSettings.exposedBaseVersion
+            let clarity = try inspector.slider(.presence(.clarity))
+            clarity.dragWriteInterval = Self.queued
+            try await hold(clarity) { hand in
+                try await hand.move(to: delivered, on: clarity)
+                try await hand.move(to: 40, on: clarity)
+                try #require(inspector.printed()?.presence.clarity == delivered && clarity.doubleValue == 40,
+                             "40 is still queued when the baseline update starts")
+                model.updateAutomaticBaseline(for: frame)
+                let replacement = try #require(model.baselineReplacementTasks[frame.url])
+                await replacement.value
+                #expect(inspector.values().presence.clarity == 40)
+                try await expectShown(40, on: clarity, "the baseline has been updated while the button is down")
+            }
+            try await model.flushManualSaves()
+            let saved = try #require(try await RecipeWriter.shared.load(for: frame, library: model.recipeLibrary))
+            #expect(saved.manual?.adjustments.presence.clarity == 40)
+            #expect(saved.manual?.curveVersion == ManualRenderSettings.currentVersion)
+            #expect(saved.manual?.adjustments.presence.version == Presence.currentVersion)
+        }
+    }
+
     /// The menu bar's state reads the edit and not the print, the Frame menu's Distortion item included, so a drag's steps do not
     /// make it read again.
     @Test func aDragsStepsDoNotMakeTheMenuStateReadAgain() async throws {

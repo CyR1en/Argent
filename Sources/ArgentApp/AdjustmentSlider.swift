@@ -230,6 +230,8 @@ struct AdjustmentSlider: NSViewRepresentable {
     /// Where inside its range the knob may stand just now, when that is less than the range: one end of a range stops short
     /// of the other.
     var limits: ClosedRange<Float>? = nil
+    /// Lets the row take a throttled pointer step before an operation ends the gesture.
+    var onWriteQueued: ((@escaping () -> Void) -> Void)? = nil
     @Environment(\.editedInspectorFocus) private var editedFocus
     @Environment(\.isEnabled) private var isEnabled
 
@@ -353,6 +355,10 @@ struct AdjustmentSlider: NSViewRepresentable {
                     try? await Task.sleep(for: .seconds(wait))
                     guard let self, !Task.isCancelled else { return }
                     self.writeTask = nil
+                    self.writePending()
+                }
+                parent.onWriteQueued? { [weak self, weak slider] in
+                    guard let self, let slider, slider.isTrackingPointer, slider.target === self else { return }
                     self.writePending()
                 }
             }

@@ -634,7 +634,8 @@ struct LightAdjustmentRow: View {
                             beginGesture: { model.beginLightAdjusting(for: frame) },
                             endGesture: { model.endLightAdjusting(for: frame) },
                             groupReset: groupReset,
-                            layout: slider == .light(.exposure) ? .exposure : .row)
+                            layout: slider == .light(.exposure) ? .exposure : .row,
+                            onSliderWriteQueued: { model.queuedLightSliderWrite = (frame.url, gesture, $0) })
             // One of Light's six lights its tonal range on the histogram while the pointer is over its row. The row does not
             // read the zone, so lighting it runs the histogram alone.
             .onHover { isOver in
@@ -723,6 +724,7 @@ struct ManualAdjustmentRow<Snapshot: Equatable & Sendable>: View {
     /// Where inside the spec's range the value may stand just now, when that is less than the range: one end of a range
     /// stops short of the other. The knob, a scrub and a typed value all stop there.
     let limits: ClosedRange<Float>?
+    private let onSliderWriteQueued: ((@escaping () -> Void) -> Void)?
     /// `value` as it was when the row was made: what the row shows, and what `==` compares. The body reads this rather than the
     /// binding, so a row is not run again by the model's observation for a write that leaves its value as it was; its parent, which
     /// reads the model, makes it again with the new value.
@@ -755,7 +757,8 @@ struct ManualAdjustmentRow<Snapshot: Equatable & Sendable>: View {
 
     init(spec: AdjustmentSliderSpec, help: String, value: Binding<Float>, snapshot: Snapshot, gesture: Int = 0,
          beginGesture: @escaping () -> Void, endGesture: @escaping () -> Void, groupReset: (@MainActor () -> MenuEntry)? = nil, menuSwitch: (@MainActor () -> MenuEntry)? = nil,
-         layout: ManualAdjustmentRowLayout = .row, limits: ClosedRange<Float>? = nil) {
+         layout: ManualAdjustmentRowLayout = .row, limits: ClosedRange<Float>? = nil,
+         onSliderWriteQueued: ((@escaping () -> Void) -> Void)? = nil) {
         self.spec = spec
         self.help = help
         _value = value
@@ -767,6 +770,7 @@ struct ManualAdjustmentRow<Snapshot: Equatable & Sendable>: View {
         self.menuSwitch = menuSwitch
         self.layout = layout
         self.limits = limits
+        self.onSliderWriteQueued = onSliderWriteQueued
         shown = value.wrappedValue
     }
 
@@ -819,7 +823,8 @@ struct ManualAdjustmentRow<Snapshot: Equatable & Sendable>: View {
                              onEditingChanged: dragChanged, onReset: reset,
                              onFocusChanged: { sliderFocused = $0 }, onClipping: showClipping,
                              isClippingShown: model.lightClipping != nil, menu: menuEntries,
-                             showsRuler: isHovered || isDragging || sliderFocused, showsEVScale: isExposure, limits: limits)
+                             showsRuler: isHovered || isDragging || sliderFocused, showsEVScale: isExposure, limits: limits,
+                             onWriteQueued: onSliderWriteQueued)
                 .frame(height: isExposure ? 23 : AdjustRowMetric.track)
                 .help(spec.sliderHelp(help))
             if isExposure {

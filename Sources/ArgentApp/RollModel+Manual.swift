@@ -370,6 +370,11 @@ extension RollModel {
                     stockDigest: digest, controls: controls, aim: aim,
                     analysisVersion: ExposureAnalysis.currentVersion, resolverVersion: DevelopmentResolver.currentVersion,
                     baseRender: Recipe.Render(settings: base, grain: grain), origin: origin)
+                // The held slider can be a step ahead of the print. Take that step before changing its gesture generation.
+                if lightAdjusting == frame.url, let queued = queuedLightSliderWrite,
+                   queued.frame == frame.url, queued.generation == lightGestureGeneration {
+                    queued.write()
+                }
                 // The held Light drag's printed values go into the upgrade, and the rest of the drag starts from it.
                 let held = suspendLightAdjusting(on: [frame.url])
                 defer { resumeLightAdjusting(on: held) }
