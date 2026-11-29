@@ -40,7 +40,10 @@ import Testing
 
     static func selected(_ model: RollModel) -> [Int] { model.selected.sorted() }
 
-    static func names(in folder: URL) -> [String] { ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).sorted() }
+    /// The files in `folder`, but for a moved frame's hidden arrival record, which `MovedFrameRollChoicesTests` checks.
+    static func names(in folder: URL) -> [String] {
+        ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).filter { !$0.hasPrefix(".argent-arrival-") }.sorted()
+    }
 
     /// Another roll of the library, beside the fixture's, holding `names`.
     static func otherRoll(_ name: String, holding names: [String] = [], in fixture: Fixture, model: RollModel) throws -> (UUID, URL) {
