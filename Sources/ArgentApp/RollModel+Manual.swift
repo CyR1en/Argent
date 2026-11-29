@@ -332,7 +332,8 @@ extension RollModel {
     }
 
     /// Reapply Adjustments onto new bytes: placed shapes come across with their ids and names. Smart mask seeds
-    /// and removal patches belong to the old picture. An Auto edit with nothing left follows the roll again.
+    /// and removal patches belong to the old picture. An Auto edit with nothing left follows the roll again
+    /// once the full held edit can be saved.
     func reapplyManualAdjustments(for frame: Frame) {
         let url = frame.url
         guard let old = heldManualEdits[url] else { return }
@@ -346,7 +347,7 @@ extension RollModel {
             }
 
             let before = undoState(for: frame), generation = manualGeneration, source = SourceStamp.of(url)
-            Task { [converted] in
+            Task {
                 @MainActor func isCurrent() -> Bool {
                     !Task.isCancelled && generation == manualGeneration && !isScanning && !isQuitting
                         && !movingFrames.contains(url) && undoState(for: frame) == before && SourceStamp.of(url) == source
@@ -358,27 +359,43 @@ extension RollModel {
                       let verified = manualReadySources[url], verified.source == source,
                       analysis(for: current) != nil, stock(for: current) != nil else { return }
 
-                if verified.sha256 != old.baseline.sourceSHA256, manualRecipes[url]?.raw.sha256 != verified.sha256 {
-                    // The held edit authorizes replacing the old sidecar. Keep it until the replacement has a saved record.
-                    saveManualFrame(current)
-                    await manualSaveTasks[url]?.value
+                // The full held edit authorizes replacing the old sidecar and keeps its assets recoverable
+                // until the reset is saved. A missing asset leaves this revision unwritten.
+                saveManualFrame(current)
+                let holding = manualSaveTasks[url], heldRevision = editRevision
+                await holding?.value
+                guard isCurrent(), manualSaveTasks[url] == holding,
+                      var reset = manualRecipes[url], reset.editRevision == heldRevision,
+                      reset.raw.sha256 == verified.sha256, reset.manual == nil, reset.heldManual == old else { return }
+
+                // Keep the replacement's verified SHA on the reset. An ordinary save would read
+                // whichever RAW is at the path when it runs, which could be the original again.
+                reset.heldManual = nil
+                reset.version = reset.requiredVersion
+                editRevision &+= 1
+                let revision = editRevision
+                reset.editRevision = revision
+                let clearing = Task { [reset] in
                     guard isCurrent() else { return }
-                    if maskSeedUnsaved.contains(url), manualSaveFailures[url] == nil {
-                        // If the old pixels are gone, the held baseline alone can authorize the replacement.
-                        // Undo keeps the full edit.
-                        heldManualEdits[url] = converted
-                        saveManualFrame(current)
-                        heldManualEdits[url] = old
-                        await manualSaveTasks[url]?.value
+                    do {
+                        let saved = try await RecipeWriter.shared.commit(recipe: reset, for: current, library: recipeLibrary)
+                        if generation == manualGeneration { adoptFlushed([url: saved]) }
+                    } catch {
+                        guard generation == manualGeneration, SourceStamp.of(url) == source else { return }
+                        let message = "Could not save adjustments: \(error.localizedDescription)"
+                        manualSaveFailures[url] = ManualSaveFailure(revision: revision, message: message)
+                        manualSaveFailed = true
+                        manualSaveMessage = message
                     }
-                    guard isCurrent(), manualRecipes[url]?.raw.sha256 == verified.sha256, stock(for: current) != nil else { return }
                 }
+                manualSaveTasks[url] = clearing
+                await clearing.value
+                guard isCurrent(), manualSaveTasks[url] == clearing, manualRecipes[url]?.editRevision == revision else { return }
 
                 manualEdits[url] = nil
                 heldManualEdits[url] = nil
                 manualErrors[url] = nil
                 registerManualUndo(before, for: current)
-                saveManualFrame(current)
                 if developPhase == .done { developPhase = .idle }
             }
         } catch { manualErrors[url] = error.localizedDescription }
