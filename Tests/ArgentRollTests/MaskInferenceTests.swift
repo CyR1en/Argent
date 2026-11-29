@@ -140,6 +140,9 @@ final class FakeSmartEngine: SmartMaskEngine, @unchecked Sendable {
         let second = queue.ask(.subject, on: frame, sourceSHA256: "abc", lens: .default)
         let background = queue.ask(.background, on: frame, sourceSHA256: "abc", lens: .default)
         while engine.heldCount == 0 { await Task.yield() }
+        let deadline = Date().addingTimeInterval(5)
+        while queue.statistics.joined < 2, Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        engine.lock.withLock { engine.holds = false }
         engine.release()
         let a = await first.outcome.value, b = await second.outcome.value, c = await background.outcome.value
         guard case .found(let subject, _) = a, case .found(let again, _) = b, case .found(let inverse, _) = c else {
@@ -149,7 +152,7 @@ final class FakeSmartEngine: SmartMaskEngine, @unchecked Sendable {
         #expect(subject.raster == again.raster && inverse.raster == subject.raster)
         #expect(inverse.kind == .background && subject.kind == .subject)
         #expect(queue.statistics.runs == 1 && queue.statistics.joined == 2)
-        // Made once, answered at once after: a second mask of the kind waits for nothing.
+        // Made once, then answered from the kept selection without running the model again.
         let later = await queue.ask(.background, on: frame, sourceSHA256: "abc", lens: .default).outcome.value
         guard case .found(let kept, _) = later else { Issue.record("\(later)"); return }
         #expect(kept.raster == subject.raster && kept.kind == .background && queue.statistics.kept == 1)

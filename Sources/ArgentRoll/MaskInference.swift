@@ -189,7 +189,7 @@ extension SmartMaskEngine {
 /// - **On demand**: nothing runs until a tile is clicked, except the input picture, which `tabShows` makes ahead for the frame the
 ///   Masks tab shows (about 0.4 s; plan section 11 rules out running at a frame's opening) and lets go of when it shows another.
 /// - **Coalesced**: a selection is keyed by its frame, the raw's stamp, the input scene and its kind (Background is Subject's).
-///   A second ask with that key joins a run or gets the outcome at once from `kept`.
+///   After the scene is resolved off the caller's thread, a second ask with that key joins a run or gets the outcome from `kept`.
 /// - **Cancellable**: each asker holds a `Ticket`; when the last one goes the run stops between its steps. A Vision request or a
 ///   model's inference cannot be stopped inside, so its result is dropped.
 /// - **Keyed by the source**: the result goes to the frame and the raw it was asked of, whatever frame is on screen by then.
@@ -207,16 +207,20 @@ public final class MaskInference: @unchecked Sendable {
     public static let keptOutcomes = 8
 
     public struct Key: Hashable, Sendable {
-        fileprivate enum Scene: Hashable, Sendable {
+        public let frame: URL
+        public let source: SourceStamp?
+        /// The run's kind: Background asks for Subject.
+        public let kind: SmartKind
+    }
+
+    private struct SceneKey: Hashable, Sendable {
+        enum Scene: Hashable, Sendable {
             case picture(String)
             case lens(LensSettings)
         }
 
-        public let frame: URL
-        public let source: SourceStamp?
-        fileprivate let scene: Scene
-        /// The run's kind: Background asks for Subject.
-        public let kind: SmartKind
+        let request: Key
+        let scene: Scene
     }
 
     /// One asker's hold on a run.
@@ -233,20 +237,32 @@ public final class MaskInference: @unchecked Sendable {
     }
 
     private final class Run: @unchecked Sendable {
-        let key: Key
+        let key: SceneKey
         var tickets: [UUID: @Sendable (SmartStage) -> Void] = [:]
         var task: Task<SmartOutcome, Never>?
         var stage: SmartStage = .queued
         var isCancelled = false
-        init(key: Key) { self.key = key }
+        init(key: SceneKey) { self.key = key }
+    }
+
+    private enum Request {
+        case pending(Key)
+        case running(Run)
+    }
+
+    private enum Resolution: Sendable {
+        case kept(SmartOutcome)
+        case running(Task<SmartOutcome, Never>)
     }
 
     public let engine: any SmartMaskEngine
     private let turns: DecodeTurns
     private let queue = OperationQueue()
+    private let sceneQueue = OperationQueue()
     private let lock = NSLock()
-    private var runs: [Key: Run] = [:]
-    private var kept: [(key: Key, outcome: SmartOutcome)] = []
+    private var requests: [UUID: Request] = [:]
+    private var runs: [SceneKey: Run] = [:]
+    private var kept: [(key: SceneKey, outcome: SmartOutcome)] = []
     /// How many Masks tabs are open (a window's inspector, one at a time today): DA3 is kept loaded after a Sky click only then.
     /// Counted, not a flag, since SwiftUI may show the next frame's tab before the last one's has gone.
     private var openTabs = 0
@@ -265,6 +281,9 @@ public final class MaskInference: @unchecked Sendable {
         queue.name = "camera.argent.masks.inference"
         queue.maxConcurrentOperationCount = 1
         queue.qualityOfService = .userInitiated
+        sceneQueue.name = "camera.argent.masks.scene"
+        sceneQueue.maxConcurrentOperationCount = 1
+        sceneQueue.qualityOfService = .userInitiated
     }
 
     public func availability(of kind: SmartKind) -> SmartAvailability { engine.availability(of: kind) }
@@ -279,42 +298,68 @@ public final class MaskInference: @unchecked Sendable {
     /// once and as it moves, on no particular thread. The outcome is `.cancelled` if the ticket is cancelled first.
     public func ask(_ kind: SmartKind, on frame: Frame, sourceSHA256: String, lens: LensSettings,
                     stage: @escaping @Sendable (SmartStage) -> Void = { _ in }) -> Asked {
-        let scene = engine.pictureKey(of: frame, lens: lens).map(Key.Scene.picture) ?? .lens(lens)
-        let key = Key(frame: frame.url, source: SourceStamp.of(frame.url), scene: scene, kind: kind == .background ? .subject : kind)
+        let key = Key(frame: frame.url, source: SourceStamp.of(frame.url), kind: kind == .background ? .subject : kind)
         let ticket = Ticket(id: UUID(), key: key, kind: kind)
-        let (run, made, first): (Run?, SmartOutcome?, SmartStage) = lock.withLock {
+        lock.withLock { requests[ticket.id] = .pending(key) }
+        stage(.queued)
+        let outcome = Task.detached(priority: .userInitiated) { [self] () -> SmartOutcome in
+            let resolved = await QueuedWork.run(on: sceneQueue) {
+                self.resolve(ticket, frame: frame, sourceSHA256: sourceSHA256, lens: lens, stage: stage)
+            }
+            switch resolved {
+            case .kept(let outcome)?: return outcome.as(kind)
+            case .running(let task)?:
+                let outcome = await task.value
+                let wanted = lock.withLock {
+                    guard case .running(let run)? = requests.removeValue(forKey: ticket.id) else { return false }
+                    return run.tickets.removeValue(forKey: ticket.id) != nil
+                }
+                return wanted ? outcome.as(kind) : .cancelled
+            case nil: return .cancelled
+            }
+        }
+        return Asked(ticket: ticket, outcome: outcome)
+    }
+
+    private func resolve(_ ticket: Ticket, frame: Frame, sourceSHA256: String, lens: LensSettings,
+                         stage: @escaping @Sendable (SmartStage) -> Void) -> Resolution? {
+        guard lock.withLock({ requests[ticket.id] != nil }) else { return nil }
+        let scene = engine.pictureKey(of: frame, lens: lens).map(SceneKey.Scene.picture) ?? .lens(lens)
+        let key = SceneKey(request: ticket.key, scene: scene)
+        let (resolved, first): (Resolution?, SmartStage) = lock.withLock {
+            guard case .pending? = requests[ticket.id] else { return (nil, .queued) }
             if let found = kept.first(where: { $0.key == key })?.outcome {
                 counts.kept += 1
-                return (nil, found, .finding)
+                requests[ticket.id] = nil
+                return (.kept(found), .finding)
             }
-            if let running = runs[key], !running.isCancelled {
+            if let running = runs[key], let task = running.task {
                 running.tickets[ticket.id] = stage
+                requests[ticket.id] = .running(running)
                 counts.joined += 1
-                return (running, nil, running.stage)
+                return (.running(task), running.stage)
             }
             let run = Run(key: key)
             run.tickets[ticket.id] = stage
+            requests[ticket.id] = .running(run)
             runs[key] = run
             counts.runs += 1
-            run.task = Task.detached(priority: .userInitiated) { [self] in await perform(run, frame: frame, sourceSHA256: sourceSHA256, lens: lens) }
-            return (run, nil, .queued)
+            let task = Task.detached(priority: .userInitiated) { [self] in await perform(run, frame: frame, sourceSHA256: sourceSHA256, lens: lens) }
+            run.task = task
+            return (.running(task), .queued)
         }
-        stage(first)
-        if let made { return Asked(ticket: ticket, outcome: Task { made.as(kind) }) }
-        let task = run!.task!
-        return Asked(ticket: ticket, outcome: Task { [self] in
-            let outcome = await task.value
-            let wanted = lock.withLock { run!.tickets.removeValue(forKey: ticket.id) != nil }
-            return wanted ? outcome.as(kind) : .cancelled
-        })
+        if first != .queued { stage(first) }
+        return resolved
     }
 
     /// Lets go of a ticket; the run stops once no ticket holds it.
     public func cancel(_ ticket: Ticket) {
         let task: Task<SmartOutcome, Never>? = lock.withLock {
-            guard let run = runs[ticket.key], run.tickets.removeValue(forKey: ticket.id) != nil, run.tickets.isEmpty else { return nil }
+            guard case .running(let run)? = requests.removeValue(forKey: ticket.id) else { return nil }
+            run.tickets[ticket.id] = nil
+            guard runs[run.key] === run, run.tickets.isEmpty else { return nil }
             run.isCancelled = true
-            runs[ticket.key] = nil
+            runs[run.key] = nil
             return run.task
         }
         task?.cancel()
@@ -325,6 +370,7 @@ public final class MaskInference: @unchecked Sendable {
         let (tasks, left): ([Task<SmartOutcome, Never>], Task<Void, Never>?) = lock.withLock {
             let all = runs.values.compactMap(\.task)
             for run in runs.values { run.isCancelled = true; run.tickets = [:] }
+            requests = [:]
             runs = [:]
             kept = []
             return (all, leaveAhead())
@@ -334,10 +380,17 @@ public final class MaskInference: @unchecked Sendable {
     }
 
     /// Whether a run for `frame` is under way.
-    public func isRunning(on frame: URL) -> Bool { lock.withLock { runs.keys.contains { $0.frame == frame } } }
+    public func isRunning(on frame: URL) -> Bool {
+        lock.withLock {
+            runs.keys.contains { $0.request.frame == frame } || requests.values.contains {
+                if case .pending(let key) = $0 { return key.frame == frame }
+                return false
+            }
+        }
+    }
 
     /// Forgets what was kept for `frame`, so its next click asks the models again: an Update of a stale selection.
-    public func forget(_ frame: URL) { lock.withLock { kept.removeAll { $0.key.frame == frame } } }
+    public func forget(_ frame: URL) { lock.withLock { kept.removeAll { $0.key.request.frame == frame } } }
 
     // MARK: The Masks tab and the develop
 
@@ -487,7 +540,8 @@ public final class MaskInference: @unchecked Sendable {
             withoutActuallyEscaping(stopped) { stopped in work(run, frame: frame, sourceSHA256: sourceSHA256, lens: lens, stopped: stopped) }
         } ?? .cancelled
         lock.withLock {
-            if runs[run.key] === run { runs[run.key] = nil }
+            guard runs[run.key] === run else { return }
+            runs[run.key] = nil
             switch outcome {
             case .found, .nothingFound:
                 // A raw that changed meanwhile has another stamp, so its next click is a new key.
@@ -529,7 +583,7 @@ public final class MaskInference: @unchecked Sendable {
             turns.endPreview()
         }
         tell(.finding)
-        let kind = run.key.kind, engine = engine
+        let kind = run.key.request.kind, engine = engine
         let result: Result<(SmartResult, MaskFrame), any Error>? = Self.wait {
             do { return .success(try await engine.find(kind, on: picture, frame: frame, sourceSHA256: sourceSHA256, stage: tell)) }
             catch { return .failure(error) }
