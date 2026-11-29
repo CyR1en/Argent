@@ -208,6 +208,60 @@ import Testing
         }
     }
 
+    @Test func reapplyRestoresTheOriginalEditWithItsMissingRemoval() async throws {
+        try await AutoDecisionStateTests.withRoll { fixture in
+            let model = fixture.model(), gate = MeasurementGate()
+            try await AutoDecisionStateTests.open(fixture, in: model, through: gate)
+            defer { AutoDecisionStateTests.close(model, gate) }
+            let frames = try #require(model.roll?.frames), original = frames[0], url = original.url
+            gate.openAll(frames)
+            _ = try #require(await model.settledDecision())
+            let (removal, originalRecipe) = try await Self.saveRemoval(on: original, in: model)
+            let originalEdit = try #require(originalRecipe.manual)
+            let originalBytes = try Data(contentsOf: url)
+            let sidecar = RecipeStore.besideRaw(url), savedBefore = try Data(contentsOf: sidecar)
+
+            try fixture.replace(0)
+            try FileManager.default.removeItem(at: PatchStore(library: fixture.library).url(for: removal.patch.id))
+            try FileManager.default.removeItem(at: RecipeStore.patchesBesideRaw(url))
+            try #require(model.forgetChangedSources())
+            let heldSave = try #require(model.manualSaveTasks[url])
+            await heldSave.value
+            try originalBytes.write(to: url, options: .atomic)
+            try #require(model.forgetChangedSources())
+            let restored = try #require(model.roll?.frames.first { $0.url == url })
+            let restoreSave = try #require(model.manualSaveTasks[url])
+            try #require(restoreSave != heldSave)
+            await restoreSave.value
+            try #require(model.maskSeedUnsaved.contains(url) && model.heldManualEdits[url] == originalEdit)
+            try #require(try Data(contentsOf: sidecar) == savedBefore)
+
+            model.reapplyManualAdjustments(for: restored)
+            let deadline = ContinuousClock.now + .seconds(10)
+            while model.manualIssueRequiresReapply(for: restored), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try #require(!model.manualIssueRequiresReapply(for: restored))
+            let reappliedSave = try #require(model.manualSaveTasks[url])
+            try #require(reappliedSave != restoreSave)
+            await reappliedSave.value
+            #expect(model.manualEdits[url] == originalEdit && model.heldManualEdits[url] == nil)
+            _ = model.removalRows(for: restored)
+            await model.removalsSettled()
+            #expect(model.maskSeedUnsaved.contains(url) && model.missingPatchIssue(for: restored) != nil)
+            #expect(try Data(contentsOf: sidecar) == savedBefore)
+
+            let reopened = fixture.model(), reopenedGate = MeasurementGate()
+            defer { AutoDecisionStateTests.close(reopened, reopenedGate) }
+            try await AutoDecisionStateTests.open(fixture, in: reopened, through: reopenedGate)
+            let reopenedFrame = try #require(reopened.roll?.frames.first { $0.url == url })
+            #expect(reopened.manualEdits[url] == originalEdit && reopened.heldManualEdits[url] == nil)
+            _ = reopened.removalRows(for: reopenedFrame)
+            await reopened.removalsSettled()
+            #expect(reopened.missingPatchIssue(for: reopenedFrame) != nil)
+        }
+    }
+
     @Test func rollAutosaveKeepsReapplyAndItsUndo() async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             let model = fixture.model(), gate = MeasurementGate()

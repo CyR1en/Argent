@@ -355,6 +355,12 @@ extension RollModel {
                       let verified = manualReadySources[url], verified.source == source, SourceStamp.of(url) == verified.source,
                       analysis(for: current) != nil, stock(for: current) != nil else { return }
 
+                if verified.sha256 == old.baseline.sourceSHA256 {
+                    releaseHeldManual(url, sha256: verified.sha256)
+                    saveManualFrame(current)
+                    return
+                }
+
                 let before = undoState(for: current)
                 releasedHeldEdits[url] = (sha256: verified.sha256, edit: old)
                 heldManualEdits[url] = nil
