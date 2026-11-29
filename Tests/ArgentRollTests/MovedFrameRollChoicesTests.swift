@@ -40,8 +40,11 @@ import Testing
         let target = destination.appendingPathComponent(incoming.url.lastPathComponent)
         let sha256 = try RecipeStore.sha256(of: incoming.url)
         let record = destination.appendingPathComponent(".argent-arrival-\(sha256)")
-        let earlier = "first-" + UUID().uuidString
-        try Data("\(earlier)\n\(target.lastPathComponent)".utf8).write(to: record)
+        let bytes = try Data(contentsOf: incoming.url)
+        try #require(FrameFiles.move([incoming.url], into: destination) == [.moved(target)])
+        let earlier = try #require(FrameFiles.arrival(of: target, sha256: sha256))
+        try files.removeItem(at: target)
+        try bytes.write(to: incoming.url)
         let chosenStock = stock("source")
         var recipe = Recipe(frame: incoming, byteCount: RecipeStore.byteCount(of: incoming.url),
                             stock: chosenStock, stockDigest: chosenStock.digest, roll: RollControls(), own: FrameControls())
@@ -52,7 +55,6 @@ import Testing
         let arrived = Frame(id: incoming.id, url: target, info: incoming.info)
         let identifier = try #require(FrameFiles.arrival(of: target, sha256: sha256))
         #expect(identifier != earlier)
-        #expect(try String(contentsOf: record, encoding: .utf8) == "\(identifier)\n\(target.lastPathComponent)")
         #expect(FrameFiles.isIncoming(recipe, for: arrived))
 
         try files.setAttributes([.immutable: true], ofItemAtPath: target.path)
@@ -75,6 +77,156 @@ import Testing
         #expect(trashed == [.moved(target)])
         #expect(FrameFiles.arrival(of: incoming.url, sha256: sha256) == returnedIdentifier)
         #expect(!files.fileExists(atPath: record.path))
+    }
+
+    @Test(arguments: ["A.ARW", "B.ARW"])
+    func anIdenticalArrivalKeepsTheResidentsRollChoicesWhenEitherCopyLeaves(leaving: String) async throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent("argent-move-\(UUID().uuidString)")
+        let source = root.appendingPathComponent("Source")
+        let destination = root.appendingPathComponent("Destination")
+        let onward = root.appendingPathComponent("Onward")
+        let library = root.appendingPathComponent("Recipes")
+        defer { try? files.removeItem(at: root) }
+        for folder in [source, destination, onward] { try files.createDirectory(at: folder, withIntermediateDirectories: true) }
+        let resident = try frame("A.ARW", in: destination)
+        let incoming = source.appendingPathComponent("B.ARW")
+        try files.copyItem(at: resident.url, to: incoming)
+        let arrived = Frame(id: 1, url: destination.appendingPathComponent(incoming.lastPathComponent), info: resident.info)
+        let chosenStock = stock("destination")
+        let controls = RollControls(labBalance: .warm)
+        let recipe = Recipe(frame: resident, byteCount: RecipeStore.byteCount(of: resident.url),
+                            stock: chosenStock, stockDigest: chosenStock.digest, roll: controls, own: FrameControls(),
+                            editRevision: 10, editLineage: "destination")
+        let writer = RecipeWriter()
+        _ = try await writer.commit(recipe: recipe, for: resident, library: library)
+        try #require(FrameFiles.move([incoming], into: destination) == [.moved(arrived.url)])
+
+        let reader = RecipeWriter()
+        let saved = try #require(try await reader.load(for: resident, library: library))
+        let unsaved = try await reader.load(for: arrived, library: library)
+        #expect(unsaved == nil)
+        let digest = try #require(saved.raw.sha256)
+        let identifier = try #require(FrameFiles.arrival(of: arrived.url, sha256: digest))
+        #expect(!FrameFiles.isIncoming(saved, for: resident))
+        for restored in [RestoredRoll(frames: [resident, arrived], recipes: [saved, unsaved]),
+                         RestoredRoll(frames: [resident, arrived], checked: RecipeStore.checked(for: [resident, arrived], library: library))] {
+            #expect(restored.stockID == chosenStock.id)
+            #expect(restored.controls == controls)
+            #expect(restored.overrides.isEmpty)
+        }
+
+        let departing = destination.appendingPathComponent(leaving)
+        try #require(FrameFiles.move([departing], into: onward) == [.moved(onward.appendingPathComponent(leaving))])
+        if departing == resident.url {
+            #expect(FrameFiles.arrival(of: arrived.url, sha256: digest) == identifier)
+        } else {
+            #expect(!files.fileExists(atPath: destination.appendingPathComponent(".argent-arrival-\(digest)").path))
+            #expect(!FrameFiles.isIncoming(saved, for: resident))
+        }
+    }
+
+    @Test func identicalArrivalsKeepTheirOwnIdentifiersWhenOneLeaves() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent("argent-move-\(UUID().uuidString)")
+        let source = root.appendingPathComponent("Source")
+        let destination = root.appendingPathComponent("Destination")
+        defer { try? files.removeItem(at: root) }
+        for folder in [source, destination] { try files.createDirectory(at: folder, withIntermediateDirectories: true) }
+        let first = try frame("A.ARW", in: source).url
+        let second = source.appendingPathComponent("B.ARW")
+        try files.copyItem(at: first, to: second)
+        let digest = try RecipeStore.sha256(of: first)
+        let original = try #require(SourceStamp.of(first))
+        let arrivedFirst = destination.appendingPathComponent(first.lastPathComponent)
+        let arrivedSecond = destination.appendingPathComponent(second.lastPathComponent)
+
+        try #require(FrameFiles.move([first], into: destination) == [.moved(arrivedFirst)])
+        let relocated = try #require(SourceStamp.of(arrivedFirst))
+        #expect(relocated.device == original.device)
+        #expect(relocated.inode == original.inode)
+        let firstIdentifier = try #require(FrameFiles.arrival(of: arrivedFirst, sha256: digest))
+        try #require(FrameFiles.move([second], into: destination) == [.moved(arrivedSecond)])
+        let secondIdentifier = try #require(FrameFiles.arrival(of: arrivedSecond, sha256: digest))
+        #expect(secondIdentifier != firstIdentifier)
+        #expect(FrameFiles.arrival(of: arrivedFirst, sha256: digest) == firstIdentifier)
+
+        try #require(FrameFiles.move([arrivedSecond], into: source) == [.moved(second)])
+        #expect(FrameFiles.arrival(of: arrivedSecond, sha256: digest) == nil)
+        #expect(FrameFiles.arrival(of: arrivedFirst, sha256: digest) == firstIdentifier)
+    }
+
+    @Test func aFailedMoveKeepsTheExistingArrivalRecord() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent("argent-move-\(UUID().uuidString)")
+        let source = root.appendingPathComponent("Source")
+        let destination = root.appendingPathComponent("Destination")
+        defer { try? files.removeItem(at: root) }
+        for folder in [source, destination] { try files.createDirectory(at: folder, withIntermediateDirectories: true) }
+        let first = try frame("A.ARW", in: source).url
+        let blocked = source.appendingPathComponent("B.ARW")
+        try files.copyItem(at: first, to: blocked)
+        let digest = try RecipeStore.sha256(of: first)
+        let arrived = destination.appendingPathComponent(first.lastPathComponent)
+        try #require(FrameFiles.move([first], into: destination) == [.moved(arrived)])
+        let identifier = try #require(FrameFiles.arrival(of: arrived, sha256: digest))
+        let record = destination.appendingPathComponent(".argent-arrival-\(digest)")
+        let before = try Data(contentsOf: record)
+
+        try files.setAttributes([.immutable: true], ofItemAtPath: blocked.path)
+        let outcomes = FrameFiles.move([blocked], into: destination)
+        try files.setAttributes([.immutable: false], ofItemAtPath: blocked.path)
+        guard case .failed = outcomes[0] else {
+            Issue.record("Expected the immutable RAW's move to fail")
+            return
+        }
+        #expect(files.fileExists(atPath: blocked.path))
+        #expect(!files.fileExists(atPath: destination.appendingPathComponent(blocked.lastPathComponent).path))
+        #expect(FrameFiles.arrival(of: arrived, sha256: digest) == identifier)
+        #expect((try? Data(contentsOf: record)) == before)
+    }
+
+    @Test func copyingARollRecoversItsArrivalsByName() async throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent("argent-move-\(UUID().uuidString)")
+        let source = root.appendingPathComponent("Source")
+        let destination = root.appendingPathComponent("Destination")
+        let copy = root.appendingPathComponent("Copy")
+        let library = root.appendingPathComponent("Recipes")
+        defer { try? files.removeItem(at: root) }
+        for folder in [source, destination] { try files.createDirectory(at: folder, withIntermediateDirectories: true) }
+        let first = try frame("A.ARW", in: source)
+        let second = source.appendingPathComponent("B\nCopy.ARW")
+        try files.copyItem(at: first.url, to: second)
+        let arrivedFirst = Frame(id: 0, url: destination.appendingPathComponent(first.url.lastPathComponent), info: first.info)
+        let arrivedSecond = destination.appendingPathComponent(second.lastPathComponent)
+        let digest = try RecipeStore.sha256(of: first.url)
+        try #require(FrameFiles.move([first.url], into: destination) == [.moved(arrivedFirst.url)])
+        let firstIdentifier = try #require(FrameFiles.arrival(of: arrivedFirst.url, sha256: digest))
+        let chosenStock = stock("destination")
+        let controls = RollControls(labBalance: .warm)
+        let recipe = Recipe(frame: arrivedFirst, byteCount: RecipeStore.byteCount(of: arrivedFirst.url),
+                            stock: chosenStock, stockDigest: chosenStock.digest, roll: controls, own: FrameControls(),
+                            editRevision: 10, editLineage: "destination")
+        let writer = RecipeWriter()
+        _ = try await writer.commit(recipe: recipe, for: arrivedFirst, library: library)
+        try #require(FrameFiles.move([second], into: destination) == [.moved(arrivedSecond)])
+        let secondIdentifier = try #require(FrameFiles.arrival(of: arrivedSecond, sha256: digest))
+
+        try files.copyItem(at: destination, to: copy)
+        let copiedFirst = Frame(id: 0, url: copy.appendingPathComponent(first.url.lastPathComponent), info: first.info)
+        let copiedSecond = copy.appendingPathComponent(second.lastPathComponent)
+        let firstInode = try #require(SourceStamp.of(arrivedFirst.url)?.inode)
+        let secondInode = try #require(SourceStamp.of(arrivedSecond)?.inode)
+        for raw in [copiedFirst.url, copiedSecond] {
+            let inode = try #require(SourceStamp.of(raw)?.inode)
+            try #require(inode != firstInode && inode != secondInode)
+        }
+        #expect(FrameFiles.arrival(of: copiedFirst.url, sha256: digest) == firstIdentifier)
+        #expect(FrameFiles.arrival(of: copiedSecond, sha256: digest) == secondIdentifier)
+        let restored = RestoredRoll(frames: [copiedFirst], checked: RecipeStore.checked(for: [copiedFirst], library: library))
+        #expect(restored.controls == controls)
+        #expect(restored.overrides.isEmpty)
     }
 
     @Test func aRecipeRecordsAnArrivalWithoutRequiringANewerVersion() throws {

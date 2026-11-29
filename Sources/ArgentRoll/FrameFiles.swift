@@ -59,14 +59,14 @@ public enum FrameFiles {
         let files = [raw] + companions(of: raw)
         let targets = files.map { folder.appendingPathComponent($0.lastPathComponent) }
         guard targets.allSatisfy({ !manager.fileExists(atPath: $0.path) }) else { return .nameTaken }
-        let sha256: String
+        let verified: SourceDigests.Verified
         do {
-            sha256 = try SourceDigests.shared.known(raw)?.sha256 ?? SourceDigests.shared.digest(of: raw).sha256
-            try relocate(raw, to: targets[0], arrival: (arrival, sha256))
+            verified = try SourceDigests.shared.digest(of: raw)
+            try relocate(raw, to: targets[0], arrival: (arrival, verified.sha256))
         } catch {
             return .failed(error.localizedDescription)
         }
-        try? manager.removeItem(at: arrivalFile(beside: raw, sha256: sha256))
+        try? removeArrival(beside: raw, verified: verified)
         var failures: [CompanionFailure] = []
         for (companion, target) in zip(files, targets).dropFirst() where manager.fileExists(atPath: companion.path) {
             do {
@@ -114,29 +114,50 @@ public enum FrameFiles {
     static let firstArrivalPrefix = "first-"
     private static let arrivalFilePrefix = ".argent-arrival-"
 
-    /// The roll records the arrival by the raw's bytes so its recipe can be restored after a rename.
-    /// A recipe without a digest uses the raw's name at arrival.
+    private struct Arrival: Codable, Equatable {
+        let identifier: String
+        let inode: UInt64
+        let name: String
+        let arrivedAt: Date
+    }
+
+    /// One digest record can describe several raws with identical bytes. The inode follows a raw through a rename,
+    /// and its name still identifies it if the roll is copied. A recipe without a digest searches the roll's records.
     static func arrival(of raw: URL, sha256: String?) -> String? {
         if let sha256 {
             guard sha256.count == 64, sha256.allSatisfy("0123456789abcdef".contains) else { return nil }
-            return arrivalRecord(at: arrivalFile(beside: raw, sha256: sha256))?.identifier
+            guard let entries = try? arrivals(at: arrivalFile(beside: raw, sha256: sha256)), !entries.isEmpty else { return nil }
+            return matchingArrival(in: entries, inode: SourceStamp.of(raw)?.inode, name: raw.lastPathComponent)?.identifier
         }
         let folder = raw.deletingLastPathComponent()
-        let keys: Set<URLResourceKey> = [.contentModificationDateKey]
-        guard let files = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: Array(keys)) else { return nil }
-        // A departed raw can leave the same name in an older record.
-        return files.filter { $0.lastPathComponent.hasPrefix(arrivalFilePrefix) }
-            .compactMap { file -> (identifier: String, date: Date)? in
-                guard let record = arrivalRecord(at: file), record.name == raw.lastPathComponent else { return nil }
-                let date = (try? file.resourceValues(forKeys: keys).contentModificationDate) ?? .distantPast
-                return (record.identifier, date)
-            }.max { $0.date < $1.date }?.identifier
+        guard let files = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) else { return nil }
+        let entries = files.filter { $0.lastPathComponent.hasPrefix(arrivalFilePrefix) }.flatMap { (try? arrivals(at: $0)) ?? [] }
+        return matchingArrival(in: entries, inode: nil, name: raw.lastPathComponent)?.identifier
     }
 
-    private static func arrivalRecord(at file: URL) -> (identifier: String, name: String)? {
-        guard let text = try? String(contentsOf: file, encoding: .utf8),
-              let newline = text.firstIndex(of: "\n"), newline != text.startIndex else { return nil }
-        return (String(text[..<newline]), String(text[text.index(after: newline)...]))
+    private static func matchingArrival(in entries: [Arrival], inode: UInt64?, name: String) -> Arrival? {
+        // A departed raw can leave the same name in an older record. Use the entry's date since other arrivals
+        // with the same bytes can change the record file's modification date.
+        entries.lazy.filter { $0.inode == inode }.max { $0.arrivedAt < $1.arrivedAt }
+            ?? entries.lazy.filter { $0.name == name }.max { $0.arrivedAt < $1.arrivedAt }
+    }
+
+    private static func arrivals(at file: URL) throws -> [Arrival] {
+        do {
+            return try JSONDecoder().decode([Arrival].self, from: Data(contentsOf: file))
+        } catch CocoaError.fileReadNoSuchFile {
+            return []
+        }
+    }
+
+    private static func writeArrivals(_ entries: [Arrival], to file: URL) throws {
+        if entries.isEmpty {
+            try FileManager.default.removeItem(at: file)
+        } else {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = .sortedKeys
+            try encoder.encode(entries).write(to: file, options: .atomic)
+        }
     }
 
     /// A recipe saved before this move is the frame's record, but its roll snapshot belongs to the source.
@@ -148,11 +169,24 @@ public enum FrameFiles {
         raw.deletingLastPathComponent().appendingPathComponent(arrivalFilePrefix + sha256)
     }
 
-    /// Replaces any stale record left when a raw was removed outside Argent.
-    private static func prepareArrival(_ arrival: (identifier: String, sha256: String), at target: URL) throws -> () -> Void {
+    /// The name is free, so replace any entry left under it, and keep entries for the other copies.
+    private static func prepareArrival(_ arrival: (identifier: String, sha256: String), from raw: URL, to target: URL) throws -> () -> Void {
+        guard let inode = SourceStamp.of(raw)?.inode else { throw CocoaError(.fileReadUnknown) }
+        let name = target.lastPathComponent
         let file = arrivalFile(beside: target, sha256: arrival.sha256)
-        try Data("\(arrival.identifier)\n\(target.lastPathComponent)".utf8).write(to: file, options: .atomic)
-        return { try? FileManager.default.removeItem(at: file) }
+        let previous = try arrivals(at: file)
+        var entries = previous.filter { $0.inode != inode && $0.name != name }
+        entries.append(Arrival(identifier: arrival.identifier, inode: inode, name: name, arrivedAt: Date()))
+        try writeArrivals(entries, to: file)
+        // If the raw cannot move, restore even the entries it would have replaced.
+        return { try? writeArrivals(previous, to: file) }
+    }
+
+    private static func removeArrival(beside raw: URL, verified: SourceDigests.Verified) throws {
+        let file = arrivalFile(beside: raw, sha256: verified.sha256)
+        let entries = try arrivals(at: file)
+        guard let departing = matchingArrival(in: entries, inode: verified.source.inode, name: raw.lastPathComponent) else { return }
+        try writeArrivals(entries.filter { $0 != departing }, to: file)
     }
 
     /// The user's Trash. A test may not use it, as it may not use Application Support: it gives its own.
@@ -170,7 +204,8 @@ public enum FrameFiles {
         let manager = FileManager.default
         let folder = target.deletingLastPathComponent()
         if let from = device(file), let to = device(folder), from == to {
-            let undoArrival = try arrival.map { try prepareArrival($0, at: target) }
+            // The inode of a same-volume rename is already known at the source name.
+            let undoArrival = try arrival.map { try prepareArrival($0, from: file, to: target) }
             do {
                 try manager.moveItem(at: file, to: target)
             } catch {
@@ -184,7 +219,8 @@ public enum FrameFiles {
         do {
             try manager.copyItem(at: file, to: partial)
             guard byteCount(partial) == byteCount(file) else { throw CocoaError(.fileWriteUnknown) }
-            undoArrival = try arrival.map { try prepareArrival($0, at: target) }
+            // The hidden copy now has the inode it will keep when published in this folder.
+            undoArrival = try arrival.map { try prepareArrival($0, from: partial, to: target) }
             try manager.moveItem(at: partial, to: target)
         } catch {
             undoArrival?()
