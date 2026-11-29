@@ -59,6 +59,8 @@ final class RemovalRuns {
         let token = UUID()
         let frame: URL
         let isRemake: Bool
+        /// A new removal keeps the lens settings at Return so a later lens edit cannot move the selection to other decode pixels.
+        let selectionLens: LensSettings?
         /// The selection as it was at Return, for a run with no patch to outline.
         var outline: RemoveCoverage?
         var task: Task<Void, Never>?

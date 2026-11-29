@@ -14,8 +14,8 @@ import SwiftUI
 ///
 /// - A run is not in the edit. Its removal enters the edit when its patch is in the store, so a save, a develop and an Undo never
 ///   meet an unfinished one, and Undo and Redo move between edits whose patches are all stored: neither runs the model.
-/// - A frame's runs go one after another, each planned when its turn comes, so its crop holds every removal made before it and
-///   none made after. A removal made again sees only the removals before it in the list.
+/// - A frame's runs go one after another. A new removal keeps the selection's lens settings from Return. Each run reads the
+///   earlier removals for its crop when its turn comes. A removal made again sees only the removals before it in the list.
 /// - Remove acts on the lead frame only, whatever else is selected.
 extension RollModel {
     // MARK: the steps
@@ -391,7 +391,8 @@ extension RollModel {
         let count = better ? RemovalJob.betterSteps : RemovalJob.defaultSteps
         let guidance = better ? RemovalJob.betterGuidance : RemovalJob.defaultGuidance
         let previous = removalRuns.last(on: frame.url), behind = !removalRuns.runs(on: frame.url).isEmpty
-        let run = RemovalRuns.Run(id: id, frame: frame.url, isRemake: isRemake, outline: outline)
+        let selectionLens = isRemake ? nil : lensSettings(for: frame)
+        let run = RemovalRuns.Run(id: id, frame: frame.url, isRemake: isRemake, selectionLens: selectionLens, outline: outline)
         removalRuns.begin(run)
         let caption = openingCaption(behindAnother: behind, steps: count)
         if isRemake {
@@ -410,7 +411,7 @@ extension RollModel {
         removalRuns.setTask(task, for: id)
     }
 
-    /// One run in its turn: planned from the edit as it is now, made, and put in the edit.
+    /// One run in its turn, made with the edit's earlier removals and then put in the edit.
     private func makeRemoval(_ run: RemovalRuns.Run, source: RemovalRequest.Source, steps count: Int, guidance: Float, better: Bool,
                              with steps: any RemovalSteps, generation: UUID) async {
         func isCurrent() -> Bool { generation == manualGeneration && removalRuns.isCurrent(run.id, run.token) }
@@ -425,7 +426,8 @@ extension RollModel {
         }
         setRemovalCaption(openingCaption(behindAnother: false, steps: count), for: run)
         let stamp = SourceStamp.of(frame.url)
-        let request = RemovalRequest(frame: frame, shown: lensSettings(for: frame), lens: earlier, source: source, steps: count, guidance: guidance,
+        let request = RemovalRequest(frame: frame, shown: run.selectionLens ?? lensSettings(for: frame), lens: earlier,
+                                     source: source, steps: count, guidance: guidance,
                                      seed: UInt64.random(in: 0...UInt64.max), faces: analysis(for: frame)?.faces ?? [])
         let patch: RemovalPatch
         do {
