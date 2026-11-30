@@ -220,9 +220,9 @@ final class MaskEditor {
     var selection: Selection? {
         didSet {
             guard selection != oldValue else { return }
-            // Another mask chosen while the brush paints one puts the brush down, as Lightroom's does: its strokes would go where
-            // the panel no longer shows.
-            if tool == .brush, !brush.isPainting, let model, let frame = model.shownFrame,
+            // Choosing another mask puts the brush down for the next press. A stroke under way keeps the target it
+            // took at its press, and the first stroke selects its new mask before the brush has a target.
+            if tool == .brush, let model, let frame = model.shownFrame,
                let target = brush.target(on: frame, model: model), selection?.mask != target.mask {
                 putDownTool()
             }
