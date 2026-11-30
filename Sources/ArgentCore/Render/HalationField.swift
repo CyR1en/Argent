@@ -85,6 +85,9 @@ public final class HalationField {
                                         knee: threshold * (exp2(Self.kneeStops / 2) - exp2(-Self.kneeStops / 2)),
                                         gain: gain, storageScale: storageScale)
         guard let sourceEncoder = commandBuffer.makeComputeCommandEncoder() else { throw GPUError.noEncoder }
+        // A field pixel reads every frame pixel its footprint touches, so a frame pixel on a footprint's edge is read by each
+        // field pixel that shares it: 2.8 times the scene evaluations of whole blocks at a preview's 1504 px and 1.3 times at
+        // 7008 px. On a masked preview's render that adds 0.35 ms of GPU time (M5 Pro).
         let source = scene.masks?.pipelines.halationSource ?? self.source
         sourceEncoder.setComputePipelineState(source)
         sourceEncoder.setTexture(frame.texture, index: 0)
