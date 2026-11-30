@@ -34,11 +34,12 @@ public struct ImportedFrameFingerprint: Sendable, Hashable, Codable {
                                         cameraModel: frameInfo?.model ?? "")
     }
 
-    /// Whether `other` describes the same raw photo: identical name and size, matching capture
-    /// timestamp presence/value, and compatible camera model when both record one.
+    /// Whether `other` describes the same raw photo: identical name and size, matching non-nil
+    /// capture timestamp, and compatible camera model when both record one. Undated raws are never
+    /// matched by metadata alone so fixed-size uncompressed raws cannot collide.
     public func matches(_ other: ImportedFrameFingerprint) -> Bool {
         guard fileName == other.fileName, byteSize == other.byteSize else { return false }
-        guard captureDateMs == other.captureDateMs else { return false }
+        guard let date = captureDateMs, date == other.captureDateMs else { return false }
         if !cameraModel.isEmpty, !other.cameraModel.isEmpty,
            cameraModel.caseInsensitiveCompare(other.cameraModel) != .orderedSame {
             return false

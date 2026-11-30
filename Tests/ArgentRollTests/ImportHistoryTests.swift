@@ -50,12 +50,15 @@ import Testing
                                                      captureDateMs: 1_763_120_000_123, cameraModel: "ILCE-7RM5")
         let missingDate = ImportedFrameFingerprint(fileName: "DSC04142.ARW", byteSize: 42_000_000,
                                                    captureDateMs: nil, cameraModel: "ILCE-7M4")
+        let otherMissingDate = ImportedFrameFingerprint(fileName: "DSC04142.ARW", byteSize: 42_000_000,
+                                                        captureDateMs: nil, cameraModel: "ILCE-7M4")
 
         #expect(base.matches(lowerName))
         #expect(!base.matches(rolloverDate))
         #expect(!base.matches(differentSize))
         #expect(!base.matches(differentBody))
         #expect(!base.matches(missingDate))
+        #expect(!missingDate.matches(otherMissingDate))
     }
 
     @Test func storePersistsUpdatesRenamesAndRemovesByRoll() throws {
