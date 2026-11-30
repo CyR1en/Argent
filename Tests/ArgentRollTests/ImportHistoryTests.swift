@@ -76,16 +76,21 @@ import Testing
             .init(fingerprint: fp1, sha256: "aaa", rollID: rollA, rollName: "2026-11-11"),
             .init(fingerprint: fp2, sha256: "bbb", rollID: rollB, rollName: "2026-11-12"),
         ])
-        #expect(store.count == 2)
+        let undated = ImportedFrameFingerprint(fileName: "DSC00009.ARW", byteSize: 500, captureDateMs: nil, cameraModel: "ILCE-7M4")
+        store.record([.init(fingerprint: undated, sha256: "ccc", rollID: rollB, rollName: "2026-11-12")])
+        store.record([.init(fingerprint: undated, sha256: "ccc", rollID: rollB, rollName: "2026-11-12")])
+        #expect(store.count == 3)
         #expect(store.match(fp1) == AlreadyImportedMatch(rollID: rollA, rollName: "2026-11-11", sha256: "aaa"))
         #expect(store.match(sha256: "bbb") == AlreadyImportedMatch(rollID: rollB, rollName: "2026-11-12", sha256: "bbb"))
+        #expect(store.match(sha256: "ccc") == AlreadyImportedMatch(rollID: rollB, rollName: "2026-11-12", sha256: "ccc"))
 
         store.renameRoll(id: rollA, to: "Kyoto")
         let reloaded = ImportHistoryStore(file: file)
         #expect(reloaded.match(fp1)?.rollName == "Kyoto")
 
-        reloaded.removeFrames(in: rollB, fileNames: ["DSC00002.ARW"])
+        reloaded.removeFrames(in: rollB, fileNames: ["DSC00002.ARW", "DSC00009.ARW"])
         #expect(reloaded.match(fp2) == nil)
+        #expect(reloaded.match(sha256: "ccc") == nil)
         #expect(reloaded.match(fp1)?.rollName == "Kyoto")
 
         reloaded.removeRoll(id: rollA)

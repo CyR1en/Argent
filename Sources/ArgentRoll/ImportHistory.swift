@@ -141,8 +141,11 @@ public final class ImportHistoryStore: @unchecked Sendable {
         lock.withLock {
             for incoming in newRecords {
                 let key = SizeNameKey(fileName: incoming.fingerprint.fileName, byteSize: incoming.fingerprint.byteSize)
-                if let existingIndex = bySizeName[key]?.first(where: {
-                    records[$0].rollID == incoming.rollID && records[$0].fingerprint.matches(incoming.fingerprint)
+                if let existingIndex = bySizeName[key]?.first(where: { idx in
+                    let existing = records[idx]
+                    guard existing.rollID == incoming.rollID else { return false }
+                    if let sha = incoming.sha256, !sha.isEmpty, existing.sha256 == sha { return true }
+                    return existing.fingerprint.matches(incoming.fingerprint)
                 }) {
                     records[existingIndex] = incoming
                 } else {
