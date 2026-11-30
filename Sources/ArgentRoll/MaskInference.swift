@@ -190,8 +190,8 @@ extension SmartMaskEngine {
 ///   Masks tab shows (about 0.4 s; plan section 11 rules out running at a frame's opening) and lets go of when it shows another.
 /// - **Coalesced**: a selection is keyed by its frame, the raw's stamp, the input scene and its kind (Background is Subject's).
 ///   After the scene is resolved off the caller's thread, a second ask with that key joins a run or gets the outcome from `kept`.
-/// - **Cancellable**: each asker holds a `Ticket`; when the last one goes the run stops between its steps. A Vision request or a
-///   model's inference cannot be stopped inside, so its result is dropped.
+/// - **Cancellable**: cancelling a `Ticket` ends that ask's wait for inference. When the last one goes the run stops between its
+///   steps. A Vision request or a model's inference cannot be stopped inside, so its result is dropped.
 /// - **Keyed by the source**: the result goes to the frame and the raw it was asked of, whatever frame is on screen by then.
 /// - **Memory** (plan section 4, rule 5): DA3 stays loaded while the Masks tab is open (`tabOpened`), and goes with the tab
 ///   (`tabClosed`), before a develop (`developWillStart`), and after any Sky click made while a develop runs. EoMT, S3OD and ViTMatte are loaded and let
@@ -236,10 +236,15 @@ public final class MaskInference: @unchecked Sendable {
         public let outcome: Task<SmartOutcome, Never>
     }
 
+    private struct Listener: Sendable {
+        let stage: @Sendable (SmartStage) -> Void
+        let outcome: AsyncStream<SmartOutcome>.Continuation
+    }
+
     private final class Run: @unchecked Sendable {
         let key: SceneKey
-        var tickets: [UUID: @Sendable (SmartStage) -> Void] = [:]
-        var task: Task<SmartOutcome, Never>?
+        var tickets: [UUID: Listener] = [:]
+        var task: Task<Void, Never>?
         var stage: SmartStage = .queued
         var isCancelled = false
         init(key: SceneKey) { self.key = key }
@@ -252,7 +257,7 @@ public final class MaskInference: @unchecked Sendable {
 
     private enum Resolution: Sendable {
         case kept(SmartOutcome)
-        case running(Task<SmartOutcome, Never>)
+        case running
     }
 
     public let engine: any SmartMaskEngine
@@ -304,8 +309,10 @@ public final class MaskInference: @unchecked Sendable {
         stage(.queued)
         let outcome = Task.detached(priority: .userInitiated) { [self] () -> SmartOutcome in
             await withTaskCancellationHandler {
+                let (outcomes, continuation) = AsyncStream<SmartOutcome>.makeStream(bufferingPolicy: .bufferingNewest(1))
+                let listener = Listener(stage: stage, outcome: continuation)
                 let resolved = await QueuedWork.run(on: sceneQueue) {
-                    self.resolve(ticket, frame: frame, sourceSHA256: sourceSHA256, lens: lens, stage: stage)
+                    self.resolve(ticket, frame: frame, sourceSHA256: sourceSHA256, lens: lens, listener: listener)
                 }
                 guard !Task.isCancelled else {
                     cancel(ticket)
@@ -313,13 +320,9 @@ public final class MaskInference: @unchecked Sendable {
                 }
                 switch resolved {
                 case .kept(let outcome)?: return outcome.as(kind)
-                case .running(let task)?:
-                    let outcome = await task.value
-                    let wanted = lock.withLock {
-                        guard case .running(let run)? = requests.removeValue(forKey: ticket.id) else { return false }
-                        return run.tickets.removeValue(forKey: ticket.id) != nil
-                    }
-                    return wanted ? outcome.as(kind) : .cancelled
+                case .running?:
+                    var iterator = outcomes.makeAsyncIterator()
+                    return (await iterator.next() ?? .cancelled).as(kind)
                 case nil: return .cancelled
                 }
             } onCancel: {
@@ -330,7 +333,7 @@ public final class MaskInference: @unchecked Sendable {
     }
 
     private func resolve(_ ticket: Ticket, frame: Frame, sourceSHA256: String, lens: LensSettings,
-                         stage: @escaping @Sendable (SmartStage) -> Void) -> Resolution? {
+                         listener: Listener) -> Resolution? {
         guard lock.withLock({ requests[ticket.id] != nil }) else { return nil }
         let scene = engine.pictureKey(of: frame, lens: lens).map(SceneKey.Scene.picture) ?? .lens(lens)
         let key = SceneKey(request: ticket.key, scene: scene)
@@ -341,48 +344,56 @@ public final class MaskInference: @unchecked Sendable {
                 requests[ticket.id] = nil
                 return (.kept(found), .finding)
             }
-            if let running = runs[key], let task = running.task {
-                running.tickets[ticket.id] = stage
+            if let running = runs[key] {
+                running.tickets[ticket.id] = listener
                 requests[ticket.id] = .running(running)
                 counts.joined += 1
-                return (.running(task), running.stage)
+                return (.running, running.stage)
             }
             let run = Run(key: key)
-            run.tickets[ticket.id] = stage
+            run.tickets[ticket.id] = listener
             requests[ticket.id] = .running(run)
             runs[key] = run
             counts.runs += 1
-            let task = Task.detached(priority: .userInitiated) { [self] in await perform(run, frame: frame, sourceSHA256: sourceSHA256, lens: lens) }
-            run.task = task
-            return (.running(task), .queued)
+            run.task = Task.detached(priority: .userInitiated) { [self] in
+                await perform(run, frame: frame, sourceSHA256: sourceSHA256, lens: lens)
+            }
+            return (.running, .queued)
         }
-        if first != .queued { stage(first) }
+        if first != .queued { listener.stage(first) }
         return resolved
     }
 
     /// Lets go of a ticket; the run stops once no ticket holds it.
     public func cancel(_ ticket: Ticket) {
-        let task: Task<SmartOutcome, Never>? = lock.withLock {
-            guard case .running(let run)? = requests.removeValue(forKey: ticket.id) else { return nil }
-            run.tickets[ticket.id] = nil
-            guard runs[run.key] === run, run.tickets.isEmpty else { return nil }
+        let (listener, task): (Listener?, Task<Void, Never>?) = lock.withLock {
+            guard case .running(let run)? = requests.removeValue(forKey: ticket.id) else { return (nil, nil) }
+            let listener = run.tickets.removeValue(forKey: ticket.id)
+            guard run.tickets.isEmpty else { return (listener, nil) }
             run.isCancelled = true
             runs[run.key] = nil
-            return run.task
+            return (listener, run.task)
         }
+        listener?.outcome.finish()
         task?.cancel()
     }
 
     /// Stops every run and forgets what was kept: another roll, or quitting.
     public func cancelAll() {
-        let (tasks, left): ([Task<SmartOutcome, Never>], Task<Void, Never>?) = lock.withLock {
+        let (tasks, listeners, left) = lock.withLock {
             let all = runs.values.compactMap(\.task)
-            for run in runs.values { run.isCancelled = true; run.tickets = [:] }
+            var listeners: [Listener] = []
+            for run in runs.values {
+                run.isCancelled = true
+                listeners.append(contentsOf: run.tickets.values)
+                run.tickets.removeAll()
+            }
             requests = [:]
             runs = [:]
             kept = []
-            return (all, leaveAhead())
+            return (all, listeners, leaveAhead())
         }
+        for listener in listeners { listener.outcome.finish() }
         for task in tasks { task.cancel() }
         left?.cancel()
     }
@@ -543,12 +554,13 @@ public final class MaskInference: @unchecked Sendable {
 
     // MARK: A run
 
-    private func perform(_ run: Run, frame: Frame, sourceSHA256: String, lens: LensSettings) async -> SmartOutcome {
+    private func perform(_ run: Run, frame: Frame, sourceSHA256: String, lens: LensSettings) async {
         let outcome = await QueuedWork.runStoppable(on: queue, priority: .high) { [self] stopped in
             withoutActuallyEscaping(stopped) { stopped in work(run, frame: frame, sourceSHA256: sourceSHA256, lens: lens, stopped: stopped) }
         } ?? .cancelled
-        lock.withLock {
-            guard runs[run.key] === run else { return }
+        // Claim the remaining tickets under the same lock as cancellation, then deliver their results outside it.
+        let listeners: [Listener] = lock.withLock {
+            guard runs[run.key] === run else { return [] }
             runs[run.key] = nil
             switch outcome {
             case .found, .nothingFound:
@@ -558,8 +570,15 @@ public final class MaskInference: @unchecked Sendable {
                 if kept.count > Self.keptOutcomes { kept.removeFirst(kept.count - Self.keptOutcomes) }
             case .failed, .cancelled: break
             }
+            for id in run.tickets.keys { requests[id] = nil }
+            let listeners = Array(run.tickets.values)
+            run.tickets.removeAll()
+            return listeners
         }
-        return outcome
+        for listener in listeners {
+            listener.outcome.yield(outcome)
+            listener.outcome.finish()
+        }
     }
 
     /// The run, on the queue's one thread: the picture, then a turn, then the engine.
@@ -568,7 +587,7 @@ public final class MaskInference: @unchecked Sendable {
         let tell: @Sendable (SmartStage) -> Void = { [self] stage in
             let observers: [@Sendable (SmartStage) -> Void] = lock.withLock {
                 run.stage = stage
-                return Array(run.tickets.values)
+                return run.tickets.values.map(\.stage)
             }
             for observer in observers { observer(stage) }
         }

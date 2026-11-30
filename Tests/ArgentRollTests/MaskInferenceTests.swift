@@ -1,5 +1,6 @@
 import ArgentCore
 import Foundation
+import Synchronization
 import Testing
 @testable import ArgentRoll
 
@@ -193,6 +194,46 @@ final class FakeSmartEngine: SmartMaskEngine, @unchecked Sendable {
         engine.holds = false
         guard case .found = await queue.ask(.sky, on: frame, sourceSHA256: "abc", lens: .default).outcome.value else { Issue.record("not found"); return }
         #expect(engine.finds == [.sky, .sky])
+    }
+
+    @Test(arguments: [false, true])
+    func cancellingAJoinedAskReturnsBeforeTheSharedInferenceFinishes(byTicket: Bool) async throws {
+        let (frame, folder) = try frame()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let engine = FakeSmartEngine(), queue = MaskInference(engine: engine, turns: DecodeTurns())
+        engine.holds = true
+        defer {
+            engine.lock.withLock { engine.holds = false }
+            engine.release()
+        }
+        let remaining = queue.ask(.subject, on: frame, sourceSHA256: "abc", lens: .default)
+        let startDeadline = ContinuousClock.now + .seconds(5)
+        while engine.heldCount == 0, ContinuousClock.now < startDeadline { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(engine.heldCount == 1)
+
+        let joined = queue.ask(.background, on: frame, sourceSHA256: "abc", lens: .default)
+        let joinDeadline = ContinuousClock.now + .seconds(5)
+        while queue.statistics.joined == 0, ContinuousClock.now < joinDeadline { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(queue.statistics.joined == 1)
+
+        let answer = Mutex<SmartOutcome?>(nil)
+        let observer = Task {
+            let outcome = await joined.outcome.value
+            answer.withLock { $0 = outcome }
+        }
+        if byTicket { queue.cancel(joined.ticket) } else { joined.outcome.cancel() }
+
+        let cancelDeadline = ContinuousClock.now + .seconds(5)
+        while answer.withLock({ $0 == nil }), ContinuousClock.now < cancelDeadline { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(answer.withLock { $0 } == .cancelled)
+        #expect(engine.heldCount == 1)
+        #expect(queue.isRunning(on: frame.url))
+
+        engine.release()
+        await observer.value
+        let maskFrame = try FakeSmartEngine.maskFrame()
+        #expect(await remaining.outcome.value == .found(FakeSmartEngine.seed(.subject), maskFrame))
+        #expect(engine.lock.withLock { engine.finds } == [.subject])
     }
 
     @Test func nothingFoundAndAFailureAreAnswersAndAFailureIsNotKept() async throws {
