@@ -77,11 +77,12 @@ public enum GrainModel {
     }
 
     /// The long side of the develop that a render `longSide` pixels long stands for: its long side over its
-    /// frame's scale (the decode's pixels per full-size pixel), rounded. A frame at full size or larger
-    /// stands for itself.
+    /// frame's scale (the decode's pixels per full-size pixel), rounded. A frame at full size or larger,
+    /// or with an unrepresentable develop size, stands for itself.
     public static func developLongSide(longSide: Int, scale: Float) -> Int {
-        guard scale > 0, scale < 1 else { return longSide }
-        return max(longSide, Int((Float(longSide) / scale).rounded()))
+        guard scale > 0, scale < 1,
+              let develop = Int(exactly: (Float(longSide) / scale).rounded()) else { return longSide }
+        return max(longSide, develop)
     }
 
     /// A develop's grain area-resized from `from` pixels to `to`, as a smaller picture draws it. For each of

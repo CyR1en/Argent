@@ -20,15 +20,21 @@ public struct SourceStamp: Sendable, Hashable, Codable {
     public var modified: Int64
     public var changed: Int64
 
-    init(_ info: stat, keepsChangeTime: Bool) {
+    init?(_ info: stat, keepsChangeTime: Bool) {
+        func nanoseconds(_ time: timespec) -> Int64? {
+            // At the minimum timestamp, the seconds alone are below Int64.min in nanoseconds.
+            Int64(exactly: Int128(time.tv_sec) * 1_000_000_000 + Int128(time.tv_nsec))
+        }
+        guard let modified = nanoseconds(info.st_mtimespec),
+              let changed = keepsChangeTime ? nanoseconds(info.st_ctimespec) : modified else { return nil }
         device = info.st_dev
         inode = info.st_ino
         size = info.st_size
-        modified = Int64(info.st_mtimespec.tv_sec) * 1_000_000_000 + Int64(info.st_mtimespec.tv_nsec)
-        changed = keepsChangeTime ? Int64(info.st_ctimespec.tv_sec) * 1_000_000_000 + Int64(info.st_ctimespec.tv_nsec) : modified
+        self.modified = modified
+        self.changed = changed
     }
 
-    /// The stamp of the regular file at `url` now; `nil` when there is none.
+    /// The stamp of the regular file at `url` now, if its times fit in signed 64-bit nanoseconds.
     public static func of(_ url: URL) -> SourceStamp? {
         var info = stat()
         guard stat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }

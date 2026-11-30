@@ -199,10 +199,17 @@ public enum KeeperCopy {
             }
             sha256 = digest
         }
-        let modified = timespec(tv_sec: Int(stamp.modified / 1_000_000_000), tv_nsec: Int(stamp.modified % 1_000_000_000))
+        let (seconds, nanoseconds) = stamp.modified.quotientAndRemainder(dividingBy: 1_000_000_000)
+        var modified = timespec(tv_sec: Int(seconds), tv_nsec: Int(nanoseconds))
+        // Keep the fraction nonnegative so Darwin cannot read it as UTIME_NOW or UTIME_OMIT.
+        if modified.tv_nsec < 0 {
+            modified.tv_sec -= 1
+            modified.tv_nsec += 1_000_000_000
+        }
         var times = [timespec(tv_sec: 0, tv_nsec: Int(UTIME_OMIT)), modified]
-        futimens(output, &times)
-        guard fsync(output) == 0 else { return .failed(.unwritable(lastError())) }
+        guard futimens(output, &times) == 0, fsync(output) == 0 else {
+            return .failed(.unwritable(lastError()))
+        }
 
         let readBack = open(partial.path, O_RDONLY)
         guard readBack >= 0 else { return .failed(.unwritable(lastError())) }
@@ -289,8 +296,10 @@ public enum KeeperCopy {
     private static func removeStalePartials(in folder: URL, of names: Set<String>) {
         guard let entries = try? FileManager.default.contentsOfDirectory(atPath: folder.path) else { return }
         for entry in entries where entry.hasPrefix(".") {
+            let nameStart = entry.index(after: entry.startIndex)
             guard let marker = entry.range(of: partialMarker, options: .backwards),
-                  names.contains(String(entry[entry.index(after: entry.startIndex)..<marker.lowerBound])),
+                  marker.lowerBound > nameStart,
+                  names.contains(String(entry[nameStart..<marker.lowerBound])),
                   entry[marker.upperBound...].count == partialTagLength,
                   entry[marker.upperBound...].allSatisfy("0123456789ABCDEF".contains) else { continue }
             let path = folder.appendingPathComponent(entry).path

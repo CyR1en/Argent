@@ -34,17 +34,23 @@ public struct FlagRecord: Sendable, Equatable, Codable {
             self.init(fileName: frame.url.lastPathComponent, byteCount: byteCount, captureDate: frame.info.captureDate)
         }
 
-        /// The capture time in milliseconds since 1970, as far as the camera writes it.
-        var captureMilliseconds: Int64? { captureDate.map { Int64(($0.timeIntervalSince1970 * 1000).rounded()) } }
+        /// The capture time in milliseconds since 1970, if the date fits that representation.
+        var captureMilliseconds: Int64? {
+            captureDate.flatMap { Int64(exactly: ($0.timeIntervalSince1970 * 1000).rounded()) }
+        }
+
+        fileprivate var hasValidCaptureDate: Bool { captureDate == nil || captureMilliseconds != nil }
 
         /// Whether `other` is the same raw: the same name and size, and the same capture time to the
         /// millisecond, or neither with one.
         public func matches(_ other: Entry) -> Bool {
-            fileName == other.fileName && byteCount == other.byteCount && captureMilliseconds == other.captureMilliseconds
+            guard fileName == other.fileName, byteCount == other.byteCount else { return false }
+            if let captureMilliseconds { return captureMilliseconds == other.captureMilliseconds }
+            return captureDate == nil && other.captureDate == nil
         }
     }
 
-    /// The record of `frames`, one entry a raw, in file name order.
+    /// The record of `frames` with valid or absent capture dates, one entry a raw, in file name order.
     public init(frames: [Entry]) {
         struct Identity: Hashable {
             let fileName: String
@@ -53,7 +59,7 @@ public struct FlagRecord: Sendable, Equatable, Codable {
         }
         var seen: Set<Identity> = []
         var kept: [Entry] = []
-        for entry in frames {
+        for entry in frames where entry.hasValidCaptureDate {
             let identity = Identity(fileName: entry.fileName, byteCount: entry.byteCount, captureMilliseconds: entry.captureMilliseconds)
             if seen.insert(identity).inserted { kept.append(entry) }
         }
@@ -125,7 +131,8 @@ public struct FlagStore: Sendable {
         guard let header = try? JSONDecoder().decode(Header.self, from: data), header.format == FlagRecord.formatName
         else { return .unreadable }
         guard header.version <= FlagRecord.currentVersion else { return .future(header.version) }
-        guard let record = try? JSONDecoder().decode(FlagRecord.self, from: data), record.version >= 1 else { return .unreadable }
+        guard let record = try? JSONDecoder().decode(FlagRecord.self, from: data), record.version >= 1,
+              record.frames.allSatisfy(\.hasValidCaptureDate) else { return .unreadable }
         return .record(record)
     }
 

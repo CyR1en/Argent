@@ -108,7 +108,10 @@ public final class LinearDiskCache: @unchecked Sendable {
               let header = try? JSONDecoder().decode(Header.self, from: data[offset..<offset + length])
         else { return nil }
         offset += length
-        guard header.width > 0, header.height > 0 else { return nil }
+        guard header.width > 0, header.height > 0, header.scale.isFinite, header.scale > 0 else { return nil }
+        // Grain reconstructs the develop's long side from a reduced frame's scale.
+        let longSide = max(header.width, header.height)
+        guard header.scale >= 1 || Int(exactly: (Float(longSide) / header.scale).rounded()) != nil else { return nil }
         let rowBytes = header.width.multipliedReportingOverflow(by: 8)
         let pixelBytes = rowBytes.partialValue.multipliedReportingOverflow(by: header.height)
         guard !rowBytes.overflow, !pixelBytes.overflow, data.count - offset == pixelBytes.partialValue,
