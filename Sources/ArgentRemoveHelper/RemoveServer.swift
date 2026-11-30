@@ -111,6 +111,7 @@ final class RemoveServer: @unchecked Sendable {
             }
             if lock.withLock({ state }) == .idle, refusal == nil, wish.word == RemovalFolder.Want.loaded.rawValue || !lock.withLock({ queue.isEmpty }) {
                 await load()
+                continue
             }
             if let refusal {
                 for name in lock.withLock({ () -> [String] in defer { queue = [] }; return queue }) { status(name, .failed, error: refusal) }
@@ -120,7 +121,8 @@ final class RemoveServer: @unchecked Sendable {
                     await run(next)
                     continue
                 }
-                await prepareAhead()
+                // Check for jobs and wishes that came during preparation before considering the idle deadline.
+                if await prepareAhead() { continue }
             }
             if options.idle > 0, -active.timeIntervalSinceNow > options.idle {
                 leave("nothing asked for \(Int(options.idle)) s: unloaded")
@@ -154,13 +156,17 @@ final class RemoveServer: @unchecked Sendable {
         say("loaded in \(Self.seconds(since: began))\(Self.footprint())")
     }
 
-    /// Compiles for the size `prepare.json` names, once for each writing of it.
-    private func prepareAhead() async {
+    /// Takes each new `prepare.json` once, compiling for the size it names if needed.
+    /// A valid announcement counts as activity even if the size is already warm.
+    private func prepareAhead() async -> Bool {
         let file = options.root.appendingPathComponent(RemovalFolder.prepareFile)
-        guard let identity = FileIdentity(file), identity != prepared else { return }
+        guard let identity = FileIdentity(file), identity != prepared else { return false }
         prepared = identity
         guard let data = try? Data(contentsOf: file), let size = try? JSONDecoder().decode(RemovalFolder.Prepare.self, from: data),
-              Self.isWorkingSize(size.width, size.height), await !model.isWarm(width: size.width, height: size.height) else { return }
+              Self.isWorkingSize(size.width, size.height) else { return false }
+        active = Date()
+        defer { active = Date() }
+        guard await !model.isWarm(width: size.width, height: size.height) else { return true }
         let started = Date()
         become(.preparing, 0)
         do {
@@ -170,6 +176,7 @@ final class RemoveServer: @unchecked Sendable {
         } catch {
             leave("compiling for \(size.width) x \(size.height) failed: \(Self.reason(error)); unloaded, for the model may not be whole")
         }
+        return true
     }
 
     // MARK: Running
@@ -224,7 +231,15 @@ final class RemoveServer: @unchecked Sendable {
                 try Self.place(try Pictures.png(drawn.attention, width: job.width, height: job.height, channels: 1),
                                at: folder.appendingPathComponent(RemovalFolder.attentionFile))
             } catch {
-                throw CancelledJob()  // the client took the folder away
+                if FileManager.default.fileExists(atPath: folder.appendingPathComponent(RemovalFolder.cancelFile).path)
+                    || !FileManager.default.fileExists(atPath: folder.path) {
+                    throw CancelledJob()
+                }
+                let why = Self.reason(error)
+                status(name, .failed, error: why)
+                say("\(name): \(size), could not write the result: \(why)")
+                become(.ready)
+                return
             }
             guard status(name, .done) else { throw CancelledJob() }
             let phases = [firstStep.map { "first step at \(String(format: "%.2f", $0.timeIntervalSince(began)))" },
