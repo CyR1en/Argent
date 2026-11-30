@@ -1328,7 +1328,6 @@ final class RollModel {
                 openDocuments(stock: stock, presets: presets)
             }
         }
-        isScanning = true
         message = nil
         let accessing = folder.startAccessingSecurityScopedResource()
         /// Whether this open is still the newest; when it is not, it gives back its access.
@@ -1339,6 +1338,13 @@ final class RollModel {
             }
             return true
         }
+        // A move may still be saving adjustments. Marking the scan active now would stop the move
+        // after the save, before any files reach their destination.
+        while let moving = frameMoveTask {
+            await moving.value
+            guard isCurrent() else { return }
+        }
+        isScanning = true
         let opened = await Task.detached(priority: .userInitiated) {
             let scanned = await RollScanner.scan(folder)
             var sources: [URL: SourceStamp] = [:]
@@ -1658,11 +1664,15 @@ final class RollModel {
     /// to open.
     var canOpenFrame: Bool { roll != nil && !isFrameOpen && frameMove == nil && (selectionFlag.isSelected || !shownFrames.isEmpty) }
 
-    /// Before the app quits: a develop stops after its frames in flight, and the roll's settled
-    /// decision and its flags are written, so the next open finds them.
+    /// Before the app quits, a develop stops after its frames in flight. A cancelled import
+    /// keeps its completed copies and removes its partial files before returning. The roll's
+    /// decision and flags are written so the next open finds them.
     func finishWritesForQuit() async {
         stopDevelop()
+        let importing = importTask
+        importing?.cancel()
         if let task = developTask { await task.value }
+        await importing?.value
         // Frames on their way out of the roll arrive first.
         if let task = frameMoveTask { await task.value }
         await decisionSave?.value
