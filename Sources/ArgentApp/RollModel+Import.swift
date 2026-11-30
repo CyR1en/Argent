@@ -527,17 +527,22 @@ extension RollModel {
             await shown.value
             let frames = await headers.frames
             let alreadyImported: [ImportFrame.ID: AlreadyImportedMatch]
-            if case .success(let cull) = result, !cull.frames.isEmpty {
+            if case .success(let cull) = result, !cull.frames.isEmpty, !Task.isCancelled {
                 let byPath = Dictionary(frames.map { (ImportReview.path(of: $0.url, on: card), $0) }) { first, _ in first }
                 let candidates = cull.frames.map { input in
                     ImportedFrameIndex.Candidate(id: input.path,
                                                  url: card.volume.appendingPathComponent(input.path),
                                                  info: byPath[input.path]?.info)
                 }
-                alreadyImported = await Task.detached(priority: .userInitiated) {
+                let lookup = Task.detached(priority: .userInitiated) {
                     ImportedFrameIndex.findMatches(for: candidates, history: history, libraryRolls: libraryRolls,
                                                    resolutionOptions: resolutionOptions, sourceRoot: card.volume)
-                }.value
+                }
+                alreadyImported = await withTaskCancellationHandler {
+                    await lookup.value
+                } onCancel: {
+                    lookup.cancel()
+                }
             } else {
                 alreadyImported = [:]
             }
