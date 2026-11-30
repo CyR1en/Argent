@@ -21,6 +21,37 @@ import Testing
         #expect(resolvedOnMain == false)
     }
 
+    @Test func cancellingAnOutcomeDropsPendingWorkBeforeAndDuringSceneLookup() async throws {
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let first = try raw(in: folder)
+        let next = try raw(in: folder, named: "DSC2.ARW")
+        let (started, signal) = AsyncStream<Void>.makeStream()
+        let release = DispatchSemaphore(value: 0)
+        let engine = try SceneSmartEngine(checkKeyThread: {
+            signal.yield(())
+            signal.finish()
+            _ = release.wait(timeout: .now() + 5)
+        })
+        let inference = MaskInference(engine: engine, turns: DecodeTurns())
+
+        let resolving = inference.ask(.person, on: first, sourceSHA256: "abc", lens: .default)
+        for await _ in started { break }
+        let queued = inference.ask(.person, on: next, sourceSHA256: "abc", lens: .default)
+        #expect(inference.isRunning(on: first.url))
+        #expect(inference.isRunning(on: next.url))
+
+        queued.outcome.cancel()
+        resolving.outcome.cancel()
+        #expect(!inference.isRunning(on: first.url))
+        release.signal()
+
+        #expect(await queued.outcome.value == .cancelled)
+        #expect(await resolving.outcome.value == .cancelled)
+        #expect(!inference.isRunning(on: next.url))
+        #expect(inference.statistics.runs == 0)
+    }
+
     @Test func aPersonMaskAfterRemoveMeasuresTheRepairedScene() async throws {
         let folder = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -74,8 +105,8 @@ import Testing
         #expect(inference.statistics.runs == 2 && inference.statistics.joined == 0)
     }
 
-    private func raw(in folder: URL) throws -> Frame {
-        let url = folder.appendingPathComponent("DSC1.ARW")
+    private func raw(in folder: URL, named name: String = "DSC1.ARW") throws -> Frame {
+        let url = folder.appendingPathComponent(name)
         try Data([1, 2, 3]).write(to: url)
         return Frame(id: 0, url: url, info: ARWFrameInfo())
     }

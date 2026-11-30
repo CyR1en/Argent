@@ -295,7 +295,7 @@ public final class MaskInference: @unchecked Sendable {
     // MARK: Asking
 
     /// Asks for `kind` on `frame`, whose raw is `sourceSHA256` as the caller verified it. `stage` is told where the run stands, at
-    /// once and as it moves, on no particular thread. The outcome is `.cancelled` if the ticket is cancelled first.
+    /// once and as it moves, on no particular thread. Cancelling the ticket or the outcome task lets go of the request.
     public func ask(_ kind: SmartKind, on frame: Frame, sourceSHA256: String, lens: LensSettings,
                     stage: @escaping @Sendable (SmartStage) -> Void = { _ in }) -> Asked {
         let key = Key(frame: frame.url, source: SourceStamp.of(frame.url), kind: kind == .background ? .subject : kind)
@@ -303,19 +303,27 @@ public final class MaskInference: @unchecked Sendable {
         lock.withLock { requests[ticket.id] = .pending(key) }
         stage(.queued)
         let outcome = Task.detached(priority: .userInitiated) { [self] () -> SmartOutcome in
-            let resolved = await QueuedWork.run(on: sceneQueue) {
-                self.resolve(ticket, frame: frame, sourceSHA256: sourceSHA256, lens: lens, stage: stage)
-            }
-            switch resolved {
-            case .kept(let outcome)?: return outcome.as(kind)
-            case .running(let task)?:
-                let outcome = await task.value
-                let wanted = lock.withLock {
-                    guard case .running(let run)? = requests.removeValue(forKey: ticket.id) else { return false }
-                    return run.tickets.removeValue(forKey: ticket.id) != nil
+            await withTaskCancellationHandler {
+                let resolved = await QueuedWork.run(on: sceneQueue) {
+                    self.resolve(ticket, frame: frame, sourceSHA256: sourceSHA256, lens: lens, stage: stage)
                 }
-                return wanted ? outcome.as(kind) : .cancelled
-            case nil: return .cancelled
+                guard !Task.isCancelled else {
+                    cancel(ticket)
+                    return .cancelled
+                }
+                switch resolved {
+                case .kept(let outcome)?: return outcome.as(kind)
+                case .running(let task)?:
+                    let outcome = await task.value
+                    let wanted = lock.withLock {
+                        guard case .running(let run)? = requests.removeValue(forKey: ticket.id) else { return false }
+                        return run.tickets.removeValue(forKey: ticket.id) != nil
+                    }
+                    return wanted ? outcome.as(kind) : .cancelled
+                case nil: return .cancelled
+                }
+            } onCancel: {
+                self.cancel(ticket)
             }
         }
         return Asked(ticket: ticket, outcome: outcome)
