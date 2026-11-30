@@ -102,6 +102,7 @@ public final class ImportHistoryStore: @unchecked Sendable {
 
     public let file: URL
     private let lock = NSLock()
+    private let ioLock = NSLock()
     private let canSave: Bool
     private var records: [Record]
     private var bySizeName: [SizeNameKey: [Int]] = [:]
@@ -136,7 +137,7 @@ public final class ImportHistoryStore: @unchecked Sendable {
     /// Adds or updates `newRecords` in the ledger and writes it atomically.
     public func record(_ newRecords: [Record]) {
         guard !newRecords.isEmpty else { return }
-        let snapshot: Contents? = lock.withLock {
+        lock.withLock {
             for incoming in newRecords {
                 let key = SizeNameKey(fileName: incoming.fingerprint.fileName, byteSize: incoming.fingerprint.byteSize)
                 if let existingIndex = bySizeName[key]?.first(where: {
@@ -148,35 +149,33 @@ public final class ImportHistoryStore: @unchecked Sendable {
                 }
             }
             rebuildIndexesLocked()
-            return canSave ? Contents(records: records) : nil
         }
-        if let snapshot { write(snapshot) }
+        persist()
     }
 
     /// Forgets all records belonging to `rollID` so a roll removed from the library can be re-imported.
     public func removeRoll(id rollID: UUID) {
-        let snapshot: Contents? = lock.withLock {
+        let changed: Bool = lock.withLock {
             let before = records.count
             records.removeAll { $0.rollID == rollID }
-            guard records.count != before else { return nil }
+            guard records.count != before else { return false }
             rebuildIndexesLocked()
-            return canSave ? Contents(records: records) : nil
+            return true
         }
-        if let snapshot { write(snapshot) }
+        if changed { persist() }
     }
 
     /// Keeps stored roll names in sync when a library roll is renamed.
     public func renameRoll(id rollID: UUID, to name: String) {
-        let snapshot: Contents? = lock.withLock {
-            var changed = false
+        let changed: Bool = lock.withLock {
+            var updated = false
             for index in records.indices where records[index].rollID == rollID && records[index].rollName != name {
                 records[index].rollName = name
-                changed = true
+                updated = true
             }
-            guard changed else { return nil }
-            return canSave ? Contents(records: records) : nil
+            return updated
         }
-        if let snapshot { write(snapshot) }
+        if changed { persist() }
     }
 
     /// Returns the most recent matching import record for `fingerprint`, if any.
@@ -216,6 +215,13 @@ public final class ImportHistoryStore: @unchecked Sendable {
             if let sha256 = record.sha256 {
                 bySHA256[sha256] = index
             }
+        }
+    }
+
+    private func persist() {
+        ioLock.withLock {
+            let snapshot: Contents? = lock.withLock { canSave ? Contents(records: records) : nil }
+            if let snapshot { write(snapshot) }
         }
     }
 
