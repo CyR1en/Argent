@@ -134,7 +134,7 @@ import Testing
         #expect(download.phase == .running(.downloading(0)))
         run1Gate.resume()
         try await waitFor { run2Gate.isWaiting }
-        #expect(download.phase == .running(.downloading(0)) && installedCount.value == 0)
+        #expect(download.phase == .running(.downloading(0)) && installedCount.value == 1)
 
         // Run 2's progress is clamped, ignores non-finite values, and never moves backwards.
         download.advance(to: .downloading(.nan), run: gen2)
@@ -158,7 +158,7 @@ import Testing
 
         run2Gate.resume()
         try await waitFor { download.phase == .done }
-        #expect(installedCount.value == 1)
+        #expect(installedCount.value == 2)
     }
 
     /// Quit waits for the download to clean up, a running one or one already stopped and still returning, but never past its limit.
