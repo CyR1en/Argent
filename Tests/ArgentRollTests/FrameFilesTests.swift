@@ -28,7 +28,10 @@ import Testing
             return url
         }
 
-        func names(in folder: URL) -> [String] { ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).sorted() }
+        /// The files in `folder`, but for a moved frame's hidden arrival record, which `MovedFrameRollChoicesTests` checks.
+        func names(in folder: URL) -> [String] {
+            ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).filter { !$0.hasPrefix(".argent-arrival-") }.sorted()
+        }
 
         /// A Trash of the test's own: the file under its name in `trash`.
         func trashing(_ file: URL) throws -> URL {

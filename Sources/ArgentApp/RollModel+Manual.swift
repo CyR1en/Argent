@@ -775,7 +775,12 @@ extension RollModel {
                 isApplyingRestoredChoices = true
                 applyRestoredRollStock(latest)
                 if let controls = latest.controls { self.controls = controls }
-                for (url, own) in latest.overrides { setRestoredFrameControls(own, url: url) }
+                for (frame, recipe) in zip(roll.frames, restored) where recipe != nil {
+                    // A local journal save can clear the overrides inferred from a stale incoming sidecar.
+                    let own = latest.overrides[frame.url] ?? FrameControls()
+                    guard own != (overrides[frame.url] ?? FrameControls()) else { continue }
+                    setRestoredFrameControls(own, url: frame.url)
+                }
                 isApplyingRestoredChoices = false
             }
             // On a locked card only the journal records a develop, so the sidecars the roll opened
@@ -829,8 +834,10 @@ extension RollModel {
             editRevision = max(editRevision, recipe.editRevision ?? 0)
             if let lineage = recipe.editLineage {
                 manualLineages[frame.url] = lineage
-                // A twin's record adds to the roll's lineage; the roll's other frames keep the roll's.
-                editLineage = RecipeWriter.rollLineage(lineage, of: frame)
+                // An arrival keeps its own journal, while new records use a lineage from this roll.
+                if !FrameFiles.isIncoming(recipe, for: frame) {
+                    editLineage = RecipeWriter.rollLineage(lineage, of: frame)
+                }
             }
             guard let verified = SourceDigests.shared.known(frame.url) else { return .loaded(nil) }
             manualReadySources[frame.url] = verified

@@ -365,6 +365,8 @@ public struct Recipe: Sendable, Equatable, Codable {
     public var editRevision: UInt64?
     public var editLineage: String?
     public var editDate: Date?
+    /// Which arrival this recipe was saved after, so its roll choices are local to that arrival.
+    var rollArrival: String?
 
     /// The recipe for `frame` through `stock` on a roll set to `roll`, measured as
     /// `analysis` and printed at `level` (the frame's own bounded level when not given),
@@ -409,6 +411,7 @@ public struct Recipe: Sendable, Equatable, Codable {
         self.editRevision = editRevision
         self.editLineage = editLineage ?? (sameSize ? previous?.editLineage : nil)
         editDate = sameSize ? previous?.editDate : nil
+        rollArrival = FrameFiles.arrival(of: frame.url, sha256: raw.sha256 ?? SourceDigests.shared.known(frame.url)?.sha256)
         develops = sameSize ? previous?.develops ?? [] : []
         version = requiredVersion
     }
@@ -931,9 +934,21 @@ public struct RestoredRoll: Sendable, Equatable {
     /// without the measurement of a raw that is not shown to be the one measured.
     public init(frames: [Frame], recipes: [Recipe?]) {
         let found = zip(frames, recipes).compactMap { frame, recipe in recipe.map { (frame, $0) } }
+        var incoming: [URL: String] = [:]
+        for (frame, recipe) in found {
+            if let arrival = FrameFiles.arrival(of: frame.url, sha256: recipe.raw.sha256), arrival != recipe.rollArrival {
+                incoming[frame.url] = arrival
+            }
+        }
+        let local = found.filter { incoming[$0.0.url] == nil }
+        // A first batch can give an empty roll its choices. Once any local recipe exists, every
+        // arrival's source snapshot is private to its frame, whatever revision the source reached.
+        let choices = local.isEmpty
+            ? found.filter { incoming[$0.0.url]?.hasPrefix(FrameFiles.firstArrivalPrefix) == true }
+            : local
         // Autosaved choices outrank export completion dates. Revisions are monotonic within
         // a roll session; edit dates break ties without export completion races.
-        let newest = found.max { a, b in
+        let newest = choices.max { a, b in
             if a.1.editRevision != nil || b.1.editRevision != nil {
                 let ar = a.1.editRevision ?? 0, br = b.1.editRevision ?? 0
                 if ar != br { return ar < br }
@@ -951,7 +966,10 @@ public struct RestoredRoll: Sendable, Equatable {
             }
         }
         controls = newest?.roll
-        overrides = Dictionary(found.filter { !$0.1.frame.isEmpty }.map { ($0.0.url, $0.1.frame) }, uniquingKeysWith: { a, _ in a })
+        overrides = Dictionary(found.compactMap { frame, recipe in
+            let own = incoming[frame.url] == nil ? recipe.frame : Self.arrivingControls(of: recipe)
+            return own.isEmpty ? nil : (frame.url, own)
+        }, uniquingKeysWith: { a, _ in a })
         // A freshly adjusted, never-exported frame can own the newest choices without
         // erasing the roll's previously used output folder.
         destination = found.compactMap { frame, recipe in recipe.develops.last { $0.belongs(to: frame) } }.max { $0.date < $1.date }
@@ -962,6 +980,17 @@ public struct RestoredRoll: Sendable, Equatable {
         analyses = Dictionary(found.compactMap { frame, recipe in
             recipe.analysis.flatMap { $0.isCurrent ? (frame.url, $0) : nil }
         }, uniquingKeysWith: { a, _ in a })
+    }
+
+    /// Pin the choices an arriving frame had followed in its source roll, alongside its own choices.
+    private static func arrivingControls(of recipe: Recipe) -> FrameControls {
+        var own = recipe.frame
+        own.stock = own.stock ?? recipe.stock.id
+        own.ratedAt = own.ratedAt ?? recipe.roll.ratedAt
+        own.labBalance = own.labBalance ?? recipe.roll.labBalance
+        own.monochromeFilter = own.monochromeFilter ?? recipe.roll.monochromeFilter ?? MonochromeFilter.none
+        own.paperGrade = own.paperGrade ?? recipe.roll.paperGrade ?? .normal
+        return own
     }
 }
 
