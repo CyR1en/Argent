@@ -987,10 +987,18 @@ final class RollModel {
     /// edit at each step, the Light tab and the inspector ran and laid out 30 times a second (J).
     struct PrintedLight: Equatable {
         let frame: URL
+        let source: SourceStamp
+        let session: UUID
         var values: ManualAdjustments
     }
 
-    private(set) var printedLight: PrintedLight?
+    /// A refused transfer can leave values buffered. The print uses them only for the same RAW and roll session.
+    var printedLight: PrintedLight? {
+        guard let bufferedLight, bufferedLight.session == manualGeneration,
+              bufferedLight.source == manualReadySources[bufferedLight.frame]?.source else { return nil }
+        return bufferedLight
+    }
+    private var bufferedLight: PrintedLight?
     /// The frame whose Light row's gesture is open, from `beginLightAdjusting` to `endLightAdjusting`.
     @ObservationIgnored private(set) var lightAdjusting: URL?
     /// Advances each time the model ends the Light row's gesture under the row, whose pointer may still be down: a reset or a paste
@@ -1007,6 +1015,7 @@ final class RollModel {
 
     /// A Light row's gesture began: one edit gesture, and one undo step, whose steps go to the print (`moveLight`).
     func beginLightAdjusting(for frame: Frame) {
+        guard !isScanning, !isQuitting else { return }
         beginManualGesture(for: frame)
         lightAdjusting = frame.url
     }
@@ -1016,14 +1025,15 @@ final class RollModel {
     /// automatic result on screen (`AutomaticBaseline`), which the rest of the gesture's steps then print from. Outside a
     /// gesture, to the edit.
     func moveLight(_ slider: ManualAdjustments.Slider, to value: Float, for frame: Frame) {
-        guard lightAdjusting == frame.url, let edit = manualEdits[frame.url] else {
+        guard lightAdjusting == frame.url, manualGestures[frame.url] != nil, let edit = manualEdits[frame.url] else {
             if let values = try? manualAdjustments(for: frame).setting(slider, to: value) { setManualAdjustments(values, for: frame) }
             return
         }
         let current = printedLight.flatMap { $0.frame == frame.url ? $0.values : nil } ?? edit.adjustments
-        guard canAdjust(frame), let values = try? current.setting(slider, to: value) else { return }
-        let moved = PrintedLight(frame: frame.url, values: values)
-        if printedLight != moved { printedLight = moved }
+        guard canAdjust(frame), let source = manualReadySources[frame.url]?.source,
+              let values = try? current.setting(slider, to: value) else { return }
+        let moved = PrintedLight(frame: frame.url, source: source, session: manualGeneration, values: values)
+        if bufferedLight != moved { bufferedLight = moved }
     }
 
     /// The Light row's gesture ended: the edit takes what the print took (`endManualGesture` writes it first), then the one step.
@@ -1052,13 +1062,17 @@ final class RollModel {
     }
 
     /// Writes what the print took of `frame`'s Light-tab values to the edit, Light's six and Presence's five over the edit as it is
-    /// now (a smart mask may have landed meanwhile), and lets the print go in the same turn, so the film on screen is the edit's and
-    /// no render starts for it. A gesture's end does this before its step, however the gesture ends; a cancelled gesture lets the
-    /// print go unwritten.
+    /// now (a smart mask may have landed meanwhile). Once the edit accepts the values, the print lets them go in the same turn so
+    /// no render starts for the handoff. A cancelled gesture lets the print go unwritten.
     func takePrintedLight(for frame: Frame, writing: Bool) {
-        guard let printed = printedLight, printed.frame == frame.url else { return }
-        if writing { setManualAdjustments(manualAdjustments(for: frame).setting(.sliders, from: printed.values), for: frame) }
-        printedLight = nil
+        if lightAdjusting == frame.url { lightAdjusting = nil }
+        guard bufferedLight?.frame == frame.url else { return }
+        if writing {
+            guard let printed = printedLight, let edit = manualEdits[frame.url],
+                  setManualAdjustments(edit.adjustments.setting(.sliders, from: printed.values), for: frame,
+                                       finishingLightGesture: true) else { return }
+        }
+        bufferedLight = nil
     }
 
     private func settings(for frame: Frame, stock: Int, manual: ManualEdit?) -> DevelopSettings {
