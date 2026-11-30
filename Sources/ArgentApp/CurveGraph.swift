@@ -68,6 +68,7 @@ struct CurveGraph: NSViewRepresentable {
         _ = Graphite.palette
         view.curve = curve; view.selectedPoint = selectedPoint; view.channel = channel; view.version = version
         view.pointMode = pointMode; view.histogram = histogram; view.litRegion = litRegion; view.isEnabled = isEnabled
+        view.readCurve = { curve }
         view.onChange = { curve = $0 }; view.onSelection = { selectedPoint = $0 }; view.onChannel = { channel = $0 }
         view.onEditingChanged = onEditingChanged
         view.shapeEntries = shapeMenu
@@ -83,6 +84,7 @@ struct CurveGraph: NSViewRepresentable {
         }
     }
     static func dismantleNSView(_ view: CurveGraphView, coordinator: ()) {
+        view.readCurve = nil
         view.onChange = nil; view.onSelection = nil; view.onChannel = nil; view.onEditingChanged = nil; view.shapeEntries = nil
     }
 }
@@ -108,6 +110,7 @@ final class CurveGraphView: NSView {
     /// The region whose slider the pointer is over, in Regions mode: its band is lit.
     var litRegion: CurveRegion?
     var isEnabled = true
+    var readCurve: (() -> ChannelCurve)?
     var onChange: ((ChannelCurve) -> Void)?
     var onSelection: ((Int) -> Void)?
     var onChannel: ((ToneCurves.Channel) -> Void)?
@@ -318,12 +321,17 @@ final class CurveGraphView: NSView {
         if popUpContextMenuForControlClick(event) { return }
         guard isEnabled, pointMode, let window else { return }
         let initial = convert(event.locationInWindow, from: nil)
+        onEditingChanged?(true); defer { onEditingChanged?(false); focusGraph() }
+        // The editor may have committed a pending number. Read the bound curve before hit testing,
+        // since SwiftUI can update the native view after this click.
+        if let updated = readCurve?(), updated != curve {
+            curve = updated
+            refresh()
+        }
         let nearby = point(near: initial)
         if event.clickCount == 2, let nearby {
-            onEditingChanged?(true); select(nearby); deleteSelected()
-            onEditingChanged?(false); focusGraph(); return
+            select(nearby); deleteSelected(); return
         }
-        onEditingChanged?(true); defer { onEditingChanged?(false); focusGraph() }
         window.makeFirstResponder(self)
         if let nearby { select(nearby) }
         else {
