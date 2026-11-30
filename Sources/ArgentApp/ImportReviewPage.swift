@@ -545,6 +545,9 @@ struct ImportPanel: View {
                         .padding(.top, 14)
                         .padding(.bottom, 18)
                     SectionDivider()
+                    VStack(alignment: .leading, spacing: 0) { duplicates }
+                        .padding(.vertical, 18)
+                    SectionDivider()
                     VStack(alignment: .leading, spacing: 0) { cull }
                         .padding(.vertical, 18)
                 }
@@ -568,7 +571,7 @@ struct ImportPanel: View {
     // MARK: The roll
 
     @ViewBuilder private var rollRows: some View {
-        let defaultName = ImportReview.defaultName(firstCapture: review.firstCaptureDate)
+        let defaultName = ImportReview.defaultName(firstCapture: review.firstKeptCaptureDate ?? review.firstCaptureDate)
         label("Name")
         TextField(defaultName, text: Binding(get: { review.name }, set: { name in model.reviewImport { $0.name = name } }))
             .textFieldStyle(.roundedBorder)
@@ -622,6 +625,34 @@ struct ImportPanel: View {
         case .pictures: "~/Pictures/Argent"
         case .folder(let folder): DevelopStatusText.abbreviated(folder)
         }
+    }
+
+    // MARK: Already imported
+
+    @ViewBuilder private var duplicates: some View {
+        let settings = model.importSettings
+        let count = review.alreadyImportedCount
+        HStack {
+            Text("Already imported")
+                .font(Graphite.Typeface.sectionTitle)
+                .accessibilityAddTraits(.isHeader)
+            Spacer()
+            Toggle("Skip already imported",
+                   isOn: Binding(get: { settings.skipsAlreadyImported },
+                                 set: { model.importSettings.skipsAlreadyImported = $0 }))
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .labelsHidden()
+                .help(settings.skipsAlreadyImported ? "Include frames already in your library"
+                      : "Skip frames already in your library")
+        }
+        Text(count == 0
+             ? "Skips frames already in your library. None found here."
+             : "\(RollModel.framesText(count)) already in your library. You can still move any frame by hand.")
+            .font(Graphite.Typeface.small.monospacedDigit())
+            .foregroundStyle(Graphite.secondaryText)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.top, 6)
     }
 
     // MARK: Cull

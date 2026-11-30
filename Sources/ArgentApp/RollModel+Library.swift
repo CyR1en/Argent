@@ -303,6 +303,7 @@ extension RollModel {
         renamingRoll = nil
         guard !trimmed.isEmpty else { return }
         bookmarks.updateRoll(id: id) { $0.name = trimmed }
+        importHistory.renameRoll(id: id, to: trimmed)
         library = bookmarks.rolls
         if openLibraryRoll?.id == id {
             let suggested = developRollName
@@ -317,6 +318,7 @@ extension RollModel {
         guard let entry = bookmarks.roll(id: id) else { return }
         bookmarks.removeRoll(id: id)
         bookmarks.removeRecent(path: entry.path)
+        importHistory.removeRoll(id: id)
         invalidateLibraryCovers(id)
         unavailableRolls.remove(id)
         library = bookmarks.rolls

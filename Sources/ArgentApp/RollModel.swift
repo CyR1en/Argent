@@ -506,6 +506,7 @@ final class RollModel {
     /// File > Open Recent, most recent first.
     var recents: [BookmarkStore.Recent] = []
     @ObservationIgnored let bookmarks: BookmarkStore
+    @ObservationIgnored let importHistory: ImportHistoryStore
     /// The Rolls page's rolls, as `bookmarks` keeps them (RollModel+Library).
     var library: [BookmarkStore.LibraryRoll] = []
     /// Each library roll's covers, by its id, once read; a roll with none has an empty list.
@@ -542,7 +543,8 @@ final class RollModel {
     /// own, outside Application Support. `previewCache` keeps the sheet's decodes on disk and
     /// `digestsFile` the raws' SHA-256, both in Caches; tests give a folder of their own and no file,
     /// as `SourceDigests.shared` is the whole process's and a test's file would be every test's.
-    init(bookmarks: BookmarkStore = BookmarkStore(), stocksDirectory: URL? = nil,
+    init(bookmarks: BookmarkStore = BookmarkStore(), importHistory: ImportHistoryStore? = nil,
+         stocksDirectory: URL? = nil,
          userStocksDirectory: URL? = nil, decisions: AutoDecisionStore = AutoDecisionStore(),
          flagStore: FlagStore = FlagStore(), recipeLibrary: URL = RecipeStore.defaultLibrary,
          previewCache: URL = LinearDiskCache.defaultFolder, digestsFile: URL? = SourceDigests.defaultFile,
@@ -550,6 +552,11 @@ final class RollModel {
          presetStore: PresetStore = PresetStore(folder: PresetStore.defaultFolder),
          onboarding: OnboardingController = OnboardingController()) {
         self.bookmarks = bookmarks
+        self.importHistory = importHistory ?? ImportHistoryStore(
+            file: ProcessInfo.isRunningTests
+                ? bookmarks.file.deletingLastPathComponent().appendingPathComponent("ImportHistory.json")
+                : ImportHistoryStore.defaultFile
+        )
         self.onboarding = onboarding
         coverStore = RollCoverStore(folder: previewCache.deletingLastPathComponent().appendingPathComponent("Roll Covers", isDirectory: true))
         self.decisions = decisions

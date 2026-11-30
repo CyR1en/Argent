@@ -129,14 +129,20 @@ struct ImportCell: View {
     }
 
     static func helpText(_ inputs: ImportCellInputs) -> String {
-        inputs.isKept ? "To import. Click to leave it \(inputs.leftPlace)."
-            : "\(inputs.badge?.text ?? "Left \(inputs.leftPlace)"). Click to import it."
+        if inputs.isKept { return "To import. Click to leave it \(inputs.leftPlace)." }
+        if case .alreadyImported(let roll) = inputs.badge {
+            if let roll, !roll.isEmpty { return "Already imported in \(roll). Click to import it again." }
+            return "Already imported. Click to import it again."
+        }
+        return "\(inputs.badge?.text ?? "Left \(inputs.leftPlace)"). Click to import it."
     }
 
     static func accessibilityText(_ inputs: ImportCellInputs) -> String {
         var parts = [inputs.frame.name, inputs.isKept ? "to import" : "left \(inputs.leftPlace)"]
         switch inputs.badge {
         case .changedToImport, .changedToLeft: parts.append("changed")
+        case .alreadyImported(let roll):
+            parts.append(roll.flatMap { $0.isEmpty ? nil : "already imported in \($0)" } ?? "already imported")
         case .reason(let reason): parts.append(ImportBadge.reason(reason).text)
         case nil: break
         }

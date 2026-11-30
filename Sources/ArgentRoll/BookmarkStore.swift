@@ -83,6 +83,7 @@ public final class BookmarkStore {
     public let file: URL
     private let creation: URL.BookmarkCreationOptions
     private let resolution: URL.BookmarkResolutionOptions
+    public var bookmarkResolutionOptions: URL.BookmarkResolutionOptions { resolution }
     private let canSave: Bool
     private var contents: Contents
 

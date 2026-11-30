@@ -968,6 +968,84 @@ import Testing
         return states
     }
 
+    @Test func alreadyImportedFramesAreSkippedWithBadgeTooltipAndCanBeOverriddenOrToggled() {
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        let inputs = [
+            CullInput(path: "DSC1.ARW", captureDate: start,
+                      scores: PreviewScores(faceQuality: 0.5, aesthetics: -0.1, featurePrint: [1, 0])),
+            CullInput(path: "DSC2.ARW", captureDate: start.addingTimeInterval(10),
+                      scores: PreviewScores(faceQuality: 0.5, aesthetics: 0.5, featurePrint: [0, 1])),
+        ]
+        let card = Card(volume: URL(fileURLWithPath: "/Volumes/Untitled"), name: "Untitled", rawCount: 2)
+        let match = AlreadyImportedMatch(rollID: UUID(), rollName: "Kyoto", sha256: "abc")
+        var review = ImportReview(card: card, frames: inputs, headers: [], settings: CullSettings(),
+                                  alreadyImported: ["DSC1.ARW": match, "DSC2.ARW": match],
+                                  skipsAlreadyImported: true)
+
+        #expect(review.alreadyImportedCount == 2)
+        #expect(review.importCount == 0 && !review.canCopy)
+        #expect(review.badge("DSC1.ARW") == .alreadyImported(roll: "Kyoto"))
+        #expect(review.badge("DSC2.ARW") == .alreadyImported(roll: "Kyoto"))
+        #expect(Self.cellInputs("DSC2.ARW", in: review).map(ImportCell.helpText)
+                == "Already imported in Kyoto. Click to import it again.")
+        #expect(Self.cellText("DSC2.ARW", in: review) == "DSC2, left on the card, already imported in Kyoto")
+
+        // Manual override brings one back to import.
+        review.toggle("DSC2.ARW")
+        #expect(review.isKept("DSC2.ARW") && review.isChanged("DSC2.ARW") && review.badge("DSC2.ARW") == .changedToImport)
+        #expect(review.importCount == 1 && review.canCopy)
+
+        // Turning off skip-already-imported restores non-culled frames and shows cull reason on culled ones.
+        review.setSkipsAlreadyImported(false)
+        #expect(!review.isKept("DSC1.ARW") && review.badge("DSC1.ARW") == .reason(.failed))
+        #expect(review.isKept("DSC2.ARW") && !review.isChanged("DSC2.ARW") && review.badge("DSC2.ARW") == nil)
+    }
+
+    @Test func defaultNameUsesFirstKeptCaptureDateWhenOlderFramesAreAlreadyImported() {
+        let older = Date(timeIntervalSince1970: 1_800_000_000) // 2027-01-15
+        let newer = older.addingTimeInterval(3 * 86_400)      // 2027-01-18
+        let inputs = [
+            CullInput(path: "DSC1.ARW", captureDate: older, scores: PreviewScores(faceQuality: 0.5, aesthetics: 0.5, featurePrint: [1, 0])),
+            CullInput(path: "DSC2.ARW", captureDate: newer, scores: PreviewScores(faceQuality: 0.5, aesthetics: 0.5, featurePrint: [0, 1])),
+        ]
+        let card = Card(volume: URL(fileURLWithPath: "/Volumes/Untitled"), name: "Untitled", rawCount: 2)
+        let match = AlreadyImportedMatch(rollID: UUID(), rollName: "2027-01-15", sha256: nil)
+        let review = ImportReview(card: card, frames: inputs, headers: [], settings: CullSettings(),
+                                  alreadyImported: ["DSC1.ARW": match], skipsAlreadyImported: true)
+        #expect(review.name == "2027-01-18" && review.folderName == "2027-01-18")
+    }
+
+    @Test func importedFramesAreRecordedAndSkippedOnRescanUntilRollIsRemoved() async throws {
+        try await Self.withCopy(frames: 3) { model, card, _ in
+            model.importSettings.isCulling = false
+            model.importSettings.skipsAlreadyImported = true
+            model.startImport(card)
+            await model.importTask?.value
+            #expect(model.importSession.review?.importCount == 3)
+
+            model.startCopy()
+            await model.importTask?.value
+            #expect(model.importSession == .idle)
+            #expect(model.importHistory.count == 3)
+            let entry = try #require(model.library.first)
+
+            // Re-scanning the same card flags all 3 frames as already imported.
+            model.startImport(card)
+            await model.importTask?.value
+            let second = try #require(model.importSession.review)
+            #expect(second.alreadyImportedCount == 3 && second.importCount == 0 && !second.canCopy)
+            model.closeImport()
+
+            // Removing the roll from the library clears its history and lets the card import again.
+            model.removeLibraryRoll(id: entry.id)
+            #expect(model.importHistory.count == 0)
+            model.startImport(card)
+            await model.importTask?.value
+            let third = try #require(model.importSession.review)
+            #expect(third.alreadyImportedCount == 0 && third.importCount == 3)
+        }
+    }
+
     private static func copied(atLeast count: Int, by model: RollModel) async {
         let limit = ContinuousClock.now + .seconds(60)
         while ContinuousClock.now < limit {
