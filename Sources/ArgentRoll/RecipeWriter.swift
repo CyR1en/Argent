@@ -459,7 +459,8 @@ public actor RecipeWriter {
     }
 
     /// All calls for `library` before this actor barrier have either persisted or remain here for
-    /// retry. Another library's writes are left as they are: they are another model's to flush, and a
+    /// retry. Writes whose raws are missing wait here until those raws return.
+    /// Another library's writes are left as they are: they are another model's to flush, and a
     /// failure of theirs is not this one's. Returns the recipes it persisted, by their raws, so a
     /// failure they leave behind can be cleared.
     @discardableResult
@@ -470,7 +471,13 @@ public actor RecipeWriter {
         let writes = pending.filter { $0.value.library.canonicalPath == library }
         var persisted: [URL: Recipe] = [:]
         for (id, write) in writes {
-            let verified = try digests.digest(of: write.frame.url)
+            guard !SourceStamp.isMissing(write.frame.url) else { continue }
+            let verified: SourceDigests.Verified
+            do {
+                verified = try digests.digest(of: write.frame.url)
+            } catch where SourceStamp.isMissing(write.frame.url) {
+                continue
+            }
             guard verified.sha256 == write.recipe.raw.sha256 else {
                 // A receipt of bytes the raw no longer has goes with them, as a save of the frame would replace it.
                 if write.isReceipt { pending.removeValue(forKey: id); continue }
@@ -481,6 +488,25 @@ public actor RecipeWriter {
             persisted[write.frame.url] = write.recipe
         }
         return persisted
+    }
+
+    /// Whether a pending edit still needs saving after a flush, including edits from a roll no longer open.
+    /// A failed repeat of a save, or a failure after the journal was written, leaves the adjustments durable.
+    public func hasUnsavedAdjustments(library: URL) -> Bool {
+        let path = library.canonicalPath
+        for write in pending.values where !write.isReceipt && write.library.canonicalPath == path {
+            let recipe = write.recipe
+            guard let sha = recipe.raw.sha256, let lineage = recipe.editLineage else { return true }
+            let journal = Self.journalURL(sha256: sha, lineage: lineage, library: write.library)
+            let saved = (try? readFile(journal)) ?? (try? readFile(RecipeStore.besideRaw(write.frame.url)))
+            guard let saved, saved.raw.sha256 == sha, saved.editLineage == nil || saved.editLineage == lineage else { return true }
+            if saved.manual != recipe.manual || saved.heldManual != recipe.heldManual || saved.frame != recipe.frame
+                || saved.roll != recipe.roll || saved.stock.id != recipe.stock.id
+                || (saved.rollStock ?? saved.stock.id) != (recipe.rollStock ?? recipe.stock.id) {
+                return true
+            }
+        }
+        return false
     }
 
     /// An explicit Open Without Saving discards only retry state for these frames.

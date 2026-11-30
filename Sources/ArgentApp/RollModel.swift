@@ -81,7 +81,15 @@ final class RollModel {
     @ObservationIgnored private var isReindexingStocks = false
     /// The roll's Rated at and Lab balance: box speed and Auto for a new roll, as its recipes
     /// left them for a roll developed before.
-    var controls = RollControls() { didSet { settingsChanged() } }
+    var controls: RollControls {
+        get { rollControls }
+        set {
+            // The roll on screen is still being saved before the switch. Its restoration can finish.
+            guard opening == nil || roll == nil || isApplyingRestoredChoices else { return }
+            rollControls = newValue
+            settingsChanged()
+        }
+    }
     /// Each frame's auto-development measurement, keyed by file, as it arrives from its sheet
     /// decode; a frame's settings include it.
     private(set) var analyses: [URL: ExposureAnalysis] = [:] { didSet { refreshAims() } }
@@ -182,6 +190,7 @@ final class RollModel {
     var manualSaveMessage: String?
     var manualSaveFailed = false
     var manualSaveFailures: [URL: ManualSaveFailure] = [:]
+    private var rollControls = RollControls()
     var isComparingAuto = false
     var isAutoComparisonReady = false
     /// Lightroom's clipping view over the frame view's film, while Option is held as a Light slider
@@ -632,6 +641,7 @@ final class RollModel {
         if let frame = shownFrame {
             setStock(index, for: frame)
         } else {
+            guard opening == nil || roll == nil else { return }
             missingRollStockID = nil
             missingRollStockName = nil
             stockIndex = index
@@ -1227,6 +1237,7 @@ final class RollModel {
         self.roll = Roll(folder: roll.folder, frames: frames, unreadable: roll.unreadable)
         sourceVersions = versions
         seenSources = seen
+        clearMissingSourceSaveFailures()
         refreshFlags(changed)
         analyses = kept
         // Removing files from a settled roll preserves the surviving prints. Replacements,
@@ -1685,33 +1696,43 @@ final class RollModel {
 
     /// Before the app quits, after `finishWritesForQuit`: saves the adjustments not saved yet, asking what
     /// to do while they cannot be (`askAboutUnsavedAdjustments`). Retry saves them again, Keep Open keeps
-    /// the app and its roll open, and Quit Without Saving quits without them. Then, since a frame a mask's
+    /// the app and its roll open, and Quit Without Saving quits without them. A pending save for a
+    /// missing RAW needs this check even after its roll closes. Then, since a frame a mask's
     /// missing seed holds back cannot be saved by any retry and its edit would end with the app, asks once
     /// more (`askAboutUnsavableAdjustments`): Cancel keeps the app open, Quit Anyway quits without them. An
     /// edit is never lost without being asked. Whether the app may quit.
     func saveAdjustmentsForQuit() async -> Bool {
         while true {
+            let error: any Error
             do {
                 try await flushManualSaves()
-                guard !maskSeedUnsaved.isEmpty else { return true }
-                switch askAboutUnsavableAdjustments(UnsavableAdjustments(frames: maskSeedUnsaved.count, proceed: "Quit Anyway",
-                                                                         removals: isUnsavedForMissingPatches)) {
-                case .proceed: return true
-                case .cancel:
-                    isQuitting = false
-                    return false
+                let revision = editRevision
+                let hasUnsaved = await RecipeWriter.shared.hasUnsavedAdjustments(library: recipeLibrary)
+                guard revision == editRevision, manualGestures.isEmpty else { continue }
+                if hasUnsaved {
+                    error = ManualSaveError.missingSource
+                } else {
+                    guard !maskSeedUnsaved.isEmpty else { return true }
+                    switch askAboutUnsavableAdjustments(UnsavableAdjustments(frames: maskSeedUnsaved.count, proceed: "Quit Anyway",
+                                                                             removals: isUnsavedForMissingPatches)) {
+                    case .proceed: return true
+                    case .cancel:
+                        isQuitting = false
+                        return false
+                    }
                 }
-            } catch {
-                manualSaveMessage = "Could not save adjustments: \(error.localizedDescription)"
+            } catch let failure {
+                error = failure
+                manualSaveMessage = "Could not save adjustments: \(failure.localizedDescription)"
                 manualSaveFailed = true
-                switch askAboutUnsavedAdjustments(UnsavedAdjustments(error: error, keep: "Keep Open",
-                                                                     discard: "Quit Without Saving")) {
-                case .retry: retryManualSave()
-                case .discard: return true
-                case .keep:
-                    isQuitting = false
-                    return false
-                }
+            }
+            switch askAboutUnsavedAdjustments(UnsavedAdjustments(error: error, keep: "Keep Open",
+                                                                 discard: "Quit Without Saving")) {
+            case .retry: retryManualSave()
+            case .discard: return true
+            case .keep:
+                isQuitting = false
+                return false
             }
         }
     }

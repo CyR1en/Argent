@@ -550,8 +550,8 @@ extension RollModel {
 
     func saveManualChoices() {
         guard !isScanning, manualRestoreTask == nil, let roll else { return }
-        // New untouched rolls do not need sidecars. Once a recipe exists, choices and resets
-        // are durable without requiring a Develop, including roll-level changes.
+        // Save roll choices through frames that already need a recipe. A first save on an
+        // untouched copy of a missing raw can overwrite the missing raw's journal.
         for frame in roll.frames where savesWithChoices(frame.url) { saveManualFrame(frame) }
     }
 
@@ -565,8 +565,8 @@ extension RollModel {
 
     func saveManualFrame(_ frame: Frame) {
         // A frame whose files are on their way out of the roll was saved before they went (`RollModel+Frames`); a save
-        // now would leave a recipe beside a raw that is no longer there.
-        guard let stock = stock(for: frame), !movingFrames.contains(frame.url) else { return }
+        // now would leave a recipe beside a raw that is no longer there. A raw removed outside the app also keeps its last save.
+        guard let stock = stock(for: frame), !movingFrames.contains(frame.url), !SourceStamp.isMissing(frame.url) else { return }
         editRevision &+= 1
         let lineage = manualRecipes[frame.url]?.editLineage ?? manualLineages[frame.url] ?? editLineage
         let revision = editRevision, generation = manualGeneration
@@ -645,6 +645,12 @@ extension RollModel {
                 else if revision == editRevision { manualSaveMessage = nil }
             } catch {
                 guard generation == manualGeneration else { return }
+                // The raw can disappear after its save is queued. Keep the last recipe and let other frames save.
+                if SourceStamp.isMissing(frame.url) {
+                    clearMissingSourceSaveFailures()
+                    if revision == editRevision { manualSaveMessage = manualSaveFailures.values.first?.message }
+                    return
+                }
                 manualSaveFailed = true
                 let failure = "Could not save adjustments: \(error.localizedDescription)"
                 manualSaveFailures[frame.url] = ManualSaveFailure(revision: revision, message: failure)
@@ -653,7 +659,17 @@ extension RollModel {
         }
     }
 
+    /// A save failure for a missing raw should no longer hold up the roll.
+    func clearMissingSourceSaveFailures() {
+        let missing = manualSaveFailures.keys.filter(SourceStamp.isMissing)
+        guard !missing.isEmpty else { return }
+        for url in missing { manualSaveFailures[url] = nil }
+        manualSaveFailed = !manualSaveFailures.isEmpty
+        manualSaveMessage = manualSaveFailures.values.first?.message
+    }
+
     func retryManualSave() {
+        clearMissingSourceSaveFailures()
         manualSaveFailed = false
         guard let roll else { return }
         // Only the saves that failed, and those a lost seed held back: a frame whose recipe could not be read must not be saved over it.
@@ -679,6 +695,7 @@ extension RollModel {
             adoptFlushed(try await RecipeWriter.shared.flush(library: recipeLibrary))
             if revision == editRevision, manualGestures.isEmpty { break }
         }
+        clearMissingSourceSaveFailures()
         if manualSaveFailed { throw ManualSaveError.failed(manualSaveMessage ?? "Adjustments could not be saved") }
     }
 
@@ -1336,11 +1353,12 @@ struct UnsavedAdjustments {
     }
 }
 
-private enum ManualSaveError: LocalizedError {
-    case sourceChanged, failed(String)
+enum ManualSaveError: LocalizedError {
+    case sourceChanged, missingSource, failed(String)
     var errorDescription: String? {
         switch self {
         case .sourceChanged: "The RAW changed while adjustments were saving. Reapply the adjustments to its new version."
+        case .missingSource: "A RAW with unsaved adjustments is missing. Put it back and retry."
         case .failed(let message): message
         }
     }
