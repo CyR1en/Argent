@@ -244,11 +244,11 @@ extension RollModel {
     private func askSelection(_ kind: SmartKind, mask id: UUID, for frame: Frame, update: Bool = false) {
         let key = SmartMasks.RunKey(frame: frame.url, mask: id)
         if let why = smartAvailability(kind).reason {
-            smartMasks.setRun(.init(kind: kind, state: .failed(why), ticket: nil, source: nil), for: key)
+            smartMasks.setRun(.init(kind: kind, state: .failed(why, update: update), ticket: nil, source: nil), for: key)
             return
         }
         guard let queue = smartMasks.queue, let sha = manualEdits[frame.url]?.baseline.sourceSHA256 ?? manualReadySources[frame.url]?.sha256 else {
-            smartMasks.setRun(.init(kind: kind, state: .failed("Its RAW is not verified yet."), ticket: nil, source: nil), for: key)
+            smartMasks.setRun(.init(kind: kind, state: .failed("Its RAW is not verified yet.", update: update), ticket: nil, source: nil), for: key)
             return
         }
         if let old = smartMasks.run(key)?.ticket { queue.cancel(old) }
@@ -267,7 +267,7 @@ extension RollModel {
         smartMasks.fills[key] = (id, Task { [weak self] in
             let outcome = await asked.outcome.value
             guard let self, generation == self.manualGeneration else { return }
-            await self.receive(outcome, kind: kind, key: key, ticket: asked.ticket, source: source, update: update)
+            await self.receive(outcome, kind: kind, key: key, ticket: asked.ticket, source: source, sourceSHA256: sha, update: update)
             if self.smartMasks.fills[key]?.id == id { self.smartMasks.fills[key] = nil }
         })
     }
@@ -275,18 +275,18 @@ extension RollModel {
     /// What a selection came to, into the mask that asked if it still waits for it: stored first, flushed, then named in the mask
     /// with its frame and provenance and saved, with no undo step (C: the store before the record that names it).
     private func receive(_ outcome: SmartOutcome, kind: SmartKind, key: SmartMasks.RunKey, ticket: MaskInference.Ticket,
-                         source: SourceStamp?, update: Bool) async {
+                         source: SourceStamp?, sourceSHA256: String, update: Bool) async {
         // Another ask for the same mask took over (Try Again, Update), or the mask went.
         guard smartMasks.run(key)?.ticket == ticket, let frame = roll?.frames.first(where: { $0.url == key.frame }) else { return }
         guard source == SourceStamp.of(frame.url) else {
-            smartMasks.setRun(.init(kind: kind, state: .failed("The RAW changed while it was being looked at."), ticket: nil, source: source), for: key)
+            smartMasks.setRun(.init(kind: kind, state: .failed("The RAW changed while it was being looked at.", update: update), ticket: nil, source: source), for: key)
             return
         }
         switch outcome {
         case .found(let seed, let maskFrame):
             let ref: RasterRef
             do { ref = try await storeMaskSeed(seed.raster) } catch {
-                smartMasks.setRun(.init(kind: kind, state: .failed(error.localizedDescription), ticket: nil, source: source), for: key)
+                smartMasks.setRun(.init(kind: kind, state: .failed(error.localizedDescription, update: update), ticket: nil, source: source), for: key)
                 return
             }
             guard smartMasks.run(key)?.ticket == ticket else { return }
@@ -294,7 +294,7 @@ extension RollModel {
             if update {
                 replaceSelection(of: key.mask, with: selection, provenance: seed.provenance, for: frame)
             } else {
-                smartMasks.arrived[key.mask] = SmartMasks.Arrival(kind: kind, selection: selection, provenance: seed.provenance)
+                smartMasks.arrived[key.mask, default: [:]][sourceSHA256] = SmartMasks.Arrival(kind: kind, selection: selection, provenance: seed.provenance)
                 attachArrivals(for: frame)
             }
             smartMasks.setRun(nil, for: key)
@@ -307,7 +307,7 @@ extension RollModel {
             smartMasks.setRun(.init(kind: kind, state: update ? .updateFoundNothing : .empty(maskFrame), ticket: nil, source: source), for: key)
             announce(update ? SmartRowStatus.updateFoundNothing(kind).text : SmartResult.nothingFoundMessage(kind))
         case .failed(let why):
-            smartMasks.setRun(.init(kind: kind, state: .failed(why), ticket: nil, source: source), for: key)
+            smartMasks.setRun(.init(kind: kind, state: .failed(why, update: update), ticket: nil, source: source), for: key)
             announce("Could not find \(kind.object)")
         case .cancelled:
             smartMasks.setRun(nil, for: key)
@@ -323,14 +323,14 @@ extension RollModel {
         if frame.url == shownFrame?.url { maskEditor.canvas?.pictureChanged() }
     }
 
-    /// Fills `edit`'s pending selections from what arrived for their masks; whether it changed anything. A restored undo state that
-    /// predates an arrival is filled this way too, so undoing a slider moved while a selection ran never takes the selection away.
+    /// Fills `edit`'s pending selections from arrivals for their masks and the same RAW, and returns whether anything changed.
+    /// An undo state from before the selection arrived can use it too, such as when undoing a slider moved while it ran.
     @discardableResult
     func fillArrivals(in edit: inout ManualEdit) -> Bool {
         guard !smartMasks.arrived.isEmpty else { return false }
         var masks = edit.adjustments.masks.masks, changed = false
         for index in masks.indices {
-            guard let arrival = smartMasks.arrived[masks[index].id] else { continue }
+            guard let arrival = smartMasks.arrived[masks[index].id]?[edit.baseline.sourceSHA256] else { continue }
             for c in masks[index].components.indices {
                 guard case .smart(let selection) = masks[index].components[c].shape, selection.kind == arrival.kind, selection.raster == nil else { continue }
                 var filled = arrival.selection
@@ -439,15 +439,25 @@ extension RollModel {
         deleteMask(id, for: frame)
     }
 
-    /// Try Again on a failed or unfinished selection: asked again, no undo step, since the mask already waits for it.
+    /// Try Again asks for a failed or unfinished selection again. A retried Update keeps the old seed until the new one arrives.
     /// When the mask models are not installed yet, opens their licence and download screen instead.
     func retrySelection(_ id: UUID, for frame: Frame) {
-        guard let kind = mask(id, for: frame)?.pendingSmart.first else { return }
+        guard let mask = mask(id, for: frame) else { return }
+        let key = SmartMasks.RunKey(frame: frame.url, mask: id)
+        let failedUpdate = smartMasks.run(key).flatMap { run -> SmartKind? in
+            guard case .failed(_, update: true) = run.state,
+                  mask.components.contains(where: { component in
+                      guard case .smart(let selection) = component.shape else { return false }
+                      return selection.kind == run.kind && selection.raster != nil
+                  }) else { return nil }
+            return run.kind
+        }
+        guard let kind = failedUpdate ?? mask.pendingSmart.first else { return }
         if case .needsModels = smartAvailability(kind) {
             showMaskModels()
             return
         }
-        askSelection(kind, mask: id, for: frame)
+        askSelection(kind, mask: id, for: frame, update: failedUpdate != nil)
     }
 
     /// `copy`, a duplicate of `original` made while `original`'s selection is being found, waits for the same selection: an arrival
@@ -464,7 +474,8 @@ extension RollModel {
     func paintInstead(_ id: UUID, for frame: Frame) {
         let key = SmartMasks.RunKey(frame: frame.url, mask: id)
         guard mask(id, for: frame)?.pendingSmart.isEmpty == false, canAdjust(frame) else { return }
-        guard case .empty(let looked)? = smartMasks.run(key)?.state, let maskFrame = looked ?? smartMasks.arrived[id]?.selection.frame else { return }
+        guard let sha = manualEdits[frame.url]?.baseline.sourceSHA256, case .empty(let looked)? = smartMasks.run(key)?.state,
+              let maskFrame = looked ?? smartMasks.arrived[id]?[sha]?.selection.frame else { return }
         // A press under way ends first and writes the edit as it does, so the masks are read after it.
         maskEditor.finishPress()
         guard var mask = mask(id, for: frame),
@@ -551,7 +562,7 @@ extension RollModel {
             switch run.state {
             case .working(let stage, let update): return .working(stage, kind: kind, update: update)
             case .empty: return .empty(kind)
-            case .failed(let why): return .failed(kind, why: why)
+            case .failed(let why, _): return .failed(kind, why: why)
             case .updateFoundNothing: return .updateFoundNothing(kind)
             }
         }
