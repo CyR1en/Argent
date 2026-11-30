@@ -62,6 +62,7 @@ public struct ARWLayout: Sendable, Equatable {
         case truncated
         case noRawIFD
         case unknownEncoding(compression: Int, photometric: Int)
+        case invalidDimensions
 
         public var description: String {
             switch self {
@@ -69,12 +70,13 @@ public struct ARWLayout: Sendable, Equatable {
             case .truncated: return "the TIFF structure points past the end of the file"
             case .noRawIFD: return "no full-resolution raw IFD"
             case .unknownEncoding(let c, let p): return "unknown raw encoding: Compression \(c), PhotometricInterpretation \(p)"
+            case .invalidDimensions: return "invalid raw dimensions or crop"
             }
         }
     }
 
-    /// Reads the layout of the ARW at `url`. Throws for a file that is not TIFF-structured
-    /// or has no recognizable raw IFD.
+    /// Reads the layout of the ARW at `url`. Throws for a file that is not TIFF-structured,
+    /// has no recognizable raw IFD, or describes invalid stored or crop dimensions.
     public static func read(from url: URL) throws -> ARWLayout {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
@@ -114,9 +116,17 @@ public struct ARWLayout: Sendable, Equatable {
             }
             let width = try ifd[0x0100].map { try reader.integers($0).first ?? 0 } ?? 0
             let height = try ifd[0x0101].map { try reader.integers($0).first ?? 0 } ?? 0
+            let supportedSides = 1...SonyLosslessRaw.largestSide
+            guard supportedSides.contains(width), supportedSides.contains(height) else { throw ReadError.invalidDimensions }
+
             let origin = try pair([0xC61F, 0x74C7]) ?? (0, 0)
             let size = try pair([0xC620, 0x74C8]) ?? (width, height)
             let valid = try pair([0x7038])
+            let (validWidth, validHeight) = valid ?? (width, height)
+            guard (1...width).contains(validWidth), (1...height).contains(validHeight),
+                  (1...validWidth).contains(size.0), (1...validHeight).contains(size.1),
+                  (0...(validWidth - size.0)).contains(origin.0), (0...(validHeight - size.1)).contains(origin.1)
+            else { throw ReadError.invalidDimensions }
             return ARWLayout(model: model, encoding: encoding,
                              cropOrigin: Point(x: origin.0, y: origin.1),
                              cropSize: Size(width: size.0, height: size.1),
@@ -233,6 +243,8 @@ struct TIFFReader {
     func string(_ entry: Entry) throws -> String {
         guard entry.type == 2 else { return "" }
         let count = Int(entry.count)
+        // Use the numeric metadata limit so a string cannot force a large read before its NUL.
+        guard count <= 1 << 16 else { return "" }
         let data = count <= 4 ? Array(entry.valueFieldBytes.prefix(count)) : try bytes(at: Int(entry.valueField), count: count)
         return String(decoding: data.prefix { $0 != 0 }, as: UTF8.self).trimmingCharacters(in: .whitespaces)
     }
