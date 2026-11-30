@@ -212,6 +212,7 @@ final class FakeSmartEngine: SmartMaskEngine, @unchecked Sendable {
         try #require(engine.heldCount == 1)
 
         let joined = queue.ask(.background, on: frame, sourceSHA256: "abc", lens: .default)
+        defer { joined.outcome.cancel() }
         let joinDeadline = ContinuousClock.now + .seconds(5)
         while queue.statistics.joined == 0, ContinuousClock.now < joinDeadline { try await Task.sleep(for: .milliseconds(10)) }
         try #require(queue.statistics.joined == 1)
@@ -225,7 +226,7 @@ final class FakeSmartEngine: SmartMaskEngine, @unchecked Sendable {
 
         let cancelDeadline = ContinuousClock.now + .seconds(5)
         while answer.withLock({ $0 == nil }), ContinuousClock.now < cancelDeadline { try await Task.sleep(for: .milliseconds(10)) }
-        #expect(answer.withLock { $0 } == .cancelled)
+        try #require(answer.withLock { $0 } == .cancelled, "The request should return before inference is released")
         #expect(engine.heldCount == 1)
         #expect(queue.isRunning(on: frame.url))
 
