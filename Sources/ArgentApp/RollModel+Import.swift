@@ -536,7 +536,7 @@ extension RollModel {
                 }
                 let lookup = Task.detached(priority: .userInitiated) {
                     ImportedFrameIndex.findMatches(for: candidates, history: history, libraryRolls: libraryRolls,
-                                                   resolutionOptions: resolutionOptions, sourceRoot: card.volume)
+                                                   resolutionOptions: resolutionOptions)
                 }
                 alreadyImported = await withTaskCancellationHandler {
                     await lookup.value

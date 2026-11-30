@@ -156,8 +156,7 @@ import Testing
             for: candidates,
             history: history,
             libraryRolls: bookmarks.rolls,
-            resolutionOptions: bookmarks.bookmarkResolutionOptions,
-            sourceRoot: dir.appendingPathComponent("Card", isDirectory: true)
+            resolutionOptions: bookmarks.bookmarkResolutionOptions
         )
 
         #expect(matches["DCIM/100MSDCF/DSC00001.ARW"] == AlreadyImportedMatch(rollID: offlineRollID, rollName: "Offline Roll", sha256: "deadbeef"))

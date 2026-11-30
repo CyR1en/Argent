@@ -263,14 +263,14 @@ public enum ImportedFrameIndex {
     }
 
     /// Finds which `candidates` already exist in `history` or in reachable `libraryRolls`.
-    /// Any library roll at or inside `sourceRoot` (e.g., a card subfolder opened in place) and any
-    /// file at the same canonical path as a candidate are skipped so originals never match themselves.
+    /// Any library file at the same canonical path as a candidate is ignored so originals never
+    /// match themselves (e.g. when a card subfolder was opened in place), while distinct copies
+    /// nested inside the import source folder still match.
     public static func findMatches(
         for candidates: [Candidate],
         history: ImportHistoryStore,
         libraryRolls: [BookmarkStore.LibraryRoll],
-        resolutionOptions: URL.BookmarkResolutionOptions,
-        sourceRoot: URL? = nil
+        resolutionOptions: URL.BookmarkResolutionOptions
     ) -> [String: AlreadyImportedMatch] {
         guard !candidates.isEmpty else { return [:] }
         var matches: [String: AlreadyImportedMatch] = [:]
@@ -291,17 +291,12 @@ public enum ImportedFrameIndex {
 
         guard !unmatchedByKey.isEmpty, !libraryRolls.isEmpty else { return matches }
 
-        let sourcePath = sourceRoot?.canonicalPath
         let options = resolutionOptions.union([.withoutUI, .withoutMounting])
         for roll in libraryRolls {
             if Task.isCancelled || unmatchedByKey.isEmpty { break }
             var stale = false
             guard let folder = try? URL(resolvingBookmarkData: roll.bookmark, options: options,
                                         relativeTo: nil, bookmarkDataIsStale: &stale) else {
-                continue
-            }
-            let folderPath = folder.canonicalPath
-            if let sourcePath, folderPath == sourcePath || folderPath.hasPrefix(sourcePath + "/") {
                 continue
             }
             let accessing = folder.startAccessingSecurityScopedResource()
