@@ -62,19 +62,37 @@ public actor RecipeWriter {
     }
 
     /// The working records, their backups, and the library's copies of locked-card recipes.
-    /// A record that cannot be read stops the sweep before it removes anything.
+    /// The sweep needs a complete inventory. If any recipe or directory cannot be read, it removes nothing.
     static func namedAssetIDs<ID: Hashable>(in library: URL, extracting ids: (Recipe) -> [ID]) throws -> Set<ID> {
-        var files: [URL] = []
+        let manager = FileManager.default
+        let top: [URL]
+        do { top = try manager.contentsOfDirectory(at: library, includingPropertiesForKeys: nil) }
+        catch CocoaError.fileReadNoSuchFile { return [] }
+        var files = top.filter { $0.pathExtension == Recipe.fileExtension }
+
         let manual = library.appendingPathComponent("ManualDevelopment/v2", isDirectory: true)
-        if let walker = FileManager.default.enumerator(at: manual, includingPropertiesForKeys: [.isRegularFileKey, .isDirectoryKey]) {
+        // A journal that has yet to be created is empty. Once found, any failure to walk it stops the sweep.
+        let hasJournal: Bool
+        do { hasJournal = try manual.checkResourceIsReachable() }
+        catch CocoaError.fileReadNoSuchFile { hasJournal = false }
+        if hasJournal {
+            var traversalError: Error?
+            guard let walker = manager.enumerator(at: manual, includingPropertiesForKeys: [.isRegularFileKey, .isDirectoryKey],
+                                                  errorHandler: { _, error in
+                traversalError = error
+                return false
+            }) else {
+                throw traversalError ?? CocoaError(.fileReadUnknown, userInfo: [NSURLErrorKey: manual])
+            }
             for case let url as URL in walker {
                 if url.lastPathComponent == "Bindings" { walker.skipDescendants(); continue }
-                guard (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true, url.pathExtension == "json" else { continue }
-                files.append(url)
+                guard let isRegularFile = try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile else {
+                    throw CocoaError(.fileReadUnknown, userInfo: [NSURLErrorKey: url])
+                }
+                if isRegularFile, url.pathExtension == "json" { files.append(url) }
             }
+            if let traversalError { throw traversalError }
         }
-        let top = (try? FileManager.default.contentsOfDirectory(at: library, includingPropertiesForKeys: nil)) ?? []
-        files += top.filter { $0.pathExtension == Recipe.fileExtension }
         var named = Set<ID>()
         for file in files {
             let recipe = try Recipe.decodeStrict(Data(contentsOf: file))
