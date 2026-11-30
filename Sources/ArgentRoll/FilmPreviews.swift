@@ -172,7 +172,7 @@ public final class FilmPreviews: @unchecked Sendable {
     private let diskCache: LinearDiskCache?
     /// The raws' SHA-256, which name their decodes on disk.
     private let digests: SourceDigests
-    /// The latest frame-size decode queued for each file, by path, for later requests to wait on.
+    /// The latest pending frame-size decode for each file, by path, for later requests to wait on.
     private var frameDecodes: [String: Operation] = [:]
     /// The same for the sheet's decodes: a cell and the strip ask for the selected frame at
     /// once, and the second waits for the first rather than decoding it again.
@@ -803,6 +803,14 @@ public final class FilmPreviews: @unchecked Sendable {
         guard isCurrentDecode(generation) else { return nil }
         let path = frame.url.path
         if let entry = frameEntry(cachedKey(frame, lens: lens)), entry.fits(longSide) { return entry }
+        var queued: Operation?
+        defer {
+            if let queued {
+                lock.withLock {
+                    if frameDecodes[path] === queued { frameDecodes[path] = nil }
+                }
+            }
+        }
         return await QueuedWork.runStoppable(on: decodeQueue, priority: priority, prepare: { operation in
             // Waiting on the decode before and becoming the one after it, under one lock, so
             // requests that arrive together queue one decode between them.
@@ -810,7 +818,7 @@ public final class FilmPreviews: @unchecked Sendable {
                 guard self.decodeGeneration == generation else { operation.cancel(); return }
                 if let pending = self.pendingFrameDecode(path, raisingTo: priority) { operation.addDependency(pending) }
                 self.frameDecodes[path] = operation
-                if self.frameDecodes.count > 64 { self.frameDecodes = self.frameDecodes.filter { !$0.value.isFinished } }
+                queued = operation
             }
         }) { [self] stopped in
             guard !stopped(), isCurrentDecode(generation) else { return nil }
@@ -1360,6 +1368,14 @@ public final class FilmPreviews: @unchecked Sendable {
         guard isCurrentDecode(generation) else { return .stopped }
         let path = frame.url.path
         if let entry = linear.object(forKey: cachedKey(frame, lens: lens) as NSString), !(measuring && entry.scaled) { return .decoded(entry) }
+        var queued: Operation?
+        defer {
+            if let queued {
+                lock.withLock {
+                    if sheetDecodes[path] === queued { sheetDecodes[path] = nil }
+                }
+            }
+        }
         return await QueuedWork.runStoppable(on: decodeQueue, priority: priority, prepare: { operation in
             // The frame view may be decoding this frame already, or another request for the
             // sheet; a picture waits for it rather than run a second decode beside it, which would
@@ -1372,7 +1388,7 @@ public final class FilmPreviews: @unchecked Sendable {
                     operation.addDependency(pending)
                 }
                 self.sheetDecodes[path] = operation
-                if self.sheetDecodes.count > 256 { self.sheetDecodes = self.sheetDecodes.filter { !$0.value.isFinished } }
+                queued = operation
             }
         }) { [self] stopped -> SheetDecode in
             guard !stopped(), isCurrentDecode(generation) else { return .stopped }
