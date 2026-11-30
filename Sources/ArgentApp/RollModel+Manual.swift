@@ -347,14 +347,45 @@ extension RollModel {
         replaceBaseline(for: frame, values: edit.adjustments, notes: edit.maskNotes, origin: edit.baseline.origin)
     }
 
-    /// Reapply Adjustments onto new bytes: placed shapes come across with their ids and names, and a
-    /// smart mask's seed stays behind, since it measured the old picture.
+    /// Reapply Adjustments onto new bytes: placed shapes come across with their ids and names. Smart mask seeds
+    /// and removal patches belong to the old picture. An Auto edit with nothing left follows the roll again.
     func reapplyManualAdjustments(for frame: Frame) {
-        guard let old = heldManualEdits[frame.url] else { return }
+        let url = frame.url
+        guard let old = heldManualEdits[url] else { return }
         do {
-            replaceBaseline(for: frame, values: try old.adjustments.forAnotherPicture(freshIDs: false, geometry: maskLens(for: frame, settings: old.adjustments.lens)?.picture),
-                            notes: old.maskNotes, origin: old.baseline.origin)
-        } catch { manualErrors[frame.url] = error.localizedDescription }
+            var converted = old
+            converted.adjustments = try old.adjustments.forAnotherPicture(freshIDs: false,
+                geometry: maskLens(for: frame, settings: old.adjustments.lens)?.picture)
+            guard converted.isEmpty else {
+                replaceBaseline(for: frame, values: converted.adjustments, notes: old.maskNotes, origin: old.baseline.origin)
+                return
+            }
+
+            let startingState = undoState(for: frame), generation = manualGeneration, source = SourceStamp.of(url)
+            Task {
+                guard !Task.isCancelled, generation == manualGeneration else { return }
+                await prepareManualAdjustments(for: frame)
+                guard !Task.isCancelled, generation == manualGeneration, !isScanning, !isQuitting,
+                      !movingFrames.contains(url), undoState(for: frame) == startingState,
+                      let current = roll?.frames.first(where: { $0.url == url }),
+                      let verified = manualReadySources[url], verified.source == source, SourceStamp.of(url) == verified.source,
+                      analysis(for: current) != nil, stock(for: current) != nil else { return }
+
+                if verified.sha256 == old.baseline.sourceSHA256 {
+                    releaseHeldManual(url, sha256: verified.sha256)
+                    saveManualFrame(current)
+                    return
+                }
+
+                let before = undoState(for: current)
+                releasedHeldEdits[url] = (sha256: verified.sha256, edit: old, revision: editRevision &+ 1)
+                heldManualEdits[url] = nil
+                manualErrors[url] = nil
+                registerManualUndo(before, for: current)
+                saveManualFrame(current)
+                if developPhase == .done { developPhase = .idle }
+            }
+        } catch { manualErrors[url] = error.localizedDescription }
     }
 
     private func replaceBaseline(for frame: Frame, values: ManualAdjustments, notes: MaskNotes, origin: AutomaticBaseline.Origin) {
@@ -529,7 +560,8 @@ extension RollModel {
     }
 
     func holdManualForChangedSource(_ url: URL) {
-        if let edit = manualEdits.removeValue(forKey: url) {
+        let released = releasedHeldEdits.removeValue(forKey: url)
+        if let edit = manualEdits.removeValue(forKey: url) ?? (heldManualEdits[url] == nil ? released?.edit : nil) {
             heldManualEdits[url] = edit
             manualErrors[url] = "The RAW has changed. Reapply Adjustments to use these values with its new automatic result."
         }
@@ -574,6 +606,7 @@ extension RollModel {
         let rollControls = controls, own = frameControls(frame), analysis = analysis(for: frame)
         let rollStock = missingRollID ?? currentStock?.id
         let aim = printAim(for: frame), edit = manualEdits[frame.url], hold = heldManualEdits[frame.url], output = output
+        let released = releasedHeldEdits[frame.url]?.sha256
         let previous = manualRecipes[frame.url], digest = stockDigests[stockIndex(for: frame)]
         let preceding = manualSaveTasks[frame.url]
         manualSaveMessage = "Saving adjustments…"
@@ -581,6 +614,7 @@ extension RollModel {
             if let preceding { await preceding.value }
             do {
                 let verified = try await Task.detached(priority: .utility) { try SourceDigests.shared.digest(of: frame.url) }.value
+                if let released, released != verified.sha256 { throw ManualSaveError.sourceChanged }
                 // Back on the bytes it was pinned on, a held edit is saved as the frame's edit.
                 let restored = edit == nil && hold?.baseline.sourceSHA256 == verified.sha256
                 let manual = restored ? hold : edit, held = restored ? nil : hold
@@ -621,8 +655,11 @@ extension RollModel {
                     }
                 }
                 recipe.raw.sha256 = verified.sha256
-                let committed = try await RecipeWriter.shared.commit(recipe: recipe, for: frame, library: recipeLibrary)
+                let committed = try await RecipeWriter.shared.commit(recipe: recipe, for: frame, library: recipeLibrary, replacing: released)
                 guard generation == manualGeneration else { return }
+                if let release = releasedHeldEdits[frame.url], release.sha256 == verified.sha256, revision >= release.revision {
+                    releasedHeldEdits[frame.url] = nil
+                }
                 manualLineages[frame.url] = committed.editLineage
                 maskSeedUnsaved.remove(frame.url)
                 if restored, SourceStamp.of(frame.url) == verified.source { releaseHeldManual(frame.url, sha256: verified.sha256) }
@@ -706,6 +743,9 @@ extension RollModel {
         for (url, recipe) in persisted where manualLoaded.contains(url) {
             let saved = recipe.editRevision ?? 0
             if manualRecipes[url]?.editRevision ?? 0 <= saved { manualRecipes[url] = recipe }
+            if let release = releasedHeldEdits[url], release.sha256 == recipe.raw.sha256, saved >= release.revision {
+                releasedHeldEdits[url] = nil
+            }
             if let failure = manualSaveFailures[url], failure.revision <= saved {
                 manualSaveFailures[url] = nil
                 cleared = true
@@ -728,6 +768,7 @@ extension RollModel {
         smartMasks.reset()
         clearRemoveSession()
         manualEdits = [:]; heldManualEdits = [:]; manualErrors = [:]
+        releasedHeldEdits = [:]
         manualPreparationErrors = [:]
         manualReadySources = [:]; visibleAutomatic = [:]; manualRecipes = [:]; manualLineages = [:]; manualLoaded = []
         manualGestures = [:]; manualSaveTasks = [:]
@@ -747,6 +788,7 @@ extension RollModel {
         manualGestures[url] = nil; manualSaveTasks[url] = nil
         forgetRemovals(url)
         manualEdits[url] = nil; heldManualEdits[url] = nil; manualErrors[url] = nil; manualPreparationErrors[url] = nil
+        releasedHeldEdits[url] = nil
         maskSeedDamage[url] = nil; maskSeedUnsaved.remove(url)
         manualReadySources[url] = nil; visibleAutomatic[url] = nil; manualRecipes[url] = nil; manualLineages[url] = nil
         manualLoaded.remove(url); manualSaveFailures[url] = nil

@@ -380,7 +380,7 @@ public actor RecipeWriter {
     /// Durably saves a completed edit before publishing its sidecar. Older commits acknowledge
     /// the newer record instead of rolling it back. A failed write remains available to flush.
     @discardableResult
-    public func commit(recipe: Recipe, for frame: Frame, library: URL? = nil) throws -> Recipe {
+    public func commit(recipe: Recipe, for frame: Frame, library: URL? = nil, replacing released: String? = nil) throws -> Recipe {
         let library = library ?? RecipeStore.defaultLibrary
         try recipe.validate()
         // First, so a record naming a seed or a patch that is nowhere writes nothing at all.
@@ -390,7 +390,7 @@ public actor RecipeWriter {
         if let sha = recipe.raw.sha256, sha != verified.sha256 { throw Failure.sourceIdentity }
         if let manual = recipe.manual, manual.baseline.sourceSHA256 != verified.sha256 { throw Failure.sourceIdentity }
         let canReplace = recipe.manual?.baseline.sourceSHA256 == verified.sha256
-            || recipe.heldManual.map { $0.baseline.sourceSHA256 != verified.sha256 } == true
+            || recipe.heldManual.map { $0.baseline.sourceSHA256 != verified.sha256 } == true || released == verified.sha256
         let previous = try read(frame, verified: verified, library: library, allowReplacement: canReplace,
                                 continuing: recipe.editLineage)
         var saved = recipe
