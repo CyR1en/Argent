@@ -536,7 +536,7 @@ extension RollModel {
                 }
                 alreadyImported = await Task.detached(priority: .userInitiated) {
                     ImportedFrameIndex.findMatches(for: candidates, history: history, libraryRolls: libraryRolls,
-                                                   resolutionOptions: resolutionOptions)
+                                                   resolutionOptions: resolutionOptions, sourceRoot: card.volume)
                 }.value
             } else {
                 alreadyImported = [:]

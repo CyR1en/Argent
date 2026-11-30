@@ -138,6 +138,8 @@ import Testing
 
         let bookmarks = BookmarkStore(file: dir.appendingPathComponent("bookmarks.json"), securityScoped: false)
         let inPlaceEntry = try #require(bookmarks.addRoll(inPlaceRollDir, name: "In-Place Roll", origin: .inPlace))
+        // Adding the card's own DCF subfolder to the library must not cause its originals to match themselves.
+        _ = bookmarks.addRoll(cardDir, name: "100MSDCF", origin: .inPlace)
 
         // raw1 is recorded only in history (simulating an offline drive).
         let history = ImportHistoryStore(file: dir.appendingPathComponent("history.json"))
@@ -154,7 +156,8 @@ import Testing
             for: candidates,
             history: history,
             libraryRolls: bookmarks.rolls,
-            resolutionOptions: bookmarks.bookmarkResolutionOptions
+            resolutionOptions: bookmarks.bookmarkResolutionOptions,
+            sourceRoot: dir.appendingPathComponent("Card", isDirectory: true)
         )
 
         #expect(matches["DCIM/100MSDCF/DSC00001.ARW"] == AlreadyImportedMatch(rollID: offlineRollID, rollName: "Offline Roll", sha256: "deadbeef"))
