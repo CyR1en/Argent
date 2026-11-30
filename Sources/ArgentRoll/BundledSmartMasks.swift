@@ -87,6 +87,9 @@ public final class BundledSmartMasks: SmartMaskEngine, @unchecked Sendable {
 
     // MARK: The picture
 
+    /// Selections use the same key as the picture they measure, so a change in the scene reaches both caches.
+    public func pictureKey(of frame: Frame, lens: LensSettings) -> String? { films.key(frame, lens: lens) }
+
     /// The picture is made once for everyone who asks while it is being made: the tab's ask ahead and a click on the same frame
     /// share it. An asker whose task is cancelled lets go of it, and with nobody left waiting its decode is given up: skipped if it
     /// has not begun, dropped at its end if it has (`FilmPreviews.maskInputPicture`).
