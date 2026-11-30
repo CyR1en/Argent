@@ -18,6 +18,9 @@ import MetalPerformanceShaders
 /// now half lies inside 170 and nine tenths inside 360. Red takes the halo whole, green the
 /// stock's share, blue none; the total is the stock's strength times the source's energy.
 public final class HalationField {
+    /// The halation source weights each pixel by its overlap with the field texel.
+    public static let currentVersion = "2026-11-29-1"
+
     /// The field's long side; smaller frames use their own size.
     public static let fieldLongSide = 1024
     public static let thresholdStops: Float = 2.5
@@ -82,6 +85,9 @@ public final class HalationField {
                                         knee: threshold * (exp2(Self.kneeStops / 2) - exp2(-Self.kneeStops / 2)),
                                         gain: gain, storageScale: storageScale)
         guard let sourceEncoder = commandBuffer.makeComputeCommandEncoder() else { throw GPUError.noEncoder }
+        // A field pixel reads every frame pixel its footprint touches, so a frame pixel on a footprint's edge is read by each
+        // field pixel that shares it: 2.8 times the scene evaluations of whole blocks at a preview's 1504 px and 1.3 times at
+        // 7008 px. On a masked preview's render that adds 0.35 ms of GPU time (M5 Pro).
         let source = scene.masks?.pipelines.halationSource ?? self.source
         sourceEncoder.setComputePipelineState(source)
         sourceEncoder.setTexture(frame.texture, index: 0)
