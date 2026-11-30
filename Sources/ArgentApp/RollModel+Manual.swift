@@ -399,7 +399,7 @@ extension RollModel {
     }
 
     private func restoreManualUndo(_ state: ManualUndoState, for frame: Frame, actionName: String) {
-        guard let current = roll?.frames.first(where: { $0.url == frame.url }) else { return }
+        guard frameMove == nil, let current = roll?.frames.first(where: { $0.url == frame.url }) else { return }
         // A gradient moving under the pointer is let go first: the undo cannot sit inside its gesture. A Light drag still held is taken
         // back with the step, unwritten, and goes on from what the undo leaves; the undo opens this frame, so a drag on another is
         // left behind too.
@@ -448,6 +448,7 @@ extension RollModel {
     }
 
     private func restorePasteUndo(_ states: [PasteUndoState], actionName: String, reveal: Bool) {
+        guard frameMove == nil else { return }
         let current = Dictionary((roll?.frames ?? []).map { ($0.url, $0) }, uniquingKeysWith: { first, _ in first })
         let frames = states.compactMap { state in current[state.frame].map { (state, $0) } }
         guard !frames.isEmpty else { return }
