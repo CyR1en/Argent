@@ -84,11 +84,15 @@ import Testing
         let reloaded = ImportHistoryStore(file: file)
         #expect(reloaded.match(fp1)?.rollName == "Kyoto")
 
+        reloaded.removeFrames(in: rollB, fileNames: ["DSC00002.ARW"])
+        #expect(reloaded.match(fp2) == nil)
+        #expect(reloaded.match(fp1)?.rollName == "Kyoto")
+
         reloaded.removeRoll(id: rollA)
         let afterRemove = ImportHistoryStore(file: file)
-        #expect(afterRemove.count == 1)
+        #expect(afterRemove.count == 0)
         #expect(afterRemove.match(fp1) == nil)
-        #expect(afterRemove.match(fp2)?.rollID == rollB)
+        #expect(afterRemove.match(fp2) == nil)
     }
 
     @Test func corruptedHistoryFileIsNotOverwritten() throws {

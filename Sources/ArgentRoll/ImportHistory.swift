@@ -166,6 +166,20 @@ public final class ImportHistoryStore: @unchecked Sendable {
         if changed { persist() }
     }
 
+    /// Forgets records for `fileNames` in `rollID`, e.g. when frames are trashed from a roll.
+    public func removeFrames(in rollID: UUID, fileNames: Set<String>) {
+        let lowered = Set(fileNames.map { $0.lowercased() })
+        guard !lowered.isEmpty else { return }
+        let changed: Bool = lock.withLock {
+            let before = records.count
+            records.removeAll { $0.rollID == rollID && lowered.contains($0.fingerprint.fileName) }
+            guard records.count != before else { return false }
+            rebuildIndexesLocked()
+            return true
+        }
+        if changed { persist() }
+    }
+
     /// Keeps stored roll names in sync when a library roll is renamed.
     public func renameRoll(id rollID: UUID, to name: String) {
         let changed: Bool = lock.withLock {

@@ -105,6 +105,9 @@ extension RollModel {
         relocate(frames, saying: "Moving \(Self.framesText(frames.count)) to the Trash…", scope: nil) { urls in
             FrameMoveResult(outcomes: trash(urls))
         } finished: { [weak self] moved, result in
+            if let self, !moved.isEmpty, let entry = self.bookmarks.roll(atPath: roll.folder.canonicalPath) {
+                self.importHistory.removeFrames(in: entry.id, fileNames: Set(moved.map(\.lastPathComponent)))
+            }
             self?.framesLeft(moved, of: frames, from: roll.folder, result: result, to: "the Trash", symbol: "trash")
         }
     }
