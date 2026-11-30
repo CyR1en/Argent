@@ -1,3 +1,4 @@
+import AppKit
 import ArgentCore
 import ArgentRoll
 import SwiftUI
@@ -504,11 +505,64 @@ enum ManualAdjustmentNumberInput {
         // A field may still own focus when Reset, Undo or a source refresh replaces its edit.
         // Even an unchanged control belongs to the old entry if another adjustment changed.
         guard let startingAt, startingAt == current else { return .superseded }
-        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let decimal = locale.decimalSeparator ?? "."
-        let normalized = decimal == "." ? text : text.replacingOccurrences(of: decimal, with: ".")
-        guard let parsed = Float(normalized), parsed.isFinite, spec.range.contains(parsed) else { return .invalid }
+        guard let parsed = parse(text, locale: locale), spec.range.contains(parsed) else { return .invalid }
         return .value(spec.snapped(parsed))
+    }
+
+    /// An untouched field has no edit to apply, even if the display rounds the stored value.
+    static func resolve<Snapshot: Equatable>(_ text: String, spec: AdjustmentSliderSpec,
+                                             entry: (snapshot: Snapshot, wasEdited: Bool)?, current: Snapshot,
+                                             locale: Locale = .current) -> Result? {
+        if let entry, !entry.wasEdited, entry.snapshot == current { return nil }
+        return resolve(text, spec: spec, startingAt: entry?.snapshot, current: current, locale: locale)
+    }
+
+    /// Normalize the locale's signs, which may include direction marks, and decimal digits for Swift's float parser.
+    static func parse(_ text: String, locale: Locale = .current) -> Float? {
+        let formatter = NumberFormatter()
+        formatter.locale = locale
+        formatter.numberStyle = .decimal
+        let symbols = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: formatter.plusSign ?? "+", with: "+")
+            .replacingOccurrences(of: formatter.minusSign ?? "-", with: "-")
+            .replacingOccurrences(of: locale.decimalSeparator ?? ".", with: ".")
+        let normalized = symbols.unicodeScalars.map { scalar in
+            if scalar.properties.numericType == .decimal, let digit = scalar.properties.numericValue {
+                return String(Int(digit))
+            }
+            return String(scalar)
+        }.joined()
+        // The float parser can stop at a NUL even if the field contains more text.
+        guard !normalized.utf8.contains(0), let parsed = Float(normalized), parsed.isFinite else { return nil }
+        return parsed
+    }
+}
+
+/// SwiftUI writes the text binding on focus and submit. The field editor reports actual edits, including replacements with the same text.
+private struct NumberEntryEditObserver: NSViewRepresentable {
+    let onEdit: () -> Void
+
+    func makeNSView(context: Context) -> Observer {
+        let view = Observer()
+        NotificationCenter.default.addObserver(view, selector: #selector(Observer.textDidChange(_:)),
+                                               name: NSControl.textDidChangeNotification, object: nil)
+        return view
+    }
+
+    func updateNSView(_ view: Observer, context: Context) { view.onEdit = onEdit }
+
+    static func dismantleNSView(_ view: Observer, coordinator: ()) {
+        NotificationCenter.default.removeObserver(view)
+    }
+
+    final class Observer: NSView {
+        var onEdit: (() -> Void)?
+
+        @objc func textDidChange(_ notification: Notification) {
+            guard let window, let field = notification.object as? NSTextField, field.window === window,
+                  let editor = field.currentEditor(), editor === window.firstResponder else { return }
+            onEdit?()
+        }
     }
 }
 
@@ -741,7 +795,7 @@ struct ManualAdjustmentRow<Snapshot: Equatable & Sendable>: View {
     @FocusState private var numberFocused: Bool
     @FocusState private var resetFocused: Bool
     @State private var number = ""
-    @State private var numberSnapshot: Snapshot?
+    @State private var numberEntry: (snapshot: Snapshot, wasEdited: Bool)?
     @State private var validationMessage: String?
     @State private var isDragging = false
     @State private var isHovered = false
@@ -863,19 +917,19 @@ struct ManualAdjustmentRow<Snapshot: Equatable & Sendable>: View {
             if written != nil, written != new { written = nil }
         }
         .onChange(of: snapshot) { _, updated in
-            if numberFocused, updated != numberSnapshot { numberFocused = false }
+            if numberFocused, updated != numberEntry?.snapshot { numberFocused = false }
             // The field's own text is written when it takes the keyboard (`numberFocused`), not at each step of a drag: rewriting an
             // AppKit text field 30 times a second cost a mask slider's drag about a twelfth of the main thread (measured, G).
             if !numberFocused { validationMessage = nil }
         }
         .onChange(of: numberFocused) { _, focused in
             if focused {
+                numberEntry = (snapshot, false)
                 number = spec.formatted(value)
-                numberSnapshot = snapshot
                 validationMessage = nil
             } else {
                 commitNumber()
-                numberSnapshot = nil
+                numberEntry = nil
             }
         }
         // Its panel is about to read the values (`ValueEntryCommit`): what is typed here is one of them, or is refused.
@@ -964,6 +1018,15 @@ struct ManualAdjustmentRow<Snapshot: Equatable & Sendable>: View {
                 }
             }
             .focused($numberFocused)
+            .background {
+                if numberFocused {
+                    NumberEntryEditObserver {
+                        if numberFocused { numberEntry?.wasEdited = true }
+                    }
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                }
+            }
             .onSubmit { commitNumber(); numberFocused = false }
             .accessibilityLabel("\(spec.title) value")
             .accessibilityValue(spec.spoken(current))
@@ -1005,18 +1068,19 @@ struct ManualAdjustmentRow<Snapshot: Equatable & Sendable>: View {
     }
 
     private func commitNumber() {
-        switch ManualAdjustmentNumberInput.resolve(number, spec: spec, startingAt: numberSnapshot, current: snapshot) {
+        switch ManualAdjustmentNumberInput.resolve(number, spec: spec, entry: numberEntry, current: snapshot) {
         case .value(let stepped):
             setValue(stepped)
         case .invalid:
             validationMessage = spec.entryLimits
-        case .superseded:
+        case nil, .superseded:
             number = spec.formatted(value)
             validationMessage = nil
         }
     }
 
     private func setValue(_ asked: Float) {
+        numberEntry?.wasEdited = false
         let newValue = limited(asked)
         if newValue != value {
             beginGesture()
