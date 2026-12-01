@@ -11,10 +11,11 @@
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 work=${IMPORT_RECORD_CHECK_DIR:-${TMPDIR:-/tmp}/argent-import-record-check}
-jar=$work/tla2tools-1.7.4.jar
 sum=936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
 command -v java >/dev/null || { echo "verify: needs Java 11 or later on the PATH" >&2; exit 2; }
 mkdir -p "$work"
+work=$(cd "$work" && pwd)
+jar=$work/tla2tools-1.7.4.jar
 if [ ! -f "$jar" ]; then
   curl -sSfL -o "$jar.part" https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
   mv "$jar.part" "$jar"
