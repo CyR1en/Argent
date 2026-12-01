@@ -450,7 +450,7 @@ public enum ImportedFrameIndex {
                         didStartAccess = true
                         if let folder, folder.startAccessingSecurityScopedResource() { accessedFolder = folder }
                     }
-                    let copy = recordedCopy(in: folder, of: source)
+                    let copy = recordedCopy(in: folder, of: source, record: record)
                     checked = true
                     allMissing = allMissing && copy == .missing
                     switch copy {
@@ -520,7 +520,7 @@ public enum ImportedFrameIndex {
         return matches
     }
 
-    private static func recordedCopy(in folder: URL?, of source: SourceFrame) -> RecordedCopy {
+    private static func recordedCopy(in folder: URL?, of source: SourceFrame, record: ImportHistoryStore.Record) -> RecordedCopy {
         guard let folder else { return .unreachable }
         let url = folder.appendingPathComponent(source.candidate.url.lastPathComponent, isDirectory: false)
         var copy = stat()
@@ -532,6 +532,10 @@ public enum ImportedFrameIndex {
         }
         guard copy.st_mode & S_IFMT == S_IFREG, copy.st_size == source.file.st_size else { return .missing }
         if copy.st_dev == source.file.st_dev, copy.st_ino == source.file.st_ino { return .isSource }
+        if record.removedAt != nil {
+            let fingerprint = ImportedFrameFingerprint.read(from: url, size: copy.st_size)
+            guard record.fingerprint.matches(fingerprint) else { return .missing }
+        }
         return .present
     }
 }

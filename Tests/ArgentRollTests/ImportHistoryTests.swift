@@ -478,14 +478,23 @@ import Testing
         let roll = try lookup.roll(named: "Restored")
         let original = try lookup.raw(in: lookup.source)
         let candidate = lookup.candidate(original)
-        lookup.history.record([try lookup.record(for: original, in: roll.entry.id)])
+        let record = try lookup.record(for: original, in: roll.entry.id)
+        lookup.history.record([record])
         lookup.history.markRemoved(named: [original.lastPathComponent], in: roll.entry.id)
-        #expect(try lookup.match(candidate, in: [roll.entry]) == .init(rollID: roll.entry.id, rollName: "Restored", state: .removed))
+        let marked = try #require(lookup.history.records(in: roll.entry.id).first)
+        let removed = AlreadyImportedMatch(rollID: roll.entry.id, rollName: "Restored", state: .removed)
+        #expect(try lookup.match(candidate, in: [roll.entry]) == removed)
 
-        _ = try lookup.raw(in: roll.url)
+        let copy = roll.url.appendingPathComponent(original.lastPathComponent)
+        try Self.minimalARW(captured: "2026:11:15 10:00:00").write(to: copy)
+        let other = try #require(ImportedFrameFingerprint.read(from: copy))
+        try #require(other.byteSize == record.fingerprint.byteSize && !other.matches(record.fingerprint))
+        #expect(try lookup.match(candidate, in: [roll.entry]) == removed)
+        #expect(lookup.history.records(in: roll.entry.id) == [marked])
+
+        try Data(contentsOf: original).write(to: copy)
         #expect(try lookup.match(candidate, in: [roll.entry]) == .init(rollID: roll.entry.id, rollName: "Restored"))
-        #expect(lookup.history.records(in: roll.entry.id).count == 1)
-        #expect(lookup.history.records(in: roll.entry.id).first?.removedAt == nil)
+        #expect(lookup.history.records(in: roll.entry.id) == [record])
     }
 
     @Test func aFrameAtItsOwnPathNeverMatchesThroughTheRecordOrTheScan() throws {
