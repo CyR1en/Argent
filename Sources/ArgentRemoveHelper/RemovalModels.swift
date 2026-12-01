@@ -54,7 +54,7 @@ final class ObjectClearModel: RemovalModel, @unchecked Sendable {
 
     /// A file read; nothing is loaded. A folder that fails its check needs nothing: the load says why.
     func needsPreparation() -> Bool {
-        guard let hashes = try? folder.check() else { return false }
+        guard let hashes = try? folder.checked() else { return false }
         let ledger = readLedger(), build = MaskModels.osBuild
         return ObjectClearGraph.allCases.contains { graph in
             guard let entry = ledger.graphs[graph.rawValue] else { return true }
@@ -63,7 +63,7 @@ final class ObjectClearModel: RemovalModel, @unchecked Sendable {
     }
 
     func prepare(progress: @escaping @Sendable (Double) -> Void) async throws {
-        let hashes = try folder.check(), build = MaskModels.osBuild
+        let hashes = try folder.checked(), build = MaskModels.osBuild
         let total = ObjectClearGraph.allCases.reduce(0) { $0 + $1.preparationWeight }
         var done = 0.0, ledger = readLedger()
         // The small graphs first: the fraction moves at once, and the UNet's long compile is the last.
@@ -103,7 +103,7 @@ final class ObjectClearModel: RemovalModel, @unchecked Sendable {
     // MARK: Running
 
     func load() async throws {
-        _ = try folder.check()
+        _ = try folder.checked()
         let states = try folder.textStates()
         lock.withLock { text = states }
         try await runtime.load()
