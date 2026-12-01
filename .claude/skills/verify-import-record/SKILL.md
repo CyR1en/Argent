@@ -139,7 +139,7 @@ a model check that still describes the old code proves nothing about the new.
 
 ## Sync
 
-Last confirmed to describe the code at commit `064445bc` on 2026-11-30.
+Last confirmed to describe the code at commit `f61a2b8b` on 2026-11-30.
 
 Covered files: `Sources/ArgentRoll/ImportHistory.swift`, `Sources/ArgentApp/RollModel+Import.swift`
 (`lookupImportedFrames`, `startCopy`, `recordImportedFrames`, `importCopyFinished`,
@@ -148,5 +148,5 @@ Covered files: `Sources/ArgentRoll/ImportHistory.swift`, `Sources/ArgentApp/Roll
 `Sources/ArgentApp/RollModel+Library.swift` (`removeLibraryRoll`), `Sources/ArgentApp/RollModel.swift`
 (`finishWritesForQuit`).
 
-To see what changed since: `git log 064445bc..HEAD -- <the covered files>`. Changes there that
+To see what changed since: `git log f61a2b8b..HEAD -- <the covered files>`. Changes there that
 this skill did not check are `/maintain-formal-verification-skill`'s to bring back in line.
