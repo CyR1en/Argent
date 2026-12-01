@@ -906,6 +906,25 @@ import Testing
             #expect(trail.copySeconds != nil, "\(end)")
         }
     }
+
+    @Test func theDriveHookReportsTheThreeCountsAndSetsTheFilterAndSwitch() async throws {
+        try await Self.withCard(frames: 3) { model, card in
+            let start = Date(timeIntervalSince1970: 1_800_000_000)
+            let dates = (0..<3).map { start.addingTimeInterval(Double($0) * 10) }
+            let matches = ["DSC0.ARW": AlreadyImportedMatch(rollID: UUID(), rollName: "Kyoto"),
+                           "DSC1.ARW": AlreadyImportedMatch(rollID: UUID(), rollName: "Kyoto", state: .removed)]
+            model.importSession = .reviewing(Self.review(dates: dates, alreadyImported: matches, isFolder: true, card: card))
+            Automation.importReview("filter already", model: model)
+            #expect(model.importSession.review?.shown.map(\.id) == ["DSC0.ARW"])
+            let json = Data(Automation.importState(model).utf8)
+            let state = try #require(JSONSerialization.jsonObject(with: json) as? [String: Any])
+            #expect(state["filter"] as? String == "already")
+            #expect(state["toImport"] as? Int == 1 && state["left"] as? Int == 1 && state["alreadyInRoll"] as? Int == 1)
+            Automation.importReview("already off", model: model)
+            #expect(model.importSession.review?.shown.isEmpty == true)
+            #expect(model.importSession.review?.importCount == 3)
+        }
+    }
     #endif
 
     @Test func importCopiesToADayInPicturesAsTheCamerasClockReadIt() throws {

@@ -46,9 +46,10 @@ import UserNotifications
 ///     import start               presses Import on the card on offer; replies once its frames are judged, with the
 ///                                seconds the read took
 ///     import toggle NAME|N       sends a frame the other way, as a click on it does: by file name, or the Nth shown, from 1
-///     import filter all|import|left  which frames the review shows, as its filter sets it
+///     import filter all|import|left|already  which frames the review shows, as its filter sets it
+///     import already on|off      whether the open review leaves frames already in a roll at the source
 ///     import select first|last|NAME  selects a frame and brings it into view, as Home, End or an arrow does
-///     import close               Close, as Escape does; the card is offered again if it is still there
+///     import close               Close, as Escape does; a card with nothing new stays under File > Import Card
 ///     import folder NAME         imports the folder of the library roll NAME, as if chosen in Import from a folder…'s panel
 ///     import go                  presses Import on the review page; replies once the roll is open or the copy has
 ///                                stopped, with the seconds to the end of the copy and to the roll, each count the
@@ -971,7 +972,7 @@ enum Automation {
         DispatchQueue.main.async(execute: DispatchWorkItem(flags: .detached) { MainActor.assumeIsolated { body() } })
     }
 
-    private static func importReview(_ argument: String, model: RollModel) {
+    static func importReview(_ argument: String, model: RollModel) {
         let words = argument.split(separator: " ", maxSplits: 1).map(String.init)
         let value = words.count > 1 ? words[1] : ""
         func shown(_ name: String) -> ImportFrame.ID? {
@@ -997,8 +998,13 @@ enum Automation {
             guard let id = shown(value) else { reply("error", "import toggle NAME|N while a card is reviewed"); return }
             model.reviewImport { $0.toggle(id) }
         case "filter":
-            guard let filter = ImportFilter(rawValue: value) else { reply("error", "import filter all|import|left"); return }
+            guard let filter = ImportFilter(rawValue: value) else { reply("error", "import filter all|import|left|already"); return }
             model.reviewImport { $0.show(filter) }
+        case "already":
+            guard case .reviewing = model.importSession, value == "on" || value == "off" else {
+                reply("error", "import already on|off while a source is reviewed"); return
+            }
+            model.setLeavesAlreadyInRoll(value == "on")
         case "select":
             if value == "first" || value == "last" {
                 model.reviewImport { $0.selectEnd(last: value == "last") }
@@ -1046,7 +1052,7 @@ enum Automation {
             return
         case "state": break
         default:
-            reply("error", "import start|toggle NAME|filter all|import|left|select first|last|NAME|go|cancel|close|folder NAME|state"); return
+            reply("error", "import start|toggle NAME|filter all|import|left|already|already on|off|select first|last|NAME|go|cancel|close|folder NAME|state"); return
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { reply("import", importState(model)) }
     }
@@ -1075,7 +1081,7 @@ enum Automation {
         }
     }
 
-    private static func importState(_ model: RollModel) -> String {
+    static func importState(_ model: RollModel) -> String {
         var object: [String: Any] = ["0state": "idle"]
         switch model.importSession {
         case .idle: break
@@ -1092,6 +1098,8 @@ enum Automation {
         case .reviewing(let review):
             let visible = ImportProbe.visibleFrames()
             object = ["0state": "reviewing", "0summary": review.summary, "card": review.card.name, "frames": review.frames.count,
+                      "toImport": review.importCount, "left": review.count(.left), "alreadyInRoll": review.count(.alreadyInRoll),
+                      "leavesAlreadyInRoll": review.leavesAlreadyInRoll,
                       "filter": review.filter.rawValue, "shownCount": review.shown.count,
                       "selection": review.selection.map(ImportFrame.name) ?? NSNull(), "stopped": review.stop?.text ?? NSNull(),
                       "visible": visible.count, "visibleLoaded": visible.filter(ImportProbe.loaded.contains).count,
