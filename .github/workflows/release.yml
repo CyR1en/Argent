@@ -9,7 +9,8 @@
 # App Store Connect API key from NOTARY_API_KEY_P8 / NOTARY_API_KEY_ID / NOTARY_API_ISSUER_ID, signed for Sparkle 2 with
 # SPARKLE_ED_KEY, and published to the GitHub Pages appcast (gh-pages/appcast.xml). Pull requests from forks without
 # secrets fall back to an ad-hoc, unnotarized check build. The smart masks' and Remove's models are not in Git and not in
-# these images.
+# these images: the app downloads each as a pack pinned in its source, and no build is published unless those very files
+# are public (scripts/verify-model-packs-release.py).
 name: Release
 
 on:
@@ -77,8 +78,9 @@ jobs:
         with:
           python-version: "3.14"
 
-      - name: Verify pinned mask models release
-        run: python3 scripts/verify-mask-models-release.py
+      # The mask models' pack and the three parts of Remove's model: 7 GB streamed and hashed, with 25 minutes for it at most.
+      - name: Verify pinned model pack releases
+        run: python3 scripts/verify-model-packs-release.py --budget 1500
 
       - name: Toolchain
         run: |
@@ -326,8 +328,9 @@ jobs:
         with:
           path: repo
 
-      - name: Verify pinned mask models release
-        run: python3 repo/scripts/verify-mask-models-release.py --repo-root repo
+      # Again, in case an asset went between the build and now. Ten minutes at most, inside this job's fifteen.
+      - name: Verify pinned model pack releases
+        run: python3 repo/scripts/verify-model-packs-release.py --repo-root repo --budget 600
 
       - uses: actions/download-artifact@v8
         with:
@@ -345,7 +348,7 @@ jobs:
             fi
             echo "**Install:** open the disk image and drag Argent to Applications. Signed with Developer ID and notarized by Apple."
             echo
-            echo "macOS 27 on Apple silicon. The smart masks' and Remove's models are not included: Sky, Subject and Background offer the mask models as a separate download, and Remove has no model."
+            echo "macOS 27 on Apple silicon. The smart masks' and Remove's models are not included: Sky, Subject and Background offer the mask models as a separate download, and Remove offers its model as another."
             if [[ $KIND == nightly ]]; then
               echo
               echo '```'
