@@ -44,7 +44,7 @@ import Testing
     }
 
     static let sheetRows = ["Open Frame", "Flag", "—", "Copy Adjustments", "Paste Adjustments", "Paste Only",
-                            "Save Look as Preset…", "Bake Frame as Stock…", "Look Presets…", "Paste to All Frames", "—",
+                            "Save Look as Preset…", "Look Presets…", "Paste to All Frames", "—",
                             "Reset", "—", "Develop This Frame…", "Show RAW in Finder", "Show Developed File in Finder"]
     /// The sheet's own last section: the frame leaves the roll (`FrameMenu.roll`).
     static let rollRows = ["—", "Move to Roll", "Remove from Roll…"]
