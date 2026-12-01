@@ -61,7 +61,7 @@ import Testing
         #expect(!missingDate.matches(otherMissingDate))
     }
 
-    @Test func storePersistsUpdatesRenamesAndRemovesByRoll() throws {
+    @Test func storePersistsUpdatesAndRemovalsByRoll() throws {
         let dir = try Self.tempDir("store")
         defer { try? FileManager.default.removeItem(at: dir) }
         let file = dir.appendingPathComponent("ImportHistory.json")
@@ -73,31 +73,31 @@ import Testing
 
         let store = ImportHistoryStore(file: file)
         store.record([
-            .init(fingerprint: fp1, sha256: "aaa", rollID: rollA, rollName: "2026-11-11"),
-            .init(fingerprint: fp2, sha256: "bbb", rollID: rollB, rollName: "2026-11-12"),
+            .init(fingerprint: fp1, sha256: "aaa", rollID: rollA),
+            .init(fingerprint: fp2, sha256: "bbb", rollID: rollB),
         ])
         let undated = ImportedFrameFingerprint(fileName: "DSC00009.ARW", byteSize: 500, captureDateMs: nil, cameraModel: "ILCE-7M4")
-        store.record([.init(fingerprint: undated, sha256: "ccc", rollID: rollB, rollName: "2026-11-12")])
-        store.record([.init(fingerprint: undated, sha256: "ccc", rollID: rollB, rollName: "2026-11-12")])
+        store.record([.init(fingerprint: undated, sha256: "ccc", rollID: rollB)])
+        store.record([.init(fingerprint: undated, sha256: "ccc", rollID: rollB)])
         #expect(store.count == 3)
-        #expect(store.match(fp1) == AlreadyImportedMatch(rollID: rollA, rollName: "2026-11-11", sha256: "aaa"))
-        #expect(store.match(sha256: "bbb") == AlreadyImportedMatch(rollID: rollB, rollName: "2026-11-12", sha256: "bbb"))
-        #expect(store.match(sha256: "ccc") == AlreadyImportedMatch(rollID: rollB, rollName: "2026-11-12", sha256: "ccc"))
+        #expect(store.records(in: rollA).map(\.fingerprint) == [fp1])
+        #expect(Set(store.records(in: rollB).compactMap(\.sha256)) == ["bbb", "ccc"])
 
-        store.renameRoll(id: rollA, to: "Kyoto")
+        store.flush()
         let reloaded = ImportHistoryStore(file: file)
-        #expect(reloaded.match(fp1)?.rollName == "Kyoto")
+        #expect(reloaded.records(in: rollA) == store.records(in: rollA))
 
-        reloaded.removeFrames(in: rollB, fileNames: ["DSC00002.ARW", "DSC00009.ARW"])
-        #expect(reloaded.match(fp2) == nil)
-        #expect(reloaded.match(sha256: "ccc") == nil)
-        #expect(reloaded.match(fp1)?.rollName == "Kyoto")
+        let removedAt = Date()
+        reloaded.markRemoved(named: ["DSC00002.ARW", "DSC00009.ARW"], in: rollB, at: removedAt)
+        #expect(reloaded.records(in: rollB).map(\.removedAt) == [removedAt, removedAt])
+        #expect(reloaded.records(in: rollA) == store.records(in: rollA))
 
         reloaded.removeRoll(id: rollA)
+        reloaded.flush()
         let afterRemove = ImportHistoryStore(file: file)
-        #expect(afterRemove.count == 0)
-        #expect(afterRemove.match(fp1) == nil)
-        #expect(afterRemove.match(fp2) == nil)
+        #expect(afterRemove.count == 2)
+        #expect(afterRemove.records(in: rollA).isEmpty)
+        #expect(afterRemove.records(in: rollB) == reloaded.records(in: rollB))
     }
 
     @Test func corruptedHistoryFileIsNotOverwritten() throws {
@@ -109,9 +109,10 @@ import Testing
 
         let store = ImportHistoryStore(file: file)
         #expect(store.count == 0)
+        #expect(store.readIssue == .damaged)
         store.record([
             .init(fingerprint: ImportedFrameFingerprint(fileName: "DSC00001.ARW", byteSize: 10, captureDateMs: nil, cameraModel: ""),
-                  sha256: nil, rollID: UUID(), rollName: "Roll"),
+                  sha256: nil, rollID: UUID()),
         ])
         #expect(try Data(contentsOf: file) == corrupt)
     }
@@ -122,8 +123,10 @@ import Testing
 
         let cardDir = dir.appendingPathComponent("Card/DCIM/100MSDCF", isDirectory: true)
         let inPlaceRollDir = dir.appendingPathComponent("ExistingRoll", isDirectory: true)
+        let offlineRollDir = dir.appendingPathComponent("OfflineRoll", isDirectory: true)
         try FileManager.default.createDirectory(at: cardDir, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: inPlaceRollDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: offlineRollDir, withIntermediateDirectories: true)
 
         let raw1 = Self.minimalARW(captured: "2026:11:14 09:00:01", padding: 10)
         let raw2 = Self.minimalARW(captured: "2026:11:14 09:00:02", padding: 20)
@@ -148,24 +151,25 @@ import Testing
 
         // raw1 is recorded only in history (simulating an offline drive).
         let history = ImportHistoryStore(file: dir.appendingPathComponent("history.json"))
-        let offlineRollID = UUID()
+        let offlineRoll = try #require(bookmarks.addRoll(offlineRollDir, name: "Offline Roll", origin: .imported))
         let fp1 = try #require(ImportedFrameFingerprint.read(from: card1))
-        history.record([.init(fingerprint: fp1, sha256: "deadbeef", rollID: offlineRollID, rollName: "Offline Roll")])
+        history.record([.init(fingerprint: fp1, sha256: "deadbeef", rollID: offlineRoll.id)])
 
         let candidates = [
             ImportedFrameIndex.Candidate(id: "DCIM/100MSDCF/DSC00001.ARW", url: card1, info: try? ARWFrameInfo.read(from: card1)),
             ImportedFrameIndex.Candidate(id: "DCIM/100MSDCF/DSC00002.ARW", url: card2, info: try? ARWFrameInfo.read(from: card2)),
             ImportedFrameIndex.Candidate(id: "DCIM/100MSDCF/DSC00003.ARW", url: card3, info: try? ARWFrameInfo.read(from: card3)),
         ]
-        let matches = ImportedFrameIndex.findMatches(
+        let matches = try ImportedFrameIndex.findMatches(
             for: candidates,
             history: history,
-            libraryRolls: bookmarks.rolls,
-            resolutionOptions: bookmarks.bookmarkResolutionOptions
+            rolls: bookmarks.rolls,
+            notConnected: [offlineRoll.id],
+            resolve: bookmarks.folderResolver
         )
 
-        #expect(matches["DCIM/100MSDCF/DSC00001.ARW"] == AlreadyImportedMatch(rollID: offlineRollID, rollName: "Offline Roll", sha256: "deadbeef"))
-        #expect(matches["DCIM/100MSDCF/DSC00002.ARW"] == AlreadyImportedMatch(rollID: inPlaceEntry.id, rollName: "In-Place Roll", sha256: nil))
+        #expect(matches["DCIM/100MSDCF/DSC00001.ARW"] == AlreadyImportedMatch(rollID: offlineRoll.id, rollName: offlineRoll.name, state: .notConnected))
+        #expect(matches["DCIM/100MSDCF/DSC00002.ARW"] == AlreadyImportedMatch(rollID: inPlaceEntry.id, rollName: inPlaceEntry.name))
         #expect(matches["DCIM/100MSDCF/DSC00003.ARW"] == nil)
     }
 }

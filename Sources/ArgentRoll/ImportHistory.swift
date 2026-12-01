@@ -58,16 +58,26 @@ public struct ImportedFrameFingerprint: Sendable, Hashable, Codable {
     }
 }
 
-/// Where an already-imported frame was found.
+/// What Argent knows of a frame at an import's source.
 public struct AlreadyImportedMatch: Sendable, Equatable, Hashable {
-    public var rollID: UUID?
-    public var rollName: String
-    public var sha256: String?
+    public enum State: Sendable, Equatable, Hashable {
+        /// The frame is in the roll's folder.
+        case inRoll
+        /// Import recorded the frame in a roll whose folder cannot be reached now.
+        case notConnected
+        /// The record says the frame left the roll by Remove from Roll.
+        case removed
+    }
 
-    public init(rollID: UUID?, rollName: String, sha256: String? = nil) {
+    public var rollID: UUID
+    /// The roll's name in the library when the match was made.
+    public var rollName: String
+    public var state: State
+
+    public init(rollID: UUID, rollName: String, state: State = .inRoll) {
         self.rollID = rollID
         self.rollName = rollName
-        self.sha256 = sha256
+        self.state = state
     }
 }
 
@@ -78,17 +88,25 @@ public final class ImportHistoryStore: @unchecked Sendable {
         public var fingerprint: ImportedFrameFingerprint
         public var sha256: String?
         public var rollID: UUID
-        public var rollName: String
         public var importedAt: Date
+        /// When Remove from Roll took the frame out, or nil while the record says it is there.
+        public var removedAt: Date?
 
-        public init(fingerprint: ImportedFrameFingerprint, sha256: String?, rollID: UUID, rollName: String,
-                    importedAt: Date = Date()) {
+        public init(fingerprint: ImportedFrameFingerprint, sha256: String?, rollID: UUID,
+                    importedAt: Date = Date(), removedAt: Date? = nil) {
             self.fingerprint = fingerprint
             self.sha256 = sha256
             self.rollID = rollID
-            self.rollName = rollName
             self.importedAt = importedAt
+            self.removedAt = removedAt
         }
+    }
+
+    public enum ReadIssue: Sendable, Equatable {
+        /// The file could not be read as an import record.
+        case damaged
+        /// A later version of Argent wrote the file.
+        case laterVersion
     }
 
     private struct Contents: Codable {
@@ -101,13 +119,22 @@ public final class ImportHistoryStore: @unchecked Sendable {
         let byteSize: Int64
     }
 
+    private struct RollFrameKey: Hashable {
+        let rollID: UUID
+        let fileName: String
+
+        init(_ record: Record) {
+            rollID = record.rollID
+            fileName = record.fingerprint.fileName
+        }
+    }
+
     public let file: URL
+    public let readIssue: ReadIssue?
     private let lock = NSLock()
     private let ioLock = NSLock()
-    private let canSave: Bool
     private var records: [Record]
     private var bySizeName: [SizeNameKey: [Int]] = [:]
-    private var bySHA256: [String: Int] = [:]
 
     /// Application Support/Argent/ImportHistory.json, inside the app's container when sandboxed;
     /// a test process may not use it (`ApplicationSupport`).
@@ -120,13 +147,13 @@ public final class ImportHistoryStore: @unchecked Sendable {
         do {
             let decoded = try JSONDecoder().decode(Contents.self, from: Data(contentsOf: file))
             records = decoded.records
-            canSave = true
+            readIssue = nil
         } catch CocoaError.fileReadNoSuchFile {
             records = []
-            canSave = true
+            readIssue = nil
         } catch {
             records = []
-            canSave = false
+            readIssue = .damaged
         }
         rebuildIndexesLocked()
     }
@@ -135,24 +162,19 @@ public final class ImportHistoryStore: @unchecked Sendable {
         lock.withLock { records.count }
     }
 
-    /// Adds or updates `newRecords` in the ledger and writes it atomically.
-    public func record(_ newRecords: [Record]) {
-        guard !newRecords.isEmpty else { return }
+    public func records(in rollID: UUID) -> [Record] {
+        lock.withLock { records.filter { $0.rollID == rollID } }
+    }
+
+    /// Keeps one record per roll and frame name, clearing any mark from Remove from Roll.
+    public func record(_ frames: [Record]) {
+        guard !frames.isEmpty else { return }
         lock.withLock {
-            for incoming in newRecords {
-                let key = SizeNameKey(fileName: incoming.fingerprint.fileName, byteSize: incoming.fingerprint.byteSize)
-                if let existingIndex = bySizeName[key]?.first(where: { idx in
-                    let existing = records[idx]
-                    guard existing.rollID == incoming.rollID else { return false }
-                    if let sha = incoming.sha256, !sha.isEmpty, existing.sha256 == sha { return true }
-                    return existing.fingerprint.matches(incoming.fingerprint)
-                }) {
-                    records[existingIndex] = incoming
-                } else {
-                    records.append(incoming)
-                }
-            }
-            rebuildIndexesLocked()
+            replaceRecordsLocked(with: frames.map { frame in
+                var record = frame
+                record.removedAt = nil
+                return record
+            })
         }
         persist()
     }
@@ -169,26 +191,33 @@ public final class ImportHistoryStore: @unchecked Sendable {
         if changed { persist() }
     }
 
-    /// Forgets records for `fileNames` in `rollID`, e.g. when frames are trashed from a roll.
-    public func removeFrames(in rollID: UUID, fileNames: Set<String>) {
+    /// Moves the records of the named frames along with them.
+    public func moveFrames(named fileNames: Set<String>, from source: UUID, to target: UUID) {
         let lowered = Set(fileNames.map { $0.lowercased() })
-        guard !lowered.isEmpty else { return }
+        guard source != target, !lowered.isEmpty else { return }
         let changed: Bool = lock.withLock {
-            let before = records.count
-            records.removeAll { $0.rollID == rollID && lowered.contains($0.fingerprint.fileName) }
-            guard records.count != before else { return false }
-            rebuildIndexesLocked()
+            let moving = records.filter { $0.rollID == source && lowered.contains($0.fingerprint.fileName) }
+            guard !moving.isEmpty else { return false }
+            records.removeAll { $0.rollID == source && lowered.contains($0.fingerprint.fileName) }
+            replaceRecordsLocked(with: moving.map { frame in
+                var record = frame
+                record.rollID = target
+                return record
+            })
             return true
         }
         if changed { persist() }
     }
 
-    /// Keeps stored roll names in sync when a library roll is renamed.
-    public func renameRoll(id rollID: UUID, to name: String) {
+    /// Marks the records of frames taken out with Remove from Roll.
+    public func markRemoved(named fileNames: Set<String>, in rollID: UUID, at date: Date = Date()) {
+        let lowered = Set(fileNames.map { $0.lowercased() })
+        guard !lowered.isEmpty else { return }
         let changed: Bool = lock.withLock {
             var updated = false
-            for index in records.indices where records[index].rollID == rollID && records[index].rollName != name {
-                records[index].rollName = name
+            for index in records.indices where records[index].rollID == rollID
+                && lowered.contains(records[index].fingerprint.fileName) {
+                records[index].removedAt = date
                 updated = true
             }
             return updated
@@ -196,49 +225,46 @@ public final class ImportHistoryStore: @unchecked Sendable {
         if changed { persist() }
     }
 
-    /// Returns the most recent matching import record for `fingerprint`, if any.
-    public func match(_ fingerprint: ImportedFrameFingerprint) -> AlreadyImportedMatch? {
+    /// Changes are already saved before they return.
+    public func flush() {}
+
+    /// Returns the most recent matching record for a roll that is still in the library.
+    fileprivate func match(_ fingerprint: ImportedFrameFingerprint, in rollIDs: Set<UUID>) -> Record? {
         let key = SizeNameKey(fileName: fingerprint.fileName, byteSize: fingerprint.byteSize)
         return lock.withLock {
             guard let indices = bySizeName[key] else { return nil }
             var best: Record?
             for index in indices {
                 let candidate = records[index]
-                guard candidate.fingerprint.matches(fingerprint) else { continue }
+                guard rollIDs.contains(candidate.rollID), candidate.fingerprint.matches(fingerprint) else { continue }
                 if let current = best {
                     if candidate.importedAt >= current.importedAt { best = candidate }
                 } else {
                     best = candidate
                 }
             }
-            return best.map { AlreadyImportedMatch(rollID: $0.rollID, rollName: $0.rollName, sha256: $0.sha256) }
+            return best
         }
     }
 
-    /// Returns the matching import record for an exact `sha256`, if any.
-    public func match(sha256: String) -> AlreadyImportedMatch? {
-        lock.withLock {
-            guard let index = bySHA256[sha256] else { return nil }
-            let record = records[index]
-            return AlreadyImportedMatch(rollID: record.rollID, rollName: record.rollName, sha256: record.sha256)
-        }
+    private func replaceRecordsLocked(with newRecords: [Record]) {
+        let replacements = Dictionary(newRecords.map { (RollFrameKey($0), $0) }, uniquingKeysWith: { _, last in last })
+        records.removeAll { replacements[RollFrameKey($0)] != nil }
+        records.append(contentsOf: replacements.values)
+        rebuildIndexesLocked()
     }
 
     private func rebuildIndexesLocked() {
         bySizeName.removeAll(keepingCapacity: true)
-        bySHA256.removeAll(keepingCapacity: true)
         for (index, record) in records.enumerated() {
             let key = SizeNameKey(fileName: record.fingerprint.fileName, byteSize: record.fingerprint.byteSize)
             bySizeName[key, default: []].append(index)
-            if let sha256 = record.sha256 {
-                bySHA256[sha256] = index
-            }
         }
     }
 
     private func persist() {
         ioLock.withLock {
-            let snapshot: Contents? = lock.withLock { canSave ? Contents(records: records) : nil }
+            let snapshot: Contents? = lock.withLock { readIssue == nil ? Contents(records: records) : nil }
             if let snapshot { write(snapshot) }
         }
     }
@@ -265,49 +291,61 @@ public enum ImportedFrameIndex {
         }
     }
 
-    /// Finds which `candidates` already exist in `history` or in reachable `libraryRolls`.
-    /// Any library file at the same canonical path as a candidate is ignored so originals never
-    /// match themselves (e.g. when a card subfolder was opened in place), while distinct copies
-    /// nested inside the import source folder still match.
+    /// Looks up recorded frames in the library, then scans reachable rolls for unmatched frames.
+    /// The scan ignores a raw at the candidate's own path. Rolls in `notConnected` are never resolved.
     public static func findMatches(
         for candidates: [Candidate],
         history: ImportHistoryStore,
-        libraryRolls: [BookmarkStore.LibraryRoll],
-        resolutionOptions: URL.BookmarkResolutionOptions
-    ) -> [String: AlreadyImportedMatch] {
+        rolls: [BookmarkStore.LibraryRoll],
+        notConnected: Set<UUID> = [],
+        resolve: (BookmarkStore.LibraryRoll) -> URL?
+    ) throws -> [String: AlreadyImportedMatch] {
+        try Task.checkCancellation()
         guard !candidates.isEmpty else { return [:] }
         var matches: [String: AlreadyImportedMatch] = [:]
         var unmatchedByKey: [ImportHistoryStore.SizeNameKey: [(id: String, path: String, fingerprint: ImportedFrameFingerprint)]] = [:]
+        let rollsByID = Dictionary(rolls.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let rollIDs = Set(rollsByID.keys)
+        var resolved: [UUID: URL?] = [:]
+
+        func folder(for roll: BookmarkStore.LibraryRoll) -> URL? {
+            guard !notConnected.contains(roll.id) else { return nil }
+            if let folder = resolved[roll.id] { return folder }
+            let folder = resolve(roll)
+            resolved.updateValue(folder, forKey: roll.id)
+            return folder
+        }
 
         for candidate in candidates {
-            if Task.isCancelled { return matches }
+            try Task.checkCancellation()
             guard let fingerprint = ImportedFrameFingerprint.read(from: candidate.url, info: candidate.info) else {
                 continue
             }
-            if let hit = history.match(fingerprint) {
-                matches[candidate.id] = hit
+            if let record = history.match(fingerprint, in: rollIDs), let roll = rollsByID[record.rollID] {
+                let state: AlreadyImportedMatch.State
+                if record.removedAt != nil {
+                    state = .removed
+                } else {
+                    state = folder(for: roll) == nil ? .notConnected : .inRoll
+                }
+                matches[candidate.id] = AlreadyImportedMatch(rollID: roll.id, rollName: roll.name, state: state)
             } else {
                 let key = ImportHistoryStore.SizeNameKey(fileName: fingerprint.fileName, byteSize: fingerprint.byteSize)
                 unmatchedByKey[key, default: []].append((candidate.id, candidate.url.canonicalPath, fingerprint))
             }
         }
 
-        guard !unmatchedByKey.isEmpty, !libraryRolls.isEmpty else { return matches }
-
-        let options = resolutionOptions.union([.withoutUI, .withoutMounting])
-        for roll in libraryRolls {
-            if Task.isCancelled || unmatchedByKey.isEmpty { break }
-            var stale = false
-            guard let folder = try? URL(resolvingBookmarkData: roll.bookmark, options: options,
-                                        relativeTo: nil, bookmarkDataIsStale: &stale) else {
-                continue
-            }
+        for roll in rolls {
+            try Task.checkCancellation()
+            if unmatchedByKey.isEmpty { break }
+            guard let folder = folder(for: roll) else { continue }
             let accessing = folder.startAccessingSecurityScopedResource()
             defer { if accessing { folder.stopAccessingSecurityScopedResource() } }
 
             let rawFiles = RollScanner.rawFiles(in: folder)
             for raw in rawFiles {
-                if Task.isCancelled || unmatchedByKey.isEmpty { break }
+                try Task.checkCancellation()
+                if unmatchedByKey.isEmpty { break }
                 let name = raw.lastPathComponent.lowercased()
                 guard let size = ImportedFrameFingerprint.regularFileSize(at: raw) else { continue }
                 let key = ImportHistoryStore.SizeNameKey(fileName: name, byteSize: size)
@@ -319,7 +357,7 @@ public enum ImportedFrameIndex {
                 var remaining: [(id: String, path: String, fingerprint: ImportedFrameFingerprint)] = []
                 for item in waiting {
                     if item.path != rawPath, item.fingerprint.matches(existing) {
-                        matches[item.id] = AlreadyImportedMatch(rollID: roll.id, rollName: roll.name, sha256: nil)
+                        matches[item.id] = AlreadyImportedMatch(rollID: roll.id, rollName: roll.name)
                     } else {
                         remaining.append(item)
                     }
@@ -332,6 +370,7 @@ public enum ImportedFrameIndex {
             }
         }
 
+        try Task.checkCancellation()
         return matches
     }
 }

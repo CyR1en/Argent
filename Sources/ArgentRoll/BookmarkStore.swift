@@ -83,7 +83,6 @@ public final class BookmarkStore {
     public let file: URL
     private let creation: URL.BookmarkCreationOptions
     private let resolution: URL.BookmarkResolutionOptions
-    public var bookmarkResolutionOptions: URL.BookmarkResolutionOptions { resolution }
     private let canSave: Bool
     private var contents: Contents
 
@@ -253,14 +252,21 @@ public final class BookmarkStore {
         return true
     }
 
+    /// Resolves a roll away from the main actor without prompting, mounting its volume or changing its bookmark.
+    /// The caller starts and stops access to the returned folder.
+    public var folderResolver: @Sendable (LibraryRoll) -> URL? {
+        let options = resolution.union([.withoutUI, .withoutMounting])
+        return { Self.readableFolder($0.bookmark, options: options) }
+    }
+
     /// Which saved rolls cannot be reached now, without mounting their volumes or changing their bookmarks.
     public nonisolated(nonsending) func unavailableRolls(in rolls: [LibraryRoll]) async -> Set<UUID> {
-        let options = resolution.union([.withoutUI, .withoutMounting])
+        let resolve = folderResolver
         let probe = Task.detached(priority: .utility) {
             var unavailable: Set<UUID> = []
             for roll in rolls {
                 if Task.isCancelled { break }
-                if !Self.canReadFolder(roll.bookmark, options: options) { unavailable.insert(roll.id) }
+                if resolve(roll) == nil { unavailable.insert(roll.id) }
             }
             return unavailable
         }
@@ -271,16 +277,17 @@ public final class BookmarkStore {
         }
     }
 
-    private static func canReadFolder(_ bookmark: Data, options: URL.BookmarkResolutionOptions) -> Bool {
+    private static func readableFolder(_ bookmark: Data, options: URL.BookmarkResolutionOptions) -> URL? {
         var stale = false
         guard let folder = try? URL(resolvingBookmarkData: bookmark, options: options,
-                                    relativeTo: nil, bookmarkDataIsStale: &stale) else { return false }
+                                    relativeTo: nil, bookmarkDataIsStale: &stale) else { return nil }
         let accessing = folder.startAccessingSecurityScopedResource()
         defer { if accessing { folder.stopAccessingSecurityScopedResource() } }
         var isDirectory: ObjCBool = false
         let files = FileManager.default
-        return files.fileExists(atPath: folder.path, isDirectory: &isDirectory) && isDirectory.boolValue
+        let readable = files.fileExists(atPath: folder.path, isDirectory: &isDirectory) && isDirectory.boolValue
             && files.isReadableFile(atPath: folder.path) && files.isExecutableFile(atPath: folder.path)
+        return readable ? folder : nil
     }
 
     /// The roll's folder, or `nil` when it is gone or its volume is not mounted. The caller starts and stops access to

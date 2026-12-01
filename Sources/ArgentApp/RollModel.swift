@@ -1705,6 +1705,8 @@ final class RollModel {
         if let task = frameMoveTask { await task.value }
         await decisionSave?.value
         await flagSave?.value
+        let history = importHistory
+        await Task.detached(priority: .utility) { history.flush() }.value
     }
 
     /// Before the app quits, after `finishWritesForQuit`: saves the adjustments not saved yet, asking what

@@ -977,7 +977,7 @@ import Testing
                       scores: PreviewScores(faceQuality: 0.5, aesthetics: 0.5, featurePrint: [0, 1])),
         ]
         let card = Card(volume: URL(fileURLWithPath: "/Volumes/Untitled"), name: "Untitled", rawCount: 2)
-        let match = AlreadyImportedMatch(rollID: UUID(), rollName: "Kyoto", sha256: "abc")
+        let match = AlreadyImportedMatch(rollID: UUID(), rollName: "Kyoto")
         var review = ImportReview(card: card, frames: inputs, headers: [], settings: CullSettings(),
                                   alreadyImported: ["DSC1.ARW": match, "DSC2.ARW": match],
                                   skipsAlreadyImported: true)
@@ -1009,7 +1009,7 @@ import Testing
             CullInput(path: "DSC2.ARW", captureDate: newer, scores: PreviewScores(faceQuality: 0.5, aesthetics: 0.5, featurePrint: [0, 1])),
         ]
         let card = Card(volume: URL(fileURLWithPath: "/Volumes/Untitled"), name: "Untitled", rawCount: 2)
-        let match = AlreadyImportedMatch(rollID: UUID(), rollName: "2027-01-15", sha256: nil)
+        let match = AlreadyImportedMatch(rollID: UUID(), rollName: "2027-01-15")
         let review = ImportReview(card: card, frames: inputs, headers: [], settings: CullSettings(),
                                   alreadyImported: ["DSC1.ARW": match], skipsAlreadyImported: true)
         #expect(review.name == "2027-01-18" && review.folderName == "2027-01-18")

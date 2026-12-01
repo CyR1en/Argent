@@ -106,7 +106,7 @@ extension RollModel {
             FrameMoveResult(outcomes: trash(urls))
         } finished: { [weak self] moved, result in
             if let self, !moved.isEmpty, let entry = self.bookmarks.roll(atPath: roll.folder.canonicalPath) {
-                self.importHistory.removeFrames(in: entry.id, fileNames: Set(moved.map(\.lastPathComponent)))
+                self.importHistory.markRemoved(named: Set(moved.map(\.lastPathComponent)), in: entry.id)
             }
             self?.framesLeft(moved, of: frames, from: roll.folder, result: result, to: "the Trash", symbol: "trash")
         }

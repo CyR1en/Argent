@@ -512,12 +512,13 @@ extension RollModel {
         importSession = .scanning(card: card, done: 0, of: card.rawCount ?? 0)
         let (counts, counter) = AsyncStream.makeStream(of: (done: Int, total: Int).self, bufferingPolicy: .bufferingNewest(1))
         let history = importHistory
-        let libraryRolls = bookmarks.rolls
-        let resolutionOptions = bookmarks.bookmarkResolutionOptions
+        let rolls = bookmarks.rolls
+        let notConnected = unavailableRolls
+        let resolve = bookmarks.folderResolver
         importTask = Task { [weak self] in
             let shown = Task { for await count in counts { self?.importScanned(count.done, of: count.total, run: run) } }
             async let headers = RollScanner.scan(card.volume)
-            let result: Result<CardCull, Error>
+            var result: Result<CardCull, Error>
             do {
                 result = .success(try await CardCull.run(folder: card.volume) { counter.yield(($0, $1)) })
             } catch {
@@ -526,7 +527,7 @@ extension RollModel {
             counter.finish()
             await shown.value
             let frames = await headers.frames
-            let alreadyImported: [ImportFrame.ID: AlreadyImportedMatch]
+            var alreadyImported: [ImportFrame.ID: AlreadyImportedMatch] = [:]
             if case .success(let cull) = result, !cull.frames.isEmpty, !Task.isCancelled {
                 let byPath = Dictionary(frames.map { (ImportReview.path(of: $0.url, on: card), $0) }) { first, _ in first }
                 let candidates = cull.frames.map { input in
@@ -535,17 +536,20 @@ extension RollModel {
                                                  info: byPath[input.path]?.info)
                 }
                 let lookup = Task.detached(priority: .userInitiated) {
-                    ImportedFrameIndex.findMatches(for: candidates, history: history, libraryRolls: libraryRolls,
-                                                   resolutionOptions: resolutionOptions)
+                    try ImportedFrameIndex.findMatches(for: candidates, history: history, rolls: rolls,
+                                                       notConnected: notConnected, resolve: resolve)
                 }
-                alreadyImported = await withTaskCancellationHandler {
-                    await lookup.value
-                } onCancel: {
-                    lookup.cancel()
+                do {
+                    alreadyImported = try await withTaskCancellationHandler {
+                        try await lookup.value
+                    } onCancel: {
+                        lookup.cancel()
+                    }
+                } catch {
+                    result = .failure(error)
                 }
-            } else {
-                alreadyImported = [:]
             }
+            if Task.isCancelled { result = .failure(CancellationError()) }
             self?.importScanEnded(result, headers: frames, alreadyImported: alreadyImported, run: run)
         }
     }
@@ -729,7 +733,6 @@ extension RollModel {
         if let entry {
             let history = importHistory
             let rollID = entry.id
-            let rollName = entry.name
             let frameInfos = keepers.map { $0.frame?.info }
             // Counted and recorded away from the main actor: the folder may be on a slow drive.
             let frames = await Task.detached(priority: .userInitiated) {
@@ -741,8 +744,7 @@ extension RollModel {
                     let fingerprint = ImportedFrameFingerprint.read(from: copied, info: info)
                         ?? ImportedFrameFingerprint.read(from: raw, info: info)
                     if let fingerprint {
-                        records.append(ImportHistoryStore.Record(fingerprint: fingerprint, sha256: sha256,
-                                                                 rollID: rollID, rollName: rollName))
+                        records.append(ImportHistoryStore.Record(fingerprint: fingerprint, sha256: sha256, rollID: rollID))
                     }
                 }
                 history.record(records)
