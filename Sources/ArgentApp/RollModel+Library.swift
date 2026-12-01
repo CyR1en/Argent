@@ -317,7 +317,12 @@ extension RollModel {
         guard let entry = bookmarks.roll(id: id) else { return }
         bookmarks.removeRoll(id: id)
         bookmarks.removeRecent(path: entry.path)
-        importHistory.removeRoll(id: id)
+        // Finish reconciling the lookup's snapshot before forgetting the roll's records.
+        if importLookupFrameCount != nil {
+            rollsForgottenDuringImportLookup.insert(id)
+        } else {
+            importHistory.removeRoll(id: id)
+        }
         invalidateLibraryCovers(id)
         unavailableRolls.remove(id)
         library = bookmarks.rolls
