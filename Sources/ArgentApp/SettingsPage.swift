@@ -10,6 +10,7 @@ struct SettingsPage: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var pictures: [CGImage?] = []
     @State private var isConfirmingModelRemoval = false
+    @State private var isConfirmingRemoveModelRemoval = false
 
     var body: some View {
         let settings = AppearanceSettings.shared
@@ -33,6 +34,9 @@ struct SettingsPage: View {
                     sectionHeading("Mask models")
                         .id(SettingsSection.maskModels)
                     MaskModelsSettingsCard(isConfirmingRemoval: $isConfirmingModelRemoval)
+                    sectionHeading(ModelPackWords.removeModel.title)
+                        .id(SettingsSection.removeModel)
+                    RemoveModelSettingsCard(isConfirmingRemoval: $isConfirmingRemoveModelRemoval)
                     sectionHeading("Develop")
                     DevelopMemoryCard(settings: model.developMemory)
                     sectionHeading("Updates")
@@ -66,9 +70,25 @@ struct SettingsPage: View {
                 Text("Removes the downloaded mask models and their compiled caches. Sky, Subject and Background will require downloading the models again.")
             }
         }
+        .alert("Delete Remove’s Model?", isPresented: $isConfirmingRemoveModelRemoval) {
+            Button("Delete", role: .destructive) {
+                Task { await model.removeDownloadedRemoveModel() }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            if model.removeModelInstallState == .downloaded {
+                Text("Deletes the downloaded model (\(model.removeModel.installedSizeWords)) and the copies compiled of it for this Mac. Removals already made stay. Remove will offer the download again.")
+            } else {
+                Text("Deletes what is on disk of the downloaded model and the copies compiled of it for this Mac. Removals already made stay. Remove will offer the download again.")
+            }
+        }
         .task(id: model.roll?.folder) { await loadPictures() }
-        .onAppear { model.maskModels.markStatusSeen() }
+        .onAppear {
+            model.maskModels.markStatusSeen()
+            model.removeModel.markStatusSeen()
+        }
         .onChange(of: model.maskModels.noticeKind) { _, _ in model.maskModels.markStatusSeen() }
+        .onChange(of: model.removeModel.noticeKind) { _, _ in model.removeModel.markStatusSeen() }
     }
 
     private func scrollToPendingSection(proxy: ScrollViewProxy) {
@@ -339,7 +359,8 @@ struct MaskModelsSettingsCard: View {
         VStack(spacing: 0) {
             switch download.phase {
             case .running(let step):
-                runningRow(download: download, step: step)
+                ModelPackRunningRow(title: Self.stepTitle(step, sizeWords: download.sizeWords), step: step,
+                                    note: "Downloading in the background. You can keep working while they install.") { download.cancel() }
                 SectionDivider()
                 licencesRow(note: "Non-commercial use for Sky, Subject and Background; Depth Anything 3 is under Apache 2.0")
             case .failed(let why):
@@ -360,44 +381,6 @@ struct MaskModelsSettingsCard: View {
             }
         }
         .graphiteCard(cornerRadius: Graphite.Metric.m)
-    }
-
-    private func runningRow(download: MaskModelsDownload, step: MaskModelPack.Step) -> some View {
-        HStack(spacing: Graphite.Metric.inspectorPadding) {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: Graphite.Metric.s) {
-                    Text(verbatim: Self.stepTitle(step, sizeWords: download.sizeWords))
-                        .font(Graphite.Typeface.row)
-                        .foregroundStyle(Graphite.text)
-                    if case .downloading(let fraction) = step {
-                        Text(verbatim: fraction.formatted(.percent.precision(.fractionLength(0))))
-                            .font(Graphite.Typeface.small.monospacedDigit())
-                            .foregroundStyle(Graphite.secondaryText)
-                    }
-                }
-                switch step {
-                case .downloading(let fraction):
-                    ProgressView(value: fraction)
-                        .progressViewStyle(.linear)
-                        .tint(Graphite.text)
-                case .checking, .unpacking, .done:
-                    ProgressView()
-                        .progressViewStyle(.linear)
-                        .tint(Graphite.text)
-                }
-                Text("Downloading in the background. You can keep working while they install.")
-                    .font(Graphite.Typeface.small)
-                    .foregroundStyle(Graphite.secondaryText)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            Button("Stop Download") { download.cancel() }
-                .buttonStyle(.graphite(.secondary))
-                .fixedSize()
-                .help("Cancel the download and remove any temporary files")
-        }
-        .padding(.horizontal, Graphite.Metric.inspectorPadding)
-        .padding(.vertical, 12)
-        .frame(minHeight: 74)
     }
 
     @ViewBuilder private func installedOrMissingBody(download: MaskModelsDownload, state: MaskModelsInstallState) -> some View {
@@ -511,6 +494,161 @@ struct MaskModelsSettingsCard: View {
         case .downloading: "Downloading \(sizeWords)…"
         case .checking: "Checking the download…"
         case .unpacking, .done: "Installing mask models…"
+        }
+    }
+}
+
+/// A pack's download under way, as its Settings card shows it: what it is doing, how far it is, and Stop.
+struct ModelPackRunningRow: View {
+    let title: String
+    let step: MaskModelPack.Step
+    let note: String
+    let stop: () -> Void
+
+    var body: some View {
+        HStack(spacing: Graphite.Metric.inspectorPadding) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: Graphite.Metric.s) {
+                    Text(verbatim: title)
+                        .font(Graphite.Typeface.row)
+                        .foregroundStyle(Graphite.text)
+                    if case .downloading(let fraction) = step {
+                        Text(verbatim: fraction.formatted(.percent.precision(.fractionLength(0))))
+                            .font(Graphite.Typeface.small.monospacedDigit())
+                            .foregroundStyle(Graphite.secondaryText)
+                    }
+                }
+                switch step {
+                case .downloading(let fraction):
+                    ProgressView(value: fraction)
+                        .progressViewStyle(.linear)
+                        .tint(Graphite.text)
+                case .checking, .unpacking, .done:
+                    ProgressView()
+                        .progressViewStyle(.linear)
+                        .tint(Graphite.text)
+                }
+                Text(verbatim: note)
+                    .font(Graphite.Typeface.small)
+                    .foregroundStyle(Graphite.secondaryText)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Button("Stop Download", action: stop)
+                .buttonStyle(.graphite(.secondary))
+                .fixedSize()
+                .help("Cancel the download and remove any temporary files")
+        }
+        .padding(.horizontal, Graphite.Metric.inspectorPadding)
+        .padding(.vertical, 12)
+        .frame(minHeight: 74)
+    }
+}
+
+/// Settings › Remove's model: whether the model Remove runs is here, its download and its progress, its licences, and Delete.
+struct RemoveModelSettingsCard: View {
+    @Binding var isConfirmingRemoval: Bool
+    @Environment(RollModel.self) private var model
+
+    private static let summary = "ObjectClear, made on Stable Diffusion XL and CLIP · non-commercial use only"
+
+    var body: some View {
+        let download = model.removeModel
+        VStack(spacing: 0) {
+            switch download.phase {
+            case .running(let step):
+                ModelPackRunningRow(title: Self.stepTitle(step, sizeWords: download.sizeWords), step: step,
+                                    note: "Downloading in the background. You can keep working while it installs.") { download.cancel() }
+                SectionDivider()
+                licencesRow
+            case .failed(let why):
+                SettingsRow(title: "Download failed", note: why) {
+                    HStack(spacing: Graphite.Metric.s) {
+                        Button("Dismiss") { download.clearOutcome() }
+                            .buttonStyle(.graphite(.quiet))
+                            .fixedSize()
+                        Button("Try Again") { download.start() }
+                            .buttonStyle(.graphite(.secondary))
+                            .fixedSize()
+                            .help("Fetch what is still missing: the parts that arrived whole are kept")
+                    }
+                }
+                SectionDivider()
+                licencesRow
+            case .idle, .done:
+                installedOrMissingBody(download: download, state: model.removeModelInstallState)
+            }
+        }
+        .graphiteCard(cornerRadius: Graphite.Metric.m)
+    }
+
+    @ViewBuilder private func installedOrMissingBody(download: RemoveModelDownload, state: RemoveModelInstallState) -> some View {
+        switch state {
+        case .downloaded:
+            SettingsRow(title: "Installed", note: "Remove is ready · \(download.installedSizeWords) on disk", pill: "Ready") {
+                HStack(spacing: Graphite.Metric.s) {
+                    licencesButton
+                    deleteButton(help: "Delete the downloaded model and reclaim \(download.installedSizeWords), and what was compiled of it")
+                }
+            }
+            SectionDivider()
+            SettingsRow(title: "Included model", note: model.removeModelRemovalError ?? Self.summary) { EmptyView() }
+        case .bundled:
+            SettingsRow(title: "Included in this build", note: "Remove is ready", pill: "Ready") { licencesButton }
+            SectionDivider()
+            SettingsRow(title: "Included model", note: Self.summary) { EmptyView() }
+        case .notInstalled(let hasDownloadedFiles):
+            if hasDownloadedFiles {
+                SettingsRow(title: "Incomplete",
+                            note: "Part of an older or unfinished model is on disk. Download the model (\(download.sizeWords), non-commercial use only), or delete what is there.") {
+                    HStack(spacing: Graphite.Metric.s) {
+                        deleteButton(help: "Delete what is on disk of the downloaded model")
+                        downloadButton
+                    }
+                }
+            } else {
+                SettingsRow(title: "Not installed",
+                            note: "Remove draws what was behind an object with an optional model (\(download.sizeWords), non-commercial use only).") {
+                    downloadButton
+                }
+            }
+            if let error = model.removeModelRemovalError {
+                SectionDivider()
+                SettingsRow(title: "Deleting failed", note: error) { EmptyView() }
+            }
+        }
+    }
+
+    private var downloadButton: some View {
+        Button("Download…") { model.showRemoveModel() }
+            .buttonStyle(.graphite(.secondary))
+            .fixedSize()
+            .help("Review the licences and download Remove’s model in the background")
+    }
+
+    private var licencesButton: some View {
+        Button("Licences…") { model.showRemoveModelLicences() }
+            .buttonStyle(.graphite(.secondary))
+            .fixedSize()
+            .help("Read the licences of Remove’s model")
+    }
+
+    private func deleteButton(help: String) -> some View {
+        Button(model.isRemovingRemoveModel ? "Deleting…" : "Delete…") { isConfirmingRemoval = true }
+            .buttonStyle(.graphite(.secondary))
+            .fixedSize()
+            .disabled(!model.canRemoveRemoveModel)
+            .help(model.removalRuns.busyFrames.isEmpty ? help : "A removal is being made with the model")
+    }
+
+    private var licencesRow: some View {
+        SettingsRow(title: "Model licences", note: Self.summary) { licencesButton }
+    }
+
+    static func stepTitle(_ step: MaskModelPack.Step, sizeWords: String) -> String {
+        switch step {
+        case .downloading: "Downloading \(sizeWords)…"
+        case .checking: "Checking the download…"
+        case .unpacking, .done: "Installing Remove’s model…"
         }
     }
 }

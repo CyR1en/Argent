@@ -75,6 +75,9 @@ final class RemovalRuns {
     /// it changes, so a stroke's points do not rebuild the menus (`RollModel.followMenuState`).
     private(set) var canRemove = false
     private(set) var busyFrames: Set<URL> = []
+    /// Advances when Remove's model is installed or removed, so what reads where the model stands reads it again
+    /// (`RollModel.removeModelInstallState`).
+    private(set) var modelsVersion = 0
 
     /// Whether the Adjust inspector has its Remove tab: the build's switch, which a suite turns on for itself.
     @ObservationIgnored var showsTab = AdjustInspectorTab.showsRemove
@@ -121,6 +124,8 @@ final class RemovalRuns {
     /// The plan being made of what is selected, to tell the engine the size its job will have (`RollModel.announceRemoveSize`).
     @ObservationIgnored var sizeTask: Task<Void, Never>?
     @ObservationIgnored var availabilityTask: Task<Void, Never>?
+    /// The engine being let go after Remove's model was installed or removed (`RollModel.removeModelChanged`).
+    @ObservationIgnored var modelTask: Task<Void, Never>?
 
     /// The steps, made if need be; `nil` without film previews (no stocks), when nothing can be removed.
     var work: (any RemovalSteps)? {
@@ -171,7 +176,7 @@ final class RemovalRuns {
     /// Every task still working for `frames`, or for every frame: what `RollModel.removalsSettled` waits for.
     func tasks(on frames: Set<URL>? = nil) -> [Task<Void, Never>] {
         let chained = chain.filter { frames?.contains($0.key) ?? true }.map(\.value.task)
-        return chained + Array(reading.values) + [snapTask, availabilityTask].compactMap { $0 }
+        return chained + Array(reading.values) + [snapTask, availabilityTask, modelTask].compactMap { $0 }
     }
 
     // MARK: gestures
@@ -219,6 +224,10 @@ final class RemovalRuns {
 
     /// The frame's decoder is asked again: the tab came to show it, and a session can send a file to another decoder.
     func forgetDecoder(for frame: URL) { decoders[frame] = nil }
+
+    // MARK: the model
+
+    func modelsChanged() { modelsVersion += 1 }
 
     // MARK: the menu bar's facts
 

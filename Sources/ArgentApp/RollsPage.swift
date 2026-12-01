@@ -74,6 +74,7 @@ struct RollsPage: View {
         .animation(reduceMotion ? nil : Graphite.Motion.quick, value: model.offeredCard)
         .animation(reduceMotion ? nil : Graphite.Motion.panel, value: model.importNotice)
         .animation(reduceMotion ? nil : Graphite.Motion.panel, value: model.maskModels.noticeKind)
+        .animation(reduceMotion ? nil : Graphite.Motion.panel, value: model.removeModel.noticeKind)
         .onAppear {
             model.refreshLibraryAvailability()
             model.loadLibraryCovers(oldestFirst: oldestFirst)
@@ -802,15 +803,20 @@ private struct RollsFootNotice: View {
                         .font(Graphite.Typeface.label)
                 }
                 .footNotice()
-            } else if !model.onboarding.isPresented, !model.maskModels.isShown, !model.maskModels.isNoticeDismissed {
-                maskModelsNotice
+            } else if !model.onboarding.isPresented, !model.maskModels.isShown, !model.maskModels.isNoticeDismissed,
+                      model.maskModels.phase != .idle {
+                modelPackNotice(model.maskModels, words: .maskModels, section: .maskModels)
+            } else if !model.onboarding.isPresented, !model.removeModel.isShown, !model.removeModel.isNoticeDismissed {
+                modelPackNotice(model.removeModel, words: .removeModel, section: .removeModel)
             }
         }
         .transition(.move(edge: .bottom).combined(with: .opacity))
     }
 
-    @ViewBuilder private var maskModelsNotice: some View {
-        let download = model.maskModels
+    /// A pack's download as the page's foot says it while its screen is closed: how far it is, that it is installed, or that it
+    /// failed. The mask models' comes first; Remove's model's shows when theirs has nothing to say.
+    @ViewBuilder private func modelPackNotice<Pack: ModelPack>(_ download: ModelPackDownload<Pack>, words: ModelPackNoticeWords,
+                                                              section: SettingsSection) -> some View {
         switch download.phase {
         case .running(let step):
             HStack(spacing: Graphite.Metric.m) {
@@ -825,12 +831,12 @@ private struct RollsFootNotice: View {
                         .controlSize(.small)
                         .accessibilityHidden(true)
                 }
-                Text(verbatim: Self.maskModelsLine(step, sizeWords: download.sizeWords))
+                Text(verbatim: words.line(step, sizeWords: download.sizeWords))
                     .font(Graphite.Typeface.label.monospacedDigit())
                     .lineLimit(1)
-                Button("Settings") { model.showSettings(section: .maskModels) }
+                Button("Settings") { model.showSettings(section: section) }
                     .buttonStyle(.graphite(.secondary, size: .small))
-                    .help("View mask model download progress in Settings")
+                    .help(words.progressHelp)
                 CloseButton(help: "Hide this notice. The download continues in Settings.") {
                     download.isNoticeDismissed = true
                 }
@@ -841,10 +847,10 @@ private struct RollsFootNotice: View {
                 Image(systemName: "checkmark.circle")
                     .font(.system(size: 16, weight: .light))
                     .accessibilityHidden(true)
-                Text("Mask models installed · Sky, Subject and Background are ready")
+                Text(verbatim: words.installed)
                     .font(Graphite.Typeface.label)
                     .lineLimit(1)
-                Button("Settings") { model.showSettings(section: .maskModels) }
+                Button("Settings") { model.showSettings(section: section) }
                     .buttonStyle(.graphite(.secondary, size: .small))
                 CloseButton(help: "Hide this notice") {
                     download.isNoticeDismissed = true
@@ -856,12 +862,12 @@ private struct RollsFootNotice: View {
                 Image(systemName: "exclamationmark.triangle")
                     .font(.system(size: 16, weight: .light))
                     .accessibilityHidden(true)
-                Text("Mask models download failed")
+                Text(verbatim: words.failed)
                     .font(Graphite.Typeface.label)
                     .lineLimit(1)
                 Button("Try Again") { download.start() }
                     .buttonStyle(.graphite(.secondary, size: .small))
-                Button("Settings") { model.showSettings(section: .maskModels) }
+                Button("Settings") { model.showSettings(section: section) }
                     .buttonStyle(.graphite(.secondary, size: .small))
                 CloseButton(help: "Hide this notice") {
                     download.isNoticeDismissed = true
@@ -872,18 +878,33 @@ private struct RollsFootNotice: View {
             EmptyView()
         }
     }
+}
 
-    private static func maskModelsLine(_ step: MaskModelPack.Step, sizeWords: String) -> String {
+/// What the Rolls page's foot says of a pack's download while its screen is closed.
+struct ModelPackNoticeWords {
+    /// The pack by name, as "Downloading … (1.46 GB)" takes it.
+    var name: String
+    var installed: String
+    var failed: String
+    var progressHelp: String
+
+    func line(_ step: MaskModelPack.Step, sizeWords: String) -> String {
         switch step {
         case .downloading(let fraction):
             let pct = fraction.formatted(.percent.precision(.fractionLength(0)))
-            return "Downloading mask models (\(sizeWords)) · \(pct)"
+            return "Downloading \(name) (\(sizeWords)) · \(pct)"
         case .checking:
-            return "Checking mask models…"
+            return "Checking \(name)…"
         case .unpacking, .done:
-            return "Installing mask models…"
+            return "Installing \(name)…"
         }
     }
+
+    static let maskModels = ModelPackNoticeWords(name: "mask models", installed: "Mask models installed · Sky, Subject and Background are ready",
+                                                 failed: "Mask models download failed", progressHelp: "View mask model download progress in Settings")
+    static let removeModel = ModelPackNoticeWords(name: "Remove’s model", installed: "Remove’s model installed · Remove is ready",
+                                                  failed: "The download of Remove’s model failed",
+                                                  progressHelp: "View the download of Remove’s model in Settings")
 }
 
 private extension View {

@@ -263,6 +263,21 @@ final class RollModel {
         try? models.deleteCompiledCopies()
         try MaskModelPack.remove(from: folder)
     }
+    /// Remove's model's licence screen and download (`RemoveModelSheet`).
+    let removeModel = RemoveModelDownload()
+    /// Whether the downloaded model Remove runs is being deleted from Settings.
+    var isRemovingRemoveModel = false
+    /// Error line when deleting Remove's downloaded model from Settings fails.
+    var removeModelRemovalError: String?
+    /// Cached install state per `removalRuns.modelsVersion` so SwiftUI renders do not hit disk repeatedly.
+    @ObservationIgnored var cachedRemoveModelInstallState: (version: Int, state: RemoveModelInstallState)?
+    /// Test hook to override the disk-backed install state of Remove's model without creating fixture files.
+    @ObservationIgnored var removeModelInstallStateOverride: (() -> RemoveModelInstallState)?
+    /// Deletes Remove's downloaded model and the copies Core AI compiled of it; a test gives its own.
+    @ObservationIgnored var removeModelRemover: @Sendable (RemoveModelFolders, URL) async throws -> Void = { folders, support in
+        await LiveRemovalSteps.deleteCompiledCopies(of: folders, support: support)
+        try RemoveModelPack.remove(from: folders.downloaded)
+    }
     /// The Remove tab's state that is not in the frame's edit (`RemoveState.swift`).
     let remove = RemoveSession()
     /// Remove's steps, its runs under way and what its patches say of themselves (`RollModel+Remove`).
@@ -345,16 +360,22 @@ final class RollModel {
     /// The quick develop dialog is up: set only as it comes and goes, never at a choice made in it, so the menu bar,
     /// which disables on it what would act on the roll under the dialog, is not asked again at each (`MenuState`).
     private(set) var isAskingToDevelop = false
-    /// A modal sheet is up over the workspace (Quick Develop, the mask models' licence screen, or onboarding): keys and menus leave
+    /// A modal sheet is up over the workspace (Quick Develop, a model pack's licence screen, or onboarding): keys and menus leave
     /// the roll and frame under it alone.
     var isSheetShown: Bool {
-        isAskingToDevelop || maskModels.isShown || onboarding.isPresented || stockImportSource != nil || stockBuilder != nil
+        isAskingToDevelop || isShowingModelPack || onboarding.isPresented || stockImportSource != nil || stockBuilder != nil
             || presetPresentation != nil
     }
+    /// A licence and download screen is up: the mask models', or that of Remove's model.
+    var isShowingModelPack: Bool { maskModels.isShown || removeModel.isShown }
     /// The launch sweep removing any orphaned `.install-*` folders beside the downloaded models, awaited before a download starts.
     @ObservationIgnored var maskModelStagingSweep: Task<Void, Never>?
     /// An in-flight Settings removal of downloaded mask models, awaited before a new download starts or on quit.
     @ObservationIgnored var maskModelRemovalTask: Task<Void, Never>?
+    /// The launch sweep of what a download of Remove's model left, and an in-flight Settings removal of that model: each awaited
+    /// before a new download of it starts, the removal on quit too.
+    @ObservationIgnored var removeModelStagingSweep: Task<Void, Never>?
+    @ObservationIgnored var removeModelRemovalTask: Task<Void, Never>?
     var importSettings = ImportSettings(defaults: .standard) {
         didSet {
             importSettings.save(to: .standard)
@@ -629,6 +650,12 @@ final class RollModel {
             }
         }
         maskModels.onInstalled = { [weak self] in self?.smartMasks.modelsChanged() }
+        removeModel.folder = { modelsFolder }
+        removeModel.beforeStart = { [weak self] in
+            await self?.removeModelStagingSweep?.value
+            await self?.removeModelRemovalTask?.value
+        }
+        removeModel.onInstalled = { [weak self] in self?.removeModelChanged() }
         removalRuns.makeSteps = { [weak self] in self?.makeRemovalSteps() }
         (maskEditor.overlay.field as? MaskSeedCoverage)?.seeds = maskSeeds
         (maskEditor.overlay.field as? MaskSeedCoverage)?.refined = films
@@ -1684,7 +1711,7 @@ final class RollModel {
                          canShowDevelopedFile: selected.hasDevelopedFile,
                          isSeveralSelected: selected.isSeveral, canChangeFrames: selected.canChangeFrames,
                          moveTargets: moveTargets, isAskingToDevelop: isAskingToDevelop,
-                         isShowingMaskModels: maskModels.isShown,
+                         isShowingMaskModels: isShowingModelPack,
                          isShowingOnboarding: onboarding.isPresented,
                          isShowingStockImport: stockImportSource != nil,
                          isShowingStockBuilder: activeStockBuilder != nil,

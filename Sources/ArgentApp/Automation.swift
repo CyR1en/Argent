@@ -22,6 +22,11 @@ import UserNotifications
 ///     card open|dismiss          presses a button in the card bar
 ///     snapshot NAME              each window as a PNG in the container's tmp folder
 ///     mask-models show|texts|close|start|cancel|state  the mask models' licence screen: shown, its texts, closed, its download started or stopped
+///     remove-model show|texts|close|start|cancel|delete|settings|from WHERE|state  the licence screen of Remove's model:
+///                                shown, its texts, closed, its download started or stopped, the downloaded model deleted as
+///                                Settings deletes it, and Settings opened at its section; from WHERE takes the pack's parts by
+///                                their names from WHERE in place of the release, a folder the app can read or a URL they are
+///                                served under
 ///     appearance light|dark|system  sets Mode, as Settings > Appearance does
 ///     theme ID [DARK]            selects a theme by its catalog id, and its dark version DARK, as Settings does
 ///     backdrop on|off            whether the Rolls page shows its backdrop, as Settings does
@@ -410,6 +415,40 @@ enum Automation {
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
                 reply("mask-models", "shown \(download.isShown), phase \(download.phase), install \(model.maskModelsInstallState), subject \(model.smartAvailability(.subject)), sky \(model.smartAvailability(.sky))")
+            }
+        case "remove-model":
+            // `from WHERE` takes the pack's parts by their names from WHERE, a folder the app can read or a URL they are served
+            // under, in place of the release: a lane with no network, or a pack not yet uploaded.
+            let download = model.removeModel
+            let words = argument.split(separator: " ", maxSplits: 1).map(String.init)
+            switch words.first ?? "state" {
+            case "show": model.showRemoveModel()
+            case "texts": model.showRemoveModelLicences()
+            case "close": download.close()
+            case "start": download.start()
+            case "cancel": download.cancel()
+            case "delete": Task { await model.removeDownloadedRemoveModel() }
+            case "settings": model.showSettings(section: .removeModel)
+            case "from":
+                guard words.count == 2, let source = words[1].contains("://") ? URL(string: words[1]) : URL(fileURLWithPath: words[1], isDirectory: true) else {
+                    reply("error", "remove-model from FOLDER|URL"); return
+                }
+                download.installer = { pack, target, step in
+                    var local = pack
+                    for index in local.parts.indices {
+                        local.parts[index].url = source.appendingPathComponent(local.parts[index].url.lastPathComponent)
+                    }
+                    try await local.install(into: target, step: step)
+                }
+            case "state", "": break
+            default:
+                reply("error", "remove-model show|texts|close|start|cancel|delete|settings|from FOLDER|URL|state")
+                return
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                reply("remove-model", "shown \(download.isShown), phase \(download.phase), install \(model.removeModelInstallState), "
+                      + "engine \(model.remove.engine), needs model \(model.remove.needsModel), removing \(model.isRemovingRemoveModel)"
+                      + (model.removeModelRemovalError.map { ", error \($0)" } ?? ""))
             }
         case "onboarding":
             let onboarding = model.onboarding
@@ -1208,7 +1247,8 @@ enum Automation {
                 + (row.caption.map { " \"\($0.text)\"" } ?? "")
         }
         reply("remove", "\(selected)\(selection.isSnapping ? ", snapping" : ""), snap \(selection.snapsToObject ? "on" : "off") \(selection.snap), "
-              + "engine \(model.remove.engine) | " + (rows.isEmpty ? "no rows" : rows.joined(separator: " || ")))
+              + "engine \(model.remove.engine)\(model.remove.needsModel ? " (needs the model)" : "") | "
+              + (rows.isEmpty ? "no rows" : rows.joined(separator: " || ")))
     }
 
     /// `smart`: a smart tile's click and what came of it, the rows, their buttons and the Masks tab closing.

@@ -61,10 +61,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.watchCards()
         model.updates.start(for: model)
         // Once, at launch, before any undo history or download exists: any unfinished mask models' staging folder
-        // (`MaskModelPack.sweepStaging`), the smart masks' seeds no edit names any more (`MaskRasterStore.sweep`),
-        // and the removals' patches likewise.
+        // (`MaskModelPack.sweepStaging`) and what a download of Remove's model left (`RemoveModelPack.sweepStaging`), the
+        // smart masks' seeds no edit names any more (`MaskRasterStore.sweep`), and the removals' patches likewise.
         Task {
             await model.sweepMaskModelStaging()
+            await model.sweepRemoveModelStaging()
             await model.sweepMaskSeeds()
             await model.sweepPatches()
         }
@@ -86,10 +87,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             await model.finishWritesForQuit()
             let quits = await model.saveAdjustmentsForQuit()
             // The model Remove holds goes with the app: a helper left to itself would outlive the app that started it. Nothing is
-            // made here: a session that removed nothing has no queue. Cancel any mask models download so its staging folder cleans up.
+            // made here: a session that removed nothing has no queue. Cancel any download of models so its staging folder cleans up.
             if quits {
                 await model.maskModels.cancelForQuit()
                 await model.maskModelRemovalTask?.value
+                await model.removeModel.cancelForQuit()
+                await model.removeModelRemovalTask?.value
                 await model.removalRuns.steps?.developWillStart()
             }
             sender.reply(toApplicationShouldTerminate: quits)
@@ -197,8 +200,8 @@ struct MenuState: Equatable {
     /// the selection under it is disabled, so no key does what the dialog does not show. It changes as the dialog comes and
     /// goes, not at a choice made in it. What leaves the roll's page, Develop…, Settings, another roll, stays: the dialog goes.
     var isAskingToDevelop = false
-    /// The mask models' licence and download screen is up over the workspace (`MaskModelsDownload.isShown`):
-    /// as `isAskingToDevelop`, keys and menus leave the roll and frame under it alone.
+    /// A licence and download screen is up over the workspace, the mask models' or that of Remove's model
+    /// (`RollModel.isShowingModelPack`): as `isAskingToDevelop`, keys and menus leave the roll and frame under it alone.
     var isShowingMaskModels = false
     /// First-launch onboarding is up over the workspace (`OnboardingController.isPresented`).
     var isShowingOnboarding = false

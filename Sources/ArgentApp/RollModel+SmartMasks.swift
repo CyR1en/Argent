@@ -131,6 +131,16 @@ extension RollModel {
         maskModels.hasUnseenFailure && !maskModels.isShown
     }
 
+    /// The rail's Settings item away from its page, for whichever pack is downloading: the mask models, or else Remove's model.
+    var modelPacksFraction: Double? {
+        maskModelsFraction ?? removeModel.railFraction
+    }
+
+    /// The rail's Settings item away from its page: a pack's background download failed and has not been seen yet.
+    var modelPacksWantAttention: Bool {
+        maskModelsWantsAttention || (removeModel.hasUnseenFailure && !removeModel.isShown)
+    }
+
     /// Removes orphaned `.install-*` staging folders in `downloadedModelsFolder` left behind by a quit or crash during download or install.
     func sweepMaskModelStaging() async {
         guard !maskModels.isRunning else { return }
@@ -186,6 +196,7 @@ extension RollModel {
     func showMaskModels() {
         quickDevelop = nil
         maskEditor.isPickerOpen = false
+        removeModel.close()
         maskModels.show()
     }
 
@@ -193,6 +204,7 @@ extension RollModel {
     func showMaskModelsLicences() {
         quickDevelop = nil
         maskEditor.isPickerOpen = false
+        removeModel.close()
         maskModels.showLicences()
     }
 

@@ -66,9 +66,9 @@ struct AppRail: View {
             .disabled(model.roll == nil || page == .importReview)
             RailSeparator()
             item(.settings, title: "Settings", symbol: "gearshape", isSelected: here == .settings,
-                 help: "Settings: appearance, mask models, develop memory and updates. Command-Comma.",
-                 progress: page == .settings ? nil : model.maskModelsFraction,
-                 wantsAttention: page != .settings && model.maskModelsWantsAttention) {
+                 help: "Settings: appearance, mask models, Remove’s model, develop memory and updates. Command-Comma.",
+                 progress: page == .settings ? nil : model.modelPacksFraction,
+                 wantsAttention: page != .settings && model.modelPacksWantAttention) {
                 model.showWorkspacePage(page == .settings ? .roll : .settings)
             }
         }
