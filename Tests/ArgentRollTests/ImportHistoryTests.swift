@@ -285,6 +285,25 @@ import Testing
         #expect(store.records(in: rollB).first?.removedAt == removedAt)
     }
 
+    @Test func markingRemovedReturnsOnlyTheNamesNewlyMarked() throws {
+        let dir = try Self.tempDir("mark")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = ImportHistoryStore(file: dir.appendingPathComponent("ImportHistory.json"))
+        defer { store.flush() }
+        let rollID = UUID()
+        let old = Self.record(named: "DSC00001.ARW", in: rollID)
+        let new = Self.record(named: "DSC00002.ARW", in: rollID)
+        store.record([old, new])
+        let earlier = Date(timeIntervalSince1970: 1)
+        let later = Date(timeIntervalSince1970: 2)
+        #expect(store.markRemoved(named: ["DSC00001.ARW"], in: rollID, at: earlier) == ["dsc00001.arw"])
+        #expect(store.markRemoved(named: ["DSC00001.ARW", "DSC00002.ARW", "dsc00002.arw", "UNKNOWN.ARW"],
+                                  in: rollID, at: later) == ["dsc00002.arw"])
+        let records = store.records(in: rollID)
+        #expect(records.first { $0.fingerprint == old.fingerprint }?.removedAt == earlier)
+        #expect(records.first { $0.fingerprint == new.fingerprint }?.removedAt == later)
+    }
+
     @Test func indexMatchesHistoryAndFallsBackToLiveLibraryRolls() throws {
         let dir = try Self.tempDir("index")
         defer { try? FileManager.default.removeItem(at: dir) }

@@ -202,22 +202,30 @@ public final class ImportHistoryStore: @unchecked Sendable {
     }
 
     /// Marks just the recorded frames taken out with Remove from Roll.
-    public func markRemoved(named fileNames: Set<String>, in rollID: UUID, at date: Date = Date()) {
-        setRemovedAt(date, named: fileNames, in: rollID)
+    /// Waits for the change and returns the lowercased names newly marked.
+    @discardableResult
+    public func markRemoved(named fileNames: Set<String>, in rollID: UUID, at date: Date = Date()) -> Set<String> {
+        queue.sync {
+            var marked: Set<String> = []
+            for name in fileNames {
+                let key = name.lowercased()
+                guard let existing = byRoll[rollID]?[key], existing.removedAt == nil else { continue }
+                byRoll[rollID]?[key]?.removedAt = date
+                marked.insert(key)
+            }
+            scheduleSave(changed: !marked.isEmpty)
+            return marked
+        }
     }
 
     /// Makes the records of frames the Trash refused plain again.
     public func clearRemoved(named fileNames: Set<String>, in rollID: UUID) {
-        setRemovedAt(nil, named: fileNames, in: rollID)
-    }
-
-    private func setRemovedAt(_ date: Date?, named fileNames: Set<String>, in rollID: UUID) {
         queue.async {
             var changed = false
             for name in fileNames {
                 let key = name.lowercased()
-                guard let existing = self.byRoll[rollID]?[key], existing.removedAt != date else { continue }
-                self.byRoll[rollID]?[key]?.removedAt = date
+                guard self.byRoll[rollID]?[key]?.removedAt != nil else { continue }
+                self.byRoll[rollID]?[key]?.removedAt = nil
                 changed = true
             }
             self.scheduleSave(changed: changed)

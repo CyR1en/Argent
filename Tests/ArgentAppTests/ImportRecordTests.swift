@@ -317,6 +317,22 @@ import Testing
         }
     }
 
+    @Test func theTrashRefusingADifferentFrameWithTheSameNamePreservesTheOldMark() async throws {
+        try await Self.withCard { fixture in
+            let model = fixture.model
+            let roll = try await fixture.importCard()
+            let (frame, old) = try await fixture.replaceTrashedFrame(in: roll)
+            model.trashFrames = { urls in urls.map { _ in .failed("The Trash refused the frame") } }
+
+            model.removeFromRoll([frame])
+            let removal = try #require(model.frameMoveTask)
+            await removal.value
+
+            #expect(FileManager.default.fileExists(atPath: frame.url.path))
+            #expect(model.importHistory.records(in: roll.id).first { $0.fingerprint == old.fingerprint } == old)
+        }
+    }
+
     @Test func aMoveSeesTheSavedRemovalAndKeepsAFrameWhoseNameIsTaken() async throws {
         try await Self.withCard { fixture in
             let model = fixture.model
@@ -673,6 +689,21 @@ import Testing
             await model.open(URL(fileURLWithPath: roll.path, isDirectory: true))
             await model.manualRestoreTask?.value
             return try #require(model.roll?.frames)
+        }
+
+        func replaceTrashedFrame(in roll: BookmarkStore.LibraryRoll) async throws -> (Frame, ImportHistoryStore.Record) {
+            let original = try #require(try await open(roll).first)
+            model.removeFromRoll([original])
+            let removal = try #require(model.frameMoveTask)
+            await removal.value
+            let name = original.url.lastPathComponent.lowercased()
+            let old = try #require(model.importHistory.records(in: roll.id).first { $0.fingerprint.fileName == name })
+            try #require(old.removedAt != nil)
+            try writeSequenceHeader(original.url, captured: "2026:11:12 10:00:00", tail: Data("X".utf8))
+            let replacement = try #require(ImportedFrameFingerprint.read(from: original.url))
+            try #require(replacement.byteSize == old.fingerprint.byteSize && !replacement.matches(old.fingerprint))
+            let frame = try #require(try await open(roll).first { $0.url == original.url })
+            return (frame, old)
         }
 
         func emptyRoll(_ name: String) throws -> BookmarkStore.LibraryRoll {

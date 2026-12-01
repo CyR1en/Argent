@@ -112,16 +112,20 @@ extension RollModel {
         guard askAboutRemovingFrames(removal), canChangeFrames(frames), self.roll?.folder == roll.folder else { return }
         let trash = trashFrames, history = importHistory, entry = bookmarks.roll(atPath: roll.folder.path)
         relocate(frames, saying: "Moving \(Self.framesText(frames.count)) to the Trash…", scope: nil) { urls in
+            let markedRemovedNames: Set<String>
             if let id = entry?.id {
-                history.markRemoved(named: Set(urls.map(\.lastPathComponent)), in: id)
+                markedRemovedNames = history.markRemoved(named: Set(urls.map(\.lastPathComponent)), in: id)
                 history.flush()
+            } else {
+                markedRemovedNames = []
             }
-            return FrameMoveResult(outcomes: trash(urls))
+            return FrameMoveResult(outcomes: trash(urls), markedRemovedNames: markedRemovedNames)
         } finished: { [weak self] moved, result in
             guard let self else { return }
             if let id = entry?.id, bookmarks.roll(id: id) != nil {
                 let stayed = Set(frames.map(\.url)).subtracting(moved)
-                history.clearRemoved(named: Set(stayed.map(\.lastPathComponent)), in: id)
+                let stayedNames = stayed.map { $0.lastPathComponent.lowercased() }
+                history.clearRemoved(named: result.markedRemovedNames.intersection(stayedNames), in: id)
             }
             framesLeft(moved, of: frames, from: roll, sourceID: entry?.id, result: result, to: "the Trash", symbol: "trash")
         }
@@ -286,6 +290,7 @@ extension RollModel {
         var outcomes: [FrameFiles.Outcome]
         var flagsNotCarried: FlagsNotCarried?
         var records: [ImportHistoryStore.Record] = []
+        var markedRemovedNames: Set<String> = []
         var destinationCount: Int?
     }
 
