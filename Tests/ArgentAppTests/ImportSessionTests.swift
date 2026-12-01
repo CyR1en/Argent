@@ -1,7 +1,9 @@
+import AppKit
 import ArgentCore
 import CoreGraphics
 import Foundation
 import ImageIO
+import SwiftUI
 import Synchronization
 import Testing
 @testable import ArgentApp
@@ -280,7 +282,8 @@ import Testing
         #expect(ImportTopBar.subtitle(.scanning(card: review.card, done: 0, of: 1)) == "Reading 1 frame")
         #expect(ImportTopBar.subtitle(.reviewing(review)) == "3 to import, 3 left on the card")
         #expect(ImportTopBar.importTitle(.reviewing(review)) == "Import 3 frames")
-        #expect(ImportFilter.allCases.map(\.title) == ["All", "To import", "Left on the card"])
+        #expect(ImportFilter.allCases.map(\.title) == ["All", "To import", "Left on the card", "Already in a roll"])
+        #expect(review.filters == [.all, .toImport, .left])
     }
 
     @Test func openingARollDuringAReviewEndsTheImportAndShowsTheRoll() async throws {
@@ -437,16 +440,22 @@ import Testing
 
     @Test func aSecondImportOfTheCardFindsEveryFrameThereAndKeepsOneRoll() async throws {
         try await Self.withCopy(frames: 3) { model, card, folder in
+            model.importSettings.isCulling = false
             try await Self.reviewKeepingEveryFrame(card, on: model)
             model.startCopy()
             await model.importTask?.value
 
-            try await Self.reviewKeepingEveryFrame(card, on: model)
+            model.startImport(card)
+            await model.importTask?.value
+            let review = try #require(model.importSession.review)
+            #expect(review.frames.count == 3 && review.importCount == 0)
+            #expect(review.count(.alreadyInRoll) == 3)
             model.startCopy()
-            let states = await Self.follow(model)
-            #expect(states.suffix(2) == [.finished(card: card, folder: folder, new: 0, of: 3), .idle])
+            await model.importTask?.value
+            #expect(model.importSession == .reviewing(review))
             #expect(model.library.count == 1 && model.library.first?.frameCount == 3)
-            #expect(model.importNotice?.copied == 3)
+            #expect(model.library.first?.path == folder.canonicalPath)
+            #expect(model.importNotice == nil)
         }
     }
 
@@ -897,6 +906,25 @@ import Testing
             #expect(trail.copySeconds != nil, "\(end)")
         }
     }
+
+    @Test func theDriveHookReportsTheThreeCountsAndSetsTheFilterAndSwitch() async throws {
+        try await Self.withCard(frames: 3) { model, card in
+            let start = Date(timeIntervalSince1970: 1_800_000_000)
+            let dates = (0..<3).map { start.addingTimeInterval(Double($0) * 10) }
+            let matches = ["DSC0.ARW": AlreadyImportedMatch(rollID: UUID(), rollName: "Kyoto"),
+                           "DSC1.ARW": AlreadyImportedMatch(rollID: UUID(), rollName: "Kyoto", state: .removed)]
+            model.importSession = .reviewing(Self.review(dates: dates, alreadyImported: matches, isFolder: true, card: card))
+            Automation.importReview("filter already", model: model)
+            #expect(model.importSession.review?.shown.map(\.id) == ["DSC0.ARW"])
+            let json = Data(Automation.importState(model).utf8)
+            let state = try #require(JSONSerialization.jsonObject(with: json) as? [String: Any])
+            #expect(state["filter"] as? String == "already")
+            #expect(state["toImport"] as? Int == 1 && state["left"] as? Int == 1 && state["alreadyInRoll"] as? Int == 1)
+            Automation.importReview("already off", model: model)
+            #expect(model.importSession.review?.shown.isEmpty == true)
+            #expect(model.importSession.review?.importCount == 3)
+        }
+    }
     #endif
 
     @Test func importCopiesToADayInPicturesAsTheCamerasClockReadIt() throws {
@@ -968,57 +996,279 @@ import Testing
         return states
     }
 
-    @Test func alreadyImportedFramesAreSkippedWithBadgeTooltipAndCanBeOverriddenOrToggled() {
-        let start = Date(timeIntervalSince1970: 1_800_000_000)
-        let inputs = [
-            CullInput(path: "DSC1.ARW", captureDate: start,
-                      scores: PreviewScores(faceQuality: 0.5, aesthetics: -0.1, featurePrint: [1, 0])),
-            CullInput(path: "DSC2.ARW", captureDate: start.addingTimeInterval(10),
-                      scores: PreviewScores(faceQuality: 0.5, aesthetics: 0.5, featurePrint: [0, 1])),
-        ]
-        let card = Card(volume: URL(fileURLWithPath: "/Volumes/Untitled"), name: "Untitled", rawCount: 2)
-        let match = AlreadyImportedMatch(rollID: UUID(), rollName: "Kyoto")
-        var review = ImportReview(card: card, frames: inputs, headers: [], settings: CullSettings(),
-                                  alreadyImported: ["DSC1.ARW": match, "DSC2.ARW": match],
-                                  skipsAlreadyImported: true)
+    @Test(arguments: [
+        (AlreadyImportedMatch.State.inRoll, ImportBadge.alreadyInRoll, "Already in a roll", "film.stack",
+         "Already in Kyoto", "In Kyoto", "already in Kyoto"),
+        (.notConnected, .alreadyInRoll, "Already in a roll", "film.stack",
+         "Imported into Kyoto, which is not connected", "Imported into Kyoto, which is not connected", "imported into Kyoto, not connected"),
+        (.removed, .removedFromRoll, "Removed from a roll", "trash",
+         "Removed from Kyoto", "Removed from Kyoto", "removed from Kyoto"),
+    ])
+    func aMatchKeepsItsMarkInEveryCellState(_ state: AlreadyImportedMatch.State, _ badge: ImportBadge, _ badgeText: String,
+                                          _ symbol: String, _ help: String, _ glyphHelp: String, _ spoken: String) throws {
+        let match = AlreadyImportedMatch(rollID: UUID(), rollName: "Kyoto", state: state)
+        let id = "DSC0.ARW"
+        var review = Self.review(dates: [Date(timeIntervalSince1970: 1_800_000_000)], alreadyImported: [id: match])
+        let left = try #require(Self.cellInputs(id, in: review))
+        #expect(left.badge == badge && left.badge?.text == badgeText && left.badge?.symbol == symbol)
+        #expect(left.match == match && left.match.map(ImportCell.glyphHelp) == glyphHelp)
+        #expect(ImportCell.helpText(left) == "\(help). Click to import it again.")
+        #expect(ImportCell.accessibilityText(left) == "DSC0, left on the card, \(spoken)")
 
-        #expect(review.alreadyImportedCount == 2)
-        #expect(review.importCount == 0 && !review.canCopy)
-        #expect(review.badge("DSC1.ARW") == .alreadyImported(roll: "Kyoto"))
-        #expect(review.badge("DSC2.ARW") == .alreadyImported(roll: "Kyoto"))
-        #expect(Self.cellInputs("DSC2.ARW", in: review).map(ImportCell.helpText)
-                == "Already imported in Kyoto. Click to import it again.")
-        #expect(Self.cellText("DSC2.ARW", in: review) == "DSC2, left on the card, already imported in Kyoto")
+        review.toggle(id)
+        let changed = try #require(Self.cellInputs(id, in: review))
+        #expect(changed.badge == .changedToImport && changed.match == match)
+        #expect(ImportCell.helpText(changed) == "To import. \(help). Click to leave it on the card.")
+        #expect(ImportCell.accessibilityText(changed) == "DSC0, to import, changed, \(spoken)")
 
-        // Manual override brings one back to import.
-        review.toggle("DSC2.ARW")
-        #expect(review.isKept("DSC2.ARW") && review.isChanged("DSC2.ARW") && review.badge("DSC2.ARW") == .changedToImport)
-        #expect(review.importCount == 1 && review.canCopy)
+        review.setLeavesAlreadyInRoll(false)
+        let kept = try #require(Self.cellInputs(id, in: review))
+        #expect(kept.badge == nil && kept.match == match)
+        #expect(ImportCell.helpText(kept) == "To import. \(help). Click to leave it on the card.")
+        #expect(ImportCell.accessibilityText(kept) == "DSC0, to import, \(spoken)")
 
-        // Turning off skip-already-imported restores non-culled frames and shows cull reason on culled ones.
-        review.setSkipsAlreadyImported(false)
-        #expect(!review.isKept("DSC1.ARW") && review.badge("DSC1.ARW") == .reason(.failed))
-        #expect(review.isKept("DSC2.ARW") && !review.isChanged("DSC2.ARW") && review.badge("DSC2.ARW") == nil)
+        review.toggle(id)
+        let changedToLeft = try #require(Self.cellInputs(id, in: review))
+        #expect(changedToLeft.badge == .changedToLeft(place: "on the card") && changedToLeft.match == match)
+        #expect(ImportCell.helpText(changedToLeft) == "\(help). Click to import it again.")
+        #expect(ImportCell.accessibilityText(changedToLeft) == "DSC0, left on the card, changed, \(spoken)")
     }
 
-    @Test func defaultNameUsesFirstKeptCaptureDateWhenOlderFramesAreAlreadyImported() {
+    @Test func matchMarksAreDrawnAndReusedAtTheSmallestCellWidth() throws {
+        for state in [AlreadyImportedMatch.State.inRoll, .removed] {
+            let match = AlreadyImportedMatch(rollID: UUID(), rollName: "Kyoto", state: state)
+            let otherRoll = AlreadyImportedMatch(rollID: UUID(), rollName: "Osaka", state: state)
+            let glyph = try #require(ImportBadgeImage.glyph(match, scale: 2))
+            let glyphAgain = try #require(ImportBadgeImage.glyph(otherRoll, scale: 2))
+            #expect(glyph === glyphAgain)
+            #expect(glyph.width == 24 && glyph.height == 24)
+            let pixels = try #require(glyph.dataProvider?.data) as Data
+            #expect(pixels.contains(where: { $0 != 0 }))
+            let limit = Metrics.thumbnailWidths[0] - 16
+            let badge = ImportBadge(match: match)
+            let pill = try #require(ImportBadgeImage.image(badge, limit: limit, scale: 2))
+            let pillAgain = try #require(ImportBadgeImage.image(badge, limit: limit, scale: 2))
+            #expect(pill === pillAgain)
+            #expect(CGFloat(pill.width) / 2 <= limit)
+        }
+    }
+
+    @Test func theThreePlacesPartitionTheGridThroughClicksAndSwitchChanges() {
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        let dates = (0..<5).map { start.addingTimeInterval(Double($0) * 10) }
+        let matches = ["DSC0.ARW", "DSC1.ARW", "DSC2.ARW"].enumerated().reduce(into: [String: AlreadyImportedMatch]()) {
+            $0[$1.element] = AlreadyImportedMatch(rollID: UUID(), rollName: "Kyoto", state: [.inRoll, .notConnected, .removed][$1.offset])
+        }
+        var review = Self.review(dates: dates, alreadyImported: matches)
+        #expect(review.selection == "DSC3.ARW" && review.selected == ["DSC3.ARW"])
+        #expect(review.summary == "2 to import, 1 left on the card, 2 already in a roll")
+        #expect(review.tallyText == "2 to import · 1 left on the card · 2 already in a roll")
+        #expect(review.filters == ImportFilter.allCases)
+        review.show(.left)
+        #expect(review.shown.map(\.id) == ["DSC2.ARW"])
+        review.show(.alreadyInRoll)
+        #expect(review.shown.map(\.id) == ["DSC0.ARW", "DSC1.ARW"])
+        review.click("DSC0.ARW", .alone)
+        #expect(review.shown.map(\.id) == ["DSC0.ARW", "DSC1.ARW"])
+        #expect(review.importCount == 3 && review.count(.left) == 1 && review.count(.alreadyInRoll) == 1)
+        review.show(.toImport)
+        #expect(review.shown.map(\.id) == ["DSC0.ARW", "DSC3.ARW", "DSC4.ARW"])
+        review.setLeavesAlreadyInRoll(false)
+        #expect(review.shown == review.frames && review.importCount == 5)
+        #expect(review.count(.left) == 0 && review.count(.alreadyInRoll) == 0)
+        #expect(review.filters == [.all, .toImport, .left])
+        review.show(.alreadyInRoll)
+        #expect(review.shown.isEmpty && review.filters == ImportFilter.allCases)
+        review.setLeavesAlreadyInRoll(true)
+        #expect(review.shown.map(\.id) == ["DSC1.ARW"])
+        #expect(review.summary == "3 to import, 1 left on the card, 1 already in a roll")
+    }
+
+    @Test func theReviewSwitchReachesTheOpenReviewAndStartsOnAgain() async throws {
+        try await Self.withCopy(frames: 2) { model, card, _ in
+            try await Self.reviewKeepingEveryFrame(card, on: model)
+            model.startCopy()
+            await model.importTask?.value
+            model.importSettings.isCulling = false
+            model.startImport(card)
+            await model.importTask?.value
+            #expect(model.importSession.review?.leavesAlreadyInRoll == true)
+            model.reviewImport { $0.show(.toImport) }
+            #expect(model.importSession.review?.shown.isEmpty == true)
+            model.setLeavesAlreadyInRoll(false)
+            #expect(model.importSession.review?.leavesAlreadyInRoll == false)
+            #expect(model.importSession.review?.shown.count == 2)
+            model.resetImportCull()
+            #expect(model.importSession.review?.leavesAlreadyInRoll == false)
+            model.closeImport()
+
+            model.startImport(card)
+            await model.importTask?.value
+            #expect(model.importSession.review?.leavesAlreadyInRoll == true)
+            #expect(model.importSession.review?.importCount == 0)
+        }
+    }
+
+    @Test func theFirstUnmatchedFrameIsRevealedWhenTheGridOpens() async throws {
+        try await Self.withCard(frames: 1) { model, card in
+            let start = Date(timeIntervalSince1970: 1_800_000_000)
+            let match = AlreadyImportedMatch(rollID: UUID(), rollName: "Kyoto")
+            let dates = (0..<12).map { start.addingTimeInterval(Double($0) * 10) }
+            let matches = Dictionary(uniqueKeysWithValues: (0..<11).map { ("DSC\($0).ARW", match) })
+            let review = Self.review(dates: dates, alreadyImported: matches, isFolder: true, card: card)
+            #expect(review.selection == "DSC11.ARW")
+            model.importSession = .reviewing(review)
+            let (window, host) = ContextMenuTests.window(ImportReviewPage().environment(model), size: NSSize(width: 420, height: 300))
+            defer { window.close() }
+            @MainActor func collection(in view: NSView) -> NSCollectionView? {
+                (view as? NSCollectionView) ?? view.subviews.lazy.compactMap(collection(in:)).first
+            }
+            for _ in 0..<40 {
+                ContextMenuTests.settle(host, turns: 1)
+                if let item = collection(in: host)?.item(at: IndexPath(item: 11, section: 0)) as? ImportItem,
+                   item.inputs?.isActive == true { break }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            let sheet = try #require(collection(in: host))
+            let index = IndexPath(item: 11, section: 0)
+            #expect(sheet.indexPathsForVisibleItems().contains(index))
+            #expect((sheet.item(at: index) as? ImportItem)?.inputs?.isSelected == true)
+        }
+    }
+
+    @Test func theDefaultNamePrefersNewFramesAndFollowsClicksUntilTyped() {
         let older = Date(timeIntervalSince1970: 1_800_000_000) // 2027-01-15
         let newer = older.addingTimeInterval(3 * 86_400)      // 2027-01-18
-        let inputs = [
-            CullInput(path: "DSC1.ARW", captureDate: older, scores: PreviewScores(faceQuality: 0.5, aesthetics: 0.5, featurePrint: [1, 0])),
-            CullInput(path: "DSC2.ARW", captureDate: newer, scores: PreviewScores(faceQuality: 0.5, aesthetics: 0.5, featurePrint: [0, 1])),
-        ]
-        let card = Card(volume: URL(fileURLWithPath: "/Volumes/Untitled"), name: "Untitled", rawCount: 2)
-        let match = AlreadyImportedMatch(rollID: UUID(), rollName: "2027-01-15")
-        let review = ImportReview(card: card, frames: inputs, headers: [], settings: CullSettings(),
-                                  alreadyImported: ["DSC1.ARW": match], skipsAlreadyImported: true)
-        #expect(review.name == "2027-01-18" && review.folderName == "2027-01-18")
+        let match = AlreadyImportedMatch(rollID: UUID(), rollName: "Kyoto")
+        var review = Self.review(dates: [older, newer], alreadyImported: ["DSC0.ARW": match])
+
+        func expectNames(_ name: String, _ defaultName: String, sourceLocation: SourceLocation = #_sourceLocation) {
+            #expect(review.name == name, sourceLocation: sourceLocation)
+            #expect(review.defaultName == defaultName && review.folderName == (name.isEmpty ? defaultName : name),
+                    sourceLocation: sourceLocation)
+        }
+        expectNames("2027-01-18", "2027-01-18")
+        review.toggle("DSC0.ARW")
+        expectNames("2027-01-18", "2027-01-18")
+        review.toggle("DSC1.ARW")
+        expectNames("2027-01-15", "2027-01-15")
+        review.toggle("DSC0.ARW")
+        expectNames("2027-01-15", "2027-01-15")
+        review.name = "Market"
+        review.toggle("DSC1.ARW")
+        expectNames("Market", "2027-01-18")
+        review.name = ""
+        expectNames("", "2027-01-18")
+        review.toggle("DSC1.ARW")
+        expectNames("", "2027-01-15")
     }
 
-    @Test func importedFramesAreRecordedAndSkippedOnRescanUntilRollIsRemoved() async throws {
+    @Test func aFinishedNoticeCountsTheFramesInAllThreePlaces() async throws {
+        try await Self.withCopy(frames: 4) { model, card, folder in
+            model.importSettings.isCulling = false
+            let first = try await Self.reviewKeepingEveryFrame(card, on: model)
+            model.reviewImport { $0.setKept(false, for: first.frames.suffix(2).map(\.id)) }
+            model.startCopy()
+            await model.importTask?.value
+
+            model.startImport(card)
+            await model.importTask?.value
+            let second = try #require(model.importSession.review)
+            #expect(second.summary == "2 to import, 2 already in a roll")
+            #expect(ImportPanel.joiningRollLine(at: folder, in: model.library) == "These frames join the roll 2026-11-11.")
+            let otherFolder = folder.deletingLastPathComponent().appendingPathComponent("Another").appendingPathComponent(folder.lastPathComponent)
+            #expect(ImportPanel.joiningRollLine(at: otherFolder, in: model.library) == nil)
+            model.reviewImport { $0.toggle(second.frames[3].id) }
+            model.startCopy()
+            await model.importTask?.value
+            let notice = try #require(model.importNotice)
+            #expect(notice.copied == 1 && notice.left == 1 && notice.alreadyInRoll == 2)
+            #expect(notice.text == "1 frame imported into 2026-11-11 · 1 left on the card · 2 already in a roll")
+        }
+    }
+
+    @Test func aReviewWithNothingNewClosesWithoutOfferingTheCardAgain() async throws {
+        try await Self.withCopy(frames: 3) { model, card, _ in
+            try await Self.reviewKeepingEveryFrame(card, on: model)
+            model.startCopy()
+            await model.importTask?.value
+            model.importedCards.remove(card.volume.canonicalPath)
+            #expect(model.offeredCard == card)
+            model.startImport(card)
+            await model.importTask?.value
+            let review = try #require(model.importSession.review)
+            #expect(review.summary == "All 3 frames are already in a roll")
+            #expect(review.nothingNewText == "All 3 frames are already in a roll.")
+            #expect(ImportTopBar.importTitle(.reviewing(review)) == "Nothing to import" && !review.canCopy)
+            #expect(ImportTopBar.importHelp(review, destination: .pictures) == "Every frame is already in a roll. Click a frame to import it again.")
+            model.closeImport()
+            #expect(model.importSession == .idle && model.offeredCard == nil)
+            #expect(model.menuState.card == card.name && model.menuState.canImportCard)
+        }
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func ejectFromTheReviewClosesItAndOnlyEjectsItsSource(isFolder: Bool, replaced: Bool) async throws {
+        try await Self.withCopy(frames: 1) { model, card, _ in
+            try await Self.reviewKeepingEveryFrame(card, on: model)
+            model.startCopy()
+            await model.importTask?.value
+            let identity = Mutex("source")
+            let ejected = Mutex<[URL]>([])
+            model.importSourceVolume = { _ in card.volume }
+            model.importVolumeID = { _ in identity.withLock { $0 } }
+            model.ejectVolume = { volume in ejected.withLock { $0.append(volume) } }
+            if isFolder {
+                model.startImport(folder: card.volume.appendingPathComponent("DCIM/100MSDCF"))
+            } else {
+                model.startImport(card)
+            }
+            await model.importTask?.value
+            let review = try #require(model.importSession.review)
+            #expect(review.summary == "The frame is already in a roll")
+            #expect(review.nothingNewText == "The frame is already in a roll.")
+            if replaced { identity.withLock { $0 = "replacement" } }
+            let eject = try #require(model.ejectReviewedSource())
+            #expect(model.importSession == .idle)
+            await eject.value
+            #expect(ejected.withLock { $0 } == (replaced ? [] : [card.volume]))
+        }
+    }
+
+    @Test func thePanelExplainsMatchesAndRecordReadIssues() {
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        let dates = [start, start.addingTimeInterval(10)]
+        let connected = AlreadyImportedMatch(rollID: UUID(), rollName: "Kyoto")
+        let removed = AlreadyImportedMatch(rollID: UUID(), rollName: "Kyoto", state: .removed)
+        var mixed = Self.review(dates: dates, alreadyImported: ["DSC0.ARW": connected, "DSC1.ARW": removed],
+                                isFolder: true, recordIssue: .laterVersion)
+        #expect(mixed.nothingNewText == "Every frame is already in a roll or was removed from one.")
+        #expect(ImportPanel.matchText(mixed) == "1 frame is already in a roll and 1 was removed from one. They stay in the folder.")
+        #expect(mixed.recordIssue.map(ImportPanel.recordIssueText)
+                == "A later version of Argent wrote the record of imports, and this one leaves it as it is. Frames in a roll that is not connected show as new.")
+        mixed.setLeavesAlreadyInRoll(false)
+        #expect(ImportPanel.matchText(mixed) == "1 frame is already in a roll and 1 was removed from one. Import copies them again.")
+
+        let removedOnly = Self.review(dates: [start], alreadyImported: ["DSC0.ARW": removed], recordIssue: .damaged)
+        #expect(ImportPanel.matchText(removedOnly) == "1 frame was removed from a roll, and stays on the card.")
+        #expect(removedOnly.recordIssue.map(ImportPanel.recordIssueText)
+                == "Argent could not read its record of imports and began a new one. Frames in a roll that is not connected show as new.")
+
+        var connectedOnly = Self.review(dates: [start], alreadyImported: ["DSC0.ARW": connected])
+        #expect(ImportPanel.matchText(connectedOnly) == "1 frame is already in a roll, and stays on the card.")
+        connectedOnly.setLeavesAlreadyInRoll(false)
+        #expect(ImportPanel.matchText(connectedOnly) == "1 frame is already in a roll, and Import copies it again.")
+
+        var ordinary = Self.review(dates: dates)
+        #expect(ImportPanel.matchText(ordinary) == "None of these frames is in a roll yet.")
+        ordinary.setKept(false, for: ordinary.frames.map(\.id))
+        #expect(ordinary.nothingNewText == nil)
+        #expect(ImportTopBar.importHelp(ordinary, destination: .pictures) == "No frame is to import. Click a frame to import it.")
+    }
+
+    @Test func importedFramesAreRecordedAndLeftOnRescanUntilTheRollIsRemoved() async throws {
         try await Self.withCopy(frames: 3) { model, card, _ in
             model.importSettings.isCulling = false
-            model.importSettings.skipsAlreadyImported = true
             model.startImport(card)
             await model.importTask?.value
             #expect(model.importSession.review?.importCount == 3)
@@ -1033,7 +1283,7 @@ import Testing
             model.startImport(card)
             await model.importTask?.value
             let second = try #require(model.importSession.review)
-            #expect(second.alreadyImportedCount == 3 && second.importCount == 0 && !second.canCopy)
+            #expect(second.count(.alreadyInRoll) == 3 && second.importCount == 0 && !second.canCopy)
             model.closeImport()
 
             // Removing the roll from the library clears its history and lets the card import again.
@@ -1042,7 +1292,7 @@ import Testing
             model.startImport(card)
             await model.importTask?.value
             let third = try #require(model.importSession.review)
-            #expect(third.alreadyImportedCount == 0 && third.importCount == 3)
+            #expect(third.alreadyImported.isEmpty && third.importCount == 3)
         }
     }
 
@@ -1102,12 +1352,14 @@ import Testing
         review.frames.first { $0.id == id }.map { ImportCellInputs(frame: $0, review: review, width: 160) }
     }
 
-    private static func review(dates: [Date]) -> ImportReview {
+    private static func review(dates: [Date], alreadyImported: [String: AlreadyImportedMatch] = [:],
+                               isFolder: Bool = false, recordIssue: ImportHistoryStore.ReadIssue? = nil, card: Card? = nil) -> ImportReview {
         let inputs = dates.enumerated().map { index, date in
             CullInput(path: "DSC\(index).ARW", captureDate: date, scores: PreviewScores(faceQuality: 0.5, aesthetics: 0.5, featurePrint: [1]))
         }
-        let card = Card(volume: URL(fileURLWithPath: "/Volumes/Untitled"), name: "Untitled", rawCount: inputs.count)
-        return ImportReview(card: card, frames: inputs, headers: [], settings: CullSettings())
+        let card = card ?? Card(volume: URL(fileURLWithPath: "/Volumes/Untitled"), name: "Untitled", rawCount: inputs.count)
+        return ImportReview(card: card, frames: inputs, headers: [], settings: CullSettings(), isFolder: isFolder,
+                            alreadyImported: alreadyImported, recordIssue: recordIssue)
     }
 
     private static func withCard(frames: Int, _ body: (RollModel, Card) async throws -> Void) async throws {

@@ -95,11 +95,8 @@ struct ImportTopBar: View {
         .buttonStyle(.graphite(.primary))
         .keyboardShortcut(review != nil ? .defaultAction : nil)
         .disabled(review.map { !$0.canCopy } ?? true)
-        .help(review.map { review in
-            review.clash.map(ImportReview.clashText)
-                ?? "Copy the frames to import into \(Self.place(model.importSettings.destination, for: review)), "
-                + "a new roll on the Rolls page. Return."
-        } ?? "Import starts once the frames are read")
+        .help(review.map { Self.importHelp($0, destination: model.importSettings.destination) }
+              ?? "Import starts once the frames are read")
         .transition(.buds(reach: Graphite.Metric.m + 6))
     }
 
@@ -121,7 +118,17 @@ struct ImportTopBar: View {
 
     static func importTitle(_ session: ImportSession) -> String {
         guard case .reviewing(let review) = session else { return "Import" }
-        return "Import \(RollModel.framesText(review.importCount))"
+        let count = review.importCount
+        return count == 0 ? "Nothing to import" : "Import \(RollModel.framesText(count))"
+    }
+
+    static func importHelp(_ review: ImportReview, destination: ImportDestination) -> String {
+        if review.importCount == 0 {
+            return review.allFramesMatch ? "Every frame is already in a roll. Click a frame to import it again."
+                : "No frame is to import. Click a frame to import it."
+        }
+        return review.clash.map(ImportReview.clashText)
+            ?? "Copy the frames to import into \(place(destination, for: review)). Return."
     }
 
     static func readingText(_ total: Int) -> String { "Reading \(RollModel.framesText(total))" }
@@ -214,13 +221,22 @@ private struct ImportReviewSheet: View {
             filterRow.zIndex(1)
             if let stop = review.stop {
                 Notice(symbol: stop.failure == nil ? "folder" : "exclamationmark.triangle", text: stop.text, lineLimit: 3) { EmptyView() }
-                    .frame(maxWidth: 560)
-                    .padding(.horizontal, Graphite.Metric.edge)
-                    .padding(.bottom, Graphite.Metric.s)
-                    .zIndex(1)
+                    .modifier(ImportReviewNotice())
+            }
+            if let text = review.nothingNewText {
+                Notice(symbol: "film.stack", text: text, lineLimit: 3) {
+                    if let name = model.importEjectTarget?.name {
+                        Button { model.ejectReviewedSource() } label: {
+                            Label("Eject “\(name)”", systemImage: "eject")
+                        }
+                        .buttonStyle(.graphite(.secondary, size: .small))
+                        .help("Eject \(name). Nothing on it is changed.")
+                    }
+                }
+                .modifier(ImportReviewNotice())
             }
             if review.shown.isEmpty {
-                Text(review.filter == .toImport ? "No frames to import" : "No frames left \(review.leftPlace)")
+                Text(review.filter.emptyText(leftPlace: review.leftPlace))
                     .font(Graphite.Typeface.panelTitle)
                     .foregroundStyle(Graphite.secondaryText)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -233,7 +249,7 @@ private struct ImportReviewSheet: View {
     private var filterRow: some View {
         HStack(spacing: Graphite.Metric.m) {
             GraphiteSegmented(selection: Binding(get: { review.filter }, set: { filter in model.reviewImport { $0.show(filter) } }),
-                              segments: ImportFilter.allCases.map { filter in
+                              segments: review.filters.map { filter in
                                   let count = review.count(filter)
                                   let title = filter.title(isFolder: review.isFolder)
                                   return .init(value: filter, title: "\(title) \(count)",
@@ -296,9 +312,6 @@ private struct ImportReviewSheet: View {
         // Edit > Select All, Command-A, while the review has the keys: every frame shown.
         .onCommand(#selector(NSResponder.selectAll(_:))) { model.reviewImport { $0.selectAll() } }
         .onAppear { focused = true }
-        .onChange(of: review.selection) {
-            if let selection = review.selection { grid.reveal(selection) }
-        }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Frames \(review.isFolder ? "in the folder" : "on the card"), \(review.summary)")
     }
@@ -319,6 +332,16 @@ private struct ImportReviewSheet: View {
             .frame(height: height)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
+    }
+}
+
+private struct ImportReviewNotice: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .frame(maxWidth: 560)
+            .padding(.horizontal, Graphite.Metric.edge)
+            .padding(.bottom, Graphite.Metric.s)
+            .zIndex(1)
     }
 }
 
@@ -385,7 +408,7 @@ private struct ImportGrid: NSViewRepresentable {
     private let layout = SheetGridLayout()
     private weak var scroller: NSScrollView?
     private weak var collection: SheetCollectionView?
-    private var pendingReveal: ImportFrame.ID?
+    private var pendingReveal: (id: ImportFrame.ID, animated: Bool)?
     private var preparing: Task<Void, Never>?
 
     func makeScrollView() -> NSScrollView {
@@ -417,6 +440,9 @@ private struct ImportGrid: NSViewRepresentable {
     func update(_ new: Content) {
         let old = content
         content = new
+        if old?.review.selection != new.review.selection {
+            pendingReveal = new.review.selection.map { ($0, old?.frames.isEmpty == false) }
+        }
         guard let collection else { return }
         if old?.geometry != new.geometry || old?.frames.count != new.frames.count {
             layout.geometry = new.geometry
@@ -430,7 +456,9 @@ private struct ImportGrid: NSViewRepresentable {
                 (collection.item(at: path) as? ImportItem).map { show($0, at: path.item) }
             }
         }
-        revealPending()
+        if pendingReveal != nil, new.geometry.width > 0, !new.frames.isEmpty {
+            DispatchQueue.main.async { [weak self] in self?.revealPending() }
+        }
         if new.geometry.width > 0, !new.frames.isEmpty, old?.geometry != new.geometry || old?.frames.count != new.frames.count {
             prepareAhead()
         }
@@ -448,22 +476,18 @@ private struct ImportGrid: NSViewRepresentable {
         }
     }
 
-    func reveal(_ frame: ImportFrame.ID) {
-        pendingReveal = frame
-        DispatchQueue.main.async { [weak self] in self?.revealPending() }
-    }
-
     private func revealPending() {
-        guard let frame = pendingReveal, let content, content.geometry.width > 0, let scroller else { return }
+        guard let reveal = pendingReveal, let content, content.geometry.width > 0, !content.frames.isEmpty,
+              let scroller, scroller.contentView.bounds.height > 0 else { return }
         pendingReveal = nil
-        guard let index = content.frames.firstIndex(where: { $0.id == frame }) else { return }
+        guard let index = content.frames.firstIndex(where: { $0.id == reveal.id }) else { return }
         scroller.layoutSubtreeIfNeeded()
         let clip = scroller.contentView
         let y = content.geometry.offset(revealing: index, count: content.frames.count, current: clip.bounds.minY,
                                         viewport: clip.bounds.height, centered: false)
         guard abs(y - clip.bounds.minY) >= 0.5 else { return }
         let target = NSPoint(x: clip.bounds.minX, y: y)
-        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+        if !reveal.animated || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             clip.setBoundsOrigin(target)
         } else {
             NSAnimationContext.runAnimationGroup { animation in
@@ -530,13 +554,12 @@ private struct ImportGrid: NSViewRepresentable {
     #endif
 }
 
-/// An import's panel, beside its frames in the inspector's column: the roll's name and the folder it is made in, then
-/// Cull, its switch and its four choices, then how the frames divide. Each change is kept for the next import
-/// (`ImportSettings`), which starts as this one was left; Reset to defaults puts the cull back as it first was. A
-/// change to the cull judges the frames again and keeps the ones moved by hand where they were put.
+/// The roll, the cull, and how the frames divide. The cull and destination carry over to the next import.
+/// Whether to leave frames already in a roll belongs to this review.
 struct ImportPanel: View {
     let review: ImportReview
     @Environment(RollModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private static let top = Graphite.Metric.edge
 
@@ -551,10 +574,10 @@ struct ImportPanel: View {
                         .padding(.top, 14)
                         .padding(.bottom, 18)
                     SectionDivider()
-                    VStack(alignment: .leading, spacing: 0) { duplicates }
+                    VStack(alignment: .leading, spacing: 0) { cull }
                         .padding(.vertical, 18)
                     SectionDivider()
-                    VStack(alignment: .leading, spacing: 0) { cull }
+                    VStack(alignment: .leading, spacing: 0) { alreadyInRoll }
                         .padding(.vertical, 18)
                 }
                 .padding(.horizontal, Graphite.Metric.inspectorPadding)
@@ -577,12 +600,12 @@ struct ImportPanel: View {
     // MARK: The roll
 
     @ViewBuilder private var rollRows: some View {
-        let defaultName = ImportReview.defaultName(firstCapture: review.firstKeptCaptureDate ?? review.firstCaptureDate)
+        let folder = rollFolder
         label("Name")
-        TextField(defaultName, text: Binding(get: { review.name }, set: { name in model.reviewImport { $0.name = name } }))
+        TextField(review.defaultName, text: Binding(get: { review.name }, set: { name in model.reviewImport { $0.name = name } }))
             .textFieldStyle(.roundedBorder)
             .font(Graphite.Typeface.label)
-            .help("The roll's name, and its folder's. The first frame's day until changed.")
+            .help("The roll's name, and its folder's. The day of the first frame to import until changed.")
             .accessibilityLabel("Name")
         label("Copy to")
             .padding(.top, 14)
@@ -595,14 +618,21 @@ struct ImportPanel: View {
                     .accessibilityValue(Self.title(model.importSettings.destination))
             }
             .help("The folder Import makes the roll's folder in: ~/Pictures/Argent, or a folder you choose")
-        Text(verbatim: "\u{2192} " + DevelopStatusText.abbreviated(rollFolder) + "/")
+        Text(verbatim: "\u{2192} " + DevelopStatusText.abbreviated(folder) + "/")
             .font(.system(size: 11, design: .monospaced))
             .foregroundStyle(Graphite.secondaryText)
             .lineLimit(1)
             .truncationMode(.middle)
             .padding(.top, 7)
-            .help(rollFolder.path)
-            .accessibilityLabel("The roll's folder, \(DevelopStatusText.abbreviated(rollFolder))")
+            .help(folder.path)
+            .accessibilityLabel("The roll's folder, \(DevelopStatusText.abbreviated(folder))")
+        if let line = Self.joiningRollLine(at: folder, in: model.library) {
+            note(line)
+        }
+    }
+
+    static func joiningRollLine(at folder: URL, in rolls: [BookmarkStore.LibraryRoll]) -> String? {
+        rolls.first { $0.path == folder.path }.map { "These frames join the roll \($0.name)." }
     }
 
     /// The roll's folder as the import will make it, without reaching a chosen folder's bookmark.
@@ -633,54 +663,52 @@ struct ImportPanel: View {
         }
     }
 
-    // MARK: Already imported
+    // MARK: Already in a roll
 
-    @ViewBuilder private var duplicates: some View {
-        let settings = model.importSettings
-        let count = review.alreadyImportedCount
-        HStack {
-            Text("Already imported")
-                .font(Graphite.Typeface.sectionTitle)
-                .accessibilityAddTraits(.isHeader)
-            Spacer()
-            Toggle("Skip already imported",
-                   isOn: Binding(get: { settings.skipsAlreadyImported },
-                                 set: { model.importSettings.skipsAlreadyImported = $0 }))
-                .toggleStyle(.switch)
-                .controlSize(.small)
-                .labelsHidden()
-                .help(settings.skipsAlreadyImported ? "Include frames already in your library"
-                      : "Skip frames already in your library")
+    @ViewBuilder private var alreadyInRoll: some View {
+        switchHeader("Already in a roll", label: "Leave frames already in a roll \(review.leftPlace)",
+                     isOn: Binding(get: { review.leavesAlreadyInRoll }, set: { model.setLeavesAlreadyInRoll($0) }),
+                     help: review.leavesAlreadyInRoll ? "Import the frames already in a roll again"
+                         : "Leave the frames already in a roll \(review.leftPlace)")
+        note(Self.matchText(review))
+            .monospacedDigit()
+        if let issue = review.recordIssue {
+            note(Self.recordIssueText(issue))
         }
-        Text(count == 0
-             ? "Skips frames already in your library. None found here."
-             : "\(RollModel.framesText(count)) already in your library. You can still move any frame by hand.")
-            .font(Graphite.Typeface.small.monospacedDigit())
-            .foregroundStyle(Graphite.secondaryText)
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.top, 6)
+    }
+
+    static func matchText(_ review: ImportReview) -> String {
+        let matches = review.alreadyImported.values
+        guard !matches.isEmpty else { return "None of these frames is in a roll yet." }
+        let removed = matches.count { $0.state == .removed }
+        let inRoll = matches.count - removed
+        let stay = matches.count == 1 ? "stays" : "stay"
+        let action = review.leavesAlreadyInRoll ? "\(stay) \(review.leftPlace)"
+            : "Import copies \(matches.count == 1 ? "it" : "them") again"
+        let inRollText = "\(RollModel.framesText(inRoll)) \(inRoll == 1 ? "is" : "are") already in a roll"
+        if removed == 0 { return "\(inRollText), and \(action)." }
+        let was = removed == 1 ? "was" : "were"
+        if inRoll == 0 { return "\(RollModel.framesText(removed)) \(was) removed from a roll, and \(action)." }
+        let mixedAction = review.leavesAlreadyInRoll ? "They \(action)" : action
+        return "\(inRollText) and \(removed) \(was) removed from one. \(mixedAction)."
+    }
+
+    static func recordIssueText(_ issue: ImportHistoryStore.ReadIssue) -> String {
+        let detail = "Frames in a roll that is not connected show as new."
+        switch issue {
+        case .damaged: return "Argent could not read its record of imports and began a new one. \(detail)"
+        case .laterVersion: return "A later version of Argent wrote the record of imports, and this one leaves it as it is. \(detail)"
+        }
     }
 
     // MARK: Cull
 
     @ViewBuilder private var cull: some View {
         let settings = model.importSettings
-        HStack {
-            Text("Cull")
-                .font(Graphite.Typeface.sectionTitle)
-                .accessibilityAddTraits(.isHeader)
-            Spacer()
-            Toggle("Cull", isOn: Binding(get: { settings.isCulling }, set: { model.importSettings.isCulling = $0 }))
-                .toggleStyle(.switch)
-                .controlSize(.small)
-                .labelsHidden()
-                .help(settings.isCulling ? "Import every frame" : "Leave the frames you would likely skip \(review.leftPlace)")
-        }
-        Text("Leaves the frames you would likely skip \(review.leftPlace). You can still move any frame by hand.")
-            .font(Graphite.Typeface.small)
-            .foregroundStyle(Graphite.secondaryText)
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.top, 6)
+        switchHeader("Cull", label: "Cull", isOn: Binding(get: { settings.isCulling }, set: { model.importSettings.isCulling = $0 }),
+                     help: settings.isCulling ? "Stop leaving the frames you would likely skip \(review.leftPlace)"
+                         : "Leave the frames you would likely skip \(review.leftPlace)")
+        note("Leaves the frames you would likely skip \(review.leftPlace). You can still move any frame by hand.")
         Group {
             label("Burst gap").padding(.top, 14)
             segmented("Burst gap", BurstGapChoice.allCases, selected: BurstGapChoice(settings.cull), title: \.title,
@@ -723,6 +751,28 @@ struct ImportPanel: View {
         .padding(.top, 14)
     }
 
+    private func switchHeader(_ title: String, label: String, isOn: Binding<Bool>, help: String) -> some View {
+        HStack {
+            Text(title)
+                .font(Graphite.Typeface.sectionTitle)
+                .accessibilityAddTraits(.isHeader)
+            Spacer()
+            Toggle(label, isOn: isOn)
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .labelsHidden()
+                .help(help)
+        }
+    }
+
+    private func note(_ text: String) -> some View {
+        Text(verbatim: text)
+            .font(Graphite.Typeface.small)
+            .foregroundStyle(Graphite.secondaryText)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.top, 6)
+    }
+
     private func label(_ text: String) -> some View {
         Text(text)
             .font(Graphite.Typeface.small)
@@ -743,24 +793,21 @@ struct ImportPanel: View {
 
     private var tally: some View {
         let total = max(review.frames.count, 1)
+        let kept = review.importCount
         return VStack(alignment: .leading, spacing: 8) {
             GeometryReader { proxy in
                 ZStack(alignment: .leading) {
                     Capsule().fill(Graphite.ink(0.12))
                     Capsule().fill(Graphite.text)
-                        .frame(width: proxy.size.width * CGFloat(review.importCount) / CGFloat(total))
+                        .frame(width: proxy.size.width * CGFloat(kept) / CGFloat(total))
                 }
             }
             .frame(height: 6)
-            .animation(Graphite.Motion.quick, value: review.importCount)
+            .animation(reduceMotion ? nil : Graphite.Motion.quick, value: kept)
             .accessibilityHidden(true)
-            HStack {
-                Text("\(Text("\(review.importCount)").fontWeight(.semibold)) to import")
-                Spacer()
-                Text("\(Text("\(review.count(.left))").fontWeight(.semibold)) left \(review.leftPlace)")
-            }
-            .font(Graphite.Typeface.small.monospacedDigit())
-            .foregroundStyle(Graphite.secondaryText)
+            Text(verbatim: review.tallyText)
+                .font(Graphite.Typeface.small.monospacedDigit())
+                .foregroundStyle(Graphite.secondaryText)
         }
         .accessibilityElement(children: .combine)
     }
