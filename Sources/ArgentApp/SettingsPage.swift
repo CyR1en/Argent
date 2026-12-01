@@ -39,6 +39,8 @@ struct SettingsPage: View {
                     RemoveModelSettingsCard(isConfirmingRemoval: $isConfirmingRemoveModelRemoval)
                     sectionHeading("Develop")
                     DevelopMemoryCard(settings: model.developMemory)
+                    AgentsSettingsSection()
+                        .id(SettingsSection.agents)
                     sectionHeading("Updates")
                     UpdatesCard(updates: model.updates)
                 }

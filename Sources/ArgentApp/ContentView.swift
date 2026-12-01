@@ -97,6 +97,7 @@ struct ContentView: View {
         .preferredColorScheme(AppearanceSettings.shared.colorScheme)
         .containerBackground(.clear, for: .window)
         .navigationTitle("Argent")
+        .overlay { AgentQuestionLayer() }
         .onAppear { model.manualUndoManager = undoManager }
         .onChange(of: undoManager) { _, manager in model.manualUndoManager = manager }
         .dropDestination(for: URL.self) { urls, _ in
