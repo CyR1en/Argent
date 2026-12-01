@@ -33,13 +33,14 @@ struct ImportEjectTarget: Equatable {
 }
 
 /// What the last import came to, on the Rolls page: where its frames went, how many, how many were left at the
-/// source, and the source's volume when it can be ejected.
+/// source (including those already in a roll), and the source's volume when it can be ejected.
 struct ImportNotice: Equatable {
     let id = UUID()
     let roll: UUID?
     let folder: URL
     let copied: Int
     let left: Int
+    private(set) var alreadyInRoll = 0
     let source: String
     let isFolder: Bool
     /// The source's volume, when it is a card or a removable drive: the notice offers to eject it.
@@ -49,9 +50,10 @@ struct ImportNotice: Equatable {
     var ejectName: String? { ejectable?.name }
 
     @MainActor var text: String {
-        let into = "\(RollModel.framesText(copied)) imported into \(folder.lastPathComponent)"
-        guard left > 0 else { return into }
-        return into + " · \(left) left \(isFolder ? "in the folder" : "on the card")"
+        var parts = ["\(RollModel.framesText(copied)) imported into \(folder.lastPathComponent)"]
+        if left > 0 { parts.append("\(left) left \(isFolder ? "in the folder" : "on the card")") }
+        if alreadyInRoll > 0 { parts.append("\(alreadyInRoll) already in a roll") }
+        return parts.joined(separator: " · ")
     }
 }
 

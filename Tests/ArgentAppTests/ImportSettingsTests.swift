@@ -11,7 +11,6 @@ import Testing
         let settings = ImportSettings(defaults: Self.defaults())
         #expect(settings.cull == CullSettings())
         #expect(settings.destination == .pictures)
-        #expect(settings.skipsAlreadyImported)
         #expect(BurstGapChoice(settings.cull) == .normal)
         #expect(SoftFocusChoice(settings.cull) == .normal)
         #expect(SameMomentChoice(settings.cull) == .normal)
@@ -25,7 +24,6 @@ import Testing
         settings.cull.sameMomentWithin = SameMomentChoice.wide.within
         settings.cull.leavesEyesClosed = false
         settings.destination = .folder(URL(fileURLWithPath: "/Volumes/Archive/Keepers", isDirectory: true))
-        settings.skipsAlreadyImported = false
         settings.save(to: defaults)
 
         let read = ImportSettings(defaults: defaults)
@@ -82,10 +80,27 @@ import Testing
         var cull = try #require(object["cull"] as? [String: Any])
         cull["failedBelow"] = nil
         object["cull"] = cull
-        object["skipsAlreadyImported"] = nil
         defaults.set(try JSONSerialization.data(withJSONObject: object), forKey: ImportSettings.key)
 
         #expect(ImportSettings(defaults: defaults) == settings)
+    }
+
+    @Test func oldSettingsKeepTheCullAndDestinationWithoutKeepingTheReviewSwitch() throws {
+        let defaults = Self.defaults()
+        var settings = ImportSettings()
+        settings.cull.burstGap = BurstGapChoice.long.seconds
+        settings.isCulling = false
+        settings.destination = .folder(URL(fileURLWithPath: "/Volumes/Archive/Keepers", isDirectory: true))
+        var old = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(settings)) as? [String: Any])
+        old["skipsAlreadyImported"] = false
+        defaults.set(try JSONSerialization.data(withJSONObject: old), forKey: ImportSettings.key)
+
+        let loaded = ImportSettings(defaults: defaults)
+        #expect(loaded == settings)
+        loaded.save(to: defaults)
+        let saved = try #require(defaults.data(forKey: ImportSettings.key))
+        let savedKeys = try #require(JSONSerialization.jsonObject(with: saved) as? [String: Any])
+        #expect(savedKeys["skipsAlreadyImported"] == nil)
     }
 
     @Test func thresholdsNoChoiceSetsSelectNone() {

@@ -14,10 +14,8 @@ enum ImportDestination: Hashable, Codable {
 struct ImportSettings: Equatable, Codable {
     var cull = CullSettings()
     var destination = ImportDestination.pictures
-    /// Whether Import leaves frames it judges you would skip at the source; off, every frame is to import.
+    /// Whether Import judges which frames to leave at the source.
     var isCulling = true
-    /// Whether Import skips frames that were already imported into the library.
-    var skipsAlreadyImported = true
 
     static let key = "importSettings"
 }
@@ -109,6 +107,10 @@ enum BurstGapChoice: String, CaseIterable {
 }
 
 extension RollModel {
+    func setLeavesAlreadyInRoll(_ leaves: Bool) {
+        reviewImport { $0.setLeavesAlreadyInRoll(leaves) }
+    }
+
     func chooseImportDestination() {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
@@ -208,6 +210,7 @@ enum ImportFilter: String, CaseIterable {
     case all
     case toImport = "import"
     case left
+    case alreadyInRoll = "already"
 
     var title: String { title(isFolder: false) }
 
@@ -216,6 +219,16 @@ enum ImportFilter: String, CaseIterable {
         case .all: "All"
         case .toImport: "To import"
         case .left: isFolder ? "Left in the folder" : "Left on the card"
+        case .alreadyInRoll: "Already in a roll"
+        }
+    }
+
+    func emptyText(leftPlace: String) -> String {
+        switch self {
+        case .all: "No frames to review"
+        case .toImport: "No frames to import"
+        case .left: "No frames left \(leftPlace)"
+        case .alreadyInRoll: "No frames already in a roll"
         }
     }
 }
@@ -223,14 +236,16 @@ enum ImportFilter: String, CaseIterable {
 enum ImportBadge: Equatable {
     case changedToImport
     case changedToLeft(place: String)
-    case alreadyImported(roll: String?)
+    case alreadyInRoll
+    case removedFromRoll
     case reason(CullReason)
 
     var text: String {
         switch self {
         case .changedToImport: "To import"
         case .changedToLeft(let place): "Left \(place)"
-        case .alreadyImported: "Already imported"
+        case .alreadyInRoll: "Already in a roll"
+        case .removedFromRoll: "Removed from a roll"
         case .reason(.failed): "Failed frame"
         case .reason(.softFocus): "Soft focus"
         case .reason(.eyesClosed): "Eyes closed"
@@ -242,12 +257,17 @@ enum ImportBadge: Equatable {
         switch self {
         case .changedToImport: "arrow.down.to.line"
         case .changedToLeft: "sdcard"
-        case .alreadyImported: "checkmark.circle"
+        case .alreadyInRoll: "film.stack"
+        case .removedFromRoll: "trash"
         case .reason(.failed): "exclamationmark.circle"
         case .reason(.softFocus): "circle.dotted"
         case .reason(.eyesClosed): "eye.slash"
         case .reason(.sameMoment): "square.on.square"
         }
+    }
+
+    init(match: AlreadyImportedMatch) {
+        self = match.state == .removed ? .removedFromRoll : .alreadyInRoll
     }
 }
 
@@ -255,9 +275,10 @@ struct ImportReview: Equatable {
     let card: Card
     let frames: [ImportFrame]
     private let inputs: [CullInput]
+    let alreadyImported: [ImportFrame.ID: AlreadyImportedMatch]
+    let recordIssue: ImportHistoryStore.ReadIssue?
     private(set) var verdicts: [ImportFrame.ID: CullVerdict] = [:]
-    private(set) var alreadyImported: [ImportFrame.ID: AlreadyImportedMatch] = [:]
-    private(set) var skipsAlreadyImported = true
+    private(set) var leavesAlreadyInRoll = true
     private(set) var overrides: [ImportFrame.ID: Bool] = [:]
     private(set) var filter = ImportFilter.all
     private(set) var shown: [ImportFrame]
@@ -275,23 +296,26 @@ struct ImportReview: Equatable {
     var stop: ImportStop?
     /// The frames come from a folder chosen in the panel, not a card.
     var isFolder = false
-    /// The roll's name, and its folder's: the first frame's day on the camera's clock until changed.
+    /// The roll's name, and its folder's.
     var name: String
 
     init(card: Card, frames inputs: [CullInput], headers: [Frame], settings: CullSettings, culling: Bool = true,
          isFolder: Bool = false, alreadyImported: [ImportFrame.ID: AlreadyImportedMatch] = [:],
-         skipsAlreadyImported: Bool = true) {
+         recordIssue: ImportHistoryStore.ReadIssue? = nil) {
         let byPath = Dictionary(headers.map { (Self.path(of: $0.url, on: card), $0) }) { first, _ in first }
         self.card = card
         frames = inputs.map { ImportFrame(id: $0.path, frame: byPath[$0.path]) }
         self.inputs = inputs
         self.isFolder = isFolder
         self.alreadyImported = alreadyImported
-        self.skipsAlreadyImported = skipsAlreadyImported
+        self.recordIssue = recordIssue
         shown = frames
         name = ""
         judge(with: settings, culling: culling)
         name = Self.defaultName(firstCapture: firstKeptCaptureDate ?? firstCaptureDate)
+        if !alreadyImported.isEmpty {
+            selection = frames.first { alreadyImported[$0.id] == nil }?.id
+        }
     }
 
     /// The first frame's day on the camera's clock, "2026-11-14"; today's without one.
@@ -324,7 +348,7 @@ struct ImportReview: Equatable {
     }
 
     private func defaultKept(_ id: ImportFrame.ID) -> Bool {
-        if skipsAlreadyImported, alreadyImported[id] != nil { return false }
+        if leavesAlreadyInRoll, alreadyImported[id] != nil { return false }
         return verdicts[id]?.keep ?? true
     }
 
@@ -332,32 +356,72 @@ struct ImportReview: Equatable {
 
     func isChanged(_ id: ImportFrame.ID) -> Bool { isKept(id) != defaultKept(id) }
 
-    func isAlreadyImported(_ id: ImportFrame.ID) -> Bool { alreadyImported[id] != nil }
-
-    var alreadyImportedCount: Int { frames.count { isAlreadyImported($0.id) } }
-
     func badge(_ id: ImportFrame.ID) -> ImportBadge? {
         if isChanged(id) { return isKept(id) ? .changedToImport : .changedToLeft(place: leftPlace) }
-        if skipsAlreadyImported, let match = alreadyImported[id] { return .alreadyImported(roll: match.rollName) }
+        if leavesAlreadyInRoll, let match = alreadyImported[id] { return ImportBadge(match: match) }
         return verdicts[id]?.reason.map(ImportBadge.reason)
     }
 
-    mutating func setSkipsAlreadyImported(_ skip: Bool) {
-        skipsAlreadyImported = skip
+    mutating func setLeavesAlreadyInRoll(_ leaves: Bool) {
+        guard leaves != leavesAlreadyInRoll else { return }
+        leavesAlreadyInRoll = leaves
+        show(filter)
     }
 
     var importCount: Int { frames.count { isKept($0.id) } }
 
-    func count(_ filter: ImportFilter) -> Int {
-        switch filter {
-        case .all: frames.count
-        case .toImport: importCount
-        case .left: frames.count - importCount
+    private func placement(_ id: ImportFrame.ID) -> ImportFilter {
+        if isKept(id) { return .toImport }
+        switch alreadyImported[id]?.state {
+        case .inRoll, .notConnected: return .alreadyInRoll
+        case .removed, nil: return .left
         }
     }
 
+    func count(_ filter: ImportFilter) -> Int {
+        filter == .all ? frames.count : frames.count { placement($0.id) == filter }
+    }
+
+    var filters: [ImportFilter] {
+        let showMatches = filter == .alreadyInRoll || count(.alreadyInRoll) > 0
+        return showMatches ? ImportFilter.allCases : [.all, .toImport, .left]
+    }
+
+    private var allInRollText: String {
+        frames.count == 1 ? "The frame is already in a roll" : "All \(frames.count) frames are already in a roll"
+    }
+
+    var allFramesMatch: Bool { !frames.isEmpty && frames.allSatisfy { alreadyImported[$0.id] != nil } }
+
+    var nothingNew: Bool { allFramesMatch && importCount == 0 }
+
+    var nothingNewText: String? {
+        guard nothingNew else { return nil }
+        if alreadyImported.values.contains(where: { $0.state == .removed }) {
+            return "Every frame is already in a roll or was removed from one."
+        }
+        return allInRollText + "."
+    }
+
+    private func countLines(alreadyInRoll: Int, includeZeroLeft: Bool) -> [String] {
+        let kept = importCount
+        let left = frames.count - kept - alreadyInRoll
+        var lines = ["\(kept) to import"]
+        if includeZeroLeft || left > 0 { lines.append("\(left) left \(leftPlace)") }
+        if alreadyInRoll > 0 { lines.append("\(alreadyInRoll) already in a roll") }
+        return lines
+    }
+
     var summary: String {
-        count(.left) == 0 ? "All \(importCount) to import" : "\(importCount) to import, \(count(.left)) left \(leftPlace)"
+        let alreadyInRoll = count(.alreadyInRoll)
+        if alreadyInRoll > 0, alreadyInRoll == frames.count { return allInRollText }
+        let lines = countLines(alreadyInRoll: alreadyInRoll, includeZeroLeft: false)
+        if lines.count == 1 { return "All \(frames.count) to import" }
+        return lines.joined(separator: ", ")
+    }
+
+    var tallyText: String {
+        countLines(alreadyInRoll: count(.alreadyInRoll), includeZeroLeft: true).joined(separator: " · ")
     }
 
     var keepers: [ImportFrame] { frames.filter { isKept($0.id) } }
@@ -366,8 +430,7 @@ struct ImportReview: Equatable {
 
     /// The earliest capture time among the frames to import, the roll's date.
     var firstKeptCaptureDate: Date? {
-        let kept = Set(keepers.map(\.id))
-        return inputs.filter { kept.contains($0.path) }.compactMap(\.captureDate).min()
+        inputs.lazy.filter { isKept($0.path) }.compactMap(\.captureDate).min()
     }
 
     var clash: String? {
@@ -432,13 +495,7 @@ struct ImportReview: Equatable {
 
     mutating func show(_ filter: ImportFilter) {
         self.filter = filter
-        shown = frames.filter { frame in
-            switch filter {
-            case .all: true
-            case .toImport: isKept(frame.id)
-            case .left: !isKept(frame.id)
-            }
-        }
+        shown = filter == .all ? frames : frames.filter { placement($0.id) == filter }
         if let selection, !shown.contains(where: { $0.id == selection }) {
             self.selection = nil
         } else {
@@ -447,8 +504,7 @@ struct ImportReview: Equatable {
         }
     }
 
-    /// Judges every frame with `settings`; without `culling`, every frame is to import and has no reason. The
-    /// photographer's own changes stay.
+    /// Judges every frame with `settings`. Turning off the cull clears its verdicts; the matches and overrides stay.
     mutating func judge(with settings: CullSettings, culling: Bool = true) {
         guard culling else {
             verdicts = [:]
@@ -574,8 +630,7 @@ extension RollModel {
             }
             importSession = .reviewing(ImportReview(card: card, frames: cull.frames, headers: headers, settings: importSettings.cull,
                                                     culling: importSettings.isCulling, isFolder: importsFolder,
-                                                    alreadyImported: alreadyImported,
-                                                    skipsAlreadyImported: importSettings.skipsAlreadyImported))
+                                                    alreadyImported: alreadyImported))
         case .failure(let error) where error is CancellationError:
             importSession = .idle
         case .failure(let error):
@@ -593,10 +648,13 @@ extension RollModel {
         return "Argent could not read \(card.name)"
     }
 
-    /// Close on the review: the import ends and the card is offered again. A copy under way goes on behind the Rolls
-    /// page, and only its own Cancel stops it.
+    /// Close ends the review. A card with nothing new stays in File > Import Card without another offer.
+    /// A copy under way goes on behind the Rolls page until its own Cancel stops it.
     func closeImport() {
         guard let card = importSession.card, !importSession.isCopying else { return }
+        if !importsFolder, case .reviewing(let review) = importSession, review.nothingNew {
+            importedCards.insert(card.volume.canonicalPath)
+        }
         endImportScan()
         importSession = .idle
         importThumbnails.removeAll()
@@ -766,7 +824,8 @@ extension RollModel {
         }
         library = bookmarks.rolls
         guard run == importRun else { return }
-        importNotice = ImportNotice(roll: entry?.id, folder: folder, copied: total, left: review.count(.left), source: card.name,
+        importNotice = ImportNotice(roll: entry?.id, folder: folder, copied: total, left: review.count(.left),
+                                    alreadyInRoll: review.count(.alreadyInRoll), source: card.name,
                                     isFolder: importsFolder, ejectable: importEjectTarget)
         importEjectTarget = nil
         importSession = .idle
@@ -831,13 +890,8 @@ extension RollModel {
     }
 
     func importSettingsChanged(from old: ImportSettings) {
-        let cullChanged = importSettings.cull != old.cull || importSettings.isCulling != old.isCulling
-        let skipChanged = importSettings.skipsAlreadyImported != old.skipsAlreadyImported
-        guard cullChanged || skipChanged else { return }
-        reviewImport {
-            if cullChanged { $0.judge(with: importSettings.cull, culling: importSettings.isCulling) }
-            if skipChanged { $0.setSkipsAlreadyImported(importSettings.skipsAlreadyImported) }
-        }
+        guard importSettings.cull != old.cull || importSettings.isCulling != old.isCulling else { return }
+        reviewImport { $0.judge(with: importSettings.cull, culling: importSettings.isCulling) }
     }
 }
 
