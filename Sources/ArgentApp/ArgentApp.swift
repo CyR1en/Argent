@@ -2,7 +2,6 @@ import AppKit
 import ArgentRoll
 import SwiftUI
 
-@main
 struct ArgentApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @State private var model = RollModel()
