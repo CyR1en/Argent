@@ -191,22 +191,21 @@ public final class ImportHistoryStore: @unchecked Sendable {
         if changed { persist() }
     }
 
-    /// Moves the records of the named frames along with them.
-    public func moveFrames(named fileNames: Set<String>, from source: UUID, to target: UUID) {
+    /// Move to Roll, before the files move: takes the records of the named frames out of `rollID` and returns
+    /// them, so the record says nothing of a frame while it is on its way. `record(_:)` then puts each where
+    /// its frame is: the roll it arrived in, or the roll it stayed in.
+    public func takeFrames(named fileNames: Set<String>, from rollID: UUID) -> [Record] {
         let lowered = Set(fileNames.map { $0.lowercased() })
-        guard source != target, !lowered.isEmpty else { return }
-        let changed: Bool = lock.withLock {
-            let moving = records.filter { $0.rollID == source && lowered.contains($0.fingerprint.fileName) }
-            guard !moving.isEmpty else { return false }
-            records.removeAll { $0.rollID == source && lowered.contains($0.fingerprint.fileName) }
-            replaceRecordsLocked(with: moving.map { frame in
-                var record = frame
-                record.rollID = target
-                return record
-            })
-            return true
+        guard !lowered.isEmpty else { return [] }
+        let taken: [Record] = lock.withLock {
+            let taken = records.filter { $0.rollID == rollID && lowered.contains($0.fingerprint.fileName) }
+            guard !taken.isEmpty else { return [] }
+            records.removeAll { $0.rollID == rollID && lowered.contains($0.fingerprint.fileName) }
+            rebuildIndexesLocked()
+            return taken
         }
-        if changed { persist() }
+        if !taken.isEmpty { persist() }
+        return taken
     }
 
     /// Marks the records of frames taken out with Remove from Roll.
@@ -218,6 +217,22 @@ public final class ImportHistoryStore: @unchecked Sendable {
             for index in records.indices where records[index].rollID == rollID
                 && lowered.contains(records[index].fingerprint.fileName) {
                 records[index].removedAt = date
+                updated = true
+            }
+            return updated
+        }
+        if changed { persist() }
+    }
+
+    /// Remove from Roll, for frames the Trash refused: their records are plain again.
+    public func clearRemoved(named fileNames: Set<String>, in rollID: UUID) {
+        let lowered = Set(fileNames.map { $0.lowercased() })
+        guard !lowered.isEmpty else { return }
+        let changed: Bool = lock.withLock {
+            var updated = false
+            for index in records.indices where records[index].rollID == rollID && records[index].removedAt != nil
+                && lowered.contains(records[index].fingerprint.fileName) {
+                records[index].removedAt = nil
                 updated = true
             }
             return updated
