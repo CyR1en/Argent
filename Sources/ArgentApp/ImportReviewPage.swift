@@ -10,7 +10,8 @@ struct ImportReviewPage: View {
         case .idle:
             Color.clear
         case .scanning(_, let done, let total):
-            ImportWait(title: ImportTopBar.readingText(total), detail: "\(done) of \(total)")
+            let wait = ImportTopBar.scanningWait(done, of: total, lookupFrameCount: model.importLookupFrameCount)
+            ImportWait(title: wait.title, detail: wait.detail)
         case .reviewing(let review):
             ImportReviewSheet(review: review)
         case .copying(_, let folder, let done, let total):
@@ -46,7 +47,7 @@ struct ImportTopBar: View {
         GlassEffectContainer(spacing: Graphite.Metric.xs) {
             TitleStripLayout {
                 Wordmark()
-                ContextTitle(title: session.card?.name ?? "", subtitle: Self.subtitle(session))
+                ContextTitle(title: session.card?.name ?? "", subtitle: Self.subtitle(session, lookupFrameCount: model.importLookupFrameCount))
                 HStack(spacing: Graphite.Metric.m) {
                     if phase != .none {
                         dismissal(session)
@@ -102,15 +103,20 @@ struct ImportTopBar: View {
         .transition(.buds(reach: Graphite.Metric.m + 6))
     }
 
-    static func subtitle(_ session: ImportSession) -> String {
+    static func subtitle(_ session: ImportSession, lookupFrameCount: Int? = nil) -> String {
         switch session {
         case .idle: ""
-        case .scanning(_, _, let total): readingText(total)
+        case .scanning(_, let done, let total): scanningWait(done, of: total, lookupFrameCount: lookupFrameCount).title
         case .reviewing(let review): review.clash.map(ImportReview.clashText) ?? review.summary
         case .copying(_, _, let done, let total): copyingText(done, of: total)
         case .finished(_, let folder, _, _): openingText(folder)
         case .failed(_, _, let imported): imported.map { "\(RollModel.framesText($0.count)) in \($0.folder.lastPathComponent)" } ?? "Nothing imported"
         }
+    }
+
+    static func scanningWait(_ done: Int, of total: Int, lookupFrameCount: Int?) -> (title: String, detail: String) {
+        if let count = lookupFrameCount { return ("Finding frames already in a roll…", RollModel.framesText(count)) }
+        return (readingText(total), "\(done) of \(total)")
     }
 
     static func importTitle(_ session: ImportSession) -> String {
