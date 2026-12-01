@@ -14,8 +14,8 @@ while true; do
     if /usr/bin/lockf -s -t 0 9; then
       exec "$@"
     else
-      status=$?
-      (( status == 75 )) || exit "$status"
+      lock_status=$?
+      (( lock_status == 75 )) || exit "$lock_status"
     fi
     exec 9>&-
   done
