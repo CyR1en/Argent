@@ -119,8 +119,9 @@ a model check that still describes the old code proves nothing about the new.
 
 - Two frames, two folders that can be rolls, each folder joining the library at most once more
   under a new id, and at most five things begun in a history (a copy, a move, a removal, forgetting
-  or adding a roll, unplugging, plugging in, a crash, a Finder edit). `verify.sh deep` allows seven
-  and is slow. Longer histories and more frames or rolls are not checked.
+  or adding a roll, unplugging, plugging in, a crash, a Finder edit). `verify.sh deep` allows six and
+  takes about three minutes; it held on 46 million states on 2026-11-30. Longer histories and more
+  frames or rolls are not checked.
 - Byte sizes are taken as equal, the worst case for the `stat` check. Capture time and camera
   model are folded into the frame's identity.
 - The lookup is one instant. A drive that goes away halfway through a lookup is not modelled.

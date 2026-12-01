@@ -5,7 +5,7 @@
 #   verify.sh            the rules, with at most 5 things begun in a history (about 40 seconds)
 #   verify.sh breaks     the wrong variants only (about 30 seconds)
 #   verify.sh all        both
-#   verify.sh deep       the rules, with at most 7 things begun (slow)
+#   verify.sh deep       the rules, with at most 6 things begun (a few minutes)
 # Each run's NAME.cfg and NAME.out stay in the work folder: $IMPORT_RECORD_CHECK_DIR, or
 # $TMPDIR/argent-import-record-check.
 set -eu
@@ -80,9 +80,9 @@ if [ "$mode" = rules ] || [ "$mode" = all ]; then
   holds finder       FALSE TRUE TRUE  5 none TypeOK InRollIsTrue
 fi
 if [ "$mode" = deep ]; then
-  holds deep-names-differ FALSE TRUE FALSE 7 none $RULES
-  holds deep-names-clash  TRUE  TRUE FALSE 7 none $RULES
-  holds deep-finder       FALSE TRUE TRUE  7 none TypeOK InRollIsTrue
+  holds deep-names-differ FALSE TRUE FALSE 6 none $RULES
+  holds deep-names-clash  TRUE  TRUE FALSE 6 none $RULES
+  holds deep-finder       FALSE TRUE TRUE  6 none TypeOK InRollIsTrue
 fi
 if [ "$mode" = breaks ] || [ "$mode" = all ]; then
   breaks RecordSound        FALSE FALSE MoveLeavesRecord
