@@ -1,4 +1,5 @@
 @testable import ArgentAgent
+import Foundation
 import Testing
 
 struct CatalogueOrderTests {
@@ -49,5 +50,16 @@ struct CatalogueOrderTests {
             ]))
             #expect(frame.json(at: .three)["required"] == .array([.string("id"), .string("mask")]))
         }
+    }
+}
+
+struct ChannelMessageValueTests {
+    @Test func headerRoundTripsJSONValuesWithoutLosingIntegerPrecision() throws {
+        let call = ChannelMessage.call(AgentCall(tool: "adjust_frames", arguments: [
+            "fraction": .number(0.25), "whole": .number(1), "integer": .integer(.max), "flag": .bool(true),
+        ]))
+        #expect(try JSONDecoder().decode(ChannelMessage.self, from: JSONEncoder().encode(call)) == call)
+        #expect(AgentValue.bool(true) != .integer(1))
+        #expect(AgentValue.integer(Int64.max) != .number(Double(Int64.max)))
     }
 }
