@@ -263,6 +263,7 @@ extension RollModel {
             let destination = destinationID.flatMap { bookmarks.roll(id: $0) }
             let sourceEntry = sourceID.flatMap { bookmarks.roll(id: $0) }
             let movedNames = Set(moved.map { $0.lastPathComponent.lowercased() })
+            if let destination { history.forgetFrames(named: movedNames, in: destination.id) }
             history.record(result.records.compactMap { record in
                 let entry = movedNames.contains(record.fingerprint.fileName) ? destination : sourceEntry
                 guard let entry else { return nil }

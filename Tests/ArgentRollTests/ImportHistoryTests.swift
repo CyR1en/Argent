@@ -265,6 +265,33 @@ import Testing
         #expect(store.records(in: from) == [staying])
     }
 
+    @Test func forgettingFramesLeavesOtherNamesAndRollsAndLetsNewRecordsTakeTheirPlaces() throws {
+        let dir = try Self.tempDir("forget")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("ImportHistory.json")
+        let store = ImportHistoryStore(file: file)
+        let rollID = UUID(), otherID = UUID()
+        let removed = Self.record(named: "DSC00001.ARW", in: rollID)
+        let plain = Self.record(named: "DSC00002.ARW", in: rollID)
+        let kept = Self.record(named: "DSC00003.ARW", in: rollID)
+        let other = Self.record(named: "DSC00001.ARW", in: otherID)
+        store.record([removed, plain, kept, other])
+        store.markRemoved(named: ["DSC00001.ARW"], in: rollID)
+
+        store.forgetFrames(named: ["DSC00001.ARW", "dsc00002.arw"], in: rollID)
+        #expect(store.records(in: rollID) == [kept])
+        #expect(store.records(in: otherID) == [other])
+
+        let replacement = Self.record(named: "DSC00001.ARW", in: rollID)
+        store.forgetFrames(named: ["DSC00001.ARW"], in: rollID)
+        store.record([replacement])
+        store.flush()
+        let saved = ImportHistoryStore(file: file)
+        #expect(Set(saved.records(in: rollID).map(\.fingerprint)) == [kept.fingerprint, replacement.fingerprint])
+        #expect(saved.records(in: rollID).first { $0.fingerprint == replacement.fingerprint } == replacement)
+        #expect(saved.records(in: otherID) == [other])
+    }
+
     @Test func clearRemovedOnlyClearsNamedFramesInTheGivenRoll() throws {
         let dir = try Self.tempDir("clear")
         defer { try? FileManager.default.removeItem(at: dir) }

@@ -193,12 +193,21 @@ public final class ImportHistoryStore: @unchecked Sendable {
 
     /// Takes the records of the named frames before they leave the roll. Waits for the change.
     public func takeFrames(named fileNames: Set<String>, from rollID: UUID) -> [Record] {
-        queue.sync {
-            let taken = fileNames.compactMap { byRoll[rollID]?.removeValue(forKey: $0.lowercased()) }
-            if byRoll[rollID]?.isEmpty == true { byRoll[rollID] = nil }
-            scheduleSave(changed: !taken.isEmpty)
-            return taken
+        queue.sync { removeRecords(named: fileNames, in: rollID) }
+    }
+
+    /// Forgets the named records when arriving frames take their place.
+    public func forgetFrames(named fileNames: Set<String>, in rollID: UUID) {
+        queue.async {
+            _ = self.removeRecords(named: fileNames, in: rollID)
         }
+    }
+
+    private func removeRecords(named fileNames: Set<String>, in rollID: UUID) -> [Record] {
+        let taken = fileNames.compactMap { byRoll[rollID]?.removeValue(forKey: $0.lowercased()) }
+        if byRoll[rollID]?.isEmpty == true { byRoll[rollID] = nil }
+        scheduleSave(changed: !taken.isEmpty)
+        return taken
     }
 
     /// Marks just the recorded frames taken out with Remove from Roll.

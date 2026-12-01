@@ -63,6 +63,33 @@ import Testing
         }
     }
 
+    @Test func anUnrecordedArrivalForgetsTheDestinationsOldMark() async throws {
+        try await Self.withCard { fixture in
+            let model = fixture.model
+            let target = try await fixture.importCard()
+            let removed = try #require(try await fixture.open(target).first)
+            model.removeFromRoll([removed])
+            await model.frameMoveTask?.value
+            let name = removed.url.lastPathComponent
+            let marked = try #require(model.importHistory.records(in: target.id).first { $0.fingerprint.fileName == name.lowercased() })
+            try #require(marked.removedAt != nil)
+
+            let source = try fixture.emptyRoll("Kyoto")
+            let raw = URL(fileURLWithPath: source.path).appendingPathComponent(name)
+            try writeSequenceHeader(raw, captured: "2026:11:12 10:00:00", tail: Data("X".utf8))
+            let incoming = try #require(try await fixture.open(source).first)
+            try #require(model.importHistory.records(in: source.id).isEmpty)
+            model.moveFrames([incoming], toRoll: target.id)
+            await model.frameMoveTask?.value
+
+            try #require(FileManager.default.fileExists(atPath: removed.url.path))
+            #expect(model.importHistory.records(in: target.id).allSatisfy { $0.fingerprint.fileName != name.lowercased() })
+            model.unavailableRolls.insert(target.id)
+            let review = try await fixture.scan()
+            #expect(review.match(removed) == nil)
+        }
+    }
+
     @Test func aTrashedFrameIsMarkedRemovedAndNamesItsRoll() async throws {
         try await Self.withCard { fixture in
             let model = fixture.model
