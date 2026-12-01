@@ -86,7 +86,10 @@ public struct AlreadyImportedMatch: Sendable, Equatable, Hashable {
 }
 
 /// The record of frames copied by Import, kept under Application Support so a frame can be
-/// recognized even while its roll is out of reach.
+/// recognized even while its roll is out of reach. A roll's folder is the authority whenever it can
+/// be reached, so the record must never say more than the folders hold: what it keeps, and the order
+/// its changes are made in, are in docs/M2-shell.md, section 29, and a model of that order is checked
+/// by `.claude/skills/verify-import-record`.
 public final class ImportHistoryStore: @unchecked Sendable {
     public struct Record: Sendable, Equatable, Codable {
         public var fingerprint: ImportedFrameFingerprint
@@ -385,7 +388,8 @@ public enum ImportedFrameIndex {
     }
 
     /// Checks reachable records first, then scans for frames still unmatched. The record answers
-    /// for an unreachable roll or a removed frame only after the reachable rolls have been checked.
+    /// for an unreachable roll or a removed frame only after the reachable rolls have been checked
+    /// (docs/M2-shell.md, section 29).
     public static func findMatches(
         for candidates: [Candidate],
         history: ImportHistoryStore,
