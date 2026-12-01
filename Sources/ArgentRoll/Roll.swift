@@ -47,23 +47,31 @@ public enum RollScanner {
     /// symbolic link is followed (the enumerator would list nothing under it); links inside
     /// the roll are not.
     public static func rawFiles(in folder: URL) -> [URL] {
-        let keys: [URLResourceKey] = [.isRegularFileKey]
-        guard let enumerator = FileManager.default.enumerator(
-            at: folder.resolvingSymlinksInPath(), includingPropertiesForKeys: keys,
-            options: [.skipsHiddenFiles, .skipsPackageDescendants])
-        else { return [] }
         var files: [URL] = []
+        visitRawFiles(in: folder, while: { true }) { url, _ in files.append(url) }
+        return files
+    }
+
+    /// Shares the roll's depth and file rules with callers that also need prefetched metadata.
+    static func visitRawFiles(in folder: URL, including properties: Set<URLResourceKey> = [],
+                              while shouldContinue: () throws -> Bool,
+                              _ visit: (URL, URLResourceValues) -> Void) rethrows {
+        let keys = properties.union([.isRegularFileKey])
+        guard let enumerator = FileManager.default.enumerator(
+            at: folder.resolvingSymlinksInPath(), includingPropertiesForKeys: Array(keys),
+            options: [.skipsHiddenFiles, .skipsPackageDescendants])
+        else { return }
         for case let url as URL in enumerator {
+            guard try shouldContinue() else { break }
             if enumerator.level > maximumDepth {
                 enumerator.skipDescendants()
                 continue
             }
             guard url.pathExtension.lowercased() == "arw", !url.lastPathComponent.hasPrefix("._"),
-                  (try? url.resourceValues(forKeys: Set(keys)).isRegularFile) == true
+                  let values = try? url.resourceValues(forKeys: keys), values.isRegularFile == true
             else { continue }
-            files.append(url)
+            visit(url, values)
         }
-        return files
     }
 
     /// Reads every raw file's header under `folder` and orders the frames by capture time,
