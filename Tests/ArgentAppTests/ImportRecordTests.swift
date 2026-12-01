@@ -404,6 +404,27 @@ import Testing
     }
 
     @Test(arguments: [false, true])
+    func aMoveDropsOldRemovedRecordsForFramesWithTheSameName(nameTaken: Bool) async throws {
+        try await Self.withCard { fixture in
+            let model = fixture.model
+            let source = try await fixture.importCard()
+            let (frame, old) = try await fixture.replaceTrashedFrame(in: source)
+            let target = try fixture.emptyRoll("Kyoto")
+            let destination = URL(fileURLWithPath: target.path).appendingPathComponent(frame.url.lastPathComponent)
+            if nameTaken { try FileManager.default.copyItem(at: frame.url, to: destination) }
+
+            model.moveFrames([frame], toRoll: target.id)
+            await model.frameMoveTask?.value
+
+            #expect(FileManager.default.fileExists(atPath: frame.url.path) == nameTaken)
+            #expect(FileManager.default.fileExists(atPath: destination.path))
+            for roll in [source, target] {
+                #expect(model.importHistory.records(in: roll.id).allSatisfy { $0.fingerprint.fileName != old.fingerprint.fileName })
+            }
+        }
+    }
+
+    @Test(arguments: [false, true])
     func readingAndReviewingAnImportRefuseBothWaysAFrameCanLeave(reviewing: Bool) async throws {
         try await Self.withCard { fixture in
             let model = fixture.model

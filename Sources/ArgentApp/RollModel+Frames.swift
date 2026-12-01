@@ -265,6 +265,7 @@ extension RollModel {
             let movedNames = Set(moved.map { $0.lastPathComponent.lowercased() })
             if let destination { history.forgetFrames(named: movedNames, in: destination.id) }
             history.record(result.records.compactMap { record in
+                guard record.removedAt == nil else { return nil }
                 let entry = movedNames.contains(record.fingerprint.fileName) ? destination : sourceEntry
                 guard let entry else { return nil }
                 var record = record
