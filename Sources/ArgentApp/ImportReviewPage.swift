@@ -218,7 +218,15 @@ private struct ImportReviewSheet: View {
                     .modifier(ImportReviewNotice())
             }
             if let text = review.nothingNewText {
-                Notice(symbol: "film.stack", text: text, lineLimit: 3) { EmptyView() }
+                Notice(symbol: "film.stack", text: text, lineLimit: 3) {
+                    if let name = model.importEjectTarget?.name {
+                        Button { model.ejectReviewedSource() } label: {
+                            Label("Eject “\(name)”", systemImage: "eject")
+                        }
+                        .buttonStyle(.graphite(.secondary, size: .small))
+                        .help("Eject \(name). Nothing on it is changed.")
+                    }
+                }
                 .modifier(ImportReviewNotice())
             }
             if review.shown.isEmpty {

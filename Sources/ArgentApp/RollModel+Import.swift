@@ -671,6 +671,13 @@ extension RollModel {
         if !importsFolder, FileManager.default.fileExists(atPath: card.volume.path) { offer(card, announce: false) }
     }
 
+    @discardableResult
+    func ejectReviewedSource() -> Task<Void, Never>? {
+        guard case .reviewing(let review) = importSession, review.nothingNew, let target = importEjectTarget else { return nil }
+        closeImport()
+        return ejectImportSource(target)
+    }
+
     func importCardRemoved(_ volume: URL) {
         let path = volume.canonicalPath
         if importNotice?.ejectable?.volume.canonicalPath == path { importNotice?.ejectable = nil }

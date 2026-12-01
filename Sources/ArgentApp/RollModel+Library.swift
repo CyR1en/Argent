@@ -439,10 +439,18 @@ extension RollModel {
     /// not eject says why.
     @discardableResult
     func ejectImportSource() -> Task<Void, Never>? {
+        guard let notice = importNotice, let target = notice.ejectable else { return nil }
+        return ejectImportSource(target) { ejected in
+            guard self.importNotice?.id == notice.id else { return }
+            if ejected { self.importNotice = nil } else { self.importNotice?.ejectable = nil }
+        }
+    }
+
+    /// The review and the finished notice both check that the volume still holds the source they name.
+    func ejectImportSource(_ target: ImportEjectTarget, finished: @escaping (Bool) -> Void = { _ in }) -> Task<Void, Never> {
         enum Outcome: Sendable {
             case refused, ejected, failed(String)
         }
-        guard let notice = importNotice, let target = notice.ejectable else { return nil }
         return Task {
             let outcome = await Task.detached(priority: .userInitiated) { [importVolumeID, ejectVolume] () -> Outcome in
                 guard importVolumeID(target.volume) == target.id else { return .refused }
@@ -455,9 +463,9 @@ extension RollModel {
             }.value
             switch outcome {
             case .refused:
-                if importNotice?.id == notice.id { importNotice?.ejectable = nil }
+                finished(false)
             case .ejected:
-                if importNotice?.id == notice.id { importNotice = nil }
+                finished(true)
             case .failed(let failure):
                 message = "Could not eject \(target.name): \(failure)"
             }

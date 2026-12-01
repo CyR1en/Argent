@@ -1188,6 +1188,34 @@ import Testing
         }
     }
 
+    @Test(arguments: [false, true], [false, true])
+    func ejectFromTheReviewClosesItAndOnlyEjectsItsSource(isFolder: Bool, replaced: Bool) async throws {
+        try await Self.withCopy(frames: 1) { model, card, _ in
+            try await Self.reviewKeepingEveryFrame(card, on: model)
+            model.startCopy()
+            await model.importTask?.value
+            let identity = Mutex("source")
+            let ejected = Mutex<[URL]>([])
+            model.importSourceVolume = { _ in card.volume }
+            model.importVolumeID = { _ in identity.withLock { $0 } }
+            model.ejectVolume = { volume in ejected.withLock { $0.append(volume) } }
+            if isFolder {
+                model.startImport(folder: card.volume.appendingPathComponent("DCIM/100MSDCF"))
+            } else {
+                model.startImport(card)
+            }
+            await model.importTask?.value
+            let review = try #require(model.importSession.review)
+            #expect(review.summary == "The frame is already in a roll")
+            #expect(review.nothingNewText == "The frame is already in a roll.")
+            if replaced { identity.withLock { $0 = "replacement" } }
+            let eject = try #require(model.ejectReviewedSource())
+            #expect(model.importSession == .idle)
+            await eject.value
+            #expect(ejected.withLock { $0 } == (replaced ? [] : [card.volume]))
+        }
+    }
+
     @Test func thePanelExplainsMatchesAndRecordReadIssues() {
         let start = Date(timeIntervalSince1970: 1_800_000_000)
         let dates = [start, start.addingTimeInterval(10)]
