@@ -210,6 +210,36 @@ import Testing
         }
     }
 
+    @Test func aCompletedCopyWhoseFolderDisappearsInvalidatesTheExistingRollCount() async throws {
+        try await Self.withCard { fixture in
+            let model = fixture.model
+            let review = try await fixture.scan()
+            let folder = model.importFolder(for: review)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let roll = try #require(model.bookmarks.addRoll(folder, origin: .imported))
+            model.bookmarks.updateRoll(id: roll.id) { $0.frameCount = 0 }
+            model.library = model.bookmarks.rolls
+            model.keeperCopy = { raws, folder, progress in
+                let outcomes = try await KeeperCopy.run(raws, to: folder, allowsRawsVolume: true, progress: progress)
+                try #require(outcomes.count == raws.count)
+                for outcome in outcomes {
+                    guard case .copied = outcome else { throw CocoaError(.fileWriteUnknown) }
+                }
+                try FileManager.default.removeItem(at: folder)
+                return outcomes
+            }
+
+            model.startCopy()
+            await model.importTask?.value
+
+            let saved = try #require(model.bookmarks.roll(id: roll.id))
+            let shown = try #require(model.library.first { $0.id == roll.id })
+            #expect(saved.frameCount == nil)
+            #expect(shown.frameCount == nil)
+            #expect(model.importHistory.records(in: roll.id).isEmpty)
+        }
+    }
+
     @Test func closingTheLookupCannotOpenAReview() async throws {
         try await Self.withCard { fixture in
             let model = fixture.model

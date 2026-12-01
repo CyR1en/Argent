@@ -875,8 +875,13 @@ extension RollModel {
             }
             return (read, copies)
         }.value
-        guard !copies.isEmpty,
-              existing.map({ bookmarks.roll(id: $0) != nil }) ?? true,
+        guard !copies.isEmpty else {
+            if let existing, bookmarks.updateRoll(id: existing, { $0.frameCount = nil }) != nil {
+                library = bookmarks.rolls
+            }
+            return (nil, 0)
+        }
+        guard existing.map({ bookmarks.roll(id: $0) != nil }) ?? true,
               let entry = bookmarks.addRoll(folder, name: review.folderName, origin: .imported, source: review.card.name)
         else { return (nil, copies.count) }
         let id = entry.id
