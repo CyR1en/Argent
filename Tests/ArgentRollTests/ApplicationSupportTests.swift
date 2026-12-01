@@ -16,6 +16,7 @@ import Testing
             await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) { _ = ApplicationSupport.folder },
             await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) { _ = RecipeStore.defaultLibrary },
             await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) { _ = BookmarkStore.defaultFile },
+            await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) { _ = ImportHistoryStore() },
             await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) { _ = AutoDecisionStore() },
             await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) { _ = FlagStore() },
             await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) { _ = PresetStore.defaultFolder },

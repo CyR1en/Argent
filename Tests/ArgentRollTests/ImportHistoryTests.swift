@@ -1,5 +1,6 @@
 import ArgentCore
 import Foundation
+import Synchronization
 import Testing
 @testable import ArgentRoll
 
@@ -68,7 +69,7 @@ import Testing
 
         let rollA = UUID()
         let rollB = UUID()
-        let fp1 = ImportedFrameFingerprint(fileName: "DSC00001.ARW", byteSize: 1000, captureDateMs: 1_700_000_000_000, cameraModel: "ILCE-7M4")
+        let fp1 = ImportedFrameFingerprint(fileName: "DSC00002.ARW", byteSize: 1000, captureDateMs: 1_700_000_000_000, cameraModel: "ILCE-7M4")
         let fp2 = ImportedFrameFingerprint(fileName: "DSC00002.ARW", byteSize: 2000, captureDateMs: 1_700_000_001_000, cameraModel: "ILCE-7M4")
 
         let store = ImportHistoryStore(file: file)
@@ -97,24 +98,191 @@ import Testing
         let afterRemove = ImportHistoryStore(file: file)
         #expect(afterRemove.count == 2)
         #expect(afterRemove.records(in: rollA).isEmpty)
-        #expect(afterRemove.records(in: rollB) == reloaded.records(in: rollB))
+        #expect(afterRemove.records(in: rollB).allSatisfy { reloaded.records(in: rollB).contains($0) })
     }
 
-    @Test func corruptedHistoryFileIsNotOverwritten() throws {
+    @Test func laterVersionIsRecognizedWithoutDecodingItsRecordsAndNeverSavedOver() throws {
+        let dir = try Self.tempDir("future")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("ImportHistory.json")
+        let future = Data(#"{"format":"argent.import-history","version":2,"records":{"new":"shape"}}"#.utf8)
+        try future.write(to: file)
+
+        let store = ImportHistoryStore(file: file)
+        #expect(store.readIssue == .laterVersion)
+        #expect(store.count == 0)
+        store.record([Self.record(named: "DSC00001.ARW", in: UUID())])
+        store.flush()
+        #expect(try Data(contentsOf: file) == future)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path) == ["ImportHistory.json"])
+    }
+
+    @Test func damagedHistoryIsMovedAsideKeepingTheNewestAndTheStoreSavesAgain() throws {
         let dir = try Self.tempDir("corrupt")
         defer { try? FileManager.default.removeItem(at: dir) }
         let file = dir.appendingPathComponent("ImportHistory.json")
-        let corrupt = Data("{ not json".utf8)
-        try corrupt.write(to: file)
+        let rollID = UUID()
+        let record = Self.record(named: "DSC00001.ARW", in: rollID)
 
+        for corrupt in [Data("{ not json".utf8), Data(#"{"version":1,"records":false}"#.utf8)] {
+            try corrupt.write(to: file)
+            let store = ImportHistoryStore(file: file)
+            #expect(store.readIssue == .damaged)
+            #expect(store.count == 0)
+            let backups = try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
+            #expect(!FileManager.default.fileExists(atPath: file.path))
+            let backup = try #require(backups.first)
+            #expect(backups.count == 1)
+            #expect(try Data(contentsOf: backup) == corrupt)
+            store.record([record])
+            store.flush()
+            let reloaded = ImportHistoryStore(file: file)
+            #expect(reloaded.readIssue == nil)
+            #expect(reloaded.records(in: rollID) == [record])
+        }
+    }
+
+    @Test func versionOneWithRollNamesAndNoFormatStillLoads() throws {
+        let dir = try Self.tempDir("legacy")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("ImportHistory.json")
+        let rollID = UUID()
+        let legacy = """
+        {"version":1,"records":[{"rollID":"\(rollID)","rollName":"Old Name","importedAt":0,
+        "fingerprint":{"fileName":"dsc00001.arw","byteSize":10,"cameraModel":""}}]}
+        """
+        try Data(legacy.utf8).write(to: file)
         let store = ImportHistoryStore(file: file)
-        #expect(store.count == 0)
-        #expect(store.readIssue == .damaged)
-        store.record([
-            .init(fingerprint: ImportedFrameFingerprint(fileName: "DSC00001.ARW", byteSize: 10, captureDateMs: nil, cameraModel: ""),
-                  sha256: nil, rollID: UUID()),
+        #expect(store.readIssue == nil)
+        #expect(store.records(in: rollID) == [
+            Self.record(named: "DSC00001.ARW", in: rollID, importedAt: Date(timeIntervalSinceReferenceDate: 0)),
         ])
-        #expect(try Data(contentsOf: file) == corrupt)
+    }
+
+    @MainActor
+    @Test func flushSavesAllQueuedChangesOnceEvenWhenASaveIsDue() async throws {
+        let dir = try Self.tempDir("flush")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("ImportHistory.json")
+        let writesOnMain = Mutex<[Bool]>([])
+        let store = ImportHistoryStore(file: file, saveDelay: .seconds(60)) { data, location in
+            try data.write(to: location, options: .atomic)
+            writesOnMain.withLock { $0.append(Thread.isMainThread) }
+        }
+        let rollID = UUID()
+        let a = Self.record(named: "DSC00001.ARW", in: rollID)
+        let b = Self.record(named: "DSC00002.ARW", in: rollID)
+        store.record([a])
+        await Task.detached {
+            store.record([b])
+            store.markRemoved(named: [b.fingerprint.fileName], in: rollID, at: b.importedAt)
+        }.value
+        #expect(store.count == 2)
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+
+        store.flush()
+        let saved = ImportHistoryStore(file: file)
+        #expect(saved.count == 2)
+        #expect(saved.records(in: rollID).first { $0.fingerprint == b.fingerprint }?.removedAt == b.importedAt)
+        await Task.detached { store.flush() }.value
+        #expect(writesOnMain.withLock { $0 } == [false])
+        let data = try Data(contentsOf: file)
+        let header = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(header["format"] as? String == "argent.import-history")
+        #expect(header["version"] as? Int == 1)
+    }
+
+    @Test func severalChangesAreSavedTogetherWithoutFlushing() async throws {
+        let dir = try Self.tempDir("coalesce")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("ImportHistory.json")
+        let writes = Mutex(0)
+        let store = ImportHistoryStore(file: file, saveDelay: .seconds(1)) { data, location in
+            try data.write(to: location, options: .atomic)
+            writes.withLock { $0 += 1 }
+        }
+        let rollID = UUID()
+        store.record([Self.record(named: "DSC00001.ARW", in: rollID)])
+        store.record([Self.record(named: "DSC00002.ARW", in: rollID)])
+        store.markRemoved(named: ["DSC00002.ARW"], in: rollID)
+        #expect(store.count == 2)
+        #expect(writes.withLock { $0 } == 0)
+
+        let deadline = ContinuousClock.now + .seconds(5)
+        while writes.withLock({ $0 }) == 0, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(writes.withLock { $0 } == 1)
+        let saved = ImportHistoryStore(file: file)
+        #expect(saved.count == 2)
+        #expect(saved.records(in: rollID).first { $0.fingerprint.fileName == "dsc00002.arw" }?.removedAt != nil)
+    }
+
+    @Test func aFailedSaveIsRetriedOnTheNextFlush() throws {
+        let dir = try Self.tempDir("retry")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let parent = dir.appendingPathComponent("blocked")
+        let file = parent.appendingPathComponent("ImportHistory.json")
+        let store = ImportHistoryStore(file: file)
+        #expect(store.readIssue == nil)
+        try Data().write(to: parent)
+        let rollID = UUID()
+        let record = Self.record(named: "DSC00001.ARW", in: rollID)
+        store.record([record])
+        store.flush()
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+        try FileManager.default.removeItem(at: parent)
+
+        store.flush()
+        #expect(ImportHistoryStore(file: file).records(in: rollID) == [record])
+    }
+
+    @Test func takingRecordsAndPuttingThemBackOrMovingThemKeepsOnePerNameAndRoll() throws {
+        let dir = try Self.tempDir("move")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("ImportHistory.json")
+        let store = ImportHistoryStore(file: file)
+        let from = UUID(), to = UUID()
+        let moving = Self.record(named: "DSC00001.ARW", in: from)
+        let staying = Self.record(named: "DSC00002.ARW", in: from)
+        let old = Self.record(named: "DSC00001.ARW", in: to)
+        store.record([moving, staying, old])
+        let removedAt = Date()
+        store.markRemoved(named: ["DSC00001.ARW"], in: from, at: removedAt)
+
+        let taken = store.takeFrames(named: ["DSC00001.ARW", "dsc00002.arw"], from: from)
+        #expect(taken.count == 2)
+        #expect(taken.first { $0.fingerprint == moving.fingerprint }?.removedAt == removedAt)
+        #expect(store.records(in: from).isEmpty)
+        store.flush()
+        #expect(ImportHistoryStore(file: file).records(in: from).isEmpty)
+
+        var arrived = try #require(taken.first { $0.fingerprint == moving.fingerprint })
+        arrived.rollID = to
+        store.record([arrived, staying])
+        arrived.removedAt = nil
+        #expect(store.records(in: to) == [arrived])
+        #expect(store.records(in: from) == [staying])
+    }
+
+    @Test func clearRemovedOnlyClearsNamedFramesInTheGivenRoll() throws {
+        let dir = try Self.tempDir("clear")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = ImportHistoryStore(file: dir.appendingPathComponent("ImportHistory.json"))
+        defer { store.flush() }
+        let rollA = UUID(), rollB = UUID()
+        let a = Self.record(named: "DSC00001.ARW", in: rollA)
+        let b = Self.record(named: "DSC00002.ARW", in: rollA)
+        let c = Self.record(named: "DSC00001.ARW", in: rollB)
+        store.record([a, b, c])
+        let removedAt = Date()
+        store.markRemoved(named: ["DSC00001.ARW", "DSC00002.ARW", "UNKNOWN.ARW"], in: rollA, at: removedAt)
+        store.markRemoved(named: ["DSC00001.ARW"], in: rollB, at: removedAt)
+        store.clearRemoved(named: ["DSC00001.ARW"], in: rollA)
+        #expect(store.count == 3)
+        #expect(store.records(in: rollA).first { $0.fingerprint == a.fingerprint } == a)
+        #expect(store.records(in: rollA).first { $0.fingerprint == b.fingerprint }?.removedAt == removedAt)
+        #expect(store.records(in: rollB).first?.removedAt == removedAt)
     }
 
     @Test func indexMatchesHistoryAndFallsBackToLiveLibraryRolls() throws {
@@ -160,16 +328,227 @@ import Testing
             ImportedFrameIndex.Candidate(id: "DCIM/100MSDCF/DSC00002.ARW", url: card2, info: try? ARWFrameInfo.read(from: card2)),
             ImportedFrameIndex.Candidate(id: "DCIM/100MSDCF/DSC00003.ARW", url: card3, info: try? ARWFrameInfo.read(from: card3)),
         ]
+        defer { history.flush() }
+        let resolve = bookmarks.folderResolver
+        var resolved: [UUID] = []
         let matches = try ImportedFrameIndex.findMatches(
             for: candidates,
             history: history,
             rolls: bookmarks.rolls,
             notConnected: [offlineRoll.id],
-            resolve: bookmarks.folderResolver
+            resolve: {
+                resolved.append($0.id)
+                return resolve($0)
+            }
         )
 
+        #expect(!resolved.contains(offlineRoll.id))
+        #expect(history.records(in: offlineRoll.id).count == 1)
         #expect(matches["DCIM/100MSDCF/DSC00001.ARW"] == AlreadyImportedMatch(rollID: offlineRoll.id, rollName: offlineRoll.name, state: .notConnected))
         #expect(matches["DCIM/100MSDCF/DSC00002.ARW"] == AlreadyImportedMatch(rollID: inPlaceEntry.id, rollName: inPlaceEntry.name))
         #expect(matches["DCIM/100MSDCF/DSC00003.ARW"] == nil)
+    }
+
+    @Test func aReachableRecordNeedsAFrameOfTheRightSizeAndIsDroppedIfMissing() throws {
+        let lookup = try Lookup()
+        defer { lookup.close() }
+        let roll = try lookup.roll(named: "Renamed")
+        let unused = try lookup.roll(named: "Unused")
+        let original = try lookup.raw(in: lookup.source)
+        let copy = try lookup.raw(in: roll.url)
+        let candidate = lookup.candidate(original)
+        let record = try lookup.record(for: original, in: roll.entry.id)
+        lookup.history.record([record])
+
+        // A current record needs the right name and size, without opening the copy's header.
+        let differentCapture = Self.minimalARW(captured: "2026:11:15 10:00:00")
+        try differentCapture.write(to: copy)
+        var resolved: [UUID] = []
+        let matches = try ImportedFrameIndex.findMatches(for: [candidate], history: lookup.history, rolls: [roll.entry, unused.entry]) {
+            resolved.append($0.id)
+            return $0.id == roll.entry.id ? roll.url : unused.url
+        }
+        #expect(matches[candidate.id] == .init(rollID: roll.entry.id, rollName: "Renamed"))
+        #expect(resolved == [roll.entry.id])
+
+        try FileManager.default.removeItem(at: copy)
+        #expect(try lookup.match(candidate, in: [roll.entry]) == nil)
+        #expect(lookup.history.records(in: roll.entry.id).isEmpty)
+
+        lookup.history.record([record])
+        try Data([0]).write(to: copy)
+        #expect(try lookup.match(candidate, in: [roll.entry]) == nil)
+        #expect(lookup.history.records(in: roll.entry.id).isEmpty)
+    }
+
+    @Test func onlyRollsStillInTheLibraryCanMatchARecord() throws {
+        let lookup = try Lookup()
+        defer { lookup.close() }
+        let forgotten = try lookup.roll(named: "Forgotten")
+        let other = try lookup.roll(named: "Other")
+        let original = try lookup.raw(in: lookup.source)
+        _ = try lookup.raw(in: forgotten.url)
+        lookup.history.record([try lookup.record(for: original, in: forgotten.entry.id)])
+
+        let candidate = lookup.candidate(original)
+        var resolved: [UUID] = []
+        let matches = try ImportedFrameIndex.findMatches(for: [candidate], history: lookup.history, rolls: [other.entry]) {
+            resolved.append($0.id)
+            return $0.id == forgotten.entry.id ? forgotten.url : other.url
+        }
+        #expect(matches.isEmpty)
+        #expect(resolved == [other.entry.id])
+        #expect(lookup.history.records(in: forgotten.entry.id).count == 1)
+    }
+
+    @Test func aScanBeatsOfflineAndRemovedRecordsAndOfflineBeatsRemoved() throws {
+        let lookup = try Lookup()
+        defer { lookup.close() }
+        let removed = try lookup.roll(named: "Removed")
+        let offline = try lookup.roll(named: "Offline")
+        let reachable = try lookup.roll(named: "Reachable")
+        let original = try lookup.raw(in: lookup.source)
+        let copy = try lookup.raw(in: reachable.url)
+        let candidate = lookup.candidate(original)
+        lookup.history.record([
+            try lookup.record(for: original, in: offline.entry.id),
+            try lookup.record(for: original, in: removed.entry.id),
+        ])
+        lookup.history.markRemoved(named: [original.lastPathComponent], in: removed.entry.id)
+        try FileManager.default.removeItem(at: offline.url)
+        let rolls = [removed.entry, offline.entry, reachable.entry]
+
+        #expect(try lookup.match(candidate, in: rolls) == .init(rollID: reachable.entry.id, rollName: "Reachable"))
+        try FileManager.default.removeItem(at: copy)
+        #expect(try lookup.match(candidate, in: rolls) == .init(rollID: offline.entry.id, rollName: "Offline", state: .notConnected))
+        #expect(try lookup.match(candidate, in: [removed.entry]) == .init(rollID: removed.entry.id, rollName: "Removed", state: .removed))
+        #expect(lookup.history.records(in: offline.entry.id).count == 1)
+        #expect(lookup.history.records(in: removed.entry.id).first?.removedAt != nil)
+    }
+
+    @Test func puttingBackARemovedFrameClearsTheMark() throws {
+        let lookup = try Lookup()
+        defer { lookup.close() }
+        let roll = try lookup.roll(named: "Restored")
+        let original = try lookup.raw(in: lookup.source)
+        let candidate = lookup.candidate(original)
+        lookup.history.record([try lookup.record(for: original, in: roll.entry.id)])
+        lookup.history.markRemoved(named: [original.lastPathComponent], in: roll.entry.id)
+        #expect(try lookup.match(candidate, in: [roll.entry]) == .init(rollID: roll.entry.id, rollName: "Restored", state: .removed))
+
+        _ = try lookup.raw(in: roll.url)
+        #expect(try lookup.match(candidate, in: [roll.entry]) == .init(rollID: roll.entry.id, rollName: "Restored"))
+        #expect(lookup.history.records(in: roll.entry.id).count == 1)
+        #expect(lookup.history.records(in: roll.entry.id).first?.removedAt == nil)
+    }
+
+    @Test func aFrameAtItsOwnPathNeverMatchesThroughTheRecordOrTheScan() throws {
+        let lookup = try Lookup()
+        defer { lookup.close() }
+        let roll = try lookup.roll(named: "Source")
+        let original = try lookup.raw(in: roll.url)
+        let alias = lookup.root.appendingPathComponent("Alias")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: roll.url)
+        let candidate = lookup.candidate(alias.appendingPathComponent(original.lastPathComponent))
+        #expect(try lookup.match(candidate, in: [roll.entry]) == nil)
+
+        lookup.history.record([try lookup.record(for: original, in: roll.entry.id)])
+        #expect(try lookup.match(candidate, in: [roll.entry]) == nil)
+        #expect(lookup.history.records(in: roll.entry.id).count == 1)
+    }
+
+    @Test func onlyRollsWithUncoveredFrameCountsAreListed() throws {
+        let lookup = try Lookup()
+        defer { lookup.close() }
+        var roll = try lookup.roll(named: "Counted")
+        let original = try lookup.raw(in: lookup.source)
+        let nested = roll.url.appendingPathComponent("DCIM/100MSDCF")
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+        _ = try lookup.raw(in: nested)
+        let known = try lookup.raw(named: "KNOWN.ARW", in: roll.url)
+        lookup.history.record([try lookup.record(for: known, in: roll.entry.id)])
+        let candidate = lookup.candidate(original)
+        let expected = AlreadyImportedMatch(rollID: roll.entry.id, rollName: "Counted")
+
+        roll.entry.frameCount = 1
+        #expect(try lookup.match(candidate, in: [roll.entry]) == nil)
+        roll.entry.frameCount = 0
+        #expect(try lookup.match(candidate, in: [roll.entry]) == expected)
+        roll.entry.frameCount = 2
+        #expect(try lookup.match(candidate, in: [roll.entry]) == expected)
+        roll.entry.frameCount = nil
+        #expect(try lookup.match(candidate, in: [roll.entry]) == expected)
+        roll.entry.frameCount = 1
+        lookup.history.markRemoved(named: [known.lastPathComponent], in: roll.entry.id)
+        #expect(try lookup.match(candidate, in: [roll.entry]) == expected)
+    }
+
+    @Test func cancellingDuringLookupThrowsAndLeavesStaleRecordsAlone() async throws {
+        let lookup = try Lookup()
+        defer { lookup.close() }
+        let stale = try lookup.roll(named: "Stale")
+        let other = try lookup.roll(named: "Other")
+        let original = try lookup.raw(in: lookup.source)
+        lookup.history.record([try lookup.record(for: original, in: stale.entry.id)])
+
+        #expect(throws: CancellationError.self) {
+            try ImportedFrameIndex.findMatches(
+                for: [lookup.candidate(original)], history: lookup.history, rolls: [stale.entry, other.entry]
+            ) { roll in
+                if roll.id == other.entry.id { withUnsafeCurrentTask { $0?.cancel() } }
+                return roll.id == stale.entry.id ? stale.url : other.url
+            }
+        }
+        #expect(lookup.history.records(in: stale.entry.id).count == 1)
+    }
+
+    private static func record(named name: String, in rollID: UUID, importedAt: Date = Date()) -> ImportHistoryStore.Record {
+        .init(fingerprint: .init(fileName: name, byteSize: 10, captureDateMs: nil, cameraModel: ""),
+              sha256: nil, rollID: rollID, importedAt: importedAt)
+    }
+
+    private struct Lookup {
+        let root: URL
+        let source: URL
+        let history: ImportHistoryStore
+        let bookmarks: BookmarkStore
+
+        init() throws {
+            root = try ImportHistoryTests.tempDir("lookup")
+            source = root.appendingPathComponent("Card")
+            try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+            history = ImportHistoryStore(file: root.appendingPathComponent("ImportHistory.json"))
+            bookmarks = BookmarkStore(file: root.appendingPathComponent("Bookmarks.json"), securityScoped: false)
+        }
+
+        func close() {
+            history.flush()
+            try? FileManager.default.removeItem(at: root)
+        }
+
+        func roll(named name: String) throws -> (entry: BookmarkStore.LibraryRoll, url: URL) {
+            let folder = root.appendingPathComponent(name)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            return (try #require(bookmarks.addRoll(folder, name: name, origin: .imported)), folder)
+        }
+
+        func raw(named name: String = "DSC00001.ARW", in folder: URL) throws -> URL {
+            let url = folder.appendingPathComponent(name)
+            try ImportHistoryTests.minimalARW(captured: "2026:11:14 10:00:00").write(to: url)
+            return url
+        }
+
+        func candidate(_ original: URL) -> ImportedFrameIndex.Candidate {
+            .init(id: original.path, url: original, info: try? ARWFrameInfo.read(from: original))
+        }
+
+        func record(for raw: URL, in rollID: UUID) throws -> ImportHistoryStore.Record {
+            .init(fingerprint: try #require(ImportedFrameFingerprint.read(from: raw)), sha256: nil, rollID: rollID)
+        }
+
+        func match(_ candidate: ImportedFrameIndex.Candidate, in rolls: [BookmarkStore.LibraryRoll]) throws -> AlreadyImportedMatch? {
+            try ImportedFrameIndex.findMatches(for: [candidate], history: history, rolls: rolls,
+                                               resolve: bookmarks.folderResolver)[candidate.id]
+        }
     }
 }

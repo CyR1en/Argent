@@ -1,6 +1,7 @@
 import ArgentCore
 import Darwin
 import Foundation
+import os
 
 /// A lightweight identity for a raw file, built without reading its full pixel data: its case-folded
 /// file name, byte size, EXIF capture timestamp (to the millisecond), and camera model.
@@ -27,11 +28,14 @@ public struct ImportedFrameFingerprint: Sendable, Hashable, Codable {
     /// Reads the file's size via `stat` and pairs it with `info` (reading `ARWFrameInfo` when `info`
     /// is not supplied). Returns `nil` when `url` is not a regular readable file.
     public static func read(from url: URL, info: ARWFrameInfo? = nil) -> ImportedFrameFingerprint? {
-        guard let size = regularFileSize(at: url) else { return nil }
+        guard let file = regularFile(at: url) else { return nil }
+        return read(from: url, size: file.st_size, info: info)
+    }
+
+    fileprivate static func read(from url: URL, size: Int64, info: ARWFrameInfo? = nil) -> Self {
         let frameInfo = info ?? (try? ARWFrameInfo.read(from: url))
-        return ImportedFrameFingerprint(fileName: url.lastPathComponent, byteSize: size,
-                                        captureDate: frameInfo?.captureDate,
-                                        cameraModel: frameInfo?.model ?? "")
+        return Self(fileName: url.lastPathComponent, byteSize: size,
+                    captureDate: frameInfo?.captureDate, cameraModel: frameInfo?.model ?? "")
     }
 
     /// Whether `other` describes the same raw photo: identical name and size, matching non-nil
@@ -47,10 +51,10 @@ public struct ImportedFrameFingerprint: Sendable, Hashable, Codable {
         return true
     }
 
-    static func regularFileSize(at url: URL) -> Int64? {
+    fileprivate static func regularFile(at url: URL) -> stat? {
         var info = stat()
         guard stat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
-        return info.st_size
+        return info
     }
 
     static func wholeMilliseconds(_ date: Date) -> Int64 {
@@ -81,8 +85,8 @@ public struct AlreadyImportedMatch: Sendable, Equatable, Hashable {
     }
 }
 
-/// Persistent ledger of frames copied by Import, kept under Application Support so already-imported
-/// photos are recognized immediately even when their roll lives on an offline drive.
+/// The record of frames copied by Import, kept under Application Support so a frame can be
+/// recognized even while its roll is out of reach.
 public final class ImportHistoryStore: @unchecked Sendable {
     public struct Record: Sendable, Equatable, Codable {
         public var fingerprint: ImportedFrameFingerprint
@@ -103,38 +107,38 @@ public final class ImportHistoryStore: @unchecked Sendable {
     }
 
     public enum ReadIssue: Sendable, Equatable {
-        /// The file could not be read as an import record.
+        /// The record could not be read. The store starts with an empty record.
         case damaged
-        /// A later version of Argent wrote the file.
+        /// A later version of Argent wrote the record. This version leaves it as it is.
         case laterVersion
     }
 
-    private struct Contents: Codable {
-        var version = 1
-        var records: [Record] = []
+    private struct Header: Decodable {
+        var format: String?
+        var version: Int
     }
 
-    struct SizeNameKey: Hashable {
-        let fileName: String
-        let byteSize: Int64
+    private struct Contents: Encodable {
+        static let formatName = "argent.import-history"
+        static let currentVersion = 1
+
+        var format = Self.formatName
+        var version = Self.currentVersion
+        var records: [Record]
     }
 
-    private struct RollFrameKey: Hashable {
-        let rollID: UUID
-        let fileName: String
-
-        init(_ record: Record) {
-            rollID = record.rollID
-            fileName = record.fingerprint.fileName
-        }
-    }
-
+    private static let log = Logger(subsystem: "camera.argent.Argent", category: "import-history")
     public let file: URL
-    public let readIssue: ReadIssue?
-    private let lock = NSLock()
-    private let ioLock = NSLock()
-    private var records: [Record]
-    private var bySizeName: [SizeNameKey: [Int]] = [:]
+    private let queue = DispatchQueue(label: "Argent import history", qos: .utility)
+    private let saveDelay: DispatchTimeInterval
+    private let write: @Sendable (Data, URL) throws -> Void
+
+    // The queue owns the record and puts loads, changes, and saves in order.
+    private var byRoll: [UUID: [String: Record]] = [:]
+    private var issue: ReadIssue?
+    private var canSave = true
+    private var isDirty = false
+    private var isSaveDue = false
 
     /// Application Support/Argent/ImportHistory.json, inside the app's container when sandboxed;
     /// a test process may not use it (`ApplicationSupport`).
@@ -142,152 +146,184 @@ public final class ImportHistoryStore: @unchecked Sendable {
         ApplicationSupport.folder.appendingPathComponent("ImportHistory.json")
     }
 
-    public init(file: URL = ImportHistoryStore.defaultFile) {
-        self.file = file
-        do {
-            let decoded = try JSONDecoder().decode(Contents.self, from: Data(contentsOf: file))
-            records = decoded.records
-            readIssue = nil
-        } catch CocoaError.fileReadNoSuchFile {
-            records = []
-            readIssue = nil
-        } catch {
-            records = []
-            readIssue = .damaged
+    /// Schedules the read on the store's queue.
+    public convenience init(file: URL = ImportHistoryStore.defaultFile) {
+        self.init(file: file, saveDelay: .seconds(1)) { data, file in
+            try data.write(to: file, options: .atomic)
         }
-        rebuildIndexesLocked()
     }
 
-    public var count: Int {
-        lock.withLock { records.count }
+    init(file: URL, saveDelay: DispatchTimeInterval, write: @escaping @Sendable (Data, URL) throws -> Void) {
+        self.file = file
+        self.saveDelay = saveDelay
+        self.write = write
+        queue.async { self.load() }
     }
 
+    /// Waits for the initial read.
+    public var readIssue: ReadIssue? { queue.sync { issue } }
+
+    /// Every record, including those marked removed. Waits for queued changes.
+    public var count: Int { queue.sync { byRoll.values.reduce(0) { $0 + $1.count } } }
+
+    /// Waits for queued changes to this roll.
     public func records(in rollID: UUID) -> [Record] {
-        lock.withLock { records.filter { $0.rollID == rollID } }
+        queue.sync { byRoll[rollID].map { Array($0.values) } ?? [] }
     }
 
     /// Keeps one record per roll and frame name, clearing any mark from Remove from Roll.
     public func record(_ frames: [Record]) {
-        guard !frames.isEmpty else { return }
-        lock.withLock {
-            replaceRecordsLocked(with: frames.map { frame in
-                var record = frame
-                record.removedAt = nil
-                return record
-            })
+        queue.async {
+            for var frame in frames {
+                frame.removedAt = nil
+                frame.fingerprint.fileName = frame.fingerprint.fileName.lowercased()
+                self.byRoll[frame.rollID, default: [:]][frame.fingerprint.fileName] = frame
+            }
+            self.scheduleSave(changed: !frames.isEmpty)
         }
-        persist()
     }
 
-    /// Forgets all records belonging to `rollID` so a roll removed from the library can be re-imported.
+    /// Forgets all records of a roll removed from Rolls.
     public func removeRoll(id rollID: UUID) {
-        let changed: Bool = lock.withLock {
-            let before = records.count
-            records.removeAll { $0.rollID == rollID }
-            guard records.count != before else { return false }
-            rebuildIndexesLocked()
-            return true
+        queue.async {
+            let removed = self.byRoll.removeValue(forKey: rollID)
+            self.scheduleSave(changed: removed != nil)
         }
-        if changed { persist() }
     }
 
-    /// Move to Roll, before the files move: takes the records of the named frames out of `rollID` and returns
-    /// them, so the record says nothing of a frame while it is on its way. `record(_:)` then puts each where
-    /// its frame is: the roll it arrived in, or the roll it stayed in.
+    /// Takes the records of the named frames before they leave the roll. Waits for the change.
     public func takeFrames(named fileNames: Set<String>, from rollID: UUID) -> [Record] {
-        let lowered = Set(fileNames.map { $0.lowercased() })
-        guard !lowered.isEmpty else { return [] }
-        let taken: [Record] = lock.withLock {
-            let taken = records.filter { $0.rollID == rollID && lowered.contains($0.fingerprint.fileName) }
-            guard !taken.isEmpty else { return [] }
-            records.removeAll { $0.rollID == rollID && lowered.contains($0.fingerprint.fileName) }
-            rebuildIndexesLocked()
+        queue.sync {
+            let taken = fileNames.compactMap { byRoll[rollID]?.removeValue(forKey: $0.lowercased()) }
+            if byRoll[rollID]?.isEmpty == true { byRoll[rollID] = nil }
+            scheduleSave(changed: !taken.isEmpty)
             return taken
         }
-        if !taken.isEmpty { persist() }
-        return taken
     }
 
-    /// Marks the records of frames taken out with Remove from Roll.
+    /// Marks just the recorded frames taken out with Remove from Roll.
     public func markRemoved(named fileNames: Set<String>, in rollID: UUID, at date: Date = Date()) {
-        let lowered = Set(fileNames.map { $0.lowercased() })
-        guard !lowered.isEmpty else { return }
-        let changed: Bool = lock.withLock {
-            var updated = false
-            for index in records.indices where records[index].rollID == rollID
-                && lowered.contains(records[index].fingerprint.fileName) {
-                records[index].removedAt = date
-                updated = true
-            }
-            return updated
-        }
-        if changed { persist() }
+        setRemovedAt(date, named: fileNames, in: rollID)
     }
 
-    /// Remove from Roll, for frames the Trash refused: their records are plain again.
+    /// Makes the records of frames the Trash refused plain again.
     public func clearRemoved(named fileNames: Set<String>, in rollID: UUID) {
-        let lowered = Set(fileNames.map { $0.lowercased() })
-        guard !lowered.isEmpty else { return }
-        let changed: Bool = lock.withLock {
-            var updated = false
-            for index in records.indices where records[index].rollID == rollID && records[index].removedAt != nil
-                && lowered.contains(records[index].fingerprint.fileName) {
-                records[index].removedAt = nil
-                updated = true
+        setRemovedAt(nil, named: fileNames, in: rollID)
+    }
+
+    private func setRemovedAt(_ date: Date?, named fileNames: Set<String>, in rollID: UUID) {
+        queue.async {
+            var changed = false
+            for name in fileNames {
+                let key = name.lowercased()
+                guard let existing = self.byRoll[rollID]?[key], existing.removedAt != date else { continue }
+                self.byRoll[rollID]?[key]?.removedAt = date
+                changed = true
             }
-            return updated
+            self.scheduleSave(changed: changed)
         }
-        if changed { persist() }
     }
 
-    /// Changes are already saved before they return.
-    public func flush() {}
+    /// Waits for the queue to save every change already asked for.
+    public func flush() {
+        // An async submission keeps the write on a worker even when the caller is on the main thread.
+        let finished = DispatchSemaphore(value: 0)
+        queue.async {
+            self.save()
+            finished.signal()
+        }
+        finished.wait()
+    }
 
-    /// Returns the most recent matching record for a roll that is still in the library.
-    fileprivate func match(_ fingerprint: ImportedFrameFingerprint, in rollIDs: Set<UUID>) -> Record? {
-        let key = SizeNameKey(fileName: fingerprint.fileName, byteSize: fingerprint.byteSize)
-        return lock.withLock {
-            guard let indices = bySizeName[key] else { return nil }
-            var best: Record?
-            for index in indices {
-                let candidate = records[index]
-                guard rollIDs.contains(candidate.rollID), candidate.fingerprint.matches(fingerprint) else { continue }
-                if let current = best {
-                    if candidate.importedAt >= current.importedAt { best = candidate }
-                } else {
-                    best = candidate
-                }
+    fileprivate func snapshot() -> [UUID: [String: Record]] {
+        queue.sync { byRoll }
+    }
+
+    /// Reconciles what the lookup saw, leaving records it did not observe and newer changes alone.
+    fileprivate func reconcile(stale: [Record], restored: [Record]) {
+        guard !stale.isEmpty || !restored.isEmpty else { return }
+        queue.async {
+            var changed = false
+            for record in stale {
+                let name = record.fingerprint.fileName
+                guard self.byRoll[record.rollID]?[name] == record else { continue }
+                self.byRoll[record.rollID]?[name] = nil
+                if self.byRoll[record.rollID]?.isEmpty == true { self.byRoll[record.rollID] = nil }
+                changed = true
             }
-            return best
+            for record in restored {
+                let name = record.fingerprint.fileName
+                guard self.byRoll[record.rollID]?[name] == record else { continue }
+                self.byRoll[record.rollID]?[name]?.removedAt = nil
+                changed = true
+            }
+            self.scheduleSave(changed: changed)
         }
     }
 
-    private func replaceRecordsLocked(with newRecords: [Record]) {
-        let replacements = Dictionary(newRecords.map { (RollFrameKey($0), $0) }, uniquingKeysWith: { _, last in last })
-        records.removeAll { replacements[RollFrameKey($0)] != nil }
-        records.append(contentsOf: replacements.values)
-        rebuildIndexesLocked()
-    }
-
-    private func rebuildIndexesLocked() {
-        bySizeName.removeAll(keepingCapacity: true)
-        for (index, record) in records.enumerated() {
-            let key = SizeNameKey(fileName: record.fingerprint.fileName, byteSize: record.fingerprint.byteSize)
-            bySizeName[key, default: []].append(index)
+    private func load() {
+        do {
+            let data = try Data(contentsOf: file)
+            let decoder = JSONDecoder()
+            let header = try decoder.decode(Header.self, from: data)
+            // The first version shipped without a format name.
+            guard header.format == nil || header.format == Contents.formatName else {
+                preserveDamaged()
+                return
+            }
+            if header.version > Contents.currentVersion {
+                issue = .laterVersion
+                canSave = false
+                return
+            }
+            guard header.version == Contents.currentVersion else {
+                preserveDamaged()
+                return
+            }
+            struct Payload: Decodable { var records: [Record] }
+            for var record in try decoder.decode(Payload.self, from: data).records {
+                record.fingerprint.fileName = record.fingerprint.fileName.lowercased()
+                byRoll[record.rollID, default: [:]][record.fingerprint.fileName] = record
+            }
+        } catch CocoaError.fileReadNoSuchFile {
+        } catch {
+            preserveDamaged()
         }
     }
 
-    private func persist() {
-        ioLock.withLock {
-            let snapshot: Contents? = lock.withLock { readIssue == nil ? Contents(records: records) : nil }
-            if let snapshot { write(snapshot) }
+    private func preserveDamaged() {
+        issue = .damaged
+        let backup = file.deletingPathExtension().appendingPathExtension("damaged.json")
+        // Both names are beside each other, so the newest damaged record replaces the old one atomically.
+        if rename(file.path, backup.path) != 0 {
+            let reason = POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            canSave = false
+            Self.log.error("Could not keep the damaged import record. \(reason.localizedDescription)")
         }
     }
 
-    private func write(_ contents: Contents) {
-        guard let data = try? JSONEncoder().encode(contents) else { return }
-        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? data.write(to: file, options: .atomic)
+    private func scheduleSave(changed: Bool) {
+        guard canSave else { return }
+        isDirty = isDirty || changed
+        guard isDirty, !isSaveDue else { return }
+        isSaveDue = true
+        queue.asyncAfter(deadline: .now() + saveDelay) {
+            self.isSaveDue = false
+            self.save()
+        }
+    }
+
+    private func save() {
+        guard canSave, isDirty else { return }
+        do {
+            let contents = Contents(records: byRoll.values.flatMap(\.values))
+            let data = try JSONEncoder().encode(contents)
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try write(data, file)
+            isDirty = false
+        } catch {
+            Self.log.error("Could not save the import record. \(error.localizedDescription)")
+        }
     }
 }
 
@@ -306,8 +342,33 @@ public enum ImportedFrameIndex {
         }
     }
 
-    /// Looks up recorded frames in the library, then scans reachable rolls for unmatched frames.
-    /// The scan ignores a raw at the candidate's own path. Rolls in `notConnected` are never resolved.
+    private struct SizeNameKey: Hashable {
+        let fileName: String
+        let byteSize: Int64
+
+        init(_ fingerprint: ImportedFrameFingerprint) {
+            fileName = fingerprint.fileName
+            byteSize = fingerprint.byteSize
+        }
+
+        init(raw: URL, size: Int64) {
+            fileName = raw.lastPathComponent.lowercased()
+            byteSize = size
+        }
+    }
+
+    private struct SourceFrame {
+        let candidate: Candidate
+        let file: stat
+        let fingerprint: ImportedFrameFingerprint
+    }
+
+    private enum RecordedCopy {
+        case present, isSource, missing, unreachable, unreadable
+    }
+
+    /// Checks reachable records first, then scans for frames still unmatched. The record answers
+    /// for an unreachable roll or a removed frame only after the reachable rolls have been checked.
     public static func findMatches(
         for candidates: [Candidate],
         history: ImportHistoryStore,
@@ -317,75 +378,143 @@ public enum ImportedFrameIndex {
     ) throws -> [String: AlreadyImportedMatch] {
         try Task.checkCancellation()
         guard !candidates.isEmpty else { return [:] }
-        var matches: [String: AlreadyImportedMatch] = [:]
-        var unmatchedByKey: [ImportHistoryStore.SizeNameKey: [(id: String, path: String, fingerprint: ImportedFrameFingerprint)]] = [:]
-        let rollsByID = Dictionary(rolls.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let rollIDs = Set(rollsByID.keys)
-        var resolved: [UUID: URL?] = [:]
+        let records = history.snapshot()
+        var pending: [SizeNameKey: [SourceFrame]] = [:]
+        for candidate in candidates {
+            try Task.checkCancellation()
+            guard let file = ImportedFrameFingerprint.regularFile(at: candidate.url) else { continue }
+            let fingerprint = ImportedFrameFingerprint.read(from: candidate.url, size: file.st_size, info: candidate.info)
+            let source = SourceFrame(candidate: candidate, file: file, fingerprint: fingerprint)
+            pending[SizeNameKey(fingerprint), default: []].append(source)
+        }
 
+        var resolved: [UUID: URL?] = [:]
         func folder(for roll: BookmarkStore.LibraryRoll) -> URL? {
             guard !notConnected.contains(roll.id) else { return nil }
-            if let folder = resolved[roll.id] { return folder }
+            if let known = resolved[roll.id] { return known }
             let folder = resolve(roll)
             resolved.updateValue(folder, forKey: roll.id)
             return folder
         }
 
-        for candidate in candidates {
-            try Task.checkCancellation()
-            guard let fingerprint = ImportedFrameFingerprint.read(from: candidate.url, info: candidate.info) else {
-                continue
-            }
-            if let record = history.match(fingerprint, in: rollIDs), let roll = rollsByID[record.rollID] {
-                let state: AlreadyImportedMatch.State
-                if record.removedAt != nil {
-                    state = .removed
+        var recorded: [String: (match: AlreadyImportedMatch, date: Date)] = [:]
+        var stale: [UUID: [ImportHistoryStore.Record]] = [:]
+        var restored: [ImportHistoryStore.Record] = []
+
+        func offer(_ state: AlreadyImportedMatch.State, for source: SourceFrame,
+                   in roll: BookmarkStore.LibraryRoll, record: ImportHistoryStore.Record) {
+            if let previous = recorded[source.candidate.id] {
+                if previous.match.state == state {
+                    guard record.importedAt >= previous.date else { return }
                 } else {
-                    state = folder(for: roll) == nil ? .notConnected : .inRoll
+                    guard state == .inRoll || (state == .notConnected && previous.match.state == .removed) else { return }
                 }
-                matches[candidate.id] = AlreadyImportedMatch(rollID: roll.id, rollName: roll.name, state: state)
-            } else {
-                let key = ImportHistoryStore.SizeNameKey(fileName: fingerprint.fileName, byteSize: fingerprint.byteSize)
-                unmatchedByKey[key, default: []].append((candidate.id, candidate.url.canonicalPath, fingerprint))
             }
+            let match = AlreadyImportedMatch(rollID: roll.id, rollName: roll.name, state: state)
+            recorded[source.candidate.id] = (match, record.importedAt)
         }
 
         for roll in rolls {
             try Task.checkCancellation()
-            if unmatchedByKey.isEmpty { break }
-            guard let folder = folder(for: roll) else { continue }
-            let accessing = folder.startAccessingSecurityScopedResource()
-            defer { if accessing { folder.stopAccessingSecurityScopedResource() } }
-
-            let rawFiles = RollScanner.rawFiles(in: folder)
-            for raw in rawFiles {
+            guard let rollRecords = records[roll.id] else { continue }
+            var didStartAccess = false
+            var accessedFolder: URL?
+            defer { accessedFolder?.stopAccessingSecurityScopedResource() }
+            for record in rollRecords.values {
                 try Task.checkCancellation()
-                if unmatchedByKey.isEmpty { break }
-                let name = raw.lastPathComponent.lowercased()
-                guard let size = ImportedFrameFingerprint.regularFileSize(at: raw) else { continue }
-                let key = ImportHistoryStore.SizeNameKey(fileName: name, byteSize: size)
-                guard let waiting = unmatchedByKey[key] else { continue }
-                let rawPath = raw.canonicalPath
-                guard waiting.contains(where: { $0.path != rawPath }) else { continue }
-                guard let existing = ImportedFrameFingerprint.read(from: raw) else { continue }
-
-                var remaining: [(id: String, path: String, fingerprint: ImportedFrameFingerprint)] = []
-                for item in waiting {
-                    if item.path != rawPath, item.fingerprint.matches(existing) {
-                        matches[item.id] = AlreadyImportedMatch(rollID: roll.id, rollName: roll.name)
-                    } else {
-                        remaining.append(item)
+                guard let sources = pending[SizeNameKey(record.fingerprint)] else { continue }
+                var allMissing = true
+                var checked = false
+                var found = false
+                for source in sources where record.fingerprint.matches(source.fingerprint) {
+                    try Task.checkCancellation()
+                    let folder = folder(for: roll)
+                    if !didStartAccess {
+                        didStartAccess = true
+                        if let folder, folder.startAccessingSecurityScopedResource() { accessedFolder = folder }
+                    }
+                    let copy = recordedCopy(in: folder, of: source)
+                    checked = true
+                    allMissing = allMissing && copy == .missing
+                    switch copy {
+                    case .present:
+                        found = true
+                        offer(.inRoll, for: source, in: roll, record: record)
+                    case .isSource:
+                        break
+                    case .missing, .unreachable, .unreadable:
+                        if record.removedAt != nil {
+                            offer(.removed, for: source, in: roll, record: record)
+                        } else if copy == .unreachable {
+                            offer(.notConnected, for: source, in: roll, record: record)
+                        }
                     }
                 }
-                if remaining.isEmpty {
-                    unmatchedByKey.removeValue(forKey: key)
-                } else {
-                    unmatchedByKey[key] = remaining
+                if record.removedAt != nil {
+                    if found { restored.append(record) }
+                } else if checked, allMissing {
+                    stale[roll.id, default: []].append(record)
                 }
             }
         }
 
+        var matches = recorded.compactMapValues { $0.match.state == .inRoll ? $0.match : nil }
+        pending = pending.compactMapValues { sources in
+            let waiting = sources.filter { matches[$0.candidate.id] == nil }
+            return waiting.isEmpty ? nil : waiting
+        }
+
+        for roll in rolls {
+            try Task.checkCancellation()
+            if pending.isEmpty { break }
+            if let count = roll.frameCount {
+                let known = records[roll.id]?.values.count(where: { $0.removedAt == nil }) ?? 0
+                if count == known - (stale[roll.id]?.count ?? 0) { continue }
+            }
+            guard let folder = folder(for: roll) else { continue }
+            let accessing = folder.startAccessingSecurityScopedResource()
+            defer { if accessing { folder.stopAccessingSecurityScopedResource() } }
+
+            try RollScanner.visitRawFiles(in: folder, including: [.fileSizeKey], while: {
+                try Task.checkCancellation()
+                return !pending.isEmpty
+            }) { raw, values in
+                guard let size = values.fileSize else { return }
+                let key = SizeNameKey(raw: raw, size: Int64(size))
+                guard let sources = pending[key] else { return }
+                let rawPath = raw.canonicalPath
+                let others = sources.filter { $0.candidate.url.canonicalPath != rawPath }
+                guard !others.isEmpty else { return }
+                let fingerprint = ImportedFrameFingerprint.read(from: raw, size: Int64(size))
+                for source in others where source.fingerprint.matches(fingerprint) {
+                    matches[source.candidate.id] = AlreadyImportedMatch(rollID: roll.id, rollName: roll.name)
+                }
+                let waiting = sources.filter { matches[$0.candidate.id] == nil }
+                pending[key] = waiting.isEmpty ? nil : waiting
+            }
+        }
+
+        for (id, answer) in recorded where matches[id] == nil {
+            matches[id] = answer.match
+        }
+
         try Task.checkCancellation()
+        history.reconcile(stale: stale.values.flatMap { $0 }, restored: restored)
         return matches
+    }
+
+    private static func recordedCopy(in folder: URL?, of source: SourceFrame) -> RecordedCopy {
+        guard let folder else { return .unreachable }
+        let url = folder.appendingPathComponent(source.candidate.url.lastPathComponent, isDirectory: false)
+        var copy = stat()
+        if stat(url.path, &copy) != 0 {
+            let error = errno
+            // A drive may go away after its bookmark resolved. Leave its records alone.
+            guard access(folder.path, R_OK | X_OK) == 0 else { return .unreachable }
+            return error == ENOENT || error == ENOTDIR ? .missing : .unreadable
+        }
+        guard copy.st_mode & S_IFMT == S_IFREG, copy.st_size == source.file.st_size else { return .missing }
+        if copy.st_dev == source.file.st_dev, copy.st_ino == source.file.st_ino { return .isSource }
+        return .present
     }
 }
