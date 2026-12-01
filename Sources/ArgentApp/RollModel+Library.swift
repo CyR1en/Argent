@@ -33,13 +33,14 @@ struct ImportEjectTarget: Equatable {
 }
 
 /// What the last import came to, on the Rolls page: where its frames went, how many, how many were left at the
-/// source, and the source's volume when it can be ejected.
+/// source (including those already in a roll), and the source's volume when it can be ejected.
 struct ImportNotice: Equatable {
     let id = UUID()
     let roll: UUID?
     let folder: URL
     let copied: Int
     let left: Int
+    private(set) var alreadyInRoll = 0
     let source: String
     let isFolder: Bool
     /// The source's volume, when it is a card or a removable drive: the notice offers to eject it.
@@ -49,9 +50,10 @@ struct ImportNotice: Equatable {
     var ejectName: String? { ejectable?.name }
 
     @MainActor var text: String {
-        let into = "\(RollModel.framesText(copied)) imported into \(folder.lastPathComponent)"
-        guard left > 0 else { return into }
-        return into + " · \(left) left \(isFolder ? "in the folder" : "on the card")"
+        var parts = ["\(RollModel.framesText(copied)) imported into \(folder.lastPathComponent)"]
+        if left > 0 { parts.append("\(left) left \(isFolder ? "in the folder" : "on the card")") }
+        if alreadyInRoll > 0 { parts.append("\(alreadyInRoll) already in a roll") }
+        return parts.joined(separator: " · ")
     }
 }
 
@@ -317,6 +319,12 @@ extension RollModel {
         guard let entry = bookmarks.roll(id: id) else { return }
         bookmarks.removeRoll(id: id)
         bookmarks.removeRecent(path: entry.path)
+        // Finish reconciling the lookup's snapshot before forgetting the roll's records.
+        if importLookupFrameCount != nil {
+            rollsForgottenDuringImportLookup.insert(id)
+        } else {
+            importHistory.removeRoll(id: id)
+        }
         invalidateLibraryCovers(id)
         unavailableRolls.remove(id)
         library = bookmarks.rolls
@@ -436,10 +444,18 @@ extension RollModel {
     /// not eject says why.
     @discardableResult
     func ejectImportSource() -> Task<Void, Never>? {
+        guard let notice = importNotice, let target = notice.ejectable else { return nil }
+        return ejectImportSource(target) { ejected in
+            guard self.importNotice?.id == notice.id else { return }
+            if ejected { self.importNotice = nil } else { self.importNotice?.ejectable = nil }
+        }
+    }
+
+    /// The review and the finished notice both check that the volume still holds the source they name.
+    func ejectImportSource(_ target: ImportEjectTarget, finished: @escaping (Bool) -> Void = { _ in }) -> Task<Void, Never> {
         enum Outcome: Sendable {
             case refused, ejected, failed(String)
         }
-        guard let notice = importNotice, let target = notice.ejectable else { return nil }
         return Task {
             let outcome = await Task.detached(priority: .userInitiated) { [importVolumeID, ejectVolume] () -> Outcome in
                 guard importVolumeID(target.volume) == target.id else { return .refused }
@@ -452,9 +468,9 @@ extension RollModel {
             }.value
             switch outcome {
             case .refused:
-                if importNotice?.id == notice.id { importNotice?.ejectable = nil }
+                finished(false)
             case .ejected:
-                if importNotice?.id == notice.id { importNotice = nil }
+                finished(true)
             case .failed(let failure):
                 message = "Could not eject \(target.name): \(failure)"
             }

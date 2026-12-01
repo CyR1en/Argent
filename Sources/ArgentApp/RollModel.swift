@@ -374,8 +374,14 @@ final class RollModel {
     /// The import under way reads a folder chosen in the open panel rather than a card: its frames are "left in the
     /// folder", and its roll may be made on the folder's disk.
     var importsFolder = false
+    /// The lookup shows its own wait after the source's frames have been read.
+    var importLookupFrameCount: Int?
+    /// Frame moves can overlap copying until the import starts recording what arrived.
+    var isRecordingImport = false
     @ObservationIgnored var importTask: Task<Void, Never>?
     @ObservationIgnored var importRun = 0
+    @ObservationIgnored var resolveImportRoll: @Sendable (BookmarkStore.LibraryRoll) -> URL?
+    @ObservationIgnored var rollsForgottenDuringImportLookup: Set<UUID> = []
     @ObservationIgnored var importEjectTarget: ImportEjectTarget?
     @ObservationIgnored var importSourceVolume: (URL) -> URL? = { RollModel.ejectableVolume(of: $0) }
     @ObservationIgnored var importVolumeID: @Sendable (URL) -> String? = {
@@ -418,6 +424,7 @@ final class RollModel {
     @ObservationIgnored var askForNewRollName: @MainActor (String) -> String? = RollModel.askNewRollName
     /// Moves raws to the Trash with their recipes: the system's Trash, or a test's own folder.
     @ObservationIgnored var trashFrames: @Sendable ([URL]) -> [FrameFiles.Outcome] = { FrameFiles.trash($0) }
+    @ObservationIgnored var moveFrameFiles: @Sendable ([URL], URL) -> [FrameFiles.Outcome] = { FrameFiles.move($0, into: $1) }
     /// The frames a develop of the frames selected was asked for (`developFrames`), until it ends.
     @ObservationIgnored var chosenDevelop: Set<URL>?
     /// The user's develop memory choice, read when each develop starts.
@@ -506,6 +513,7 @@ final class RollModel {
     /// File > Open Recent, most recent first.
     var recents: [BookmarkStore.Recent] = []
     @ObservationIgnored let bookmarks: BookmarkStore
+    @ObservationIgnored let importHistory: ImportHistoryStore
     /// The Rolls page's rolls, as `bookmarks` keeps them (RollModel+Library).
     var library: [BookmarkStore.LibraryRoll] = []
     /// Each library roll's covers, by its id, once read; a roll with none has an empty list.
@@ -542,7 +550,8 @@ final class RollModel {
     /// own, outside Application Support. `previewCache` keeps the sheet's decodes on disk and
     /// `digestsFile` the raws' SHA-256, both in Caches; tests give a folder of their own and no file,
     /// as `SourceDigests.shared` is the whole process's and a test's file would be every test's.
-    init(bookmarks: BookmarkStore = BookmarkStore(), stocksDirectory: URL? = nil,
+    init(bookmarks: BookmarkStore = BookmarkStore(), importHistory: ImportHistoryStore? = nil,
+         stocksDirectory: URL? = nil,
          userStocksDirectory: URL? = nil, decisions: AutoDecisionStore = AutoDecisionStore(),
          flagStore: FlagStore = FlagStore(), recipeLibrary: URL = RecipeStore.defaultLibrary,
          previewCache: URL = LinearDiskCache.defaultFolder, digestsFile: URL? = SourceDigests.defaultFile,
@@ -550,6 +559,12 @@ final class RollModel {
          presetStore: PresetStore = PresetStore(folder: PresetStore.defaultFolder),
          onboarding: OnboardingController = OnboardingController()) {
         self.bookmarks = bookmarks
+        resolveImportRoll = bookmarks.folderResolver
+        self.importHistory = importHistory ?? ImportHistoryStore(
+            file: ProcessInfo.isRunningTests
+                ? bookmarks.file.deletingLastPathComponent().appendingPathComponent("ImportHistory.json")
+                : ImportHistoryStore.defaultFile
+        )
         self.onboarding = onboarding
         coverStore = RollCoverStore(folder: previewCache.deletingLastPathComponent().appendingPathComponent("Roll Covers", isDirectory: true))
         self.decisions = decisions
@@ -1686,8 +1701,8 @@ final class RollModel {
     var canOpenFrame: Bool { roll != nil && !isFrameOpen && frameMove == nil && (selectionFlag.isSelected || !shownFrames.isEmpty) }
 
     /// Before the app quits, a develop stops after its frames in flight. A cancelled import
-    /// keeps its completed copies and removes its partial files before returning. The roll's
-    /// decision and flags are written so the next open finds them.
+    /// records its completed copies and removes its partial files before returning. The roll's
+    /// decision and flags and the import record are written so the next open finds them.
     func finishWritesForQuit() async {
         stopDevelop()
         let importing = importTask
@@ -1698,6 +1713,8 @@ final class RollModel {
         if let task = frameMoveTask { await task.value }
         await decisionSave?.value
         await flagSave?.value
+        let history = importHistory
+        await Task.detached(priority: .utility) { history.flush() }.value
     }
 
     /// Before the app quits, after `finishWritesForQuit`: saves the adjustments not saved yet, asking what

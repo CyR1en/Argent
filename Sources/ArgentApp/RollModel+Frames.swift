@@ -68,12 +68,21 @@ extension RollModel {
     /// move under way. While they go, no frame opens, no flag changes, no paste, reset, Undo or Redo changes an edit,
     /// and no develop starts. A change to a frame whose files are on their way would be lost.
     func canChangeFrames(_ frames: [Frame]) -> Bool {
-        guard !frames.isEmpty, !isFrameOpen, !isScanning, !isQuitting, !isDeveloping, !isRestoringManual, frameMove == nil else { return false }
+        guard !frames.isEmpty, !isFrameOpen, !isScanning, !isQuitting, !isDeveloping, !isRestoringManual,
+              frameMove == nil, !importHoldsFrames else { return false }
         return rollAllowsChangingFrames
+    }
+
+    private var importHoldsFrames: Bool {
+        switch importSession {
+        case .scanning, .reviewing: true
+        default: importLookupFrameCount != nil || isRecordingImport
+        }
     }
 
     /// Why Move to Roll and Remove from Roll are off, for their help tags; `nil` while they are on.
     var changeFramesHelp: String? {
+        if importHoldsFrames { return "Frames can leave the roll when the import is done" }
         if roll != nil, !rollAllowsChangingFrames { return "Argent never changes a card: import its frames into a roll first" }
         if isDeveloping { return "Frames can leave the roll when the develop is done" }
         if frameMove != nil { return "Frames are being moved" }
@@ -100,12 +109,25 @@ extension RollModel {
     func removeFromRoll(_ frames: [Frame]) {
         guard canChangeFrames(frames), let roll else { return }
         let removal = FrameRemoval(count: frames.count, name: frames.count == 1 ? frames[0].name : nil, roll: roll.name)
-        guard askAboutRemovingFrames(removal) else { return }
-        let trash = trashFrames
+        guard askAboutRemovingFrames(removal), canChangeFrames(frames), self.roll?.folder == roll.folder else { return }
+        let trash = trashFrames, history = importHistory, entry = bookmarks.roll(atPath: roll.folder.path)
         relocate(frames, saying: "Moving \(Self.framesText(frames.count)) to the Trash…", scope: nil) { urls in
-            FrameMoveResult(outcomes: trash(urls))
+            let markedRemovedNames: Set<String>
+            if let id = entry?.id {
+                markedRemovedNames = history.markRemoved(named: Set(urls.map(\.lastPathComponent)), in: id)
+                history.flush()
+            } else {
+                markedRemovedNames = []
+            }
+            return FrameMoveResult(outcomes: trash(urls), markedRemovedNames: markedRemovedNames)
         } finished: { [weak self] moved, result in
-            self?.framesLeft(moved, of: frames, from: roll.folder, result: result, to: "the Trash", symbol: "trash")
+            guard let self else { return }
+            if let id = entry?.id, bookmarks.roll(id: id) != nil {
+                let stayed = Set(frames.map(\.url)).subtracting(moved)
+                let stayedNames = stayed.map { $0.lastPathComponent.lowercased() }
+                history.clearRemoved(named: result.markedRemovedNames.intersection(stayedNames), in: id)
+            }
+            framesLeft(moved, of: frames, from: roll, sourceID: entry?.id, result: result, to: "the Trash", symbol: "trash")
         }
     }
 
@@ -120,10 +142,7 @@ extension RollModel {
             return
         }
         library = bookmarks.rolls
-        move(frames, into: folder, scope: folder, named: entry.name, makingFolder: false) { [weak self] in
-            self?.noteFramesArrived(in: id)
-            return id
-        }
+        move(frames, into: folder, scope: folder, named: entry.name, makingFolder: false, destinationCount: entry.frameCount) { id }
     }
 
     /// Move to Roll > New Roll…: asks for the roll's name, then moves the frames into a new roll of that name.
@@ -156,10 +175,9 @@ extension RollModel {
             return
         }
         let source = roll.name, first = frames.compactMap(\.info.captureDate).min()
-        move(frames, into: folder, scope: parent, named: cleaned, makingFolder: true) { [weak self] in
+        move(frames, into: folder, scope: parent, named: cleaned, makingFolder: true, destinationCount: 0) { [weak self] in
             guard let self, let entry = bookmarks.addRoll(folder, name: cleaned, origin: .imported, source: source) else { return nil }
             bookmarks.updateRoll(id: entry.id) { $0.firstCapture = $0.firstCapture ?? first }
-            noteFramesArrived(in: entry.id)
             return entry.id
         }
     }
@@ -185,12 +203,13 @@ extension RollModel {
         return name.isEmpty ? nil : name
     }
 
-    private func move(_ frames: [Frame], into folder: URL, scope: URL, named name: String, makingFolder: Bool,
+    private func move(_ frames: [Frame], into folder: URL, scope: URL, named name: String, makingFolder: Bool, destinationCount: Int?,
                       arrived: @escaping @MainActor () -> UUID?) {
-        guard let source = roll?.folder else { return }
+        guard let source = roll else { return }
+        let sourceID = bookmarks.roll(atPath: source.folder.path)?.id, history = importHistory
         // A flag is the roll's own record, kept by its folder: the frames' go to the roll they move to.
         let flags = Dictionary(uniqueKeysWithValues: frames.compactMap { frame in flagged[frame.url].map { (frame.url, $0) } })
-        let store = flagStore, alreadyThere = Self.alreadyThereText(folder)
+        let store = flagStore, moveFiles = moveFrameFiles, alreadyThere = Self.alreadyThereText(folder)
         // The scope is the roll's own folder's, or for a new roll the folder it is made in, through its bookmark: held
         // until the new roll has joined the library, whose bookmark is made while its folder can be reached.
         relocate(frames, saying: "Moving \(Self.framesText(frames.count)) to \(name)…", scope: scope) { urls in
@@ -210,7 +229,15 @@ extension RollModel {
             guard FileManager.default.fileExists(atPath: folder.path, isDirectory: &isFolder), isFolder.boolValue else {
                 return FrameMoveResult(outcomes: urls.map { _ in .failed("\(name) could not be reached") })
             }
-            let outcomes = FrameFiles.move(urls, into: folder)
+            let previousCount = destinationCount ?? RollScanner.rawFiles(in: folder).count
+            let records: [ImportHistoryStore.Record]
+            if let sourceID {
+                records = history.takeFrames(named: Set(urls.map(\.lastPathComponent)), from: sourceID)
+                history.flush()
+            } else {
+                records = []
+            }
+            let outcomes = moveFiles(urls, folder)
             let carried = zip(urls, outcomes).filter { $0.1.isMoved && flags[$0.0] != nil }.map(\.0)
             var flagsNotCarried: FrameMoveResult.FlagsNotCarried?
             if !carried.isEmpty {
@@ -228,11 +255,27 @@ extension RollModel {
             // A new roll none of whose frames arrived is not left behind: the folder made above, still empty. `rmdir`
             // removes nothing that holds a file.
             if makingFolder, !outcomes.contains(where: \.isMoved) { rmdir(folder.path) }
-            return FrameMoveResult(outcomes: outcomes, flagsNotCarried: flagsNotCarried)
+            return FrameMoveResult(outcomes: outcomes, flagsNotCarried: flagsNotCarried, records: records, destinationCount: previousCount)
         } finished: { [weak self] moved, result in
+            guard let self else { return }
             // The roll they arrived in joins the library, or is counted again there.
-            if !moved.isEmpty { _ = arrived() }
-            self?.framesLeft(moved, of: frames, from: source, result: result, to: name, symbol: "folder")
+            let destinationID = moved.isEmpty ? nil : arrived()
+            let destination = destinationID.flatMap { bookmarks.roll(id: $0) }
+            let sourceEntry = sourceID.flatMap { bookmarks.roll(id: $0) }
+            let movedNames = Set(moved.map { $0.lastPathComponent.lowercased() })
+            if let destination { history.forgetFrames(named: movedNames, in: destination.id) }
+            history.record(result.records.compactMap { record in
+                guard record.removedAt == nil else { return nil }
+                let entry = movedNames.contains(record.fingerprint.fileName) ? destination : sourceEntry
+                guard let entry else { return nil }
+                var record = record
+                record.rollID = entry.id
+                return record
+            })
+            framesLeft(moved, of: frames, from: source, sourceID: sourceID, result: result, to: name, symbol: "folder")
+            if let destination, let previousCount = result.destinationCount {
+                noteFramesArrived(in: destination.id, count: previousCount + moved.count)
+            }
         }
     }
 
@@ -248,6 +291,9 @@ extension RollModel {
 
         var outcomes: [FrameFiles.Outcome]
         var flagsNotCarried: FlagsNotCarried?
+        var records: [ImportHistoryStore.Record] = []
+        var markedRemovedNames: Set<String> = []
+        var destinationCount: Int?
     }
 
     /// Why frames arrive unflagged in the roll `name`, whose flags file this build cannot read and leaves as it is.
@@ -308,11 +354,15 @@ extension RollModel {
 
     /// The frames that moved have left the roll on screen: the library's count and covers of the roll follow, and a line
     /// says what came of it, with the frames that stayed and why in its Details.
-    private func framesLeft(_ moved: Set<URL>, of frames: [Frame], from folder: URL, result: FrameMoveResult, to place: String,
-                            symbol: String) {
+    private func framesLeft(_ moved: Set<URL>, of frames: [Frame], from source: Roll, sourceID: UUID?,
+                            result: FrameMoveResult, to place: String, symbol: String) {
         // Another roll opened while the files moved: it is not the roll they left.
-        let isOpen = roll?.folder == folder
-        if isOpen, !moved.isEmpty { noteFramesLeft() }
+        let isOpen = roll?.folder == source.folder
+        if !moved.isEmpty, let sourceID {
+            let openRoll = isOpen ? roll : nil
+            let remaining = openRoll?.frames.count ?? max(0, source.frames.count - moved.count)
+            noteFramesLeft(in: sourceID, remaining: remaining, openRoll: openRoll)
+        }
         var stayed: [(name: String, why: String)] = []
         var incomplete = 0
         var companions: [ClipboardNotice.Detail] = []
@@ -369,16 +419,20 @@ extension RollModel {
 
     /// The open roll has fewer frames: the library's count of it follows, and its covers are read again from the frames
     /// left, since a cover may be of a frame that has gone.
-    private func noteFramesLeft() {
-        guard let roll, let entry = openLibraryRoll else { return }
-        bookmarks.updateRoll(id: entry.id) { $0.frameCount = roll.frames.count }
+    private func noteFramesLeft(in id: UUID, remaining count: Int, openRoll: Roll?) {
+        guard bookmarks.updateRoll(id: id, { $0.frameCount = count }) != nil else { return }
         library = bookmarks.rolls
-        invalidateLibraryCovers(entry.id)
-        if !roll.frames.isEmpty { noteInLibrary(roll) } else { rollCovers[entry.id] = [] }
+        invalidateLibraryCovers(id)
+        if let openRoll {
+            if openRoll.frames.isEmpty { rollCovers[id] = [] } else { noteInLibrary(openRoll) }
+        } else {
+            loadLibraryCovers()
+        }
     }
 
     /// The roll `id` has more frames: its covers and its count are read again from its folder.
-    private func noteFramesArrived(in id: UUID) {
+    private func noteFramesArrived(in id: UUID, count: Int) {
+        guard bookmarks.updateRoll(id: id, { $0.frameCount = count }) != nil else { return }
         invalidateLibraryCovers(id)
         unavailableRolls.remove(id)
         library = bookmarks.rolls

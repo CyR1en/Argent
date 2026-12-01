@@ -5,6 +5,7 @@ import SwiftUI
 struct ImportCellInputs: Equatable {
     var frame: ImportFrame
     var badge: ImportBadge?
+    var match: AlreadyImportedMatch? = nil
     var isKept: Bool
     var isChanged: Bool
     var leftPlace: String
@@ -15,7 +16,7 @@ struct ImportCellInputs: Equatable {
 
 extension ImportCellInputs {
     init(frame: ImportFrame, review: ImportReview, width: CGFloat, isActive: Bool = true) {
-        self.init(frame: frame, badge: review.badge(frame.id), isKept: review.isKept(frame.id),
+        self.init(frame: frame, badge: review.badge(frame.id), match: review.alreadyImported[frame.id], isKept: review.isKept(frame.id),
                   isChanged: review.isChanged(frame.id), leftPlace: review.leftPlace, width: width,
                   isSelected: review.isSelected(frame.id), isActive: isActive)
     }
@@ -111,9 +112,11 @@ struct ImportCell: View {
 
     private var fileName: some View {
         let color = inputs.isSelected || isHovered ? Graphite.text : inputs.isKept ? Graphite.secondaryText : Graphite.tertiaryText
-        let image = SheetFileName.image(inputs.frame.name, color: color, limit: inputs.width - 4 - (inputs.isChanged ? 10 : 0),
+        let matchSpace = inputs.match == nil ? 0 : ImportBadgeImage.glyphWidth + 6
+        let image = SheetFileName.image(inputs.frame.name, color: color,
+                                        limit: inputs.width - 4 - (inputs.isChanged ? 10 : 0) - matchSpace,
                                         scale: displayScale)
-        return ZStack(alignment: .leading) {
+        return HStack(spacing: 6) {
             if let image { Image(decorative: image, scale: displayScale) }
             if inputs.isChanged {
                 Circle()
@@ -121,7 +124,11 @@ struct ImportCell: View {
                     .frame(width: 4, height: 4)
                     .help("You changed where this frame goes")
                     .accessibilityHidden(true)
-                    .offset(x: CGFloat(image?.width ?? 0) / displayScale + 6)
+            }
+            if let match = inputs.match, let glyph = ImportBadgeImage.glyph(match, scale: displayScale) {
+                Image(decorative: glyph, scale: displayScale)
+                    .help(Self.glyphHelp(match))
+                    .accessibilityHidden(true)
             }
         }
         .frame(width: inputs.width - 4, height: SheetGeometry.labelHeight, alignment: .leading)
@@ -129,8 +136,22 @@ struct ImportCell: View {
     }
 
     static func helpText(_ inputs: ImportCellInputs) -> String {
-        inputs.isKept ? "To import. Click to leave it \(inputs.leftPlace)."
-            : "\(inputs.badge?.text ?? "Left \(inputs.leftPlace)"). Click to import it."
+        let match = inputs.match.map { match in
+            match.state == .inRoll ? "Already in \(match.rollName)" : glyphHelp(match)
+        }
+        if inputs.isKept {
+            return "To import. " + (match.map { "\($0). " } ?? "") + "Click to leave it \(inputs.leftPlace)."
+        }
+        if let match { return "\(match). Click to import it again." }
+        return "\(inputs.badge?.text ?? "Left \(inputs.leftPlace)"). Click to import it."
+    }
+
+    static func glyphHelp(_ match: AlreadyImportedMatch) -> String {
+        switch match.state {
+        case .inRoll: "In \(match.rollName)"
+        case .notConnected: "Imported into \(match.rollName), which is not connected"
+        case .removed: "Removed from \(match.rollName)"
+        }
     }
 
     static func accessibilityText(_ inputs: ImportCellInputs) -> String {
@@ -138,17 +159,22 @@ struct ImportCell: View {
         switch inputs.badge {
         case .changedToImport, .changedToLeft: parts.append("changed")
         case .reason(let reason): parts.append(ImportBadge.reason(reason).text)
-        case nil: break
+        case .alreadyInRoll, .removedFromRoll, nil: break
+        }
+        if let match = inputs.match {
+            switch match.state {
+            case .inRoll: parts.append("already in \(match.rollName)")
+            case .notConnected: parts.append("imported into \(match.rollName), not connected")
+            case .removed: parts.append("removed from \(match.rollName)")
+            }
         }
         return parts.joined(separator: ", ")
     }
 }
 
 /// A badge at the foot of a review cell's picture, a symbol and what it says on a translucent pill in the theme's
-/// colours, over two lines in a narrow well, drawn once for each badge, colour and width and kept. Drawn rather than
-/// a `Text` on glass: live glass under every badge of a 644-frame card resamples the pictures it passes in each display
-/// frame, and a `Text` lays out on the main thread whenever a recycled cell takes another frame (docs/M2-shell.md,
-/// section 20).
+/// colours, over two lines in a narrow well, and the small glyph after the frame name. Keeping the drawn images
+/// avoids laying out text again when a cell is recycled or resampling the previews under live glass.
 @MainActor enum ImportBadgeImage {
     private final class Entry {
         let image: CGImage
@@ -164,6 +190,7 @@ struct ImportCell: View {
     private static let padding = CGSize(width: 8, height: 5)
     private static let symbolWidth: CGFloat = 12
     private static let gap: CGFloat = 5
+    static let glyphWidth: CGFloat = 12
 
     static func image(_ badge: ImportBadge, limit: CGFloat, scale: CGFloat) -> CGImage? {
         guard limit > 0, scale > 0,
@@ -179,6 +206,42 @@ struct ImportCell: View {
         let measured = text.boundingRect(with: CGSize(width: textLimit, height: 100), options: [.usesLineFragmentOrigin, .usesFontLeading])
         let textSize = CGSize(width: min(textLimit, measured.width.rounded(.up)), height: measured.height.rounded(.up))
         let size = CGSize(width: 2 * padding.width + symbolWidth + gap + textSize.width, height: 2 * padding.height + textSize.height)
+        return drawCached(key: key, size: size, scale: scale) {
+            let pill = NSBezierPath(roundedRect: NSRect(origin: .zero, size: size).insetBy(dx: 0.25, dy: 0.25), xRadius: 6, yRadius: 6)
+            ground.setFill()
+            pill.fill()
+            edge.setStroke()
+            pill.lineWidth = 0.5
+            pill.stroke()
+            let lineHeight = (font.ascender - font.descender + font.leading).rounded(.up)
+            drawSymbol(badge.symbol, color: ink, pointSize: 10,
+                       at: CGPoint(x: padding.width + symbolWidth / 2, y: size.height - padding.height - lineHeight / 2))
+            text.draw(with: NSRect(x: padding.width + symbolWidth + gap, y: padding.height, width: textSize.width, height: textSize.height),
+                      options: [.usesLineFragmentOrigin, .usesFontLeading])
+        }
+    }
+
+    static func glyph(_ match: AlreadyImportedMatch, scale: CGFloat) -> CGImage? {
+        guard scale > 0, let ink = NSColor(Graphite.tertiaryText).usingColorSpace(.sRGB) else { return nil }
+        let symbol = ImportBadge(match: match).symbol
+        let key = "glyph|\(symbol)|\(glyphWidth)|\(scale)|\(ink)" as NSString
+        if let kept = cache.object(forKey: key) { return kept.image }
+
+        let size = CGSize(width: glyphWidth, height: glyphWidth)
+        return drawCached(key: key, size: size, scale: scale) {
+            drawSymbol(symbol, color: ink, pointSize: 9, at: CGPoint(x: size.width / 2, y: size.height / 2))
+        }
+    }
+
+    private static func drawSymbol(_ name: String, color: NSColor, pointSize: CGFloat, at center: CGPoint) {
+        guard let symbol = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: pointSize, weight: .medium)
+                .applying(.init(paletteColors: [color]))) else { return }
+        symbol.draw(in: NSRect(x: center.x - symbol.size.width / 2, y: center.y - symbol.size.height / 2,
+                               width: symbol.size.width, height: symbol.size.height))
+    }
+
+    private static func drawCached(key: NSString, size: CGSize, scale: CGFloat, draw: () -> Void) -> CGImage? {
         guard let space = CGColorSpace(name: CGColorSpace.sRGB),
               let context = CGContext(data: nil, width: Int((size.width * scale).rounded(.up)), height: Int((size.height * scale).rounded(.up)),
                                       bitsPerComponent: 8, bytesPerRow: 0, space: space,
@@ -186,21 +249,7 @@ struct ImportCell: View {
         context.scaleBy(x: scale, y: scale)
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
-        let pill = NSBezierPath(roundedRect: NSRect(origin: .zero, size: size).insetBy(dx: 0.25, dy: 0.25), xRadius: 6, yRadius: 6)
-        ground.setFill()
-        pill.fill()
-        edge.setStroke()
-        pill.lineWidth = 0.5
-        pill.stroke()
-        let lineHeight = (font.ascender - font.descender + font.leading).rounded(.up)
-        if let symbol = NSImage(systemSymbolName: badge.symbol, accessibilityDescription: nil)?
-            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 10, weight: .medium).applying(.init(paletteColors: [ink]))) {
-            let middle = size.height - padding.height - lineHeight / 2
-            symbol.draw(in: NSRect(x: padding.width + (symbolWidth - symbol.size.width) / 2, y: middle - symbol.size.height / 2,
-                                   width: symbol.size.width, height: symbol.size.height))
-        }
-        text.draw(with: NSRect(x: padding.width + symbolWidth + gap, y: padding.height, width: textSize.width, height: textSize.height),
-                  options: [.usesLineFragmentOrigin, .usesFontLeading])
+        draw()
         NSGraphicsContext.restoreGraphicsState()
         guard let image = context.makeImage() else { return nil }
         cache.setObject(Entry(image), forKey: key, cost: image.bytesPerRow * image.height)

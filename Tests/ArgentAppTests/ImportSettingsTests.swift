@@ -85,6 +85,24 @@ import Testing
         #expect(ImportSettings(defaults: defaults) == settings)
     }
 
+    @Test func oldSettingsKeepTheCullAndDestinationWithoutKeepingTheReviewSwitch() throws {
+        let defaults = Self.defaults()
+        var settings = ImportSettings()
+        settings.cull.burstGap = BurstGapChoice.long.seconds
+        settings.isCulling = false
+        settings.destination = .folder(URL(fileURLWithPath: "/Volumes/Archive/Keepers", isDirectory: true))
+        var old = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(settings)) as? [String: Any])
+        old["skipsAlreadyImported"] = false
+        defaults.set(try JSONSerialization.data(withJSONObject: old), forKey: ImportSettings.key)
+
+        let loaded = ImportSettings(defaults: defaults)
+        #expect(loaded == settings)
+        loaded.save(to: defaults)
+        let saved = try #require(defaults.data(forKey: ImportSettings.key))
+        let savedKeys = try #require(JSONSerialization.jsonObject(with: saved) as? [String: Any])
+        #expect(savedKeys["skipsAlreadyImported"] == nil)
+    }
+
     @Test func thresholdsNoChoiceSetsSelectNone() {
         let cull = CullSettings(burstGap: 0.4, softFocusBelow: 0.26, eyesClosedBelow: 0.32, sameMomentWithin: 0.2)
         #expect(BurstGapChoice(cull) == nil)

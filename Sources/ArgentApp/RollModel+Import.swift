@@ -14,7 +14,7 @@ enum ImportDestination: Hashable, Codable {
 struct ImportSettings: Equatable, Codable {
     var cull = CullSettings()
     var destination = ImportDestination.pictures
-    /// Whether Import leaves frames it judges you would skip at the source; off, every frame is to import.
+    /// Whether Import judges which frames to leave at the source.
     var isCulling = true
 
     static let key = "importSettings"
@@ -107,6 +107,10 @@ enum BurstGapChoice: String, CaseIterable {
 }
 
 extension RollModel {
+    func setLeavesAlreadyInRoll(_ leaves: Bool) {
+        reviewImport { $0.setLeavesAlreadyInRoll(leaves) }
+    }
+
     func chooseImportDestination() {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
@@ -206,6 +210,7 @@ enum ImportFilter: String, CaseIterable {
     case all
     case toImport = "import"
     case left
+    case alreadyInRoll = "already"
 
     var title: String { title(isFolder: false) }
 
@@ -214,6 +219,16 @@ enum ImportFilter: String, CaseIterable {
         case .all: "All"
         case .toImport: "To import"
         case .left: isFolder ? "Left in the folder" : "Left on the card"
+        case .alreadyInRoll: "Already in a roll"
+        }
+    }
+
+    func emptyText(leftPlace: String) -> String {
+        switch self {
+        case .all: "No frames to review"
+        case .toImport: "No frames to import"
+        case .left: "No frames left \(leftPlace)"
+        case .alreadyInRoll: "No frames already in a roll"
         }
     }
 }
@@ -221,12 +236,16 @@ enum ImportFilter: String, CaseIterable {
 enum ImportBadge: Equatable {
     case changedToImport
     case changedToLeft(place: String)
+    case alreadyInRoll
+    case removedFromRoll
     case reason(CullReason)
 
     var text: String {
         switch self {
         case .changedToImport: "To import"
         case .changedToLeft(let place): "Left \(place)"
+        case .alreadyInRoll: "Already in a roll"
+        case .removedFromRoll: "Removed from a roll"
         case .reason(.failed): "Failed frame"
         case .reason(.softFocus): "Soft focus"
         case .reason(.eyesClosed): "Eyes closed"
@@ -238,19 +257,28 @@ enum ImportBadge: Equatable {
         switch self {
         case .changedToImport: "arrow.down.to.line"
         case .changedToLeft: "sdcard"
+        case .alreadyInRoll: "film.stack"
+        case .removedFromRoll: "trash"
         case .reason(.failed): "exclamationmark.circle"
         case .reason(.softFocus): "circle.dotted"
         case .reason(.eyesClosed): "eye.slash"
         case .reason(.sameMoment): "square.on.square"
         }
     }
+
+    init(match: AlreadyImportedMatch) {
+        self = match.state == .removed ? .removedFromRoll : .alreadyInRoll
+    }
 }
 
 struct ImportReview: Equatable {
     let card: Card
     let frames: [ImportFrame]
+    let recordIssue: ImportHistoryStore.ReadIssue?
     private let inputs: [CullInput]
+    let alreadyImported: [ImportFrame.ID: AlreadyImportedMatch]
     private(set) var verdicts: [ImportFrame.ID: CullVerdict] = [:]
+    private(set) var leavesAlreadyInRoll = true
     private(set) var overrides: [ImportFrame.ID: Bool] = [:]
     private(set) var filter = ImportFilter.all
     private(set) var shown: [ImportFrame]
@@ -268,18 +296,36 @@ struct ImportReview: Equatable {
     var stop: ImportStop?
     /// The frames come from a folder chosen in the panel, not a card.
     var isFolder = false
-    /// The roll's name, and its folder's: the first frame's day on the camera's clock until changed.
-    var name: String
+    private var typedName: String?
+    /// The roll's name follows the frames to import until the photographer edits it.
+    var name: String {
+        get { typedName ?? defaultName }
+        set { typedName = newValue }
+    }
 
-    init(card: Card, frames inputs: [CullInput], headers: [Frame], settings: CullSettings, culling: Bool = true, isFolder: Bool = false) {
+    init(card: Card, frames inputs: [CullInput], headers: [Frame], settings: CullSettings, culling: Bool = true,
+         isFolder: Bool = false, alreadyImported: [ImportFrame.ID: AlreadyImportedMatch] = [:],
+         recordIssue: ImportHistoryStore.ReadIssue? = nil) {
         let byPath = Dictionary(headers.map { (Self.path(of: $0.url, on: card), $0) }) { first, _ in first }
         self.card = card
         frames = inputs.map { ImportFrame(id: $0.path, frame: byPath[$0.path]) }
         self.inputs = inputs
         self.isFolder = isFolder
+        self.alreadyImported = alreadyImported
+        self.recordIssue = recordIssue
         shown = frames
-        name = Self.defaultName(firstCapture: inputs.compactMap(\.captureDate).min())
         judge(with: settings, culling: culling)
+        if !alreadyImported.isEmpty {
+            selection = frames.first { alreadyImported[$0.id] == nil }?.id
+        }
+    }
+
+    /// The first new frame to import, then the first frame to import, then the source's first frame.
+    var defaultName: String {
+        let kept = inputs.lazy.filter { isKept($0.path) }
+        let new = kept.filter { alreadyImported[$0.path] == nil }
+        if !new.isEmpty { return Self.defaultName(firstCapture: new.compactMap(\.captureDate).min()) }
+        return Self.defaultName(firstCapture: kept.isEmpty ? firstCaptureDate : firstKeptCaptureDate)
     }
 
     /// The first frame's day on the camera's clock, "2026-11-14"; today's without one.
@@ -291,8 +337,8 @@ struct ImportReview: Equatable {
 
     /// The name as a folder takes it (`folderName(_:)`); the default when nothing is left.
     var folderName: String {
-        let named = Self.folderName(name)
-        return named.isEmpty ? Self.defaultName(firstCapture: firstCaptureDate) : named
+        let named = Self.folderName(typedName ?? "")
+        return named.isEmpty ? defaultName : named
     }
 
     /// A roll's name as a folder takes it, for an import's roll and for Move to Roll > New Roll…: no slash or colon, no
@@ -311,27 +357,81 @@ struct ImportReview: Equatable {
         return URL(fileURLWithPath: url.canonicalPath).pathComponents.dropFirst(root).joined(separator: "/")
     }
 
-    func isKept(_ id: ImportFrame.ID) -> Bool { overrides[id] ?? verdicts[id]?.keep ?? true }
+    private func defaultKept(_ id: ImportFrame.ID) -> Bool {
+        if leavesAlreadyInRoll, alreadyImported[id] != nil { return false }
+        return verdicts[id]?.keep ?? true
+    }
 
-    func isChanged(_ id: ImportFrame.ID) -> Bool { isKept(id) != verdicts[id]?.keep ?? true }
+    func isKept(_ id: ImportFrame.ID) -> Bool { overrides[id] ?? defaultKept(id) }
+
+    func isChanged(_ id: ImportFrame.ID) -> Bool { isKept(id) != defaultKept(id) }
 
     func badge(_ id: ImportFrame.ID) -> ImportBadge? {
         if isChanged(id) { return isKept(id) ? .changedToImport : .changedToLeft(place: leftPlace) }
+        if leavesAlreadyInRoll, let match = alreadyImported[id] { return ImportBadge(match: match) }
         return verdicts[id]?.reason.map(ImportBadge.reason)
+    }
+
+    mutating func setLeavesAlreadyInRoll(_ leaves: Bool) {
+        guard leaves != leavesAlreadyInRoll else { return }
+        leavesAlreadyInRoll = leaves
+        show(filter)
     }
 
     var importCount: Int { frames.count { isKept($0.id) } }
 
-    func count(_ filter: ImportFilter) -> Int {
-        switch filter {
-        case .all: frames.count
-        case .toImport: importCount
-        case .left: frames.count - importCount
+    private func placement(_ id: ImportFrame.ID) -> ImportFilter {
+        if isKept(id) { return .toImport }
+        switch alreadyImported[id]?.state {
+        case .inRoll, .notConnected: return .alreadyInRoll
+        case .removed, nil: return .left
         }
     }
 
+    func count(_ filter: ImportFilter) -> Int {
+        filter == .all ? frames.count : frames.count { placement($0.id) == filter }
+    }
+
+    var filters: [ImportFilter] {
+        let showMatches = filter == .alreadyInRoll || count(.alreadyInRoll) > 0
+        return showMatches ? ImportFilter.allCases : [.all, .toImport, .left]
+    }
+
+    private var allInRollText: String {
+        frames.count == 1 ? "The frame is already in a roll" : "All \(frames.count) frames are already in a roll"
+    }
+
+    var allFramesMatch: Bool { !frames.isEmpty && frames.allSatisfy { alreadyImported[$0.id] != nil } }
+
+    var nothingNew: Bool { allFramesMatch && importCount == 0 }
+
+    var nothingNewText: String? {
+        guard nothingNew else { return nil }
+        if alreadyImported.values.contains(where: { $0.state == .removed }) {
+            return "Every frame is already in a roll or was removed from one."
+        }
+        return allInRollText + "."
+    }
+
+    private func countLines(alreadyInRoll: Int, includeZeroLeft: Bool) -> [String] {
+        let kept = importCount
+        let left = frames.count - kept - alreadyInRoll
+        var lines = ["\(kept) to import"]
+        if includeZeroLeft || left > 0 { lines.append("\(left) left \(leftPlace)") }
+        if alreadyInRoll > 0 { lines.append("\(alreadyInRoll) already in a roll") }
+        return lines
+    }
+
     var summary: String {
-        count(.left) == 0 ? "All \(importCount) to import" : "\(importCount) to import, \(count(.left)) left \(leftPlace)"
+        let alreadyInRoll = count(.alreadyInRoll)
+        if alreadyInRoll > 0, alreadyInRoll == frames.count { return allInRollText }
+        let lines = countLines(alreadyInRoll: alreadyInRoll, includeZeroLeft: false)
+        if lines.count == 1 { return "All \(frames.count) to import" }
+        return lines.joined(separator: ", ")
+    }
+
+    var tallyText: String {
+        countLines(alreadyInRoll: count(.alreadyInRoll), includeZeroLeft: true).joined(separator: " · ")
     }
 
     var keepers: [ImportFrame] { frames.filter { isKept($0.id) } }
@@ -340,8 +440,7 @@ struct ImportReview: Equatable {
 
     /// The earliest capture time among the frames to import, the roll's date.
     var firstKeptCaptureDate: Date? {
-        let kept = Set(keepers.map(\.id))
-        return inputs.filter { kept.contains($0.path) }.compactMap(\.captureDate).min()
+        inputs.lazy.filter { isKept($0.path) }.compactMap(\.captureDate).min()
     }
 
     var clash: String? {
@@ -406,13 +505,7 @@ struct ImportReview: Equatable {
 
     mutating func show(_ filter: ImportFilter) {
         self.filter = filter
-        shown = frames.filter { frame in
-            switch filter {
-            case .all: true
-            case .toImport: isKept(frame.id)
-            case .left: !isKept(frame.id)
-            }
-        }
+        shown = filter == .all ? frames : frames.filter { placement($0.id) == filter }
         if let selection, !shown.contains(where: { $0.id == selection }) {
             self.selection = nil
         } else {
@@ -421,8 +514,7 @@ struct ImportReview: Equatable {
         }
     }
 
-    /// Judges every frame with `settings`; without `culling`, every frame is to import and has no reason. The
-    /// photographer's own changes stay.
+    /// Judges every frame with `settings`. Turning off the cull clears its verdicts; the matches and overrides stay.
     mutating func judge(with settings: CullSettings, culling: Bool = true) {
         guard culling else {
             verdicts = [:]
@@ -457,7 +549,7 @@ struct ImportReview: Equatable {
 }
 
 extension RollModel {
-    func canImport(_ card: Card) -> Bool { card.rawCount != nil && !isDeveloping && importSession == .idle }
+    func canImport(_ card: Card) -> Bool { card.rawCount != nil && !isQuitting && !isDeveloping && importSession == .idle }
 
     func startImport(_ card: Card) {
         guard canImport(card), !onboarding.isPresented else { return }
@@ -468,7 +560,7 @@ extension RollModel {
     /// Imports the folder chosen in the panel as a card is imported: its frames are read and reviewed, then copied into
     /// a new roll. Its frames stay in it.
     func startImport(folder: URL) {
-        guard !isDeveloping, importSession == .idle else { return }
+        guard !isQuitting, !isDeveloping, importSession == .idle else { return }
         beginImport(Card(volume: folder, name: folder.lastPathComponent, rawCount: nil), isFolder: true)
     }
 
@@ -485,10 +577,11 @@ extension RollModel {
         let run = importRun
         importSession = .scanning(card: card, done: 0, of: card.rawCount ?? 0)
         let (counts, counter) = AsyncStream.makeStream(of: (done: Int, total: Int).self, bufferingPolicy: .bufferingNewest(1))
+        let previousImport = importTask
         importTask = Task { [weak self] in
             let shown = Task { for await count in counts { self?.importScanned(count.done, of: count.total, run: run) } }
             async let headers = RollScanner.scan(card.volume)
-            let result: Result<CardCull, Error>
+            var result: Result<CardCull, Error>
             do {
                 result = .success(try await CardCull.run(folder: card.volume) { counter.yield(($0, $1)) })
             } catch {
@@ -497,8 +590,55 @@ extension RollModel {
             counter.finish()
             await shown.value
             let frames = await headers.frames
-            self?.importScanEnded(result, headers: frames, run: run)
+            await previousImport?.value
+            guard let self, run == importRun else { return }
+            var alreadyImported: [ImportFrame.ID: AlreadyImportedMatch] = [:]
+            var recordIssue: ImportHistoryStore.ReadIssue?
+            if case .success(let cull) = result {
+                do {
+                    (alreadyImported, recordIssue) = try await lookupImportedFrames(cull, headers: frames, on: card)
+                } catch {
+                    result = .failure(error)
+                }
+            }
+            if Task.isCancelled { result = .failure(CancellationError()) }
+            importScanEnded(result, headers: frames, alreadyImported: alreadyImported, recordIssue: recordIssue, run: run)
         }
+    }
+
+    private func lookupImportedFrames(_ cull: CardCull, headers: [Frame], on card: Card) async throws
+        -> ([ImportFrame.ID: AlreadyImportedMatch], ImportHistoryStore.ReadIssue?) {
+        // The session is already scanning, so no new move can start while this one finishes.
+        await frameMoveTask?.value
+        try Task.checkCancellation()
+        let byPath = Dictionary(headers.map { (ImportReview.path(of: $0.url, on: card), $0) }) { first, _ in first }
+        let candidates = cull.frames.map { input in
+            ImportedFrameIndex.Candidate(id: input.path, url: card.volume.appendingPathComponent(input.path), info: byPath[input.path]?.info)
+        }
+        let history = importHistory, rolls = bookmarks.rolls, notConnected = unavailableRolls, resolve = resolveImportRoll
+        importLookupFrameCount = candidates.count
+        defer {
+            for id in rollsForgottenDuringImportLookup { history.removeRoll(id: id) }
+            rollsForgottenDuringImportLookup.removeAll()
+            importLookupFrameCount = nil
+        }
+        let lookup = Task.detached(priority: .userInitiated) {
+            let matches = try ImportedFrameIndex.findMatches(for: candidates, history: history, rolls: rolls,
+                                                            notConnected: notConnected, resolve: resolve)
+            return (matches, history.readIssue)
+        }
+        let (matches, issue) = try await withTaskCancellationHandler {
+            try await lookup.value
+        } onCancel: {
+            lookup.cancel()
+        }
+        try Task.checkCancellation()
+        let currentNames = Dictionary(uniqueKeysWithValues: bookmarks.rolls.map { ($0.id, $0.name) })
+        let currentMatches = matches.compactMapValues { match -> AlreadyImportedMatch? in
+            guard let name = currentNames[match.rollID] else { return nil }
+            return AlreadyImportedMatch(rollID: match.rollID, rollName: name, state: match.state)
+        }
+        return (currentMatches, issue)
     }
 
     private func importScanned(_ done: Int, of total: Int, run: Int) {
@@ -506,7 +646,9 @@ extension RollModel {
         importSession = .scanning(card: card, done: done, of: total)
     }
 
-    private func importScanEnded(_ result: Result<CardCull, Error>, headers: [Frame], run: Int) {
+    private func importScanEnded(_ result: Result<CardCull, Error>, headers: [Frame],
+                                 alreadyImported: [ImportFrame.ID: AlreadyImportedMatch],
+                                 recordIssue: ImportHistoryStore.ReadIssue?, run: Int) {
         guard run == importRun, case .scanning(let card, _, _) = importSession else { return }
         switch result {
         case .success(let cull):
@@ -519,7 +661,8 @@ extension RollModel {
                 return
             }
             importSession = .reviewing(ImportReview(card: card, frames: cull.frames, headers: headers, settings: importSettings.cull,
-                                                    culling: importSettings.isCulling, isFolder: importsFolder))
+                                                    culling: importSettings.isCulling, isFolder: importsFolder,
+                                                    alreadyImported: alreadyImported, recordIssue: recordIssue))
         case .failure(let error) where error is CancellationError:
             importSession = .idle
         case .failure(let error):
@@ -537,14 +680,24 @@ extension RollModel {
         return "Argent could not read \(card.name)"
     }
 
-    /// Close on the review: the import ends and the card is offered again. A copy under way goes on behind the Rolls
-    /// page, and only its own Cancel stops it.
+    /// Close ends the review. A card with nothing new stays in File > Import Card without another offer.
+    /// A copy under way goes on behind the Rolls page until its own Cancel stops it.
     func closeImport() {
         guard let card = importSession.card, !importSession.isCopying else { return }
+        if !importsFolder, case .reviewing(let review) = importSession, review.nothingNew {
+            importedCards.insert(card.volume.canonicalPath)
+        }
         endImportScan()
         importSession = .idle
         importThumbnails.removeAll()
         if !importsFolder, FileManager.default.fileExists(atPath: card.volume.path) { offer(card, announce: false) }
+    }
+
+    @discardableResult
+    func ejectReviewedSource() -> Task<Void, Never>? {
+        guard case .reviewing(let review) = importSession, review.nothingNew, let target = importEjectTarget else { return nil }
+        closeImport()
+        return ejectImportSource(target)
     }
 
     func importCardRemoved(_ volume: URL) {
@@ -568,7 +721,7 @@ extension RollModel {
     /// Import N frames: the frames to import are copied into the roll's folder behind the Rolls page, where the new
     /// roll shows them arriving; the review comes back if the copy stops.
     func startCopy() {
-        guard case .reviewing(let review) = importSession, review.canCopy else { return }
+        guard !isQuitting, case .reviewing(let review) = importSession, review.canCopy else { return }
         let card = review.card, parent = importParent(), folder = parent.appendingPathComponent(review.folderName, isDirectory: true)
         guard folder.canonicalPath != card.volume.canonicalPath else {
             reviewImport { $0.stop = ImportStop(failure: "\(review.folderName) is the folder the frames are in: name the roll otherwise", imported: nil) }
@@ -582,33 +735,33 @@ extension RollModel {
         requestedPage = .rolls
         importThumbnails.removeAll()
         readImportCovers(RollCoverStore.spread(raws.count, RollCoverStore.count).map { raws[$0] }, run: run)
-        let (outcomes, reporter) = AsyncStream.makeStream(of: KeeperCopy.Outcome.self)
+        let (outcomes, reporter) = AsyncStream.makeStream(of: (URL, KeeperCopy.Outcome).self)
         importTask = Task { [weak self] in
             // The scope is the chosen folder's, through its bookmark; a folder named inside it carries none of its own.
             let accessing = parent.startAccessingSecurityScopedResource()
             defer { if accessing { parent.stopAccessingSecurityScopedResource() } }
             let counted = Task {
-                var done = 0
-                for await outcome in outcomes where outcome.isInFolder {
-                    done += 1
-                    self?.importCopied(done, run: run)
+                var landed: [(URL, KeeperCopy.Outcome)] = []
+                for await (raw, outcome) in outcomes where outcome.isInFolder {
+                    landed.append((raw, outcome))
+                    self?.importCopied(landed.count, run: run)
                 }
-                return done
+                return landed
             }
             let result: Result<[KeeperCopy.Outcome], Error>
             do {
-                result = .success(try await copy(raws, folder) { _, outcome in reporter.yield(outcome) })
+                result = .success(try await copy(raws, folder) { raw, outcome in reporter.yield((raw, outcome)) })
             } catch {
                 result = .failure(error)
             }
             reporter.finish()
-            let inFolder = await counted.value
+            let landed = await counted.value
             guard let self, run == importRun, case .copying(let review, _, _, let total) = importSession else { return }
             switch result {
             case .success(let outcomes):
-                await importCopyFinished(review, to: folder, new: outcomes.count(where: \.isCopied), of: total, run: run)
+                await importCopyFinished(review, to: folder, outcomes: Array(zip(raws, outcomes)), of: total, run: run)
             case .failure(let error):
-                importCopyStopped(review, by: error, inFolder: inFolder, folder: folder, cardRoot: cardRoot)
+                await importCopyStopped(review, by: error, landed: landed, folder: folder, cardRoot: cardRoot)
             }
         }
     }
@@ -654,7 +807,7 @@ extension RollModel {
                     return try? EmbeddedJPEG.image(at: preview, in: raw, maxPixelSize: RollCoverStore.pixelSize, orientation: info.orientation)
                 }
             }.value
-            guard run == importRun else { return }
+            guard run == importRun, case .copying = importSession else { return }
             importCovers = covers
         }
     }
@@ -666,31 +819,16 @@ extension RollModel {
 
     /// The copy is done, while the roll's folder is still reached: it joins the library as imported, with the covers
     /// read as it began, and the Rolls page says what came of it, offering to open it and to eject the source.
-    private func importCopyFinished(_ review: ImportReview, to folder: URL, new: Int, of total: Int, run: Int) async {
+    private func importCopyFinished(_ review: ImportReview, to folder: URL, outcomes: [(URL, KeeperCopy.Outcome)],
+                                    of total: Int, run: Int) async {
         let card = review.card
+        let new = outcomes.count { $0.1.isCopied }
         importSession = .finished(card: card, folder: folder, new: new, of: total)
         importThumbnails.removeAll()
-        let entry = bookmarks.addRoll(folder, name: review.folderName, origin: .imported, source: card.name)
-        if let entry {
-            // Counted away from the main actor: the folder may be on a slow drive.
-            let frames = await Task.detached(priority: .userInitiated) { RollScanner.rawFiles(in: folder).count }.value
-            bookmarks.updateRoll(id: entry.id) {
-                $0.frameCount = frames
-                $0.firstCapture = $0.firstCapture ?? review.firstKeptCaptureDate ?? review.firstCaptureDate
-            }
-            let covers = importCovers
-            if !covers.isEmpty {
-                invalidateLibraryCovers(entry.id)
-                rollCovers[entry.id] = covers
-                let store = coverStore, id = entry.id
-                let generation = store.beginRead(for: id)
-                Task.detached(priority: .utility) { store.keep(covers, for: id, generation: generation) }
-            }
-            unavailableRolls.remove(entry.id)
-        }
-        library = bookmarks.rolls
+        let (entry, _) = await recordImportedFrames(outcomes, in: folder, review: review)
         guard run == importRun else { return }
-        importNotice = ImportNotice(roll: entry?.id, folder: folder, copied: total, left: review.count(.left), source: card.name,
+        importNotice = ImportNotice(roll: entry?.id, folder: folder, copied: total, left: review.count(.left),
+                                    alreadyInRoll: review.count(.alreadyInRoll), source: card.name,
                                     isFolder: importsFolder, ejectable: importEjectTarget)
         importEjectTarget = nil
         importSession = .idle
@@ -702,8 +840,11 @@ extension RollModel {
         importsFolder = false
     }
 
-    private func importCopyStopped(_ review: ImportReview, by error: Error, inFolder: Int, folder: URL, cardRoot: FolderIdentity?) {
-        let card = review.card, imported = inFolder > 0 ? ImportedFrames(count: inFolder, folder: folder) : nil
+    private func importCopyStopped(_ review: ImportReview, by error: Error, landed: [(URL, KeeperCopy.Outcome)],
+                                   folder: URL, cardRoot: FolderIdentity?) async {
+        let (_, count) = await recordImportedFrames(landed, in: folder, review: review)
+        importCovers = []
+        let card = review.card, imported = count == 0 ? nil : ImportedFrames(count: count, folder: folder)
         let root = FolderIdentity(card.volume)
         guard root != nil, root == cardRoot else {
             importSession = .failed(card: card, message: Self.removedText(card, isFolder: importsFolder), imported: imported)
@@ -713,6 +854,52 @@ extension RollModel {
         var review = review
         review.stop = failure == nil && imported == nil ? nil : ImportStop(failure: failure, imported: imported)
         importSession = .reviewing(review)
+    }
+
+    /// The folder's actual frames give the import its records, count and covers, even when its source has gone.
+    private func recordImportedFrames(_ outcomes: [(URL, KeeperCopy.Outcome)], in folder: URL,
+                                      review: ImportReview) async -> (BookmarkStore.LibraryRoll?, Int) {
+        guard outcomes.contains(where: { $0.1.isInFolder }) else { return (nil, 0) }
+        isRecordingImport = true
+        defer { isRecordingImport = false }
+        let existing = bookmarks.roll(atPath: folder.path)?.id
+        await frameMoveTask?.value
+        let readFolder = libraryCoverReader
+        let (read, copies) = await Task.detached(priority: .userInitiated) {
+            let read = readFolder(folder)
+            let copies = outcomes.compactMap { raw, outcome -> (ImportedFrameFingerprint, String?)? in
+                guard outcome.isInFolder,
+                      let fingerprint = ImportedFrameFingerprint.read(from: folder.appendingPathComponent(raw.lastPathComponent))
+                else { return nil }
+                return (fingerprint, outcome.sha256)
+            }
+            return (read, copies)
+        }.value
+        guard !copies.isEmpty else {
+            if let existing, bookmarks.updateRoll(id: existing, { $0.frameCount = nil }) != nil {
+                library = bookmarks.rolls
+            }
+            return (nil, 0)
+        }
+        guard existing.map({ bookmarks.roll(id: $0) != nil }) ?? true,
+              let entry = bookmarks.addRoll(folder, name: review.folderName, origin: .imported, source: review.card.name)
+        else { return (nil, copies.count) }
+        let id = entry.id
+        importHistory.record(copies.map { ImportHistoryStore.Record(fingerprint: $0.0, sha256: $0.1, rollID: id) })
+        let updated = bookmarks.updateRoll(id: id) {
+            $0.frameCount = read?.frameCount ?? copies.count
+            $0.firstCapture = read?.firstCapture ?? $0.firstCapture
+        }
+        invalidateLibraryCovers(id)
+        let covers = read?.covers ?? []
+        rollCovers[id] = covers
+        if !covers.isEmpty {
+            let store = coverStore, generation = store.beginRead(for: id)
+            Task.detached(priority: .utility) { store.keep(covers, for: id, generation: generation) }
+        }
+        unavailableRolls.remove(id)
+        library = bookmarks.rolls
+        return (updated, copies.count)
     }
 
     private static func copyStopText(_ error: Error, card: Card, folder: URL) -> String {
@@ -741,7 +928,7 @@ extension RollModel {
         importRun += 1
         importEjectTarget = nil
         importTask?.cancel()
-        importTask = nil
+        // A replacement import and Quit still wait for a lookup that Close cancelled.
     }
 
     static func removedText(_ card: Card, isFolder: Bool = false) -> String {
@@ -783,5 +970,12 @@ private extension KeeperCopy.Outcome {
 
     var isCopied: Bool {
         if case .copied = self { true } else { false }
+    }
+
+    var sha256: String? {
+        switch self {
+        case .copied(let sha256), .alreadyThere(let sha256): sha256
+        case .conflict, .failed: nil
+        }
     }
 }
