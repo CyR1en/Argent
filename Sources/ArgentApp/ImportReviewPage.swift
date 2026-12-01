@@ -586,13 +586,12 @@ struct ImportPanel: View {
     // MARK: The roll
 
     @ViewBuilder private var rollRows: some View {
-        let defaultName = ImportReview.defaultName(firstCapture: review.firstKeptCaptureDate ?? review.firstCaptureDate)
         let folder = rollFolder
         label("Name")
-        TextField(defaultName, text: Binding(get: { review.name }, set: { name in model.reviewImport { $0.name = name } }))
+        TextField(review.defaultName, text: Binding(get: { review.name }, set: { name in model.reviewImport { $0.name = name } }))
             .textFieldStyle(.roundedBorder)
             .font(Graphite.Typeface.label)
-            .help("The roll's name, and its folder's. The first frame's day until changed.")
+            .help("The roll's name, and its folder's. The day of the first frame to import until changed.")
             .accessibilityLabel("Name")
         label("Copy to")
             .padding(.top, 14)
@@ -613,6 +612,13 @@ struct ImportPanel: View {
             .padding(.top, 7)
             .help(folder.path)
             .accessibilityLabel("The roll's folder, \(DevelopStatusText.abbreviated(folder))")
+        if let line = Self.joiningRollLine(at: folder, in: model.library) {
+            note(line)
+        }
+    }
+
+    static func joiningRollLine(at folder: URL, in rolls: [BookmarkStore.LibraryRoll]) -> String? {
+        rolls.first { $0.path == folder.path }.map { "These frames join the roll \($0.name)." }
     }
 
     /// The roll's folder as the import will make it, without reaching a chosen folder's bookmark.

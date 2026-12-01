@@ -296,8 +296,12 @@ struct ImportReview: Equatable {
     var stop: ImportStop?
     /// The frames come from a folder chosen in the panel, not a card.
     var isFolder = false
-    /// The roll's name, and its folder's.
-    var name: String
+    private var typedName: String?
+    /// The roll's name follows the frames to import until the photographer edits it.
+    var name: String {
+        get { typedName ?? defaultName }
+        set { typedName = newValue }
+    }
 
     init(card: Card, frames inputs: [CullInput], headers: [Frame], settings: CullSettings, culling: Bool = true,
          isFolder: Bool = false, alreadyImported: [ImportFrame.ID: AlreadyImportedMatch] = [:],
@@ -310,12 +314,18 @@ struct ImportReview: Equatable {
         self.alreadyImported = alreadyImported
         self.recordIssue = recordIssue
         shown = frames
-        name = ""
         judge(with: settings, culling: culling)
-        name = Self.defaultName(firstCapture: firstKeptCaptureDate ?? firstCaptureDate)
         if !alreadyImported.isEmpty {
             selection = frames.first { alreadyImported[$0.id] == nil }?.id
         }
+    }
+
+    /// The first new frame to import, then the first frame to import, then the source's first frame.
+    var defaultName: String {
+        let kept = inputs.lazy.filter { isKept($0.path) }
+        let new = kept.filter { alreadyImported[$0.path] == nil }
+        if !new.isEmpty { return Self.defaultName(firstCapture: new.compactMap(\.captureDate).min()) }
+        return Self.defaultName(firstCapture: kept.isEmpty ? firstCaptureDate : firstKeptCaptureDate)
     }
 
     /// The first frame's day on the camera's clock, "2026-11-14"; today's without one.
@@ -327,8 +337,8 @@ struct ImportReview: Equatable {
 
     /// The name as a folder takes it (`folderName(_:)`); the default when nothing is left.
     var folderName: String {
-        let named = Self.folderName(name)
-        return named.isEmpty ? Self.defaultName(firstCapture: firstKeptCaptureDate ?? firstCaptureDate) : named
+        let named = Self.folderName(typedName ?? "")
+        return named.isEmpty ? defaultName : named
     }
 
     /// A roll's name as a folder takes it, for an import's roll and for Move to Roll > New Roll…: no slash or colon, no

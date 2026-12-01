@@ -1117,6 +1117,33 @@ import Testing
         }
     }
 
+    @Test func theDefaultNamePrefersNewFramesAndFollowsClicksUntilTyped() {
+        let older = Date(timeIntervalSince1970: 1_800_000_000) // 2027-01-15
+        let newer = older.addingTimeInterval(3 * 86_400)      // 2027-01-18
+        let match = AlreadyImportedMatch(rollID: UUID(), rollName: "Kyoto")
+        var review = Self.review(dates: [older, newer], alreadyImported: ["DSC0.ARW": match])
+
+        func expectNames(_ name: String, _ defaultName: String, sourceLocation: SourceLocation = #_sourceLocation) {
+            #expect(review.name == name, sourceLocation: sourceLocation)
+            #expect(review.defaultName == defaultName && review.folderName == (name.isEmpty ? defaultName : name),
+                    sourceLocation: sourceLocation)
+        }
+        expectNames("2027-01-18", "2027-01-18")
+        review.toggle("DSC0.ARW")
+        expectNames("2027-01-18", "2027-01-18")
+        review.toggle("DSC1.ARW")
+        expectNames("2027-01-15", "2027-01-15")
+        review.toggle("DSC0.ARW")
+        expectNames("2027-01-15", "2027-01-15")
+        review.name = "Market"
+        review.toggle("DSC1.ARW")
+        expectNames("Market", "2027-01-18")
+        review.name = ""
+        expectNames("", "2027-01-18")
+        review.toggle("DSC1.ARW")
+        expectNames("", "2027-01-15")
+    }
+
     @Test func aFinishedNoticeCountsTheFramesInAllThreePlaces() async throws {
         try await Self.withCopy(frames: 4) { model, card, folder in
             model.importSettings.isCulling = false
@@ -1129,6 +1156,9 @@ import Testing
             await model.importTask?.value
             let second = try #require(model.importSession.review)
             #expect(second.summary == "2 to import, 2 already in a roll")
+            #expect(ImportPanel.joiningRollLine(at: folder, in: model.library) == "These frames join the roll 2026-11-11.")
+            let otherFolder = folder.deletingLastPathComponent().appendingPathComponent("Another").appendingPathComponent(folder.lastPathComponent)
+            #expect(ImportPanel.joiningRollLine(at: otherFolder, in: model.library) == nil)
             model.reviewImport { $0.toggle(second.frames[3].id) }
             model.startCopy()
             await model.importTask?.value
