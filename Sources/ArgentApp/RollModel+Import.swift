@@ -277,7 +277,6 @@ struct ImportReview: Equatable {
     let recordIssue: ImportHistoryStore.ReadIssue?
     private let inputs: [CullInput]
     let alreadyImported: [ImportFrame.ID: AlreadyImportedMatch]
-    let recordIssue: ImportHistoryStore.ReadIssue?
     private(set) var verdicts: [ImportFrame.ID: CullVerdict] = [:]
     private(set) var leavesAlreadyInRoll = true
     private(set) var overrides: [ImportFrame.ID: Bool] = [:]
