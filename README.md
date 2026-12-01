@@ -73,9 +73,9 @@ automatically via Sparkle 2 (configurable under **Settings › Updates** and **A
 Updates…**, with Stable and Nightly channels).
 
 The [releases page](https://github.com/CyR1en/Argent/releases) also lists versioned disk images
-when published. Published app builds omit the smart-mask and Remove models. Remove is
-unavailable without local models; Sky, Subject and Background offer a separate, free
-non-commercial download with its licence terms shown before download.
+when published. Published app builds omit the smart-mask and Remove models. Sky, Subject and
+Background offer theirs, and Remove its own, as separate, free non-commercial downloads, each
+with its licence terms shown before download.
 
 ## Build locally
 
@@ -105,8 +105,8 @@ image with the models `build/Argent.app` holds; `--no-models` leaves them out fo
 anyone else, and `--notarize` notarizes and staples both the app and the disk image with Apple
 (`scripts/notarize.sh`). The disk image script needs Python 3.11 or newer in `.venv`.
 
-For optional local models, see [model setup and licences](scripts/README.md). Remove's weights
-must not be distributed unless cleared or replaced.
+For optional local models, see [model setup and licences](scripts/README.md). No weights go to
+anyone else inside an app: only as the two downloads, on the conditions written there.
 
 <details>
 <summary>Development and validation</summary>
@@ -163,8 +163,9 @@ checkout. They are not needed to build, run or test the app.
 Argent is licensed under the [Apache License 2.0](LICENSE). A few files keep their own terms, the CIE
 tables in `bake/argent_bake/data/` (CC BY-SA 4.0) and the Hanken Grotesk font (SIL OFL 1.1), as
 [NOTICE](NOTICE) lists. Built with DINOv3. No model weights are in this repository: the optional
-mask models download is offered free for non-commercial use under its own licences (shown before
-download), and the conversion scripts download the rest under theirs ([model licences](scripts/models/licences/README.md)).
+mask models download and Remove's model's are each offered free for non-commercial use under
+their own licences (shown before download), and the conversion scripts download the weights
+under theirs ([model licences](scripts/models/licences/README.md)).
 Constants chosen on research-only data must be refit before any commercial use; [NOTICE](NOTICE)
 names them. Film names identify the stocks whose published
 data each model follows; Argent is not affiliated with their makers.

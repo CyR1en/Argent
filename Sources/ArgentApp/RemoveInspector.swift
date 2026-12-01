@@ -15,6 +15,23 @@ enum RemoveCopy {
     static func count(_ rows: Int) -> String { rows == 1 ? "1 removal" : "\(rows) removals" }
     static let sizeHelp = "The brush’s width, as a share of the picture’s longer side. ] and [ change it."
 
+    // Remove's model, while it is not installed: what the tab says in place of removing (`RemoveModelOffer`).
+    static let modelTitle = "Remove needs its model"
+    static func modelNote(size: String) -> String { "A \(size) download, free for non-commercial use." }
+    static let modelDownloadHelp = "Read the model’s terms, then download it in the background"
+    static let modelFailed = "The model’s download failed"
+    static let modelInstalled = "Remove’s model is installed"
+    static let modelDetailsHelp = "Show the download, or stop it"
+
+    /// The download's line while it runs.
+    static func modelStep(_ step: MaskModelPack.Step, size: String) -> String {
+        switch step {
+        case .downloading(let fraction): "Downloading the model (\(size)) · \(fraction.formatted(.percent.precision(.fractionLength(0))))"
+        case .checking: "Checking the download…"
+        case .unpacking, .done: "Installing the model…"
+        }
+    }
+
     /// Snap to Object's help: what it does, or why this Mac cannot.
     static func snapHelp(_ availability: ObjectSelector.Availability) -> String {
         switch availability {
@@ -69,6 +86,11 @@ struct RemoveInspector: View {
                     .padding(.top, Graphite.Metric.s)
             }
             .disabled(!canAdjust)
+            // No model here: what Return needs, and its download. Not the frame's to disable: it is the app's.
+            if model.remove.needsModel {
+                RemoveModelOffer()
+                    .padding(.top, Graphite.Metric.m)
+            }
             if !rows.isEmpty {
                 SectionDivider()
                     .padding(.top, Graphite.Metric.m)
@@ -186,6 +208,67 @@ struct RemoveInspector: View {
             .opacity(isShown ? 1 : 0)
             .accessibilityHidden(!isShown)
             .animation(reduceMotion ? nil : Graphite.Motion.quick, value: isShown)
+    }
+}
+
+/// In the Remove tab while Remove's model is not installed: that Remove needs it, and its download, which goes on behind the
+/// tab once begun. Return and the Remove button open the same screen (`RollModel.commitRemoval`). It goes when the model is
+/// here (`RemoveSession.needsModel`).
+struct RemoveModelOffer: View {
+    @Environment(RollModel.self) private var model
+
+    var body: some View {
+        let download = model.removeModel
+        VStack(alignment: .leading, spacing: Graphite.Metric.s) {
+            switch download.phase {
+            case .running(let step):
+                Text(verbatim: RemoveCopy.modelStep(step, size: download.sizeWords))
+                    .font(Graphite.Typeface.small.monospacedDigit())
+                    .foregroundStyle(Graphite.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                Group {
+                    if case .downloading(let fraction) = step { ProgressView(value: fraction) } else { ProgressView() }
+                }
+                .progressViewStyle(.linear)
+                .tint(Graphite.text)
+                .accessibilityHidden(true)
+                button("Details…", help: RemoveCopy.modelDetailsHelp)
+            case .failed:
+                title(RemoveCopy.modelFailed)
+                button("Try Again…", help: RemoveCopy.modelDownloadHelp)
+            case .done:
+                title(RemoveCopy.modelInstalled)
+            case .idle:
+                title(RemoveCopy.modelTitle)
+                Text(verbatim: RemoveCopy.modelNote(size: download.sizeWords))
+                    .font(Graphite.Typeface.small)
+                    .foregroundStyle(Graphite.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+                button("Download…", help: RemoveCopy.modelDownloadHelp)
+            }
+        }
+        .padding(Graphite.Metric.m)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+            RoundedRectangle(cornerRadius: Graphite.Metric.controlRadius, style: .continuous).fill(Graphite.ink(0.05))
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Remove’s model")
+    }
+
+    private func title(_ text: String) -> some View {
+        Text(verbatim: text)
+            .font(Graphite.Typeface.label)
+            .foregroundStyle(Graphite.text)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func button(_ title: String, help: String) -> some View {
+        Button(title) { model.showRemoveModel() }
+            .buttonStyle(.graphite(.secondary, size: .small))
+            .fixedSize()
+            .help(help)
+            .padding(.top, 2)
     }
 }
 

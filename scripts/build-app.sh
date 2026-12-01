@@ -1,7 +1,8 @@
 #!/bin/zsh
 # Builds Argent.app from the SwiftPM ArgentApp target: the binary, its resource bundles,
 # App/Info.plist, the icon compiled from App/Argent.icon, the baked stocks, the smart masks' four models
-# when build/models holds them, Remove's helper (argent-remove) and its four graphs when build/models holds them, the version from
+# when build/models holds them, Remove's helper (argent-remove) and its four graphs when build/models holds them, the licence texts
+# the two downloads show (the mask models' and Remove's model's), the version from
 # the newest v* tag, and a signature with App/Argent.entitlements, so the app runs sandboxed, the helper with
 # App/ArgentRemoveHelper.entitlements. The signature is the keychain's Developer ID Application identity when present,
 # else "Argent Self-Signed", else ad-hoc (scripts/sign-identity.sh, scripts/sign-app.sh). Notarization runs in
@@ -141,7 +142,7 @@ if [[ -d $app/Contents/Resources/Models && -d build/models/licences ]]; then
   cp -R build/models/licences "$app/Contents/Resources/Models/Licences"
 fi
 # The mask models' user-facing licence texts, in every build: the licence screen shows them before the user agrees to download them
-# (MaskModelsSheet), so they are there in a build without the models too. Internal notes (README.md) and Remove's ObjectClear licence stay out.
+# (MaskModelsSheet), so they are there in a build without the models too. Internal notes (README.md) and Remove's model's texts stay out of these.
 # Reading order lives in scripts/models/mask-licences.txt, outside the conversion recipes' licence-text glob.
 rm -rf "$app/Contents/Resources/Model Licences"
 mkdir -p "$app/Contents/Resources/Model Licences"
@@ -150,13 +151,22 @@ mask_licences=("${(@f)$(<scripts/models/mask-licences.txt)}")
 for licence in $mask_licences; do
   cp "scripts/models/licences/$licence" "$app/Contents/Resources/Model Licences/$licence"
 done
+# Remove's model's user-facing licence texts, in every build likewise: its licence screen shows them, the SDXL licence's use restrictions
+# among them, before the user agrees to download the model (RemoveModelSheet). Reading order lives in scripts/models/remove-licences.txt.
+rm -rf "$app/Contents/Resources/Remove Model Licences"
+mkdir -p "$app/Contents/Resources/Remove Model Licences"
+cp scripts/models/remove-licences.txt "$app/Contents/Resources/remove-licences.txt"
+remove_licences=("${(@f)$(<scripts/models/remove-licences.txt)}")
+for licence in $remove_licences; do
+  cp "scripts/models/licences/$licence" "$app/Contents/Resources/Remove Model Licences/$licence"
+done
 if (( ${#missing} )); then
   echo "note: not in build/models: ${(j:, :)missing}. The app builds; Sky, Subject and Background offer the mask models' download." >&2
   echo "      Build the models with scripts/convert-da3-sky.zsh, scripts/convert-eomt.zsh, scripts/convert-s3od.zsh and scripts/convert-vitmatte.zsh (scripts/README.md)." >&2
 fi
 # Remove's four graphs and the prompt's fixed states (docs/remove-plan.md, 4.5), built once by scripts/convert-objectclear.zsh into
 # build/models and cloned here as the mask models are: 5.9 GB shared with build/models, no new disk. All or none: without them the
-# helper is not used, and Remove says it has no model.
+# helper runs the downloaded model when there is one (RemoveModelPack), and Remove offers that download when there is not.
 remove_graphs=(objectclear-object-encoder objectclear-vae-encoder objectclear-unet objectclear-vae-decoder)
 remove_whole=1
 for graph in $remove_graphs; do
@@ -171,7 +181,7 @@ if (( remove_whole )); then
   done
   cp build/models/objectclear-text-states.f16 build/models/objectclear-text-states.json "$app/Contents/Resources/Models/"
 else
-  echo "note: Remove's graphs are not all in build/models (scripts/convert-objectclear.zsh makes them). The app builds, and Remove says it has no model." >&2
+  echo "note: Remove's graphs are not all in build/models (scripts/convert-objectclear.zsh makes them). The app builds, and Remove offers its model's download." >&2
   echo "      Build them with scripts/convert-objectclear.zsh." >&2
 fi
 # Sign inside-out (helper, any embedded frameworks, then the app bundle) with the resolved identity.

@@ -12,6 +12,7 @@ struct CurveGraphFocusRequest: Equatable {
 enum SettingsSection: Hashable, Sendable {
     case appearance
     case maskModels
+    case removeModel
 }
 
 /// What fills the workspace beside the rail.
@@ -23,7 +24,7 @@ enum WorkspacePage: Equatable, Sendable {
     case develop
     /// The library's rolls, Import roll, and an import's copy under way.
     case rolls
-    /// Appearance, mask models, develop memory and update settings.
+    /// Appearance, mask models, Remove's model, develop memory and update settings.
     case settings
     /// A card or a folder being read, its frames reviewed, or an import that failed.
     case importReview
@@ -72,6 +73,7 @@ extension RollModel {
         maskEditor.isPickerOpen = false
         isImportSourceShown = false
         maskModels.close()
+        removeModel.close()
         onboarding.present(startingAt: step)
     }
 
@@ -94,9 +96,15 @@ extension RollModel {
         // The Develop page's Details popover goes with its page, and the quick develop dialog with the roll.
         if page != .develop { isIssueDetailsShown = false }
         if page != .roll { quickDevelop = nil }
-        // The mask models' screen is the workspace's; a download under way goes on.
-        if page != requestedPage { maskModels.close() }
-        if page == .settings { maskModels.markStatusSeen() }
+        // The mask models' screen, and that of Remove's model, is the workspace's; a download under way goes on.
+        if page != requestedPage {
+            maskModels.close()
+            removeModel.close()
+        }
+        if page == .settings {
+            maskModels.markStatusSeen()
+            removeModel.markStatusSeen()
+        }
         requestedPage = page
     }
 

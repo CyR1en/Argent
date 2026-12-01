@@ -189,20 +189,28 @@ public struct MaskModelPack: Sendable, Equatable {
     // MARK: Parts
 
     /// `url` to `destination`, telling `progress` 0...1. A file URL is copied (tests, and a pack the user already has).
-    static func fetch(_ url: URL, to destination: URL, progress: @escaping @Sendable (Double) -> Void) async throws {
+    ///
+    /// A download cut part-way leaves what had arrived in a file of the system's, with what `URLSession` needs to take it up
+    /// again (its resume data). With `resume`, that is kept there when this fails, and a call that finds it there goes on from
+    /// where the last one stopped. Without, it is let go at once, so a failure leaves no file behind. Stopping the task keeps
+    /// nothing either way.
+    static func fetch(_ url: URL, to destination: URL, resume: DownloadResume? = nil, progress: @escaping @Sendable (Double) -> Void) async throws {
         if url.isFileURL {
             do { try FileManager.default.copyItem(at: url, to: destination) } catch { throw Failure.download(error.localizedDescription) }
             progress(1)
             return
         }
         let box = DownloadBox()
+        let earlier = resume?.take()
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
-                let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
-                let task = URLSession.shared.downloadTask(with: request) { temporary, response, error in
+                let finished: @Sendable (URL?, URLResponse?, (any Error)?) -> Void = { temporary, response, error in
                     box.finish()
                     if let error {
                         let cancelled = (error as? URLError)?.code == .cancelled
+                        if let partial = (error as NSError).userInfo[NSURLSessionDownloadTaskResumeData] as? Data {
+                            if let resume, !cancelled { resume.keep(partial) } else { DownloadResume.discard(partial) }
+                        }
                         continuation.resume(throwing: cancelled ? CancellationError() : Failure.download(error.localizedDescription))
                         return
                     }
@@ -221,6 +229,8 @@ public struct MaskModelPack: Sendable, Equatable {
                         continuation.resume(throwing: Failure.download(error.localizedDescription))
                     }
                 }
+                let task = earlier.map { URLSession.shared.downloadTask(withResumeData: $0, completionHandler: finished) }
+                    ?? URLSession.shared.downloadTask(with: URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData), completionHandler: finished)
                 box.start(task, progress: progress)
             }
         } onCancel: {
@@ -324,6 +334,39 @@ public struct MaskModelPack: Sendable, Equatable {
             if let why = rejected.reason { throw Failure.unpack(why) }
             throw Failure.unpack(String(describing: error))
         }
+    }
+}
+
+/// What lets a download that failed part-way be taken up again where it stopped: `URLSession`'s resume data, held between two
+/// tries (`MaskModelPack.fetch`). It names the file of the system's that holds what had arrived, which stays on the disk until
+/// the data is used for another try or let go with `discard`.
+final class DownloadResume: @unchecked Sendable {
+    private let lock = NSLock()
+    private var data: Data?
+
+    init(_ data: Data? = nil) {
+        self.data = data
+    }
+
+    var isEmpty: Bool { lock.withLock { data == nil } }
+
+    /// The resume data, which is then no longer here: one try uses it.
+    func take() -> Data? {
+        lock.withLock {
+            defer { data = nil }
+            return data
+        }
+    }
+
+    func keep(_ data: Data) {
+        lock.withLock { self.data = data }
+    }
+
+    /// Lets go of a download that will not be taken up again. The system removes the file that held what had arrived when a
+    /// task made of the resume data is cancelled (measured on macOS 27.2: `CFNetworkDownload_….tmp` in the app's temporary
+    /// folder, gone within a second); data it cannot read is nothing to remove.
+    static func discard(_ data: Data) {
+        URLSession.shared.downloadTask(withResumeData: data).cancel()
     }
 }
 

@@ -82,13 +82,14 @@ final class FakeRemovalSteps: RemovalSteps, @unchecked Sendable {
         var removals: [UUID]
     }
 
-    enum Event: Equatable { case noteUse, developWillStart, developDidEnd }
+    enum Event: Equatable { case noteUse, developWillStart, developDidEnd, forgetEngine }
 
     static let frame = RemovalFrame(width: 6000, height: 4000, geometry: nil)
     static let side = 16
 
     private let lock = NSLock()
     private var patches: [PatchID: RemovalPatch] = [:]
+    private var missing = (needsModel: false, then: RemovalEngineState?.none)
     private var recorded = (crops: [Crop](), runs: [Run](), snaps: [Snap](), events: [Event](), retried: [PatchID](), stored: [PatchID]())
     private var settings = (engine: RemovalEngineState.ready, snap: ObjectSelector.Availability.unavailable("not in this test"),
                             face: [Float]?.none, decoder: "decoder-1", frameDecoder: String?.some("decoder-1"), soft: false,
@@ -116,6 +117,25 @@ final class FakeRemovalSteps: RemovalSteps, @unchecked Sendable {
     var engine: RemovalEngineState {
         get { lock.withLock { settings.engine } }
         set { lock.withLock { settings.engine = newValue } }
+    }
+    /// The engine is absent because Remove's model is not installed; what it becomes once it is, when the engine is forgotten.
+    var needsModel: Bool {
+        get { lock.withLock { missing.needsModel } }
+        set { lock.withLock { missing.needsModel = newValue } }
+    }
+    var engineOnceInstalled: RemovalEngineState? {
+        get { lock.withLock { missing.then } }
+        set { lock.withLock { missing.then = newValue } }
+    }
+
+    func forgetEngine() async {
+        lock.withLock {
+            recorded.events.append(.forgetEngine)
+            if let then = missing.then {
+                settings.engine = then
+                missing = (false, nil)
+            }
+        }
     }
     var snap: ObjectSelector.Availability {
         get { lock.withLock { settings.snap } }

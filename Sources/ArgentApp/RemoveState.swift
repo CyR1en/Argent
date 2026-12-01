@@ -163,6 +163,8 @@ final class RemoveSession {
     var remaking: [UUID: RemovalRowState.Caption] = [:]
     /// The engine as the tab last saw it.
     var engine: RemovalEngineState = .absent("Remove is not built yet")
+    /// There is no engine because Remove's model is not installed (`RemovalSteps.needsModel`): the tab offers its download.
+    var needsModel = false
     /// The brush's diameter, in hundredths of the picture's long side, as the masks' brush counts it.
     var brushSize: Double = 4
     /// The row the pointer is over, whose outline shows.

@@ -48,6 +48,12 @@ protocol RemovalSteps: Sendable {
     func geometry(for frame: Frame, lens: LensSettings) -> LensGeometry?
 
     var engineState: RemovalEngineState { get }
+    /// Whether there is no engine because Remove's model is not installed: Return then offers its download
+    /// (`RollModel.showRemoveModel`) and does not say that a removal failed.
+    var needsModel: Bool { get }
+    /// Remove's model was installed, or is about to be removed: the engine made for what was there is let go, its process
+    /// gone before this returns, and the next use looks for the model again.
+    func forgetEngine() async
     /// The Remove tab opened on a frame, or a stroke began.
     func noteUse()
     /// Something is selected whose job will have this working size (`RemovalQueue.prepare`): the bundled model compiles for a
@@ -59,6 +65,8 @@ protocol RemovalSteps: Sendable {
 }
 
 extension RemovalSteps {
+    var needsModel: Bool { false }
+    func forgetEngine() async {}
     func prepareSize(width: Int, height: Int) {}
     func heal(_ prepared: RemovalPipeline.Prepared, faces: [FaceMeasure]) throws -> RemovalPatch? { nil }
 }
@@ -125,52 +133,105 @@ extension RemovalSteps {
 
 /// The app's steps: the base's pieces, each called as its package built it.
 final class LiveRemovalSteps: RemovalSteps, @unchecked Sendable {
+    /// What removals run on, and whether it is no engine for want of the model.
+    typealias Engine = (engine: any RemovalEngine, needsModel: Bool)
+
     private let films: FilmPreviews
     private let patches: PatchStore
-    private let makeEngine: @Sendable () -> any RemovalEngine
+    private let makeEngine: @Sendable () -> Engine
     private let selector = ObjectSelector()
     private let lock = NSLock()
     private var made: RemovalQueue?
+    /// The engine `made` holds is none, for want of the model.
+    private var madeWithoutModel = false
 
-    init(films: FilmPreviews, library: URL, makeEngine: @escaping @Sendable () -> any RemovalEngine = LiveRemovalSteps.engine) {
+    /// - Parameters:
+    ///   - models: where Remove's model is looked for; the app's own `Models` and the downloads' beside `library` when `nil`.
+    ///   - makeEngine: a suite's engine, in place of the helper.
+    init(films: FilmPreviews, library: URL, models: RemoveModelFolders? = nil, makeEngine: (@Sendable () -> any RemovalEngine)? = nil) {
         self.films = films
         patches = PatchStore(library: library)
-        self.makeEngine = makeEngine
+        if let makeEngine {
+            self.makeEngine = { (makeEngine(), false) }
+        } else {
+            let support = library.deletingLastPathComponent()
+            let folders = models ?? RemoveModelFolders(bundled: MaskModels.bundledDirectory,
+                                                       downloaded: support.appendingPathComponent("Models", isDirectory: true))
+            self.makeEngine = { LiveRemovalSteps.engine(models: folders, support: support) }
+        }
     }
 
-    /// The engine removals run on: the helper in the bundle (`Contents/MacOS/argent-remove`, the graphs in
-    /// `Contents/Resources/Models`), started on `Remove` in the app's Application Support when the model is wanted and gone when it
-    /// is not. A bundle with no helper or no graphs has no engine, and Return says how to get one.
-    static let engine: @Sendable () -> any RemovalEngine = {
-        guard let helper = Bundle.main.url(forAuxiliaryExecutable: "argent-remove"),
-              let models = Bundle.main.resourceURL?.appendingPathComponent("Models", isDirectory: true),
-              FileManager.default.fileExists(atPath: models.appendingPathComponent("objectclear-unet.aimodel/main.hash").path) else {
-            return FakeRemovalEngine(state: .absent("This build has no Remove model. Convert it with scripts/convert-objectclear.zsh "
-                                                    + "and build the app again with scripts/build-app.sh."))
+    /// What Return says where Remove's model is not installed and its download cannot be offered.
+    static let needsModelWords = "Remove’s model is not installed. Download it in Settings, under Remove’s model."
+    /// Remove's helper in the bundle: `Contents/MacOS/argent-remove`.
+    private static var helper: URL? { Bundle.main.url(forAuxiliaryExecutable: "argent-remove") }
+    /// The folder the helper serves, in the app's Application Support `support`: its jobs, its state and its ledger of compiled copies.
+    private static func root(in support: URL) -> URL { support.appendingPathComponent("Remove", isDirectory: true) }
+
+    /// The engine removals run on: the helper in the bundle, started on `Remove` in the app's Application Support when the model is
+    /// wanted and gone when it is not, on the model wherever it is whole: the app's own `Contents/Resources/Models`, or the
+    /// downloads' folder (`RemoveModelFolders`). With no model there is no engine, and Return offers the model's download; a
+    /// bundle with no helper has none either, and Return says so.
+    static func engine(models: RemoveModelFolders, support: URL) -> Engine {
+        guard let helper else {
+            return (FakeRemovalEngine(state: .absent("This copy of Argent has no Remove helper (argent-remove). Build the app with scripts/build-app.sh.")), false)
         }
-        let root = ApplicationSupport.folder.appendingPathComponent("Remove", isDirectory: true)
-        return FolderEngine(root: root, launcher: { root in
+        guard let folder = models.model else { return (FakeRemovalEngine(state: .absent(needsModelWords)), true) }
+        return (FolderEngine(root: root(in: support), launcher: { root in
             // The helper inherits the app's sandbox and container. Its own lines, which say its times and its footprint, go to a
             // log beside its folder, begun again at each start.
             let log = root.appendingPathComponent("argent-remove.log")
             FileManager.default.createFile(atPath: log.path, contents: nil)
             let process = Process()
             process.executableURL = helper
-            process.arguments = ["--root", root.path, "--models", models.path]
+            process.arguments = ["--root", root.path, "--models", folder.path]
             process.standardInput = FileHandle.nullDevice
             process.standardOutput = FileHandle.nullDevice
             process.standardError = (try? FileHandle(forWritingTo: log)) ?? FileHandle.nullDevice
             try process.run()
             return process
-        })
+        }), false)
+    }
+
+    /// How long the helper is given to delete its compiled copies before the model's files go without it.
+    static let deleteCompiledLimit: Duration = .seconds(30)
+
+    /// Deletes the copies Core AI compiled of the downloaded model, 5.6 GB in the helper's cache, before the model itself is
+    /// removed. The helper does it (`argent-remove --delete-compiled`): the cache is its process's, and its ledger names the
+    /// copies. Returns when it has, or when `deleteCompiledLimit` has passed; with no helper there is nothing compiled.
+    static func deleteCompiledCopies(of models: RemoveModelFolders, support: URL) async {
+        guard let helper else { return }
+        let root = root(in: support)
+        try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let process = Process()
+        process.executableURL = helper
+        process.arguments = ["--root", root.path, "--models", models.downloaded.path, "--delete-compiled"]
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let once = ResumeOnce(continuation)
+            process.terminationHandler = { _ in once.resume() }
+            do { try process.run() } catch {
+                once.resume()
+                return
+            }
+            Task {
+                try? await Task.sleep(for: deleteCompiledLimit)
+                if process.isRunning { process.terminate() }
+                once.resume()
+            }
+        }
     }
 
     /// The queue, made on first use and never at launch: making it is what looks for the engine.
     private var queue: RemovalQueue {
         lock.withLock {
             if let made { return made }
-            let queue = RemovalQueue(engine: makeEngine())
+            let (engine, needsModel) = makeEngine()
+            let queue = RemovalQueue(engine: engine)
             made = queue
+            madeWithoutModel = needsModel
             return queue
         }
     }
@@ -246,6 +307,28 @@ final class LiveRemovalSteps: RemovalSteps, @unchecked Sendable {
     }
 
     var engineState: RemovalEngineState { queue.state }
+
+    var needsModel: Bool {
+        _ = queue
+        return lock.withLock { madeWithoutModel }
+    }
+
+    /// The queue goes with its engine, whose process has ended when this returns: the next use makes both again, on the model
+    /// as it is then. Nothing is made here: a session that removed nothing has no queue to forget.
+    ///
+    /// The queue is held while its engine goes, as for a develop, and forgotten only then: no second helper is started on the
+    /// folder while the first is still leaving it. A removal asked of it meanwhile is not left waiting on a queue that is
+    /// gone: let go, it runs on the engine that was, and its row says what that engine says.
+    func forgetEngine() async {
+        guard let queue = lock.withLock({ made }) else { return }
+        await queue.developWillStart()
+        lock.withLock {
+            guard made === queue else { return }
+            made = nil
+            madeWithoutModel = false
+        }
+        queue.developDidEnd()
+    }
 
     func noteUse() { queue.noteUse() }
 

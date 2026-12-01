@@ -56,7 +56,9 @@ No model weights are in this repository or in public app builds. For Sky, Subjec
 masks, Argent offers S3OD-sod, EoMT-DINOv3-L, ViTMatte-S and Depth Anything 3 Mono-Large as an
 optional, free, non-commercial download after showing their terms in the app (MaskModelPack); their
 user-facing licence texts are carried in Argent.app/Contents/Resources/Model Licences and
-in Licences/ inside the pack. Locally, scripts/convert-*.zsh downloads and converts all
+in Licences/ inside the pack. For Remove, it offers ObjectClear likewise (RemoveModelPack),
+with its texts in Argent.app/Contents/Resources/Remove Model Licences and in Remove Licences/
+inside the pack. Locally, scripts/convert-*.zsh downloads and converts all
 models on your Mac, and scripts/build-app.sh bundles them with their licence texts in
 Argent.app/Contents/Resources/Models/Licences (from scripts/models/licences). Each model's
 terms are its own, and some are NON-COMMERCIAL; an app built with them may be used and shared
@@ -75,8 +77,14 @@ only as those terms allow. scripts/models/licences/README.md records what each t
                                   and distribution only, may not be sold; citation: Ning Xu,
                                   Brian Price, Scott Cohen and Thomas Huang. Deep Image
                                   Matting. CVPR 2017.)
-  ObjectClear                     NTU S-Lab License 1.0: non-commercial use only; local
-                                  builds only (not distributed)
+  ObjectClear                     NTU S-Lab License 1.0: non-commercial use only. Its UNet
+                                  and image autoencoder come from Stable Diffusion XL
+                                  (CreativeML Open RAIL++-M License, Copyright (c) 2023
+                                  Stability AI, whose use restrictions go with the model),
+                                  and its object encoder from OpenAI's CLIP ViT-L/14 (MIT).
+                                  Citation: Jixin Zhao, Zhouxia Wang, Peiqing Yang and
+                                  Shangchen Zhou. Precise Object and Effect Removal with
+                                  Adaptive Target-Aware Attention. CVPR 2026.
 
 -------------------------------------------------------------------------------
 Trademarks

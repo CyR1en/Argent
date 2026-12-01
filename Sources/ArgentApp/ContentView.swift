@@ -214,6 +214,16 @@ struct ContentView: View {
                 MaskModelsSheet()
                     .transition(.opacity.combined(with: .scale(scale: 0.98)))
             }
+            // The licences and download of Remove's model, asked for by the Remove tab or Settings.
+            if model.removeModel.isShown {
+                Color.black.opacity(0.3)
+                    .contentShape(Rectangle())
+                    .onTapGesture { model.removeModel.close() }
+                    .transition(.opacity)
+                    .accessibilityHidden(true)
+                RemoveModelSheet()
+                    .transition(.opacity.combined(with: .scale(scale: 0.98)))
+            }
             // First-launch welcome and setup flow (or reopened via Help › Welcome to Argent…).
             if model.onboarding.isPresented {
                 OnboardingView()
@@ -221,6 +231,7 @@ struct ContentView: View {
             }
         }
         .animation(reduceMotion ? nil : Graphite.Motion.panel, value: model.maskModels.isShown)
+        .animation(reduceMotion ? nil : Graphite.Motion.panel, value: model.removeModel.isShown)
         .animation(reduceMotion ? nil : Graphite.Motion.panel, value: model.onboarding.isPresented)
         .animation(reduceMotion ? nil : Graphite.Motion.panel, value: stockBuilder?.id)
         .clipShape(shape)

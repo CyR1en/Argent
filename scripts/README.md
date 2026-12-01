@@ -64,8 +64,8 @@ derivative under Meta's DINOv3 Agreement and were trained on ADE20K (non-commerc
 images); S3OD-sod's code is MIT and its weights are treated as a DINOv3 derivative, and trained partly on FLUX.1 Krea-dev images;
 ViTMatte's code is MIT and its Composition-1k weights rest on Adobe's research data. No weights are in Git or in a published build; whoever runs these
 scripts downloads them under these terms. **Decision 24: these weights must not be sold or distributed unless cleared or replaced,** and counsel is to
-be asked before any copy goes to anyone else ([models/licences/README.md](models/licences/README.md)), except the mask models' download above,
-which the owner's revisions of 2026-11-20 and 2026-11-24 allow on the conditions written there.
+be asked before any copy goes to anyone else ([models/licences/README.md](models/licences/README.md)), except the two downloads, the mask
+models' above and Remove's model's below, which the owner's revisions of 2026-11-20, 2026-11-24 and 2026-11-30 allow on the conditions written there.
 
 ## Remove's model
 
@@ -77,4 +77,16 @@ scripts/convert-objectclear.zsh    # about four minutes with its parity checks; 
 scripts/build-app.sh               # builds and signs the helper, and clones the graphs into Argent.app/Contents/Resources/Models
 ```
 
-Without the graphs the app still builds, and Remove says it has no model.
+Without the graphs the app still builds, and Remove offers its model's download.
+
+**Remove's model's download.** Published app builds carry no model. The Remove tab offers ObjectClear as one download,
+after a screen with its terms (`RemoveModelSheet`), installed beside the mask models in Application Support's `Models`
+(`RemoveModelPack`), where the helper is started on it when the app has no model of its own. A GitHub release takes no
+file of 2 GiB or more and the UNet alone is 5.1 GB, so `PIN=1 scripts/build-remove-model.zsh` packs the four graphs,
+their manifests and the text states from `build/models` with the licence texts into one Apple Archive, cuts it into parts
+of 1.9 GB (`build/argent-remove-model-<version>.aar.part1`, `.part2`, `.part3`; 5.51 GB together) and pins each part's size
+and SHA-256 in `Sources/ArgentRoll/RemoveModelPackPins.swift`. Upload those very files as the assets of one release under
+the tag `remove-model-<version>`; the app refuses any other, and every published build is held until they are there
+(`scripts/verify-model-packs-release.py`). The app joins the parts end to end, and a download that fails keeps the parts
+that arrived whole and goes on, at the next try, from where it was cut. The conditions the pack is offered on are in
+`models/licences/README.md`.

@@ -23,7 +23,7 @@ extension RollModel {
     /// The steps the app makes: the base's pieces over the film previews and the library.
     func makeRemovalSteps() -> (any RemovalSteps)? {
         guard let films else { return nil }
-        return LiveRemovalSteps(films: films, library: recipeLibrary)
+        return LiveRemovalSteps(films: films, library: recipeLibrary, models: removeModelFolders)
     }
 
     /// Whether Remove may act on `frame`: it is the lead of the frames selected.
@@ -148,10 +148,12 @@ extension RollModel {
         remove.reset()
     }
 
-    /// The engine as the tab says it, read again where it may have changed.
+    /// The engine as the tab says it, and whether it is none for want of the model, read again where they may have changed.
     private func noteRemoveEngine() {
-        guard let state = removalRuns.work?.engineState, remove.engine != state else { return }
-        remove.engine = state
+        guard let steps = removalRuns.work else { return }
+        let state = steps.engineState, needsModel = steps.needsModel
+        if remove.engine != state { remove.engine = state }
+        if remove.needsModel != needsModel { remove.needsModel = needsModel }
     }
 
     /// Writes the selection, and keeps what the menu bar reads of it.
@@ -325,9 +327,10 @@ extension RollModel {
             return
         }
         if case .absent(let why) = steps.engineState {
-            // The selection stays: nothing was tried.
+            // The selection stays: nothing was tried. With no model here Return offers its download, and Return removes once it
+            // is installed; anything else that keeps the engine away is said.
             noteRemoveEngine()
-            sayRemovalFailed(why)
+            if steps.needsModel { showRemoveModel() } else { sayRemovalFailed(why) }
             return
         }
         guard manualAdjustments(for: frame).removals.count + (remove.pending[frame.url]?.count ?? 0) < Removal.limit else {
@@ -346,7 +349,7 @@ extension RollModel {
               removalRuns.facts[removal.patch.id]?.isMissing != true else { return }
         if case .absent(let why) = steps.engineState {
             noteRemoveEngine()
-            remove.remaking[id] = .failed(why)
+            if steps.needsModel { showRemoveModel() } else { remove.remaking[id] = .failed(why) }
             return
         }
         startRemovalRun(.retrying(removal.patch), id: id, outline: nil, better: better, on: frame)
@@ -614,6 +617,98 @@ extension RollModel {
         zoom.offset = CGSize(width: -x * room.fitted.width * zoom.scale, height: -y * room.fitted.height * zoom.scale)
         zoom = zoom.clamped(in: room).settled(in: room)
         withAnimation(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : Graphite.Motion.glide) { frameZoom = zoom }
+    }
+
+    // MARK: the model
+
+    /// Where Remove's model is looked for: the app's own `Models`, then the downloads' beside the recipes (`RemoveModelPack`).
+    var removeModelFolders: RemoveModelFolders {
+        RemoveModelFolders(bundled: MaskModels.bundledDirectory, downloaded: downloadedModelsFolder)
+    }
+
+    /// Whether Remove's model is in the app, downloaded, or nowhere whole. Reads `removalRuns.modelsVersion`, so Settings follows
+    /// an install or a removal, and keeps the disk's answer for each version, so drawing never asks the disk twice.
+    var removeModelInstallState: RemoveModelInstallState {
+        let version = removalRuns.modelsVersion
+        if let override = removeModelInstallStateOverride { return override() }
+        if let cached = cachedRemoveModelInstallState, cached.version == version { return cached.state }
+        let state = removeModelFolders.state
+        cachedRemoveModelInstallState = (version, state)
+        return state
+    }
+
+    /// Remove's model's licence and download screen, the only modal over the workspace: Quick Develop, Add's picker and the mask
+    /// models' screen go.
+    func showRemoveModel() {
+        quickDevelop = nil
+        maskEditor.isPickerOpen = false
+        maskModels.close()
+        removeModel.show()
+    }
+
+    /// Opens Remove's model's screen directly on the full licence texts (from Settings).
+    func showRemoveModelLicences() {
+        quickDevelop = nil
+        maskEditor.isPickerOpen = false
+        maskModels.close()
+        removeModel.showLicences()
+    }
+
+    /// Remove's model was installed, or removed: Settings and the tab look again, and the engine made for what was there is let
+    /// go, so the next use starts one on what is there now. With the tab open on a frame the model is wanted at once, as when
+    /// the tab came.
+    func removeModelChanged() {
+        removalRuns.modelsChanged()
+        guard let steps = removalRuns.steps else { return }
+        let generation = manualGeneration
+        removalRuns.modelTask = Task { [weak self] in
+            await steps.forgetEngine()
+            guard let self, generation == self.manualGeneration else { return }
+            if self.isRemoveTabShown { steps.noteUse() }
+            self.noteRemoveEngine()
+        }
+    }
+
+    /// Removes what a download of Remove's model left beside the installed models, after a quit or a crash: once, at launch.
+    func sweepRemoveModelStaging() async {
+        guard !removeModel.isRunning else { return }
+        let folder = downloadedModelsFolder
+        let task = Task.detached(priority: .utility) { RemoveModelPack.sweepStaging(in: folder) }
+        removeModelStagingSweep = task
+        await task.value
+        removeModelStagingSweep = nil
+    }
+
+    /// Whether Settings may remove Remove's downloaded model now: not while it downloads, nor while a removal is being made with
+    /// it, whose run would lose the model under it.
+    var canRemoveRemoveModel: Bool {
+        removeModelInstallState.canRemove && !removeModel.isRunning && !isRemovingRemoveModel && removalRuns.busyFrames.isEmpty
+    }
+
+    /// Removes Remove's downloaded model and the copies Core AI compiled of it. The helper goes first, with the model it holds,
+    /// so its files are never taken from under it; coordinated with `removeModel.beforeStart` so a download and a removal never
+    /// meet in the Models folder.
+    func removeDownloadedRemoveModel() async {
+        guard canRemoveRemoveModel else { return }
+        isRemovingRemoveModel = true
+        removeModelRemovalError = nil
+        let task = Task { @MainActor in
+            await removeModelStagingSweep?.value
+            guard !removeModel.isRunning else { return }
+            let folders = removeModelFolders, support = recipeLibrary.deletingLastPathComponent(), remover = removeModelRemover
+            await removalRuns.steps?.forgetEngine()
+            do {
+                try await Task.detached(priority: .userInitiated) { try await remover(folders, support) }.value
+                removeModel.resetAfterRemoval()
+            } catch {
+                removeModelRemovalError = "Could not delete Remove’s model: \(error.localizedDescription)"
+            }
+            removeModelChanged()
+        }
+        removeModelRemovalTask = task
+        await task.value
+        removeModelRemovalTask = nil
+        isRemovingRemoveModel = false
     }
 
     // MARK: the session and the library
