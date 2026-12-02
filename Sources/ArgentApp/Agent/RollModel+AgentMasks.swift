@@ -165,8 +165,8 @@ struct AgentMaskEdit {
 
     private var actionName: String {
         switch operation {
-        case .add: "Agent: Add \(placement?.title ?? "Mask") Mask"
-        case .delete: "Agent: Delete Mask"
+        case .add: return "Agent: Add \(placement?.title ?? "Mask") Mask"
+        case .delete: return "Agent: Delete Mask"
         case .update:
             if arguments.count == 3 {
                 if name != nil { return "Agent: Rename Mask" }

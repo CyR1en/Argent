@@ -144,14 +144,17 @@ extension AgentCatalogue {
 
 extension AgentCatalogue {
     static func addingMaskFields(to tool: ToolDescriptor) -> ToolDescriptor {
-        let output = tool.outputSchema
+        let previous = tool.form(at: .two)
+        let output = previous.outputSchema
         guard var fields = output.properties else { return tool }
-        var example = tool.example
+        var example = previous.example
+        var description = previous.description
         switch tool.name {
         case "status":
             let availability = maskField(maskChoice(["available", "models_missing", "downloading", "unavailable"]))
             let kinds = ["sky", "subject", "person", "background"]
             fields["smart_masks"] = maskField(.object(Dictionary(uniqueKeysWithValues: kinds.map { ($0, availability) })))
+            description += " Reports which smart masks can run. Person uses Vision."
             if let original = example {
                 var result = original.result
                 result["smart_masks"] = .object(Dictionary(uniqueKeysWithValues: kinds.map { kind in
@@ -168,9 +171,12 @@ extension AgentCatalogue {
             fields["masks"] = ToolField(ToolSchema(masks.schema.keywords, subschemas: subschemas), stage: masks.stage, required: masks.required)
         default: return tool
         }
+        let withMasks = ToolDescriptor(previous.name, stage: .three, description: description, readOnly: previous.readOnly,
+            inputSchema: previous.inputSchema,
+            outputSchema: ToolSchema(output.keywords, properties: fields, subschemas: output.subschemas, alternatives: output.alternatives),
+            example: example)
         return ToolDescriptor(tool.name, stage: tool.stage, description: tool.description, readOnly: tool.readOnly,
-                              inputSchema: tool.inputSchema,
-                              outputSchema: ToolSchema(output.keywords, properties: fields, subschemas: output.subschemas, alternatives: output.alternatives),
-                              example: example)
+            inputSchema: tool.inputSchema, outputSchema: tool.outputSchema, example: tool.example,
+            laterForms: tool.laterForms + [withMasks])
     }
 }
