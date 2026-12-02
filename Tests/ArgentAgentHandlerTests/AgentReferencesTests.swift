@@ -1,0 +1,100 @@
+import ArgentAgent
+@testable import ArgentApp
+import ArgentCore
+import ArgentRoll
+import ArgentTestSupport
+import Foundation
+import Testing
+
+@MainActor
+struct AgentReferencesTests {
+    @Test func repeatedNamesGetDistinctHandlesAndReopeningInvalidatesBoth() async throws {
+        let fixture = try AgentFixtureRoll.make()
+        defer { try? fixture.remove() }
+        let model = agentFixtureModel(fixture)
+        let references = AgentReferences()
+        await model.open(fixture.duplicateNamesRoll)
+        let frames = try #require(model.roll?.frames)
+        try #require(frames.count == 2)
+        #expect(frames[0].name == frames[1].name)
+        let one = try #require(references.reference(for: frames[0], in: model))
+        let two = try #require(references.reference(for: frames[1], in: model))
+        #expect(one.frameID != two.frameID)
+        #expect(one.openingID == two.openingID)
+        #expect(try references.resolve(one, in: model).url == frames[0].url)
+        #expect(try references.resolve(two, in: model).url == frames[1].url)
+        let unknown = AgentFrameReference(openingID: one.openingID, frameID: UUID())
+        #expect(throws: AgentCode.unknownReference) { try references.resolve(unknown, in: model) }
+
+        await model.open(fixture.duplicateNamesRoll)
+        let reopened = try #require(references.reference(for: frames[0], in: model))
+        #expect(reopened.openingID != one.openingID)
+        #expect(reopened.frameID != one.frameID)
+        #expect(throws: AgentCode.rollChanged) { try references.resolve(one, in: model) }
+        model.dropFrames([frames[1].url])
+        #expect(references.synchronize(with: model) != reopened.openingID)
+        #expect(throws: AgentCode.rollChanged) { try references.resolve(reopened, in: model) }
+    }
+
+    @Test func liveRevisionIncludesRawEditOwnLookAndInheritedControls() async throws {
+        let fixture = try AgentFixtureRoll.make()
+        defer { try? fixture.remove() }
+        let model = agentFixtureModel(fixture)
+        await model.open(fixture.roll)
+        let frame = try #require(model.roll?.frames.first)
+        let verified = try SourceDigests.read(frame.url)
+        model.manualReadySources[frame.url] = verified
+        let references = AgentReferences()
+        let original = try #require(references.reference(for: frame, in: model))
+        let revision = try #require(original.revision)
+        #expect(AgentFrameReference.isRevision(revision))
+        #expect(try AgentFrameReference(original.value) == original)
+        #expect(try references.resolve(original, in: model, forWrite: true).url == frame.url)
+        var readOnly = original
+        readOnly.revision = nil
+        #expect(try references.resolve(readOnly, in: model).url == frame.url)
+        #expect(throws: AgentCode.invalidArguments) { try references.resolve(readOnly, in: model, forWrite: true) }
+
+        model.manualEdits[frame.url] = try agentTestEdit(verified.sha256, exposure: 1)
+        let edited = try #require(references.revision(of: frame, in: model))
+        #expect(edited != revision)
+        #expect(throws: AgentCode.editChanged) { try references.resolve(original, in: model, forWrite: true) }
+        model.overrides[frame.url] = FrameControls(labBalance: .auto)
+        let own = try #require(references.revision(of: frame, in: model))
+        #expect(own != edited)
+        model.controls.labBalance = .cool
+        #expect(references.revision(of: frame, in: model) == own)
+        model.controls.ratedAt = .oneStopOver
+        let inherited = try #require(references.revision(of: frame, in: model))
+        #expect(inherited != own)
+        var bytes = try Data(contentsOf: frame.url)
+        bytes.append(0x41)
+        try bytes.write(to: frame.url, options: .atomic)
+        model.manualReadySources[frame.url] = try SourceDigests.read(frame.url)
+        #expect(references.revision(of: frame, in: model) != inherited)
+    }
+
+    @Test func stockAndPresetRevisionsFollowTheirContents() throws {
+        let fixture = try AgentFixtureRoll.make()
+        defer { try? fixture.remove() }
+        let folder = fixture.stocks.appendingPathComponent("toy")
+        let stock = try Stock.load(from: folder)
+        let first = try #require(AgentReferences.stockRevision(stock))
+        #expect(AgentReferences.stockRevision(stock, renderDigest: stock.digest) == first)
+        let manifest = folder.appendingPathComponent(Stock.manifestName)
+        var document = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: manifest)) as? [String: Any])
+        document["displayName"] = "Same stock, new label"
+        try JSONSerialization.data(withJSONObject: document).write(to: manifest)
+        let renamed = try Stock.load(from: folder)
+        #expect(renamed.id == stock.id)
+        #expect(AgentReferences.stockRevision(renamed) != first)
+        #expect(AgentReferences.stockRevision(stock, renderDigest: "another render") != first)
+
+        var preset = UserPreset(name: "fixture", baseStockID: stock.id)
+        let initial = try #require(AgentReferences.presetRevision(preset))
+        let id = preset.id
+        preset.halation = 25
+        #expect(preset.id == id)
+        #expect(AgentReferences.presetRevision(preset) != initial)
+    }
+}
