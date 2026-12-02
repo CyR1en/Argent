@@ -38,6 +38,7 @@ class Lane:
             self.identifier = plistlib.load(stream)["CFBundleIdentifier"]
         need(re.fullmatch(r"camera\.argent\.Argent\.[A-Za-z0-9-]+", self.identifier),
              "Use an isolated Argent lane bundle.")
+        self.bundle = bundle
         self.binary = bundle / "Contents/MacOS/Argent"
         self.log = args.evidence / f"develop-{name}-drive.log"
 
@@ -78,6 +79,15 @@ class Lane:
             time.sleep(0.05)
         raise RuntimeError(f"No {kind} reply from {self.identifier}.")
 
+    def activate(self):
+        subprocess.run(["open", "-a", str(self.bundle)], check=True, timeout=5)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            if self.command("active") == "true":
+                return
+            time.sleep(0.05)
+        raise RuntimeError(f"The measurement window for {self.identifier} did not become active.")
+
 
 def measure(lane, folder, job_id=None):
     need(not any(character.isspace() for character in str(folder)), "Use an output path without whitespace.")
@@ -92,15 +102,15 @@ def measure(lane, folder, job_id=None):
         time.sleep(0.1)
     print(report, flush=True)
     counts = re.search(r"(\d+) of (\d+) written jpeg srgb grain natural", report, flags=re.IGNORECASE)
-    rate = re.search(r"([\d.]+) frames/s", report)
+    elapsed = re.search(r", ([\d.]+) s, [\d.]+ frames/s", report)
     peak = re.search(r"\bpeak (\d+) MB\b", report)
-    need(counts and int(counts[1]) == int(counts[2]) > 0 and rate and float(rate[1]) > 0 and peak
-         and re.search(r"\bfailures 0\b", report), "Expected a complete JPEG develop with its rate and peak.")
+    need(counts and int(counts[1]) == int(counts[2]) > 0 and elapsed and float(elapsed[1]) > 0 and peak
+         and re.search(r"\bfailures 0\b", report), "Expected a complete JPEG develop with its elapsed time and peak.")
     if job_id:
         need(f"approved job {job_id}" in report, "The measurement did not approve the bridge's job.")
     names = {file.name for file in folder.glob("*.jpg") if file.is_file()}
     need(len(names) == int(counts[1]), "The output folder did not contain every measured JPEG.")
-    return int(peak[1]), float(rate[1]), names
+    return int(peak[1]), len(names) / float(elapsed[1]), names
 
 
 head = Lane(args.bundle, "head")
@@ -116,14 +126,17 @@ with baseline.listen(), head.listen(), Bridge(head.binary, era, args.evidence, "
     _, _, code = tool_reply(bridge.call("status"), era)
     need(code == "waiting_for_person", "Expected a new connection on an open fixture roll.")
     need(head.command("agent allow edits", kind="agent") == "allowed", "Grant Change edits in the head lane.")
+    baseline.command("develop-page show")
     head.command("develop-page show")
     for index in range(1, 4):
         baseline_folder = baseline_root / f"develop-{index}"
         need(not baseline_folder.exists(), "Use a fresh baseline output folder for each develop.")
+        baseline.activate()
         base_peak, base_rate, base_names = measure(baseline, baseline_folder)
 
         head_parent = head_root / f"develop-{index}"
         need(not head_parent.exists(), "Use a fresh head output folder for each develop.")
+        head.activate()
         head_parent.mkdir(parents=True)
         head.command(f"develop-page folder {head_parent}")
         page = json.loads(head.command("develop-page state"))
@@ -141,7 +154,7 @@ with baseline.listen(), head.listen(), Bridge(head.binary, era, args.evidence, "
              and {row["file_name"] for row in result["outcomes"] if row["state"] == "written"} == head_names == base_names,
              "Both lanes must write the same frame names and the job must report them.")
         print(f"pair {index}: {len(base_names)} JPEGs, peak {base_peak} -> {head_peak} MiB, "
-              f"rate {base_rate:.2f} -> {head_rate:.2f} frames/s", flush=True)
+              f"rate {base_rate:.3f} -> {head_rate:.3f} frames/s", flush=True)
         pairs.append((base_peak, head_peak, base_rate, head_rate))
 
 need(all(head_peak <= min(2000, base_peak * 1.05) for base_peak, head_peak, _, _ in pairs),
