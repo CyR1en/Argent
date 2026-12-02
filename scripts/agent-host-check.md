@@ -11,7 +11,18 @@ mkdir -p "$EVIDENCE"
 scripts/agent-scorecard.py host-template --host "$HOST" > "$EVIDENCE/host-$HOST.json"
 ```
 
-Set up the bridge using the instructions in **Settings › Agents**. Record the steps and the exact host and Argent versions. Put the build stamp or source SHA in `argent_build`. Save the initial MCP probe, any fallback, and the selected revision in a redacted transcript. Put the selected revision in `revision`.
+Set up the bridge using the instructions in **Settings › Agents**. Record the steps and the exact host and Argent versions. Save the initial MCP probe, any fallback, and the selected revision in a redacted transcript. Put the selected revision in `revision`.
+
+Set `ARGENT_BINARY` to the candidate bundle's `Contents/MacOS/Argent` path. Read the embedded build UUID and put it in `argent_build` in each record.
+
+```sh
+offset=$(xcrun otool -l "$ARGENT_BINARY" | awk '
+  $1 == "sectname" { found = $2 == "__argent_stamp" }
+  found && $1 == "offset" { offset = $2; found = 0 }
+  END { if (offset == "") exit 1; print offset }
+')
+ARGENT_BUILD_STAMP=$(dd if="$ARGENT_BINARY" bs=1 skip="$offset" count=36 2>/dev/null)
+```
 
 | Case | What to record |
 | --- | --- |
@@ -19,7 +30,7 @@ Set up the bridge using the instructions in **Settings › Agents**. Record the 
 | `list-cost` | `tools_json_bytes` for the compact UTF-8 `tools` array from `tools/list` and `host_tools_json_bytes` for the advertised Argent definitions as delivered to the model. Record any token count the host reports and whether it forwards `instructions` in the evidence. |
 | `picture-limit` | Try several sizes, starting with a 1024 px long side. Record sizes tried, accepted, resized, or dropped. For the largest usable result, enter the total encoded MCP `reply_bytes`, decoded `model_image_bytes`, and the delivered `width_px` and `height_px`. Record whether the provider accepts the delivered result when the trial uses one. |
 | `text-limit` | Increase synthetic result text until the host clips it, writes it to a file, or refuses it. Use ASCII test text with start and end markers to check completeness. Enter the largest whole text at `reply_text_bytes` and `model_text_bytes`. Count the text copy and the serialized structured copy if the model receives both. Record the first size that failed and how it failed. |
-| `model-delivery` | Inspect the model request for a picture-free result and a picture result at the negotiated revision. Under `text_source`, record `text`, `structuredContent`, `both`, or `none` for the picture-free result. For the picture result, record `picture_received` as `true` or `false` and `picture_text_source` as `text` or `none`. Keep both wire replies and model requests as evidence. |
+| `model-delivery` | Inspect the model request for a picture-free result and a picture result at the negotiated revision. For the picture-free result, record `text_source` as `text`, `structuredContent`, `both`, or `none`. For the picture result, record `picture_received` and `picture_text_source` (`text` or `none`). Use the unmodified reply from the signed release bridge and enter `release-bridge` in `picture_reply_source`. Set `picture_structured_content` to `true` if the MCP reply contains that key, or `false` if it omits the key. Keep both wire replies and model requests as evidence. |
 | `random-word` | Draw a new random word on a synthetic picture. Send it as an image result and ask the model to read it. Put the word in `word` and the model's transcription in `answer`. Keep the word out of the prompt, labels, and text results. For a stand-in, read the pixels delivered by the host and record the transcription and delivered image dimensions. |
 | `edit-and-command-z` | Take a reference from `status`, edit the open frame, and record the changed value. Press Command-Z in Argent and read the restored value. |
 | `cancel` | Cancel a held call and record the cancellation and the outcome of a subsequent call on that connection. |
@@ -43,7 +54,7 @@ The combined check requires all three records to identify the same Argent build.
 
 Use separate synthetic markers in the two copies of a picture-free probe to identify which copy the host forwards. In actual Argent results, the two copies contain the same data. A result with a picture carries the JSON in a text block. For that case, look for the image and its JSON in the request sent to the model. A host log showing that it received the MCP reply is a separate observation.
 
-These loopback runs on 2026-12-01 are the first G7 delivery observations. The image-only and text-only controls show what the hosts forwarded when the fixture varied the reply shape.
+These loopback runs on 2026-12-01 are the first G7 delivery observations. The controls show what the hosts forwarded when the fixture varied the reply shape. Use the signed release bridge's own picture reply to pass the gate.
 
 | Host version | MCP revision | Synthetic reply | What reached the model | Picture received | Evidence log |
 | --- | --- | --- | --- | --- | --- |

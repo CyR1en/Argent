@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from uuid import UUID
 
 
 TASKS = Path(__file__).with_name("agent-scorecard-tasks.json")
@@ -94,6 +95,16 @@ def check_record(record, kind, stage):
         raise ValueError(f"expected a {kind} record for stage {stage}")
 
 
+def build_stamp(value):
+    try:
+        stamp = str(UUID(value))
+    except ValueError:
+        raise ValueError("expected the embedded Argent build UUID") from None
+    if value.lower() != stamp:
+        raise ValueError("expected the embedded Argent build UUID")
+    return stamp
+
+
 def check_host(record, host, stage):
     check_record(record, "host", stage)
     if record.get("host") != host:
@@ -117,6 +128,8 @@ def check_host(record, host, stage):
     text_source = delivery.get("text_source")
     if text_source not in ("text", "structuredContent", "both"):
         raise ValueError("model-delivery requires a received text copy for a picture-free result")
+    if delivery.get("picture_reply_source") != "release-bridge" or delivery.get("picture_structured_content") is not False:
+        raise ValueError("model-delivery requires an unmodified release-bridge picture reply without structuredContent")
     if delivery.get("picture_received") is not True or delivery.get("picture_text_source") != "text":
         raise ValueError("model-delivery requires the picture and its JSON text to reach the model")
     retry = cases["timeout-retry"]
@@ -155,6 +168,7 @@ def gate(args):
         hosts = (args.host,) if args.host else HOSTS
         name = f"g7-{args.host}" if args.host else "g7"
         checks = [(args.evidence / f"host-{host}.json", host) for host in hosts]
+        expected_build = build_stamp(args.argent_build) if args.argent_build is not None else None
     else:
         name = "g8"
         checks = [(args.scorecard or args.evidence / "owner-scorecard.json", None)]
@@ -167,9 +181,9 @@ def gate(args):
             record = read_json(path)
             result = check_host(record, host, args.stage) if host else check_owner(record, args.stage)
             if host:
-                build = record["argent_build"]
-                if args.argent_build is not None and build != args.argent_build:
-                    raise ValueError(f"expected Argent build {args.argent_build}, found {build}")
+                build = build_stamp(record["argent_build"])
+                if expected_build is not None and build != expected_build:
+                    raise ValueError(f"expected Argent build {expected_build}, found {build}")
                 builds.add((record["argent_version"], build))
                 result += f", Argent {record['argent_version']} build {build}"
         except (OSError, ValueError) as error:
@@ -201,7 +215,8 @@ def template(args):
     if args.command == "host-template":
         for case, fields in HOST_FIELDS.items():
             cases[case].update(dict.fromkeys(fields))
-        cases["model-delivery"].update(text_source=None, picture_received=None, picture_text_source=None)
+        cases["model-delivery"].update(text_source=None, picture_received=None, picture_text_source=None,
+                                       picture_reply_source=None, picture_structured_content=None)
         cases["random-word"].update(word="", answer="")
         cases["timeout-retry"]["repeated"] = None
     record["cases"] = cases
@@ -351,7 +366,7 @@ def main():
         if command in ("g7", "host-template"):
             sub.add_argument("--host", required=command == "host-template", choices=HOSTS)
         if command == "g7":
-            sub.add_argument("--argent-build", help="Expected build stamp or source SHA for all records.")
+            sub.add_argument("--argent-build", help="Expected embedded build UUID for all records.")
         if command == "g8":
             sub.add_argument("--scorecard", type=Path)
         if command == "run":
