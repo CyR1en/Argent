@@ -55,8 +55,9 @@ files live in `scripts/agent-gates/edit-orders/variants/`.
 At `27be5843a40ed17e7b6af334b79d88bdb385d58d`, `AgentEditTransaction.run` in
 `Sources/ArgentApp/Agent/AgentToolHandler.swift` checks cancellation, deadline, and access on both
 sides of `await prepare()`. Its second validation and commit run in one main-actor turn. The
-initial replay supplies a revision and an edit to those callbacks. The other model moves describe
-the edit, undo, and save contract for the production handlers.
+revision replay supplies a revision and an edit to those callbacks. The cancellation replay holds
+preparation past the deadline, cancels the call, and then releases it. The remaining model moves
+describe the edit, undo, and save contract for the production handlers.
 
 When the Swift path changes, compare each suspension and guard with the model. Advance the
 recorded commit once the model and replay match the changed path.
