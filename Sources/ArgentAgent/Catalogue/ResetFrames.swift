@@ -23,6 +23,13 @@ extension AgentCatalogue {
             result: PasteResetSchema.exampleResult
         )
     )
+
+    package static func pasteResetInputError(_ call: AgentCall, stage: AgentStage) -> AgentToolResult? {
+        guard let tool = tools(at: stage).first(where: { $0.name == call.tool }) else {
+            return AgentToolResult(code: .invalidArguments)
+        }
+        return MCPValidation.validate(.object(call.arguments), against: tool.inputSchema.json(at: stage))?.result
+    }
 }
 
 enum PasteResetSchema {

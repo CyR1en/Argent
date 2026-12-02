@@ -68,7 +68,7 @@ struct AgentPasteResetTests {
         let references = try frames.map(fixture.reference)
         fixture.manager.removeAllActions()
         let listed = try await fixture.call(.listPresets, arguments: [:])
-        let entry = try #require(listed.fields["presets"]?.array?.first?.object)
+        let entry = try #require(listed.fields["presets"]?.pasteResetArray?.first?.pasteResetObject)
         let id = try #require(entry["id"]), revision = try #require(entry["revision"])
         let result = try await fixture.paste(.object(["preset": .object(["id": id, "revision": revision])]), to: frames)
         let outcomes = try fixture.pasteResetOutcomes(result, "paste_adjustments")
@@ -183,7 +183,7 @@ struct AgentPasteResetTests {
         fixture.model.recordAgentFrameChange(for: source)
         let result = try await fixture.paste(self.source(source, in: fixture), to: [target], only: ["masks"])
         let destination = try #require(fixture.model.masks(for: target).first)
-        let pending = try fixture.pasteResetOutcomes(result, "paste_adjustments").first?["pending_masks"]?.array
+        let pending = try fixture.pasteResetOutcomes(result, "paste_adjustments").first?["pending_masks"]?.pasteResetArray
         #expect(destination.id != mask.id && destination.pendingSmart == [.sky])
         #expect(pending == [.object([
             "id": .string(destination.id.uuidString), "kind": .string("sky"), "state": .string("pending"),
@@ -349,6 +349,18 @@ extension BatchEditFixture {
         let projected = AgentResultBuilder.build(result, for: descriptor, stage: .two)
         try #require(projected.code == nil)
         #expect(projected.fields == result.fields)
-        return try #require(projected.fields["outcomes"]?.array).map { try #require($0.object) }
+        return try #require(projected.fields["outcomes"]?.pasteResetArray).map { try #require($0.pasteResetObject) }
+    }
+}
+
+private extension AgentValue {
+    var pasteResetArray: [AgentValue]? {
+        if case .array(let values) = self { return values }
+        return nil
+    }
+
+    var pasteResetObject: AgentObject? {
+        if case .object(let fields) = self { return fields }
+        return nil
     }
 }

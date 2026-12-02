@@ -4,8 +4,8 @@ import ArgentRoll
 
 extension AgentToolHandler {
     static let resetFrames = AgentToolHandler("reset_frames") { call, context in
-        if let error = AgentEditTransaction.inputError(call, stage: context.stage) { return error }
-        guard let targets = call.arguments["references"]?.array else { throw AgentCode.invalidArguments }
+        if let error = AgentCatalogue.pasteResetInputError(call, stage: context.stage) { return error }
+        guard case .array(let targets)? = call.arguments["references"] else { throw AgentCode.invalidArguments }
         let references = try targets.map(AgentFrameReference.init)
         let reset = try AgentFrameReset(call.arguments)
         let model = context.model
@@ -20,31 +20,22 @@ extension AgentToolHandler {
     }
 }
 
-extension AgentEditTransaction {
-    static func inputError(_ call: AgentCall, stage: AgentStage) -> AgentToolResult? {
-        guard let tool = AgentCatalogue.tools(at: stage).first(where: { $0.name == call.tool }) else {
-            return AgentResultBuilder.error(.invalidArguments)
-        }
-        return MCPValidation.validate(.object(call.arguments), against: tool.inputSchema.json(at: stage))?.result
-    }
-}
-
 private enum AgentFrameReset {
     case currentAuto, original, sameAsRoll, masks
     case part(ManualAdjustments.Parts, title: String)
 
     init(_ arguments: AgentObject) throws(AgentCode) {
-        switch arguments["mode"]?.string {
-        case "current_auto": self = .currentAuto
-        case "original": self = .original
-        case "same_as_roll": self = .sameAsRoll
-        case "part":
-            switch arguments["part"]?.string {
-            case "light": self = .part(.light, title: "Light")
-            case "presence": self = .part(.presence, title: "Presence")
-            case "curves": self = .part(.curves, title: "Curves")
-            case "lens": self = .part(.lens, title: "Lens")
-            case "masks": self = .masks
+        switch arguments["mode"] {
+        case .string("current_auto")?: self = .currentAuto
+        case .string("original")?: self = .original
+        case .string("same_as_roll")?: self = .sameAsRoll
+        case .string("part")?:
+            switch arguments["part"] {
+            case .string("light")?: self = .part(.light, title: "Light")
+            case .string("presence")?: self = .part(.presence, title: "Presence")
+            case .string("curves")?: self = .part(.curves, title: "Curves")
+            case .string("lens")?: self = .part(.lens, title: "Lens")
+            case .string("masks")?: self = .masks
             default: throw .invalidArguments
             }
         default: throw .invalidArguments

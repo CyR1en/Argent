@@ -5,7 +5,7 @@ import Foundation
 
 extension AgentToolHandler {
     static let pasteAdjustments = AgentToolHandler("paste_adjustments") { call, context in
-        if let error = AgentEditTransaction.inputError(call, stage: context.stage) { return error }
+        if let error = AgentCatalogue.pasteResetInputError(call, stage: context.stage) { return error }
         let request = try AgentPasteRequest(call.arguments)
         do {
             return try await request.apply(in: context)
@@ -36,19 +36,28 @@ private struct AgentPasteRequest {
     let parts: [String]?
 
     init(_ arguments: AgentObject) throws(AgentCode) {
-        guard let targets = arguments["references"]?.array, let object = arguments["source"]?.object else {
+        guard case .array(let targets)? = arguments["references"],
+              case .object(let object)? = arguments["source"] else {
             throw .invalidArguments
         }
         references = try targets.map { value throws(AgentCode) in try AgentFrameReference(value) }
         if let reference = object["frame"] {
             source = .frame(try AgentFrameReference(reference))
-        } else if let preset = object["preset"]?.object, let id = preset["id"]?.string.flatMap(UUID.init(uuidString:)),
-                  let revision = preset["revision"]?.string {
+        } else if case .object(let preset)? = object["preset"],
+                  case .string(let rawID)? = preset["id"], let id = UUID(uuidString: rawID),
+                  case .string(let revision)? = preset["revision"] {
             source = .preset(id: id, revision: revision)
         } else {
             throw .invalidArguments
         }
-        parts = arguments["parts"]?.array?.compactMap(\.string)
+        if case .array(let values)? = arguments["parts"] {
+            parts = try values.map { value throws(AgentCode) in
+                guard case .string(let name) = value else { throw .invalidArguments }
+                return name
+            }
+        } else {
+            parts = nil
+        }
     }
 
     @MainActor
@@ -220,10 +229,10 @@ private struct AgentPasteRequest {
     @MainActor
     private func reportingPendingMasks(in result: AgentToolResult, copied: [UUID: [UUID]],
                                        context: AgentToolContext) -> AgentToolResult {
-        guard !copied.isEmpty, let outcomes = result.fields["outcomes"]?.array else { return result }
+        guard !copied.isEmpty, case .array(let outcomes)? = result.fields["outcomes"] else { return result }
         var fields = result.fields
         fields["outcomes"] = .array(outcomes.map { outcome in
-            guard var values = outcome.object, values["outcome"] == .string("applied"),
+            guard case .object(var values) = outcome, values["outcome"] == .string("applied"),
                   let value = values["reference"], let reference = try? AgentFrameReference(value),
                   let ids = copied[reference.frameID],
                   let frame = try? context.state.references.resolve(reference, in: context.model)
