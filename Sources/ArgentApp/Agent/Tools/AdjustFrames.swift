@@ -336,14 +336,14 @@ private struct BatchFrameAdjustment {
                               range: ClosedRange<Float>, group: String) throws -> Float? {
         if let value = absolute[key]?.editNumber { return Float(value) }
         guard let delta = offset[key]?.editNumber else { return nil }
-        let value = Double(current) + delta
-        guard (Double(range.lowerBound)...Double(range.upperBound)).contains(value) else {
+        let value = Float(Double(current) + delta)
+        guard range.contains(value) else {
             throw AgentFrameEditRefusal(code: .outOfRange, fields: [
                 "field": .string("arguments.\(group)_offset.\(key)"),
                 "minimum": .number(Double(range.lowerBound)), "maximum": .number(Double(range.upperBound)),
             ])
         }
-        return Float(value)
+        return value
     }
 }
 

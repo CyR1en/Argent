@@ -681,7 +681,7 @@ extension RollModel {
     }
 
     @discardableResult
-    func writeFrameEdits(_ writes: [FrameEditWrite], onSave: [URL: (ManualSaveOutcome) -> Void] = [:]) -> [PasteUndoState] {
+    func writeFrameEdits(_ writes: [FrameEditWrite], onSave: [URL: (ManualSaveOutcome) -> Void]? = nil) -> [PasteUndoState] {
         var states: [PasteUndoState] = [], masksBefore: [URL: [Mask]] = [:], own = overrides
         for write in writes {
             let frame = write.frame
@@ -691,13 +691,15 @@ extension RollModel {
             manualErrors[frame.url] = nil
             own[frame.url] = write.own.isEmpty ? nil : write.own
         }
-        let choicesSaved = writeOverrides(own, onSave: onSave)
         let written = writes.map(\.frame)
+        let scope = onSave.map { AgentChoiceSaves.Scope(frames: Set(written.map(\.url)), callbacks: $0) }
+        let choicesSaved = writeOverrides(own, agentSaveScope: scope)
         holdingSkyModel(for: written) {
             for frame in written { smartMasksRestored(for: frame, before: masksBefore[frame.url] ?? []) }
         }
-        for frame in written { savePasted(frame, choicesSaved: choicesSaved, onSave: onSave[frame.url]) }
+        for frame in written { savePasted(frame, choicesSaved: choicesSaved, onSave: onSave?[frame.url]) }
         if let shown = shownFrame, written.contains(where: { $0.url == shown.url }) {
+            if !hasManualAdjustments(shown) { isComparingAuto = false }
             let kept = MaskEditor.kept(maskEditor.selection, in: masks(for: shown))
             if kept != maskEditor.selection { maskEditor.selection = kept }
         }

@@ -698,7 +698,8 @@ extension RollModel {
             if gestures[frame.url] != nil { manualGestures[frame.url] = undoState(for: frame) }
             own[frame.url] = state.own
         }
-        let choicesSaved = writeOverrides(own)
+        let scope = preserveGestures ? AgentChoiceSaves.Scope(frames: Set(frames.map(\.1.url)), callbacks: [:]) : nil
+        let choicesSaved = writeOverrides(own, agentSaveScope: scope)
         if reveal, let frame = frames.first?.1 {
             selection = frame.id
             openFrame()
@@ -712,22 +713,22 @@ extension RollModel {
             savePasted(frame, choicesSaved: choicesSaved)
             if let gesture = gestures[frame.url] { resumeBatchUndoGesture(gesture, for: frame) }
         }
+        if preserveGestures, let shown = shownFrame, masksBefore[shown.url] != nil, !hasManualAdjustments(shown) {
+            isComparingAuto = false
+        }
         if developPhase == .done { developPhase = .idle }
     }
 
     /// Every frame's own Rated at and Lab balance at once, as a paste and its Undo give them: one write, so the roll's choices are
     /// saved once (`settingsChanged`), not once a frame. Whether that saved them.
-    func writeOverrides(_ own: [URL: FrameControls], onSave: [URL: (ManualSaveOutcome) -> Void] = [:]) -> Bool {
+    func writeOverrides(_ own: [URL: FrameControls], agentSaveScope: AgentChoiceSaves.Scope? = nil) -> Bool {
         guard own != overrides else { return false }
         let saves = roll != nil && !isScanning && manualRestoreTask == nil
-        if onSave.isEmpty {
-            overrides = own
-        } else {
-            let receipts = agentChoiceSaveCallbacks
-            receipts.callbacks = onSave
-            defer { receipts.callbacks = [:] }
-            overrides = own
-        }
+        let agentSaves = agentChoiceSaves
+        let previous = agentSaves.scope
+        agentSaves.scope = agentSaveScope
+        defer { agentSaves.scope = previous }
+        overrides = own
         return saves
     }
 
@@ -764,9 +765,9 @@ extension RollModel {
         guard (!isScanning || finishingRestore), manualRestoreTask == nil, let roll else { return }
         // Save roll choices through frames that already need a recipe. A first save on an
         // untouched copy of a missing raw can overwrite the missing raw's journal.
-        let callbacks = agentChoiceSaveCallbacks.callbacks
-        for frame in roll.frames {
-            if savesWithChoices(frame.url) { saveManualFrame(frame, onSave: callbacks[frame.url]) }
+        let scope = agentChoiceSaves.scope
+        for frame in roll.frames where scope?.frames.contains(frame.url) ?? true {
+            if savesWithChoices(frame.url) { saveManualFrame(frame, onSave: scope?.callbacks[frame.url]) }
             else { recordAgentFrameChange(for: frame) }
         }
     }

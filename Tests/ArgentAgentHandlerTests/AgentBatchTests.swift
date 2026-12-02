@@ -279,6 +279,76 @@ struct AgentBatchTests {
         try await model.flushManualSaves()
     }
 
+    @Test func lookBatchDoesNotSaveACancelledGradientOnASkippedFrame() async throws {
+        let fixture = try await BatchEditFixture.open()
+        defer { fixture.remove() }
+        let held = fixture.frames[0], target = fixture.frames[1]
+        try await fixture.openInspector(on: held)
+        let references = try [held, target].map(fixture.reference)
+        let shape = MaskShape.linear(.init(full: .init(x: 0.3, y: 0.3), zero: .init(x: 0.6, y: 0.6)))
+        try #require(fixture.model.beginDrawnShape(shape, tool: .linear, operation: nil, for: held) != nil)
+        #expect(fixture.model.masks(for: held).count == 1)
+        let grain = fixture.model.output.grain == .natural ? "off" : "natural"
+        let result = try await fixture.adjust(references, ["look": .object(["grain": .string(grain)])])
+        let outcomes = try fixture.outcomes(result)
+        #expect(outcomes[0]["code"] == .string("frame_busy"))
+        #expect(outcomes[1]["save"] == .string("saved"))
+        await fixture.model.manualSaveTasks[held.url]?.value
+        fixture.model.cancelManualGesture(for: held)
+        try await fixture.model.flushManualSaves()
+        #expect(fixture.model.manualEdits[held.url] == nil)
+        let reopened = try await BatchEditFixture.openModel(fixture.fixture)
+        #expect(reopened.masks(for: held).isEmpty)
+    }
+
+    @Test func undoOfAnOffScreenFirstPinKeepsTheHeldSlider() async throws {
+        let fixture = try await BatchEditFixture.open()
+        defer { fixture.remove() }
+        let frame = fixture.frames[1]
+        let result = try await fixture.adjust([fixture.reference(frame)], ["light": .object(["exposure": .integer(1)])])
+        #expect(try fixture.outcomes(result).first?["outcome"] == .string("applied"))
+        try await fixture.openInspector(on: frame)
+        #expect(fixture.model.visibleAutomatic[frame.url] == nil)
+        fixture.model.beginLightAdjusting(for: frame)
+        fixture.model.moveLight(.light(.contrast), to: 20, for: frame)
+        fixture.manager.undo()
+        #expect(fixture.model.lightAdjusting == frame.url)
+        fixture.manager.beginUndoGrouping()
+        fixture.model.endLightAdjusting(for: frame)
+        fixture.manager.endUndoGrouping()
+        #expect(fixture.model.manualAdjustments(for: frame).exposureEV == 0)
+        #expect(fixture.model.manualAdjustments(for: frame).contrast == 20)
+        try await fixture.model.flushManualSaves()
+        let reopened = try await BatchEditFixture.openModel(fixture.fixture)
+        #expect(reopened.manualAdjustments(for: frame).contrast == 20)
+    }
+
+    @Test func decimalOffsetsReachBothSliderEndpoints() async throws {
+        let fixture = try await BatchEditFixture.open()
+        defer { fixture.remove() }
+        for (index, direction) in [1.0, -1.0].enumerated() {
+            let frame = fixture.frames[index]
+            _ = try await fixture.adjust([fixture.reference(frame)], ["light": .object(["exposure": .number(direction * 4.8)])])
+            let result = try await fixture.adjust([fixture.reference(frame)], ["light_offset": .object(["exposure": .number(direction * 0.2)])])
+            #expect(try fixture.outcomes(result).first?["outcome"] == .string("applied"))
+            #expect(fixture.model.manualAdjustments(for: frame).exposureEV == Float(direction * 5))
+        }
+    }
+
+    @Test func clearingTheLastShownEditEndsCompareToAuto() async throws {
+        let fixture = try await BatchEditFixture.open()
+        defer { fixture.remove() }
+        let frame = fixture.frames[0]
+        try await fixture.openInspector(on: frame)
+        let applied = try await fixture.adjust([fixture.reference(frame)], ["light": .object(["exposure": .number(0.25)])])
+        #expect(try fixture.outcomes(applied).first?["outcome"] == .string("applied"))
+        fixture.model.isComparingAuto = true
+        let reset = try await fixture.adjust([fixture.reference(frame)], ["light": .object(["exposure": .integer(0)])])
+        #expect(try fixture.outcomes(reset).first?["outcome"] == .string("applied"))
+        #expect(fixture.model.manualEdits[frame.url] == nil)
+        #expect(!fixture.model.isComparingAuto)
+    }
+
     @Test func cancellingBatchLeavesThePersonsQueuedPaste() async throws {
         let fixture = try await BatchEditFixture.open()
         defer { fixture.remove() }

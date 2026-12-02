@@ -152,8 +152,13 @@ extension AgentEditTransaction {
 }
 
 @MainActor
-final class AgentChoiceSaveCallbacks {
-    var callbacks: [URL: (ManualSaveOutcome) -> Void] = [:]
+final class AgentChoiceSaves {
+    struct Scope {
+        let frames: Set<URL>
+        let callbacks: [URL: (ManualSaveOutcome) -> Void]
+    }
+
+    var scope: Scope?
 }
 
 extension RollModel {
@@ -168,8 +173,19 @@ extension RollModel {
         let start = gesture.start.edit?.adjustments ?? .identity
         if gesture.lightHeld {
             beginLightAdjusting(for: frame)
-            for slider in ManualAdjustments.Slider.allCases where start.value(for: slider) != gesture.live.value(for: slider) {
-                moveLight(slider, to: gesture.live.value(for: slider), for: frame)
+            let moved = ManualAdjustments.Slider.allCases.filter { start.value(for: $0) != gesture.live.value(for: $0) }
+            guard !moved.isEmpty else { return }
+            if manualEdits[frame.url] == nil, var edit = gesture.edit,
+               let raw = manualReadySources[frame.url], raw.source == SourceStamp.of(frame.url), raw.sha256 == edit.baseline.sourceSHA256 {
+                // An off-screen first edit may have no visible Auto print to repin the person's live gesture.
+                var values = manualAdjustments(for: frame)
+                for slider in moved {
+                    if let next = try? values.setting(slider, to: gesture.live.value(for: slider)) { values = next }
+                }
+                edit.adjustments = values
+                manualEdits[frame.url] = edit
+            } else {
+                for slider in moved { moveLight(slider, to: gesture.live.value(for: slider), for: frame) }
             }
             return
         }
@@ -199,8 +215,8 @@ extension RollModel {
 }
 
 extension RollModel {
-    var agentChoiceSaveCallbacks: AgentChoiceSaveCallbacks {
-        agentEdits.part(AgentChoiceSaveCallbacks.self, make: AgentChoiceSaveCallbacks.init)
+    var agentChoiceSaves: AgentChoiceSaves {
+        agentEdits.part(AgentChoiceSaves.self, make: AgentChoiceSaves.init)
     }
 
     func agentFrameEdit(for frame: Frame, values: ManualAdjustments, own: FrameControls) throws -> FrameEditWrite {
