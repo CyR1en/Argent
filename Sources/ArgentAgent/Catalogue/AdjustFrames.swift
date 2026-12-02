@@ -5,23 +5,48 @@ extension AgentCatalogue {
         "adjust_frames", stage: .one,
         description: "Set Light and Presence on the frame open on the roll page. Take its reference and revision from status. Send only the values to change. Exposure is in EV. Other values use the inspector's scale. Changes form one Undo step in Argent.",
         readOnly: false,
-        inputSchema: ToolSchema(
-            ["type": .string("object"), "additionalProperties": .bool(false), "minProperties": .integer(2)],
-            properties: [
-                "reference": adjustmentField(adjustmentReference, required: false),
-                "references": batchField(adjustmentReferences),
-                "light_offset": batchField(adjustmentControls(lightLimits, required: false, offset: true)),
-                "presence_offset": batchField(adjustmentControls(presenceLimits, required: false, offset: true)),
-                "curves": batchField(adjustmentCurves),
-                "lens": batchField(adjustmentLens),
-                "look": batchField(adjustmentLook),
-                "light": adjustmentField(adjustmentControls(lightLimits, required: false), required: false),
-                "presence": adjustmentField(adjustmentControls(presenceLimits, required: false), required: false),
-            ]
-        ),
-        outputSchema: ToolSchema(alternatives: ["oneOf": [adjustmentResult(applied: false), adjustmentResult(applied: true), batchAdjustmentResult]]),
-        example: adjustmentExample
+        inputSchema: ToolSchema(adjustmentInputKeywords, properties: singleAdjustmentFields),
+        outputSchema: ToolSchema(alternatives: ["oneOf": [adjustmentResult(applied: false), adjustmentResult(applied: true)]]),
+        example: adjustmentExample, laterForms: [batchAdjustFrames]
     )
+
+    private static let batchAdjustFrames: ToolDescriptor = {
+        let batchFields = [
+            "light_offset": batchField(adjustmentControls(lightLimits, required: false, offset: true)),
+            "presence_offset": batchField(adjustmentControls(presenceLimits, required: false, offset: true)),
+            "curves": batchField(adjustmentCurves),
+            "lens": batchField(adjustmentLens),
+            "look": batchField(adjustmentLook),
+        ]
+        func requires(_ field: String) -> ToolSchema {
+            ToolSchema(["required": .array([.string(field)])])
+        }
+        let single = ToolSchema(requires("reference").keywords, subschemas: [
+            "not": ToolSchema(alternatives: ["anyOf": (["references"] + batchFields.keys.sorted()).map(requires)]),
+        ])
+        let batch = ToolSchema(requires("references").keywords, subschemas: ["not": requires("reference")])
+        var fields = singleAdjustmentFields.merging(batchFields) { _, new in new }
+        fields["reference"] = adjustmentField(adjustmentReference, required: false)
+        fields["references"] = batchField(adjustmentReferences)
+        return ToolDescriptor(
+            "adjust_frames", stage: .two,
+            description: "Set Light, Presence, Curve, Lens, or frame look on up to \(adjustmentBatchLimit) frames in one Undo step. Take references with revisions from list_frames or get_frame. Use offsets only for Light and Presence. Exposure is in EV.",
+            readOnly: false,
+            inputSchema: ToolSchema(adjustmentInputKeywords, properties: fields, alternatives: ["oneOf": [single, batch]]),
+            outputSchema: ToolSchema(alternatives: ["oneOf": [adjustmentResult(applied: false), adjustmentResult(applied: true), batchAdjustmentResult]]),
+            example: batchAdjustmentExample
+        )
+    }()
+
+    private static let adjustmentInputKeywords: AgentObject = [
+        "type": .string("object"), "additionalProperties": .bool(false), "minProperties": .integer(2),
+    ]
+
+    private static let singleAdjustmentFields = [
+        "reference": adjustmentField(adjustmentReference),
+        "light": adjustmentField(adjustmentControls(lightLimits, required: false), required: false),
+        "presence": adjustmentField(adjustmentControls(presenceLimits, required: false), required: false),
+    ]
 
     private static func adjustmentResult(applied: Bool) -> ToolSchema {
         var fields: [String: ToolField] = [
@@ -41,15 +66,16 @@ extension AgentCatalogue {
         return .object(fields)
     }
 
+    private static func exampleReference(revision: String) -> AgentValue {
+        .object([
+            "opening_id": .string("11111111-1111-4111-8111-111111111111"),
+            "frame_id": .string("22222222-2222-4222-8222-222222222222"),
+            "revision": .string(String(repeating: revision, count: 64)),
+        ])
+    }
+
     private static let adjustmentExample: ToolExample = {
-        let opening = AgentValue.string("11111111-1111-4111-8111-111111111111")
-        let frame = AgentValue.string("22222222-2222-4222-8222-222222222222")
-        let before: AgentValue = .object([
-            "opening_id": opening, "frame_id": frame, "revision": .string(String(repeating: "a", count: 64)),
-        ])
-        let after: AgentValue = .object([
-            "opening_id": opening, "frame_id": frame, "revision": .string(String(repeating: "b", count: 64)),
-        ])
+        let before = exampleReference(revision: "a"), after = exampleReference(revision: "b")
         var light = lightLimits.mapValues { _ in AgentValue.integer(0) }
         light["exposure"] = .number(0.75)
         return ToolExample(
@@ -62,6 +88,18 @@ extension AgentCatalogue {
             ]
         )
     }()
+
+    private static let batchAdjustmentExample = ToolExample(
+        arguments: ["references": .array([exampleReference(revision: "a")]),
+                    "light_offset": .object(["exposure": .number(0.75)])],
+        result: [
+            "step_id": .string("33333333-3333-4333-8333-333333333333"),
+            "outcomes": .array([.object([
+                "reference": exampleReference(revision: "b"), "outcome": .string("applied"),
+                "save": .string("saved"), "published": .bool(true),
+            ])]),
+        ]
+    )
 
     private static let adjustmentID = ToolSchema(["type": .string("string"), "format": .string("uuid")])
     private static let adjustmentReference = ToolSchema.object([
@@ -87,7 +125,7 @@ extension AgentCatalogue {
     }
 
     package static func batchAdjustmentInputError(_ arguments: AgentObject, stage: AgentStage) -> AgentToolResult? {
-        MCPValidation.validate(.object(arguments), against: adjustFrames.inputSchema.json(at: stage))?.result
+        MCPValidation.validate(.object(arguments), against: batchAdjustFrames.inputSchema.json(at: stage))?.result
     }
 
     private static let adjustmentReferences = ToolSchema([
