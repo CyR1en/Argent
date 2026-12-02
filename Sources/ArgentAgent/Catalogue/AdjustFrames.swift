@@ -11,19 +11,49 @@ extension AgentCatalogue {
                 "presence": adjustmentField(adjustmentControls(presenceLimits, required: false), required: false),
             ]
         ),
-        outputSchema: .object([
-            "outcome": adjustmentField(adjustmentChoice(["applied", "unchanged"])),
+        outputSchema: ToolSchema(alternatives: ["oneOf": [adjustmentResult(applied: false), adjustmentResult(applied: true)]]),
+        example: adjustmentExample
+    )
+
+    private static func adjustmentResult(applied: Bool) -> ToolSchema {
+        var fields: [String: ToolField] = [
+            "outcome": adjustmentField(adjustmentChoice([applied ? "applied" : "unchanged"])),
             "reference": adjustmentField(adjustmentReference),
             "light": adjustmentField(adjustmentControls(lightLimits, required: true)),
             "presence": adjustmentField(adjustmentControls(presenceLimits, required: true)),
-            "step_id": adjustmentField(adjustmentID, required: false),
-            "save": adjustmentField(adjustmentChoice(["saving", "saved", "save_failed"]), required: false),
-            "published": adjustmentField(ToolSchema(alternatives: ["anyOf": [
+        ]
+        if applied {
+            fields["step_id"] = adjustmentField(adjustmentID)
+            fields["save"] = adjustmentField(adjustmentChoice(["saving", "saved", "save_failed"]))
+            fields["published"] = adjustmentField(ToolSchema(alternatives: ["anyOf": [
                 ToolSchema(["type": .string("boolean")]),
                 ToolSchema(["type": .string("null")]),
-            ]]), required: false),
+            ]]))
+        }
+        return .object(fields)
+    }
+
+    private static let adjustmentExample: ToolExample = {
+        let opening = AgentValue.string("11111111-1111-4111-8111-111111111111")
+        let frame = AgentValue.string("22222222-2222-4222-8222-222222222222")
+        let before: AgentValue = .object([
+            "opening_id": opening, "frame_id": frame, "revision": .string(String(repeating: "a", count: 64)),
         ])
-    )
+        let after: AgentValue = .object([
+            "opening_id": opening, "frame_id": frame, "revision": .string(String(repeating: "b", count: 64)),
+        ])
+        var light = lightLimits.mapValues { _ in AgentValue.integer(0) }
+        light["exposure"] = .number(0.75)
+        return ToolExample(
+            arguments: ["reference": before, "light": .object(["exposure": .number(0.75)])],
+            result: [
+                "outcome": .string("applied"), "reference": after, "light": .object(light),
+                "presence": .object(presenceLimits.mapValues { _ in .integer(0) }),
+                "step_id": .string("33333333-3333-4333-8333-333333333333"),
+                "save": .string("saved"), "published": .bool(true),
+            ]
+        )
+    }()
 
     private static let adjustmentID = ToolSchema(["type": .string("string"), "format": .string("uuid")])
     private static let adjustmentReference = ToolSchema.object([
