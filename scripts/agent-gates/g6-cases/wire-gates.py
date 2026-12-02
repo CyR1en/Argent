@@ -204,7 +204,7 @@ class Bridge:
 
 
 TOOL_ERRORS = {
-    "not_built", "agents_off", "app_unreachable", "internal_error", "bridge_outdated", "waiting_for_person", "not_allowed",
+    "agents_off", "app_unreachable", "internal_error", "bridge_outdated", "waiting_for_person", "not_allowed",
     "no_roll", "roll_changed", "invalid_arguments", "out_of_range", "too_large",
     "unknown_reference", "edit_changed", "not_ready", "timed_out", "source_unavailable",
     "frame_busy", "app_busy", "developing", "no_frame_open", "frame_not_open",
@@ -262,7 +262,7 @@ def check_tool_error(fields):
     return code
 
 
-def tool_reply(response, era):
+def decode_tool_reply(response, era):
     require(isinstance(response, dict) and set(response) == {"jsonrpc", "id", "result"}
             and response["jsonrpc"] == "2.0" and wire_id(response["id"]), "unexpected tool response envelope")
     result = response["result"]
@@ -304,8 +304,12 @@ def tool_reply(response, era):
         raise GateFailure("invalid JSON in tool result text") from error
     if is_error:
         require(not images, "tool error contains an image")
-        return fields, [], check_tool_error(fields)
-    return fields, images, None
+    return fields, images, is_error
+
+
+def tool_reply(response, era):
+    fields, images, is_error = decode_tool_reply(response, era)
+    return fields, images, check_tool_error(fields) if is_error else None
 
 
 def check_jpeg(image, forbidden, evidence):
@@ -567,8 +571,12 @@ def g6(args, executable):
 
             for tool in tools:
                 if tool in missing:
-                    fields, images, code = tool_reply(bridge.call(tool), era)
-                    require(code == "not_built", f"{era} {tool} has no G6 cases and returned {code or 'a result'}")
+                    fields, images, is_error = decode_tool_reply(bridge.call(tool), era)
+                    if not is_error or fields.get("code") != "not_built":
+                        reported = check_tool_error(fields) if is_error else "a result"
+                        raise GateFailure(f"{era} {tool} has no G6 cases and returned {reported}")
+                    require(fields.keys() == {"code", "next"} and type(fields["next"]) is str
+                            and fields["next"].strip(), f"{era} {tool} has invalid not_built stub fields")
                     check_content(fields, images, tool)
                     unbuilt.add(tool)
                     print(f"UNBUILT {era} {tool} returned not_built")
@@ -593,7 +601,8 @@ def g6(args, executable):
                         check_case_success(fields, suite, case)
                     require(len(images) == case["pictures"], f"{tool}/{case['name']} returned the wrong image count")
                     check_content(fields, images, label)
-                    print(f"PASS {era} {tool}/{case['name']}")
+                    if args.allow_unbuilt:
+                        print(f"PASS {era} {tool}/{case['name']}")
         for line in bridge.wire_path.read_text().splitlines():
             scan_wire_reply(json.loads(line), forbidden)
         scan_result(bridge.stderr_path.read_text(), forbidden)
@@ -660,7 +669,7 @@ def main():
         message = "PASS status probe (partial G6)" if args.status_probe else f"PASS {args.gate}"
         if unbuilt:
             receipt.update(partial=True, unbuilt_tools=unbuilt)
-            message = f"PASS g6 (partial, unbuilt tools: {', '.join(unbuilt)})"
+            message = f"PARTIAL g6 (unbuilt tools: {', '.join(unbuilt)})"
         (args.evidence / f"{args.gate}.log").write_text(message + "\n")
         print(message)
         receipt["exit_status"] = 0

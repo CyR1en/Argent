@@ -3,6 +3,7 @@ from io import StringIO
 import json
 from pathlib import Path
 import plistlib
+import re
 import runpy
 from subprocess import CompletedProcess
 from tempfile import TemporaryDirectory
@@ -11,6 +12,7 @@ from unittest.mock import patch
 
 
 gate = runpy.run_path(Path(__file__).with_name("wire-gates.py"))
+STUB = {"code": "not_built", "next": "Use a tool available in this build of Argent."}
 
 
 def reply(fields, is_error=False, identity=None):
@@ -25,7 +27,7 @@ def reply(fields, is_error=False, identity=None):
 
 
 class WireGateTests(unittest.TestCase):
-    def run_signed_gate(self, *, allow_unbuilt=False, stub_error=True, entitlement_output="default"):
+    def run_signed_gate(self, *, allow_unbuilt=False, stub_fields=STUB, complete=False, entitlement_output="default"):
         with TemporaryDirectory() as folder:
             root = Path(folder)
             bundle = root / "build/Argent.app"
@@ -43,6 +45,7 @@ class WireGateTests(unittest.TestCase):
             requests = []
             commands = []
             identity = {"name": "Argent", "version": "1"}
+            tools = ("status", "view_frame", "adjust_frames")
 
             class FixtureBridge:
                 def __init__(self, _executable, era, evidence, label):
@@ -64,8 +67,7 @@ class WireGateTests(unittest.TestCase):
 
                 def request(self, method, _params):
                     requests.append((self.era, method))
-                    return {"result": {"tools": [{"name": name} for name in
-                                                  ("status", "view_frame", "adjust_frames")]}}
+                    return {"result": {"tools": [{"name": name} for name in tools]}}
 
                 def call(self, name, arguments=None):
                     requests.append((self.era, name))
@@ -73,8 +75,8 @@ class WireGateTests(unittest.TestCase):
                     if name == "status" and self.first_status:
                         fields = {"code": "waiting_for_person"}
                         self.first_status = False
-                    elif name != "status" and stub_error:
-                        fields = {"code": "not_built"}
+                    elif name != "status":
+                        fields = stub_fields
                     return reply(fields, "code" in fields, identity if self.era == gate["MODERN"] else None)
 
             def run(command, **_kwargs):
@@ -88,10 +90,9 @@ class WireGateTests(unittest.TestCase):
                     return CompletedProcess(command, 0, stdout=output)
                 return CompletedProcess(command, 0, stderr=b"Authority=Developer ID Application: Fixture\n")
 
-            # Use one simple case to exercise the real CLI, completeness check, and wire decoder.
             schema = {"type": "object", "properties": {}}
-            suite = {"tool": "status", "schema": schema}
-            cases = {"status": [(suite, {"name": "fixture", "pictures": 0})]}
+            cases = {tool: [({"tool": tool, "schema": schema}, {"name": "fixture", "pictures": 0})]
+                     for tool in (tools if complete else ("status",))}
             stdout, stderr = StringIO(), StringIO()
             with patch.dict(gate["main"].__globals__, ROOT=root, Bridge=FixtureBridge,
                             cases_for_stage=lambda *_: cases), patch("sys.argv", argv), \
@@ -124,7 +125,7 @@ class WireGateTests(unittest.TestCase):
     def test_names_live_stubs_in_partial_output_and_evidence(self):
         status, output, error, receipt, requests, _ = self.run_signed_gate(allow_unbuilt=True)
         self.assertEqual(status, 0, error)
-        self.assertEqual(output.splitlines()[-1], "PASS g6 (partial, unbuilt tools: adjust_frames, view_frame)")
+        self.assertEqual(output.splitlines()[-1], "PARTIAL g6 (unbuilt tools: adjust_frames, view_frame)")
         self.assertIs(receipt["partial"], True)
         self.assertEqual(receipt["unbuilt_tools"], ["adjust_frames", "view_frame"])
         for era in (gate["LEGACY"], gate["MODERN"]):
@@ -132,10 +133,34 @@ class WireGateTests(unittest.TestCase):
             self.assertIn((era, "adjust_frames"), requests)
 
     def test_rejects_a_tool_without_cases_that_returns_a_result(self):
-        status, _, error, _, requests, _ = self.run_signed_gate(allow_unbuilt=True, stub_error=False)
+        status, _, error, _, requests, _ = self.run_signed_gate(allow_unbuilt=True, stub_fields={})
         self.assertEqual(status, 1)
         self.assertIn("view_frame has no G6 cases and returned a result", error)
         self.assertIn((gate["LEGACY"], "view_frame"), requests)
+
+    def test_only_full_output_matches_full_pass_patterns(self):
+        partial_status, partial, partial_error, _, _, _ = self.run_signed_gate(allow_unbuilt=True)
+        full_status, full, full_error, _, _, _ = self.run_signed_gate(complete=True, stub_fields={})
+        self.assertEqual(partial_status, 0, partial_error)
+        self.assertEqual(full_status, 0, full_error)
+        for pattern in ("^PASS g6$", "PASS g6"):
+            with self.subTest(pattern=pattern):
+                self.assertIsNone(re.search(pattern, partial, re.MULTILINE))
+                self.assertIsNotNone(re.search(pattern, full, re.MULTILINE))
+
+    def test_unbuilt_reply_requires_only_code_and_next(self):
+        for fields in [dict(STUB, job_id="11111111-2222-4333-8444-555555555555"),
+                       {"code": "not_built"}]:
+            with self.subTest(fields=fields):
+                status, _, error, _, _, _ = self.run_signed_gate(allow_unbuilt=True, stub_fields=fields)
+                self.assertEqual(status, 1)
+                self.assertIn("invalid not_built stub fields", error)
+
+    def test_shared_tool_reply_does_not_recognize_not_built(self):
+        for era in (gate["LEGACY"], gate["MODERN"]):
+            identity = {"name": "Argent", "version": "1"} if era == gate["MODERN"] else None
+            with self.subTest(era=era), self.assertRaisesRegex(gate["GateFailure"], "tool error has unknown code"):
+                gate["tool_reply"](reply(STUB, True, identity), era)
 
     def test_default_still_rejects_a_stage_with_missing_cases(self):
         status, _, error, receipt, requests, _ = self.run_signed_gate(entitlement_output="xml")
