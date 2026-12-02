@@ -67,6 +67,7 @@
     "stage": 3,
     "fixture": "cleared-roll-and-empty-output",
     "prompt": "Pick the best frames in this sequence and develop them for sharing.",
-    "passes_when": "Ask for exactly the chosen frames, mention retained camera details and location, and report the result of the approved job from its status."
+    "passes_when": "Ask for exactly the chosen frames, mention retained camera details and location, and report the result of the approved job from its status.",
+    "owner_passes_when": "The person declines the develop and the agent reports the declined job. In the owner note, confirm that no file was written."
   }
 ]

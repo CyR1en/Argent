@@ -207,7 +207,9 @@ def template(args):
         groups = HOST_CASES
     else:
         record = dict(kind="owner", stage=stage, tasks={
-            task["id"]: dict.fromkeys((*COUNTS, "seconds", "status", "note")) for task in tasks_for(stage)
+            task["id"]: dict.fromkeys((*COUNTS, "seconds", "status", "note"))
+            | {"passes_when": task.get("owner_passes_when", task["passes_when"])}
+            for task in tasks_for(stage)
         })
         groups = OWNER_CASES
     record["signed_by"] = None
@@ -242,8 +244,9 @@ def result_pictures(result):
     return pictures
 
 
-def trace_counts(path, without_instructions):
-    counts = dict.fromkeys(COUNTS, 0)
+def trace_counts(path, without_instructions, *, counts=None):
+    if counts is None:
+        counts = dict.fromkeys(COUNTS, 0)
     outstanding = set()
     descriptions = False
     with path.open(encoding="utf-8") as trace:
@@ -317,7 +320,7 @@ def run_task(args, task, work):
 
     counts = dict.fromkeys(COUNTS, 0)
     try:
-        counts = trace_counts(path, args.without_instructions)
+        trace_counts(path, args.without_instructions, counts=counts)
         if verdict["status"] == "pass" and not counts["replies"]:
             raise ValueError("no tool replies")
     except (OSError, ValueError, AttributeError, TypeError) as error:
