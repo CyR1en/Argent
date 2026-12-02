@@ -4,24 +4,41 @@ import SwiftUI
 struct AgentQuestionLayer: View {
     @Environment(AgentState.self) private var state: AgentState?
     @Environment(RollModel.self) private var model
+    @Environment(\.controlActiveState) private var activeState
     @State private var announced: AgentConsentRequest?
-    @State private var panelRevision = 0
+    @State private var attentionRequested: AgentConsentRequest?
+    @State private var availabilityRevision = 0
 
     private let knock = AgentKnock.shared
+
+    static func watchPresentation(in model: RollModel, changed: (Bool) -> Void) async {
+        var previous: Bool?
+        while !Task.isCancelled {
+            let available = model.canPresentAgentDevelop
+            if available != previous {
+                previous = available
+                changed(available)
+            }
+            do { try await Task.sleep(for: .milliseconds(100)) }
+            catch { return }
+        }
+    }
 
     private struct Presentation: Equatable {
         let head: UUID?
         let consent: AgentConsentRequest?
+        let windowIsKey: Bool
     }
 
     var body: some View {
-        let _ = panelRevision
+        let _ = availabilityRevision
         let question = state?.questions.first
         let enabled = state?.isEnabled == true
         let waitingForConsent = if case .consent = question { true } else { false }
         let hasOffer = knock.offer == .pending || knock.offer == .shown
         let hasPresentation = waitingForConsent || hasOffer
         let ready = hasPresentation && model.canPresentAgentDevelop
+        let waitingForTurn = hasPresentation && !ready
         let consent = AgentConsentRequest.next(in: state, canPresent: ready)
         let canOffer = ready && !enabled && question == nil
 
@@ -51,30 +68,39 @@ struct AgentQuestionLayer: View {
         .onChange(of: canOffer, initial: true) { _, ready in
             knock.showIfReady(ready, in: model)
         }
-        .onChange(of: Presentation(head: question?.id, consent: consent), initial: true) { _, presentation in
+        .onChange(of: Presentation(head: question?.id, consent: consent, windowIsKey: activeState == .key),
+                  initial: true) { _, presentation in
             if let announced, announced.connection != presentation.head {
                 self.announced = nil
                 model.announce("Agent connection request ended")
             }
-            announce(presentation.consent)
+            announce(presentation.consent, windowIsKey: presentation.windowIsKey)
         }
-        // A native panel can close without changing RollModel.
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEndSheetNotification)) { _ in
-            if hasPresentation { panelRevision += 1 }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)
-            .receive(on: DispatchQueue.main)) { _ in
-            if hasPresentation { panelRevision += 1 }
+        // Native panels and some editing gestures can end without invalidating the view.
+        .task(id: waitingForTurn) {
+            guard waitingForTurn else { return }
+            await Self.watchPresentation(in: model) { available in
+                if available { availabilityRevision += 1 }
+            }
         }
     }
 
-    private func announce(_ consent: AgentConsentRequest?) {
+    private func announce(_ consent: AgentConsentRequest?, windowIsKey: Bool) {
         guard let consent, consent != announced, let host = state?.connections[consent.connection],
-              let roll = model.roll else { return }
+              let roll = model.roll, let app = NSApp else { return }
+        guard app.isActive, windowIsKey, let window = app.keyWindow else {
+            if !app.isActive, attentionRequested != consent {
+                attentionRequested = consent
+                app.requestUserAttention(.informationalRequest)
+            }
+            return
+        }
         announced = consent
-        if let app = NSApp, !app.isActive { app.requestUserAttention(.informationalRequest) }
         let name = AgentResultBuilder.singleLine(roll.name, maximum: 120)
-        model.announce("\(host.displayName) asks to work on \(name)")
+        NSAccessibility.post(element: window, notification: .announcementRequested, userInfo: [
+            .announcement: "\(host.displayName) asks to work on \(name)",
+            .priority: NSAccessibilityPriorityLevel.medium.rawValue,
+        ])
     }
 
     private func respond(_ answer: AgentConsentAnswer, to consent: AgentConsentRequest, host: AgentConnection) {
