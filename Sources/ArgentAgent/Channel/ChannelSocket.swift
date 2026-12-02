@@ -39,16 +39,19 @@ public final class ChannelListener: Sendable {
     public let path: String
     private let descriptor: SocketDescriptor
     private let identity: SocketIdentity
+    private let wakeup: ListenerWakeup
     private let acceptQueue = DispatchQueue(label: "argent.channel.accept")
     private let closed = Mutex(false)
 
     public init(path: String = ChannelSocket.path(), log: (String) -> Void = { _ in }) throws {
         let address = try UnixAddress(path)
+        let wakeup = try ListenerWakeup()
         let (fd, identity) = try withDirectoryLock(for: path) {
             try removeStaleSocket(path, address: address)
             let fd = try makeSocket()
             var ownedSocket: SocketIdentity?
             do {
+                try setNonblocking(fd, true)
                 try address.bind(fd)
                 let identity = try SocketIdentity(at: path)
                 ownedSocket = identity
@@ -63,6 +66,7 @@ public final class ChannelListener: Sendable {
         }
         self.path = path
         self.identity = identity
+        self.wakeup = wakeup
         descriptor = SocketDescriptor(fd)
         log("channel ready path_bytes=\(path.utf8.count)")
     }
@@ -74,6 +78,7 @@ public final class ChannelListener: Sendable {
             guard !closed else { return }
             closed = true
             try? withDirectoryLock(for: path) { identity.unlinkIfCurrent(path) }
+            wakeup.signal()
             descriptor.close()
         }
     }
@@ -82,27 +87,71 @@ public final class ChannelListener: Sendable {
         try await withTaskCancellationHandler {
             try await perform(on: acceptQueue) {
                 try self.descriptor.withDuplicate { listener in
-                    var fd: Int32
-                    repeat { fd = Darwin.accept(listener, nil, nil) } while fd < 0 && errno == EINTR
-                    guard fd >= 0 else {
-                        let error = systemError("accept")
-                        if self.closed.withLock({ $0 }) { throw ChannelSocketError.closed }
-                        throw error
-                    }
-                    do {
-                        guard !self.closed.withLock({ $0 }) else { throw ChannelSocketError.closed }
-                        try setCloseOnExec(fd)
-                        try checkPeer(fd)
-                        return try ChannelConnection(fd)
-                    } catch {
-                        Darwin.close(fd)
-                        throw error
+                    while true {
+                        try self.wakeup.wait(for: listener)
+                        let fd = Darwin.accept(listener, nil, nil)
+                        if fd < 0 && (errno == EINTR || errno == EAGAIN) { continue }
+                        guard fd >= 0 else {
+                            let error = systemError("accept")
+                            if self.closed.withLock({ $0 }) { throw ChannelSocketError.closed }
+                            throw error
+                        }
+                        do {
+                            guard !self.closed.withLock({ $0 }) else { throw ChannelSocketError.closed }
+                            try setCloseOnExec(fd)
+                            try setNonblocking(fd, false)
+                            try checkPeer(fd)
+                            return try ChannelConnection(fd)
+                        } catch {
+                            Darwin.close(fd)
+                            throw error
+                        }
                     }
                 }
             }
         } onCancel: {
             self.close()
         }
+    }
+}
+
+private final class ListenerWakeup: Sendable {
+    private let readEnd: Int32
+    private let writeEnd: Int32
+
+    init() throws {
+        var ends: [Int32] = [-1, -1]
+        guard pipe(&ends) == 0 else { throw systemError("pipe") }
+        do {
+            try setCloseOnExec(ends[0])
+            try setCloseOnExec(ends[1])
+        } catch {
+            ends.forEach { Darwin.close($0) }
+            throw error
+        }
+        readEnd = ends[0]
+        writeEnd = ends[1]
+    }
+
+    deinit {
+        Darwin.close(readEnd)
+        Darwin.close(writeEnd)
+    }
+
+    // Darwin can leave accept blocked after shutdown on a listening Unix socket.
+    func signal() {
+        var byte: UInt8 = 1
+        while Darwin.write(writeEnd, &byte, 1) < 0 && errno == EINTR {}
+    }
+
+    func wait(for listener: Int32) throws {
+        var events = [pollfd(fd: listener, events: Int16(POLLIN), revents: 0),
+                      pollfd(fd: readEnd, events: Int16(POLLIN), revents: 0)]
+        let count = nfds_t(events.count)
+        var ready: Int32
+        repeat { ready = poll(&events, count, -1) } while ready < 0 && errno == EINTR
+        guard ready > 0 else { throw systemError("poll") }
+        if events[1].revents != 0 { throw ChannelSocketError.closed }
     }
 }
 
@@ -310,7 +359,7 @@ private func removeStaleSocket(_ path: String, address: UnixAddress) throws {
     }
     let probe = try makeSocket()
     defer { Darwin.close(probe) }
-    guard fcntl(probe, F_SETFL, O_NONBLOCK) == 0 else { throw systemError("fcntl") }
+    try setNonblocking(probe, true)
     do {
         try address.connect(probe)
     } catch ChannelSocketError.system(_, ECONNREFUSED) {
@@ -334,6 +383,13 @@ private func makeSocket() throws -> Int32 {
 
 private func setCloseOnExec(_ fd: Int32) throws {
     guard fcntl(fd, F_SETFD, FD_CLOEXEC) == 0 else { throw systemError("fcntl") }
+}
+
+private func setNonblocking(_ fd: Int32, _ enabled: Bool) throws {
+    let flags = fcntl(fd, F_GETFL)
+    guard flags >= 0, fcntl(fd, F_SETFL, enabled ? flags | O_NONBLOCK : flags & ~O_NONBLOCK) == 0 else {
+        throw systemError("fcntl")
+    }
 }
 
 private func checkPeer(_ fd: Int32) throws {
