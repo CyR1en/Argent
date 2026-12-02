@@ -132,9 +132,11 @@ struct AgentMaskEdit {
         let captureGeometry: (@MainActor () async throws -> Void)?
         if needsGeometry {
             captureGeometry = {
+                try Task.checkCancellation()
                 guard let frame = target, let picture = await model.films?.lensFile(for: frame)?.picture else {
                     throw AgentCode.notReady
                 }
+                try Task.checkCancellation()
                 let native = picture.extent
                 extent = frame.info.isPortrait ? MaskPoint(x: native.y, y: native.x) : native
             }
@@ -148,7 +150,7 @@ struct AgentMaskEdit {
                     guard reference.openingID == context.openingID else { throw AgentCode.rollChanged }
                     let frame = try context.state.references.resolve(reference, in: model, forWrite: true)
                     guard !model.agentFrameHasGesture(frame) else { throw AgentCode.frameBusy }
-                    if !model.isRestoringManual { try validateTarget(frame, in: model) }
+                    try validateTarget(frame, in: model)
                     target = frame
                 }, prepare: captureGeometry,
                 plan: { frame in
@@ -288,7 +290,7 @@ extension RollModel {
         }))
     }
 
-    func agentMaskRecord(_ mask: Mask, name: String, for frame: Frame) -> AgentValue {
+    func agentMaskRecord(_ mask: Mask, name: String, for frame: Frame, stage: AgentStage = .three) -> AgentValue {
         let run = smartMasks.run(.init(frame: frame.url, mask: mask.id))
         let damaged = maskSeedDamage[frame.url] ?? []
         func missing(_ raster: RasterRef) -> Bool { damaged.contains(raster.id) || !maskSeedStore.contains(raster.id) }
@@ -316,15 +318,19 @@ extension RollModel {
                             "invert": .bool(component.invert), "state": .string(state)])
         }
         let state = ["pending", "failed", "empty", "unavailable"].first(where: states.contains) ?? "ready"
-        return .object([
+        let summary: AgentObject = [
             "id": .string(mask.id.uuidString), "name": AgentResultBuilder.label(name), "enabled": .bool(mask.isEnabled),
-            "state": .string(state), "amount": .number(Double(min(mask.amount * 100, 200))),
+            "state": .string(state),
+        ]
+        guard stage >= .three else { return .object(summary) }
+        return .object(summary.merging([
+            "amount": .number(Double(min(mask.amount * 100, 200))),
             "light": .object(AgentObject(uniqueKeysWithValues: ManualAdjustments.Control.allCases.map {
                 ($0.rawValue, .number(Double(mask.adjustments.value(for: $0))))
             })),
             "balance": .object(["warmth": .number(Double(mask.balance.warmth)), "magenta": .number(Double(mask.balance.magenta))]),
             "components": .array(components),
-        ])
+        ]) { _, detail in detail })
     }
 }
 

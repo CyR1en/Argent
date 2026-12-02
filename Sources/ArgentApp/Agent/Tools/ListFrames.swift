@@ -111,7 +111,7 @@ private func frameListItem(_ frame: Frame, reference: AgentFrameReference, previ
     let edit = AgentReferences.committedEdit(for: frame, in: model)
     let hasIssue = !header.available || model.measurementFailures[frame.url] != nil || model.manualSaveFailures[frame.url] != nil
         || model.maskSeedUnsaved.contains(frame.url) || model.unavailableStockReason(for: frame) != nil
-        || model.manualIssue(for: frame) != nil
+        || model.manualIssue(for: frame) != nil || edit.map(hasUnfinishedMaskForDevelop) == true
     return [
         "reference": reference.value,
         "name": AgentResultBuilder.label(frame.name),
@@ -129,6 +129,13 @@ private func frameListItem(_ frame: Frame, reference: AgentFrameReference, previ
         "has_develop_receipt": .bool(model.manualRecipes[frame.url]?.develops.isEmpty == false),
         "has_issue": .bool(hasIssue),
     ]
+}
+
+private func hasUnfinishedMaskForDevelop(_ edit: ManualEdit) -> Bool {
+    guard edit.adjustments.masks.masks.contains(where: { !$0.pendingSmart.isEmpty }),
+          let manual = try? ManualRenderSettings(adjustments: edit.adjustments, referenceStops: edit.baseline.aim.level,
+                                                version: edit.curveVersion) else { return false }
+    return !MaskSeeds.needs(manual).pending.isEmpty
 }
 
 private func frameReadNumber(_ value: Double?, includingZero: Bool = false) -> AgentValue {

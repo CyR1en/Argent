@@ -54,12 +54,8 @@ extension AgentToolHandler {
             })),
             "lens": frameReadLens(adjustments.lens),
             "masks": .array(adjustments.masks.masks.map { mask in
-                .object([
-                    "id": .string(mask.id.uuidString),
-                    "name": AgentResultBuilder.label(edit?.maskNotes.names[mask.id.uuidString] ?? "Mask"),
-                    "enabled": .bool(mask.isEnabled),
-                    "state": .string(frameReadMaskState(mask, for: frame, model: model)),
-                ])
+                model.agentMaskRecord(mask, name: edit?.maskNotes.names[mask.id.uuidString] ?? "Mask",
+                                      for: frame, stage: context.stage)
             }),
             "can_adjust": .bool(model.agentBusyReason == nil && !model.agentFrameHasGesture(frame) && model.canAdjust(frame)),
         ])
@@ -130,30 +126,4 @@ private func frameReadLens(_ lens: LensSettings) -> AgentValue {
     fields["distortion_enabled"] = .bool(lens.distortion.isOn)
     fields["has_removals"] = .bool(!lens.removals.isEmpty)
     return .object(fields)
-}
-
-@MainActor
-private func frameReadMaskState(_ mask: Mask, for frame: Frame, model: RollModel) -> String {
-    if let run = model.smartMasks.run(.init(frame: frame.url, mask: mask.id)) {
-        switch run.state {
-        case .working: return "pending"
-        case .empty: return "empty"
-        case .failed: return "failed"
-        case .updateFoundNothing: break
-        }
-    }
-    if !mask.pendingSmart.isEmpty { return "pending" }
-    let damaged = model.maskSeedDamage[frame.url] ?? []
-    let store = model.maskSeedStore
-    return mask.components.contains { component in
-        switch component.shape {
-        case .smart(let selection):
-            return selection.raster.map { damaged.contains($0.id) || !store.contains($0.id) } ?? true
-        case .brush(let paint):
-            return paint.strokes.contains {
-                $0.measured.map { damaged.contains($0.raster.id) || !store.contains($0.raster.id) } ?? false
-            }
-        case .linear, .radial: return false
-        }
-    } ? "unavailable" : "ready"
 }
