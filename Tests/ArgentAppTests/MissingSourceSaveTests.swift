@@ -190,7 +190,7 @@ import Testing
     }
 
     @Test(arguments: [false, true])
-    func rollChoicesStayInTheSessionWithoutASurvivingRecipe(refreshFirst: Bool) async throws {
+    func rollChoicesSurviveReopeningWithoutASurvivingRecipe(refreshFirst: Bool) async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             let model = fixture.model(), gate = MeasurementGate()
             let unreadableSidecar = RecipeStore.besideRaw(fixture.raw(1))
@@ -202,7 +202,6 @@ import Testing
             let removed = frames[0], survivor = frames[2]
             let survivorSidecar = RecipeStore.besideRaw(survivor.url)
             let files = FileManager.default
-            let defaults = model.controls
 
             model.controls.labBalance = .cool
             try await model.flushManualSaves()
@@ -225,7 +224,7 @@ import Testing
 
             await model.open(fixture.roll)
             if let restore = model.manualRestoreTask { await restore.value }
-            #expect(model.controls == defaults)
+            #expect(model.controls == RollControls(ratedAt: .oneStopOver, labBalance: .warm))
             #expect(model.roll?.frames.contains(removed) == false)
         }
     }
