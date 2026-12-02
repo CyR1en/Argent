@@ -244,6 +244,7 @@ final class AgentService {
         peer.calls[call.id] = request
         request.task = Task { [weak self] in
             defer {
+                request.checkRelease = nil
                 if peer.calls[call.id] === request { peer.calls[call.id] = nil }
                 request.progress?.cancel()
             }
