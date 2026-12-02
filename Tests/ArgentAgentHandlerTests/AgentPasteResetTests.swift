@@ -251,7 +251,11 @@ struct AgentPasteResetTests {
             call.cancel()
         }
         try await waitForPreparation(hold, of: target)
-        while !admitted { await Task.yield() }
+        let admissionDeadline = ContinuousClock.now + .seconds(2)
+        while !admitted && ContinuousClock.now < admissionDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(admitted)
         call.cancel()
         await #expect(throws: CancellationError.self) { try await call.value }
         #expect(fixture.model.manualEdits[target.url] == nil)
