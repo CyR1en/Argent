@@ -196,6 +196,30 @@ struct AgentRollViewTests {
         fixture.release = nil
     }
 
+    @Test func waitsForEverySourceToSettleBeforeRenderingAPage() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.remove() }
+        let frame = fixture.frames[1]
+        let old = try fixture.reference(frame)
+        try Data("Replacement fixture".utf8).write(to: frame.url, options: .atomic)
+        let page = ["page_size": AgentValue.integer(2)]
+        let pending = try await fixture.run("view_roll", page) { _, _ in
+            Issue.record("Rendering began while a source was unsettled")
+            throw AgentCode.internalError
+        }
+        #expect(pending.code == .notReady && pending.pictures.isEmpty)
+        #expect(pending.fields["reason"] == .string("raw_settling"))
+        #expect(try AgentFrameReference(#require(pending.fields["reference"])).frameID == old.frameID)
+
+        // The replacement must settle on disk so the shared digest store can keep its revision.
+        try await Task.sleep(for: .milliseconds(2100))
+        let ready = try await fixture.run("view_roll", page)
+        let tiles = try photoMap(ready, key: "tiles")
+        let current = try AgentFrameReference(#require(tiles[1]["reference"]))
+        #expect(current == (try fixture.reference(frame)))
+        #expect(current.revision != nil && current.revision != old.revision)
+    }
+
     @Test func reportsASupersededEditAndRefusesUncachedDevelopAndOversizedReplies() async throws {
         let fixture = try await Fixture()
         defer { fixture.remove() }
@@ -319,6 +343,7 @@ struct AgentRollViewTests {
                     let name = String(format: "DSC%05d.ARW", index + 1)
                     try FileManager.default.copyItem(at: source, to: folder.appendingPathComponent(name))
                 }
+                if raw != nil { try await Task.sleep(for: .milliseconds(2100)) }
                 if extraStocks {
                     for index in 1...2 { try Self.addStock(index, to: files.stocks) }
                 }
@@ -329,7 +354,7 @@ struct AgentRollViewTests {
                 frames = try #require(model.roll?.frames)
                 for frame in frames {
                     let verified = try SourceDigests.read(frame.url)
-                    model.manualReadySources[frame.url] = verified
+                    if raw == nil { model.manualReadySources[frame.url] = verified }
                     if measured {
                         let analysis = ExposureAnalysis(meanStops: 0.2, validWeight: 1)
                         model.record(FrameMeasurement(analysis: analysis, source: verified.source), for: frame)

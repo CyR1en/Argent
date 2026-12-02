@@ -86,7 +86,6 @@ enum AgentRollView {
         let target: Target
         let reference: AgentFrameReference
         let source: SourceStamp?
-        let revision: AgentFrameLook.Revision?
         let aim: PrintAim
         let measured: Bool
         let request: OffWindowPreviews.Request?
@@ -109,23 +108,17 @@ enum AgentRollView {
 
     private struct RenderedTile {
         let tile: Tile
-        let reference: AgentFrameReference
-        let verified: SourceDigests.Verified?
         let sample: AgentSheetComposer.Sample?
         let issue: AgentCode?
 
         @MainActor func fields(in context: AgentToolContext, withStock: Bool, stockChanged: Bool) -> AgentValue {
             let model = context.model
-            let revision = if let verified {
-                AgentFrameLook.Revision(frame: tile.target.frame, model: model).digest(verified)
-            } else {
-                context.state.references.revision(of: tile.target.frame, in: model)
-            }
-            let changed = stockChanged || revision != reference.revision || model.printAim(for: tile.target.frame) != tile.aim
+            let revision = context.state.references.revision(of: tile.target.frame, in: model)
+            let changed = stockChanged || revision != tile.reference.revision || model.printAim(for: tile.target.frame) != tile.aim
                 || model.isMeasured(tile.target.frame) != tile.measured
             var fields: AgentObject = [
                 "id": .string(tile.id),
-                "reference": reference.value,
+                "reference": tile.reference.value,
                 "picture": sample.flatMap { _ in tile.picture }.map { .string($0.rawValue) } ?? .null,
                 "frame_changed": .bool(changed),
                 "pixel_size": sample?.size ?? .null,
@@ -141,11 +134,12 @@ enum AgentRollView {
     }
 
     static func refusal(_ code: AgentCode, field: String? = nil, limit: Int? = nil,
-                        reference: AgentFrameReference? = nil) -> AgentToolResult {
+                        reference: AgentFrameReference? = nil, rawSettling: Bool = false) -> AgentToolResult {
         var fields = AgentResultBuilder.error(code, busy: code == .developing ? .developing : nil).fields
         fields["field"] = field.map(AgentValue.string)
         fields["limit"] = limit.map { .integer(Int64($0)) }
         fields["reference"] = reference?.value
+        if rawSettling { fields["reason"] = .string("raw_settling") }
         return AgentToolResult(fields: fields, code: code)
     }
 
@@ -170,16 +164,55 @@ enum AgentRollView {
         let model = context.model
         guard let films = model.films else { return refusal(.notReady) }
         let stockVersion = model.stockVersion
-        var ids: Set<String> = []
-        var tiles: [Tile] = []
-        for (index, target) in targets.enumerated() {
-            guard let reference = context.state.references.reference(for: target.frame, in: model),
+        let references = context.state.references
+        let inputs = try targets.map { target -> (Target, AgentFrameReference, SourceStamp?) in
+            guard let reference = references.reference(for: target.frame, in: model),
                   reference.openingID == context.openingID else { throw AgentCode.rollChanged }
-            let id = kind == .comparison ? ["A", "B", "C", "D"][index] : shortID(reference, used: &ids)
+            let source: SourceStamp?
+            do throws(AgentCode) {
+                let frame = try references.resolve(reference, in: model)
+                source = SourceStamp.of(frame.url)
+            } catch .sourceUnavailable where target.look.allowsFallback {
+                source = nil
+            }
+            return (target, reference, source)
+        }
+
+        for (target, reference, stamp) in inputs where reference.revision == nil {
+            guard let stamp else { continue }
             do {
-                tiles.append(try makeTile(target, reference: reference, id: id, side: kind.side, context: context))
+                try Task.checkCancellation()
+                try checkAccess(context)
+                try checkRenderInputs(films, stockVersion: stockVersion, context: context)
+                let frame = try references.resolve(reference, in: model)
+                let raw = try await AgentFrameLook.verify(frame.url, deadline: context.deadline)
+                try checkAccess(context)
+                guard raw.source == stamp, SourceStamp.of(target.frame.url) == stamp
+                else { throw AgentCode.sourceUnavailable }
+                guard let settled = references.reference(for: frame, in: model), settled.openingID == context.openingID
+                else { throw AgentCode.rollChanged }
+                guard settled.revision != nil else { return refusal(.notReady, reference: reference, rawSettling: true) }
             } catch let code as AgentCode {
                 return refusal(code, reference: reference)
+            }
+        }
+
+        // All settings are taken together after any missing digests have settled.
+        try checkRenderInputs(films, stockVersion: stockVersion, context: context)
+        var ids: Set<String> = []
+        var tiles: [Tile] = []
+        for (index, (target, initial, stamp)) in inputs.enumerated() {
+            guard let reference = references.reference(for: target.frame, in: model),
+                  reference.openingID == context.openingID else { throw AgentCode.rollChanged }
+            if let stamp {
+                guard SourceStamp.of(target.frame.url) == stamp else { return refusal(.sourceUnavailable, reference: initial) }
+                guard reference.revision != nil else { return refusal(.notReady, reference: initial, rawSettling: true) }
+            }
+            let id = kind == .comparison ? ["A", "B", "C", "D"][index] : shortID(reference, used: &ids)
+            do throws(AgentCode) {
+                tiles.append(try makeTile(target, reference: reference, source: stamp, id: id, side: kind.side, model: model))
+            } catch {
+                return refusal(error, reference: reference)
             }
         }
 
@@ -228,19 +261,11 @@ enum AgentRollView {
         return key
     }
 
-    private static func makeTile(_ target: Target, reference: AgentFrameReference, id: String, side: Int,
-                                 context: AgentToolContext) throws -> Tile {
-        let model = context.model
+    private static func makeTile(_ target: Target, reference: AgentFrameReference, source: SourceStamp?, id: String,
+                                 side: Int, model: RollModel) throws(AgentCode) -> Tile {
         let frame = target.frame
         let measured = model.isMeasured(frame)
         let aim = model.printAim(for: frame)
-        let source: SourceStamp?
-        do {
-            _ = try context.state.references.resolve(reference, in: model)
-            source = SourceStamp.of(frame.url)
-        } catch AgentCode.sourceUnavailable where target.look.allowsFallback {
-            source = nil
-        }
 
         var stock: StockChoice?
         var starting: String?
@@ -284,8 +309,7 @@ enum AgentRollView {
             issue = .sourceUnavailable
         }
         if request == nil, !target.look.allowsFallback { throw issue ?? .internalError }
-        let revision = request != nil && reference.revision == nil ? AgentFrameLook.Revision(frame: frame, model: model) : nil
-        return Tile(id: id, target: target, reference: reference, source: source, revision: revision, aim: aim,
+        return Tile(id: id, target: target, reference: reference, source: source, aim: aim,
                     measured: measured, request: request, picture: picture, stock: stock, startingPoint: starting, issue: issue)
     }
 
@@ -301,16 +325,7 @@ enum AgentRollView {
                 try checkAccess(context)
                 guard rendered.source == source, SourceStamp.of(frame.url) == source else { throw AgentCode.sourceUnavailable }
                 let sample = try await composer.add(rendered, at: index, label: tile.label(picture: tile.picture))
-                var reference = tile.reference
-                var verified: SourceDigests.Verified?
-                if let revision = tile.revision {
-                    let raw = try await AgentFrameLook.verify(frame.url, deadline: context.deadline)
-                    guard raw.source == source else { throw AgentCode.sourceUnavailable }
-                    reference.revision = revision.digest(raw)
-                    guard reference.revision != nil else { throw AgentCode.internalError }
-                    verified = raw
-                }
-                return RenderedTile(tile: tile, reference: reference, verified: verified, sample: sample, issue: issue)
+                return RenderedTile(tile: tile, sample: sample, issue: issue)
             } catch let failure as OffWindowPreviews.Failure {
                 let code = AgentFrameLook.renderFailure(failure)
                 guard tile.target.look.allowsFallback, code == .previewUnavailable else { throw code }
@@ -318,7 +333,7 @@ enum AgentRollView {
             }
         }
         await composer.addPlaceholder(at: index, label: tile.label(picture: nil))
-        return RenderedTile(tile: tile, reference: tile.reference, verified: nil, sample: nil, issue: issue)
+        return RenderedTile(tile: tile, sample: nil, issue: issue)
     }
 
     private static func checkAccess(_ context: AgentToolContext) throws(AgentCode) {
