@@ -86,6 +86,54 @@ struct AgentServiceTests {
         await service.stop()
     }
 
+    @Test(arguments: AgentStage.allCases)
+    func restoreRefusesSavedStateBeforeAnyHandlerWork(stage: AgentStage) async throws {
+        let fixture = try AgentFixtureRoll.make()
+        defer { try? fixture.remove() }
+        let model = agentFixtureModel(fixture)
+        await model.open(fixture.roll)
+        await model.manualRestoreTask?.value
+        let container = try agentTestContainer()
+        defer { try? FileManager.default.removeItem(at: container) }
+        let service = AgentService(container: container)
+        service.start(for: model)
+        try service.setEnabled(true)
+        let connection = service.state.connect(hostName: "restore fixture")
+        let status = AgentCall(tool: "status")
+        #expect(await service.dispatch(status, from: connection)?.code == .waitingForPerson)
+        let opening = try #require(service.state.openingID)
+        try #require(service.allow(connection, opening: opening, changeEdits: true, seePreviews: true))
+
+        let exceptions = ["status", "list_stocks", "list_presets"]
+        let tools = AgentCatalogue.tools(at: stage).filter { $0.stage == stage && !exceptions.contains($0.name) }
+        for tool in tools {
+            let call = AgentCall(tool: tool.name)
+            let fields = tool.example?.result ?? [:]
+            var runs = 0
+            let implemented = AgentToolHandler(tool.name) { _, _ in
+                runs += 1
+                return AgentToolResult(fields: fields)
+            }
+            model.isRestoringManual = true
+            let refused = try #require(await service.dispatch(call, from: connection, stage: stage, handler: implemented))
+            #expect(refused.code == .notReady, Comment(rawValue: tool.name))
+            #expect(refused.fields == ["next": .string("The roll is still opening. Call status until busy clears, then send the same call again.")])
+            #expect(refused.pictures.isEmpty)
+            #expect(runs == 0)
+            let stub = AgentToolHandler(tool.name)
+            #expect(await service.dispatch(call, from: connection, stage: stage, handler: stub)?.code == .notBuilt)
+
+            let retry = Task { await service.dispatch(call, from: connection, stage: stage, handler: implemented) }
+            model.isRestoringManual = false
+            let completed = try #require(await retry.value)
+            #expect(completed.code == nil, Comment(rawValue: tool.name))
+            #expect(completed.fields == fields)
+            #expect(completed.pictures.isEmpty)
+            #expect(runs == 1)
+        }
+        await service.stop()
+    }
+
     @Test func openingIsBusyBeforeTheScanCanBegin() async throws {
         let fixture = try AgentFixtureRoll.make()
         defer { try? fixture.remove() }
