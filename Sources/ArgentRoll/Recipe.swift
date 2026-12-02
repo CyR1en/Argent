@@ -183,7 +183,7 @@ public struct OutputSettings: Sendable, Equatable, Hashable, Codable {
 public struct Recipe: Sendable, Equatable, Codable {
     public static let fileExtension = "argent"
     public static let formatName = "camera.argent.recipe"
-    public static let currentVersion = 15
+    public static let currentVersion = 20
     /// Develops kept in the record, newest last.
     public static let keptDevelops = 20
 
@@ -233,6 +233,10 @@ public struct Recipe: Sendable, Equatable, Codable {
         public var autoPresence: AutoPresence?
         public var monochromeFilter: MonochromeFilter?
         public var paperGrade: PaperGrade?
+        package var localPrintCast: LocalPrintCast? = nil
+        package var sceneInputStops: Float? = nil
+        package var commonPrintDetail: CommonPrintDetail? = nil
+        package var materialPrint: MaterialPrint? = nil
 
         public init(ratedAt: Float?, labBalance: [Float], printExposure: Float, grain: String,
                     halation: String, halationAmount: Float? = nil, grainSeed: UInt32? = nil, sharpen: String? = nil,
@@ -262,6 +266,10 @@ public struct Recipe: Sendable, Equatable, Codable {
                       sharpen: settings.sharpen ? "on" : nil, manual: settings.manual, tone: settings.tone,
                       autoPresence: settings.autoPresence,
                       monochromeFilter: settings.monochromeFilter, paperGrade: settings.paperGrade)
+            localPrintCast = settings.localPrintCast
+            sceneInputStops = settings.sceneInputStops
+            commonPrintDetail = settings.commonPrintDetail
+            materialPrint = settings.materialPrint
         }
 
         public static func == (lhs: Render, rhs: Render) -> Bool {
@@ -273,6 +281,10 @@ public struct Recipe: Sendable, Equatable, Codable {
                 && (lhs.autoPresence ?? .identity) == (rhs.autoPresence ?? .identity)
                 && (lhs.monochromeFilter ?? MonochromeFilter.none) == (rhs.monochromeFilter ?? MonochromeFilter.none)
                 && (lhs.paperGrade ?? .normal) == (rhs.paperGrade ?? .normal)
+                && lhs.localPrintCast == rhs.localPrintCast
+                && lhs.sceneInputStops == rhs.sceneInputStops
+                && lhs.commonPrintDetail == rhs.commonPrintDetail
+                && lhs.materialPrint == rhs.materialPrint
         }
 
         /// The render as a develop receipt keeps it (`Recipe.encoded()`).
@@ -283,7 +295,7 @@ public struct Recipe: Sendable, Equatable, Codable {
         }
 
         public var settings: DevelopSettings {
-            DevelopSettings(ratedAt: ratedAt,
+            var settings = DevelopSettings(ratedAt: ratedAt,
                             labBalance: labBalance.count == 3 ? SIMD3(labBalance[0], labBalance[1], labBalance[2]) : .zero,
                             printExposure: printExposure,
                             grain: OutputSettings.Grain(rawValue: grain)?.amount ?? 0, grainSeed: grainSeed ?? 0,
@@ -291,6 +303,11 @@ public struct Recipe: Sendable, Equatable, Codable {
                             manual: manual ?? .identity, tone: tone ?? .identity,
                             autoPresence: autoPresence ?? .identity,
                             monochromeFilter: monochromeFilter ?? .none, paperGrade: paperGrade ?? .normal)
+            settings.localPrintCast = localPrintCast
+            settings.sceneInputStops = sceneInputStops
+            settings.commonPrintDetail = commonPrintDetail
+            settings.materialPrint = materialPrint
+            return settings
         }
     }
 
@@ -326,6 +343,8 @@ public struct Recipe: Sendable, Equatable, Codable {
         /// another revision is made again. Absent for a develop made before decisions were settled,
         /// which still matches.
         public var autoRevision: String? = nil
+        /// The verified scene relationships from this export's settled revision.
+        public var sceneRepeats: [SceneRepeatReceipt]? = nil
         /// The raw the frame was developed from, and its version then; absent for a develop made
         /// before they were recorded.
         public var rawFile: String? = nil
@@ -422,15 +441,30 @@ public struct Recipe: Sendable, Equatable, Codable {
                             grain: OutputSettings.Grain = .off, halation: Int = OutputSettings.defaultHalation,
                             sharpen: Bool = false, previous: Recipe? = nil,
                             manual: ManualEdit? = nil, editRevision: UInt64? = nil, editLineage: String? = nil,
-                            heldManual: ManualEdit? = nil) throws -> Recipe {
-        let aim = aim ?? AutoPrint.aim(analysis)
+                            heldManual: ManualEdit? = nil, sourceSHA256: String? = nil,
+                            decoderVersion: String? = nil) throws -> Recipe {
+        var aim = aim ?? AutoPrint.aim(analysis)
+        var own = own
+        var matchedSHA256: String?
+        if let match = own.sceneColorMatch {
+            let sha256 = try sourceSHA256 ?? SourceDigests.shared.digest(of: frame.url).sha256
+            if match.rawSHA256 == sha256 {
+                matchedSHA256 = sha256
+                aim = own.matchingSceneColor(aim, stock: stock, digest: stockDigest, roll: roll,
+                    decoderVersion: decoderVersion ?? DecoderChoice.of(frame.url).decoderVersion, sha256: sha256)
+            } else {
+                own.sceneColorMatch = nil
+            }
+        }
         let settings = try DevelopmentResolver.resolve(stock: stock, stockDigest: stockDigest,
             controls: own.applied(to: roll), aim: aim, manual: manual, grain: (own.grain ?? grain).amount,
             halation: OutputSettings.halationAmount(own.halation ?? halation), grainSeed: frame.grainSeed, sharpen: sharpen)
-        return Recipe(frame: frame, byteCount: byteCount, stock: stock, stockDigest: stockDigest, roll: roll,
+        var recipe = Recipe(frame: frame, byteCount: byteCount, stock: stock, stockDigest: stockDigest, roll: roll,
                       own: own, rollStock: rollStock, analysis: analysis, aim: aim, grain: grain, halation: halation,
                       sharpen: sharpen, previous: previous,
                       manual: manual, editRevision: editRevision, editLineage: editLineage, heldManual: heldManual, resolved: settings)
+        if let matchedSHA256 { recipe.raw.sha256 = matchedSHA256 }
+        return recipe
     }
 
     /// The recipe without what it knows of its raw's content, for a raw that is no longer the
@@ -443,6 +477,7 @@ public struct Recipe: Sendable, Equatable, Codable {
         recipe.editRevision = nil
         recipe.editLineage = nil
         recipe.editDate = nil
+        recipe.frame.sceneColorMatch = nil
         return recipe
     }
 
@@ -591,7 +626,12 @@ public struct Recipe: Sendable, Equatable, Codable {
         guard version >= requiredVersion || (version == 1 && requiredVersion == 2) else {
             let version15Reason = requiresAutoPresenceVersion ? "Automatic Presence requires recipe version 15"
                 : "monochrome controls require recipe version 15"
-            throw ReadFailure.invalid(requiredVersion == 15 ? version15Reason
+            throw ReadFailure.invalid(requiredVersion == 20 ? "material print requires recipe version 20"
+                                      : requiredVersion == 19 ? "common print gamut protection requires recipe version 19"
+                                      : requiredVersion == 18 ? "common print requires recipe version 18"
+                                      : requiredVersion == 17 ? "a local print cast requires recipe version 17"
+                                      : requiredVersion == 16 ? "a selected scene-color match requires recipe version 16"
+                                      : requiredVersion == 15 ? version15Reason
                                       : requiredVersion == 14 ? "a Halation amount requires recipe version 14"
                                       : requiredVersion == 13 ? "a frame's own stock or grain requires recipe version 13"
                                       : requiredVersion == 12 ? "a removal requires recipe version 12"
@@ -605,6 +645,9 @@ public struct Recipe: Sendable, Equatable, Codable {
                                       : requiredVersion == 4 ? "an Original starting point requires recipe version 4"
                                       : "curve refinements require recipe version 3")
         }
+        if let match = frame.sceneColorMatch, !match.isValid || match.rawSHA256 != raw.sha256 {
+            throw ReadFailure.invalid("invalid selected scene-color match")
+        }
         // Halation inside the control's range: a frame's own, and every amount a render records, which is that range over 100.
         let range = OutputSettings.halationRange
         let amounts = ([render] + develops.map(\.render) + [manual, heldManual].compactMap { $0?.baseline.baseRender })
@@ -617,6 +660,10 @@ public struct Recipe: Sendable, Equatable, Codable {
             render.labBalance.count == 3 && render.labBalance.allSatisfy(\.isFinite)
                 && render.printExposure.isFinite && (render.ratedAt.map { $0.isFinite && $0 > 0 } ?? true)
                 && (render.autoPresence.map { $0.referenceStops.isFinite && (-32...32).contains($0.referenceStops) } ?? true)
+                && (render.localPrintCast?.isValid ?? true)
+                && (render.sceneInputStops.map(CommonPrint.validStops) ?? true)
+                && (render.commonPrintDetail?.isValid ?? true)
+                && (render.materialPrint == nil || render.commonPrintDetail != nil)
         }
         guard valid(render), develops.allSatisfy({ valid($0.render) }) else { throw ReadFailure.invalid("non-finite render values") }
         // Only a receipt may hold a digest: what the frame renders now keeps its masks in full.
@@ -652,8 +699,15 @@ public struct Recipe: Sendable, Equatable, Codable {
     /// amount written out as 1 is the stock's own, and requires nothing.
     public var requiredVersion: Int {
         let renders = versionedRenders
-        if requiresAutoPresenceVersion { return 15 }
         let controls = [roll, manual?.baseline.controls, heldManual?.baseline.controls].compactMap { $0 }
+        if frame.labBalance == .autoMaterialPrint || controls.contains(where: { $0.labBalance == .autoMaterialPrint })
+            || renders.contains(where: { $0.materialPrint != nil }) { return 20 }
+        if renders.contains(where: { $0.commonPrintDetail != nil }) { return 19 }
+        if frame.labBalance == .autoCommonPrint || controls.contains(where: { $0.labBalance == .autoCommonPrint })
+            || renders.contains(where: { $0.sceneInputStops != nil }) { return 18 }
+        if renders.contains(where: { $0.localPrintCast != nil }) { return 17 }
+        if frame.sceneColorMatch != nil { return 16 }
+        if requiresAutoPresenceVersion { return 15 }
         if frame.monochromeFilter != nil || frame.paperGrade != nil
             || controls.contains(where: { $0.monochromeFilter != nil || $0.paperGrade != nil })
             || renders.contains(where: { $0.monochromeFilter != nil || $0.paperGrade != nil }) { return 15 }
@@ -985,6 +1039,7 @@ public struct RestoredRoll: Sendable, Equatable {
     /// Pin the choices an arriving frame had followed in its source roll, alongside its own choices.
     private static func arrivingControls(of recipe: Recipe) -> FrameControls {
         var own = recipe.frame
+        own.sceneColorMatch = nil
         own.stock = own.stock ?? recipe.stock.id
         own.ratedAt = own.ratedAt ?? recipe.roll.ratedAt
         own.labBalance = own.labBalance ?? recipe.roll.labBalance

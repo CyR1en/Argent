@@ -181,6 +181,8 @@ struct MenuState: Equatable {
     /// frame and one that is not.
     var canCopyAdjustments = false
     var canPasteAdjustments = false
+    var canMatchSceneColor = false
+    var canClearSceneColorMatch = false
     /// Paste Only's parts that can be pasted on the frame; the submenu itself follows `canPasteAdjustments`.
     var pasteOnlyParts: AdjustmentParts = []
     /// The batch paste on the frames the sheet shows, whose title follows the filter (`RollModel.pasteToShownTitle`).
@@ -262,8 +264,12 @@ struct ArgentCommands: Commands {
         }
     }
 
-    @ViewBuilder private var labBalanceItems: some View {
-        ForEach(RollControls.LabBalance.allCases, id: \.self) { balance in
+    @ViewBuilder private func labBalanceItems(frame: Bool) -> some View {
+        let current = frame ? (model.shownFrame.map { model.controls(for: $0).labBalance } ?? model.controls.labBalance)
+            : model.controls.labBalance
+        let fromRoll = !frame || model.controls.labBalance == .autoSceneColor
+        ForEach(RollControls.LabBalance.choices(roll: fromRoll, current: current, commonPrint: !frame && RollModel.offersCommonPrint,
+                                               materialPrint: !frame && RollModel.offersMaterialPrint), id: \.self) { balance in
             Text(balance.title).tag(balance)
         }
     }
@@ -407,7 +413,7 @@ struct ArgentCommands: Commands {
             }
             .disabled(!state.actsOnRoll)
             Picker("Lab Balance", selection: Binding(get: { model.controls.labBalance }, set: { model.controls.labBalance = $0 })) {
-                labBalanceItems
+                labBalanceItems(frame: false)
             }
             .disabled(!state.canSetRollLabBalance)
             // Every frame's and develop's, as in the stock panel, the sheet's dock and the Develop page.
@@ -452,6 +458,10 @@ struct ArgentCommands: Commands {
             .disabled(!state.actsOnRoll || state.isSeveralSelected || (model.shownFrame ?? model.selectedFrame).map(model.canBakeFrameAsStock) != true)
             Button("Look Presets…") { model.showPresetLibrary(for: model.presetTargetFrames) }
                 .disabled(!state.canShowPresetLibrary)
+            Button("Match Scene Color") { model.matchSceneColor(model.selectedFrames) }
+                .disabled(!state.canMatchSceneColor || !state.actsOnFrames)
+            Button("Clear Scene Color Match") { model.clearSceneColorMatch(model.selectedFrames) }
+                .disabled(!state.canClearSceneColorMatch || !state.actsOnFrames)
             Divider()
             // One item whose title follows the frame, on the sheet and in the frame view. Plain F, as the
             // number keys switch stocks: a focused text field takes the key first, and so does the
@@ -473,7 +483,7 @@ struct ArgentCommands: Commands {
             .disabled(state.openFrame == nil || !state.actsOnRoll)
             Picker("Lab Balance", selection: Binding(get: { model.shownFrame.map { model.controls(for: $0).labBalance } ?? model.controls.labBalance },
                                                      set: { value in model.shownFrame.map { model.setLabBalance(value, for: $0) } })) {
-                labBalanceItems
+                labBalanceItems(frame: true)
             }
             .disabled(!state.canSetFrameLabBalance)
             Button("Reset to Current Auto") { model.shownFrame.map { model.resetManualAdjustments(for: $0) } }

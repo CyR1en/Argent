@@ -2,7 +2,7 @@ import ArgentCore
 import Foundation
 
 extension PrintAim: Codable {
-    private enum CodingKeys: String, CodingKey { case level, cast, burn, dodge }
+    private enum CodingKeys: String, CodingKey { case level, cast, burn, dodge, sceneColor, commonPrint }
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -18,6 +18,14 @@ extension PrintAim: Codable {
             throw DecodingError.dataCorruptedError(forKey: .burn, in: values, debugDescription: "Automatic aim's tone step must be finite, zero or more.")
         }
         self.init(level: level, cast: SIMD3(cast[0], cast[1], cast[2]), burn: burn, dodge: dodge)
+        sceneColor = try values.decodeIfPresent(SceneColorFiltration.self, forKey: .sceneColor)
+        if let sceneColor, !sceneColor.isValid {
+            throw DecodingError.dataCorruptedError(forKey: .sceneColor, in: values, debugDescription: "Invalid scene-color filtration.")
+        }
+        commonPrint = try values.decodeIfPresent(CommonPrint.self, forKey: .commonPrint)
+        if let commonPrint, !commonPrint.isValid {
+            throw DecodingError.dataCorruptedError(forKey: .commonPrint, in: values, debugDescription: "Invalid common print.")
+        }
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -26,6 +34,8 @@ extension PrintAim: Codable {
         try values.encode([cast.x, cast.y, cast.z], forKey: .cast)
         if burn != 0 { try values.encode(burn, forKey: .burn) }
         if dodge != 0 { try values.encode(dodge, forKey: .dodge) }
+        try values.encodeIfPresent(sceneColor, forKey: .sceneColor)
+        try values.encodeIfPresent(commonPrint, forKey: .commonPrint)
     }
 }
 
@@ -201,13 +211,13 @@ public enum DevelopmentResolver {
             if baseline.stockID == stock.id && baseline.stockDigest != stockDigest {
                 throw Failure.stockChanged(stock.displayName)
             }
-            if baseline.stockID == stock.id && baseline.stockDigest == stockDigest && baseline.controls == controls {
+            if baseline.stockID == stock.id && baseline.stockDigest == stockDigest && baseline.controls.base == controls.base {
                 settings = baseline.baseRender.settings
             } else {
                 // Keep this registry explicit: future mappings must retain a case for the recorded
                 // version instead of silently remapping an existing edit.
                 switch baseline.resolverVersion {
-                case currentVersion: settings = controls.settings(for: stock, aim: baseline.aim)
+                case currentVersion: settings = controls.settings(for: stock, digest: stockDigest, aim: baseline.aim)
                 case "2026-10-09-1":
                     settings = controls.settings(for: stock, aim: baseline.aim,
                                                  neutralCorrection: NeutralAuto.legacyWhiteBalanceCorrection)
@@ -233,7 +243,7 @@ public enum DevelopmentResolver {
             settings.manual = try ManualRenderSettings(adjustments: edit.adjustments,
                                                        referenceStops: baseline.aim.level, version: edit.curveVersion)
         } else {
-            settings = controls.settings(for: stock, aim: aim)
+            settings = controls.settings(for: stock, digest: stockDigest, aim: aim)
             settings.manual = .identity
             settings.autoPresence = origin == .auto ? NeutralAuto.autoPresence(for: stock, referenceStops: aim.level) : .identity
         }

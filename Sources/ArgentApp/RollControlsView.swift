@@ -290,7 +290,9 @@ struct LabBalanceControl: View {
     }
 
     @ViewBuilder private var items: some View {
-        ForEach(RollControls.LabBalance.allCases, id: \.self) { balance in
+        ForEach(RollControls.LabBalance.choices(roll: frame == nil, current: labBalance.wrappedValue,
+                                               commonPrint: RollModel.offersCommonPrint,
+                                               materialPrint: RollModel.offersMaterialPrint), id: \.self) { balance in
             Text(balance.title).tag(balance)
         }
     }

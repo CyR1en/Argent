@@ -31,12 +31,35 @@ public struct RollControls: Sendable, Equatable, Hashable, Codable {
         /// Auto lab balance: each cluster of the roll is filtered to take out a share of its
         /// cast (`AutoBalance`).
         case auto
+        case autoSceneColor
+        case autoCommonPrint
+        case autoMaterialPrint
         /// The daylight reference: a daylight gray prints gray, and other light keeps its cast.
         case neutral
         case warm
         case cool
 
-        public var title: String { rawValue.prefix(1).uppercased() + rawValue.dropFirst() }
+        public var title: String {
+            if self == .autoSceneColor { return "Auto · Scene Color" }
+            if self == .autoCommonPrint { return "Auto · Common Print" }
+            if self == .autoMaterialPrint { return "Auto · Material Print" }
+            return rawValue.prefix(1).uppercased() + rawValue.dropFirst()
+        }
+
+        package var matchesScenes: Bool { self == .autoSceneColor || usesCommonPrint }
+
+        package var usesCommonPrint: Bool { self == .autoCommonPrint || self == .autoMaterialPrint }
+
+        package var base: Self { matchesScenes ? .auto : self }
+
+        package static func choices(roll: Bool, current: Self, commonPrint: Bool = false, materialPrint: Bool = false) -> [Self] {
+            allCases.filter { choice in
+                if choice == current { return true }
+                if choice == .autoMaterialPrint { return roll && materialPrint }
+                if choice == .autoCommonPrint { return roll && commonPrint }
+                return roll || !choice.matchesScenes
+            }
+        }
 
         /// Print exposure per channel in stops of paper exposure, red, green, blue.
         ///
@@ -50,7 +73,7 @@ public struct RollControls: Sendable, Equatable, Hashable, Codable {
         public var printBalance: SIMD3<Float> {
             let step = Self.stepPaperStops
             switch self {
-            case .auto, .neutral: return .zero
+            case .auto, .autoSceneColor, .autoCommonPrint, .autoMaterialPrint, .neutral: return .zero
             case .warm: return SIMD3(step, 0, -step)
             case .cool: return SIMD3(-step, 0, step)
             }
@@ -96,7 +119,18 @@ public struct RollControls: Sendable, Equatable, Hashable, Codable {
         settings(for: stock, aim: aim, neutralCorrection: NeutralAuto.whiteBalanceCorrection)
     }
 
+    package var base: Self {
+        var controls = self
+        controls.labBalance = labBalance.base
+        return controls
+    }
+
+    func settings(for stock: Stock, digest: String, aim: PrintAim) -> DevelopSettings {
+        settings(for: stock, aim: aim, stockDigest: digest, neutralCorrection: NeutralAuto.whiteBalanceCorrection)
+    }
+
     func settings(for stock: Stock, aim: PrintAim,
+                  stockDigest: String? = nil,
                   neutralCorrection: (SIMD3<Float>) -> SIMD3<Float>) -> DevelopSettings {
         let ratedISO = stock.boxSpeed * exp2(-Float(ratedAt.stops))
         if stock.monochrome != nil {
@@ -107,7 +141,7 @@ public struct RollControls: Sendable, Equatable, Hashable, Codable {
                                    paperGrade: paperGrade ?? .normal)
         }
         let filtration: SIMD3<Float>
-        if labBalance == .auto {
+        if labBalance.base == .auto {
             filtration = NeutralAuto.isNeutral(stock)
                 ? neutralCorrection(aim.cast)
                 : AutoBalance.correction(for: aim.cast)
@@ -115,9 +149,24 @@ public struct RollControls: Sendable, Equatable, Hashable, Codable {
             filtration = .zero
         }
         let exposure = SIMD3<Float>(repeating: Float(ratedAt.stops) + aim.level) + filtration
-        return DevelopSettings(ratedAt: ratedAt == .boxSpeed ? nil : ratedISO,
-                               labBalance: labBalance.printBalance + Self.grayCompensation(stock, exposureStops: exposure),
-                               tone: aim.tone)
+        let balance = labBalance.printBalance + Self.grayCompensation(stock, exposureStops: exposure)
+        let residual = aim.sceneColor.flatMap { residual in
+            labBalance == .autoSceneColor && ratedAt == residual.ratedAt
+                && residual.stockDigest == (stockDigest ?? stock.digest) ? residual : nil
+        }
+        var settings = DevelopSettings(ratedAt: ratedAt == .boxSpeed ? nil : ratedISO,
+                                       labBalance: residual.map { balance + $0.paperStops } ?? balance,
+                                       tone: aim.tone)
+        settings.localPrintCast = residual?.localPrintCast
+        if let common = aim.commonPrint, labBalance.usesCommonPrint, ratedAt == common.rating,
+           common.stockDigest == (stockDigest ?? stock.digest) {
+            settings.commonPrintDetail = CommonPrintDetail(labBalance: settings.labBalance, tone: settings.tone)
+            if labBalance == .autoMaterialPrint { settings.materialPrint = common.material }
+            settings.labBalance = common.labBalance
+            settings.tone = common.tone
+            settings.sceneInputStops = common.inputStops == 0 ? nil : common.inputStops
+        }
+        return settings
     }
 
     /// The render settings for `stock` with the print following `level` alone.
@@ -282,6 +331,8 @@ public struct PrintAim: Sendable, Equatable, Hashable {
     public var cast: SIMD3<Float>
     public var burn: Float
     public var dodge: Float
+    package var sceneColor: SceneColorFiltration?
+    package var commonPrint: CommonPrint?
 
     public init(level: Float = 0, cast: SIMD3<Float> = .zero, burn: Float = 0, dodge: Float = 0) {
         self.level = level
@@ -430,15 +481,18 @@ public struct FrameControls: Sendable, Equatable, Hashable, Codable {
         self.paperGrade = paperGrade
     }
 
+    package var sceneColorMatch: SceneColorSelection?
+
     /// True when the frame follows the roll in every control.
     public var isEmpty: Bool {
         ratedAt == nil && labBalance == nil && stock == nil && grain == nil && halation == nil
-            && monochromeFilter == nil && paperGrade == nil
+            && monochromeFilter == nil && paperGrade == nil && sceneColorMatch == nil
     }
 
     /// Gives the frame its own stock, by id, or follows the roll for `nil` or the roll's stock.
     public mutating func setStock(_ id: String?, roll: String?) {
         stock = id == roll ? nil : id
+        sceneColorMatch = nil
     }
 
     /// Gives the frame its own grain, or follows the roll for `nil` or the roll's grain.
@@ -462,10 +516,19 @@ public struct FrameControls: Sendable, Equatable, Hashable, Codable {
     /// Gives the frame its own Rated at, or follows the roll for `nil` or the roll's value.
     public mutating func setRatedAt(_ value: RollControls.RatedAt?, roll: RollControls) {
         ratedAt = value == roll.ratedAt ? nil : value
+        sceneColorMatch = nil
     }
 
     /// Gives the frame its own Lab balance, or follows the roll for `nil` or the roll's value.
     public mutating func setLabBalance(_ value: RollControls.LabBalance?, roll: RollControls) {
         labBalance = value == roll.labBalance ? nil : value
+        sceneColorMatch = nil
+    }
+
+    package func matchingSceneColor(_ aim: PrintAim, stock: Stock, digest: String, roll: RollControls,
+                                    decoderVersion: String, sha256: String?) -> PrintAim {
+        guard let sceneColorMatch, self.stock == nil, ratedAt == nil, labBalance == nil,
+              SceneColorSelection.compatibleStock(stock) else { return aim }
+        return sceneColorMatch.aim(aim, digest: digest, controls: roll, decoderVersion: decoderVersion, sha256: sha256)
     }
 }

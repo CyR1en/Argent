@@ -23,6 +23,7 @@ import SwiftUI
         return MenuEntry.sections([
             lead(for: frame, on: surface, model: model),
             adjustments(for: frame, on: surface, model: model),
+            model.canClearSceneColorMatch([frame]) ? sceneColor(for: [frame], model: model) : [],
             [reset(for: frame, model: model)],
             files(for: frame, model: model),
             surface == .sheet ? roll(for: [frame], model: model) : [],
@@ -39,12 +40,25 @@ import SwiftUI
         return MenuEntry.sections([
             [flag(for: frames, model: model)],
             adjustments(for: frames, model: model),
+            sceneColor(for: frames, model: model),
             files(for: frames, model: model),
             roll(for: frames, model: model),
         ])
     }
 
     // MARK: Several frames
+
+    static func sceneColor(for frames: [Frame], model: RollModel) -> [MenuEntry] {
+        var entries: [MenuEntry] = []
+        if frames.count > 1 {
+            entries.append(.action("frames.matchSceneColor", "Match Scene Color",
+                                   isEnabled: model.canMatchSceneColor(frames)) { model.matchSceneColor(frames) })
+        }
+        if model.canClearSceneColorMatch(frames) {
+            entries.append(.action("frames.clearSceneColorMatch", "Clear Scene Color Match") { model.clearSceneColorMatch(frames) })
+        }
+        return entries
+    }
 
     /// "Flag 3 Frames", or "Unflag 3 Frames" once every one of them is flagged.
     static func flag(for frames: [Frame], model: RollModel) -> MenuEntry {

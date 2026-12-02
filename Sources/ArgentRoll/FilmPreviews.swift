@@ -4,6 +4,7 @@ import CoreImage
 import Foundation
 import Metal
 import QuartzCore
+import simd
 
 /// Film renders of a roll's frames: at contact-sheet size for the sheet and the stock strip,
 /// and at the frame view's size with the neutral raw beside them.
@@ -130,6 +131,16 @@ public final class FilmPreviews: @unchecked Sendable {
     let decodeQueue = OperationQueue()
     private let renderQueue = OperationQueue()
     private let linear = NSCache<NSString, LinearEntry>()
+    private let sceneColorEvidence: NSCache<NSString, KeptSceneLink> = {
+        let cache = NSCache<NSString, KeptSceneLink>()
+        cache.countLimit = 768
+        return cache
+    }()
+    private let sceneRepeatEvidence: NSCache<NSString, KeptSceneRepeat> = {
+        let cache = NSCache<NSString, KeptSceneRepeat>()
+        cache.countLimit = 768
+        return cache
+    }()
     private let renderedImages: RenderedImageCache
     /// The rendered pictures' budget outside a develop.
     private let renderedBytes: Int
@@ -1301,6 +1312,8 @@ public final class FilmPreviews: @unchecked Sendable {
 
     /// Empties every cache, for a new roll, and rejects work begun for the previous roll.
     public func removeAll() {
+        sceneColorEvidence.removeAllObjects()
+        sceneRepeatEvidence.removeAllObjects()
         refineQueue.cancelAllOperations()
         lensLock.withLock { lenses.removeAll() }
         lock.withLock {
@@ -1875,4 +1888,614 @@ struct RefinedOverlayKey: Hashable {
     var edge: SmartEdge
     var width: Int
     var height: Int
+}
+
+extension FilmPreviews {
+    private struct RegistrationFrame: Sendable {
+        let raster: SceneColorRaster
+        let features: SceneColorFeatures
+        let heads: [SceneRepeat.Head]?
+    }
+
+    private final class KeptSceneLink {
+        let evidence: SceneColorRegistration.Evidence
+        init(_ evidence: SceneColorRegistration.Evidence) { self.evidence = evidence }
+    }
+
+    private final class KeptSceneRepeat {
+        let check: SceneRepeat.Check
+        init(_ check: SceneRepeat.Check) { self.check = check }
+    }
+
+    package struct SceneColorAudit: Encodable, Sendable {
+        package let boundaries: Int
+        package var decodedPreviews = 0
+        package var cachedLinks = 0
+        package var registrationSeconds = 0.0
+        package var printSeconds = 0.0
+        package var proposalSeconds = 0.0
+        package var repeatEligible = 0
+        package var repeatScreened = 0
+        package var cachedRepeats = 0
+        package var sceneRepeats: [SceneRepeatReceipt] = []
+        var links: [Link] = []
+        var groups: [Group] = []
+        var repeatProbes: [RepeatProbe] = []
+
+        struct RepeatProbe: Encodable, Sendable {
+            let a: String
+            let b: String
+            let proposal: SceneRepeat.Proposal
+            let check: SceneRepeat.Check?
+            let outcome: String
+            let fit: MaterialResidual.Audit?
+        }
+
+        struct Link: Encodable, Sendable {
+            let a: String
+            let b: String
+            let evidence: SceneColorRegistration.Evidence?
+        }
+
+        struct Group: Encodable, Sendable {
+            let reference: String
+            let members: [String]
+            var commonCast: SIMD3<Float>?
+            var localPaperStops: [String: SIMD3<Float>] = [:]
+            var trials: [Trial] = []
+            var commonPrints: [String: CommonRecipeEvidence]?
+            var materialPrints: [String: MaterialResidual.Audit]?
+            var status: String
+        }
+
+        struct Trial: Encodable, Sendable {
+            let strength: Float
+            var method: String = "prior-live"
+            var frameProbes: [String: SceneColorPrint.FrameProbe] = [:]
+            var pairProbes: [String: SceneColorPrint.PairProbe] = [:]
+            var status: String
+        }
+    }
+
+    /// Registration is on the fixed-daylight, unwarped sensor view. The preservation
+    /// check uses the ordinary lens-corrected preview, stock renderer and TIFF conversion.
+    package func unattendedSceneColor(_ input: SequenceAims.Input, aims: [URL: PrintAim], stockDigest: String,
+                                      sources: [URL: SourceStamp]) async -> (aims: [URL: PrintAim], audit: SceneColorAudit) {
+        let windows = SceneColor.windows(input, aims: aims), frames = input.frames
+        var audit = SceneColorAudit(boundaries: windows.count)
+        let materialMode = input.controls.labBalance == .autoMaterialPrint
+        guard materialMode || !windows.isEmpty else { return (aims, audit) }
+        let generation = lock.withLock { decodeGeneration }
+        var result = aims, used = Set<Int>()
+        var repeatMembers = Set<Int>()
+        var previews: [Int: RegistrationFrame] = [:]
+        var attempted = Set<Int>()
+        var sessionLinks: [String: KeptSceneLink] = [:]
+        var sessionFailures = Set<String>()
+
+        func load(_ index: Int, source: SourceStamp) async -> RegistrationFrame? {
+            if attempted.contains(index) { return previews[index] }
+            attempted.insert(index)
+            let preview = await registrationFrame(frames[index], source: source, generation: generation, detectHeads: materialMode)
+            if let preview {
+                audit.decodedPreviews += 1
+                previews[index] = preview
+            }
+            return preview
+        }
+
+        func cacheKey(_ a: Int, _ b: Int, _ sa: SourceStamp, _ sb: SourceStamp) -> NSString {
+            "\(sa):\(sb):\(decoderChoices.choice(for: frames[a].url)):\(decoderChoices.choice(for: frames[b].url))" as NSString
+        }
+
+        func canSharePrint(_ evidence: SceneColorRegistration.Evidence) -> Bool {
+            materialMode ? evidence.authorizesMaterialPrint : evidence.verifiesScene
+        }
+
+        func link(_ a: Int, _ b: Int) async -> SceneColorRegistration.Evidence? {
+            let first = frames[a], second = frames[b]
+            let id = "\(a):\(b)"
+            if let seen = sessionLinks[id] { return seen.evidence }
+            if sessionFailures.contains(id) { return nil }
+            let began = ContinuousClock.now
+            var observed: SceneColorRegistration.Evidence?
+            defer {
+                audit.registrationSeconds += Self.elapsed(since: began)
+                audit.links.append(.init(a: first.name, b: second.name, evidence: observed))
+                if let observed { sessionLinks[id] = KeptSceneLink(observed) }
+                else { sessionFailures.insert(id) }
+            }
+            guard let sa = sources[first.url], let sb = sources[second.url],
+                  SourceStamp.of(first.url) == sa, SourceStamp.of(second.url) == sb,
+                  let x = first.info.sceneEV100, let y = second.info.sceneEV100 else { return nil }
+            let key = "\(cacheKey(a, b, sa, sb)):\(materialMode)" as NSString
+            if let kept = sceneColorEvidence.object(forKey: key) {
+                audit.cachedLinks += 1
+                observed = kept.evidence
+                return kept.evidence
+            }
+            guard let one = await load(a, source: sa), let two = await load(b, source: sb) else { return nil }
+            let evidence = await QueuedWork.runStoppable(on: renderQueue, priority: .high) { stopped in
+                SceneColorRegistration.match(one.raster, featuresA: one.features, two.raster, featuresB: two.features,
+                                             exposure: Float(x - y), checkBackdropOverlap: materialMode, stopped: stopped)
+            }
+            guard let evidence, !Task.isCancelled, isCurrentDecode(generation),
+                  SourceStamp.of(first.url) == sa, SourceStamp.of(second.url) == sb else { return nil }
+            sceneColorEvidence.setObject(KeptSceneLink(evidence), forKey: key)
+            observed = evidence
+            return evidence
+        }
+
+        for window in windows {
+            guard !Task.isCancelled, isCurrentDecode(generation) else { break }
+            let left = window.boundary, right = left + 1
+            previews = previews.filter { $0.key >= left - 1 }
+            guard !used.contains(left), !used.contains(right) else { continue }
+            let paired = await link(left, right)
+            guard let boundary = paired, canSharePrint(boundary) else {
+                audit.groups.append(.init(reference: frames[left].name, members: [frames[left].name, frames[right].name],
+                                          status: paired?.verifiesScene == true ? "insufficient-setting" : "registration-abstained"))
+                continue
+            }
+            var members = [left, right]
+            var contextEdges: (left: SceneColorRegistration.Evidence, right: SceneColorRegistration.Evidence)?
+            if let context = window.earlierContext, !used.contains(context),
+               let sameSide = await link(context, left), canSharePrint(sameSide),
+               let direct = await link(context, right), canSharePrint(direct) {
+                members.insert(context, at: 0)
+                contextEdges = (sameSide, direct)
+            }
+            let reference = members[0]
+            var group = SceneColorAudit.Group(reference: frames[reference].name, members: members.map { frames[$0].name },
+                                               status: "print-abstained")
+            let began = ContinuousClock.now
+            if input.controls.labBalance.usesCommonPrint {
+                let pairs = contextEdges.map { [(left, $0.left), (right, $0.right)] } ?? [(right, boundary)]
+                var corrections = commonPrints(reference: reference, pairs: pairs, input: input, aims: aims,
+                                               stockDigest: stockDigest, audit: &group)
+                if input.controls.labBalance == .autoMaterialPrint, !corrections.isEmpty {
+                    var guides: [Int: MaterialGuide] = [:]
+                    for index in members {
+                        let frame = frames[index]
+                        guard let source = sources[frame.url], let registration = await load(index, source: source),
+                              var print = aims[frame.url] else { continue }
+                        print.commonPrint = corrections[index]
+                        let settings = input.controls.settings(for: input.stock, digest: stockDigest, aim: print)
+                        guides[index] = await materialGuide(frame, source: source, registration: registration,
+                                                            stock: input.stock, settings: settings, generation: generation)
+                    }
+                    if let anchor = guides[reference] {
+                        var material: [String: MaterialResidual.Audit] = [:]
+                        var middleLink: MaterialRegistration.Link?
+                        for (index, evidence) in pairs {
+                            let frame = frames[index]
+                            guard let target = guides[index], let direct = await materialLink(anchor, target, evidence: evidence) else {
+                                material[frame.name] = .init(status: "registration-unavailable")
+                                continue
+                            }
+                            var route: (MaterialRegistration.Link, MaterialRegistration.Link)?
+                            if reference < left, index == right {
+                                guard let middle = guides[left], let middleLink,
+                                      let second = await materialLink(middle, target, evidence: boundary) else {
+                                    material[frame.name] = .init(status: "registration-cycle-unavailable")
+                                    continue
+                                }
+                                route = (middleLink, second)
+                            } else if index == left {
+                                middleLink = direct
+                            }
+                            guard let common = corrections[index] else { continue }
+                            let via = route
+                            let camera = group.commonPrints?[frame.name]?.cameraShift
+                            let fitted = await QueuedWork.runStoppable(on: renderQueue, priority: .high) { stopped in
+                                MaterialResidual.fit(anchor.view, target.view, printA: anchor.print, printB: target.print,
+                                                     direct: direct, via: via, expected: -common.inputStops, camera: camera,
+                                                     lensDigest: target.lensDigest, stopped: stopped)
+                            }
+                            if let (field, audit) = fitted {
+                                material[frame.name] = audit
+                                corrections[index]?.material = field
+                            }
+                        }
+                        group.materialPrints = material
+                    }
+                }
+                if !corrections.isEmpty { used.formUnion(members) }
+                for (index, common) in corrections { result[frames[index].url]?.commonPrint = common }
+                if materialMode {
+                    for (index, _) in pairs {
+                        repeatMembers.formUnion([reference, index])
+                        let common = corrections[index]
+                        let color: SceneRepeatReceipt.Color = common.map { $0.material == nil ? .commonPrint : .materialField }
+                            ?? .insufficientPrintEvidence
+                        audit.sceneRepeats.append(.init(reference: frames[reference].url.lastPathComponent,
+                                                        target: frames[index].url.lastPathComponent,
+                                                        match: .registeredSurfaces, color: color))
+                    }
+                }
+            } else {
+                var edges = [(left, right, boundary)]
+                if let contextEdges { edges.append((reference, right, contextEdges.right)) }
+                let residuals = await sceneColorPrints(members, edges: edges, input: input, aims: aims,
+                                                      stockDigest: stockDigest, sources: sources, generation: generation, audit: &group)
+                if let residuals {
+                    used.formUnion(members)
+                    for (index, residual) in residuals { result[frames[index].url]?.sceneColor = residual }
+                }
+            }
+            audit.printSeconds += Self.elapsed(since: began)
+            audit.groups.append(group)
+        }
+        if materialMode, !Task.isCancelled, isCurrentDecode(generation) {
+            let started = ContinuousClock.now
+            let shortlist = await QueuedWork.runStoppable(on: renderQueue, priority: .high) { stopped in
+                SceneRepeat.proposals(input, aims: aims, stopped: stopped)
+            }
+            audit.proposalSeconds = Self.elapsed(since: started)
+            audit.repeatEligible = shortlist?.eligible ?? 0
+            audit.repeatScreened = shortlist?.screened ?? 0
+            var legacyPairs: [String: Set<String>] = [:]
+            for receipt in audit.sceneRepeats { legacyPairs[receipt.reference, default: []].insert(receipt.target) }
+            // Start the new walk at the start of the roll. Keep only its active three-neighbour window.
+            attempted = Set(previews.keys)
+            for proposal in shortlist?.proposals ?? [] {
+                guard !Task.isCancelled, isCurrentDecode(generation) else { break }
+                let a = proposal.earlier, b = proposal.later, first = frames[a], second = frames[b]
+                let nameA = first.url.lastPathComponent, nameB = second.url.lastPathComponent
+                if legacyPairs[nameA]?.contains(nameB) == true {
+                    audit.repeatProbes.append(.init(a: first.name, b: second.name, proposal: proposal, check: nil,
+                                                    outcome: "resolved-by-legacy-window", fit: nil))
+                    continue
+                }
+                previews = previews.filter { $0.key >= b - SceneColor.neighbours && $0.key <= b }
+                attempted = attempted.filter { $0 >= b - SceneColor.neighbours && $0 <= b }
+                var check: SceneRepeat.Check?, fit: MaterialResidual.Audit?
+                var outcome = "registration-unavailable"
+                defer {
+                    audit.repeatProbes.append(.init(a: first.name, b: second.name, proposal: proposal, check: check,
+                                                    outcome: outcome, fit: fit))
+                }
+                guard let sa = sources[first.url], let sb = sources[second.url],
+                      SourceStamp.of(first.url) == sa, SourceStamp.of(second.url) == sb,
+                      let evA = first.info.sceneEV100, let evB = second.info.sceneEV100,
+                      let evidence = await link(a, b) else { continue }
+                let camera = Float(evA - evB), key = cacheKey(a, b, sa, sb)
+                if let cached = sceneRepeatEvidence.object(forKey: key) {
+                    audit.cachedRepeats += 1
+                    check = cached.check
+                } else if let one = await load(a, source: sa), let two = await load(b, source: sb) {
+                    let began = ContinuousClock.now
+                    check = await QueuedWork.runStoppable(on: renderQueue, priority: .high) { stopped in
+                        guard !stopped() else { return nil as SceneRepeat.Check? }
+                        return SceneRepeat.verify(one.raster, headsA: one.heads, two.raster, headsB: two.heads,
+                                                  registration: evidence, cameraShift: camera)
+                    } ?? nil
+                    audit.registrationSeconds += Self.elapsed(since: began)
+                    if let check, !Task.isCancelled, isCurrentDecode(generation) {
+                        sceneRepeatEvidence.setObject(KeptSceneRepeat(check), forKey: key)
+                    }
+                }
+                guard let check else { continue }
+                outcome = check.reason
+                guard let match = check.match else { continue }
+                let beginPrint = ContinuousClock.now
+                let color: SceneRepeatReceipt.Color
+                if proposal.captureIntent || first.info.flashFired == true || second.info.flashFired == true
+                    || (first.info.exposureBias == nil) != (second.info.exposureBias == nil) {
+                    color = .captureIntent
+                } else if let veto = check.colorVeto {
+                    color = veto
+                } else if !canSharePrint(evidence) {
+                    color = .insufficientSetting
+                } else if used.contains(a) || used.contains(b) {
+                    color = .previouslyResolved
+                } else if !check.reframed {
+                    color = .insufficientPrintEvidence
+                } else {
+                    let calibration = CommonRecipeEvidence.calibrate(cameraShift: camera, evidence: evidence)
+                    if let inputStops = calibration.appliedInputStops,
+                       let one = await load(a, source: sa), let two = await load(b, source: sb),
+                       let aimA = aims[first.url], let aimB = aims[second.url] {
+                        let plateA = input.controls.settings(for: input.stock, digest: stockDigest, aim: aimA)
+                        let plateB = input.controls.settings(for: input.stock, digest: stockDigest, aim: aimB)
+                        let fitted = await repeatField(first, sourceA: sa, registrationA: one, settingsA: plateA,
+                                                       second, sourceB: sb, registrationB: two, settingsB: plateB,
+                                                       evidence: evidence, stock: input.stock, expected: -inputStops,
+                                                       camera: camera, generation: generation)
+                        fit = fitted?.1
+                        if let field = fitted?.0 {
+                            result[second.url]?.commonPrint = CommonPrint(anchor: nameA, stockDigest: stockDigest,
+                                rating: input.controls.ratedAt, labBalance: plateB.labBalance, tone: plateB.tone,
+                                inputStops: 0, material: field)
+                            used.formUnion([a, b])
+                            color = .materialField
+                        } else {
+                            color = fit?.status == "illumination-conflict" ? .changedLocalLight : .insufficientPrintEvidence
+                        }
+                    } else {
+                        color = calibration.appliedInputStops == nil ? .changedLocalLight : .insufficientPrintEvidence
+                    }
+                }
+                audit.printSeconds += Self.elapsed(since: beginPrint)
+                repeatMembers.formUnion([a, b])
+                let background: SceneRepeatReceipt.Background? = evidence.setting?.overlap?.isVerified == true
+                    ? .reframedOverlap : nil
+                audit.sceneRepeats.append(.init(reference: nameA, target: nameB, match: match, color: color,
+                                                background: background))
+                outcome = color.rawValue
+            }
+        }
+        let current = !Task.isCancelled && isCurrentDecode(generation)
+            && used.union(repeatMembers).allSatisfy { sources[frames[$0].url] == SourceStamp.of(frames[$0].url) }
+        if !current { audit.sceneRepeats.removeAll() }
+        return (current ? result : aims, audit)
+    }
+
+    private func commonPrints(reference: Int, pairs: [(Int, SceneColorRegistration.Evidence)],
+                              input: SequenceAims.Input, aims: [URL: PrintAim], stockDigest: String,
+                              audit: inout SceneColorAudit.Group) -> [Int: CommonPrint] {
+        let anchor = input.frames[reference]
+        guard let aim = aims[anchor.url], let anchorEV = anchor.info.sceneEV100 else { return [:] }
+        let controls = input.controls.base
+        let plate = controls.settings(for: input.stock, digest: stockDigest, aim: aim)
+        var matches: [Int: CommonPrint] = [:]
+        var calibrations: [String: CommonRecipeEvidence] = [:]
+        for (index, evidence) in pairs {
+            let target = input.frames[index]
+            guard let targetEV = target.info.sceneEV100, let own = aims[target.url],
+                  SceneColorSelection.canMatch([anchor.url, target.url], in: input.frames, analyses: input.analyses,
+                                               excluding: input.sceneColorLocks) else { continue }
+            let calibration = CommonRecipeEvidence.calibrate(cameraShift: Float(anchorEV - targetEV), evidence: evidence)
+            calibrations[target.name] = calibration
+            guard let stops = calibration.appliedInputStops,
+                  stops != 0 || plate != controls.settings(for: input.stock, digest: stockDigest, aim: own) else { continue }
+            matches[index] = CommonPrint(anchor: anchor.url.lastPathComponent, stockDigest: stockDigest,
+                                         rating: controls.ratedAt, labBalance: plate.labBalance, tone: plate.tone,
+                                         inputStops: stops)
+        }
+        audit.commonPrints = calibrations
+        audit.status = matches.isEmpty ? "common-print-unchanged" : "accepted-common-print"
+        return matches
+    }
+
+    private static func elapsed(since start: ContinuousClock.Instant) -> Double {
+        let parts = start.duration(to: .now).components
+        return Double(parts.seconds) + Double(parts.attoseconds) / 1e18
+    }
+
+    private func registrationFrame(_ frame: Frame, source: SourceStamp, generation: UInt64,
+                                   detectHeads: Bool) async -> RegistrationFrame? {
+        let result = await QueuedWork.runStoppable(on: decodeQueue, priority: .high) { [self] stopped
+            -> (SceneColorRaster, [SceneRepeat.Head]?)? in
+            guard !stopped(), isCurrentDecode(generation), SourceStamp.of(frame.url) == source,
+                  decodeTurns.beginPreview(stopped: { stopped() || !self.isCurrentDecode(generation) }) else { return nil }
+            var options = DecodeOptions()
+            options.maxLongSide = 1440
+            options.lensCorrection = false
+            let decoded = try? decoder.decode(frame.url, options: options)
+            decodeTurns.endPreview()
+            trimWhenIdle()
+            guard !stopped(), isCurrentDecode(generation), SourceStamp.of(frame.url) == source, let decoded,
+                  decoded.pins?.neutralChromaticity == AppleRawDecoder.daylightNeutral else { return nil }
+            let pixels = ExposureAnalyzer.pixels(of: decoded.texture)
+            let raster = SceneColorRaster(width: decoded.width, height: decoded.height, pixels: pixels, detectPerson: true)
+            let heads = detectHeads ? SceneRepeat.Head.detect(decoded, space: gpu.workingColorSpace) : nil
+            return (raster, heads)
+        }
+        guard let result else { return nil }
+        return await QueuedWork.runStoppable(on: renderQueue, priority: .high) { stopped in
+            let features = SceneColorFeatures(result.0, stopped: stopped)
+            return stopped() ? nil : RegistrationFrame(raster: result.0, features: features, heads: result.1)
+        }
+    }
+
+    private func repeatField(_ a: Frame, sourceA: SourceStamp, registrationA: RegistrationFrame, settingsA: DevelopSettings,
+                             _ b: Frame, sourceB: SourceStamp, registrationB: RegistrationFrame, settingsB: DevelopSettings,
+                             evidence: SceneColorRegistration.Evidence, stock: Stock, expected: Float, camera: Float,
+                             generation: UInt64) async -> (MaterialPrint?, MaterialResidual.Audit)? {
+        guard let anchor = await materialGuide(a, source: sourceA, registration: registrationA,
+                                               stock: stock, settings: settingsA, generation: generation),
+              let target = await materialGuide(b, source: sourceB, registration: registrationB,
+                                               stock: stock, settings: settingsB, generation: generation),
+              let direct = await materialLink(anchor, target, evidence: evidence) else { return nil }
+        return await QueuedWork.runStoppable(on: renderQueue, priority: .high) { stopped in
+            MaterialResidual.fit(anchor.view, target.view, printA: anchor.print, printB: target.print, direct: direct,
+                                 via: nil, expected: expected, camera: camera, lensDigest: target.lensDigest, stopped: stopped)
+        }
+    }
+
+    private struct MaterialGuide: Sendable {
+        let view: MaterialView
+        let print: [SIMD3<Float>]
+        let features: SceneColorFeatures
+        let lensDigest: String
+    }
+
+    private func materialGuide(_ frame: Frame, source: SourceStamp, registration: RegistrationFrame,
+                               stock: Stock, settings: DevelopSettings, generation: UInt64) async -> MaterialGuide? {
+        guard case .decoded(let entry) = await sheetDecode(frame, lens: .default, priority: .high,
+                                                            generation: generation, measuring: true),
+              entry.source == source else { return nil }
+        return await QueuedWork.runStoppable(on: renderQueue, priority: .high) { [self] stopped in
+            guard !stopped(), isCurrentDecode(generation), SourceStamp.of(frame.url) == source,
+                  let lens = entry.frame.lens?.geometry else { return nil }
+            decodeTurns.beginRender()
+            defer { decodeTurns.endRender() }
+            var settings = settings
+            settings.grain = stock.grain == nil ? 0 : OutputSettings.Grain.natural.amount
+            settings.grainSeed = frame.grainSeed
+            settings.halation = stock.halation != nil
+            settings.sharpen = true
+            guard let renderer = try? renderer(for: (stock, stock.digest)),
+                  let rendered = try? renderer.render(entry.frame, settings: settings, reuseToneBase: true),
+                  let resized = try? resize.resized(rendered.image.texture,
+                      scale: min(1, 720.0 / Double(max(entry.frame.width, entry.frame.height)))) else { return nil }
+            let grid = MaterialGrid(width: resized.width, height: resized.height)
+            let pixels = ExposureAnalyzer.pixels(of: resized.texture)
+            let linear = stride(from: 0, to: pixels.count, by: 4).map {
+                SIMD3(Float(pixels[$0]), Float(pixels[$0 + 1]), Float(pixels[$0 + 2]))
+            }
+            guard !stopped(),
+                  let view = MaterialView(sensor: registration.raster, lens: lens, grid: grid) else { return nil }
+            return MaterialGuide(view: view, print: grid.blur(linear, radius: 1).map(MaterialResidual.lab),
+                                 features: registration.features, lensDigest: lens.digest)
+        }
+    }
+
+    private func materialLink(_ anchor: MaterialGuide, _ target: MaterialGuide,
+                              evidence: SceneColorRegistration.Evidence) async -> MaterialRegistration.Link? {
+        await QueuedWork.runStoppable(on: renderQueue, priority: .high) { stopped in
+            MaterialRegistration.match(anchor.view, target.view, features: anchor.features.matches(target.features),
+                                       surfaces: evidence.surfaces, stopped: stopped)
+        }
+    }
+
+    private func sceneColorPrints(_ members: [Int], edges: [(Int, Int, SceneColorRegistration.Evidence)],
+                                  input: SequenceAims.Input, aims: [URL: PrintAim], stockDigest: String,
+                                  sources: [URL: SourceStamp], generation: UInt64,
+                                  audit: inout SceneColorAudit.Group) async -> [Int: SceneColorFiltration]? {
+        let frames = input.frames, stock = input.stock, controls = input.controls
+        guard let reference = members.first, let last = members.last,
+              let a = aims[frames[reference].url], let b = aims[frames[last].url] else { return nil }
+        let target = (a.cast + b.cast) * 0.5
+        let confidence = edges.map { $0.2.confidence }.min() ?? 0
+        var inputs: [Int: (aim: PrintAim, settings: DevelopSettings, pixels: SceneColorPrint.Pixels, entry: LinearEntry)] = [:]
+        for index in members {
+            let frame = frames[index]
+            guard let aim = aims[frame.url], let source = sources[frame.url],
+                  case .decoded(let entry) = await sheetDecode(frame, lens: .default, priority: .high,
+                                                               generation: generation, measuring: true),
+                  entry.source == source else { return nil }
+            let settings = controls.settings(for: stock, aim: aim)
+            guard let pixels = await sceneColorPixels(entry, stock: stock, settings: settings,
+                                                      frame: frame, generation: generation) else { return nil }
+            inputs[index] = (aim, settings, pixels, entry)
+        }
+
+        let casts = members.compactMap { inputs[$0]?.aim.cast }
+        if let common = SceneColor.commonCast(casts) {
+            audit.commonCast = common
+            var trial = SceneColorAudit.Trial(strength: 1, method: "local-common-cast", status: "preserved")
+            var corrections: [Int: SceneColorFiltration] = [:]
+            for index in members {
+                guard !Task.isCancelled, let original = inputs[index] else { return nil }
+                var sharedAim = original.aim
+                sharedAim.cast = common
+                let stops = controls.settings(for: stock, aim: sharedAim).labBalance - original.settings.labBalance
+                guard abs(stops).max() >= 0.005 else { continue }
+                audit.localPaperStops[frames[index].name] = stops
+                let cast = LocalPrintCast(paperStops: stops)
+                var settings = original.settings
+                settings.localPrintCast = cast
+                guard cast.isValid,
+                      let pixels = await sceneColorPixels(original.entry, stock: stock, settings: settings,
+                                                         frame: frames[index], generation: generation),
+                      let probe = original.pixels.compare(to: pixels) else {
+                    trial.status = "unavailable-print-probe"
+                    break
+                }
+                trial.frameProbes[frames[index].name] = probe
+                guard probe.status == "preserved" else {
+                    trial.status = probe.status
+                    break
+                }
+                corrections[index] = SceneColorFiltration(paperStops: .zero, stockDigest: stockDigest,
+                                                          ratedAt: controls.ratedAt, localPrintCast: cast)
+            }
+            if trial.status == "preserved", corrections.isEmpty { trial.status = "already-close" }
+            audit.trials.append(trial)
+            if trial.status == "preserved" {
+                audit.status = "accepted-local-common-cast"
+                return corrections
+            }
+        }
+
+        for strength in [0.75, 0.375, 0.1875].map({ $0 * confidence }) {
+            if Task.isCancelled { return nil }
+            var trial = SceneColorAudit.Trial(strength: strength, status: "preserved")
+            var proposals: [Int: SceneColorPrint.Proposal] = [:]
+            for index in members {
+                guard let original = inputs[index] else { return nil }
+                let frame = frames[index]
+                let candidate = SceneColorPrint.proposal(original.aim, target: target, stock: stock,
+                                                         controls: input.controls, strength: strength)
+                proposals[index] = candidate
+                guard let anchors = SceneColorPrint.anchors(stock: stock, original: original.settings, candidate: candidate.settings),
+                      let pixels = await sceneColorPixels(original.entry, stock: stock, settings: candidate.settings,
+                                                         frame: frame, generation: generation),
+                      let probe = original.pixels.compare(to: pixels, anchors: anchors) else {
+                    trial.status = "unavailable-print-probe"
+                    break
+                }
+                trial.frameProbes[frame.name] = probe
+                if probe.status != "preserved" {
+                    trial.status = probe.status
+                    break
+                }
+            }
+            if trial.status == "preserved" {
+                for (left, right, evidence) in edges {
+                    guard let a = inputs[left], let b = inputs[right], let p = proposals[left], let q = proposals[right],
+                          let comparison = SceneColorPrint.pair(evidence.surfaces, stock: stock, originalA: a.settings,
+                                originalB: b.settings, candidateA: p.settings, candidateB: q.settings) else {
+                        trial.status = "unavailable-local-print-probe"
+                        break
+                    }
+                    trial.pairProbes["\(frames[left].name):\(frames[right].name)"] = comparison
+                    if !comparison.improves {
+                        trial.status = "local-print-agreement"
+                        break
+                    }
+                }
+            }
+            let largest = proposals.values.map { abs($0.stops).max() }.max() ?? 0
+            if trial.status == "preserved", largest < 0.005 { trial.status = "already-close" }
+            audit.trials.append(trial)
+            if trial.status == "preserved" {
+                audit.status = "accepted"
+                return proposals.compactMapValues { proposal in
+                    guard proposal.stops != .zero else { return nil }
+                    return SceneColorFiltration(paperStops: proposal.stops, stockDigest: stockDigest, ratedAt: controls.ratedAt)
+                }
+            }
+        }
+        return nil
+    }
+
+    private func sceneColorPixels(_ entry: LinearEntry, stock: Stock, settings: DevelopSettings,
+                                  frame: Frame, generation: UInt64) async -> SceneColorPrint.Pixels? {
+        await QueuedWork.runStoppable(on: renderQueue, priority: .high) { [self] stopped in
+            guard !stopped(), isCurrentDecode(generation), SourceStamp.of(frame.url) == entry.source else { return nil }
+            decodeTurns.beginRender()
+            defer { decodeTurns.endRender() }
+            var settings = settings
+            settings.grain = stock.grain == nil ? 0 : OutputSettings.Grain.natural.amount
+            settings.grainSeed = frame.grainSeed
+            settings.halation = stock.halation != nil
+            settings.sharpen = true
+            guard let renderer = try? renderer(for: (stock, stock.digest)),
+                  let rendered = try? renderer.render(entry.frame, settings: settings, reuseToneBase: true),
+                  let encoder = try? ImageEncoder(gpu: gpu),
+                  let picture = try? encoder.picture(rendered.image.texture, colorSpace: gpu.workingColorSpace, format: .tiff16),
+                  picture.bitsPerComponent == 16, picture.bitsPerPixel == 64, picture.alphaInfo == .premultipliedLast,
+                  let data = picture.dataProvider?.data, let bytes = CFDataGetBytePtr(data),
+                  CFDataGetLength(data) >= picture.height * picture.bytesPerRow, !stopped() else { return nil }
+            let bigEndian = picture.bitmapInfo.intersection(.byteOrderMask) == .byteOrder16Big
+            var rgb: [SIMD3<Float>] = []
+            rgb.reserveCapacity(picture.width * picture.height / 4)
+            for y in stride(from: 0, to: picture.height, by: 2) {
+                if stopped() { return nil }
+                let row = bytes + y * picture.bytesPerRow
+                for x in stride(from: 0, to: picture.width, by: 2) {
+                    let p = row + x * 8
+                    func channel(_ c: Int) -> Float {
+                        let sample = bigEndian ? UInt16(p[c]) << 8 | UInt16(p[c + 1]) : UInt16(p[c + 1]) << 8 | UInt16(p[c])
+                        return Float(sample) / 65535
+                    }
+                    rgb.append(SIMD3(channel(0), channel(2), channel(4)))
+                }
+            }
+            return SceneColorPrint.Pixels(rgb: rgb, width: (picture.width + 1) / 2)
+        }
+    }
 }

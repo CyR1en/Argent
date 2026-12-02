@@ -58,6 +58,8 @@ struct SelectionFlag: Equatable {
     var canCopy = false
     /// Paste Adjustments can be asked for on it, and the parts Paste Only can paste (`RollModel.canPasteAdjustments`).
     var canPaste = false
+    var canMatchSceneColor = false
+    var canClearSceneColorMatch = false
     var pasteOnly: AdjustmentParts = []
     /// Develop This Frame can start (`RollModel.canDevelopFrame`), and a develop of it recorded a file (`hasDevelopedRecord`).
     var canDevelopFrame = false
@@ -245,6 +247,7 @@ extension RollModel {
             return SelectionFlag(isSelected: true, canChangeFrames: canChangeFrames([frame]),
                                  isKnown: flagIdentity(frame) != nil, isFlagged: isFlagged(frame),
                                  canCopy: canCopyAdjustments(from: frame), canPaste: canPasteAdjustments(to: frame),
+                                 canClearSceneColorMatch: canClearSceneColorMatch([frame]),
                                  pasteOnly: AdjustmentParts(AdjustmentParts.each.filter { canPasteAdjustments(to: frame, parts: $0) }),
                                  canDevelopFrame: canDevelopFrame(frame), hasDevelopedFile: hasDevelopedRecord(for: frame))
         }
@@ -252,6 +255,7 @@ extension RollModel {
         return SelectionFlag(isSelected: true, isSeveral: true, canChangeFrames: canChangeFrames(frames),
                              isKnown: frames.contains { flagIdentity($0) != nil }, isFlagged: areAllFlagged(frames),
                              canCopy: canCopyAdjustments(from: frame), canPaste: canPasteAdjustments(to: frames),
+                             canMatchSceneColor: canMatchSceneColor(frames), canClearSceneColorMatch: canClearSceneColorMatch(frames),
                              pasteOnly: AdjustmentParts(AdjustmentParts.each.filter { canPasteAdjustments(to: frames, parts: $0) }),
                              canDevelopFrame: canDevelop(frames), hasDevelopedFile: frames.contains(where: hasDevelopedRecord))
     }

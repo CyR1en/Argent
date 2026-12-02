@@ -7,7 +7,8 @@ import Foundation
 /// docs/auto-exposure-consistency-plan.md). Frames that nearby captures show to share a subject
 /// and light are linked by matched regions (`Link`), and their levels are moved, within bounds,
 /// until those regions agree. A frame with no link keeps `AutoPrint.levelStops` exactly. Colour is
-/// left to roll smoothing's clusters (`RollSmoothing.aims`), whose cast every method keeps.
+/// left to roll smoothing's clusters (`RollSmoothing.aims`). Scene Color keeps that cast and
+/// can add bounded print filtration to frames with corroborated matches.
 ///
 /// A pure function of its input: the same frames, measurements, stock and controls give the same
 /// aims, whatever order the measurements arrived in.
@@ -23,10 +24,11 @@ public enum SequenceAims {
         public var controls: RollControls
         public var frameControls: [URL: FrameControls]
         public var frameStocks: [URL: Stock]
+        public var sceneColorLocks: Set<URL>
 
         public init(frames: [Frame], analyses: [URL: ExposureAnalysis], descriptors: [URL: SequenceDescriptor],
                     stock: Stock, controls: RollControls, frameControls: [URL: FrameControls] = [:],
-                    frameStocks: [URL: Stock] = [:]) {
+                    frameStocks: [URL: Stock] = [:], sceneColorLocks: Set<URL> = []) {
             self.frames = frames
             self.analyses = analyses
             self.descriptors = descriptors
@@ -34,6 +36,7 @@ public enum SequenceAims {
             self.controls = controls
             self.frameControls = frameControls
             self.frameStocks = frameStocks
+            self.sceneColorLocks = sceneColorLocks
         }
 
         /// What `url` develops with.
@@ -48,6 +51,9 @@ public enum SequenceAims {
         case control
         /// Roll smoothing followed by the stock-aware textured detail check.
         case detail
+        case sceneColor
+        case commonPrint
+        case materialPrint
         /// Candidate A: frames grouped by links, and roll smoothing's pull and cap applied to their
         /// levels once each is expressed at the group's exposure (the link shifts;
         /// `smoothedLevels`).
@@ -56,6 +62,12 @@ public enum SequenceAims {
         /// stock, against each frame's own placement, within bounds (`renderedLevels`). With
         /// `Parameters.faceReliability` it is the ablation R, which does not ship.
         case render
+
+        package var matchesScenes: Bool { self == .sceneColor || usesCommonPrint }
+
+        package var usesCommonPrint: Bool { self == .commonPrint || self == .materialPrint }
+
+        package var usesDetailPrior: Bool { self == .detail || matchesScenes }
     }
 
     /// Two frames shown to share a subject in the same light, and the regions that show it.
@@ -79,6 +91,8 @@ public enum SequenceAims {
         public var earlierSamples: [SIMD3<Float>]
         public var laterSamples: [SIMD3<Float>]
         public var weights: [Float]
+        /// Spatial regions of the verified scene-color samples, in the same order.
+        var regions: [Int] = []
 
         public init(earlier: Int, later: Int, shift: Float, lightChange: Float?, confidence: Float, overlap: Float,
                     correlation: Float, earlierSamples: [SIMD3<Float>], laterSamples: [SIMD3<Float>], weights: [Float]) {
@@ -207,7 +221,7 @@ public enum SequenceAims {
 
     /// The roll's aims by `method`, the candidates on the links `SequenceEvidence` finds.
     public static func resolve(_ input: Input, method: Method, parameters: Parameters = Parameters()) -> Result {
-        resolve(input, links: method == .control || method == .detail ? [] : SequenceEvidence.links(input, parameters: parameters),
+        resolve(input, links: method == .control || method.usesDetailPrior ? [] : SequenceEvidence.links(input, parameters: parameters),
                 method: method, parameters: parameters)
     }
 
@@ -217,7 +231,7 @@ public enum SequenceAims {
     /// (`usableLinks`; for B, also with a point to print) and gives every frame roll smoothing's cast.
     static func resolve(_ input: Input, links: [Link], method: Method, parameters: Parameters) -> Result {
         var smoothed = RollSmoothing.aims(input.frames, analyses: input.analyses)
-        if method == .detail {
+        if method.usesDetailPrior {
             for frame in input.frames {
                 guard let baseline = smoothed[frame.url], let descriptor = input.descriptors[frame.url],
                       let analysis = input.analyses[frame.url] else { continue }
@@ -226,7 +240,7 @@ public enum SequenceAims {
                                                        controls: input.controls(for: frame.url), iso: frame.info.iso)
             }
         }
-        guard method != .control && method != .detail else {
+        if method == .control || method.usesDetailPrior {
             return Result(aims: smoothed, initial: input.analyses.mapValues { AutoPrint.levelStops($0) })
         }
         let own = input.frames.map { frame in input.analyses[frame.url].map { ownLevel($0, parameters: parameters) } }

@@ -38,7 +38,7 @@ struct DevelopInputs: Equatable {
         output = model.output
         manualEdits = model.manualEdits.filter { developed.contains($0.key) }
         sources = model.sourceVersions.filter { developed.contains($0.key) }
-        if AutoDecisions.method == .detail {
+        if AutoDecisions.method(for: controls).usesDetailPrior {
             autoRevision = nil
             autoAims = model.isBalanced ? model.autoDecision?.aims.filter { developed.contains($0.key) } : nil
         } else {
@@ -48,7 +48,7 @@ struct DevelopInputs: Equatable {
     }
 
     mutating func setSettled(_ decision: AutoDecisions.Decision, frames: [URL]) {
-        if AutoDecisions.method == .detail {
+        if decision.record.method.usesDetailPrior {
             let developed = Set(frames)
             autoRevision = nil
             autoAims = decision.aims.filter { developed.contains($0.key) }
@@ -382,6 +382,10 @@ extension RollModel {
             }
             self.trimForDevelop()
             let analyses = self.analyses, aims = settled.aims, autoRevision = settled.revision, sources = self.measuredFrom
+            let repeats = (settled.record.sceneRepeats ?? []).reduce(into: [String: [SceneRepeatReceipt]]()) { byName, repeatScene in
+                byName[repeatScene.reference, default: []].append(repeatScene)
+                byName[repeatScene.target, default: []].append(repeatScene)
+            }
             let savedRollStockID = self.missingRollStockID ?? rollStock.id
             let jobs: [RollDeveloper.Job]
             do {
@@ -393,9 +397,11 @@ extension RollModel {
                             roll: controls, own: overrides[frame.url] ?? FrameControls(), rollStock: savedRollStockID, analysis: analyses[frame.url],
                             aim: aims[frame.url], grain: output.grain, halation: output.halation, sharpen: true,
                             previous: recipes[frame.url] ?? RecipeStore.checked(for: frame, library: library, check: .knownOnly)?.recipe,
-                            manual: edits[frame.url], editRevision: revision, editLineage: recipes[frame.url]?.editLineage ?? lineages[frame.url] ?? lineage)
+                            manual: edits[frame.url], editRevision: revision, editLineage: recipes[frame.url]?.editLineage ?? lineages[frame.url] ?? lineage,
+                            decoderVersion: films.decoderChoices.decoderVersion(for: frame.url))
                         return RollDeveloper.Job(frame: frame, recipe: recipe, measuredFrom: sources[frame.url],
-                                                 frameSource: frameSources[frame.url], autoRevision: autoRevision)
+                                                 frameSource: frameSources[frame.url], autoRevision: autoRevision,
+                                                 sceneRepeats: repeats[frame.url.lastPathComponent] ?? [])
                     }
                 }.value
                 observeDevelopJobs?(jobs)
@@ -534,7 +540,7 @@ extension RollModel {
     var developMarks: [URL: DevelopMark] {
         var marks: [URL: DevelopMark] = [:]
         if !developedFrames.isEmpty, let folder = developDestination {
-            let byAim = AutoDecisions.method == .detail
+            let byAim = AutoDecisions.method(for: controls).usesDetailPrior
             let revision = !byAim && isBalanced ? autoDecision?.revision : nil
             let aims = byAim && isBalanced ? autoDecision?.aims : nil
             for (raw, made) in developedFrames

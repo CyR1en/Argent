@@ -69,14 +69,16 @@ public final class RollDeveloper: @unchecked Sendable {
         /// The revision of the roll's settled Auto decision the recipe's aim is from, recorded in the
         /// receipt and compared by the next develop (`Recipe.lastDevelopMatches`).
         public var autoRevision: String?
+        package var sceneRepeats: [SceneRepeatReceipt]
 
         public init(frame: Frame, recipe: Recipe, measuredFrom: SourceStamp? = nil, frameSource: SourceStamp? = nil,
-                    autoRevision: String? = nil) {
+                    autoRevision: String? = nil, sceneRepeats: [SceneRepeatReceipt] = []) {
             self.frame = frame
             self.recipe = recipe
             self.measuredFrom = measuredFrom
             self.frameSource = frameSource
             self.autoRevision = autoRevision
+            self.sceneRepeats = sceneRepeats
         }
     }
 
@@ -539,6 +541,9 @@ public final class RollDeveloper: @unchecked Sendable {
         if let manual = job.recipe.manual, manual.baseline.sourceSHA256 != now.sha256 {
             return .failed("\(job.frame.name): the raw changed after its adjustments were made; reapply adjustments first")
         }
+        if let match = job.recipe.frame.sceneColorMatch, match.rawSHA256 != now.sha256 {
+            return .failed("\(job.frame.name): the raw changed after its scene color was matched")
+        }
         let recorded = job.recipe.raw
         let isOther = recorded.sha256.map { $0 != now.sha256 || recorded.byteCount != Int(now.source.size) } ?? false
         if job.recipe.isMeasured {
@@ -635,12 +640,16 @@ public final class RollDeveloper: @unchecked Sendable {
         // Presence's analysis is made and let go inside the film passes, as the masks' coverage is, so it is weighed with them.
         let presence = DevelopBudget.presenceCost(settings: recipe.render.settings, width: size.width, height: size.height,
                                                   stockPresence: renderer.stock.scenePresence)
+        let cast = recipe.render.settings.localPrintCast == nil ? 0
+            : LocalPrintCast.workingBytes(width: size.width, height: size.height)
+        let commonPrint = recipe.render.settings.commonPrintDetail == nil ? 0
+            : CommonPrintDetail.workingBytes(width: size.width, height: size.height)
         // Its removals' patches, which the stage's source holds unpacked from the frame's decode to its render: no more than that
         // source keeps, and nothing for a frame with none.
         let patchesNeeded = removals.filter(\.isOn).patches
         let patchBytes = min(patchesNeeded.reduce(0) { $0 + PatchStore.byteCount(of: $1) }, patches.maximumBytes)
         observe?(index, .admit, true)
-        let admitted = gate.admit(decode: decodeCost, filmPasses: filmPasses, masks: masks + presence + patchBytes, frame: index,
+        let admitted = gate.admit(decode: decodeCost, filmPasses: filmPasses, masks: masks + presence + cast + commonPrint + patchBytes, frame: index,
                                   showsOver: choice == .raw9 ? DevelopBudget.learnedShowsOver : nil, stopped: stopped)
         observe?(index, .admit, false)
         guard admitted else {
@@ -782,7 +791,8 @@ public final class RollDeveloper: @unchecked Sendable {
                     width: picture.width, height: picture.height, render: recipe.render, decode: pins, readback: readback,
                     stockDigest: stockDigest, renderVersion: RenderGraph.version(for: recipe.render.settings, lens: lens),
                     fallbackFrom: decodedBy == meant ? nil : meant, outputSource: SourceStamp.of(file),
-                    autoRevision: job.autoRevision, rawFile: job.frame.url.path, rawSource: source))
+                    autoRevision: job.autoRevision, sceneRepeats: job.sceneRepeats.isEmpty ? nil : job.sceneRepeats,
+                    rawFile: job.frame.url.path, rawSource: source))
                 written.develops = Array(written.develops.suffix(Recipe.keptDevelops))
                 written.version = max(written.version, written.requiredVersion)
                 let receipt = written

@@ -105,10 +105,10 @@ extension RollModel {
         let index = stockIndex(for: frame)
         guard isBalanced, let visible = visibleAutomatic[frame.url], let stock = stock(for: frame),
               visible.stockID == stock.id, visible.stockDigest == stockDigests[index],
-              visible.controls == controls(for: frame), visible.settings == settings(for: frame, stock: index)
+              visible.controls.base == controls(for: frame).base, visible.settings == settings(for: frame, stock: index)
         else { return nil }
         return VisibleAutomatic(aim: printAim(for: frame), settings: visible.settings,
-                                stockID: visible.stockID, stockDigest: visible.stockDigest, controls: visible.controls)
+                                stockID: visible.stockID, stockDigest: visible.stockDigest, controls: controls(for: frame))
     }
 
     /// Whether the roll's settled decision aims the edited frame elsewhere than its pin, which stays
@@ -582,9 +582,16 @@ extension RollModel {
 
     func saveManualChoices() {
         guard !isScanning, manualRestoreTask == nil, let roll else { return }
-        // Save roll choices through frames that already need a recipe. A first save on an
-        // untouched copy of a missing raw can overwrite the missing raw's journal.
-        for frame in roll.frames where savesWithChoices(frame.url) { saveManualFrame(frame) }
+        // Save through existing recipes where possible. An explicit scene-matching choice on an
+        // untouched roll needs one writable frame to keep the preference before its first Develop.
+        let frames = roll.frames.filter { savesWithChoices($0.url) }
+        if frames.isEmpty, controls.labBalance.matchesScenes,
+           let frame = roll.frames.first(where: { manualLoaded.contains($0.url) && sourceVersions[$0.url] != nil
+               && !movingFrames.contains($0.url) && !SourceStamp.isMissing($0.url) }) {
+            saveManualFrame(frame)
+        } else {
+            for frame in frames { saveManualFrame(frame) }
+        }
     }
 
     /// Whether saving the roll's choices saves the frame: its recipe was read, and it has an edit, a held one, its own controls
@@ -599,13 +606,15 @@ extension RollModel {
         // A frame whose files are on their way out of the roll was saved before they went (`RollModel+Frames`); a save
         // now would leave a recipe beside a raw that is no longer there. A raw removed outside the app also keeps its last save.
         guard let stock = stock(for: frame), !movingFrames.contains(frame.url), !SourceStamp.isMissing(frame.url) else { return }
+        if isBalanced, controls.labBalance.matchesScenes { autoControlsChanged() }
         editRevision &+= 1
         let lineage = manualRecipes[frame.url]?.editLineage ?? manualLineages[frame.url] ?? editLineage
         let revision = editRevision, generation = manualGeneration
         let missingRollID = missingRollStockID, missingRollName = missingRollStockName
         let rollControls = controls, own = frameControls(frame), analysis = analysis(for: frame)
         let rollStock = missingRollID ?? currentStock?.id
-        let aim = printAim(for: frame), edit = manualEdits[frame.url], hold = heldManualEdits[frame.url], output = output
+        let aim = printAims[frame.url], edit = manualEdits[frame.url], hold = heldManualEdits[frame.url], output = output
+        let decoder = films?.decoderChoices.decoderVersion(for: frame.url)
         let released = releasedHeldEdits[frame.url]?.sha256
         let previous = manualRecipes[frame.url], digest = stockDigests[stockIndex(for: frame)]
         let preceding = manualSaveTasks[frame.url]
@@ -623,7 +632,8 @@ extension RollModel {
                     recipe = try Recipe.make(frame: frame, byteCount: RecipeStore.byteCount(of: frame.url),
                         stock: stock, stockDigest: digest, roll: rollControls, own: own, rollStock: rollStock, analysis: analysis, aim: aim,
                         grain: output.grain, halation: output.halation, sharpen: true, previous: previous, manual: manual,
-                        editRevision: revision, editLineage: lineage, heldManual: held)
+                        editRevision: revision, editLineage: lineage, heldManual: held, sourceSHA256: verified.sha256,
+                        decoderVersion: decoder)
                 } catch {
                     // Preserve undo intent for an unavailable baseline without pretending it
                     // can be re-resolved. Rendering/export remain blocked until explicit update.
@@ -842,6 +852,7 @@ extension RollModel {
             isRestoringManual = false
             if manualChoicesChangedDuringRestore { saveManualChoices() }
             // The roll's choices are restored: its decision can be taken once every frame is measured.
+            autoControlsChanged()
             balanceIfReady()
         }
     }
