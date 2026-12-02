@@ -168,9 +168,8 @@ struct AgentBatchTests {
         let fixture = try await BatchEditFixture.open()
         defer { fixture.remove() }
         let ready = fixture.frames[0], waiting = fixture.frames[1]
-        await fixture.model.prepareManualAdjustments(for: ready)
-        fixture.model.analyses[waiting.url] = nil
-        fixture.model.manualReadySources[waiting.url] = nil
+        _ = try await fixture.adjust([fixture.reference(ready)], ["light": .object(["exposure": .number(0.25)])])
+        try fixture.replaceRaw(on: waiting)
         let pressure = BatchMeasurementHold()
         fixture.model.measureFrame = { await pressure.measure($0) }
         defer { pressure.release() }
@@ -252,8 +251,8 @@ struct AgentBatchTests {
         let source = fixture.frames[0], pasteTarget = fixture.frames[1], waiting = fixture.frames[2]
         let clipboard = AdjustmentsClipboard(source: source.url, sourceName: source.name, origin: .auto,
             adjustments: try ManualAdjustments(exposureEV: 0.75), maskNotes: .none, frameControls: FrameControls())
-        fixture.model.analyses[waiting.url] = nil
-        fixture.model.analyses[pasteTarget.url] = nil
+        try fixture.replaceRaw(on: waiting)
+        try fixture.replaceRaw(on: pasteTarget)
         let pressure = BatchMeasurementHold()
         fixture.model.measureFrame = { await pressure.measure($0) }
         defer { pressure.release() }
@@ -335,8 +334,16 @@ final class BatchEditFixture {
         try #require(model.canAdjust(frame))
     }
 
+    func replaceRaw(on frame: Frame) throws {
+        var header = try Data(contentsOf: frame.url)
+        header.append(0)
+        try header.write(to: frame.url)
+        try #require(model.forgetChangedSources())
+    }
+
     func reference(_ frame: Frame) throws -> AgentFrameReference {
-        _ = try SourceDigests.shared.digest(of: frame.url)
+        // The fixture's just-written RAWs are too recent for the shared digest cache to keep.
+        model.manualReadySources[frame.url] = try SourceDigests.shared.digest(of: frame.url)
         let reference = try #require(state.references.reference(for: frame, in: model))
         try #require(reference.revision != nil)
         return reference
