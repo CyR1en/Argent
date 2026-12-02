@@ -528,6 +528,7 @@ final class RollModel {
     @ObservationIgnored private var accessedFolder: URL?
     /// The newest open under way, until it installs its roll or finds none.
     @ObservationIgnored private var opening: OpenRequest?
+    var isOpeningRoll: Bool { opening != nil }
 
     /// Cards on offer, oldest first; see RollModel+Places.
     var cards: [Card] = []

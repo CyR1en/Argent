@@ -1,3 +1,3 @@
 #!/bin/zsh
-print -u2 "${0:t:r} not built"
-exit 78
+set -euo pipefail
+exec python3 -B "${0:A:h}/g6-cases/wire-gates.py" g2 "$@"
