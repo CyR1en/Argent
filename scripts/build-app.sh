@@ -192,6 +192,7 @@ fi
 # Sign inside-out (helper, any embedded frameworks, then the app bundle) with the resolved identity.
 identity=$(scripts/sign-identity.sh)
 scripts/sign-app.sh "$app" "$identity"
+"$python" scripts/agent-gates/host-standins/check-bundle.py "$app"
 [[ $identity == - ]] && signed_by="ad-hoc" || signed_by="signed by $identity"
 echo "built $app ($configuration, $version $channel, build $build_number, $commit, $signed_by)"
 

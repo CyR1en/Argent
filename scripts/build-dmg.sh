@@ -23,14 +23,16 @@ cd "$(dirname "$0")/.."
 with_models=1
 skip_build=0
 notarize=0
+fresh_agents=0
 open_after=0
 for arg in "$@"; do
   case $arg in
     --no-models) with_models=0 ;;
     --skip-build) skip_build=1 ;;
     --notarize) notarize=1 ;;
+    --fresh-agents) fresh_agents=1 ;;
     open) open_after=1 ;;
-    *) echo "usage: scripts/build-dmg.sh [--no-models] [--skip-build] [--notarize] [open]" >&2; exit 2 ;;
+    *) echo "usage: scripts/build-dmg.sh [--no-models] [--skip-build] [--notarize] [--fresh-agents] [open]" >&2; exit 2 ;;
   esac
 done
 
@@ -121,6 +123,20 @@ if (( notarize )); then
   scripts/notarize.sh "$dmg"
   spctl --assess --type open --context context:primary-signature -vv "$dmg"
 fi
+
+(
+  mount=$(mktemp -d)
+  trap 'hdiutil detach -quiet "$mount" 2>/dev/null || true; rmdir "$mount" 2>/dev/null || true' EXIT
+  hdiutil attach -nobrowse -readonly -mountpoint "$mount" -quiet "$dmg"
+  mcp_checks=()
+  if (( fresh_agents )); then mcp_checks+=(--fresh); fi
+  if (( notarize )); then
+    xcrun stapler validate "$mount/Argent.app"
+    mcp_checks+=(--require-developer-id)
+  fi
+  "$venv/bin/python" scripts/agent-gates/host-standins/check-bundle.py "$mount/Argent.app" "${mcp_checks[@]}"
+  hdiutil detach -quiet "$mount"
+)
 
 rm -rf "$stage"
 

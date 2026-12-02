@@ -4,6 +4,31 @@ Build, sample fetch, regression checks and measurement kits. See the [README's b
 validation instructions](../README.md#build-locally) for the supported toolchain and local
 checks. This page covers the optional models, which are built locally and never committed.
 
+## Check the MCP bridge
+
+`scripts/build-app.sh` checks the arm64 executable, hardened runtime, and sandbox entitlements.
+On a timestamped Developer ID build it also runs discovery and lists the stage 1 tools through the
+bundle's `Argent --mcp`. The bridge exits when stdin closes and discovery leaves the app stopped.
+An ad-hoc or legacy self-signed build runs the signature checks. Sparkle needs matching Team IDs
+for the runtime check under library validation.
+
+`scripts/build-dmg.sh` repeats the bundle checks from the mounted disk image. The release workflow
+passes `--fresh-agents` on its clean runner to check that the first call returns `agents_off`
+without starting the app. A bridge has 20 seconds to find or start Argent and complete the socket
+handshake. If the build changed, reconnect Argent in the host.
+
+To run a host against a signed lane with a fixture roll, use the loopback model stand-ins:
+
+```sh
+python3 scripts/agent-gates/host-standins/run.py claude build/lanes/p10-own/Argent.app /tmp/p10-claude
+python3 scripts/agent-gates/host-standins/run.py codex build/lanes/p10-own/Argent.app /tmp/p10-codex
+```
+
+Each run records the wire exchange and checks that the host passed the `status` result to the
+stand-in in the expected protocol era. The default expects `waiting_for_person`. Use
+`--expect` to check a marker in another fixture result. The stand-ins use the installed CLI
+clients with isolated settings and a loopback provider.
+
 ## The smart masks' models
 
 Sky, Subject and Background use these converted models when installed or bundled:
