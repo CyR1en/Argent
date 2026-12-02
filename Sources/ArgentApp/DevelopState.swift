@@ -195,7 +195,9 @@ enum DevelopStatusText {
     /// The line under the destination: what Resume does after a stop, and why frames failed.
     static func detail(_ state: DevelopStatus) -> String? {
         switch state {
-        case .stopped: return "Resume continues with the remaining frames"
+        case .stopped(let report):
+            guard let output = report.capturedOutput else { return "Resume continues with the remaining frames" }
+            return "Resume uses \(outputSummary(output, stock: nil)) · \(output.size.title) in \(folder(report.destination))."
         case .failed(let report):
             if let shared = report.sharedReason { return shared }
             if report.failures.count == 1, let reason = report.failures.first?.reason { return reason }

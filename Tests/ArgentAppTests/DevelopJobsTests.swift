@@ -1,4 +1,5 @@
 import ArgentAgent
+import ArgentCore
 @testable import ArgentRoll
 import Foundation
 import Testing
@@ -112,11 +113,11 @@ import Testing
             while state.jobs[deadline.id]?.phase == .asked, .now < limit { try await Task.sleep(for: .milliseconds(40)) }
             #expect(state.jobs[deadline.id]?.phase == .expired && state.questions.isEmpty)
 
-            var allowed = true
+            state.connections[connection] = AgentConnection(id: connection, hostName: "Fixture host")
             let grant = try ask(model, state, [frames[1]]) { () throws(AgentCode) in
-                if !allowed { throw .notAllowed }
+                if state.connections[connection] == nil { throw .notAllowed }
             }
-            allowed = false
+            state.connections[connection] = nil
             model.agentDevelopQuestion?.approve()
             #expect(state.jobs[grant.id]?.phase == .expired && state.questions.isEmpty && model.developTask == nil)
         }
@@ -159,6 +160,8 @@ import Testing
             #expect(state.jobs[asked.id]?.phase == .stopped)
             #expect(model.lastDevelop?.destination == draft.folder.destination)
             #expect(model.canPerformDevelopPrimary)
+            let detail = try #require(model.developStatus.flatMap(DevelopStatusText.detail))
+            #expect(detail.contains(draft.output.format.title) && detail.contains("Approved"))
 
             await FlagStateTests.develop(model) { model.performDevelopPrimary() }
             #expect(capture.last == Array(frames.prefix(2).map(\.url)))
@@ -166,6 +169,57 @@ import Testing
             #expect(model.runningDevelopSummary.hasPrefix(draft.output.format.title))
             #expect(model.output == originalOutput && model.developFolder == originalFolder)
         }
+    }
+
+    @Test func anOrdinaryDevelopRemembersTheFolderOfAReusedJobFile() async throws {
+        let result = try await reuseJobFile(remembersDestination: true)
+        #expect(result.destination?.path == result.outputFolder.path)
+    }
+
+    @Test func aJobReusingAnotherJobsFileKeepsTheFolderLocal() async throws {
+        let result = try await reuseJobFile(remembersDestination: false)
+        #expect(result.destination == nil)
+    }
+
+    private func reuseJobFile(remembersDestination: Bool) async throws -> (destination: URL?, outputFolder: URL) {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let outputFolder = folder.appendingPathComponent("Job", isDirectory: true)
+        try FileManager.default.createDirectory(at: outputFolder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let raw = folder.appendingPathComponent("Frame.ARW"), file = outputFolder.appendingPathComponent("Frame.jpg")
+        try Data("synthetic raw".utf8).write(to: raw)
+        try Data("already developed".utf8).write(to: file)
+        let frame = Frame(id: 0, url: raw, info: ARWFrameInfo())
+        let stock = Stock(id: "resume", displayName: "Resume", status: "synthetic", boxSpeed: 400, densityRange: 2.5,
+                          exposurePerUnit: SIMD3(0.8, 0.85, 0.8), negative: LUT3D.identity(size: 5), print: LUT3D.identity(size: 5))
+        let output = OutputSettings()
+        var recipe = Recipe(frame: frame, byteCount: RecipeStore.byteCount(of: raw), stock: stock, stockDigest: stock.digest,
+                            roll: RollControls(), own: FrameControls(), grain: output.grain)
+        recipe.raw.sha256 = try RecipeStore.sha256(of: raw)
+        let pins = DecodePins(version: DecodePins.currentVersion, decoderVersion: AppleRawDecoder.pinnedDecoderVersion,
+                              baselineExposure: 0, shadowBias: 0, sharpness: 0, boost: 0, boostShadow: 0,
+                              gamutMapping: false, highlightRecovery: true, extendedDynamicRange: 1,
+                              neutralChromaticity: .init(x: 0.33, y: 0.35), moireReduction: nil, contrast: 0, detail: 0,
+                              anchorDecodedMidTone: 0.08, anchorVersion: "1", exposureGainStops: 1,
+                              luminanceNoiseReduction: 0.4, colorNoiseReduction: 0.5, lensCorrection: true,
+                              scale: 1, draftMode: false)
+        let source = try #require(SourceStamp.of(file))
+        recipe.develops = [.init(date: Date(timeIntervalSince1970: 100), software: "Argent fixture", output: output,
+                                 file: file.path, width: 1, height: 1, render: recipe.render, decode: pins,
+                                 stockDigest: stock.digest, renderVersion: RenderGraph.version(for: recipe.render.settings),
+                                 outputSource: source, remembersDestination: false)]
+        let library = folder.appendingPathComponent("Recipes"), digests = SourceDigests(settle: 0)
+        let writer = RecipeWriter(digests: digests)
+        recipe = try await writer.mergeExport(recipe: recipe, for: frame, library: library)
+        #expect(RestoredRoll(frames: [frame], recipes: [recipe]).destination == nil)
+        let developer = try RollDeveloper(stocks: [stock], software: "Argent fixture", library: library, digests: digests,
+                                          decoderChoices: DecoderChoices(route: .apple), recipeWriter: writer)
+        let outcomes = await developer.develop([.init(frame: frame, recipe: recipe)], to: outputFolder,
+                                                output: output, remembersDestination: remembersDestination)
+        #expect(outcomes == [.alreadyDeveloped(file)])
+        #expect(SourceStamp.of(file) == source)
+        let onDisk = try Recipe.decodeStrict(Data(contentsOf: RecipeStore.besideRaw(raw)))
+        return (RestoredRoll(frames: [frame], recipes: [onDisk]).destination, outputFolder)
     }
 
     @Test(arguments: [1, Recipe.keptDevelops]) func onlyOrdinaryReceiptsRestoreTheRollDestination(jobCount: Int) async throws {

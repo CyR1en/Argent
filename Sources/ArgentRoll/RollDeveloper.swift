@@ -592,7 +592,23 @@ public final class RollDeveloper: @unchecked Sendable {
         let meant = decoderChoices.decoderVersion(for: job.frame.url)
         if recipe.lastDevelopMatches(file: file, output: output, decoderVersion: meant, autoRevision: job.autoRevision, lens: lens),
            FileManager.default.fileExists(atPath: file.path) {
-            finish(.alreadyDeveloped(file))
+            if remembersDestination, var receipt = recipe.develops.last, receipt.remembersDestination == false {
+                receipt.date = Date()
+                receipt.remembersDestination = nil
+                var updated = recipe
+                updated.develops = Array((recipe.develops + [receipt]).suffix(Recipe.keptDevelops))
+                let snapshot = updated
+                Task { [recipeWriter, library] in
+                    do {
+                        _ = try await recipeWriter.mergeExport(recipe: snapshot, for: job.frame, library: library)
+                    } catch {
+                        Self.log.error("could not remember the develop destination: \(error.localizedDescription, privacy: .public)")
+                    }
+                    finish(.alreadyDeveloped(file))
+                }
+            } else {
+                finish(.alreadyDeveloped(file))
+            }
             return
         }
         // Every seed the frame's masks read is in the library before its decode, so a lost one fails the frame in milliseconds, not
