@@ -98,14 +98,18 @@ extension AgentConsentTests {
 
         offer.receive(agentsEnabled: false)
         offer.receive(agentsEnabled: false)
-        #expect(!offer.showIfReady(false))
+        let shownWhileBlocked = offer.showIfReady(false)
+        #expect(!shownWhileBlocked)
         #expect(offer == .pending)
-        #expect(offer.showIfReady(true))
-        #expect(!offer.showIfReady(true))
+        let shownWhenReady = offer.showIfReady(true)
+        #expect(shownWhenReady)
+        let shownTwice = offer.showIfReady(true)
+        #expect(!shownTwice)
         offer.dismiss()
 
         offer.receive(agentsEnabled: false)
-        #expect(!offer.showIfReady(true))
+        let shownAfterDismissal = offer.showIfReady(true)
+        #expect(!shownAfterDismissal)
         #expect(offer == .finished)
     }
 }
