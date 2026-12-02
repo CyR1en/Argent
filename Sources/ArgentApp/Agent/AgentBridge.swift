@@ -133,22 +133,21 @@ actor AgentBridge: AgentBackend {
         }
     }
 
-    private func cancel(_ id: UUID) {
+    private func cancel(_ id: UUID) async {
         guard let request = pending.removeValue(forKey: id) else { return }
-        request.result.resume(returning: AgentResultBuilder.error(.notAllowed))
         if let send = request.send, let connection {
             send.cancel()
-            Task {
-                // A queued write can finish after cancellation. Send cancel after that frame.
-                if await send.value {
-                    do { try await connection.send(.cancel(id: id)) }
-                    catch { connection.close() }
-                }
+            // Keep the MCP worker until the cancel is on the wire so a replacement
+            // cannot fill the app's call slots before the app sees the cancellation.
+            if await send.value {
+                do { try await connection.send(.cancel(id: id)) }
+                catch { connection.close() }
             }
         } else if pending.isEmpty {
             startup?.cancel()
             startup = nil
         }
+        request.result.resume(returning: AgentResultBuilder.error(.notAllowed))
     }
 
     private func read(from channel: ChannelConnection) async {
