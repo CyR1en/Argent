@@ -1,0 +1,123 @@
+{
+  "tool": "compare_frames",
+  "stage": 2,
+  "cases": [
+    {
+      "name": "starting_point",
+      "arguments": {"mode": "starting_point"},
+      "pictures": 1,
+      "structured_content": false
+    },
+    {"name": "neighbours", "arguments": {"mode": "neighbours"}, "pictures": 1, "structured_content": false},
+    {"name": "stock_trials", "arguments": {"mode": "stocks"}, "pictures": 1, "structured_content": false},
+    {
+      "name": "old_reference",
+      "arguments": {
+        "mode": "starting_point",
+        "reference": {
+          "opening_id": "00000000-0000-4000-8000-000000000001",
+          "frame_id": "00000000-0000-4000-8000-000000000002"
+        }
+      },
+      "pictures": 0,
+      "error": "roll_changed"
+    }
+  ],
+  "schema": {
+    "type": "object",
+    "required": ["mode", "panels", "pixel_size"],
+    "properties": {
+      "mode": {"enum": ["stocks", "starting_point", "neighbours"]},
+      "panels": {
+        "type": "array",
+        "minItems": 2,
+        "maxItems": 4,
+        "items": {
+          "type": "object",
+          "required": ["id", "reference", "picture", "frame_changed", "pixel_size", "measurements"],
+          "properties": {
+            "id": {"type": "string", "pattern": "^[A-Z0-9]{1,32}$"},
+            "reference": {
+              "type": "object",
+              "required": ["opening_id", "frame_id"],
+              "properties": {
+                "opening_id": {"type": "string", "format": "uuid"},
+                "frame_id": {"type": "string", "format": "uuid"},
+                "revision": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+              }
+            },
+            "picture": {"enum": ["edited", "starting_point", "neutral", null]},
+            "frame_changed": {"type": "boolean"},
+            "pixel_size": {"anyOf": [{"$ref": "size"}, {"type": "null"}]},
+            "measurements": {"anyOf": [{"$ref": "measurements"}, {"type": "null"}]},
+            "issue": {"enum": ["source_unavailable", "preview_unavailable", "stock_missing"]},
+            "stock": {
+              "type": "object",
+              "required": ["id", "revision", "name"],
+              "properties": {
+                "id": {"type": "string", "minLength": 1},
+                "revision": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+                "name": {"type": "string", "maxLength": 120}
+              }
+            },
+            "starting_point": {"enum": ["auto", "original"]}
+          }
+        }
+      },
+      "pixel_size": {"$ref": "size"}
+    }
+  },
+  "definitions": {
+    "size": {
+      "type": "object",
+      "required": ["width", "height"],
+      "properties": {"width": {"type": "integer", "minimum": 1}, "height": {"type": "integer", "minimum": 1}}
+    },
+    "measurements": {
+      "type": "object",
+      "required": [
+        "luminance",
+        "shadows_clipped",
+        "highlights_clipped",
+        "channel_means",
+        "sample_count",
+        "ends",
+        "region"
+      ],
+      "properties": {
+        "luminance": {
+          "type": "object",
+          "required": ["p05", "p50", "p95"],
+          "properties": {
+            "p05": {"type": "number", "minimum": 0, "maximum": 1},
+            "p50": {"type": "number", "minimum": 0, "maximum": 1},
+            "p95": {"type": "number", "minimum": 0, "maximum": 1}
+          }
+        },
+        "shadows_clipped": {"type": "number", "minimum": 0, "maximum": 1},
+        "highlights_clipped": {"type": "number", "minimum": 0, "maximum": 1},
+        "channel_means": {
+          "type": "object",
+          "required": ["red", "green", "blue"],
+          "properties": {
+            "red": {"type": "number", "minimum": 0, "maximum": 255},
+            "green": {"type": "number", "minimum": 0, "maximum": 255},
+            "blue": {"type": "number", "minimum": 0, "maximum": 255}
+          }
+        },
+        "sample_count": {"type": "integer", "minimum": 1},
+        "ends": {"enum": ["print", "display"]},
+        "region": {
+          "type": "object",
+          "required": ["x", "y", "width", "height"],
+          "properties": {
+            "x": {"type": "number", "minimum": 0, "maximum": 1},
+            "y": {"type": "number", "minimum": 0, "maximum": 1},
+            "width": {"type": "number", "minimum": 0, "maximum": 1},
+            "height": {"type": "number", "minimum": 0, "maximum": 1}
+          }
+        }
+      }
+    }
+  }
+}
