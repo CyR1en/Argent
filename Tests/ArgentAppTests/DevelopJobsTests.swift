@@ -369,7 +369,8 @@ import Testing
 
             model.lastDevelop = stopped
             model.stoppedAgentDevelop = oldApproval
-            #expect(!model.canPerformDevelopPrimary)
+            #expect(model.developPrimary == .develop(count: model.shownFrames.count))
+            #expect(!model.canResumeDevelop(stopped))
             await FlagStateTests.develop(model) { model.develop(resuming: stopped) }
             model.startDevelop(ApprovedAgentDevelop(question: question, resume: oldApproval))
             #expect(model.developTask == nil)
