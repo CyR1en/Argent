@@ -64,7 +64,7 @@ extension RollModel {
         try checkAccess()
         guard roll != nil else { throw .noRoll }
         guard isDevelopEntryAvailable() else { throw .busy }
-        guard canPrepareDevelop else { throw .appBusy }
+        guard canPrepareDevelop else { throw isRestoringManual ? .notReady : .appBusy }
         guard .now < expiresAt else { throw .timedOut }
         guard !frames.isEmpty else { throw .invalidArguments }
         let ordered = framesToDevelop(frames.map(\.url))

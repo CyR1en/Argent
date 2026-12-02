@@ -103,13 +103,43 @@ struct AgentDevelopTests {
         }
     }
 
-    @Test func developDoesNotAskDuringRestorationOrAcceptForeignOrStaleTargets() async throws {
+    @Test(arguments: [false, true])
+    func developWaitsForRestorationBeforeAsking(startsDuringPreparation: Bool) async throws {
         try await withRoll { _, model, service in
             let connection = try await grant(service)
-            model.isRestoringManual = true
-            #expect(await ask(service, connection)?.code == .appBusy)
-            #expect(model.agentDevelopQuestion == nil)
+            let call = AgentCall(tool: "develop", arguments: ["target": .object(["scope": .string("shown")])])
+            let output = model.developFolder.base
+            var preparations = 0
+            let handler = AgentToolHandler("develop") { call, context in
+                preparations += 1
+                if startsDuringPreparation && preparations == 1 { model.isRestoringManual = true }
+                return try await AgentToolHandler.develop.run(call, context)
+            }
+
+            model.isRestoringManual = !startsDuringPreparation
+            defer { model.isRestoringManual = false }
+            let refused = try #require(await service.dispatch(call, from: connection, stage: .three, handler: handler))
+            #expect(refused.code == .notReady)
+            if !startsDuringPreparation {
+                let advice = "The roll is still opening. Call status until busy clears, then send the same call again."
+                #expect(refused.fields["next"] == .string(advice))
+            }
+            #expect(preparations == (startsDuringPreparation ? 1 : 0))
+            #expect(model.agentDevelopQuestion == nil && model.developTask == nil)
+            #expect(service.state.jobs.isEmpty && service.state.questions.isEmpty)
+            #expect(!FileManager.default.fileExists(atPath: output.path))
+
             model.isRestoringManual = false
+            let accepted = try #require(await service.dispatch(call, from: connection, stage: .three, handler: handler))
+            let id = try jobID(accepted)
+            #expect(model.agentDevelopQuestion?.id == id && model.developTask == nil)
+            #expect(!FileManager.default.fileExists(atPath: output.path))
+        }
+    }
+
+    @Test func developDoesNotAcceptForeignOrStaleTargets() async throws {
+        try await withRoll { _, model, service in
+            let connection = try await grant(service)
 
             let frame = try #require(model.roll?.frames.first)
             try await Task.sleep(for: .milliseconds(2100))

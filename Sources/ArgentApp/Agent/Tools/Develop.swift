@@ -50,13 +50,17 @@ extension AgentToolHandler {
         try Task.checkCancellation()
         guard .now < context.deadline else { throw AgentCode.timedOut }
         let checkAccess = context.checkAccess
-        let job = try model.askForDevelop(frames, in: state, connectionID: connection, openingID: opening,
-                                          requester: requester) { [weak state] () throws(AgentCode) in
-            // Showing the question makes the app busy. Recheck the grant without the edit admission check.
-            try checkAccess(.details)
-            guard let state else { throw .notAllowed }
-            try state.checkGrant(connection, opening: opening, access: .edits)
+        do {
+            let job = try model.askForDevelop(frames, in: state, connectionID: connection, openingID: opening,
+                                              requester: requester) { [weak state] () throws(AgentCode) in
+                // Showing the question makes the app busy. Recheck the grant without the edit admission check.
+                try checkAccess(.details)
+                guard let state else { throw .notAllowed }
+                try state.checkGrant(connection, opening: opening, access: .edits)
+            }
+            return AgentToolResult(fields: ["job_id": .string(job.id.uuidString), "state": .string(job.phase.rawValue)])
+        } catch AgentCode.notReady {
+            return AgentToolResult(code: .notReady)
         }
-        return AgentToolResult(fields: ["job_id": .string(job.id.uuidString), "state": .string(job.phase.rawValue)])
     }
 }
