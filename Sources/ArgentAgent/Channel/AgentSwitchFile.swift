@@ -22,7 +22,7 @@ public struct AgentSwitchFile: Sendable {
 
     public func setEnabled(_ enabled: Bool) throws {
         var temporary = (url.path + ".XXXXXX").utf8CString
-        let fd = mkstemp(&temporary)
+        let fd = temporary.withUnsafeMutableBufferPointer { mkstemp($0.baseAddress!) }
         guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         let temporaryPath = temporary.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
         defer {
