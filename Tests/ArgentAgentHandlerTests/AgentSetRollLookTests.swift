@@ -9,7 +9,7 @@ import Testing
 
 @MainActor
 struct AgentSetRollLookTests {
-    @Test func undoDoesNotReviveTheRevisionOfAnEarlierCall() async throws {
+    @Test func undoAndRedoNeverReviveRollOrFrameReferences() async throws {
         let fixture = try await RollLookFixture.open(settledSources: true)
         defer { fixture.remove() }
 

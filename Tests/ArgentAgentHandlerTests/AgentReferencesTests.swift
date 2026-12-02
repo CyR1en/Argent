@@ -63,10 +63,11 @@ struct AgentReferencesTests {
         let own = try #require(references.revision(of: frame, in: model))
         #expect(own != edited)
         model.controls.labBalance = .cool
-        #expect(references.revision(of: frame, in: model) == own)
+        let afterRollBalance = try #require(references.revision(of: frame, in: model))
+        #expect(afterRollBalance != own)
         model.controls.ratedAt = .oneStopOver
         let inherited = try #require(references.revision(of: frame, in: model))
-        #expect(inherited != own)
+        #expect(inherited != afterRollBalance)
         var bytes = try Data(contentsOf: frame.url)
         bytes.append(0x41)
         try bytes.write(to: frame.url, options: .atomic)
