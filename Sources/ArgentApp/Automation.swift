@@ -271,14 +271,14 @@ enum Automation {
         Notification.Name((Bundle.main.bundleIdentifier ?? "camera.argent.Argent") + ".drive")
     }
 
-    static func start(model: RollModel) {
+    static func start(model: RollModel, agents: AgentService) {
         guard observer == nil else { return }
         observer = DistributedNotificationCenter.default().addObserver(
-            forName: notificationName, object: nil, queue: .main) { [weak model] note in
+            forName: notificationName, object: nil, queue: .main) { [weak model, weak agents] note in
             let command = note.object as? String ?? ""
             MainActor.assumeIsolated {
-                guard let model else { return }
-                run(command, model: model)
+                guard let model, let agents else { return }
+                run(command, model: model, agents: agents)
             }
         }
         log.notice("drive: listening")
@@ -303,10 +303,11 @@ enum Automation {
         }
     }
 
-    private static func run(_ command: String, model: RollModel) {
+    private static func run(_ command: String, model: RollModel, agents: AgentService) {
         let parts = command.split(separator: " ", maxSplits: 1).map(String.init)
         let argument = parts.count > 1 ? parts[1] : ""
         switch parts.first ?? "" {
+        case "agent": AgentAutomation.run(argument, model: model, service: agents, reply: reply)
         case "state": reply("state", state(model))
         case "quit":
             // From the run loop rather than this main-queue callback: Quit waits for the app's saves,

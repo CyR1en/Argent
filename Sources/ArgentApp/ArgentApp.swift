@@ -2,7 +2,6 @@ import AppKit
 import ArgentRoll
 import SwiftUI
 
-@main
 struct ArgentApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @State private var model = RollModel()
@@ -27,6 +26,7 @@ struct ArgentApp: App {
         Window("Argent", id: "main") {
             ContentView()
                 .environment(model)
+                .environment(delegate.agents.state)
                 // Wide enough for the rail, the title strip's actions and the docks' controls; tall
                 // enough for the strip, a row of the sheet and the dock.
                 .frame(minWidth: 800, minHeight: 560)
@@ -36,7 +36,10 @@ struct ArgentApp: App {
         // The title strip runs under a transparent title bar, the window's buttons on its line
         // (`WindowChrome`).
         .windowStyle(.hiddenTitleBar)
-        .commands { ArgentCommands(model: model, state: menus) }
+        .commands {
+            ArgentCommands(model: model, state: menus)
+            AgentMenuCommands(model: model, state: delegate.agents.state)
+        }
 
         // The About window: the app, its version and what the stocks are built from.
         Window("About Argent", id: AboutView.windowID) {
@@ -52,6 +55,7 @@ struct ArgentApp: App {
 /// Folders and documents handed over by Finder or the Dock (Open With, a drop on the Dock icon, `open -a`).
 /// Launch Services passes them with a sandbox extension, as a drop on the window does.
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    @MainActor private(set) lazy var agents = AgentService()
     private var model: RollModel?
     private var pending: [URL] = []
 
@@ -59,6 +63,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard self.model == nil else { return }
         self.model = model
         model.watchCards()
+        agents.start(for: model)
         model.updates.start(for: model)
         // Once, at launch, before any undo history or download exists: any unfinished mask models' staging folder
         // (`MaskModelPack.sweepStaging`) and what a download of Remove's model left (`RemoveModelPack.sweepStaging`), the
@@ -70,7 +75,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             await model.sweepPatches()
         }
         #if DEBUG
-        Automation.start(model: model)
+        Automation.start(model: model, agents: agents)
         #endif
         let hadPending = !pending.isEmpty
         if hadPending {
@@ -89,6 +94,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // The model Remove holds goes with the app: a helper left to itself would outlive the app that started it. Nothing is
             // made here: a session that removed nothing has no queue. Cancel any download of models so its staging folder cleans up.
             if quits {
+                await agents.stop()
                 await model.maskModels.cancelForQuit()
                 await model.maskModelRemovalTask?.value
                 await model.removeModel.cancelForQuit()
