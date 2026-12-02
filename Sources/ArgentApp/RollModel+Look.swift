@@ -10,7 +10,6 @@ struct RollLook: Codable, Equatable, Sendable {
 
 struct SavedRollLook: Codable, Sendable {
     let look: RollLook
-    let editedAt: Date
     let editRevision: UInt64
 
     static func file(for folder: URL, library: URL) -> URL {
@@ -45,16 +44,9 @@ struct SavedRollLook: Codable, Sendable {
         try JSONEncoder().encode(self).write(to: url, options: .atomic)
     }
 
-    // An older Argent can save through frame recipes while the standalone look is on disk.
-    func isSuperseded(by restored: RestoredRoll, recipes: some Sequence<Recipe>) -> Bool {
-        guard let controls = restored.controls, let stockID = restored.stockID,
-              controls != look.controls || stockID != look.stockID else { return false }
-        return recipes.contains { recipe in
-            let savedStock = recipe.frame.stock == nil ? recipe.stock.id : recipe.rollStock ?? recipe.stock.id
-            guard savedStock == stockID, recipe.roll == controls else { return false }
-            if let revision = recipe.editRevision { return revision > editRevision }
-            return (recipe.editDate ?? recipe.develops.last?.date ?? .distantPast) > editedAt
-        }
+    func isSuperseded(by restored: RestoredRoll) -> Bool {
+        guard let revision = restored.localChoicesEditRevision, revision > editRevision else { return false }
+        return restored.stockID != look.stockID || restored.controls != look.controls
     }
 }
 

@@ -775,7 +775,7 @@ final class RollModel {
     /// falls back to `argent-neutral` for previewing without losing the saved stock id.
     func applyRestoredRollStock(_ restored: RestoredRoll) {
         if let savedRollLook {
-            guard savedRollLook.isSuperseded(by: restored, recipes: manualRecipes.values) else { return }
+            guard savedRollLook.isSuperseded(by: restored) else { return }
             self.savedRollLook = nil
         }
         guard let id = restored.stockID else { return }
@@ -803,7 +803,7 @@ final class RollModel {
 
     func writeRollLook(_ look: RollLook) -> RollLookResult {
         editRevision &+= 1
-        pendingRollLook = SavedRollLook(look: look, editedAt: Date(), editRevision: editRevision)
+        pendingRollLook = SavedRollLook(look: look, editRevision: editRevision)
         let result = retryPendingRollLook()
         applyRollLook(look)
         settingsChanged()
@@ -1549,11 +1549,11 @@ final class RollModel {
         await decisionSave?.value
         await flagSave?.value
         let (restored, lookFile, savedLook, kept, flags) = await Task.detached(priority: .userInitiated) {
-            let checked = RecipeStore.checked(for: frames, library: library, check: .knownOnly, stopped: { request.isSuperseded })
-            let restored = RestoredRoll(frames: frames, checked: checked)
+            let restored = RestoredRoll(frames: frames, checked: RecipeStore.checked(for: frames, library: library, check: .knownOnly,
+                                                                                     stopped: { request.isSuperseded }))
             let lookFile = SavedRollLook.file(for: rollFolder, library: library)
             var savedLook = SavedRollLook.read(from: lookFile)
-            if savedLook?.isSuperseded(by: restored, recipes: checked.compactMap({ $0?.recipe })) == true { savedLook = nil }
+            if savedLook?.isSuperseded(by: restored) == true { savedLook = nil }
             // The decision the roll settled on before, with its raws as they are now to tell whether it holds.
             let kept = decisions.record(for: rollFolder).map { record in
                 (record, Dictionary(uniqueKeysWithValues: frames.map { ($0.url, AutoDecisions.Identity($0, stamp: SourceStamp.of($0.url))) }))

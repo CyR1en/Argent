@@ -273,26 +273,69 @@ import Testing
         }
     }
 
-    @Test func aNewerRecipeCanSupersedeAStandaloneLook() async throws {
+    @Test(arguments: [false, true])
+    func aRollReopensWithItsNewerLocalLook(recipeIsNewer: Bool) async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             let model = fixture.model(), gate = MeasurementGate()
             try await AutoDecisionStateTests.open(fixture, in: model, through: gate)
             defer { AutoDecisionStateTests.close(model, gate) }
             let frame = try #require(model.selectedFrame)
             let stock = try #require(model.currentStock)
-            try model.setRollLook(for: fixture.roll, controls: RollControls(ratedAt: .oneStopUnder))
+            let original = RollControls(ratedAt: .oneStopUnder)
+            try model.setRollLook(for: fixture.roll, controls: original)
 
-            let newer = RollControls(labBalance: .cool)
+            let recipeLook = RollControls(labBalance: .cool)
             var recipe = Recipe(frame: frame, byteCount: RecipeStore.byteCount(of: frame.url),
-                                stock: stock, stockDigest: stock.digest, roll: newer, own: FrameControls(),
-                                editRevision: model.editRevision + 1)
+                                stock: stock, stockDigest: stock.digest, roll: recipeLook, own: FrameControls(),
+                                editRevision: recipeIsNewer ? model.editRevision + 1 : model.editRevision - 1)
             recipe.raw.sha256 = try SourceDigests.shared.digest(of: frame.url).sha256
             try recipe.encoded().write(to: RecipeStore.besideRaw(frame.url))
 
             let reopened = fixture.model(), next = MeasurementGate()
             try await AutoDecisionStateTests.open(fixture, in: reopened, through: next)
             defer { AutoDecisionStateTests.close(reopened, next) }
-            #expect(reopened.controls == newer)
+            #expect(reopened.controls == (recipeIsNewer ? recipeLook : original))
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func aSavedLookSurvivesAnUnrevisionedOrArrivingRecipe(arriving: Bool) async throws {
+        try await AutoDecisionStateTests.withRoll { fixture in
+            let model = fixture.model(), gate = MeasurementGate()
+            try await AutoDecisionStateTests.open(fixture, in: model, through: gate)
+            let frames = try #require(model.roll?.frames)
+            let first = try #require(frames.first)
+            let stock = try #require(model.currentStock)
+            let original = RollControls(ratedAt: .oneStopOver)
+            try model.setRollLook(for: fixture.roll, controls: original)
+            AutoDecisionStateTests.close(model, gate)
+
+            let fileManager = FileManager.default
+            let raw: URL
+            if arriving {
+                let source = fixture.folder.appendingPathComponent("Other Roll", isDirectory: true)
+                try fileManager.createDirectory(at: source, withIntermediateDirectories: true)
+                raw = source.appendingPathComponent(first.url.lastPathComponent)
+                try fileManager.copyItem(at: first.url, to: raw)
+                for frame in frames { try fileManager.removeItem(at: frame.url) }
+            } else {
+                raw = first.url
+            }
+            let frame = Frame(id: 0, url: raw, info: first.info)
+            var recipe = Recipe(frame: frame, byteCount: RecipeStore.byteCount(of: raw),
+                                stock: stock, stockDigest: stock.digest, roll: RollControls(labBalance: .cool),
+                                own: FrameControls(), editRevision: arriving ? model.editRevision + 1 : nil)
+            recipe.raw.sha256 = try SourceDigests.shared.digest(of: raw).sha256
+            recipe.editDate = Date().addingTimeInterval(1)
+            try recipe.encoded().write(to: RecipeStore.besideRaw(raw))
+            if arriving {
+                try #require(FrameFiles.move([raw], into: fixture.roll) == [.moved(first.url)])
+            }
+
+            let reopened = fixture.model(), next = MeasurementGate()
+            try await AutoDecisionStateTests.open(fixture, in: reopened, through: next)
+            defer { AutoDecisionStateTests.close(reopened, next) }
+            #expect(reopened.controls == original)
         }
     }
 
