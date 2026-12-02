@@ -14,6 +14,10 @@ passed = {
     if case.find("failure") is None and case.find("skipped") is None
 }
 required = {
+    "currentAutoDiscardsTheUnrenderablePinThatOtherBatchEditsRefuse",
+    "pasteOnlyAllSevenPartsKeepsTheMatchingPin",
+    "presetOnlyUsesTheStocksItsChosenPartsNeed",
+    "undoOfAnOriginalPasteResumesTheHeldSliderOnAuto",
     "pasteAllClearsAbsentPartsAndOnlyLeavesThem",
     "pasteKeepsCompareToAutoOnTheShownFrame",
     "savedPresetPartsApplyToSixFramesInOneUndoStep",

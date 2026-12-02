@@ -107,6 +107,7 @@ private struct AgentPasteRequest {
             stockID = carried.contains(.stock) ? preset.baseStockID : nil
         }
         let stockRevision = try stockID.map { try revision(ofStock: $0, in: model) }
+        let isWholePaste = parts == nil && carried == .all
         let copiesMasks = carried.contains(.masks) && !clipboard.adjustments.masks.isEmpty
         var masks: PastedMasks?
         var aims: [URL: PrintAim]?
@@ -115,7 +116,7 @@ private struct AgentPasteRequest {
             let edit = model.manualEdits[frame.url]
             let origin = carried.contains(.light) ? clipboard.origin : edit?.baseline.origin ?? .auto
             guard !carried.isEmpty, origin == .auto,
-                  carried == .all || edit == nil || edit?.baseline.origin == .original else { return false }
+                  isWholePaste || edit == nil || edit?.baseline.origin == .original else { return false }
             let values = (edit?.adjustments ?? .identity).setting(carried.values, from: clipboard.adjustments)
             let hasMasks = carried.contains(.masks) ? copiesMasks : !values.masks.isEmpty
             return !values.settingMasks(.empty).isIdentity || hasMasks
@@ -154,14 +155,14 @@ private struct AgentPasteRequest {
                 let changed = references.compactMap { reference -> (URL, FrameControls)? in
                     guard let target = try? context.state.references.resolve(reference, in: model, forWrite: true),
                           !model.agentFrameHasGesture(target),
-                          let own = model.changedAutoPinControls(clipboard, carried: carried, on: target)
+                          let own = model.changedAutoPinControls(clipboard, carried: carried, isWholePaste: isWholePaste, on: target)
                     else { return nil }
                     return (target.url, own)
                 }
                 aims = model.autoAims(applying: Dictionary(uniqueKeysWithValues: changed))
             }
             guard case .success(let pasted) = model.pasted(
-                clipboard, carried: carried, masks: masks, autoAims: aims ?? [:], on: frame
+                clipboard, carried: carried, masks: masks, autoAims: aims ?? [:], isWholePaste: isWholePaste, on: frame
             ) else { throw AgentCode.notReady }
             if copiesMasks, let reference = context.state.references.reference(for: frame, in: model),
                let edit = pasted.edit {
