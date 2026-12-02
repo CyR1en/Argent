@@ -1,4 +1,4 @@
-import ArgentAgent
+@testable import ArgentAgent
 @testable import ArgentApp
 import ArgentRoll
 import ArgentTestSupport
@@ -64,7 +64,10 @@ struct AgentDevelopTests {
             #expect(local.code == .busy && local.fields["job_id"] == nil)
             model.cancelQuickDevelop()
 
+            model.showDevelopPage()
             let id = try jobID(#require(await ask(service, owner)))
+            #expect(model.agentDevelopQuestion?.isPresented == true)
+            #expect(model.isSheetShown && !model.isAskingToDevelop)
             for connection in [owner, other] {
                 let busy = try #require(await ask(service, connection))
                 #expect(busy.code == .busy)
@@ -109,8 +112,9 @@ struct AgentDevelopTests {
             model.isRestoringManual = false
 
             let frame = try #require(model.roll?.frames.first)
-            let raw = try SourceDigests.read(frame.url)
-            model.manualReadySources[frame.url] = raw
+            try await Task.sleep(for: .milliseconds(2100))
+            let raw = try SourceDigests.shared.digest(of: frame.url)
+            try #require(SourceDigests.shared.known(frame.url) != nil)
             let reference = try #require(service.state.references.reference(for: frame, in: model))
             #expect(reference.revision != nil)
             model.manualEdits[frame.url] = try agentTestEdit(raw.sha256, exposure: 1.5)
@@ -243,9 +247,46 @@ struct AgentDevelopTests {
         #expect(try ChannelFraming.decode(encoded) == packet)
     }
 
-    private func withRoll(_ run: (AgentFixtureRoll, RollModel, AgentService) async throws -> Void) async throws {
+    @Test(arguments: ["shown", "flagged"])
+    func rollSelectorsRefuseMoreFramesThanAJobCanReport(scope: String) async throws {
+        try await withRoll(overCapacity: true) { _, model, service in
+            let frames = try #require(model.roll).frames
+            #expect(frames.count == 257)
+            if scope == "flagged" {
+                model.setFlag(true, for: frames)
+                #expect(model.flaggedCount == 257)
+            }
+            let connection = try await grant(service)
+            let refused = try #require(await ask(service, connection, scope: scope))
+            #expect(refused.code == .tooLarge)
+            #expect(refused.fields["field"] == .string("target"))
+            #expect(model.agentDevelopQuestion == nil && service.state.jobs.isEmpty)
+        }
+    }
+
+    @Test func namedSelectorReportsItsLimitAtMCPAdmission() throws {
+        let descriptor = try #require(AgentCatalogue.tools(at: .three).first { $0.name == "develop" })
+        let opening = UUID()
+        let frames = (0..<257).map { _ in
+            AgentFrameReference(openingID: opening, frameID: UUID()).value
+        }
+        let arguments: AgentValue = .object(["target": .object(["scope": .string("named"), "frames": .array(frames)])])
+        let refused = try #require(MCPValidation.validate(arguments, against: descriptor.inputSchema.json(at: .three)))
+        #expect(refused.result.code == .tooLarge)
+        #expect(refused.result.fields["field"] == .string("arguments.target.frames"))
+        #expect(refused.result.fields["limit"] == .integer(256))
+    }
+
+    private func withRoll(overCapacity: Bool = false,
+                          _ run: (AgentFixtureRoll, RollModel, AgentService) async throws -> Void) async throws {
         let fixture = try AgentFixtureRoll.make()
         defer { try? fixture.remove() }
+        if overCapacity {
+            let original = fixture.roll.appendingPathComponent("DSC00008.ARW")
+            for index in 8..<257 {
+                try FileManager.default.copyItem(at: original, to: fixture.roll.appendingPathComponent("Extra\(index).ARW"))
+            }
+        }
         let container = try agentTestContainer()
         defer { try? FileManager.default.removeItem(at: container) }
         let model = agentFixtureModel(fixture)

@@ -1,7 +1,7 @@
 {
   "tool": "develop_status",
   "cases": [
-    {"name": "asked", "pictures": 0, "schema": {
+    {"name": "asked", "stage": 3, "pictures": 0, "schema": {
       "type": "object",
       "properties": {
         "job_id": {"type": "string", "format": "uuid"},
@@ -11,7 +11,7 @@
         "outcomes": {"type": "array", "enum": [[]]}
       }
     }},
-    {"name": "done", "pictures": 0, "schema": {
+    {"name": "done", "stage": 3, "pictures": 0, "schema": {
       "type": "object",
       "properties": {
         "job_id": {"type": "string", "format": "uuid"},
@@ -21,7 +21,7 @@
         "outcomes": {"type": "array", "minItems": 1, "maxItems": 256, "items": {"$ref": "file"}}
       }
     }},
-    {"name": "failed", "pictures": 0, "schema": {
+    {"name": "failed", "stage": 3, "pictures": 0, "schema": {
       "type": "object",
       "properties": {
         "job_id": {"type": "string", "format": "uuid"},
@@ -31,7 +31,7 @@
         "outcomes": {"type": "array", "minItems": 1, "maxItems": 256, "items": {"$ref": "failure"}}
       }
     }},
-    {"name": "unknown_job", "arguments": {"job_id": "00000000-0000-4000-8000-000000000000"}, "error": "job_unknown", "pictures": 0}
+    {"name": "unknown_job", "stage": 3, "arguments": {"job_id": "00000000-0000-4000-8000-000000000000"}, "error": "job_unknown", "pictures": 0}
   ],
   "schema": {
     "type": "object",

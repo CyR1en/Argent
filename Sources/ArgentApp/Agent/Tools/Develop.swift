@@ -11,7 +11,6 @@ extension AgentToolHandler {
         guard let roll = model.roll else { throw AgentCode.noRoll }
         guard state.references.synchronize(with: model) == opening else { throw AgentCode.rollChanged }
 
-        model.agentDevelopQuestion?.expireIfNeeded()
         guard model.isDevelopEntryAvailable() else {
             let id = model.busyDevelopJobID(connectionID: connection, openingID: opening)
             return AgentToolResult(fields: id.map { ["job_id": .string($0.uuidString)] } ?? [:], code: .busy)
