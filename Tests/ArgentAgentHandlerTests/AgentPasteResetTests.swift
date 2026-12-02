@@ -135,11 +135,12 @@ struct AgentPasteResetTests {
         _ = try await fixture.adjust([fixture.reference(target), fixture.reference(whole)], [
             "light": .object(["exposure": .number(0.25)]),
         ])
+        let halation = fixture.model.output.halation == 25 ? 50 : 25
         _ = try await fixture.adjust([fixture.reference(source)], [
             "light": .object(["exposure": .number(0.75)]), "presence": .object(["clarity": .integer(15)]),
             "curves": .object(["tone": .object(["regions": .object(["darks": .integer(12)])])]),
             "lens": .object(["vignetting": .object(["amount": .integer(10)])]),
-            "look": .object(["rated_at": .integer(1), "grain": .string("off")]),
+            "look": .object(["rated_at": .integer(1), "halation": .integer(Int64(halation))]),
         ])
         var edit = try #require(fixture.model.manualEdits[source.url])
         let mask = Mask(components: [MaskComponent(shape: .linear(.init(full: .init(x: 0, y: 0), zero: .init(x: 1, y: 1))))])
