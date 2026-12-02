@@ -188,11 +188,11 @@ jobs:
       - name: Build and notarize the disk image
         id: dmg
         run: |
-          args=(--no-models)
+          args=(--no-models --fresh-agents)
           if [[ $NOTARIZE == 1 ]]; then
             args+=(--notarize)
           fi
-          scripts/build-dmg.sh "${args[@]}"
+          scripts/build-slot.zsh scripts/build-dmg.sh "${args[@]}" </dev/null
           plist=build/Argent.app/Contents/Info.plist
           version=$(plutil -extract ArgentVersion raw "$plist")
           codesign -d -r- build/Argent.app
