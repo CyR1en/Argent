@@ -431,7 +431,7 @@ struct ArgentCommands: Commands {
             Button(state.page == .develop ? "Develop" : "Develop…") { model.developCommand() }
                 .keyboardShortcut("d")
                 .disabled(!state.hasRoll || state.page == .importReview || state.page == .develop && !state.canDevelop
-                          || state.isShowingOnboarding || !model.isDevelopEntryAvailable())
+                          || state.isShowingOnboarding || !state.isDeveloping && !model.isDevelopEntryAvailable())
             Button("Stop Developing") { model.stopDevelop() }
                 .keyboardShortcut(".")
                 .disabled(!state.isDeveloping)

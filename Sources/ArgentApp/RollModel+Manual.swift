@@ -716,20 +716,29 @@ extension RollModel {
         }
     }
 
-    func flushManualSaves() async throws {
-        if let restoration = manualRestoreTask { await restoration.value }
+    func flushManualSaves(validate: (() throws -> Void)? = nil) async throws {
+        try validate?()
+        if let restoration = manualRestoreTask {
+            await restoration.value
+            try validate?()
+        }
         // Frames a lost seed held back are tried again, once: a pack put back beside the raw since then gives the seed back.
         for frame in roll?.frames ?? [] where maskSeedUnsaved.contains(frame.url) && manualLoaded.contains(frame.url) {
             saveManualFrame(frame)
         }
         while true {
+            try validate?()
             for url in Array(manualGestures.keys) {
                 if let frame = roll?.frames.first(where: { $0.url == url }) { endManualGesture(for: frame) }
             }
             let revision = editRevision
             let tasks = Array(manualSaveTasks.values)
-            for task in tasks { await task.value }
+            for task in tasks {
+                await task.value
+                try validate?()
+            }
             adoptFlushed(try await RecipeWriter.shared.flush(library: recipeLibrary))
+            try validate?()
             if revision == editRevision, manualGestures.isEmpty { break }
         }
         clearMissingSourceSaveFailures()

@@ -2,11 +2,9 @@ import ArgentCore
 import ArgentRoll
 import Foundation
 
-/// The quick develop dialog's choices (`QuickDevelopSheet`): the frames a menu's Develop was asked for, and where their
-/// files go and as what, as the dialog has them. They start as the roll's folder (`RollModel.developDestination`) and
-/// the output choices kept for every roll (`RollModel.output`), and become those when Develop is pressed
-/// (`RollModel.confirmQuickDevelop`); Cancel leaves both as they were.
+/// A quick develop dialog's frames, output choices and destination.
 struct QuickDevelop: Equatable {
+    /// Folder panels can finish after the dialog that opened them has gone.
     let id = UUID()
     /// The frames to develop, by file, in capture order.
     let frames: [URL]

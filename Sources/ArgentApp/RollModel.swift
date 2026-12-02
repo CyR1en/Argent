@@ -357,6 +357,8 @@ final class RollModel {
             if isUp != isAskingToDevelop { isAskingToDevelop = isUp }
         }
     }
+    /// The agent develop that owns the slot from its question through the end of its export.
+    var agentDevelopQuestion: AgentDevelopQuestion?
     /// The quick develop dialog is up: set only as it comes and goes, never at a choice made in it, so the menu bar,
     /// which disables on it what would act on the roll under the dialog, is not asked again at each (`MenuState`).
     private(set) var isAskingToDevelop = false
