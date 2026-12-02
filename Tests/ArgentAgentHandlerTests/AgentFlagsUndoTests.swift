@@ -248,8 +248,10 @@ struct AgentFlagsUndoTests {
 
     private func references(for frames: [Frame], in fixture: OpenFrameEditFixture) throws -> [AgentFrameReference] {
         try frames.map { frame in
-            _ = try SourceDigests.shared.digest(of: frame.url)
-            return try #require(fixture.state.references.reference(for: frame, in: fixture.model))
+            fixture.model.manualReadySources[frame.url] = try SourceDigests.shared.digest(of: frame.url)
+            let reference = try #require(fixture.state.references.reference(for: frame, in: fixture.model))
+            try #require(reference.revision != nil)
+            return reference
         }
     }
 
