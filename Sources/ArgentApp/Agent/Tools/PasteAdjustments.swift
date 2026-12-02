@@ -133,13 +133,16 @@ private struct AgentPasteRequest {
         }
 
         @MainActor func prepareMasks() async throws {
+            try Task.checkCancellation()
             if copiesMasks, let sourceFrame, case .frame(let reference) = source {
                 _ = await model.films?.lensFile(for: sourceFrame)
                 try Task.checkCancellation()
                 clipboard = model.clipboard(of: try resolveSource(reference, in: context))
             }
             do {
-                masks = try await model.pastedMasks(of: clipboard)
+                let prepared = try await model.pastedMasks(of: clipboard)
+                try Task.checkCancellation()
+                masks = prepared
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
@@ -200,7 +203,7 @@ private struct AgentPasteRequest {
             let frame = try context.state.references.resolve(reference, in: model, forWrite: true)
             guard !model.agentFrameHasGesture(frame) else { throw .frameBusy }
             guard model.manualPreparationErrors[frame.url] == nil else { throw .sourceUnavailable }
-            guard model.manualLoaded.contains(frame.url), !model.isRestoringManual,
+            guard model.manualLoaded.contains(frame.url),
                   model.adjustmentIssue(for: frame) == nil else { throw .notReady }
             return frame
         } catch {

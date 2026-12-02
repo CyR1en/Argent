@@ -8,20 +8,26 @@
       "pictures": 0
     },
     {
-      "name": "copy_pending_sky",
+      "name": "source_is_a_target",
       "stage": 2,
-      "pictures": 0
-    },
-    {
-      "name": "missing_preset_stock",
-      "stage": 2,
-      "error": "stock_missing",
       "pictures": 0,
+      "error": "invalid_arguments",
       "error_schema": {
         "type": "object",
         "properties": {
-          "code": {"enum": [ "stock_missing" ]},
-          "field": {"enum": [ "source" ]},
+          "code": {
+            "enum": [
+              "invalid_arguments"
+            ]
+          },
+          "field": {
+            "enum": [
+              "references"
+            ]
+          },
+          "reference": {
+            "$ref": "frame"
+          },
           "next": {
             "type": "string",
             "minLength": 1
@@ -44,10 +50,27 @@
             {
               "type": "object",
               "properties": {
-                "reference": {"$ref": "frame"},
-                "outcome": {"enum": [ "applied" ]},
-                "save": {"enum": [ "saving", "saved", "save_failed" ]},
-                "published": {"type": [ "boolean", "null" ]},
+                "reference": {
+                  "$ref": "frame"
+                },
+                "outcome": {
+                  "enum": [
+                    "applied"
+                  ]
+                },
+                "save": {
+                  "enum": [
+                    "saving",
+                    "saved",
+                    "save_failed"
+                  ]
+                },
+                "published": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
                 "pending_masks": {
                   "type": "array",
                   "items": {
@@ -57,10 +80,23 @@
                         "type": "string",
                         "format": "uuid"
                       },
-                      "kind": {"enum": [ "sky", "subject", "person", "background" ]},
-                      "state": {"enum": [ "pending" ]}
+                      "kind": {
+                        "enum": [
+                          "sky",
+                          "subject",
+                          "person",
+                          "background"
+                        ]
+                      },
+                      "state": {
+                        "enum": [
+                          "pending"
+                        ]
+                      }
                     }
-                  }
+                  },
+                  "minItems": 1,
+                  "maxItems": 256
                 }
               },
               "required": [
@@ -73,24 +109,51 @@
             {
               "type": "object",
               "properties": {
-                "reference": {"$ref": "frame"},
-                "outcome": {"enum": [ "unchanged" ]}
+                "reference": {
+                  "$ref": "frame"
+                },
+                "outcome": {
+                  "enum": [
+                    "unchanged"
+                  ]
+                }
               }
             },
             {
               "type": "object",
               "properties": {
-                "reference": {"$ref": "frame"},
-                "outcome": {"enum": [ "skipped" ]},
+                "reference": {
+                  "$ref": "frame"
+                },
+                "outcome": {
+                  "enum": [
+                    "skipped"
+                  ]
+                },
                 "next": {
                   "type": "string",
                   "minLength": 1
                 },
-                "code": {"enum": [ "roll_changed", "unknown_reference", "edit_changed", "frame_busy", "not_ready", "timed_out", "source_unavailable", "stock_missing", "removals_present", "internal_error" ]}
+                "code": {
+                  "enum": [
+                    "roll_changed",
+                    "unknown_reference",
+                    "edit_changed",
+                    "frame_busy",
+                    "not_ready",
+                    "timed_out",
+                    "source_unavailable",
+                    "stock_missing",
+                    "removals_present",
+                    "internal_error"
+                  ]
+                }
               }
             }
           ]
-        }
+        },
+        "minItems": 1,
+        "maxItems": 36
       }
     },
     "required": [

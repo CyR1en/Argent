@@ -14,6 +14,7 @@ passed = {
     if case.find("failure") is None and case.find("skipped") is None
 }
 required = {
+    "cancellingPasteDuringPreparationLeavesTheTargetUntouched",
     "currentAutoDiscardsTheUnrenderablePinThatOtherBatchEditsRefuse",
     "pasteOnlyAllSevenPartsKeepsTheMatchingPin",
     "presetOnlyUsesTheStocksItsChosenPartsNeed",
