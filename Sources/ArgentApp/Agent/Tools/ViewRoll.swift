@@ -165,7 +165,8 @@ enum AgentRollView {
         guard let films = model.films else { return refusal(.notReady) }
         let stockVersion = model.stockVersion
         let references = context.state.references
-        let inputs = try targets.map { target -> (Target, AgentFrameReference, SourceStamp?) in
+        var inputs: [(Target, AgentFrameReference, SourceStamp?)] = []
+        for target in targets {
             guard let reference = references.reference(for: target.frame, in: model),
                   reference.openingID == context.openingID else { throw AgentCode.rollChanged }
             let source: SourceStamp?
@@ -174,8 +175,10 @@ enum AgentRollView {
                 source = SourceStamp.of(frame.url)
             } catch .sourceUnavailable where target.look.allowsFallback {
                 source = nil
+            } catch {
+                return refusal(error, reference: reference)
             }
-            return (target, reference, source)
+            inputs.append((target, reference, source))
         }
 
         for (target, reference, stamp) in inputs where reference.revision == nil {
