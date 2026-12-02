@@ -81,11 +81,15 @@ extension AgentConsentTests {
         defer { try? fixture.remove() }
         let model = agentFixtureModel(fixture)
         let card = Card(volume: fixture.roll, name: "Fixture card", rawCount: 0)
+        let review = ImportReview(card: card, frames: [], headers: [], settings: CullSettings())
         #expect(AgentsPopover.canShowFrame(in: model))
 
-        model.importSession = .reviewing(ImportReview(card: card, frames: [], headers: [], settings: CullSettings()))
+        model.importSession = .reviewing(review)
         model.showWorkspacePage(.settings)
         #expect(!AgentsPopover.canShowFrame(in: model))
+
+        model.importSession = .copying(review, folder: fixture.roll, done: 0, of: 1)
+        #expect(AgentsPopover.canShowFrame(in: model))
 
         model.importSession = .idle
         #expect(AgentsPopover.canShowFrame(in: model))
