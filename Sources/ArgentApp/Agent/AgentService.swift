@@ -18,6 +18,9 @@ final class AgentService {
     private var switchWatch: DispatchSourceFileSystemObject?
     private var observedSwitch: Bool?
     private var peers: [UUID: Peer] = [:]
+    #if DEBUG
+    private var debugHold: DebugHold?
+    #endif
 
     var isSwitchEnabled: Bool {
         guard state.isEnabled else { return false }
@@ -43,7 +46,6 @@ final class AgentService {
         self.model = model
         Self.running = self
         state.build = BuildStamp.current.value
-        observeRoll(model)
         watchSwitch()
         synchronizeSwitch()
     }
@@ -105,6 +107,7 @@ final class AgentService {
     }
 
     func refreshOpening() {
+        guard state.isEnabled else { return }
         let next = model.flatMap { state.references.synchronize(with: $0) }
         guard next != state.openingID else { return }
         state.openingID = next
@@ -113,14 +116,14 @@ final class AgentService {
         }
     }
 
-    private func observeRoll(_ model: RollModel) {
+    private func observeRoll(_ model: RollModel, while listener: ChannelListener) {
         refreshOpening()
         withObservationTracking {
             _ = model.roll
-        } onChange: { [weak self, weak model] in
+        } onChange: { [weak self, weak model, weak listener] in
             Task { @MainActor in
-                guard let self, let model, self.model === model else { return }
-                self.observeRoll(model)
+                guard let self, let model, let listener, self.model === model, self.listener === listener else { return }
+                self.observeRoll(model, while: listener)
             }
         }
     }
@@ -162,6 +165,7 @@ final class AgentService {
     private func startListening(_ listener: ChannelListener) {
         self.listener = listener
         state.isEnabled = true
+        if let model { observeRoll(model, while: listener) }
         acceptTask = Task { [weak self] in
             while !Task.isCancelled {
                 do {
@@ -184,6 +188,8 @@ final class AgentService {
 
     private func stopListening(because reason: AgentCode) {
         state.isEnabled = false
+        state.openingID = nil
+        state.references.clear()
         listener?.close()
         listener = nil
         acceptTask?.cancel()
@@ -191,6 +197,9 @@ final class AgentService {
         for connection in Set(peers.keys).union(state.connections.keys) {
             disconnect(connection, because: reason)
         }
+        #if DEBUG
+        releaseDebugHold()
+        #endif
     }
 
     private func accept(_ channel: ChannelConnection) {
@@ -239,14 +248,14 @@ final class AgentService {
                 request.progress?.cancel()
             }
             guard let self else { return }
-            let result = await self.dispatch(call, from: id, authorized: { request.opening = $0 }) { completed, total in
+            let result = await self.dispatch(call, from: id, authorized: { request.opening = $0 }, progress: { completed, total in
                 guard request.progress == nil else { return }
                 request.progress = Task {
                     defer { request.progress = nil }
                     let packet = ChannelPacket(.progress(id: call.id, completed: completed, total: total))
                     await self.write(packet, from: id, call: call.id, request: request, on: peer.channel)
                 }
-            }
+            })
             if let result {
                 let packet = ChannelPacket(replyTo: call.id, result: result)
                 await self.write(packet, from: id, call: call.id, request: request, on: peer.channel)
@@ -305,4 +314,39 @@ final class AgentService {
             progress?.cancel()
         }
     }
+
+    #if DEBUG
+    @MainActor
+    private final class DebugHold {
+        let tool: String
+        let wait = AsyncStream<Void>.makeStream()
+        var started = false
+
+        init(tool: String) { self.tool = tool }
+    }
+
+    var debugHeldTool: String? {
+        guard let debugHold, debugHold.started else { return nil }
+        return debugHold.tool
+    }
+
+    func armDebugHold(_ tool: String) -> Bool {
+        guard debugHold == nil, ["status", "view_frame", "adjust_frames"].contains(tool) else { return false }
+        debugHold = DebugHold(tool: tool)
+        return true
+    }
+
+    func releaseDebugHold() {
+        debugHold?.wait.continuation.finish()
+        debugHold = nil
+    }
+
+    func waitForDebugHold(_ tool: String, context: AgentToolContext) async {
+        guard let hold = debugHold, hold.tool == tool, !hold.started else { return }
+        hold.started = true
+        context.reportProgress(0, nil)
+        for await _ in hold.wait.stream {}
+        if debugHold === hold { releaseDebugHold() }
+    }
+    #endif
 }

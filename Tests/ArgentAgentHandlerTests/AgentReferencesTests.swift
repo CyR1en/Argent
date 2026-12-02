@@ -81,6 +81,19 @@ struct AgentReferencesTests {
         #expect(throws: AgentCode.sourceUnavailable) { try references.resolve(readOnly, in: model) }
     }
 
+    @Test func aSymlinkToTheRollKeepsItsFramesReachable() async throws {
+        let fixture = try AgentFixtureRoll.make()
+        defer { try? fixture.remove() }
+        let alias = fixture.root.appendingPathComponent("Fixture Roll Alias")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: fixture.roll)
+        let model = agentFixtureModel(fixture)
+        await model.open(alias)
+        let frame = try #require(model.roll?.frames.first)
+        let references = AgentReferences()
+        let handle = try #require(references.reference(for: frame, in: model))
+        #expect(try references.resolve(handle, in: model).url == frame.url)
+    }
+
     @Test func stockAndPresetRevisionsFollowTheirContents() throws {
         let fixture = try AgentFixtureRoll.make()
         defer { try? fixture.remove() }

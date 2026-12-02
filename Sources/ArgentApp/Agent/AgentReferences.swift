@@ -72,6 +72,8 @@ final class AgentReferences {
 
     private var opening: Opening?
 
+    func clear() { opening = nil }
+
     @discardableResult
     func synchronize(with model: RollModel) -> UUID? {
         guard let roll = model.roll else {

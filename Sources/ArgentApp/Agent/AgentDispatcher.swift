@@ -42,10 +42,18 @@ extension AgentService {
         do {
             if !descriptor.readOnly {
                 try context.checkAccess(.edits)
+                #if DEBUG
+                await waitForDebugHold(call.tool, context: context)
+                try Task.checkCancellation()
+                try context.checkAccess(.edits)
+                #endif
             } else if call.tool != "status", call.tool.hasPrefix("view_") || call.tool == "compare_frames" {
                 if model.isQuitting || model.isOpeningRoll || model.isScanning { throw AgentCode.appBusy }
             }
             result = try await handler.run(call, context)
+            #if DEBUG
+            if descriptor.readOnly, result.code == nil { await waitForDebugHold(call.tool, context: context) }
+            #endif
         } catch let code as AgentCode {
             result = AgentResultBuilder.error(code, busy: code == .appBusy || code == .developing ? model.agentBusyReason : nil)
         } catch is CancellationError {

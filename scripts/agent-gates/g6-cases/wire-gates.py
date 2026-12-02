@@ -23,6 +23,9 @@ class GateFailure(Exception):
     pass
 
 
+ROOT = Path(__file__).resolve().parents[3]
+
+
 def require(condition, message):
     if not condition:
         raise GateFailure(message)
@@ -344,12 +347,12 @@ def g2(args, executable):
             if event in {"reopen-fixture", "stop"}:
                 require(initial["roll"]["opening_id"] != renewed["roll"]["opening_id"], "opening id was reused")
 
-    for mode in ["read", "render", "write"]:
+    for mode, tool in [("read", "status"), ("render", "view_frame"), ("write", "adjust_frames")]:
         fixture_driver(args, "on-fixture")
         with Bridge(executable, LEGACY, args.evidence, f"held-{mode}") as bridge:
             allowed(bridge, args, LEGACY)
             held = fixture_driver(args, "hold", mode)
-            require(held.get("tool") in {"status", "view_frame", "adjust_frames"}, "fixture has no hold")
+            require(held.get("tool") == tool, f"fixture did not hold {tool}")
             prior = fixture_driver(args, "target")
             require(isinstance(prior.get("revision"), str) and len(prior["revision"]) == 64, "missing target digest")
             call_id = bridge.begin("tools/call", {
@@ -411,6 +414,9 @@ def g6(args, executable):
                     require(code == case.get("error"), f"{tool}/{case['name']} returned an unexpected code")
                     if code is None:
                         check_schema(fields, case.get("schema", suite["schema"]), suite.get("definitions", {}))
+                        if tool == "status" and "open_frame" in case:
+                            require((fields["open_frame"] is not None) == case["open_frame"],
+                                    f"status/{case['name']} has an unexpected frame state")
                     require(len(images) == case["pictures"], f"{tool}/{case['name']} returned the wrong image count")
                     scan_result(fields, forbidden)
                     for index, image in enumerate(images):
@@ -430,7 +436,7 @@ def main():
     )
     parser.add_argument("gate", choices=["g2", "g6"])
     parser.add_argument("evidence", type=Path)
-    parser.add_argument("--bundle", type=Path, default=Path("build/Argent.app"))
+    parser.add_argument("--bundle", type=Path, default=ROOT / "build/Argent.app")
     parser.add_argument("--container", type=Path, default=os.environ.get("ARGENT_AGENT_GATE_CONTAINER"))
     parser.add_argument("--driver", default=os.environ.get("ARGENT_AGENT_GATE_DRIVER"))
     parser.add_argument("--markers", type=Path, default=os.environ.get("ARGENT_AGENT_GATE_MARKERS"))
@@ -444,17 +450,17 @@ def main():
         "command": sys.argv,
         "system": platform.platform(),
         "mode": "status-probe" if args.status_probe else "developer-id",
-        "head": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
+        "head": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True, cwd=ROOT).strip(),
         "stage": args.stage,
     }
     started = time.monotonic()
     try:
-        if args.markers:
+        if args.gate == "g6" and args.markers:
             receipt["marker_manifest_sha256"] = hashlib.sha256(args.markers.read_bytes()).hexdigest()
         executable = None
         if args.status_probe is None:
             bundle = args.bundle.resolve()
-            require(bundle.is_relative_to(Path("build").resolve()), "use a build from this checkout")
+            require(bundle.is_relative_to((ROOT / "build").resolve()), "use a build from this checkout")
             executable = bundle / "Contents/MacOS/Argent"
             require(executable.is_file(), "build the signed release app before running the gate")
             subprocess.run(["codesign", "--verify", "--deep", "--strict", bundle], check=True)

@@ -73,7 +73,7 @@ struct AgentServiceTests {
             return AgentToolResult(fields: ["private": .string("held reply")])
         }
         let call = Task {
-            await service.dispatch(AgentCall(tool: tool), from: connection, handler: hold) { _, _ in reported += 1 }
+            await service.dispatch(AgentCall(tool: tool), from: connection, handler: hold, progress: { _, _ in reported += 1 })
         }
         var waiter = started.stream.makeAsyncIterator()
         await waiter.next()
@@ -170,11 +170,25 @@ struct AgentServiceTests {
         #expect(replyID == status.id)
         #expect(try agentTestObject(fields["roll"])["opening_id"] == .string(opening.uuidString))
 
+        #if DEBUG
+        #expect(service.armDebugHold("status"))
+        let held = AgentCall(tool: "status")
+        try await peer.send(.call(held))
+        #expect(try await peer.receive()?.message == .progress(id: held.id, completed: 0, total: nil))
+        #expect(service.debugHeldTool == "status")
+        service.disconnect(client.id)
+        #expect(try await peer.receive()?.message == .accessEnded(code: .notAllowed))
+        #expect(try await peer.receive() == nil)
+        #endif
+
+        let shutdownPeer = try ChannelSocket.connect(to: socket)
+        defer { shutdownPeer.close() }
+        try await ChannelBootstrap.client(on: shutdownPeer, hostName: "shutdown peer")
         try service.setEnabled(false)
         #expect(!switchFile.isEnabled)
         #expect(!FileManager.default.fileExists(atPath: socket))
-        #expect(try await peer.receive()?.message == .accessEnded(code: .agentsOff))
-        #expect(try await peer.receive() == nil)
+        #expect(try await shutdownPeer.receive()?.message == .accessEnded(code: .agentsOff))
+        #expect(try await shutdownPeer.receive() == nil)
         await service.stop()
     }
 }

@@ -27,6 +27,7 @@ struct AgentStatusTests {
         defer { try? FileManager.default.removeItem(at: container) }
         let service = AgentService(container: container)
         service.start(for: model)
+        #expect(service.state.openingID == nil)
         try service.setEnabled(true)
         let connection = service.state.connect(hostName: nil)
         let other = service.state.connect(hostName: nil)

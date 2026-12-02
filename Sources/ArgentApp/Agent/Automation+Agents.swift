@@ -29,6 +29,10 @@ enum AgentAutomation {
             service.disconnect(id)
             reply("agent", "disconnected")
         case "state": reply("agent", snapshot(service))
+        case "hold": reply("agent", service.armDebugHold(argument) ? "armed" : "could not arm")
+        case "release":
+            service.releaseDebugHold()
+            reply("agent", "released")
         case "reference":
             do {
                 let value = try JSONDecoder().decode(AgentValue.self, from: Data(argument.utf8))
@@ -92,6 +96,7 @@ enum AgentAutomation {
             "build": .string(state.build),
             "opening_id": state.openingID.map { .string($0.uuidString) } ?? .null,
             "busy": service.model?.agentBusyReason.map { .string($0.rawValue) } ?? .null,
+            "held_call": service.debugHeldTool.map { .string($0) } ?? .null,
             "question_count": .integer(Int64(state.questions.count)),
             "connections": .array(clients),
         ]

@@ -1,7 +1,8 @@
 {
   "tool": "status",
   "cases": [
-    {"name": "open_frame", "arguments": {}, "pictures": 0}
+    {"name": "open_frame", "arguments": {}, "pictures": 0, "open_frame": true},
+    {"name": "roll_only", "arguments": {}, "pictures": 0, "open_frame": false}
   ],
   "schema": {
     "type": "object",
@@ -31,7 +32,7 @@
         }
       },
       "open_frame": {
-        "type": "object",
+        "type": ["object", "null"],
         "properties": {
           "reference": {"$ref": "frame"},
           "name": {"type": "string", "maxLength": 120},
