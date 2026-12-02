@@ -200,7 +200,7 @@ extension RollModel {
         }
     }
 
-    private func holdLookEdit<Value: Equatable>(_ actionName: String,
+    private func holdLookEdit<Value: Equatable & Sendable>(_ actionName: String,
                                                 values: @escaping @MainActor (RollModel) -> (Value, Value)?,
                                                 apply: @escaping @MainActor (RollModel, Value) -> Bool) -> Bool {
         guard isRestoringManual else { return false }
