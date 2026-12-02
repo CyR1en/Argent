@@ -317,10 +317,12 @@ private final class MaskFixture {
     static func open(portrait: Bool = false) async throws -> MaskFixture {
         let fixture = try AgentFixtureRoll.make()
         do {
-            let raw = fixture.roll.appendingPathComponent("DSC00001.ARW")
+            let raw = fixture.roll.resolvingSymlinksInPath().appendingPathComponent("DSC00001.ARW")
             try Self.header(portrait: portrait).write(to: raw)
+            _ = try ARWFrameInfo.read(from: raw)
+            _ = try ARWLayout.read(from: raw)
             let model = try await BatchEditFixture.openModel(fixture)
-            let frame = try #require(model.roll?.frames.first { $0.url == raw })
+            let frame = try #require(model.roll?.frames.first { $0.url.lastPathComponent == raw.lastPathComponent })
             return MaskFixture(fixture, model: model, frame: frame)
         } catch {
             try? fixture.remove()
