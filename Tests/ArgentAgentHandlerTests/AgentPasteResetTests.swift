@@ -119,7 +119,7 @@ struct AgentPasteResetTests {
         let old = try self.source(source, in: fixture)
         _ = try await fixture.adjust([fixture.reference(source)], ["light": .object(["exposure": .number(0.5)])])
         let stale = try await fixture.paste(old, to: [target])
-        #expect(stale.code == .editChanged && stale.fields["reference"] == old.object?["frame"])
+        #expect(stale.code == .editChanged && stale.fields["reference"] == old.pasteResetObject?["frame"])
         let fresh = try self.source(source, in: fixture)
         let selfPaste = try await fixture.paste(fresh, to: [target, source])
         #expect(selfPaste.code == .invalidArguments)
@@ -140,8 +140,8 @@ struct AgentPasteResetTests {
         let source = fixture.frames[0], target = fixture.frames[1]
         _ = try await fixture.adjust([fixture.reference(source)], ["light": .object(["exposure": .number(0.5)])])
         let old = try self.source(source, in: fixture)
+        let hold = try pauseMeasurement(of: target, in: fixture)
         let reference = try fixture.reference(target)
-        let hold = pauseMeasurement(of: target, in: fixture)
         let call = Task { try await fixture.paste(old, references: [reference]) }
         defer {
             hold.release()
@@ -166,8 +166,8 @@ struct AgentPasteResetTests {
                                 adjustments: try ManualAdjustments(exposureEV: 0.5))
         fixture.model.lookPresets = [preset]
         let source = try presetSource(preset)
+        let hold = try pauseMeasurement(of: target, in: fixture)
         let reference = try fixture.reference(target)
-        let hold = pauseMeasurement(of: target, in: fixture)
         let call = Task { try await fixture.paste(source, references: [reference]) }
         defer {
             hold.release()
@@ -190,8 +190,8 @@ struct AgentPasteResetTests {
                                 adjustments: try ManualAdjustments(exposureEV: 0.5))
         fixture.model.lookPresets = [preset]
         let source = try presetSource(preset)
+        let hold = try pauseMeasurement(of: target, in: fixture)
         let reference = try fixture.reference(target)
-        let hold = pauseMeasurement(of: target, in: fixture)
         let call = Task { try await fixture.paste(source, references: [reference]) }
         defer {
             hold.release()
@@ -332,8 +332,8 @@ struct AgentPasteResetTests {
         ])])
     }
 
-    private func pauseMeasurement(of frame: Frame, in fixture: BatchEditFixture) -> BatchMeasurementHold {
-        fixture.model.analyses[frame.url] = nil
+    private func pauseMeasurement(of frame: Frame, in fixture: BatchEditFixture) throws -> BatchMeasurementHold {
+        try fixture.replaceRaw(on: frame)
         let hold = BatchMeasurementHold()
         fixture.model.measureFrame = { await hold.measure($0) }
         return hold
