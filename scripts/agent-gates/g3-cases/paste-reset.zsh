@@ -21,6 +21,7 @@ required = {
     "pasteRefusesStaleMissingAndSelfSources",
     "pasteChecksFrameSourceAgainAfterPreparation",
     "pasteChecksPresetAgainAfterPreparation",
+    "pasteChecksPresetStockAgainAfterPreparation",
     "pasteReportsPendingSkyWithTheDestinationsMaskID",
     "resetAutoOriginalAndSameAsRollKeepTheirOwnRules",
     "resetWholeSkipsRemovalsAndNamedPartsPreserveThem",

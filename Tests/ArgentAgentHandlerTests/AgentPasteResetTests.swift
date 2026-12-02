@@ -139,7 +139,10 @@ struct AgentPasteResetTests {
         let reference = try fixture.reference(target)
         let hold = pauseMeasurement(of: target, in: fixture)
         let call = Task { try await fixture.paste(old, references: [reference]) }
-        defer { hold.release(); call.cancel() }
+        defer {
+            hold.release()
+            call.cancel()
+        }
         try await waitForPreparation(hold, of: target)
         var replacement = try #require(fixture.model.manualEdits[source.url])
         replacement.adjustments = try ManualAdjustments(exposureEV: 1)
@@ -162,12 +165,38 @@ struct AgentPasteResetTests {
         let reference = try fixture.reference(target)
         let hold = pauseMeasurement(of: target, in: fixture)
         let call = Task { try await fixture.paste(source, references: [reference]) }
-        defer { hold.release(); call.cancel() }
+        defer {
+            hold.release()
+            call.cancel()
+        }
         try await waitForPreparation(hold, of: target)
         fixture.model.lookPresets = [UserPreset(id: preset.id, name: "Replaced preset", includedParts: [.light],
                                                adjustments: try ManualAdjustments(exposureEV: 1))]
         hold.release()
         #expect(try await call.value.code == .presetChanged)
+        #expect(fixture.model.manualEdits[target.url] == nil && fixture.state.changes.isEmpty)
+    }
+
+    @Test func pasteChecksPresetStockAgainAfterPreparation() async throws {
+        let fixture = try await BatchEditFixture.open()
+        defer { fixture.remove() }
+        let target = fixture.frames[0]
+        let stock = try #require(fixture.model.currentStock)
+        let preset = UserPreset(name: "Fixture preset", includedParts: [.light, .stock], baseStockID: stock.id,
+                                adjustments: try ManualAdjustments(exposureEV: 0.5))
+        fixture.model.lookPresets = [preset]
+        let source = try presetSource(preset)
+        let reference = try fixture.reference(target)
+        let hold = pauseMeasurement(of: target, in: fixture)
+        let call = Task { try await fixture.paste(source, references: [reference]) }
+        defer {
+            hold.release()
+            call.cancel()
+        }
+        try await waitForPreparation(hold, of: target)
+        fixture.model.stockDigests[fixture.model.stockIndex] = String(repeating: "b", count: 64)
+        hold.release()
+        #expect(try await call.value.code == .stockChanged)
         #expect(fixture.model.manualEdits[target.url] == nil && fixture.state.changes.isEmpty)
     }
 
@@ -237,7 +266,8 @@ struct AgentPasteResetTests {
             let outcomes = try fixture.pasteResetOutcomes(result, "reset_frames")
             #expect(outcomes[0]["code"] == .string("removals_present"))
             #expect(outcomes[1]["outcome"] == .string("applied"))
-            #expect(fixture.model.manualEdits[target.url] == edit && (try fixture.reference(target)) == before)
+            #expect(fixture.model.manualEdits[target.url] == edit)
+            #expect(try fixture.reference(target) == before)
         }
         let reset = try await fixture.reset([target], mode: "part", part: "light")
         #expect(try fixture.pasteResetOutcomes(reset, "reset_frames").first?["outcome"] == .string("applied"))
