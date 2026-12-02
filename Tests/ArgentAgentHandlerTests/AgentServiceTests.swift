@@ -189,11 +189,65 @@ struct AgentServiceTests {
         await service.stop()
     }
 
+    @Test func restoreStartingDuringPreparationRefusesTheWrite() async throws {
+        let fixture = try await OpenFrameEditFixture.open()
+        defer { fixture.remove() }
+        let model = fixture.model
+        let frame = fixture.frame
+        let container = try agentTestContainer()
+        defer { try? FileManager.default.removeItem(at: container) }
+        let service = AgentService(container: container)
+        service.start(for: model)
+        try service.setEnabled(true)
+        let connection = service.state.connect(hostName: "write fixture")
+        let status = AgentCall(tool: "status")
+        #expect(await service.dispatch(status, from: connection)?.code == .waitingForPerson)
+        let opening = try #require(service.state.openingID)
+        try #require(service.allow(connection, opening: opening, changeEdits: true, seePreviews: false))
+        let reference = try #require(service.state.references.reference(for: frame, in: model))
+        let count = model.agentEdits.changeCount(for: frame.url)
+        let request = AgentCall(tool: "adjust_frames", arguments: [
+            "reference": reference.value, "light": .object(["exposure": .integer(1)]),
+        ])
+
+        let preparation = EditOrderGate()
+        let handler = AgentToolHandler("adjust_frames") { _, context in
+            try await AgentEditTransaction(context: context).run(validate: {}, prepare: {
+                await preparation.pause()
+            }, commit: { _ in
+                Issue.record("A write committed while the roll was restoring")
+                return AgentToolResult()
+            })
+        }
+        let pending = Task<AgentToolResult?, Error> {
+            defer { preparation.finish() }
+            return await service.dispatch(request, from: connection, handler: handler)
+        }
+        let duringPreparation = try await preparation.withPausedCall(pending) {
+            model.isRestoringManual = true
+        }
+        #expect(duringPreparation?.code == .notReady)
+        #expect(await service.dispatch(request, from: connection)?.code == .notReady)
+        expectUnwritten(fixture)
+        #expect(service.state.changes.isEmpty)
+        #expect(model.agentEdits.changeCount(for: frame.url) == count)
+        #expect(service.state.references.reference(for: frame, in: model) == reference)
+
+        model.isRestoringManual = false
+        let applied = try #require(await service.dispatch(request, from: connection))
+        #expect(applied.code == nil)
+        #expect(applied.fields["outcome"] == .string("applied"))
+        #expect(model.manualAdjustments(for: frame).exposureEV == 1)
+        #expect(model.agentEdits.changeCount(for: frame.url) == count + 1)
+        await service.stop()
+    }
+
     @Test func openingIsBusyBeforeTheScanCanBegin() async throws {
         let fixture = try AgentFixtureRoll.make()
         defer { try? fixture.remove() }
         let model = agentFixtureModel(fixture)
         await model.open(fixture.roll)
+        await model.manualRestoreTask?.value
         let container = try agentTestContainer()
         defer { try? FileManager.default.removeItem(at: container) }
         let service = AgentService(container: container)
