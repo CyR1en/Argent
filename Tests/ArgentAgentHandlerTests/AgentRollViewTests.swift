@@ -249,7 +249,7 @@ struct AgentRollViewTests {
         }
     }
 
-    private static let cc0 = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+    private nonisolated static let cc0 = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent().appendingPathComponent("samples/ILCE-7M4_DSC06676_FullFrame-LossLess-Compressed-Small.ARW")
 
     @Test(.enabled(if: FileManager.default.fileExists(atPath: cc0.path), "Stage the verified CC0 samples"))
