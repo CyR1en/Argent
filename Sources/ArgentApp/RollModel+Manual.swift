@@ -18,7 +18,8 @@ struct ManualUndoState: Equatable {
 }
 
 private extension ManualEdit {
-    func reapplyingGesture(from start: ManualEdit?, to restored: ManualEdit?) -> ManualEdit? {
+    func reapplyingGesture(from start: ManualEdit?, to restored: ManualEdit?,
+                           gestureBaseline: AutomaticBaseline) -> ManualEdit? {
         let before = start?.adjustments ?? .identity
         var values = restored?.adjustments ?? .identity
         for slider in ManualAdjustments.Slider.allCases where adjustments.value(for: slider) != before.value(for: slider) {
@@ -41,7 +42,11 @@ private extension ManualEdit {
         }
 
         var edit = restored ?? self
-        if let start, baseline != start.baseline { edit.baseline = baseline }
+        if restored == nil {
+            edit.baseline = gestureBaseline
+        } else if let start, baseline != start.baseline {
+            edit.baseline = baseline
+        }
         if curveVersion != start?.curveVersion { edit.curveVersion = curveVersion }
         edit.adjustments = values
         edit.maskNotes = (restored?.maskNotes ?? .none)
@@ -331,6 +336,7 @@ extension RollModel {
         // A Light row's steps the print took reach the edit first, inside the gesture, so they are this step (`moveLight`).
         if manualGestures[frame.url] != nil { takePrintedLight(for: frame, writing: true) }
         guard let before = manualGestures.removeValue(forKey: frame.url) else { return }
+        agentEdits.clearGestureBaseline(for: frame.url)
         // A removal whose patch arrived during the gesture enters the edit after it, as a step of its own.
         defer { removalRuns.gestureEnded(on: frame.url) }
         finishManualEdit(for: frame)
@@ -363,6 +369,7 @@ extension RollModel {
     func cancelManualGesture(for frame: Frame) {
         takePrintedLight(for: frame, writing: false)
         guard let before = manualGestures.removeValue(forKey: frame.url) else { return }
+        agentEdits.clearGestureBaseline(for: frame.url)
         defer { removalRuns.gestureEnded(on: frame.url) }
         manualEdits[frame.url] = before.edit
         heldManualEdits[frame.url] = before.held
@@ -634,7 +641,9 @@ extension RollModel {
             manualGestures[url] = undoState(for: frame)
             if let live, let verified = manualReadySources[url],
                verified.sha256 == live.baseline.sourceSHA256, verified.source == SourceStamp.of(url) {
-                manualEdits[url] = live.reapplyingGesture(from: gesture.edit, to: manualEdits[url])
+                let baseline = agentEdits.originalGestureBaseline(live.baseline, for: url)
+                manualEdits[url] = live.reapplyingGesture(from: gesture.edit, to: manualEdits[url],
+                                                         gestureBaseline: baseline)
             }
             if lightHeld { beginLightAdjusting(for: frame) }
         }

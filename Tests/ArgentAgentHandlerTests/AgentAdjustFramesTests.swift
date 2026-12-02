@@ -217,6 +217,37 @@ struct AgentAdjustFramesTests {
         #expect(try fixture.journal().manual?.adjustments.curves.tone.regions.shadows == 25)
     }
 
+    @Test func redoKeepsTheAutoPinOfTheMaskBeingDrawn() async throws {
+        let fixture = try await OpenFrameEditFixture.open()
+        defer { fixture.remove() }
+        let model = fixture.model, frame = fixture.frame
+        try await fixture.adjust(light: ["exposure": .integer(1)])
+        let oldPin = try #require(model.manualEdits[frame.url]?.baseline)
+        var newAim = oldPin.aim
+        newAim.level += 1
+        model.printAims[frame.url] = newAim
+        try await fixture.adjust(light: ["exposure": .integer(0)])
+        #expect(model.manualEdits[frame.url] == nil)
+        fixture.showAutomatic()
+
+        let shape = MaskShape.linear(.init(full: MaskPoint(x: 0.2, y: 0.4), zero: MaskPoint(x: 0.6, y: 0.4)))
+        let drawn = try #require(model.beginDrawnShape(shape, tool: .linear, operation: nil, for: frame))
+        let drawnPin = try #require(model.manualEdits[frame.url]?.baseline)
+        #expect(drawnPin.aim == newAim)
+
+        fixture.manager.undo()
+        #expect(model.manualAdjustments(for: frame).exposureEV == 1)
+        #expect(model.manualEdits[frame.url]?.baseline == oldPin)
+        fixture.manager.redo()
+        #expect(model.manualAdjustments(for: frame).exposureEV == 0)
+        #expect(model.manualEdits[frame.url]?.baseline == drawnPin)
+        model.endManualGesture(for: frame, actionName: "Add Linear Gradient")
+        await model.manualSaveTasks[frame.url]?.value
+        let saved = try #require(try fixture.journal().manual)
+        #expect(saved.baseline == drawnPin)
+        #expect(saved.adjustments.masks.masks.first?.id == drawn.mask)
+    }
+
     @Test func sharedPutBackLeavesAHeldLensValueOutOfTheRestoredEdit() async throws {
         let fixture = try await OpenFrameEditFixture.open()
         defer { fixture.remove() }

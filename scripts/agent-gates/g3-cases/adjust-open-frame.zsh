@@ -31,6 +31,7 @@ required = {
     "undoKeepsTheSliderHeldOnTheSameFrame",
     "undoKeepsDrawingAMaskUntilThePersonReleasesIt",
     "undoAndRedoLeaveAHeldCurveOutOfTheSavedStep",
+    "redoKeepsTheAutoPinOfTheMaskBeingDrawn",
     "sharedPutBackLeavesAHeldLensValueOutOfTheRestoredEdit",
     "rawReadinessDistinguishesSettlingFromUnavailable",
     "firstRestoreAdvancesTheReferenceOnlyWhenItRestoresAChange",
