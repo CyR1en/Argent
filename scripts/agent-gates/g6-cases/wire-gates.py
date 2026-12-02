@@ -1,9 +1,12 @@
 import argparse
 import base64
+import hashlib
 import json
 import math
 import os
 from pathlib import Path
+import platform
+import plistlib
 import re
 import selectors
 import stat
@@ -160,8 +163,11 @@ class Bridge:
         return response
 
     def reply(self, request_id):
+        deadline = time.monotonic() + TOOL_TIMEOUT
         while True:
-            answer = self.receive()
+            remaining = deadline - time.monotonic()
+            require(remaining > 0, "timed out waiting for the final reply")
+            answer = self.receive(remaining)
             if "id" in answer:
                 require(answer["id"] == request_id, "unexpected reply id")
                 return answer
@@ -314,7 +320,11 @@ def g2(args, executable):
     socket = args.container / "m.sock"
 
     def no_socket():
-        require(not os.path.lexists(socket), "socket remained present while agents were off")
+        try:
+            socket.lstat()
+        except FileNotFoundError:
+            return
+        raise GateFailure("socket remained present while agents were off")
 
     def status_code(bridge, expected):
         fields, pictures, code = tool_reply(bridge.call("status"), LEGACY)
@@ -335,7 +345,9 @@ def g2(args, executable):
         require(fixture_driver(args, "knock") == {"visible": True}, "the knock did not offer Settings")
         no_socket()
     fixture_driver(args, "on-empty")
-    require(stat.S_ISSOCK(socket.lstat().st_mode), "enabled app has no socket")
+    socket_mode = socket.lstat().st_mode
+    require(stat.S_ISSOCK(socket_mode) and stat.S_IMODE(socket_mode) == 0o600,
+            "enabled app has no owner-only socket")
     with Bridge(executable, LEGACY, args.evidence, "no-roll") as bridge:
         bridge.initialize()
         status_code(bridge, "no_roll")
@@ -462,7 +474,17 @@ def main():
     args.evidence.mkdir(parents=True, exist_ok=True)
     (args.evidence / "fixture-driver.jsonl").write_bytes(b"")
     action = g2 if args.gate == "g2" else g6
+    receipt = {
+        "command": sys.argv,
+        "system": platform.platform(),
+        "mode": "status-probe" if args.status_probe else "developer-id",
+        "head": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
+        "stage": args.stage,
+    }
+    started = time.monotonic()
     try:
+        if args.markers:
+            receipt["marker_manifest_sha256"] = hashlib.sha256(args.markers.read_bytes()).hexdigest()
         executable = None
         if args.status_probe is None:
             bundle = args.bundle.resolve()
@@ -472,6 +494,11 @@ def main():
             subprocess.run(["codesign", "--verify", "--deep", "--strict", bundle], check=True)
             signature = subprocess.run(["codesign", "-dv", "--verbose=4", bundle], check=True, capture_output=True)
             require(b"Authority=Developer ID Application:" in signature.stderr, "the app needs a Developer ID signature")
+            entitlements = subprocess.run(["codesign", "-d", "--entitlements", "-", bundle],
+                                          check=True, capture_output=True)
+            require(plistlib.loads(entitlements.stdout).get("com.apple.security.app-sandbox") is True,
+                    "the app needs the sandbox entitlement")
+            (args.evidence / "codesign.log").write_bytes(signature.stderr)
             require(args.gate != "g2" or args.container is not None, "provide the isolated app container with --container")
             require(args.driver is not None, "provide the isolated fixture driver with --driver")
         else:
@@ -480,12 +507,17 @@ def main():
         message = "PASS status probe (partial G6)" if args.status_probe else f"PASS {args.gate}"
         (args.evidence / f"{args.gate}.log").write_text(message + "\n")
         print(message)
+        receipt["exit_status"] = 0
         return 0
     except (GateFailure, OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         message = f"FAIL {args.gate} {error}"
         (args.evidence / f"{args.gate}.log").write_text(message + "\n")
         print(message, file=sys.stderr)
+        receipt["exit_status"] = 1
         return 1
+    finally:
+        receipt["elapsed_seconds"] = time.monotonic() - started
+        (args.evidence / "run.json").write_text(json.dumps(receipt, indent=2) + "\n")
 
 
 if __name__ == "__main__":
