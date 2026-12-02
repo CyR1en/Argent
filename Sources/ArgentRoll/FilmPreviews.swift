@@ -131,6 +131,8 @@ public final class FilmPreviews: @unchecked Sendable {
     private let renderQueue = OperationQueue()
     private let linear = NSCache<NSString, LinearEntry>()
     private let renderedImages: RenderedImageCache
+    private let offWindowLane = OffWindowPreviews.Lane()
+    private let patches: (any RemovalPatchSource)?
     /// The rendered pictures' budget outside a develop.
     private let renderedBytes: Int
     /// The frame view's decodes, least recently used first, at most `framesKept`, keyed like
@@ -249,6 +251,7 @@ public final class FilmPreviews: @unchecked Sendable {
         self._stockDigests = stocks.map(\.digest)
         self.diskCache = diskCache
         self.digests = digests
+        self.patches = patches
         self.decoderChoices = decoderChoices
         self._learnedDecodeTile = learnedDecodeTile
         renderedBytes = RenderedImageCache.budget(filmBytes: filmCacheBytes, frameBytes: frameImageBytes)
@@ -1016,6 +1019,7 @@ public final class FilmPreviews: @unchecked Sendable {
     public var isDevelopRunning: Bool {
         get { decodeTurns.isDevelopRunning }
         set {
+            if newValue { offWindowLane.setDeveloping(true) }
             pausesRefinement = newValue
             decoder.keepsInHouseBuffers = !newValue
             gpu.texturePool.keepsIdleTextures = !newValue
@@ -1026,6 +1030,7 @@ public final class FilmPreviews: @unchecked Sendable {
                 : PresenceAnalyses.defaultMaximumBytes
             lensStage.maximumKeptPatchBytes = newValue ? Self.developPatchBytes : LensStage.defaultKeptPatchBytes
             decodeTurns.isDevelopRunning = newValue
+            if !newValue { offWindowLane.setDeveloping(false) }
         }
     }
 
@@ -1198,9 +1203,10 @@ public final class FilmPreviews: @unchecked Sendable {
         if let made = renderersLock.withLock({ printLimitsMade[key] }) { return made }
         let limits = await Task.detached(priority: .userInitiated) { [self] () -> PrintLimits? in
             guard let renderer = try? renderer(for: stockInfo),
-                  let white = try? probeCodes(Self.printWhiteLight, renderer: renderer, settings: probe, space: space),
-                  let black = try? probeCodes(0, renderer: renderer, settings: probe, space: space) else { return nil }
-            return PrintLimits(white: white, black: black)
+                  let limits = try? Self.probeLimits(renderer: renderer, settings: probe, space: space,
+                                                     gpu: gpu, resize: resize,
+                                                     context: decodeTurns.isDevelopRunning ? gpu.makeContext() : gpu.ciContext) else { return nil }
+            return limits
         }.value
         if let limits {
             renderersLock.withLock {
@@ -1237,9 +1243,17 @@ public final class FilmPreviews: @unchecked Sendable {
     /// Sixteen stops over a metered mid-gray, past every stock's negative even at Exposure −5 EV.
     static let printWhiteLight: Float = 0.18 * 65536
 
+    static func probeLimits(renderer: FilmRenderer, settings: DevelopSettings, space: OutputSpace,
+                            gpu: GPU, resize: AreaResize, context: @autoclosure () -> CIContext) throws -> PrintLimits {
+        try PrintLimits(
+            white: probeCodes(printWhiteLight, renderer: renderer, settings: settings, space: space, gpu: gpu, resize: resize, context: context()),
+            black: probeCodes(0, renderer: renderer, settings: settings, space: space, gpu: gpu, resize: resize, context: context())
+        )
+    }
+
     /// The display codes of a uniform frame of scene-linear `light` through the film.
-    private func probeCodes(_ light: Float, renderer: FilmRenderer, settings: DevelopSettings,
-                            space: OutputSpace) throws -> SIMD3<UInt8> {
+    private static func probeCodes(_ light: Float, renderer: FilmRenderer, settings: DevelopSettings, space: OutputSpace,
+                                   gpu: GPU, resize: AreaResize, context: @autoclosure () -> CIContext) throws -> SIMD3<UInt8> {
         let side = 8
         let texture = try gpu.makeTexture(width: side, height: side)
         var values = [Float16](repeating: 1, count: side * side * 4)
@@ -1249,7 +1263,9 @@ public final class FilmPreviews: @unchecked Sendable {
         }
         let frame = LinearFrame(image: PooledTexture(unpooled: texture), decoderVersion: "print-limits", scale: 1)
         let rendered = try renderer.render(frame, settings: settings)
-        let image = try withExtendedLifetime(rendered) { try displayImage(rendered.image.texture, space: space, maxPixelSize: side) }
+        let image = try withExtendedLifetime(rendered) {
+            try displayImage(rendered.image.texture, space: space, maxPixelSize: side, gpu: gpu, resize: resize, context: context())
+        }
         guard let context = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4, space: space.colorSpace,
                                       bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue),
               let pixel = context.data?.assumingMemoryBound(to: UInt8.self),
@@ -1539,17 +1555,160 @@ public final class FilmPreviews: @unchecked Sendable {
     /// most `maxPixelSize`, area-resized in linear light as a long-edge develop is. Light above
     /// display white clips, and so do colours `space` cannot hold, as a develop into it clips them.
     func displayImage(_ texture: MTLTexture, space: OutputSpace, maxPixelSize: Int) throws -> CGImage {
+        // While a develop runs, a context of its own, whose surfaces go with it.
+        try Self.displayImage(texture, space: space, maxPixelSize: maxPixelSize, gpu: gpu, resize: resize,
+                              context: decodeTurns.isDevelopRunning ? gpu.makeContext() : gpu.ciContext)
+    }
+
+    static func displayImage(_ texture: MTLTexture, space: OutputSpace, maxPixelSize: Int,
+                             gpu: GPU, resize: AreaResize, context: @autoclosure () -> CIContext) throws -> CGImage {
         let scale = Double(maxPixelSize) / Double(max(texture.width, texture.height))
         let resized = scale < 1 ? try resize.resized(texture, scale: scale) : nil
         guard let image = CIImage(mtlTexture: resized?.texture ?? texture, options: [.colorSpace: gpu.workingColorSpace])
         else { throw EncodeError.imageCreation }
-        // While a develop runs, a context of its own, whose surfaces go with it.
-        let context = decodeTurns.isDevelopRunning ? gpu.makeContext() : gpu.ciContext
-        let cgImage = context.createCGImage(image, from: image.extent, format: .RGBA8, colorSpace: space.colorSpace,
+        let cgImage = context().createCGImage(image, from: image.extent, format: .RGBA8, colorSpace: space.colorSpace,
                                             deferred: false)
         withExtendedLifetime(resized) {}
         guard let cgImage else { throw EncodeError.imageCreation }
         return cgImage
+    }
+}
+
+// MARK: Off-window previews
+
+extension FilmPreviews {
+    public func offWindowWork(for request: OffWindowPreviews.Request) throws -> OffWindowPreviews.Work {
+        try offWindowPlan(for: request).work
+    }
+
+    public func offWindowPreview(_ request: OffWindowPreviews.Request) async throws -> OffWindowPreviews.Preview {
+        try Task.checkCancellation()
+        let plan = try offWindowPlan(for: request), work = plan.work
+        let (lease, turn) = try offWindowLane.reserve(work)
+        let preview: OffWindowPreviews.Preview
+        if let image = plan.image, work.isEmpty {
+            preview = .init(image: image, source: plan.source, work: work, printLimits: plan.limits, cover: plan.coverage, lease: lease)
+        } else {
+            defer { offWindowLane.finishWork() }
+            let result: Result<OffWindowPreviews.Preview, any Error>? = await QueuedWork.runStoppable(on: offWindowLane.queue, priority: .low) {
+                [self] stopped in
+                Result {
+                    func check() throws {
+                        if stopped() { throw CancellationError() }
+                        try offWindowLane.check(turn)
+                        guard SourceStamp.of(request.frame.url) == plan.source else { throw OffWindowPreviews.Failure.sourceChanged }
+                        guard isCurrentDecode(plan.generation) else { throw OffWindowPreviews.Failure.unavailable }
+                    }
+                    try check()
+                    // Waiting for the window carries no decode turn into a develop.
+                    if hasInteractivePreviewWork {
+                        note("off-window \(request.frame.name) \(request.pixels) waiting")
+                        repeat {
+                            try check()
+                            Thread.sleep(forTimeInterval: 0.01)
+                        } while hasInteractivePreviewWork
+                    }
+                    try offWindowLane.begin(turn, turns: decodeTurns)
+                    note("off-window \(request.frame.name) \(request.pixels) +")
+                    defer {
+                        decodeTurns.endPreview()
+                        note("off-window \(request.frame.name) \(request.pixels) -")
+                    }
+                    do {
+                        return try autoreleasepool {
+                            try OffWindowPreviews.make(request, plan: plan, lease: lease, route: decoderChoices.route,
+                                                       patches: patches, seeds: maskSeeds, check: check)
+                        }
+                    } catch {
+                        try check()
+                        throw OffWindowPreviews.Failure.unavailable
+                    }
+                }
+            }
+            try Task.checkCancellation()
+            try offWindowLane.check(turn)
+            guard let result else { throw OffWindowPreviews.Failure.unavailable }
+            preview = try result.get()
+        }
+        try Task.checkCancellation()
+        guard SourceStamp.of(request.frame.url) == plan.source else { throw OffWindowPreviews.Failure.sourceChanged }
+        guard isCurrentDecode(plan.generation) else { throw OffWindowPreviews.Failure.unavailable }
+        return preview
+    }
+
+    private var hasInteractivePreviewWork: Bool {
+        [decodeQueue, renderQueue].contains { queue in
+            queue.operations.contains { !$0.isCancelled && !$0.isFinished && $0.queuePriority.rawValue >= Operation.QueuePriority.high.rawValue }
+        }
+    }
+
+    private func offWindowPlan(for request: OffWindowPreviews.Request) throws -> OffWindowPreviews.Plan {
+        guard (1...OffWindowPreviews.maximumLongSide).contains(request.pixels) else { throw OffWindowPreviews.Failure.invalidRequest }
+        let generation = lock.withLock { decodeGeneration }
+        guard let source = SourceStamp.of(request.frame.url) else { throw OffWindowPreviews.Failure.sourceUnavailable }
+        let decode = lensLock.withLock {
+            guard let kept = lenses[request.frame.url.path], kept.source == source, let decoder = kept.decoder else { return nil as String? }
+            let settings = request.picture.lens
+            let correction = kept.applied.first { $0.settings == settings }?.lens ?? LensResolver.resolve(kept.file, settings: settings)
+            return Self.key(request.frame, source, decoder, correction)
+        }
+
+        switch request.picture {
+        case .film(let index, let settings):
+            guard let stock = stockEntry(index) else { throw OffWindowPreviews.Failure.invalidRequest }
+            let masks = settings.manual.adjustments.masks
+            var mask: Mask?
+            if let cover = request.cover {
+                let box = cover.fractions
+                guard box.minX >= 0, box.minY >= 0, box.maxX <= 1, box.maxY <= 1, !box.isEmpty else {
+                    throw OffWindowPreviews.Failure.invalidRequest
+                }
+                if let slot = masks.masks.firstIndex(where: { $0.id == cover.maskID }) {
+                    let selected = masks.masks[slot]
+                    if selected.isEnabled, !selected.components.isEmpty, selected.pendingSmart.isEmpty {
+                        mask = selected
+                        if !MaskRefiner.perPixelSlots(masks.masks).contains(slot) {
+                            mask?.adjustments = .identity
+                            mask?.balance = .neutral
+                        }
+                    }
+                }
+            }
+            var image: CGImage?
+            var coverage: RegionCoverage?
+            if let decode {
+                for refined in [true, false] {
+                    let key = filmKey(decode, index, stock, settings, request.space, request.pixels, frameSized: true, refined: refined)
+                    guard let kept = renderedImages.peek(key) else { continue }
+                    if let mask, let cover = request.cover {
+                        let key = OffWindowPreviews.coverKey(decode: decode, pixels: request.pixels, refined: refined,
+                                                             mask: mask, version: masks.version, fractions: cover.fractions)
+                        guard let found = renderedImages.peekCover(key) else { continue }
+                        coverage = found
+                    }
+                    image = kept
+                    break
+                }
+                if mask == nil, image == nil {
+                    image = renderedImages.peek(filmKey(decode, index, stock, settings, request.space, request.pixels))
+                }
+            }
+            let probe = request.printLimits ? Self.printLimitsProbe(settings) : nil
+            let limits = probe.flatMap { probe in
+                let key = PrintLimitsKey(stockID: stock.stock.id, stockDigest: stock.digest, settings: probe, space: request.space)
+                return renderersLock.withLock { printLimitsMade[key] }
+            }
+            return .init(source: source, generation: generation, stock: stock.stock, image: image,
+                         mask: mask, coverage: coverage, probe: probe, limits: limits)
+        case .neutral:
+            guard request.cover == nil else { throw OffWindowPreviews.Failure.invalidRequest }
+            let image = decode.flatMap { decode in
+                renderedImages.peek(neutralKey(decode, space: request.space, pixels: request.pixels, refined: true))
+                    ?? renderedImages.peek(neutralKey(decode, space: request.space, pixels: request.pixels))
+            }
+            return .init(source: source, generation: generation, stock: nil, image: image,
+                         mask: nil, coverage: nil, probe: nil, limits: request.printLimits ? .display : nil)
+        }
     }
 }
 
@@ -1782,18 +1941,24 @@ extension FilmPreviews {
     /// another picture's edge. `nil` when it cannot be made or `fractions` covers nothing.
     public func regionCoverage(of mask: Mask, version: String, on frame: Frame, lens: LensSettings, pixels: Int, fractions: CGRect) async -> RegionCoverage? {
         let side = Self.frameDecodeSide(forPixels: pixels)
+        let (generation, tileGeneration) = lock.withLock { (decodeGeneration, learnedTileGeneration) }
         var held = peekFrameEntry(cachedKey(frame, lens: lens))
         if held?.fits(side) != true {
-            let generation = lock.withLock { decodeGeneration }
             held = await frameDecode(frame, lens: lens, longSide: side, priority: .high, generation: generation)
         }
-        guard let entry = held, entry.fits(side), entry.source != nil,
-              let region = MaskRegion(frameWidth: entry.frame.width, frameHeight: entry.frame.height, left: fractions.minX, top: fractions.minY,
-                                      right: fractions.maxX, bottom: fractions.maxY),
-              let values = regionCoverageValues(of: mask, version: version, on: entry.frame, region: region) else { return nil }
-        let placed = region.fractions(frameWidth: entry.frame.width, frameHeight: entry.frame.height)
-        return RegionCoverage(values: values, width: region.width, height: region.height,
-                              fractions: CGRect(x: placed.left, y: placed.top, width: placed.width, height: placed.height))
+        guard let entry = held, entry.fits(side), let source = entry.source else { return nil }
+        let decode = Self.key(frame, source, DecoderChoice.of(entry.frame), entry.frame.lens)
+        let key = OffWindowPreviews.coverKey(decode: decode, pixels: pixels, refined: entry.refined, mask: mask,
+                                             version: version, fractions: fractions)
+        guard let coverage = OffWindowPreviews.coverage(on: entry.frame, fractions: fractions, values: { region in
+            regionCoverageValues(of: mask, version: version, on: entry.frame, region: region)
+        }), SourceStamp.of(frame.url) == source else { return nil }
+        lock.withLock {
+            if mask.isEnabled && decodeGeneration == generation && learnedTileGeneration == tileGeneration {
+                renderedImages.storeCover(coverage, for: key)
+            }
+        }
+        return coverage
     }
 
     private func regionCoverageValues(of mask: Mask, version: String, on frame: LinearFrame, region: MaskRegion) -> [UInt8]? {
