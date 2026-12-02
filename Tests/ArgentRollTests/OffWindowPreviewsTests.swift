@@ -191,19 +191,22 @@ struct OffWindowPreviewsTests {
         defer { timeout.cancel() }
         var iterator = events.makeAsyncIterator()
         _ = try #require(await iterator.next())
+        enum Outcome { case rendered, busy, failed }
         let offered = 19
-        await withTaskGroup(of: Bool.self) { group in
+        await withTaskGroup(of: Outcome.self) { group in
             for index in 0..<offered {
                 group.addTask {
                     do {
                         _ = try await films.offWindowPreview(fixture.request(pixels: 145 + index))
-                        return false
-                    } catch { return error as? OffWindowPreviews.Failure == .busy }
+                        return .rendered
+                    } catch {
+                        return error as? OffWindowPreviews.Failure == .busy ? .busy : .failed
+                    }
                 }
             }
-            for _ in 0..<(offered - OffWindowPreviews.maximumWaiting) { #expect(await group.next() == true) }
+            for _ in 0..<(offered - OffWindowPreviews.maximumWaiting) { #expect(await group.next() == .busy) }
             release.signal()
-            for _ in 0..<OffWindowPreviews.maximumWaiting { #expect(await group.next() == false) }
+            for _ in 0..<OffWindowPreviews.maximumWaiting { #expect(await group.next() == .rendered) }
         }
         #expect(try await first.value.work == [.decode, .render])
     }

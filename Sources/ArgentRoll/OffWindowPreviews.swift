@@ -139,6 +139,7 @@ extension OffWindowPreviews {
     struct Plan: Sendable {
         let source: SourceStamp
         let generation: UInt64
+        let route: DecoderRoute
         let stock: Stock?
         let image: CGImage?
         let mask: Mask?
@@ -170,7 +171,7 @@ extension OffWindowPreviews {
                                   fractions: CGRect(x: placed.left, y: placed.top, width: placed.width, height: placed.height))
     }
 
-    static func make(_ request: Request, plan: Plan, lease: Lane.Lease, route: DecoderRoute,
+    static func make(_ request: Request, plan: Plan, lease: Lane.Lease,
                      patches: (any RemovalPatchSource)?, seeds: (any MaskSeedProvider)?,
                      check: () throws -> Void) throws -> Preview {
         let gpu = try GPU(maxIdlePoolBytes: 0), resize = try AreaResize(gpu: gpu)
@@ -182,7 +183,7 @@ extension OffWindowPreviews {
         var image = plan.image
         var cover = plan.coverage
         if image == nil {
-            let decoder = ChosenDecoder(gpu: gpu, choices: DecoderChoices(route: route), contextPerDecode: true)
+            let decoder = ChosenDecoder(gpu: gpu, choices: DecoderChoices(route: plan.route), contextPerDecode: true)
             decoder.keepsInHouseBuffers = false
             var options = FilmPreviews.frameDecodeOptions(longSide: request.pixels)
             options.lensCorrection = false

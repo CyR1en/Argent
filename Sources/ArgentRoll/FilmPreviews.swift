@@ -1616,7 +1616,7 @@ extension FilmPreviews {
                     }
                     do {
                         return try autoreleasepool {
-                            try OffWindowPreviews.make(request, plan: plan, lease: lease, route: decoderChoices.route,
+                            try OffWindowPreviews.make(request, plan: plan, lease: lease,
                                                        patches: patches, seeds: maskSeeds, check: check)
                         }
                     } catch {
@@ -1646,12 +1646,19 @@ extension FilmPreviews {
         guard (1...OffWindowPreviews.maximumLongSide).contains(request.pixels) else { throw OffWindowPreviews.Failure.invalidRequest }
         let generation = lock.withLock { decodeGeneration }
         guard let source = SourceStamp.of(request.frame.url) else { throw OffWindowPreviews.Failure.sourceUnavailable }
-        let decode = lensLock.withLock {
-            guard let kept = lenses[request.frame.url.path], kept.source == source, let decoder = kept.decoder else { return nil as String? }
+        let scene: (key: String, route: DecoderRoute)? = lensLock.withLock {
+            guard let kept = lenses[request.frame.url.path], kept.source == source, let decoder = kept.decoder else { return nil }
             let settings = request.picture.lens
             let correction = kept.applied.first { $0.settings == settings }?.lens ?? LensResolver.resolve(kept.file, settings: settings)
-            return Self.key(request.frame, source, decoder, correction)
+            let route: DecoderRoute
+            switch decoder {
+            case .apple: route = .apple
+            case .raw9: route = .raw9
+            case .inHouse: route = .inHouse
+            }
+            return (Self.key(request.frame, source, decoder, correction), route)
         }
+        let decode = scene?.key, route = scene?.route ?? decoderChoices.route
 
         switch request.picture {
         case .film(let index, let settings):
@@ -1698,7 +1705,7 @@ extension FilmPreviews {
                 let key = PrintLimitsKey(stockID: stock.stock.id, stockDigest: stock.digest, settings: probe, space: request.space)
                 return renderersLock.withLock { printLimitsMade[key] }
             }
-            return .init(source: source, generation: generation, stock: stock.stock, image: image,
+            return .init(source: source, generation: generation, route: route, stock: stock.stock, image: image,
                          mask: mask, coverage: coverage, probe: probe, limits: limits)
         case .neutral:
             guard request.cover == nil else { throw OffWindowPreviews.Failure.invalidRequest }
@@ -1706,7 +1713,7 @@ extension FilmPreviews {
                 renderedImages.peek(neutralKey(decode, space: request.space, pixels: request.pixels, refined: true))
                     ?? renderedImages.peek(neutralKey(decode, space: request.space, pixels: request.pixels))
             }
-            return .init(source: source, generation: generation, stock: nil, image: image,
+            return .init(source: source, generation: generation, route: route, stock: nil, image: image,
                          mask: nil, coverage: nil, probe: nil, limits: request.printLimits ? .display : nil)
         }
     }

@@ -4,15 +4,10 @@ import ArgentRoll
 
 extension AgentAutomation {
     static func handle(_ command: Render, _ argument: String, model: RollModel, service: AgentService, reply: @escaping Reply) {
-        let words = argument.split(separator: " ").map(String.init)
-        let space = words.last.flatMap(OutputSpace.init(rawValue:))
-        let picture = space == nil ? words[...] : words.dropLast()
-        guard let last = picture.last, let pixels = Int(last),
-              (1...OffWindowPreviews.maximumLongSide).contains(pixels), picture.count >= 2 else {
+        guard let (name, pixels, space) = renderArguments(argument) else {
             reply("render", "usage: agent render NAME PIXELS [sRGB|displayP3|adobeRGB]")
             return
         }
-        let name = picture.dropLast().joined(separator: " ")
         let matches = model.roll?.frames.filter { $0.name == name } ?? []
         guard let films = model.films, matches.count == 1, let frame = matches.first else {
             reply("render", "refused frame unavailable or ambiguous")
@@ -37,6 +32,20 @@ extension AgentAutomation {
                 reply("render", "refused cancelled")
             }
         }
+    }
+
+    private static func renderArguments(_ argument: String) -> (name: Substring, pixels: Int, space: OutputSpace?)? {
+        guard let separator = argument.lastIndex(of: " ") else { return nil }
+        var name = argument[..<separator]
+        var size = argument[argument.index(after: separator)...]
+        let space = OutputSpace(rawValue: String(size))
+        if space != nil {
+            guard let separator = name.lastIndex(of: " ") else { return nil }
+            size = name[name.index(after: separator)...]
+            name = name[..<separator]
+        }
+        guard !name.isEmpty, let pixels = Int(size), (1...OffWindowPreviews.maximumLongSide).contains(pixels) else { return nil }
+        return (name, pixels, space)
     }
 }
 #endif
