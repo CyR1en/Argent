@@ -72,12 +72,26 @@ final class RenderedImageCache: @unchecked Sendable {
     private var limit: Int
     private var images: [RenderedImageKey: Entry] = [:]
     private var requests: [RenderedImageKey.Slot: Request] = [:]
+    private var cover: (key: CoverKey, coverage: RegionCoverage)?
     private var bytes = 0
     private var clock: UInt64 = 0
     private var focusedPrefix: String?
 
-    private struct Entry {
+    struct CoverKey: Equatable {
+        let scene: UUID
+        let version: String
+        let mask: Mask.Coverage
+        let perPixel: Bool
+        let fractions: CGRect
+    }
+
+    struct Picture {
         let image: CGImage
+        let scene: OffWindowPreviews.Scene?
+    }
+
+    private struct Entry {
+        let picture: Picture
         let bytes: Int
         var used: UInt64
     }
@@ -120,9 +134,28 @@ final class RenderedImageCache: @unchecked Sendable {
         return sum.overflow ? maximumBytes : min(maximumBytes, sum.partialValue)
     }
 
-    var storedBytes: Int { lock.withLock { bytes } }
+    var storedBytes: Int { lock.withLock { bytes + coverBytes } }
     var count: Int { lock.withLock { images.count } }
     var metadataCount: Int { lock.withLock { requests.count } }
+
+    func peek(_ key: RenderedImageKey) -> CGImage? {
+        peekPicture(key)?.image
+    }
+
+    func peekPicture(_ key: RenderedImageKey) -> Picture? {
+        lock.withLock { images[key]?.picture }
+    }
+
+    func peekCover(_ key: CoverKey) -> RegionCoverage? {
+        lock.withLock { cover?.key == key ? cover?.coverage : nil }
+    }
+
+    func storeCover(_ coverage: RegionCoverage, for key: CoverKey) {
+        lock.withLock {
+            guard coverage.values.count <= limit - bytes else { return }
+            cover = (key, coverage)
+        }
+    }
 
     func image(for key: RenderedImageKey, ticket: Ticket? = nil) -> CGImage? {
         lock.withLock {
@@ -134,7 +167,7 @@ final class RenderedImageCache: @unchecked Sendable {
                 request.used = entry.used
                 requests[key.slot] = request
             }
-            return entry.image
+            return entry.picture.image
         }
     }
 
@@ -182,7 +215,7 @@ final class RenderedImageCache: @unchecked Sendable {
     }
 
     @discardableResult
-    func store(_ image: CGImage, for key: RenderedImageKey, ticket: Ticket? = nil) -> Bool {
+    func store(_ image: CGImage, for key: RenderedImageKey, ticket: Ticket? = nil, scene: OffWindowPreviews.Scene? = nil) -> Bool {
         lock.withLock {
             if let ticket {
                 guard requests[ticket.slot]?.generation == ticket.generation else { return false }
@@ -198,8 +231,7 @@ final class RenderedImageCache: @unchecked Sendable {
             // Slider positions and successive live Auto aims replace their own family slot.
             // The other slot remains available for instantaneous Auto comparison.
             for old in images.keys.filter({ $0.slot == key.slot }) { remove(old) }
-            images[key] = Entry(image: image, bytes: cost.partialValue,
-                                used: tick())
+            images[key] = Entry(picture: Picture(image: image, scene: scene), bytes: cost.partialValue, used: tick())
             bytes += cost.partialValue
             trimImages()
             return images[key] != nil
@@ -221,6 +253,7 @@ final class RenderedImageCache: @unchecked Sendable {
         lock.withLock {
             for request in requests.values { request.operation?.cancel() }
             images.removeAll()
+            cover = nil
             requests.removeAll()
             bytes = 0
         }
@@ -229,6 +262,7 @@ final class RenderedImageCache: @unchecked Sendable {
     /// Drops every cached picture whose key matches `predicate` and cancels matching in-flight requests.
     func remove(where predicate: (RenderedImageKey) -> Bool) {
         lock.withLock {
+            cover = nil
             for key in images.keys.filter(predicate) { remove(key) }
             for (slot, request) in requests where predicate(request.key) {
                 request.operation?.cancel()
@@ -253,7 +287,10 @@ final class RenderedImageCache: @unchecked Sendable {
     private func remove(_ key: RenderedImageKey) {
         if let old = images.removeValue(forKey: key) { bytes -= old.bytes }
     }
+    private var coverBytes: Int { cover?.coverage.values.count ?? 0 }
+
     private func trimImages() {
+        if coverBytes > limit - bytes { cover = nil }
         while bytes > limit || images.count > entryLimit {
             guard let victim = images.keys.min(by: { lhs, rhs in
                 let leftPriority = retentionPriority(lhs), rightPriority = retentionPriority(rhs)
