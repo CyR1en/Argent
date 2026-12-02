@@ -184,7 +184,13 @@ struct OffWindowPreviewsTests {
         }
         defer { release.signal(); films.observeWork = nil }
         let first = Task { try await films.offWindowPreview(fixture.request()) }
-        for await _ in events { break }
+        let timeout = Task {
+            try? await Task.sleep(for: .seconds(20))
+            event.finish()
+        }
+        defer { timeout.cancel() }
+        var iterator = events.makeAsyncIterator()
+        _ = try #require(await iterator.next())
         let offered = 19
         await withTaskGroup(of: Bool.self) { group in
             for index in 0..<offered {
@@ -218,7 +224,13 @@ struct OffWindowPreviewsTests {
         }
         defer { release.signal(); films.observeWork = nil }
         let work = Task { try await films.offWindowPreview(fixture.request()) }
-        for await _ in events { break }
+        let timeout = Task {
+            try? await Task.sleep(for: .seconds(20))
+            event.finish()
+        }
+        defer { timeout.cancel() }
+        var iterator = events.makeAsyncIterator()
+        _ = try #require(await iterator.next())
         #expect(films.decodeTurns.counts.previewsWaiting == 0 && films.decodeTurns.counts.previewsRunning == 0)
         films.isDevelopRunning = true
         let waited = films.decodeTurns.admitFrame(fits: { _ in true }, stopped: { true })
