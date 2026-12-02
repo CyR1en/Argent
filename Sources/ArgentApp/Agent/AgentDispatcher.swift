@@ -29,7 +29,7 @@ extension AgentService {
             model: model, state: state, connectionID: connection, openingID: opening, stage: stage, deadline: deadline,
             checkAccess: { [weak self] access throws(AgentCode) in
                 guard let self else { throw .appUnreachable }
-                try self.checkAccess(connection, opening: opening, access: access)
+                try self.checkAccess(connection, opening: opening, access: access, tool: call.tool)
             },
             reportProgress: { [weak self] completed, total in
                 guard !Task.isCancelled, completed.isFinite, completed >= 0,
@@ -55,7 +55,14 @@ extension AgentService {
             if descriptor.readOnly, result.code == nil { await waitForDebugHold(call.tool, context: context) }
             #endif
         } catch let code as AgentCode {
-            result = AgentResultBuilder.error(code, busy: code == .appBusy || code == .developing ? model.agentBusyReason : nil)
+            let busy = code == .appBusy || code == .developing ? model.agentBusyReason : nil
+            var fields = AgentResultBuilder.error(code, busy: busy).fields
+            if code == .busy, call.tool == "develop",
+               let job = state.newestJob(for: connection, opening: opening),
+               [.asked, .preparing, .running].contains(job.phase) {
+                fields["job_id"] = .string(job.id.uuidString)
+            }
+            result = AgentToolResult(fields: fields, code: code)
         } catch is CancellationError {
             return nil
         } catch {
@@ -72,12 +79,13 @@ extension AgentService {
         return AgentResultBuilder.build(result, for: descriptor, stage: stage)
     }
 
-    func checkAccess(_ connection: UUID, opening: UUID, access: AgentAccess) throws(AgentCode) {
+    func checkAccess(_ connection: UUID, opening: UUID, access: AgentAccess, tool: String? = nil) throws(AgentCode) {
         guard isSwitchEnabled else { throw .agentsOff }
         guard let model else { throw .appUnreachable }
         refreshOpening()
         try state.checkGrant(connection, opening: opening, access: access)
-        if case .edits = access, let busy = model.agentBusyReason {
+        if case .edits = access, let busy = model.agentBusyReason, busy != .restoring {
+            if tool == "develop", busy == .developing || (busy == .dialog && model.isAskingToDevelop) { throw .busy }
             throw busy == .developing ? .developing : .appBusy
         }
     }

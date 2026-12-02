@@ -101,6 +101,15 @@ struct AgentServiceTests {
         let opening = try #require(service.state.openingID)
         #expect(service.allow(connection, opening: opening, changeEdits: true, seePreviews: false))
 
+        model.isRestoringManual = true
+        let prepare = AgentToolHandler("adjust_frames") { _, context in
+            try context.checkAccess(.edits)
+            return AgentToolResult()
+        }
+        #expect(await service.dispatch(AgentCall(tool: "adjust_frames"), from: connection, handler: prepare)?.code == nil)
+        #expect(await service.dispatch(AgentCall(tool: "status"), from: connection)?.fields["busy"] == .string("restoring"))
+        model.isRestoringManual = false
+
         let release = AsyncStream<Void>.makeStream()
         model.frameMoveTask = Task {
             for await _ in release.stream { break }
