@@ -162,66 +162,6 @@ final class AgentChoiceSaves {
 }
 
 extension RollModel {
-    struct BatchUndoGesture {
-        let start: ManualUndoState
-        let live: ManualAdjustments
-        let edit: ManualEdit?
-        let lightHeld: Bool
-    }
-
-    func resumeBatchUndoGesture(_ gesture: BatchUndoGesture, for frame: Frame, autoPin: AutomaticBaseline?) {
-        let start = gesture.start.edit?.adjustments ?? .identity
-        let pin: AutomaticBaseline? = if manualEdits[frame.url] == nil,
-            let raw = manualReadySources[frame.url], raw.source == SourceStamp.of(frame.url),
-            let candidate = autoPin ?? (try? agentAutomaticPin(for: frame, own: frameControls(frame), aim: printAim(for: frame))),
-            raw.sha256 == candidate.sourceSHA256 {
-            candidate
-        } else { nil }
-        if gesture.lightHeld {
-            beginLightAdjusting(for: frame)
-            let moved = ManualAdjustments.Slider.allCases.filter { start.value(for: $0) != gesture.live.value(for: $0) }
-            guard !moved.isEmpty else { return }
-            if let pin, var edit = gesture.edit {
-                // An off-screen first edit may have no visible Auto print to repin the person's live gesture.
-                var values = manualAdjustments(for: frame)
-                for slider in moved {
-                    if let next = try? values.setting(slider, to: gesture.live.value(for: slider)) { values = next }
-                }
-                edit.baseline = pin
-                edit.adjustments = values
-                manualEdits[frame.url] = edit
-            } else {
-                for slider in moved { moveLight(slider, to: gesture.live.value(for: slider), for: frame) }
-            }
-            return
-        }
-        var values = manualAdjustments(for: frame)
-        var curves = values.curves
-        for channel in ToneCurves.Channel.allCases {
-            let before = start.curves.curve(for: channel), live = gesture.live.curves.curve(for: channel)
-            guard before != live else { continue }
-            var restored = curves.curve(for: channel)
-            if before.points != live.points, let next = try? restored.setting(points: live.points) { restored = next }
-            for region in CurveRegion.allCases where before.regions.value(for: region) != live.regions.value(for: region) {
-                if let next = try? restored.setting(region, to: live.regions.value(for: region)) { restored = next }
-            }
-            if let next = try? curves.setting(channel, to: restored) { curves = next }
-        }
-        if curves != values.curves { values = values.settingCurves(curves) }
-        if start.masks != gesture.live.masks { values = values.settingMasks(gesture.live.masks) }
-        if start.removals != gesture.live.removals, let changed = try? values.settingRemovals(gesture.live.removals) { values = changed }
-        guard values != manualAdjustments(for: frame) else { return }
-        guard var edit = manualEdits[frame.url] ?? pin.map({ ManualEdit(adjustments: values, baseline: $0) }) else { return }
-        edit.adjustments = values
-        if start.masks != gesture.live.masks, let live = gesture.edit {
-            edit.maskNotes = live.maskNotes
-            edit.curveVersion = live.curveVersion
-        }
-        manualEdits[frame.url] = edit
-    }
-}
-
-extension RollModel {
     var agentChoiceSaves: AgentChoiceSaves {
         agentEdits.part(AgentChoiceSaves.self, make: AgentChoiceSaves.init)
     }

@@ -620,7 +620,7 @@ extension RollModel {
     }
 
     /// Restores committed edits below any active gesture. Returns the previous masks for selection reconciliation.
-    func putBack(_ state: ManualUndoState, for frame: Frame) -> [Mask] {
+    func putBack(_ state: ManualUndoState, for frame: Frame, gestureAutoPin: AutomaticBaseline? = nil) -> [Mask] {
         let url = frame.url
         let masksBefore = masks(for: frame)
         let gesture = manualGestures[url]
@@ -641,7 +641,10 @@ extension RollModel {
             manualGestures[url] = undoState(for: frame)
             if let live, let verified = manualReadySources[url],
                verified.sha256 == live.baseline.sourceSHA256, verified.source == SourceStamp.of(url) {
-                let baseline = agentEdits.originalGestureBaseline(live.baseline, for: url)
+                let pin = if let gestureAutoPin, gestureAutoPin.sourceSHA256 == verified.sha256 {
+                    gestureAutoPin
+                } else { live.baseline }
+                let baseline = agentEdits.originalGestureBaseline(pin, for: url)
                 manualEdits[url] = live.reapplyingGesture(from: gesture.edit, to: manualEdits[url],
                                                          gestureBaseline: baseline)
             }
@@ -674,17 +677,9 @@ extension RollModel {
         let current = Dictionary((roll?.frames ?? []).map { ($0.url, $0) }, uniquingKeysWith: { first, _ in first })
         let frames = states.compactMap { state in current[state.frame].map { (state, $0) } }
         guard !frames.isEmpty else { return }
-        var gestures: [URL: BatchUndoGesture] = [:]
         let held: URL?
         if preserveGestures {
             held = nil
-            for (_, frame) in frames {
-                guard let start = manualGestures[frame.url] else { continue }
-                let lightHeld = lightAdjusting == frame.url
-                let live = printedLight.flatMap { $0.frame == frame.url ? $0.values : nil } ?? manualAdjustments(for: frame)
-                gestures[frame.url] = BatchUndoGesture(start: start, live: live, edit: manualEdits[frame.url], lightHeld: lightHeld)
-                if lightHeld { takePrintedLight(for: frame, writing: false) }
-            }
         } else {
             maskEditor.cancelPress()
             suspendHalationAdjusting(writing: true)
@@ -693,7 +688,7 @@ extension RollModel {
         defer { resumeLightAdjusting(on: held) }
         let inverse = frames.map { _, frame in
             var state = pasteUndoState(for: frame)
-            if let gesture = gestures[frame.url] { state.edit = gesture.start }
+            if preserveGestures, let committed = manualGestures[frame.url] { state.edit = committed }
             return state
         }
         let inversePins = preserveGestures ? agentUndoPins(for: frames.map(\.1)) : [:]
@@ -701,8 +696,7 @@ extension RollModel {
                           preserveGestures: preserveGestures, autoPins: inversePins)
         var own = overrides, masksBefore: [URL: [Mask]] = [:]
         for (state, frame) in frames {
-            masksBefore[frame.url] = putBack(state.edit, for: frame)
-            if gestures[frame.url] != nil { manualGestures[frame.url] = undoState(for: frame) }
+            masksBefore[frame.url] = putBack(state.edit, for: frame, gestureAutoPin: autoPins[frame.url])
             own[frame.url] = state.own
         }
         let scope = preserveGestures ? AgentChoiceSaves.Scope(frames: Set(frames.map(\.1.url)), callbacks: [:]) : nil
@@ -718,7 +712,6 @@ extension RollModel {
         }
         for (_, frame) in frames {
             savePasted(frame, choicesSaved: choicesSaved)
-            if let gesture = gestures[frame.url] { resumeBatchUndoGesture(gesture, for: frame, autoPin: autoPins[frame.url]) }
         }
         if preserveGestures, let shown = shownFrame, masksBefore[shown.url] != nil, !hasManualAdjustments(shown) {
             isComparingAuto = false

@@ -279,6 +279,90 @@ struct AgentBatchTests {
         try await model.flushManualSaves()
     }
 
+    @Test func batchUndoKeepsADraftMaskOutOfTheCommittedEdit() async throws {
+        let fixture = try await BatchEditFixture.open()
+        defer { fixture.remove() }
+        let model = fixture.model, frame = fixture.frames[0]
+        try await fixture.openInspector(on: frame)
+        let result = try await fixture.adjust([fixture.reference(frame)], ["light": .object(["exposure": .integer(1)])])
+        #expect(try fixture.outcomes(result).first?["outcome"] == .string("applied"))
+
+        let shape = MaskShape.linear(.init(full: .init(x: 0.3, y: 0.3), zero: .init(x: 0.6, y: 0.6)))
+        try #require(model.beginDrawnShape(shape, tool: .linear, operation: nil, for: frame) != nil)
+        let draft = try #require(model.masks(for: frame).first)
+        fixture.manager.undo()
+
+        #expect(model.masks(for: frame) == [draft])
+        #expect(model.manualAdjustments(for: frame).exposureEV == 0)
+        #expect(AgentReferences.committedEdit(for: frame, in: model) == nil)
+        model.cancelManualGesture(for: frame)
+        try await model.flushManualSaves()
+        #expect(model.masks(for: frame).isEmpty)
+        let reopened = try await BatchEditFixture.openModel(fixture.fixture)
+        #expect(reopened.masks(for: frame).isEmpty)
+    }
+
+    @Test func batchUndoKeepsTheFramesOwnHalationDrag() async throws {
+        let fixture = try await BatchEditFixture.open()
+        defer { fixture.remove() }
+        let model = fixture.model, held = fixture.frames[0], other = fixture.frames[1]
+        try await fixture.openInspector(on: held)
+        let rollHalation = model.output.halation
+        let applied = rollHalation == 35 ? 36 : 35
+        let dragged = rollHalation == 60 ? 61 : 60
+        let result = try await fixture.adjust([fixture.reference(held), fixture.reference(other)],
+            ["look": .object(["halation": .integer(Int64(applied))])])
+        #expect(try fixture.outcomes(result).allSatisfy { $0["outcome"] == .string("applied") })
+        model.beginHalationAdjusting(for: held)
+        model.moveHalation(dragged, for: held)
+        fixture.manager.undo()
+
+        #expect(model.halationAdjusting == .frame(held.url))
+        #expect(model.printedHalation == .init(target: .frame(held.url), value: dragged))
+        #expect([held, other].allSatisfy { model.frameControls($0).halation == nil })
+        model.endHalationAdjusting()
+        #expect(model.frameControls(held).halation == dragged)
+        #expect(model.frameControls(other).halation == nil)
+        try await model.flushManualSaves()
+    }
+
+    @Test func batchLeavesAnUnchangedTargetAtItsCurrentRevision() async throws {
+        let fixture = try await BatchEditFixture.open()
+        defer { fixture.remove() }
+        let model = fixture.model, unchanged = fixture.frames[0], changed = fixture.frames[1]
+        let patch: AgentObject = ["light": .object(["exposure": .integer(1)])]
+        _ = try await fixture.adjust([fixture.reference(unchanged)], patch)
+        let before = try [unchanged, changed].map(fixture.reference)
+        let beforeCount = model.agentEdits.changeCount(for: unchanged.url)
+        let changedCount = model.agentEdits.changeCount(for: changed.url)
+        let result = try await fixture.adjust(before, patch)
+        let outcomes = try fixture.outcomes(result)
+
+        #expect(outcomes.map { $0["outcome"] } == [.string("unchanged"), .string("applied")])
+        #expect(fixture.state.changes.last?.frames == [changed.url])
+        #expect(model.agentEdits.changeCount(for: unchanged.url) == beforeCount)
+        #expect(model.agentEdits.changeCount(for: changed.url) == changedCount + 1)
+        #expect(try fixture.reference(unchanged) == before[0])
+        fixture.manager.undo()
+        #expect(model.agentEdits.changeCount(for: unchanged.url) == beforeCount)
+        #expect(try fixture.reference(unchanged) == before[0])
+        try await model.flushManualSaves()
+    }
+
+    @Test func batchRefusesAReadableRawThatIsStillSettling() async throws {
+        let fixture = try await BatchEditFixture.open()
+        defer { fixture.remove() }
+        let frame = fixture.frames[0]
+        let before = try fixture.reference(frame)
+        try fixture.replaceRaw(on: frame)
+        #expect(FileManager.default.isReadableFile(atPath: frame.url.path))
+
+        let result = try await fixture.adjust([before], ["light": .object(["exposure": .integer(1)])])
+        #expect(try fixture.outcomes(result).first?["code"] == .string("not_ready"))
+        #expect(fixture.model.manualEdits[frame.url] == nil)
+        #expect(fixture.state.changes.isEmpty)
+    }
+
     @Test func lookBatchDoesNotSaveACancelledGradientOnASkippedFrame() async throws {
         let fixture = try await BatchEditFixture.open()
         defer { fixture.remove() }
