@@ -110,7 +110,8 @@ private func frameListItem(_ frame: Frame, reference: AgentFrameReference, previ
     let own = model.frameControls(frame)
     let edit = AgentReferences.committedEdit(for: frame, in: model)
     let hasIssue = !header.available || model.measurementFailures[frame.url] != nil || model.manualSaveFailures[frame.url] != nil
-        || model.unavailableStockReason(for: frame) != nil || model.manualIssue(for: frame) != nil
+        || model.maskSeedUnsaved.contains(frame.url) || model.unavailableStockReason(for: frame) != nil
+        || model.manualIssue(for: frame) != nil
     return [
         "reference": reference.value,
         "name": AgentResultBuilder.label(frame.name),

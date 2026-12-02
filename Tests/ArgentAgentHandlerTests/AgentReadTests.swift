@@ -120,6 +120,25 @@ struct AgentReadTests {
         }
     }
 
+    @Test func listsAnUnsavedRemovalAsAnIssueOnOnlyItsFrame() async throws {
+        try await withSession { fixture, model, service in
+            await model.open(fixture.duplicateNamesRoll)
+            model.analysisTask?.cancel()
+            await model.analysisTask?.value
+            await model.manualRestoreTask?.value
+            model.measurementFailures = [:]
+            let affected = try #require(model.roll?.frames.first)
+            let connection = try await allow(service)
+            let before = try await read("list_frames", service: service, connection: connection)
+            #expect(try objects(before["frames"]).map { $0["has_issue"] } == [.bool(false), .bool(false)])
+
+            model.maskSeedUnsaved.insert(affected.url)
+            #expect(model.manualSaveFailures[affected.url] == nil)
+            let after = try await read("list_frames", service: service, connection: connection)
+            #expect(try objects(after["frames"]).map { $0["has_issue"] } == [.bool(true), .bool(false)])
+        }
+    }
+
     @Test func readsCommittedFrameLookWithItsOwnMonochromeControlsAndMasks() async throws {
         try await withSession { fixture, model, service in
             let monochrome = MonochromeFilm.stocks
