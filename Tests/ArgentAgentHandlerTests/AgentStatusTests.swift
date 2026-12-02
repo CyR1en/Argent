@@ -161,11 +161,23 @@ struct AgentStatusTests {
             }
         }
 
-        var restored = RestoredRoll(frames: [], recipes: [])
+        try await model.flushManualSaves()
+        let frame = try #require(model.selectedFrame)
+        let stock = try #require(model.currentStock)
         let missingID = "user-retired.v2"
-        restored.stockID = missingID
-        model.applyRestoredRollStock(restored)
-        let restoredStatus = try #require(await service.dispatch(call, from: connection))
+        let source = try SourceDigests.read(frame.url)
+        var recipe = Recipe(frame: frame, byteCount: Int(source.source.size), stock: stock, stockDigest: stock.digest,
+                            roll: model.controls, own: FrameControls(), editRevision: model.editRevision + 1)
+        recipe.stock.id = missingID
+        recipe.raw.sha256 = source.sha256
+        try recipe.encoded().write(to: RecipeStore.besideRaw(frame.url))
+        await model.open(fixture.roll)
+        await model.manualRestoreTask?.value
+        let restoredConnection = service.state.connect(hostName: nil)
+        _ = await service.dispatch(call, from: restoredConnection)
+        let restoredOpening = try #require(service.state.openingID)
+        try #require(service.allow(restoredConnection, opening: restoredOpening, changeEdits: false, seePreviews: false))
+        let restoredStatus = try #require(await service.dispatch(call, from: restoredConnection))
         #expect(restoredStatus.code == nil)
         if restoredStatus.code == nil {
             let roll = try agentTestObject(restoredStatus.fields["roll"])
