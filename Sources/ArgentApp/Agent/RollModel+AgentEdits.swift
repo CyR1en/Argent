@@ -4,7 +4,7 @@ import ArgentCore
 import ArgentRoll
 import Foundation
 
-/// All state here belongs to one roll opening. Roll reset clears the frame changes and typed parts.
+/// The frame changes and typed parts live in memory for the roll opening. A roll reset clears both.
 @MainActor
 final class AgentEditState {
     fileprivate struct FrameContents: Equatable {
@@ -37,31 +37,48 @@ final class AgentEditState {
 
     func changeCount(for url: URL) -> UInt64 { frames[url]?.count ?? 0 }
 
+    fileprivate func seed(_ contents: FrameContents, at url: URL) {
+        if frames[url] == nil { frames[url] = FrameRevision(count: 0, contents: contents) }
+    }
+
     fileprivate func recordChange(to contents: FrameContents, at url: URL) {
         let previous = frames[url]
         guard previous?.contents != contents else { return }
         frames[url] = FrameRevision(count: (previous?.count ?? 0) + 1, contents: contents)
     }
 
-    func forgetFrame(_ url: URL) { frames.removeValue(forKey: url) }
+    func frameLeftOpening(_ url: URL) {
+        frames.removeValue(forKey: url)
+        clearParts()
+    }
+
+    func clearParts() { parts.removeAll() }
 
     func reset() {
         frames.removeAll()
-        parts.removeAll()
+        clearParts()
     }
 }
 
 extension RollModel {
+    func seedAgentFrameChanges(for frames: [Frame]) {
+        for frame in frames { agentEdits.seed(agentFrameContents(for: frame), at: frame.url) }
+    }
+
     /// Call after committing a change to the frame. Repeated notifications for the same values share one revision.
     func recordAgentFrameChange(for frame: Frame) {
+        agentEdits.recordChange(to: agentFrameContents(for: frame), at: frame.url)
+    }
+
+    private func agentFrameContents(for frame: Frame) -> AgentEditState.FrameContents {
         let url = frame.url
         let own = frameControls(frame)
-        agentEdits.recordChange(to: AgentEditState.FrameContents(
+        return AgentEditState.FrameContents(
             edit: manualGestures[url] ?? undoState(for: frame), own: own,
             stockID: own.stock ?? missingRollStockID ?? currentStock?.id,
             renderedStockID: stock(for: frame)?.id, stockDigest: stockDigests[safe: stockIndex(for: frame)],
             controls: controls(for: frame), grain: grain(for: frame), halation: halation(for: frame),
-            flagged: isFlagged(frame)), at: url)
+            flagged: isFlagged(frame))
     }
 }
 

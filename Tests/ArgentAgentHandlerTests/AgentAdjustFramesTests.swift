@@ -156,6 +156,171 @@ struct AgentAdjustFramesTests {
         #expect(try fixture.journal().manual?.adjustments.contrast == 25)
     }
 
+    @Test func undoKeepsDrawingAMaskUntilThePersonReleasesIt() async throws {
+        let fixture = try await OpenFrameEditFixture.open()
+        defer { fixture.remove() }
+        try await fixture.adjust(light: ["exposure": .integer(1)])
+        let model = fixture.model, frame = fixture.frame
+        let full = MaskPoint(x: 0.2, y: 0.4), released = MaskPoint(x: 0.8, y: 0.4)
+        let start = MaskShape.linear(.init(full: full, zero: MaskPoint(x: 0.6, y: 0.4)))
+        let end = MaskShape.linear(.init(full: full, zero: released))
+        let drawn = try #require(model.beginDrawnShape(start, tool: .linear, operation: nil, for: frame))
+
+        fixture.manager.undo()
+        #expect(model.manualAdjustments(for: frame).exposureEV == 0)
+        #expect(model.mask(drawn.mask, for: frame) != nil)
+        await model.manualSaveTasks[frame.url]?.value
+        #expect(try fixture.journal().manual == nil)
+
+        model.setComponentShape(end, of: drawn.mask, component: drawn.component ?? 0, for: frame)
+        model.endManualGesture(for: frame, actionName: "Add Linear Gradient")
+        await model.manualSaveTasks[frame.url]?.value
+        let saved = try #require(try fixture.journal().manual)
+        #expect(saved.adjustments.exposureEV == 0)
+        #expect(saved.adjustments.masks.masks.first?.id == drawn.mask)
+        guard case .linear(let gradient)? = saved.adjustments.masks.masks.first?.components.first?.shape else {
+            Issue.record("The saved mask lost its linear gradient")
+            return
+        }
+        #expect(gradient.full == full)
+        #expect(gradient.zero == released)
+
+        fixture.manager.undo()
+        #expect(model.manualEdits[frame.url] == nil)
+        await model.manualSaveTasks[frame.url]?.value
+    }
+
+    @Test func undoAndRedoLeaveAHeldCurveOutOfTheSavedStep() async throws {
+        let fixture = try await OpenFrameEditFixture.open()
+        defer { fixture.remove() }
+        try await fixture.adjust(light: ["exposure": .integer(1)])
+        let model = fixture.model, frame = fixture.frame
+        model.beginManualGesture(for: frame)
+        let curves = model.manualAdjustments(for: frame).curves
+        let tone = try curves.tone.setting(.shadows, to: 25)
+        model.setToneCurves(try curves.setting(.tone, to: tone), for: frame)
+
+        fixture.manager.undo()
+        #expect(model.manualAdjustments(for: frame).exposureEV == 0)
+        #expect(model.manualAdjustments(for: frame).curves.tone.regions.shadows == 25)
+        await model.manualSaveTasks[frame.url]?.value
+        #expect(try fixture.journal().manual == nil)
+
+        fixture.manager.redo()
+        #expect(model.manualAdjustments(for: frame).exposureEV == 1)
+        #expect(model.manualAdjustments(for: frame).curves.tone.regions.shadows == 25)
+        await model.manualSaveTasks[frame.url]?.value
+        #expect(try fixture.journal().manual?.adjustments.curves.tone.regions.shadows == 0)
+
+        model.endManualGesture(for: frame, actionName: "Adjust Curves")
+        await model.manualSaveTasks[frame.url]?.value
+        #expect(try fixture.journal().manual?.adjustments.curves.tone.regions.shadows == 25)
+    }
+
+    @Test func sharedPutBackLeavesAHeldLensValueOutOfTheRestoredEdit() async throws {
+        let fixture = try await OpenFrameEditFixture.open()
+        defer { fixture.remove() }
+        let model = fixture.model, frame = fixture.frame
+        let before = model.undoState(for: frame)
+        try await fixture.adjust(light: ["exposure": .integer(1)])
+        model.beginLightAdjusting(for: frame)
+        model.moveLight(.lens(.vignette), to: 25, for: frame)
+
+        _ = model.putBack(before, for: frame)
+        #expect(model.printedEdit(for: frame)?.adjustments.exposureEV == 0)
+        #expect(model.lensSettings(for: frame).value(for: .vignette) == 25)
+        #expect(model.lightAdjusting == frame.url)
+        model.saveManualFrame(frame)
+        await model.manualSaveTasks[frame.url]?.value
+        #expect(try fixture.journal().manual == nil)
+
+        model.endLightAdjusting(for: frame)
+        await model.manualSaveTasks[frame.url]?.value
+        #expect(try fixture.journal().manual?.adjustments.lens.value(for: .vignette) == 25)
+    }
+
+    @Test(arguments: [true, false])
+    func rawReadinessDistinguishesSettlingFromUnavailable(readable: Bool) async throws {
+        let fixture = try await OpenFrameEditFixture.open()
+        defer { fixture.remove() }
+        let reference = try fixture.reference()
+        let context = try fixture.context()
+        let url = fixture.frame.url
+        if readable {
+            try FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
+        } else {
+            try FileManager.default.removeItem(at: url)
+        }
+        #expect(SourceDigests.shared.known(url) == nil)
+
+        await #expect(throws: readable ? AgentCode.notReady : AgentCode.sourceUnavailable) {
+            try await fixture.adjust(reference: reference, light: ["exposure": .integer(1)], context: context)
+        }
+        #expect(fixture.model.manualEdits[url] == nil)
+        #expect(fixture.state.changes.isEmpty)
+    }
+
+    @Test(arguments: [false, true])
+    func firstRestoreAdvancesTheReferenceOnlyWhenItRestoresAChange(savedEdit: Bool) async throws {
+        let fixture = try await OpenFrameEditFixture.open()
+        defer { fixture.remove() }
+        let model = fixture.model, frame = fixture.frame
+        let roll = try #require(model.roll)
+        if savedEdit {
+            try await fixture.adjust(light: ["exposure": .integer(1)])
+        }
+        if SourceDigests.shared.known(frame.url) == nil {
+            try await Task.sleep(for: .milliseconds(2100))
+            _ = try SourceDigests.shared.digest(of: frame.url)
+        }
+        try #require(SourceDigests.shared.known(frame.url) != nil)
+
+        model.clearManualSession()
+        model.restoreManualSession(roll)
+        let before = try fixture.reference()
+        try #require(before.revision != nil)
+        #expect(model.agentEdits.changeCount(for: frame.url) == 0)
+        await #expect(throws: AgentCode.notReady) {
+            try await fixture.adjust(reference: before, light: ["exposure": .integer(2)])
+        }
+        await model.manualRestoreTask?.value
+        fixture.showAutomatic()
+        await model.prepareManualAdjustments(for: frame)
+
+        #expect(model.manualAdjustments(for: frame).exposureEV == (savedEdit ? 1 : 0))
+        #expect(model.agentEdits.changeCount(for: frame.url) == (savedEdit ? 1 : 0))
+        #expect((try fixture.reference() == before) == !savedEdit)
+        if savedEdit {
+            await #expect(throws: AgentCode.editChanged) {
+                try await fixture.adjust(reference: before, light: ["exposure": .integer(2)])
+            }
+        } else {
+            let reply = try await fixture.adjust(reference: before, light: ["exposure": .integer(2)])
+            #expect(reply.fields["outcome"] == .string("applied"))
+        }
+    }
+
+    @Test func removingAFrameEndsTheOldOpeningAndItsTypedParts() async throws {
+        final class Part {}
+        let fixture = try await OpenFrameEditFixture.open()
+        defer { fixture.remove() }
+        let model = fixture.model
+        let removed = try #require(model.roll?.frames.first { $0.url != fixture.frame.url })
+        let before = try fixture.reference()
+        let part = model.agentEdits.part(Part.self, make: Part.init)
+        #expect(part === model.agentEdits.part(Part.self, make: Part.init))
+
+        model.dropFrames([removed.url])
+        let replacement = model.agentEdits.part(Part.self, make: Part.init)
+        #expect(replacement !== part)
+        let after = try fixture.reference()
+        #expect(after.openingID != before.openingID)
+        #expect(replacement === model.agentEdits.part(Part.self, make: Part.init))
+        await #expect(throws: AgentCode.rollChanged) {
+            try await fixture.adjust(reference: before, light: ["exposure": .integer(1)])
+        }
+    }
+
     @Test func revisionsAdvanceForTheInspectorPasteResetAndRestore() async throws {
         let fixture = try await OpenFrameEditFixture.open()
         defer { fixture.remove() }

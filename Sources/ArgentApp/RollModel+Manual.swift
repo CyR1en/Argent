@@ -17,6 +17,90 @@ struct ManualUndoState: Equatable {
     var issue: String?
 }
 
+private extension ManualEdit {
+    func reapplyingGesture(from start: ManualEdit?, to restored: ManualEdit?) -> ManualEdit? {
+        let before = start?.adjustments ?? .identity
+        var values = restored?.adjustments ?? .identity
+        for slider in ManualAdjustments.Slider.allCases where adjustments.value(for: slider) != before.value(for: slider) {
+            values = (try? values.setting(slider, to: adjustments.value(for: slider))) ?? values
+        }
+        if adjustments.presence.version != before.presence.version {
+            values = (try? values.keepingVersions(.presence, of: adjustments)) ?? values
+        }
+        if adjustments.lens.distortion.isOn != before.lens.distortion.isOn {
+            values = values.settingLens(values.lens.settingDistortion(isOn: adjustments.lens.distortion.isOn))
+        }
+        if adjustments.removals != before.removals {
+            values = (try? values.settingRemovals(adjustments.removals)) ?? values
+        }
+        if adjustments.curves != before.curves {
+            values = values.settingCurves(adjustments.curves.reapplyingGesture(from: before.curves, to: values.curves))
+        }
+        if adjustments.masks != before.masks {
+            values = values.settingMasks(adjustments.masks.reapplyingGesture(from: before.masks, to: values.masks))
+        }
+
+        var edit = restored ?? self
+        if let start, baseline != start.baseline { edit.baseline = baseline }
+        if curveVersion != start?.curveVersion { edit.curveVersion = curveVersion }
+        edit.adjustments = values
+        edit.maskNotes = (restored?.maskNotes ?? .none)
+            .reapplyingGesture(from: start?.maskNotes ?? .none, to: maskNotes)
+            .keeping(values.masks)
+        return restored == nil && edit.isEmpty ? nil : edit
+    }
+}
+
+private extension ToneCurves {
+    func reapplyingGesture(from start: ToneCurves, to restored: ToneCurves) -> ToneCurves {
+        var result = restored
+        for channel in Channel.allCases {
+            let before = start.curve(for: channel), live = curve(for: channel)
+            guard before != live else { continue }
+            let base = result.curve(for: channel)
+            var regions = base.regions
+            for region in CurveRegion.allCases where before.regions.value(for: region) != live.regions.value(for: region) {
+                regions = (try? regions.setting(region, to: live.regions.value(for: region))) ?? regions
+            }
+            let points = before.points == live.points ? base.points : live.points
+            if let merged = try? ChannelCurve(points: points, regions: regions) {
+                result = (try? result.setting(channel, to: merged)) ?? result
+            }
+        }
+        guard version != start.version else { return result }
+        return (try? ToneCurves(tone: result.tone, red: result.red, green: result.green, blue: result.blue,
+                                version: version)) ?? result
+    }
+}
+
+private extension MaskSet {
+    func reapplyingGesture(from start: MaskSet, to restored: MaskSet) -> MaskSet {
+        let old = Dictionary(uniqueKeysWithValues: start.masks.map { ($0.id, $0) })
+        let live = Dictionary(uniqueKeysWithValues: masks.map { ($0.id, $0) })
+        let restoredIDs = Set(restored.masks.map(\.id))
+        let kept = restored.masks.compactMap { mask in
+            old[mask.id] == live[mask.id] ? mask : live[mask.id]
+        }
+        let added = masks.filter { !restoredIDs.contains($0.id) && old[$0.id] != $0 }
+        return (try? MaskSet(masks: kept + added, version: version)) ?? self
+    }
+}
+
+private extension MaskNotes {
+    func reapplyingGesture(from start: MaskNotes, to live: MaskNotes) -> MaskNotes {
+        func applyingChanges<Value: Equatable>(_ result: [String: Value], from old: [String: Value],
+                                                to new: [String: Value]) -> [String: Value] {
+            var result = result
+            for key in Set(old.keys).union(new.keys) where old[key] != new[key] {
+                result[key] = new[key]
+            }
+            return result
+        }
+        return MaskNotes(names: applyingChanges(names, from: start.names, to: live.names),
+                         rasters: applyingChanges(rasters, from: start.rasters, to: live.rasters))
+    }
+}
+
 /// One frame's part of a paste's undo step: its edit as `ManualUndoState` holds it, and its own Rated at and Lab balance, which a paste
 /// carries and no other step does (docs/context-menus-plan.md, rule 6).
 struct PasteUndoState: Equatable {
@@ -522,41 +606,39 @@ extension RollModel {
     }
 
     private func restoreAgentManualUndo(_ state: ManualUndoState, for frame: Frame, actionName: String) {
-        let gesture = manualGestures[frame.url]
-        let lightHeld = lightAdjusting == frame.url
-        let live = printedLight.flatMap { $0.frame == frame.url ? $0.values : nil } ?? manualAdjustments(for: frame)
-        registerManualUndo(gesture ?? undoState(for: frame), for: frame, actionName: actionName, reveal: false)
-        if lightHeld { takePrintedLight(for: frame, writing: false) }
+        registerManualUndo(manualGestures[frame.url] ?? undoState(for: frame), for: frame, actionName: actionName, reveal: false)
         _ = putBack(state, for: frame)
-        if gesture != nil { manualGestures[frame.url] = undoState(for: frame) }
         saveManualFrame(frame)
-        if lightHeld, let gesture {
-            // A held slider carries its unsaved values onto the restored edit, including when the
-            // step released an Auto pin. Saving above keeps this drag out of the undo's recipe.
-            let start = gesture.edit?.adjustments ?? .identity
-            beginLightAdjusting(for: frame)
-            for slider in ManualAdjustments.Slider.allCases where start.value(for: slider) != live.value(for: slider) {
-                moveLight(slider, to: live.value(for: slider), for: frame)
-            }
-        }
         if developPhase == .done { developPhase = .idle }
     }
 
-    /// Restores a frame's edit for undo or redo, keeping smart selections current and holding a pin whose RAW changed.
-    /// Returns the previous masks so the caller can reconcile the selection.
+    /// Restores committed edits below any active gesture. Returns the previous masks for selection reconciliation.
     func putBack(_ state: ManualUndoState, for frame: Frame) -> [Mask] {
+        let url = frame.url
         let masksBefore = masks(for: frame)
-        manualEdits[frame.url] = state.edit
-        heldManualEdits[frame.url] = state.held
-        manualErrors[frame.url] = state.issue
-        smartMasksRestored(for: frame, before: masksBefore)
+        let gesture = manualGestures[url]
+        let lightHeld = gesture != nil && lightAdjusting == url
+        let live = lightHeld ? printedEdit(for: frame) : manualEdits[url]
+        if lightHeld { takePrintedLight(for: frame, writing: false) }
+        manualEdits[url] = state.edit
+        heldManualEdits[url] = state.held
+        manualErrors[url] = state.issue
         // A historical baseline may never attach itself to a replaced RAW via Undo.
         if let edit = state.edit {
-            let verified = manualReadySources[frame.url]
-            if verified?.sha256 != edit.baseline.sourceSHA256 || verified?.source != SourceStamp.of(frame.url) {
-                holdManualForChangedSource(frame.url)
+            let verified = manualReadySources[url]
+            if verified?.sha256 != edit.baseline.sourceSHA256 || verified?.source != SourceStamp.of(url) {
+                holdManualForChangedSource(url)
             }
         }
+        if let gesture {
+            manualGestures[url] = undoState(for: frame)
+            if let live, let verified = manualReadySources[url],
+               verified.sha256 == live.baseline.sourceSHA256, verified.source == SourceStamp.of(url) {
+                manualEdits[url] = live.reapplyingGesture(from: gesture.edit, to: manualEdits[url])
+            }
+            if lightHeld { beginLightAdjusting(for: frame) }
+        }
+        smartMasksRestored(for: frame, before: masksBefore)
         return masksBefore
     }
 
@@ -674,7 +756,10 @@ extension RollModel {
         let missingRollID = missingRollStockID, missingRollName = missingRollStockName
         let rollControls = controls, own = frameControls(frame), analysis = analysis(for: frame)
         let rollStock = missingRollID ?? currentStock?.id
-        let aim = printAim(for: frame), edit = manualEdits[frame.url], hold = heldManualEdits[frame.url], output = output
+        let aim = printAim(for: frame), output = output
+        var saved = manualGestures[frame.url] ?? undoState(for: frame)
+        if var edit = saved.edit, fillArrivals(in: &edit) { saved.edit = edit }
+        let edit = saved.edit, hold = saved.held
         let released = releasedHeldEdits[frame.url]?.sha256
         let previous = manualRecipes[frame.url], digest = stockDigests[stockIndex(for: frame)]
         let preceding = manualSaveTasks[frame.url]
@@ -874,7 +959,7 @@ extension RollModel {
     func forgetManual(_ url: URL) {
         for key in smartMasks.runs.keys where key.frame == url { stopSelection(key) }
         manualGestures[url] = nil; manualSaveTasks[url] = nil
-        agentEdits.forgetFrame(url)
+        agentEdits.frameLeftOpening(url)
         forgetRemovals(url)
         manualEdits[url] = nil; heldManualEdits[url] = nil; manualErrors[url] = nil; manualPreparationErrors[url] = nil
         releasedHeldEdits[url] = nil
@@ -887,6 +972,7 @@ extension RollModel {
 
     func restoreManualSession(_ roll: Roll) {
         let generation = manualGeneration
+        seedAgentFrameChanges(for: roll.frames)
         isRestoringManual = true
         manualRestoreTask = Task {
             var restored: [RecipeStore.Checked?] = []

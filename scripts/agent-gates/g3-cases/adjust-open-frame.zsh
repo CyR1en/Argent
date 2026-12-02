@@ -29,6 +29,12 @@ required = {
     "undoLeavesEarlierWriteArgumentsStale",
     "ratedAtRoundTripInvalidatesAnUnreadRevision",
     "undoKeepsTheSliderHeldOnTheSameFrame",
+    "undoKeepsDrawingAMaskUntilThePersonReleasesIt",
+    "undoAndRedoLeaveAHeldCurveOutOfTheSavedStep",
+    "sharedPutBackLeavesAHeldLensValueOutOfTheRestoredEdit",
+    "rawReadinessDistinguishesSettlingFromUnavailable",
+    "firstRestoreAdvancesTheReferenceOnlyWhenItRestoresAChange",
+    "removingAFrameEndsTheOldOpeningAndItsTypedParts",
     "revisionsAdvanceForTheInspectorPasteResetAndRestore",
     "anAppliedEditCanStillBeSavingAtTheDeadline",
 }
