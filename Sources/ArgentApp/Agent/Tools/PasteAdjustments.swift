@@ -111,66 +111,71 @@ private struct AgentPasteRequest {
         var masks: PastedMasks?
         var aims: [URL: PrintAim]?
         var pendingByFrame: [UUID: [UUID]] = [:]
+        func needsSettledAuto(_ frame: Frame) -> Bool {
+            let edit = model.manualEdits[frame.url]
+            let origin = carried.contains(.light) ? clipboard.origin : edit?.baseline.origin ?? .auto
+            guard !carried.isEmpty, origin == .auto,
+                  carried == .all || edit == nil || edit?.baseline.origin == .original else { return false }
+            let values = (edit?.adjustments ?? .identity).setting(carried.values, from: clipboard.adjustments)
+            let hasMasks = carried.contains(.masks) ? copiesMasks : !values.masks.isEmpty
+            return !values.settingMasks(.empty).isIdentity || hasMasks
+        }
+
+        func validateSource() throws {
+            if let stockID, try revision(ofStock: stockID, in: model) != stockRevision {
+                throw sourceRefusal(.stockChanged)
+            }
+            switch source {
+            case .frame(let reference): _ = try resolveSource(reference, in: context)
+            case .preset(let id, let revision): _ = try resolvePreset(id: id, revision: revision, in: model)
+            }
+        }
+
+        @MainActor func prepareMasks() async throws {
+            if copiesMasks, let sourceFrame, case .frame(let reference) = source {
+                _ = await model.films?.lensFile(for: sourceFrame)
+                try Task.checkCancellation()
+                clipboard = model.clipboard(of: try resolveSource(reference, in: context))
+            }
+            do {
+                masks = try await model.pastedMasks(of: clipboard)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                throw sourceRefusal(.notReady)
+            }
+        }
+
+        func write(for frame: Frame) throws -> FrameEditWrite {
+            guard !carried.isEmpty else {
+                return FrameEditWrite(frame: frame, edit: model.manualEdits[frame.url], own: model.frameControls(frame))
+            }
+            if aims == nil {
+                let changed = references.compactMap { reference -> (URL, FrameControls)? in
+                    guard let target = try? context.state.references.resolve(reference, in: model, forWrite: true),
+                          !model.agentFrameHasGesture(target),
+                          let own = model.changedAutoPinControls(clipboard, carried: carried, on: target)
+                    else { return nil }
+                    return (target.url, own)
+                }
+                aims = model.autoAims(applying: Dictionary(uniqueKeysWithValues: changed))
+            }
+            guard case .success(let pasted) = model.pasted(
+                clipboard, carried: carried, masks: masks, autoAims: aims ?? [:], on: frame
+            ) else { throw AgentCode.notReady }
+            if copiesMasks, let reference = context.state.references.reference(for: frame, in: model),
+               let edit = pasted.edit {
+                pendingByFrame[reference.frameID] = edit.adjustments.masks.masks
+                    .filter { !$0.pendingSmart.isEmpty }.map(\.id)
+            }
+            return FrameEditWrite(frame: frame, edit: pasted.edit, own: pasted.own)
+        }
+
+        let prepare: (@MainActor () async throws -> Void)? = carried.contains(.masks) ? prepareMasks : nil
         let result = try await AgentEditTransaction(context: context).runBatch(
             references, actionName: { count in "Agent: Paste Adjustments to \(count) \(count == 1 ? "Frame" : "Frames")" },
-            needsMaskGeometry: copiesMasks,
-            needsAutoDescriptors: carried.intersection([.film, .frameControls, .stock]).isEmpty == false,
-            needsSettledAuto: { frame in
-                let edit = model.manualEdits[frame.url]
-                let origin = carried.contains(.light) ? clipboard.origin : edit?.baseline.origin ?? .auto
-                guard !carried.isEmpty, origin == .auto,
-                      carried == .all || edit == nil || edit?.baseline.origin == .original else { return false }
-                let values = (edit?.adjustments ?? .identity).setting(carried.values, from: clipboard.adjustments)
-                let hasMasks = carried.contains(.masks) ? copiesMasks : !values.masks.isEmpty
-                return !values.settingMasks(.empty).isIdentity || hasMasks
-            },
-            validate: {
-                if let stockID, try revision(ofStock: stockID, in: model) != stockRevision {
-                    throw sourceRefusal(.stockChanged)
-                }
-                switch source {
-                case .frame(let reference): _ = try resolveSource(reference, in: context)
-                case .preset(let id, let revision): _ = try resolvePreset(id: id, revision: revision, in: model)
-                }
-            },
-            prepare: carried.contains(.masks) ? {
-                if copiesMasks, let sourceFrame {
-                    _ = await model.films?.lensFile(for: sourceFrame)
-                    if case .frame(let reference) = source {
-                        clipboard = model.clipboard(of: try resolveSource(reference, in: context))
-                    }
-                }
-                do {
-                    masks = try await model.pastedMasks(of: clipboard)
-                } catch is CancellationError {
-                    throw CancellationError()
-                } catch {
-                    throw sourceRefusal(.notReady)
-                }
-            } : nil,
-            plan: { frame in
-                guard !carried.isEmpty else {
-                    return FrameEditWrite(frame: frame, edit: model.manualEdits[frame.url], own: model.frameControls(frame))
-                }
-                if aims == nil {
-                    let changed = references.compactMap { reference -> (URL, FrameControls)? in
-                        guard let target = try? context.state.references.resolve(reference, in: model, forWrite: true),
-                              !model.agentFrameHasGesture(target),
-                              let own = model.changedAutoPinControls(clipboard, carried: carried, on: target)
-                        else { return nil }
-                        return (target.url, own)
-                    }
-                    aims = model.autoAims(applying: Dictionary(uniqueKeysWithValues: changed))
-                }
-                guard case .success(let pasted) = model.pasted(
-                    clipboard, carried: carried, masks: masks, autoAims: aims ?? [:], on: frame
-                ) else { throw AgentCode.notReady }
-                if copiesMasks, let reference = context.state.references.reference(for: frame, in: model) {
-                    pendingByFrame[reference.frameID] = pasted.edit?.adjustments.masks.masks
-                        .filter { !$0.pendingSmart.isEmpty }.map(\.id)
-                }
-                return FrameEditWrite(frame: frame, edit: pasted.edit, own: pasted.own)
-            }
+            needsMaskGeometry: copiesMasks, needsAutoDescriptors: !carried.intersection([.film, .frameControls, .stock]).isEmpty,
+            needsSettledAuto: needsSettledAuto, validate: validateSource, prepare: prepare, plan: write
         )
         return reportingPendingMasks(in: result, copied: pendingByFrame, context: context)
     }
