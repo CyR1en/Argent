@@ -226,6 +226,7 @@ private struct AgentPasteRequest {
     }
 
     private func sourceRefusal(_ code: AgentCode) -> AgentFrameEditRefusal {
+        if code == .internalError { return AgentFrameEditRefusal(code: code) }
         var fields: AgentObject = ["field": .string("source")]
         if case .frame(let reference) = source { fields["reference"] = reference.value }
         return AgentFrameEditRefusal(code: code, fields: fields)
