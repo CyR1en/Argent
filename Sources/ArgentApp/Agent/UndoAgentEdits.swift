@@ -111,10 +111,10 @@ final class AgentUndoHistory {
     }
 
     @MainActor
-
     final class Step {
         var change: AgentChange
         let values: Plan
+        // The native groups retain their payloads. A discarded group drops out of the run.
         weak var previous: Step?
         let sources: [URL: SourceStamp]
         var consumed = false
@@ -220,7 +220,8 @@ final class AgentUndoHistory {
             plan.after.write(to: model, saves: saves)
             registerNativeUndo(plan, title: title, in: model)
             let after = revisions(of: plan.after, in: model, state: state)
-            let frames = model.roll?.frames.filter { plan.after.frames[$0.url] != nil }.map(\.url) ?? []
+            let changed = plan.after.frames
+            let frames = model.roll?.frames.filter { changed[$0.url] != nil }.map(\.url) ?? []
             let change = AgentChange(id: UUID(), connectionID: context.connectionID, openingID: context.openingID,
                                      title: title, frames: frames, revisions: revisionPairs(before: before, after: after))
             let step = Step(change: change, values: plan, previous: previous)

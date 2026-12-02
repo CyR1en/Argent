@@ -21,7 +21,7 @@ extension AgentToolHandler {
         var pendingSave: AgentUndoSaves?
         var rows: [FlagOutcome] = []
         var developMarkCleared = false
-        let id = try await AgentEditTransaction(context: context).run(validate: {
+        let reply = try await AgentEditTransaction(context: context).run(validate: {
             guard references.allSatisfy({ $0.openingID == context.openingID }),
                   state.references.synchronize(with: model) == context.openingID else { throw AgentCode.rollChanged }
             guard !model.isRestoringManual, model.canChangeFlags else { throw AgentCode.appBusy }
@@ -67,11 +67,11 @@ extension AgentToolHandler {
             }
             return AgentToolResult(fields: ["step_id": .string(change.id.uuidString)])
         })
-        guard id.code == nil else { return id }
+        guard reply.code == nil else { return reply }
         let saves = await pendingSave?.outcomes(until: context.deadline) ?? [:]
         try Task.checkCancellation()
         try context.checkAccess(.details)
-        var fields = id.fields
+        var fields = reply.fields
         fields["frames"] = .array(rows.map { $0.value(flagged: flagged, saves: saves) })
         fields["develop_mark_cleared"] = .bool(developMarkCleared)
         return AgentToolResult(fields: fields)
