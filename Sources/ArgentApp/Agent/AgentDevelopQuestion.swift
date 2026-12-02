@@ -210,35 +210,35 @@ extension RollModel {
 struct AgentDevelopQuestionView: View {
     let question: AgentDevelopQuestion
     @Environment(RollModel.self) private var model
-    @State private var mayReplace = false
+    @State private var replacement: (check: ReplacementCheck, mayReplace: Bool)?
 
     var body: some View {
         if question.presentationAvailable {
             let draft = question.draft
+            let check = ReplacementCheck(folder: draft.folder.destination, output: draft.output)
+            let isChecked = replacement?.check == check
             ZStack {
                 Color.black.opacity(0.3)
                     .accessibilityHidden(true)
-                QuickDevelopSheet(asked: draft, frames: question.snapshot.frames, canDevelop: draft.folder.destination != nil,
-                                  question: question, mayReplace: mayReplace)
+                QuickDevelopSheet(asked: draft, frames: question.snapshot.frames, canDevelop: isChecked && check.folder != nil,
+                                  question: question, mayReplace: isChecked && replacement?.mayReplace == true)
             }
             .onAppear { model.announce("\(question.requester) asks to develop \(DevelopStatusText.frames(question.snapshot.frames.count))") }
-            .task(id: ReplacementCheck(folder: draft.folder.destination, output: draft.output)) {
-                mayReplace = false
-                guard let destination = draft.folder.destination else { return }
+            .task(id: check) {
+                guard let destination = check.folder else { return }
                 let jobs = question.snapshot.frames.compactMap { frame in
                     model.manualRecipes[frame.url].map { RollDeveloper.Job(frame: frame, recipe: $0) }
                 }
-                let output = draft.output
                 let existing = await Task.detached {
-                    RollDeveloper.files(for: jobs, in: destination, output: output)
+                    RollDeveloper.files(for: jobs, in: destination, output: check.output)
                         .contains { FileManager.default.fileExists(atPath: $0.path) }
                 }.value
-                if !Task.isCancelled { mayReplace = existing }
+                if !Task.isCancelled { replacement = (check, existing) }
             }
         }
     }
 
-    private struct ReplacementCheck: Equatable {
+    private struct ReplacementCheck: Equatable, Sendable {
         let folder: URL?
         let output: OutputSettings
     }
