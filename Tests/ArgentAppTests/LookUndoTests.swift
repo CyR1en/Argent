@@ -561,6 +561,11 @@ import Testing
             #expect(model.printedHalation?.value == halation && model.frameControls(target).halation == oldHalation)
             release.finish()
             let report = try #require(await paste.value)
+            let deadline = ContinuousClock.now + .seconds(2)
+            while undo.groupingLevel != 0, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            try #require(undo.groupingLevel == 0)
             #expect(report.pasted == [target.url])
             #expect(model.manualAdjustments(for: target).exposureEV == 0.75)
             #expect(model.frameControls(target).halation == halation)
