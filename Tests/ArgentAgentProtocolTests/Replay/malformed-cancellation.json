@@ -1,0 +1,8 @@
+{
+  "steps": [
+    {"send": {"method": "tools/call", "id": 1, "params": {"_meta": "$modern", "name": "fixture", "arguments": {"mode": "before"}}}},
+    {"send": {"method": "notifications/cancelled", "params": {"requestId": 1, "reason": false}}},
+    {"expect": {"id": 1, "result": {"structuredContent": {"writes": 1, "admissions": 1}, "isError": false}}, "schema": "CallToolResult"},
+    {"close": true}
+  ]
+}
