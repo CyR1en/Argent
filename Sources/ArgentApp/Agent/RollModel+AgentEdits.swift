@@ -267,7 +267,8 @@ extension AgentEditTransaction {
                 try validate()
                 if admitted.isEmpty {
                     admitted = targets.map { reference in
-                        do { return .success(try batchFrame(reference)) } catch let code { return .failure(code) }
+                        do throws(AgentCode) { return .success(try batchFrame(reference)) }
+                        catch { return .failure(error) }
                     }
                 }
             }, prepare: {
