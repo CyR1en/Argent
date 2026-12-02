@@ -64,7 +64,8 @@ struct RollLookSaveError: LocalizedError {
 /// One undo entry can exist before its starting values have been restored.
 @MainActor
 final class DeferredLookEdit {
-    typealias Replay = @MainActor (RollModel, Bool) -> Bool
+    enum Phase { case finishRestore, undo, redo }
+    typealias Replay = @MainActor (RollModel, Phase) -> Bool
     private var prepare: (@MainActor (RollModel) -> Replay?)?
     private var replay: Replay?
     private var wantsChange = true
@@ -77,12 +78,16 @@ final class DeferredLookEdit {
         self.prepare = prepare
     }
 
-    func resolve(in model: RollModel) {
-        guard let prepare else { return }
+    func resolve(in model: RollModel, phase: Phase = .finishRestore) {
+        // An edit undone while waiting takes its starting values when it is redone.
+        guard wantsChange, let prepare else { return }
         self.prepare = nil
         replay = prepare(model)
-        guard let replay else { removeUndo(); return }
-        if wantsChange { _ = replay(model, true) }
+        if let replay {
+            _ = replay(model, phase)
+        } else if phase == .finishRestore {
+            removeUndo()
+        }
     }
 
     func removeUndo() { undo?.removeAllActions(withTarget: self) }
@@ -94,8 +99,12 @@ final class DeferredLookEdit {
                 MainActor.assumeIsolated {
                     guard let model, !model.isScanning, model.frameMove == nil else { return }
                     let wantsChange = !edit.wantsChange
-                    if let replay = edit.replay, !replay(model, wantsChange) { return }
+                    if let replay = edit.replay, !replay(model, wantsChange ? .redo : .undo) { return }
                     edit.wantsChange = wantsChange
+                    if wantsChange && !model.isRestoringManual && edit.replay == nil {
+                        edit.resolve(in: model, phase: .redo)
+                        guard edit.replay != nil else { return }
+                    }
                     edit.register(in: model)
                 }
             }
@@ -193,7 +202,7 @@ extension RollModel {
             var after = before
             changing(&after)
             return (before, after)
-        }) { model, look in
+        }) { model, look, _ in
             guard model.roll?.folder == folder, model.frameMove == nil else { return false }
             _ = model.writeRollLook(look)
             return true
@@ -202,15 +211,15 @@ extension RollModel {
 
     private func holdLookEdit<Value: Equatable & Sendable>(_ actionName: String,
                                                 values: @escaping @MainActor (RollModel) -> (Value, Value)?,
-                                                apply: @escaping @MainActor (RollModel, Value) -> Bool) -> Bool {
+                                                apply: @escaping @MainActor (RollModel, Value, DeferredLookEdit.Phase) -> Bool) -> Bool {
         guard isRestoringManual else { return false }
         let generation = manualGeneration
         let edit = DeferredLookEdit(actionName, undo: manualUndoManager) { model in
             guard model.manualGeneration == generation,
                   let (before, after) = values(model), before != after else { return nil }
-            return { model, redo in
+            return { model, phase in
                 guard model.manualGeneration == generation else { return false }
-                return apply(model, redo ? after : before)
+                return apply(model, phase == .undo ? before : after, phase)
             }
         }
         deferredLookEdits.append(edit)
@@ -233,7 +242,9 @@ extension RollModel {
         if let roll, !roll.frames.contains(where: { $0.url == frame.url }) { return false }
         let url = frame.url, generation = manualGeneration
         if holdLookEdit(actionName, values: { model in (model.frameControls(frame)[keyPath: field], value) },
-                        apply: { model, value in model.replayFrameLook(value, at: field, url: url, finishingRestore: true) }) {
+                        apply: { model, value, phase in
+            model.replayFrameLook(value, at: field, url: url, finishingRestore: phase == .finishRestore)
+        }) {
             return true
         }
         var own = frameControls(frame)
@@ -252,7 +263,7 @@ extension RollModel {
                                         url: URL, finishingRestore: Bool = false) -> Bool {
         guard frameMove == nil, finishingRestore || !isScanning,
               let frame = roll?.frames.first(where: { $0.url == url }) else { return false }
-        if halationAdjusting == .frame(url), field == \FrameControls.halation || field == \FrameControls.self {
+        if !finishingRestore, halationAdjusting == .frame(url), field == \FrameControls.halation || field == \FrameControls.self {
             suspendHalationAdjusting(writing: false)
         }
         var own = frameControls(frame)
@@ -263,8 +274,8 @@ extension RollModel {
     }
 
     func setRollHalation(_ value: Int) {
-        if holdLookEdit("Halation", values: { model in (model.output.halation, value) }, apply: { model, value in
-            if model.halationAdjusting == .roll { model.suspendHalationAdjusting(writing: false) }
+        if holdLookEdit("Halation", values: { model in (model.output.halation, value) }, apply: { model, value, phase in
+            if phase != .finishRestore, model.halationAdjusting == .roll { model.suspendHalationAdjusting(writing: false) }
             model.output.halation = value
             return true
         }) { return }

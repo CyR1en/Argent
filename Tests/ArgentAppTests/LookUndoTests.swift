@@ -434,6 +434,10 @@ import Testing
             reopened.manualUndoManager = undo
             let startHalation = reopened.output.halation
             var expected = winner, expectedStock = stock.id, expectedHalation = startHalation
+            if undoWhileRestoring {
+                expected.ratedAt = .oneStopUnder
+                reopened.controls.ratedAt = expected.ratedAt
+            }
             switch edit {
             case .stock:
                 expectedStock = "third"
@@ -457,23 +461,51 @@ import Testing
                 expected.paperGrade = .hard
                 reopened.controls.paperGrade = expected.paperGrade
             }
-            #expect(undo.undoCount == 1 && undo.undoActionName == edit.rawValue)
-            if undoWhileRestoring { undo.undo() }
+            let stepCount = undoWhileRestoring ? 2 : 1
+            #expect(undo.undoCount == stepCount && undo.undoActionName == edit.rawValue)
+            if undoWhileRestoring {
+                undo.undo()
+                undo.undo()
+            }
+            let secondDrag = edit == .halation ? expectedHalation + 1 : nil
+            if let secondDrag {
+                reopened.beginHalationAdjusting(for: nil)
+                reopened.moveHalation(secondDrag, for: nil)
+            }
             await restore.value
             if undoWhileRestoring {
                 #expect(reopened.currentStock?.id == stock.id && reopened.controls == winner)
-                #expect(!undo.canUndo && undo.redoActionName == edit.rawValue)
+                #expect(!undo.canUndo && undo.redoActionName == "Rated at")
+                undo.redo()
+                #expect(reopened.controls.ratedAt == expected.ratedAt && reopened.controls.labBalance == winner.labBalance)
                 undo.redo()
             }
             #expect(reopened.currentStock?.id == expectedStock)
             #expect(reopened.controls == expected && reopened.output.halation == expectedHalation)
-            #expect(undo.undoCount == 1 && undo.undoActionName == edit.rawValue)
+            #expect(undo.undoCount == stepCount && undo.undoActionName == edit.rawValue)
+            if let secondDrag {
+                #expect(reopened.printedHalation?.value == secondDrag)
+                reopened.endHalationAdjusting()
+                #expect(reopened.output.halation == secondDrag && undo.undoCount == 2)
+                undo.undo()
+                #expect(reopened.output.halation == expectedHalation)
+            }
             undo.undo()
+            if undoWhileRestoring {
+                #expect(reopened.controls.ratedAt == expected.ratedAt && reopened.controls.labBalance == winner.labBalance)
+                undo.undo()
+            }
             #expect(reopened.currentStock?.id == stock.id && reopened.controls == winner)
             #expect(reopened.output.halation == startHalation && !undo.canUndo)
+            if undoWhileRestoring { undo.redo() }
             undo.redo()
             #expect(reopened.currentStock?.id == expectedStock)
-            #expect(reopened.controls == expected && reopened.output.halation == expectedHalation && !undo.canRedo)
+            #expect(reopened.controls == expected && reopened.output.halation == expectedHalation)
+            if let secondDrag {
+                undo.redo()
+                #expect(reopened.output.halation == secondDrag)
+            }
+            #expect(!undo.canRedo)
             try await reopened.flushManualSaves()
         }
     }
