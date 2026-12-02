@@ -260,6 +260,7 @@ struct AgentAdjustFramesTests {
         #expect(failed.fields["save"] == .string("save_failed"))
         #expect(failed.fields["published"] == .bool(false))
         #expect(fixture.model.manualAdjustments(for: fixture.frame).exposureEV == 2)
+        await RecipeWriter.shared.discardPending(for: [fixture.frame], library: fixture.model.recipeLibrary)
     }
 }
 
@@ -288,6 +289,10 @@ final class OpenFrameEditFixture {
             let opened = OpenFrameEditFixture(fixture: fixture, model: model, frame: frame)
             if visible {
                 opened.showAutomatic()
+                let deadline = ContinuousClock.now + .seconds(3)
+                while !model.canAdjust(frame), ContinuousClock.now < deadline {
+                    try await Task.sleep(for: .milliseconds(10))
+                }
                 try #require(model.canAdjust(frame))
             }
             return opened
