@@ -23,7 +23,9 @@ struct AgentStatusTests {
         model.beginManualGesture(for: frame)
         model.manualEdits[frame.url] = try agentTestEdit(verified.sha256, exposure: 2)
 
-        let service = AgentService()
+        let container = try agentTestContainer()
+        defer { try? FileManager.default.removeItem(at: container) }
+        let service = AgentService(container: container)
         service.start(for: model)
         try service.setEnabled(true)
         let connection = service.state.connect(hostName: nil)

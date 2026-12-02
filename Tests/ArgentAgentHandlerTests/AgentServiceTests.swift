@@ -10,7 +10,9 @@ struct AgentServiceTests {
         let fixture = try AgentFixtureRoll.make()
         defer { try? fixture.remove() }
         let model = agentFixtureModel(fixture)
-        let service = AgentService()
+        let container = try agentTestContainer()
+        defer { try? FileManager.default.removeItem(at: container) }
+        let service = AgentService(container: container)
         service.start(for: model)
         let first = service.state.connect(hostName: "Same\nHost")
         let second = service.state.connect(hostName: "Same\nHost")
@@ -47,7 +49,9 @@ struct AgentServiceTests {
         defer { try? fixture.remove() }
         let model = agentFixtureModel(fixture)
         await model.open(fixture.roll)
-        let service = AgentService()
+        let container = try agentTestContainer()
+        defer { try? FileManager.default.removeItem(at: container) }
+        let service = AgentService(container: container)
         service.start(for: model)
         try service.setEnabled(true)
         let connection = service.state.connect(hostName: "fixture")
@@ -87,7 +91,9 @@ struct AgentServiceTests {
         defer { try? fixture.remove() }
         let model = agentFixtureModel(fixture)
         await model.open(fixture.roll)
-        let service = AgentService()
+        let container = try agentTestContainer()
+        defer { try? FileManager.default.removeItem(at: container) }
+        let service = AgentService(container: container)
         service.start(for: model)
         try service.setEnabled(true)
         let connection = service.state.connect(hostName: nil)
@@ -115,4 +121,67 @@ struct AgentServiceTests {
         await reopen.value
         await service.stop()
     }
+
+    @Test(.timeLimit(.minutes(1)))
+    func listenerStartsAndStopsWithThePersistedSwitch() async throws {
+        let fixture = try AgentFixtureRoll.make()
+        defer { try? fixture.remove() }
+        let container = try agentTestContainer()
+        defer { try? FileManager.default.removeItem(at: container) }
+        let model = agentFixtureModel(fixture)
+        let service = AgentService(container: container)
+        let switchFile = AgentSwitchFile(container: container)
+        let socket = ChannelSocket.path(in: container)
+        service.start(for: model)
+        #expect(!FileManager.default.fileExists(atPath: socket))
+        #expect(throws: ChannelSocketError.self) { try ChannelSocket.connect(to: socket) }
+
+        try switchFile.setEnabled(true)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while !service.state.isEnabled, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(service.state.isEnabled)
+        #expect(FileManager.default.fileExists(atPath: socket))
+        let peer = try ChannelSocket.connect(to: socket)
+        defer { peer.close() }
+        try await ChannelBootstrap.client(on: peer, hostName: "fixture peer")
+        let emptyStatus = AgentCall(tool: "status")
+        try await peer.send(.call(emptyStatus))
+        #expect(try await peer.receive()?.message == .reply(id: emptyStatus.id, fields: AgentResultBuilder.error(.noRoll).fields,
+                                                            code: .noRoll, pictureLengths: []))
+        await model.open(fixture.roll)
+        for _ in 0..<2 {
+            let waitingStatus = AgentCall(tool: "status")
+            try await peer.send(.call(waitingStatus))
+            #expect(try await peer.receive()?.message == .reply(id: waitingStatus.id, fields: AgentResultBuilder.error(.waitingForPerson).fields,
+                                                                code: .waitingForPerson, pictureLengths: []))
+        }
+        let client = try #require(service.state.connections.values.first)
+        let opening = try #require(service.state.openingID)
+        #expect(service.state.questions.map(\.id) == [client.id])
+        #expect(service.allow(client.id, opening: opening, changeEdits: true, seePreviews: false))
+        let status = AgentCall(tool: "status")
+        try await peer.send(.call(status))
+        let message = try await peer.receive()?.message
+        guard case .reply(let replyID, let fields, nil, []) = message else {
+            Issue.record("Expected an allowed status reply")
+            await service.stop()
+            return
+        }
+        #expect(replyID == status.id)
+        #expect(try agentTestObject(fields["roll"])["opening_id"] == .string(opening.uuidString))
+
+        try service.setEnabled(false)
+        #expect(!switchFile.isEnabled)
+        #expect(!FileManager.default.fileExists(atPath: socket))
+        #expect(try await peer.receive()?.message == .accessEnded(code: .agentsOff))
+        #expect(try await peer.receive() == nil)
+        await service.stop()
+    }
+}
+
+func agentTestContainer() throws -> URL {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("p08-\(UUID().uuidString.prefix(8))")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false,
+                                            attributes: [.posixPermissions: 0o700])
+    return folder
 }

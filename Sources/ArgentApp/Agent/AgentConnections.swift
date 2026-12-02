@@ -3,8 +3,7 @@ import Foundation
 
 extension AgentState {
     @discardableResult
-    func connect(hostName: String?) -> UUID {
-        let id = UUID()
+    func connect(hostName: String?, id: UUID = UUID()) -> UUID {
         let supplied = AgentResultBuilder.singleLine(hostName ?? "", maximum: 64)
             .trimmingCharacters(in: .whitespaces)
         connections[id] = AgentConnection(id: id, hostName: supplied.isEmpty ? "Unnamed host" : supplied,
