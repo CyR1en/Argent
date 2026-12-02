@@ -332,6 +332,8 @@ final class RollModel {
     /// What the last develop of this roll did, for Reveal in Finder, the subtitle and the
     /// Develop page's status; kept until the next develop finishes or another roll opens.
     var lastDevelop: DevelopReport?
+    /// The approved choices and replacement files of an unfinished job in this opening.
+    var stoppedAgentDevelop: AgentDevelopResume?
     /// The frames this session's develops have a file for, by file, each with what it was developed from
     /// (`DevelopedFrame`): the Develop page's checks (`developMarks`), kept from one develop to the next,
     /// so a develop of the flagged frames and then of the others leaves every frame checked.
@@ -1540,6 +1542,7 @@ final class RollModel {
         }
         developPhase = .idle
         lastDevelop = nil
+        stoppedAgentDevelop = nil
         developedFrames = [:]
         developOutcomes = [:]
         quickDevelop = nil

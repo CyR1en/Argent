@@ -23,13 +23,13 @@ struct QuickDevelopSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(verbatim: question.map { "\($0.requester) asks to develop" } ?? Self.title(frames))
+            Text(verbatim: question?.title ?? Self.title(frames))
                 .font(Graphite.Typeface.panelTitle)
                 .foregroundStyle(Graphite.text)
                 .lineLimit(1)
                 .truncationMode(question == nil ? .middle : .tail)
                 .accessibilityAddTraits(.isHeader)
-            if question != nil {
+            if let question, !question.isResume {
                 Text("Name supplied by the host")
                     .font(Graphite.Typeface.small)
                     .foregroundStyle(Graphite.tertiaryText)

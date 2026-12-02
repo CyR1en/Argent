@@ -238,10 +238,119 @@ import Testing
             #expect(detail.contains(draft.output.format.title) && detail.contains("Approved"))
 
             await FlagStateTests.develop(model) { model.performDevelopPrimary() }
+            #expect(capture.runs.count == 2 && state.questions.isEmpty)
             #expect(capture.last == Array(frames.prefix(2).map(\.url)))
             #expect(model.lastDevelop?.destination == draft.folder.destination)
             #expect(model.runningDevelopSummary.hasPrefix(draft.output.format.title))
             #expect(model.output == originalOutput && model.developFolder == originalFolder)
+        }
+    }
+
+    @Test(arguments: [false, true]) func continuingAnUnfinishedJobAsksBeforeReplacingAReturnedOutput(retry: Bool) async throws {
+        try await QuickDevelopStateTests.withModel { model, frames, fixture in
+            let state = AgentState(), frame = frames[0]
+            let destination = try #require(model.developDestination)
+            let stock = try #require(model.stock(for: frame))
+            let output = OutputSettings()
+            let file = destination.appendingPathComponent("\(frame.name).jpg")
+            let original = Data("previous JPEG".utf8)
+            try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+            try original.write(to: file)
+            let source = try #require(SourceStamp.of(file))
+            var recipe = Recipe(frame: frame, byteCount: RecipeStore.byteCount(of: frame.url), stock: stock,
+                                stockDigest: stock.digest, roll: model.controls, own: FrameControls())
+            recipe.develops = [.init(date: .now, software: "Argent fixture", output: output, file: file.path,
+                                     width: 1, height: 1, render: recipe.render, stockDigest: stock.digest,
+                                     outputSource: source)]
+            model.manualRecipes[frame.url] = recipe
+            let away = fixture.folder.appendingPathComponent("Away", isDirectory: true)
+            try FileManager.default.moveItem(at: destination, to: away)
+
+            let asked = try ask(model, state, [frame])
+            let question = try #require(model.agentDevelopQuestion)
+            var draft = question.draft
+            draft.output = output
+            draft.output.quality -= 8
+            question.updateDraft(draft)
+            await question.refreshReplacementWarning()
+            let shown = try #require(question.replacementReview)
+            #expect(shown.files.isEmpty)
+            let capture = FlagStateTests.capture(model)
+            await FlagStateTests.develop(model) { question.approve(reviewing: shown.files) }
+            #expect(state.jobs[asked.id]?.phase == .stopped)
+            let stopped = try #require(model.lastDevelop)
+            #expect(stopped.wasStopped && stopped.files.isEmpty)
+            if retry {
+                let approval = try #require(model.stoppedAgentDevelop)
+                let failed = DevelopReport(frames: [frame], outcomes: [.failed("Output changed")],
+                                           destination: destination, capturedOutput: draft.output)
+                model.recordDevelop(failed, inputs: DevelopInputs(model, frames: failed.raws, output: draft.output),
+                                    approval: approval)
+            }
+            if FileManager.default.fileExists(atPath: destination.path) {
+                try FileManager.default.removeItem(at: destination)
+            }
+            try FileManager.default.moveItem(at: away, to: destination)
+
+            model.showDevelopPage()
+            let unfinished = try #require(model.lastDevelop)
+            #expect(model.developPrimary == .resume(unfinished))
+            await FlagStateTests.develop(model) {
+                if retry { model.develop(resuming: nil) } else { model.performDevelopPrimary() }
+            }
+            #expect(capture.runs.count == 1)
+            #expect(model.lastDevelop == unfinished)
+            #expect(SourceStamp.of(file) == source)
+            #expect(try Data(contentsOf: file) == original)
+
+            let reapproval = try #require(model.agentDevelopQuestion)
+            let updated = try #require(reapproval.replacementReview)
+            #expect(reapproval.isResume && reapproval.isPresented && state.questions.first?.id == reapproval.id)
+            #expect(updated.changed && updated.files == [file: source])
+            question.approve(reviewing: shown.files)
+            reapproval.approve(reviewing: shown.files)
+            #expect(model.agentDevelopQuestion === reapproval && model.developTask == nil)
+
+            await FlagStateTests.develop(model) { reapproval.approve(reviewing: updated.files) }
+            #expect(capture.runs.count == 2 && state.questions.isEmpty)
+            #expect(model.stoppedAgentDevelop?.replacementVersions == updated.files)
+            #expect(state.jobs[asked.id]?.phase == .stopped)
+        }
+    }
+
+    @Test func aStoppedApprovalDoesNotOutliveItsOpening() async throws {
+        try await QuickDevelopStateTests.withModel { model, frames, fixture in
+            let state = AgentState()
+            let capture = FlagStateTests.capture(model)
+            let asked = try ask(model, state, [frames[0]])
+            let question = try #require(model.agentDevelopQuestion)
+            await FlagStateTests.develop(model) { question.approve() }
+            let stopped = try #require(model.lastDevelop)
+            #expect(stopped.wasStopped && state.jobs[asked.id]?.phase == .stopped)
+            let oldApproval = try #require(model.stoppedAgentDevelop)
+
+            let relaunched = FlagStateTests.model(fixture), relaunchGate = MeasurementGate()
+            _ = try await FlagStateTests.open(fixture, in: relaunched, through: relaunchGate)
+            defer { AutoDecisionStateTests.close(relaunched, relaunchGate) }
+            let relaunchRuns = FlagStateTests.capture(relaunched)
+            #expect(relaunched.lastDevelop == nil && relaunched.stoppedAgentDevelop == nil)
+            await FlagStateTests.develop(relaunched) { relaunched.develop(resuming: stopped) }
+            #expect(relaunchRuns.runs.isEmpty && relaunched.lastDevelop == nil)
+
+            let resetGate = MeasurementGate()
+            _ = try await FlagStateTests.open(fixture, in: model, through: resetGate)
+            defer { AutoDecisionStateTests.close(model, resetGate) }
+            #expect(model.lastDevelop == nil && model.stoppedAgentDevelop == nil)
+            await FlagStateTests.develop(model) { model.develop(resuming: stopped) }
+            #expect(capture.runs.count == 1 && model.lastDevelop == nil && state.questions.isEmpty)
+
+            model.lastDevelop = stopped
+            model.stoppedAgentDevelop = oldApproval
+            #expect(!model.canPerformDevelopPrimary)
+            await FlagStateTests.develop(model) { model.develop(resuming: stopped) }
+            model.startDevelop(ApprovedAgentDevelop(question: question, resume: oldApproval))
+            #expect(model.developTask == nil)
+            #expect(capture.runs.count == 1 && state.questions.isEmpty)
         }
     }
 

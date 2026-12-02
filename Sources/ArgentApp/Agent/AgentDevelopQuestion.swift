@@ -49,6 +49,30 @@ struct AgentDevelopSnapshot {
     }
 }
 
+@MainActor
+struct AgentDevelopResume {
+    let opening: UUID
+    weak var state: AgentState?
+    let draft: QuickDevelop
+    let replacementVersions: [URL: SourceStamp]
+
+    func start(in model: RollModel) {
+        guard model.manualGeneration == opening, let state else { return }
+        let frames = model.framesToDevelop(draft.frames)
+        guard frames.map(\.url) == draft.frames,
+              let snapshot = try? AgentDevelopSnapshot(model: model, frames: frames) else { return }
+        let question = AgentDevelopQuestion(jobID: UUID(), model: model, state: state, snapshot: snapshot,
+                                            requester: "", checkAccess: {}, resuming: draft)
+        question.enqueue()
+        question.approve(reviewing: replacementVersions)
+    }
+}
+
+struct ApprovedAgentDevelop {
+    let question: AgentDevelopQuestion
+    let resume: AgentDevelopResume
+}
+
 @MainActor @Observable
 final class AgentDevelopQuestion {
     struct ReplacementReview {
@@ -61,6 +85,7 @@ final class AgentDevelopQuestion {
     let id: UUID
     let snapshot: AgentDevelopSnapshot
     let requester: String
+    let isResume: Bool
     private weak var model: RollModel?
     private weak var state: AgentState?
     private let expiresAt: ContinuousClock.Instant
@@ -71,24 +96,39 @@ final class AgentDevelopQuestion {
     private(set) var replacementReview: ReplacementReview?
 
     var job: AgentDevelopJob? { state?.jobs[id] }
-    var isAsked: Bool { job?.phase == .asked }
+    var isAsked: Bool {
+        guard model?.agentDevelopQuestion === self else { return false }
+        return isResume ? state?.questions.contains(where: { $0.id == id }) == true : job?.phase == .asked
+    }
     var isPresented: Bool { presentationAvailable && isAsked && state?.questions.first?.id == id }
+    var title: String { isResume ? "Resume develop" : "\(requester) asks to develop" }
 
     init(jobID: UUID, model: RollModel, state: AgentState, snapshot: AgentDevelopSnapshot,
-         requester: String, expiresAt: ContinuousClock.Instant,
-         checkAccess: @escaping @MainActor () throws(AgentCode) -> Void) {
+         requester: String, expiresAt: ContinuousClock.Instant = .now.advanced(by: .seconds(60)),
+         checkAccess: @escaping @MainActor () throws(AgentCode) -> Void, resuming: QuickDevelop? = nil) {
         let name = requester.split(whereSeparator: { $0.isNewline || $0.isWhitespace }).joined(separator: " ")
         id = jobID
         self.model = model
         self.state = state
         self.snapshot = snapshot
         self.requester = name.isEmpty ? "Unnamed host" : String(name.prefix(80))
+        isResume = resuming != nil
         self.expiresAt = expiresAt
         self.checkAccess = checkAccess
-        draft = QuickDevelop(frames: snapshot.frames.map(\.url), output: model.output, folder: model.developFolder)
+        draft = QuickDevelop(frames: snapshot.frames.map(\.url), output: resuming?.output ?? model.output,
+                             folder: resuming?.folder ?? model.developFolder)
     }
 
-    func watch() {
+    func enqueue() {
+        guard let model, let state else { return }
+        model.agentDevelopQuestion = self
+        state.questions.append(.develop(job: id, content: { [weak self] in
+            self.map { AnyView(AgentDevelopQuestionView(question: $0)) } ?? AnyView(EmptyView())
+        }))
+        watch()
+    }
+
+    private func watch() {
         expireIfNeeded()
         if !ProcessInfo.isRunningTests, !NSApp.isActive { NSApp.requestUserAttention(.informationalRequest) }
         timeout = Task { [weak self] in
@@ -144,8 +184,8 @@ final class AgentDevelopQuestion {
 
     func approve(reviewing shown: [URL: SourceStamp]? = nil) {
         expireIfNeeded()
-        guard isAsked, let model, let destination = draft.folder.destination,
-              state?.questions.first?.id == id, model.canPresentAgentDevelop else { return }
+        guard isAsked, let model, let state, let destination = draft.folder.destination,
+              state.questions.first?.id == id, model.canPresentAgentDevelop else { return }
         guard matchesBeforeExport(in: model) else {
             close(.expired)
             return
@@ -155,8 +195,10 @@ final class AgentDevelopQuestion {
         let changed = existing != (shown ?? replacementReview?.files ?? [:])
         replacementReview = ReplacementReview(files: existing, changed: changed)
         guard !changed else { return }
+        let resume = AgentDevelopResume(opening: model.manualGeneration, state: state, draft: draft,
+                                        replacementVersions: existing)
         close(.preparing)
-        model.startDevelop(in: draft.folder, frames: draft.frames, agent: self)
+        model.startDevelop(ApprovedAgentDevelop(question: self, resume: resume))
     }
 
     func matchesBeforeExport(in model: RollModel) -> Bool {
@@ -255,7 +297,7 @@ struct AgentDevelopQuestionView: View {
                 QuickDevelopSheet(asked: draft, frames: question.snapshot.frames, canDevelop: review != nil && check.folder != nil,
                                   question: question, replacementReview: review)
             }
-            .onAppear { model.announce("\(question.requester) asks to develop \(DevelopStatusText.frames(question.snapshot.frames.count))") }
+            .onAppear { model.announce("\(question.title) \(DevelopStatusText.frames(question.snapshot.frames.count))") }
             .task(id: check) { await question.refreshReplacementWarning() }
         }
     }

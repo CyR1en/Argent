@@ -1,7 +1,6 @@
 import ArgentAgent
 import ArgentRoll
 import Foundation
-import SwiftUI
 
 extension AgentDevelopJob {
     mutating func finish(_ outcomes: [Outcome], phase: Phase? = nil) {
@@ -76,11 +75,7 @@ extension RollModel {
         let question = AgentDevelopQuestion(jobID: job.id, model: self, state: state, snapshot: snapshot,
                                             requester: requester, expiresAt: expiresAt, checkAccess: checkAccess)
         state.jobs[job.id] = job
-        agentDevelopQuestion = question
-        state.questions.append(.develop(job: job.id, content: { [weak question] in
-            question.map { AnyView(AgentDevelopQuestionView(question: $0)) } ?? AnyView(EmptyView())
-        }))
-        question.watch()
+        question.enqueue()
         return job
     }
 

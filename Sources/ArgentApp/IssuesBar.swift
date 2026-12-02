@@ -10,15 +10,17 @@ private struct DevelopAgainButton: View {
     let report: DevelopReport
 
     var body: some View {
-        Button(report.wasStopped ? "Resume" : "Develop again") {
+        let resumes = report.wasStopped || report.isUnfinishedAgentDevelop
+        Button(resumes ? "Resume" : "Develop again") {
             model.isIssueDetailsShown = false
-            model.develop(resuming: report.wasStopped ? report : nil)
+            model.develop(resuming: resumes ? report : nil)
         }
         .buttonStyle(.graphite(.secondary, size: .small))
-        .disabled(report.wasStopped ? (!model.canStartDevelop || model.developDestination == nil) : !model.menus.canDevelop)
-        .help(report.wasStopped
-              ? "Develop the stopped develop's frames not started and any that failed; frames already developed with these settings are skipped."
-              : "Develop the frames shown; those already developed with these settings are skipped, so the ones that failed develop again. Command-D.")
+        .disabled(resumes ? !model.canResumeDevelop(report) : !model.menus.canDevelop)
+        .help(report.isUnfinishedAgentDevelop ? DevelopPrimary.resume(report).help(filtered: false)
+              : report.wasStopped
+                ? "Develop the stopped develop's frames not started and any that failed; frames already developed with these settings are skipped."
+                : "Develop the frames shown; those already developed with these settings are skipped, so the ones that failed develop again. Command-D.")
     }
 }
 
