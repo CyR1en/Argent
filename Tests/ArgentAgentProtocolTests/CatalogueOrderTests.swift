@@ -73,6 +73,22 @@ struct CatalogueOrderTests {
         #expect(example.arguments["references"] != nil && example.result["outcomes"] != nil)
     }
 
+    @Test func fixtureExamplesFollowTheSelectedStageForm() throws {
+        let text = ToolSchema(["type": .string("string")])
+        let later = ToolDescriptor("staged_fixture", stage: .three, description: "Third stage.", readOnly: true,
+            outputSchema: .object(["third": ToolField(text, stage: .three, required: true)]),
+            example: ToolExample(result: ["third": .string("stage three")]))
+        let initial = ToolDescriptor("staged_fixture", stage: .one, description: "First stage.", readOnly: true,
+            outputSchema: .object(["first": ToolField(text, stage: .one, required: true)]),
+            example: ToolExample(result: ["first": .string("stage one")]), laterForms: [later])
+        let first = try MCPValidation.fixtureExample(for: initial, at: .one)
+        let second = try MCPValidation.fixtureExample(for: initial, at: .two)
+        let third = try MCPValidation.fixtureExample(for: initial, at: .three)
+        #expect(first.result == ["first": .string("stage one")])
+        #expect(second.result == first.result)
+        #expect(third.result == ["third": .string("stage three")])
+    }
+
     @Test func onlyDebugCanRaiseTheShippedStage() {
         #expect(AgentCatalogue.stage(environment: [:]) == .one)
         for invalid in ["", "0", "4", "next"] {

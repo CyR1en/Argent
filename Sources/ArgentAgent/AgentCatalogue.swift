@@ -87,8 +87,9 @@ public struct ToolDescriptor: Sendable {
         self.laterForms = laterForms
     }
 
-    fileprivate func form(at stage: AgentStage) -> ToolDescriptor {
-        laterForms.filter { $0.stage <= stage }.max { $0.stage < $1.stage } ?? self
+    package func form(at stage: AgentStage) -> ToolDescriptor {
+        guard let later = laterForms.filter({ $0.stage <= stage }).max(by: { $0.stage < $1.stage }) else { return self }
+        return later.form(at: stage)
     }
 
     public var annotations: AgentObject {
