@@ -1,0 +1,102 @@
+{
+  "tool": "status",
+  "cases": [
+    {"name": "open_frame", "arguments": {}, "pictures": 0}
+  ],
+  "schema": {
+    "type": "object",
+    "properties": {
+      "build": {"type": "string", "maxLength": 120},
+      "roll": {
+        "type": "object",
+        "properties": {
+          "opening_id": {"type": "string", "format": "uuid"},
+          "name": {"type": "string", "maxLength": 120},
+          "frame_count": {"type": "integer", "minimum": 0},
+          "look": {
+            "type": "object",
+            "properties": {
+              "revision": {"type": "string", "pattern": "[0-9a-f]{64}"},
+              "stock_id": {"type": ["string", "null"], "maxLength": 120},
+              "stock_name": {"type": ["string", "null"], "maxLength": 120},
+              "rendered_stock_id": {"type": ["string", "null"], "maxLength": 120},
+              "rated_at_stops": {"type": "integer", "minimum": -2, "maximum": 1},
+              "lab_balance": {"enum": ["auto", "neutral", "warm", "cool"]},
+              "grain": {"enum": ["off", "natural"]},
+              "halation": {"type": "integer", "minimum": 0, "maximum": 200},
+              "monochrome_filter": {"enum": [null, "none", "yellow", "orange", "red"]},
+              "paper_grade": {"type": ["integer", "null"], "minimum": 0, "maximum": 5}
+            }
+          }
+        }
+      },
+      "open_frame": {
+        "type": "object",
+        "properties": {
+          "reference": {"$ref": "frame"},
+          "name": {"type": "string", "maxLength": 120},
+          "light": {
+            "type": "object",
+            "properties": {
+              "exposure": {"type": "number", "minimum": -5, "maximum": 5},
+              "contrast": {"$ref": "slider"},
+              "highlights": {"$ref": "slider"},
+              "shadows": {"$ref": "slider"},
+              "whites": {"$ref": "slider"},
+              "blacks": {"$ref": "slider"}
+            }
+          },
+          "presence": {
+            "type": "object",
+            "properties": {
+              "texture": {"$ref": "slider"},
+              "clarity": {"$ref": "slider"},
+              "dehaze": {"$ref": "slider"},
+              "vibrance": {"$ref": "slider"},
+              "saturation": {"$ref": "slider"}
+            }
+          },
+          "can_adjust": {"type": "boolean"}
+        }
+      },
+      "selection": {
+        "type": "object",
+        "properties": {
+          "count": {"type": "integer", "minimum": 0},
+          "lead": {"anyOf": [{"$ref": "frame"}, {"type": "null"}]}
+        }
+      },
+      "filter": {"enum": ["all", "flagged", "unflagged"]},
+      "permissions": {
+        "type": "object",
+        "properties": {
+          "change_edits": {"type": "boolean"},
+          "see_previews": {"type": "boolean"}
+        }
+      },
+      "busy": {"enum": [null, "opening", "moving_frames", "importing", "developing", "stock_builder", "dialog", "restoring", "settings", "quitting"]},
+      "newest_step": {"type": ["string", "null"], "format": "uuid"},
+      "newest_job": {
+        "type": ["object", "null"],
+        "properties": {
+          "id": {"type": "string", "format": "uuid"},
+          "state": {"enum": ["asked", "declined", "expired", "preparing", "running", "done", "stopped", "failed"]},
+          "completed": {"type": "integer", "minimum": 0},
+          "total": {"type": "integer", "minimum": 0}
+        }
+      }
+    }
+  },
+  "definitions": {
+    "frame": {
+      "type": "object",
+      "properties": {
+        "opening_id": {"type": "string", "format": "uuid"},
+        "frame_id": {"type": "string", "format": "uuid"},
+        "revision": {"type": "string", "pattern": "[0-9a-f]{64}$"}
+      },
+      "required": ["opening_id", "frame_id"]
+    },
+    "slider": {"type": "number", "minimum": -100, "maximum": 100}
+  }
+}

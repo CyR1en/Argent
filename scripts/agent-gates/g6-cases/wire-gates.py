@@ -1,0 +1,492 @@
+import argparse
+import base64
+import json
+import math
+import os
+from pathlib import Path
+import re
+import selectors
+import stat
+import subprocess
+import sys
+import time
+import unicodedata
+from uuid import UUID
+
+
+class GateFailure(Exception):
+    pass
+
+
+def require(condition, message):
+    if not condition:
+        raise GateFailure(message)
+
+
+def document(path):
+    return json.loads(path.read_text())
+
+
+def check_schema(value, schema, definitions, path="result"):
+    if "$ref" in schema:
+        check_schema(value, definitions[schema["$ref"]], definitions, path)
+        return
+    if "anyOf" in schema:
+        for alternate in schema["anyOf"]:
+            try:
+                check_schema(value, alternate, definitions, path)
+                return
+            except GateFailure:
+                continue
+        raise GateFailure(f"{path} matches no allowed shape")
+    if "enum" in schema:
+        require(any(type(value) is type(item) and value == item for item in schema["enum"]),
+                f"{path} is not one of the allowed values")
+    types = schema.get("type")
+    if types is not None:
+        if isinstance(types, str):
+            types = [types]
+        checks = {
+            "object": type(value) is dict,
+            "array": type(value) is list,
+            "string": type(value) is str,
+            "integer": type(value) is int,
+            "number": type(value) in (int, float),
+            "boolean": type(value) is bool,
+            "null": value is None,
+        }
+        require(any(checks[kind] for kind in types), f"{path} has the wrong type")
+    if isinstance(value, dict):
+        properties = schema.get("properties", {})
+        required = schema.get("required", properties)
+        require(set(required) <= value.keys() <= properties.keys(), f"{path} has the wrong fields")
+        for key, item in value.items():
+            check_schema(item, properties[key], definitions, f"{path}.{key}")
+    if isinstance(value, list):
+        for index, item in enumerate(value):
+            check_schema(item, schema["items"], definitions, f"{path}[{index}]")
+    if isinstance(value, str):
+        if "maxLength" in schema:
+            require(len(value) <= schema["maxLength"], f"{path} exceeds its label length")
+            require(not any(unicodedata.category(char) in {"Cc", "Cf", "Zl", "Zp"} for char in value),
+                    f"{path} contains a control character")
+        if schema.get("pattern"):
+            require(re.fullmatch(schema["pattern"], value) is not None, f"{path} has the wrong format")
+        if schema.get("format") == "uuid":
+            try:
+                UUID(value)
+            except ValueError as error:
+                raise GateFailure(f"{path} is not a UUID") from error
+    if type(value) in (int, float):
+        require(math.isfinite(value), f"{path} is not finite")
+        require(schema.get("minimum", value) <= value <= schema.get("maximum", value),
+                f"{path} is outside its range")
+
+
+MODERN = "2026-07-28"
+LEGACY = "2025-06-18"
+META = "io.modelcontextprotocol/"
+TOOL_TIMEOUT = 25
+TOOLS_AT_STAGE = [
+    {"status", "view_frame", "adjust_frames"},
+    {"list_frames", "get_frame", "view_roll", "compare_frames", "list_stocks", "list_presets",
+     "set_roll_look", "paste_adjustments", "reset_frames", "set_flags", "undo"},
+    {"add_mask", "update_mask", "delete_mask", "develop", "develop_status"},
+]
+
+
+class Bridge:
+    def __init__(self, executable, era, evidence, label):
+        self.era = era
+        self.wire_path = evidence / f"{label}.jsonl"
+        self.wire_path.write_bytes(b"")
+        self.stderr_path = evidence / f"{label}.stderr"
+        self.stderr = self.stderr_path.open("wb")
+        self.process = subprocess.Popen([executable, "--mcp"], stdin=subprocess.PIPE,
+                                        stdout=subprocess.PIPE, stderr=self.stderr)
+        self.buffer = bytearray()
+        self.sequence = 0
+        self.readable = selectors.DefaultSelector()
+        self.readable.register(self.process.stdout, selectors.EVENT_READ)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.process.stdin.close()
+        try:
+            self.process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            self.process.wait()
+            raise GateFailure("bridge stayed alive after stdin closed")
+        finally:
+            self.readable.close()
+            self.process.stdout.close()
+            self.stderr.close()
+
+    def send(self, method, params, request_id=None):
+        message = {"jsonrpc": "2.0", "method": method, "params": dict(params)}
+        if request_id is not None:
+            message["id"] = request_id
+        if self.era == MODERN:
+            message["params"].setdefault("_meta", {}).update({
+                META + "protocolVersion": MODERN,
+                META + "clientCapabilities": {},
+                META + "clientInfo": {"name": "Argent fixture gate", "version": "1"},
+            })
+        self.process.stdin.write(json.dumps(message).encode() + b"\n")
+        self.process.stdin.flush()
+
+    def begin(self, method, params):
+        self.sequence += 1
+        self.send(method, params, self.sequence)
+        return self.sequence
+
+    def receive(self, timeout=TOOL_TIMEOUT):
+        deadline = time.monotonic() + timeout
+        while b"\n" not in self.buffer:
+            ready = self.readable.select(max(0, deadline - time.monotonic()))
+            require(ready, "timed out waiting for a bridge reply")
+            data = os.read(self.process.stdout.fileno(), 65_536)
+            require(data, "bridge ended before its reply")
+            self.buffer += data
+            require(len(self.buffer) <= 24 * 1024 * 1024, "bridge reply exceeds the gate limit")
+        line, _, self.buffer = self.buffer.partition(b"\n")
+        with self.wire_path.open("ab") as stream:
+            stream.write(line + b"\n")
+        response = json.loads(line)
+        require(isinstance(response, dict) and response.get("jsonrpc") == "2.0", "malformed bridge envelope")
+        return response
+
+    def reply(self, request_id):
+        while True:
+            answer = self.receive()
+            if "id" in answer:
+                require(answer["id"] == request_id, "unexpected reply id")
+                return answer
+            require(answer.get("method") == "notifications/progress", "unexpected bridge notification")
+            progress = answer.get("params", {})
+            require(set(progress) <= {"progressToken", "progress", "total"},
+                    "unexpected field in progress")
+            require(type(progress.get("progress")) in (int, float), "progress must be numeric")
+
+    def request(self, method, params):
+        return self.reply(self.begin(method, params))
+
+    def initialize(self):
+        if self.era == LEGACY:
+            result = self.request("initialize", {
+                "protocolVersion": LEGACY, "capabilities": {},
+                "clientInfo": {"name": "Argent fixture gate", "version": "1"},
+            })
+            require(result.get("result", {}).get("protocolVersion") == LEGACY, "legacy handshake failed")
+            self.send("notifications/initialized", {})
+
+    def call(self, tool, arguments=None):
+        return self.request("tools/call", {"name": tool, "arguments": arguments or {}})
+
+
+TOOL_ERRORS = {
+    "agents_off", "app_unreachable", "bridge_outdated", "waiting_for_person", "not_allowed",
+    "no_roll", "roll_changed", "invalid_arguments", "out_of_range", "too_large",
+    "unknown_reference", "edit_changed", "not_ready", "timed_out", "source_unavailable",
+    "frame_busy", "app_busy", "developing", "no_frame_open", "frame_not_open",
+    "previews_not_allowed", "preview_unavailable", "stock_missing", "stock_changed",
+    "preset_missing", "preset_changed", "removals_present", "selection_would_move",
+    "undo_unavailable", "models_missing", "mask_limit", "mask_pending", "busy", "job_unknown", "save_failed",
+}
+
+
+def tool_reply(response, era):
+    require(set(response) == {"jsonrpc", "id", "result"}, "unexpected tool response envelope")
+    result = response["result"]
+    require(set(result) <= {"isError", "content", "structuredContent", "resultType", "_meta"},
+            "unexpected field in tool response")
+    if era == MODERN:
+        require(result.get("resultType") == "complete", "modern tool result is incomplete")
+        server = result.get("_meta", {})
+        require(set(server) == {META + "serverInfo"}, "unexpected modern tool metadata")
+        require(set(server[META + "serverInfo"]) <= {"name", "version"}, "unexpected server identity field")
+    fields = result.get("structuredContent")
+    content = result.get("content")
+    require(isinstance(fields, dict) and isinstance(content, list) and content, "missing tool result data")
+    text = content[-1]
+    require(set(text) == {"type", "text"} and text["type"] == "text", "tool result lacks its text copy")
+    require(json.loads(text["text"]) == fields, "tool result and text copy differ")
+    for image in content[:-1]:
+        require(set(image) == {"type", "mimeType", "data"} and image["type"] == "image"
+                and image["mimeType"] == "image/jpeg", "tool result has unexpected content")
+    if result.get("isError", False):
+        require(fields.get("code") in TOOL_ERRORS and len(content) == 1, "tool error has unknown code or content")
+        require(set(fields) <= {"code", "message", "next", "busy", "field", "reference", "job_id",
+                               "limit", "reason"}, "unexpected field in tool error")
+        return fields, [], fields["code"]
+    return fields, content[:-1], None
+
+
+def check_jpeg(image, forbidden):
+    data = base64.b64decode(image["data"], validate=True)
+    require(data.startswith(b"\xff\xd8") and data.endswith(b"\xff\xd9"), "image is not a complete JPEG")
+    require(not any(marker.encode() in data for marker in forbidden), "fixture marker in JPEG")
+    pos = 2
+    chunks = {}
+    chunk_count = None
+    scan = False
+    while pos < len(data):
+        if scan:
+            pos = data.find(b"\xff", pos)
+            require(pos >= 0, "unterminated JPEG scan")
+        require(data[pos] == 0xff, "bad marker boundary in JPEG")
+        while pos < len(data) and data[pos] == 0xff:
+            pos += 1
+        require(pos < len(data), "truncated JPEG marker")
+        marker = data[pos]
+        pos += 1
+        if scan and (marker == 0 or 0xd0 <= marker <= 0xd7):
+            continue
+        if marker == 0xd9:
+            require(pos == len(data), "bytes followed the JPEG end marker")
+            break
+        require(pos + 2 <= len(data), "truncated JPEG segment")
+        length = int.from_bytes(data[pos:pos + 2], "big")
+        require(length >= 2 and pos + length <= len(data), "bad JPEG segment length")
+        payload = data[pos + 2:pos + length]
+        pos += length
+        scan = marker == 0xda
+        if marker == 0xe0:
+            require(len(payload) == 14 and payload.startswith(b"JFIF\0") and payload[-2:] == b"\0\0",
+                    "unexpected JPEG APP0 data")
+        elif marker == 0xe2:
+            require(payload.startswith(b"ICC_PROFILE\0") and len(payload) > 14, "unexpected JPEG APP2 data")
+            index, count = payload[12:14]
+            require(1 <= index <= count and index not in chunks and chunk_count in (None, count), "bad ICC chunks")
+            chunks[index] = payload[14:]
+            chunk_count = count
+        else:
+            require(marker in {0xc0, 0xc1, 0xc2, 0xc4, 0xda, 0xdb, 0xdd}, "unexpected JPEG segment")
+    require(chunk_count is not None and len(chunks) == chunk_count, "JPEG lacks a complete ICC profile")
+    profile = b"".join(chunks[index] for index in range(1, chunk_count + 1))
+    require(profile[16:20] == b"RGB " and (b"sRGB" in profile or "sRGB".encode("utf-16-be") in profile),
+            "JPEG profile is not sRGB")
+
+
+FORBIDDEN_KEYS = {"gps", "exif", "iptc", "xmp", "path", "folder", "source_path", "capture_time",
+                  "capture_date", "camera_serial", "lens_serial", "camera_name", "lens_name", "recipe"}
+
+
+def scan_result(value, forbidden):
+    if isinstance(value, dict):
+        require(not (set(value) & FORBIDDEN_KEYS), "private field in reply")
+        for item in value.values():
+            scan_result(item, forbidden)
+    elif isinstance(value, list):
+        for item in value:
+            scan_result(item, forbidden)
+    elif isinstance(value, str):
+        require(not any(marker in value for marker in forbidden), "fixture marker in reply or log")
+        require(re.search(r"(?:file://|/(?:Users|Volumes|private|var|tmp)/)", value) is None,
+                "filesystem path in reply or log")
+
+
+def fixture_driver(args, action, *values):
+    require(args.driver is not None, "set ARGENT_AGENT_GATE_DRIVER to the isolated fixture driver")
+    call = subprocess.run([args.driver, action, *map(str, values)], check=True, capture_output=True,
+                          timeout=TOOL_TIMEOUT)
+    observed = json.loads(call.stdout)
+    require(isinstance(observed, dict), "fixture driver returned no observation")
+    with (args.evidence / "fixture-driver.jsonl").open("a") as stream:
+        stream.write(json.dumps({"action": action, "observed": observed}) + "\n")
+    return observed
+
+
+def allowed(bridge, args, era):
+    bridge.initialize()
+    fields, _, code = tool_reply(bridge.call("status"), era)
+    require(code == "waiting_for_person" and "roll" not in fields, "roll was exposed before Allow")
+    fixture_driver(args, "allow", era)
+    fields, _, code = tool_reply(bridge.call("status"), era)
+    require(code is None and "roll" in fields, "Allow did not grant status")
+    return fields
+
+
+def g2(args, executable):
+    socket = args.container / "m.sock"
+
+    def no_socket():
+        require(not os.path.lexists(socket), "socket remained present while agents were off")
+
+    def status_code(bridge, expected):
+        fields, pictures, code = tool_reply(bridge.call("status"), LEGACY)
+        require(code == expected and not pictures and "roll" not in fields, f"expected {expected}")
+
+    fixture_driver(args, "off-stopped")
+    no_socket()
+    with Bridge(executable, LEGACY, args.evidence, "off-stopped") as bridge:
+        bridge.initialize()
+        status_code(bridge, "agents_off")
+        require(fixture_driver(args, "process") == {"running": False}, "a call started Argent while off")
+        no_socket()
+
+    fixture_driver(args, "off-running")
+    with Bridge(executable, LEGACY, args.evidence, "knock") as bridge:
+        bridge.initialize()
+        status_code(bridge, "agents_off")
+        require(fixture_driver(args, "knock") == {"visible": True}, "the knock did not offer Settings")
+        no_socket()
+    fixture_driver(args, "on-empty")
+    require(stat.S_ISSOCK(socket.lstat().st_mode), "enabled app has no socket")
+    with Bridge(executable, LEGACY, args.evidence, "no-roll") as bridge:
+        bridge.initialize()
+        status_code(bridge, "no_roll")
+        require(fixture_driver(args, "questions") == {"count": 0}, "no-roll call asked for consent")
+
+    fixture_driver(args, "open-fixture")
+    with Bridge(executable, LEGACY, args.evidence, "decline") as bridge:
+        bridge.initialize()
+        status_code(bridge, "waiting_for_person")
+        status_code(bridge, "waiting_for_person")
+        require(fixture_driver(args, "questions") == {"count": 1}, "repeated calls made another question")
+        fixture_driver(args, "decline", LEGACY)
+        status_code(bridge, "not_allowed")
+
+    for event, code in [
+        ("disconnect", "not_allowed"), ("off-running", "agents_off"),
+        ("reopen-fixture", "roll_changed"), ("stop", "app_unreachable"),
+    ]:
+        fixture_driver(args, "on-fixture")
+        with Bridge(executable, LEGACY, args.evidence, f"end-{event}") as bridge:
+            initial = allowed(bridge, args, LEGACY)
+            fixture_driver(args, event)
+            status_code(bridge, code)
+            if event in {"off-running", "stop"}:
+                no_socket()
+        fixture_driver(args, "on-fixture")
+        with Bridge(executable, LEGACY, args.evidence, f"reconnect-{event}") as bridge:
+            renewed = allowed(bridge, args, LEGACY)
+            if event in {"reopen-fixture", "stop"}:
+                require(initial["roll"]["opening_id"] != renewed["roll"]["opening_id"], "opening id was reused")
+
+    for mode in ["read", "render", "write"]:
+        fixture_driver(args, "on-fixture")
+        with Bridge(executable, LEGACY, args.evidence, f"held-{mode}") as bridge:
+            allowed(bridge, args, LEGACY)
+            held = fixture_driver(args, "hold", mode)
+            require(held.get("tool") in {"status", "view_frame", "adjust_frames"}, "fixture has no hold")
+            prior = fixture_driver(args, "target")
+            require(isinstance(prior.get("revision"), str) and len(prior["revision"]) == 64, "missing target digest")
+            call_id = bridge.begin("tools/call", {
+                "name": held["tool"], "arguments": held.get("arguments", {}),
+                "_meta": {"progressToken": call_token(mode)},
+            })
+            signal = bridge.receive()
+            require(signal.get("method") == "notifications/progress"
+                    and signal.get("params", {}).get("progressToken") == call_token(mode), "no in-flight call receipt")
+            fixture_driver(args, "disconnect")
+            fixture_driver(args, "release", mode)
+            fields, _, code = tool_reply(bridge.reply(call_id), LEGACY)
+            require(code == "not_allowed" and "roll" not in fields, "held result was published")
+            require(fixture_driver(args, "target") == prior, "held call changed the target")
+            status_code(bridge, "not_allowed")
+
+
+def call_token(mode):
+    return f"p08-held-{mode}"
+
+
+def g6(args, executable):
+    require(args.markers is not None, "provide a manifest of the fixture markers with --markers")
+    markers = document(args.markers)
+    require(set(markers) >= {"capture_time", "exif", "gps", "xmp", "path"}, "missing fixture marker category")
+    require(all(isinstance(value, str) and len(value) >= 8 for value in markers.values()), "invalid fixture marker")
+    forbidden = list(markers.values())
+    cases = {}
+    for path in sorted(Path(__file__).parent.glob("*.json")):
+        case = document(path)
+        require(case["tool"] not in cases and case["cases"], "duplicate or empty tool case file")
+        cases[case["tool"]] = case
+    if args.status_probe:
+        status = cases["status"]
+        reply = document(args.status_probe)
+        require(reply.get("code") is None and reply.get("pictureBytes") == [], "status probe did not succeed")
+        check_schema(reply["fields"], status["schema"], status.get("definitions", {}))
+        scan_result(reply["fields"], forbidden)
+        return
+    for era in (LEGACY, MODERN):
+        fixture_driver(args, "g6-fixture", era)
+        with Bridge(executable, era, args.evidence, era) as bridge:
+            bridge.initialize()
+            catalogue = bridge.request("tools/list", {}).get("result", {}).get("tools", [])
+            tools = [item["name"] for item in catalogue]
+            require(len(tools) == len(set(tools)) and set(tools) == set.union(*TOOLS_AT_STAGE[:args.stage]),
+                    "the shipped tool list does not match the gate's stage")
+            require(all(tool in cases for tool in tools), "a shipped tool has no G6 cases")
+            fields, _, code = tool_reply(bridge.call("status"), era)
+            require(code == "waiting_for_person" and "roll" not in fields, "unapproved status exposed data")
+            fixture_driver(args, "allow", era)
+            for tool in tools:
+                suite = cases[tool]
+                for case in suite["cases"]:
+                    prepared = fixture_driver(args, "g6-case", tool, case["name"])
+                    arguments = prepared.get("arguments", case.get("arguments", {}))
+                    reply = bridge.call(tool, arguments)
+                    fields, images, code = tool_reply(reply, era)
+                    require(code == case.get("error"), f"{tool}/{case['name']} returned an unexpected code")
+                    if code is None:
+                        check_schema(fields, case.get("schema", suite["schema"]), suite.get("definitions", {}))
+                    require(len(images) == case["pictures"], f"{tool}/{case['name']} returned the wrong image count")
+                    scan_result(fields, forbidden)
+                    for image in images:
+                        check_jpeg(image, forbidden)
+        for line in bridge.wire_path.read_text().splitlines():
+            scan_result(json.loads(line), forbidden)
+        scan_result(bridge.stderr_path.read_text(), forbidden)
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Run Argent's release wire gates on an isolated fixture.",
+        epilog="The fixture driver takes an action and arguments and prints one JSON observation. "
+               "G6 asks it to install the marked fixture (g6-fixture), grant access (allow), "
+               "and prepare each tool case (g6-case). The gate sends all bridge requests.",
+    )
+    parser.add_argument("gate", choices=["g2", "g6"])
+    parser.add_argument("evidence", type=Path)
+    parser.add_argument("--bundle", type=Path, default=Path("build/Argent.app"))
+    parser.add_argument("--container", type=Path, default=os.environ.get("ARGENT_AGENT_GATE_CONTAINER"))
+    parser.add_argument("--driver", default=os.environ.get("ARGENT_AGENT_GATE_DRIVER"))
+    parser.add_argument("--markers", type=Path, default=os.environ.get("ARGENT_AGENT_GATE_MARKERS"))
+    parser.add_argument("--stage", type=int, choices=(1, 2, 3), default=1)
+    parser.add_argument("--status-probe", type=Path, help="Validate an isolated status probe as partial G6 evidence")
+    args = parser.parse_args()
+    args.evidence.mkdir(parents=True, exist_ok=True)
+    (args.evidence / "fixture-driver.jsonl").write_bytes(b"")
+    action = g2 if args.gate == "g2" else g6
+    try:
+        executable = None
+        if args.status_probe is None:
+            bundle = args.bundle.resolve()
+            require(bundle.is_relative_to(Path("build").resolve()), "use a build from this checkout")
+            executable = bundle / "Contents/MacOS/Argent"
+            require(executable.is_file(), "build the signed release app before running the gate")
+            subprocess.run(["codesign", "--verify", "--deep", "--strict", bundle], check=True)
+            signature = subprocess.run(["codesign", "-dv", "--verbose=4", bundle], check=True, capture_output=True)
+            require(b"Authority=Developer ID Application:" in signature.stderr, "the app needs a Developer ID signature")
+            require(args.gate != "g2" or args.container is not None, "provide the isolated app container with --container")
+            require(args.driver is not None, "provide the isolated fixture driver with --driver")
+        else:
+            require(args.gate == "g6", "a status probe is only partial G6 evidence")
+        action(args, executable)
+        message = "PASS status probe (partial G6)" if args.status_probe else f"PASS {args.gate}"
+        (args.evidence / f"{args.gate}.log").write_text(message + "\n")
+        print(message)
+        return 0
+    except (GateFailure, OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+        message = f"FAIL {args.gate} {error}"
+        (args.evidence / f"{args.gate}.log").write_text(message + "\n")
+        print(message, file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
