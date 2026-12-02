@@ -16,7 +16,7 @@ struct QuickDevelopSheet: View {
     let frames: [Frame]
     let canDevelop: Bool
     var question: AgentDevelopQuestion?
-    var mayReplace = false
+    var replacementReview: AgentDevelopQuestion.ReplacementReview?
     @Environment(RollModel.self) private var model
     /// The dialog has the keys while it is up, so none reaches the sheet or the frame under it.
     @FocusState private var focused: Bool
@@ -62,7 +62,11 @@ struct QuickDevelopSheet: View {
                 // does not make it do: the field lets go first, so the develop is made with what the dialog shows.
                 Button(question == nil ? DevelopPrimary.develop(count: frames.count).title : "Develop") {
                     NSApp.keyWindow?.makeFirstResponder(nil)
-                    if let question { question.approve() } else { model.confirmQuickDevelop(id: asked.id) }
+                    if let question {
+                        if let replacementReview { question.approve(reviewing: replacementReview.files) }
+                    } else {
+                        model.confirmQuickDevelop(id: asked.id)
+                    }
                 }
                     .buttonStyle(.graphite(.primary))
                     .keyboardShortcut(.defaultAction)
@@ -93,9 +97,17 @@ struct QuickDevelopSheet: View {
                     Text(verbatim: agentFrameNames)
                         .foregroundStyle(Graphite.secondaryText)
                         .fixedSize(horizontal: false, vertical: true)
-                    if mayReplace {
+                    if replacementReview?.changed == true {
+                        Text("Output files changed. Review the destination and choose Develop again.")
+                            .foregroundStyle(Graphite.text)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if let replacementReview, !replacementReview.files.isEmpty {
                         Text("This develop may replace existing files for these frames.")
                             .foregroundStyle(Graphite.text)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text(verbatim: replacementReview.names.joined(separator: ", "))
+                            .foregroundStyle(Graphite.secondaryText)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }

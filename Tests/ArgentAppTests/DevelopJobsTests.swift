@@ -83,6 +83,80 @@ import Testing
         }
     }
 
+    @Test(arguments: [false, true]) func aReturnedOutputRequiresAnotherApproval(sidecar: Bool) async throws {
+        try await QuickDevelopStateTests.withModel { model, frames, fixture in
+            let frame = frames[0], state = AgentState()
+            let stock = try #require(model.stock(for: frame))
+            let destination = try #require(model.developDestination)
+            let output = OutputSettings()
+            try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+            let file = destination.appendingPathComponent("\(frame.name).jpg")
+            let original = Data("previous JPEG".utf8)
+            try original.write(to: file)
+            let source = try #require(SourceStamp.of(file))
+            var recipe = Recipe(frame: frame, byteCount: RecipeStore.byteCount(of: frame.url), stock: stock,
+                                stockDigest: stock.digest, roll: model.controls, own: FrameControls())
+            if sidecar {
+                model.manualRecipes[frame.url] = recipe
+                recipe.raw.sha256 = try RecipeStore.sha256(of: frame.url)
+            }
+            recipe.develops = [.init(date: .now, software: "Argent fixture", output: output, file: file.path,
+                                     width: 1, height: 1, render: recipe.render, stockDigest: stock.digest,
+                                     outputSource: source)]
+            if !sidecar { model.manualRecipes[frame.url] = recipe }
+
+            let away = fixture.folder.appendingPathComponent("Away", isDirectory: true)
+            try FileManager.default.moveItem(at: destination, to: away)
+            let asked = try ask(model, state, [frame])
+            let question = try #require(model.agentDevelopQuestion)
+            var draft = question.draft
+            draft.output = output
+            question.updateDraft(draft)
+            await question.refreshReplacementWarning()
+            let shown = try #require(question.replacementReview)
+            #expect(shown.names.isEmpty)
+            try FileManager.default.moveItem(at: away, to: destination)
+            if sidecar { try RecipeStore.write(recipe, for: frame, library: model.recipeLibrary) }
+            question.approve(reviewing: shown.files)
+
+            #expect(state.jobs[asked.id]?.phase == .asked)
+            #expect(model.agentDevelopQuestion === question && model.developTask == nil)
+            #expect(try Data(contentsOf: file) == original)
+            let updated = try #require(question.replacementReview)
+            #expect(updated.changed && updated.names == [file.lastPathComponent])
+            question.approve(reviewing: shown.files)
+            #expect(state.jobs[asked.id]?.phase == .asked && model.developTask == nil)
+
+            question.approve(reviewing: updated.files)
+            #expect(state.jobs[asked.id]?.phase == .preparing)
+            let task = try #require(model.developTask)
+            model.stopDevelop()
+            await task.value
+        }
+    }
+
+    @Test func aFinishedJobWithDifferentSettingsLeavesCommandDAvailable() async throws {
+        try await QuickDevelopStateTests.withModel { model, frames, fixture in
+            model.showDevelopPage()
+            let ordinary = try #require(model.developDestination)
+            let frame = frames[0]
+            let destination = fixture.folder.appendingPathComponent("Approved", isDirectory: true)
+            var output = model.output
+            output.format = model.output.format == .tiff16 ? .jpeg : .tiff16
+            let file = destination.appendingPathComponent("\(frame.name).\(output.encoding.fileExtension)")
+            let report = DevelopReport(frames: frames, outcomes: [.developed(file)] + frames.dropFirst().map { .alreadyDeveloped($0.url) },
+                                       destination: destination, capturedOutput: output)
+
+            model.recordDevelop(report, inputs: DevelopInputs(model, frames: report.raws, output: output))
+
+            #expect(model.developPrimary == .develop(count: frames.count))
+            let capture = FlagStateTests.capture(model)
+            await FlagStateTests.develop(model) { model.developCommand() }
+            #expect(capture.last == frames.map(\.url))
+            #expect(model.lastDevelop?.destination == ordinary)
+        }
+    }
+
     @Test func confirmationExpiresForAChangedOpeningEditOrRaw() async throws {
         try await QuickDevelopStateTests.withModel { model, frames, _ in
             let state = AgentState()

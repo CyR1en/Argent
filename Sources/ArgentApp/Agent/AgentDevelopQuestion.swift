@@ -51,6 +51,13 @@ struct AgentDevelopSnapshot {
 
 @MainActor @Observable
 final class AgentDevelopQuestion {
+    struct ReplacementReview {
+        let files: [URL: SourceStamp]
+        var changed = false
+
+        var names: [String] { files.keys.map(\.lastPathComponent).sorted() }
+    }
+
     let id: UUID
     let snapshot: AgentDevelopSnapshot
     let requester: String
@@ -61,6 +68,7 @@ final class AgentDevelopQuestion {
     @ObservationIgnored private var timeout: Task<Void, Never>?
     private(set) var draft: QuickDevelop
     private(set) var presentationAvailable = false
+    private(set) var replacementReview: ReplacementReview?
 
     var job: AgentDevelopJob? { state?.jobs[id] }
     var isAsked: Bool { job?.phase == .asked }
@@ -105,8 +113,22 @@ final class AgentDevelopQuestion {
 
     func updateDraft(_ value: QuickDevelop) {
         expireIfNeeded()
-        guard isAsked, draft.id == value.id else { return }
+        guard isAsked, draft.id == value.id, draft != value else { return }
+        if draft.folder.destination != value.folder.destination || draft.output != value.output {
+            replacementReview = nil
+        }
         draft = value
+    }
+
+    func refreshReplacementWarning() async {
+        guard isAsked, replacementReview == nil, let model, let destination = draft.folder.destination else { return }
+        let output = draft.output, frames = snapshot.frames, recipes = model.manualRecipes, library = model.recipeLibrary
+        let existing = await Task.detached {
+            RollDeveloper.existingOutputs(for: frames, recipes: recipes, in: destination, output: output, library: library)
+        }.value
+        guard !Task.isCancelled, isAsked, draft.folder.destination == destination, draft.output == output,
+              replacementReview == nil else { return }
+        replacementReview = ReplacementReview(files: existing)
     }
 
     func chooseFolder(_ folder: URL) {
@@ -120,14 +142,19 @@ final class AgentDevelopQuestion {
         if isAsked { close(.declined) }
     }
 
-    func approve() {
+    func approve(reviewing shown: [URL: SourceStamp]? = nil) {
         expireIfNeeded()
-        guard isAsked, let model, draft.folder.destination != nil,
+        guard isAsked, let model, let destination = draft.folder.destination,
               state?.questions.first?.id == id, model.canPresentAgentDevelop else { return }
         guard matchesBeforeExport(in: model) else {
             close(.expired)
             return
         }
+        let existing = RollDeveloper.existingOutputs(for: snapshot.frames, recipes: model.manualRecipes,
+                                                     in: destination, output: draft.output, library: model.recipeLibrary)
+        let changed = existing != (shown ?? replacementReview?.files ?? [:])
+        replacementReview = ReplacementReview(files: existing, changed: changed)
+        guard !changed else { return }
         close(.preparing)
         model.startDevelop(in: draft.folder, frames: draft.frames, agent: self)
     }
@@ -216,31 +243,20 @@ extension RollModel {
 struct AgentDevelopQuestionView: View {
     let question: AgentDevelopQuestion
     @Environment(RollModel.self) private var model
-    @State private var replacement: (check: ReplacementCheck, mayReplace: Bool)?
 
     var body: some View {
         if question.isPresented {
             let draft = question.draft
             let check = ReplacementCheck(folder: draft.folder.destination, output: draft.output)
-            let isChecked = replacement?.check == check
+            let review = question.replacementReview
             ZStack {
                 Color.black.opacity(0.3)
                     .accessibilityHidden(true)
-                QuickDevelopSheet(asked: draft, frames: question.snapshot.frames, canDevelop: isChecked && check.folder != nil,
-                                  question: question, mayReplace: isChecked && replacement?.mayReplace == true)
+                QuickDevelopSheet(asked: draft, frames: question.snapshot.frames, canDevelop: review != nil && check.folder != nil,
+                                  question: question, replacementReview: review)
             }
             .onAppear { model.announce("\(question.requester) asks to develop \(DevelopStatusText.frames(question.snapshot.frames.count))") }
-            .task(id: check) {
-                guard let destination = check.folder else { return }
-                let jobs = question.snapshot.frames.compactMap { frame in
-                    model.manualRecipes[frame.url].map { RollDeveloper.Job(frame: frame, recipe: $0) }
-                }
-                let existing = await Task.detached {
-                    RollDeveloper.files(for: jobs, in: destination, output: check.output)
-                        .contains { FileManager.default.fileExists(atPath: $0.path) }
-                }.value
-                if !Task.isCancelled { replacement = (check, existing) }
-            }
+            .task(id: check) { await question.refreshReplacementWarning() }
         }
     }
 

@@ -480,7 +480,8 @@ extension RollModel {
                     self.frameDeveloped(raw, outcome)
                     agent?.record(.init(frame: raw, outcome: outcome, fileWithFailedReceipt: failedReceipt))
                 }
-            }, receiptFailed: receiptFailed, remembersDestination: jobOutput == nil)
+            }, receiptFailed: receiptFailed, remembersDestination: jobOutput == nil,
+               approvedReplacements: agent?.replacementReview?.files)
             delivery.isOpen = false
             let byFrame = Dictionary(zip(developed, made), uniquingKeysWith: { first, _ in first })
             let outcomes = frames.map { frame in unavailable[frame.url].map(RollDeveloper.Outcome.failed) ?? byFrame[frame.url] ?? .stopped }
@@ -564,8 +565,8 @@ extension RollModel {
         }
     }
 
-    /// Applies the result to the window. Only a result whose settings and raws still match the
-    /// roll offers Reveal in Finder in place of Develop.
+    /// Applies the result to the window. A develop made with the page's settings can offer
+    /// Reveal in Finder while those settings and raws match.
     func recordDevelop(_ report: DevelopReport, inputs: DevelopInputs) {
         // A raw already written can change while the rest of the roll is developing, including
         // between the source watcher's last poll and this completion.
@@ -577,9 +578,9 @@ extension RollModel {
         // Develop; changed choices or raws of its own frames still need their own develop. Its own:
         // a Resume's frames need not be those shown, nor need a develop's once the filter changed.
         // A develop of one frame leaves other frames shown undeveloped, so the button stays Develop.
-        let current = DevelopInputs(self, frames: report.raws, output: report.capturedOutput)
-        developPhase = report.wasStopped || report.files.isEmpty || current != inputs || isOneFrameOfSeveralShown(report)
-            || isChosenOfSeveralShown(report) ? .idle : .done
+        let current = DevelopInputs(self, frames: report.raws)
+        developPhase = report.capturedOutput != nil || report.wasStopped || report.files.isEmpty
+            || current != inputs || isOneFrameOfSeveralShown(report) || isChosenOfSeveralShown(report) ? .idle : .done
         // A stopped develop of them is theirs still when Resume goes on with it.
         if !report.wasStopped { chosenDevelop = nil }
         developTask = nil
