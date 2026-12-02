@@ -7,11 +7,21 @@
     {"send": {"method": "tools/call", "id": 3, "params": {"_meta": "$modern", "name": "fixture", "arguments": {"value": "bad"}}}},
     {"expect": {"id": 3, "result": {"structuredContent": {"code": "invalid_arguments", "field": "arguments.value"}, "isError": true}}, "schema": "CallToolResult"},
     {"send": {"method": "tools/call", "id": 4, "params": {"_meta": "$modern", "name": "fixture", "arguments": {"value": 4}}}},
-    {"expect": {"id": 4, "result": {"structuredContent": {"code": "out_of_range", "field": "arguments.value"}, "isError": true}}, "schema": "CallToolResult"},
+    {"expect": {"id": 4, "result": {"structuredContent": {"code": "out_of_range", "field": "arguments.value", "minimum": 0, "maximum": 3}, "isError": true}}, "schema": "CallToolResult"},
     {"send": {"method": "tools/list", "id": 5, "params": {"_meta": "$modern", "cursor": null}}},
     {"expect": {"id": 5, "error": {"code": -32602}}},
     {"send": {"method": "tools/call", "id": 6, "params": {"_meta": "$modern", "name": "fixture", "arguments": {"mode": "read"}}}},
     {"expect": {"id": 6, "result": {"structuredContent": {"admissions": 1, "writes": 0}, "isError": false}}, "schema": "CallToolResult"},
+    {"send": {"method": "tools/call", "id": 7, "params": {"_meta": "$modern", "name": "fixture", "arguments": {"value": -1}}}},
+    {"expect": {"id": 7, "result": {"structuredContent": {"code": "out_of_range", "field": "arguments.value", "minimum": 0, "maximum": 3}, "isError": true}}, "schema": "CallToolResult"},
+    {"send": {"method": "tools/call", "id": 8, "params": {"_meta": "$modern", "name": "fixture", "arguments": {"items": [1, 2, 3]}}}},
+    {"expect": {"id": 8, "result": {"structuredContent": {"code": "too_large", "field": "arguments.items", "limit": 2}, "isError": true}}, "schema": "CallToolResult"},
+    {"send": {"method": "tools/call", "id": 9, "params": {"_meta": "$modern", "name": "fixture", "arguments": {"items": []}}}},
+    {"expect": {"id": 9, "result": {"structuredContent": {"code": "invalid_arguments", "field": "arguments.items"}, "isError": true}}, "schema": "CallToolResult"},
+    {"send": {"method": "tools/call", "id": 10, "params": {"_meta": "$modern", "name": "fixture", "arguments": {"items": ["bad"]}}}},
+    {"expect": {"id": 10, "result": {"structuredContent": {"code": "invalid_arguments", "field": "arguments.items[0]"}, "isError": true}}, "schema": "CallToolResult"},
+    {"send": {"method": "tools/call", "id": 11, "params": {"_meta": "$modern", "name": "fixture", "arguments": {"items": [1, 2]}}}},
+    {"expect": {"id": 11, "result": {"structuredContent": {"admissions": 2, "writes": 0}, "isError": false}}, "schema": "CallToolResult"},
     {"close": true}
   ]
 }

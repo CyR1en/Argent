@@ -128,6 +128,28 @@ struct SchemaConformanceTests {
         #expect(MCPValidation.validate(.integer(1), against: ["$ref": .string("#")])?.code == .tooLarge)
     }
 
+    @Test(arguments: ["oneOf", "anyOf"])
+    func alternativeSchemasPreserveBoundsAndItemLimits(_ keyword: String) throws {
+        let fallback: AgentValue = .object(["type": .string("string")])
+        let number: AgentValue = .object(["type": .string("number"),
+                                          "exclusiveMinimum": .integer(0), "exclusiveMaximum": .integer(3)])
+        let array: AgentValue = .object(["type": .string("array"), "maxItems": .integer(2)])
+
+        let range = try #require(MCPValidation.validate(.integer(0), against: [keyword: .array([number, fallback])],
+                                                          field: "arguments.value")).result
+        #expect(range.code == .outOfRange)
+        #expect(range.fields["field"] == .string("arguments.value"))
+        #expect(range.fields["minimum"] == .integer(0))
+        #expect(range.fields["maximum"] == .integer(3))
+
+        let size = try #require(MCPValidation.validate(.array([.integer(1), .integer(2), .integer(3)]),
+                                                         against: [keyword: .array([array, fallback])],
+                                                         field: "arguments.items")).result
+        #expect(size.code == .tooLarge)
+        #expect(size.fields["field"] == .string("arguments.items"))
+        #expect(size.fields["limit"] == .integer(2))
+    }
+
     @Test func validationAppliesArrayStringAndCombinationRules() {
         let number: AgentValue = .object(["type": .string("number"), "exclusiveMinimum": .integer(0)])
         let text: AgentValue = .object(["type": .string("string"), "maxLength": .integer(2),
