@@ -17,7 +17,7 @@ extension AgentToolHandler {
                 guard let roll = model.roll else { throw AgentCode.rollChanged }
                 let before = model.rollLook
                 let title = "Agent: Roll Look"
-                let save = try request.write(in: transaction, folder: roll.folder, before: before, actionName: title)
+                let save = try request.write(in: transaction, folder: roll.folder, current: before.controls, actionName: title)
                 let (look, lookRevision) = context.state.references.rollLook(in: model)
                 guard let revision = lookRevision else { throw AgentCode.internalError }
                 var fields = request.result(look, revision: revision, monochrome: model.currentStock?.monochrome != nil)
@@ -141,7 +141,7 @@ private struct RollLookRequest {
         let model = context.model, references = context.state.references
         guard opening == context.openingID, references.synchronize(with: model) == opening, let roll = model.roll
         else { throw AgentCode.rollChanged }
-        guard !model.isRestoringManual, model.canChangeRollLook(for: roll.folder) else { throw AgentCode.appBusy }
+        guard model.canChangeRollLook(for: roll.folder) else { throw AgentCode.appBusy }
         guard model.halationAdjusting != .roll, !roll.frames.contains(where: model.agentFrameHasGesture)
         else { throw AgentCode.frameBusy }
 
@@ -178,18 +178,14 @@ private struct RollLookRequest {
     }
 
     @MainActor
-    func write(in transaction: AgentEditTransaction, folder: URL, before: RollLook, actionName: String) throws -> RollLookResult {
-        let stockID = stock?.id
-        let afterControls = controls(applyingTo: before.controls)
-        guard afterControls != before.controls || (stockID != nil && stockID != before.stockID) else { return .unchanged }
-        let write = try transaction.withUndoGroup {
-            Result {
-                try transaction.context.model.setRollLook(for: folder, stockID: stockID,
-                                                          controls: afterControls, actionName: actionName)
-            }
-        }
+    func write(in transaction: AgentEditTransaction, folder: URL, current: RollControls,
+               actionName: String) throws -> RollLookResult {
+        guard transaction.idleUndoManager != nil else { throw AgentCode.appBusy }
         do {
-            return try write.get()
+            let result = try transaction.context.model.setRollLook(for: folder, stockID: stock?.id,
+                controls: controls(applyingTo: current), actionName: actionName, selecting: [])
+            guard result != .pendingRestore else { throw AgentCode.internalError }
+            return result
         } catch RollLookError.rollChanged {
             throw AgentCode.rollChanged
         } catch RollLookError.stockMissing {

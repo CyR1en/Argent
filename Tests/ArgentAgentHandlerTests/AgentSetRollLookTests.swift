@@ -10,13 +10,16 @@ import Testing
 @MainActor
 struct AgentSetRollLookTests {
     @Test func undoDoesNotReviveTheRevisionOfAnEarlierCall() async throws {
-        let fixture = try await RollLookFixture.open()
+        let fixture = try await RollLookFixture.open(settledSources: true)
         defer { fixture.remove() }
 
         let before = try fixture.revision()
         let write = ["rated_at_stops": AgentValue.integer(1)]
         let first = try await fixture.call(write, revision: before)
         try #require(first.fields["outcome"] == .string("applied"))
+        let applied = try agentTestString(first.lookFields()["revision"])
+        let frame = try #require(fixture.model.roll?.frames.first)
+        let appliedFrame = try fixture.reference(for: frame)
         #expect(try await fixture.call(write, revision: before).code == .editChanged)
 
         fixture.undo.undo()
@@ -30,11 +33,36 @@ struct AgentSetRollLookTests {
 
         fixture.undo.redo()
         #expect(fixture.model.controls.ratedAt == .oneStopOver)
-        #expect(try fixture.revision() != agentTestString(first.lookFields()["revision"]))
+        #expect(try await fixture.call(write, revision: applied).code == .editChanged)
+        #expect(throws: AgentCode.editChanged) {
+            try fixture.state.references.resolve(appliedFrame, in: fixture.model, forWrite: true)
+        }
+    }
+
+    @Test func puttingTheRollLookBackInvalidatesEvenAnOverriddenFrame() async throws {
+        let fixture = try await RollLookFixture.open(settledSources: true)
+        defer { fixture.remove() }
+        let model = fixture.model
+        let frame = try #require(model.roll?.frames.first)
+        model.setRestoredFrameControls(FrameControls(ratedAt: .twoStopsUnder), url: frame.url)
+        let before = model.rollLook
+        let rollRevision = try fixture.revision()
+        let frameReference = try fixture.reference(for: frame)
+
+        try model.setRollLook(for: fixture.files.roll, controls: RollControls(ratedAt: .oneStopOver))
+        try model.setRollLook(for: fixture.files.roll, controls: before.controls)
+
+        #expect(model.rollLook == before)
+        #expect(model.controls(for: frame).ratedAt == .twoStopsUnder)
+        #expect(try await fixture.call(["rated_at_stops": .integer(1)], revision: rollRevision).code == .editChanged)
+        #expect(throws: AgentCode.editChanged) {
+            try fixture.state.references.resolve(frameReference, in: model, forWrite: true)
+        }
+        try await model.flushManualSaves()
     }
 
     @Test func stockAndControlsChangeTogetherWithAnOpenFrame() async throws {
-        let fixture = try await RollLookFixture.open()
+        let fixture = try await RollLookFixture.open(settledSources: true)
         defer { fixture.remove() }
         let model = fixture.model
         let mono = MonochromeFilm.stocks
@@ -52,10 +80,7 @@ struct AgentSetRollLookTests {
         let unchangedOutput = model.output
         let before = model.rollLook
         let revision = try fixture.revision()
-        let verified = try SourceDigests.read(follower.url)
-        model.manualReadySources[follower.url] = verified
-        let reference = try #require(fixture.state.references.reference(for: follower, in: model))
-        try #require(reference.revision != nil)
+        let reference = try fixture.reference(for: follower)
         let beforeCount = model.agentEdits.changeCount(for: follower.url)
         let result = try await fixture.call([
             "stock": fixture.stock(mono[0].id),
@@ -221,7 +246,7 @@ struct AgentSetRollLookTests {
                 if checks == 2 { model.isRestoringManual = true }
             }
         })
-        #expect(checks == 2 && restoring.code == .appBusy)
+        #expect(checks == 2 && restoring.code == .notReady)
         model.isRestoringManual = false
 
         model.beginHalationAdjusting(for: nil)
@@ -247,9 +272,10 @@ private struct RollLookFixture {
     let connection: UUID
     let opening: UUID
 
-    static func open() async throws -> Self {
+    static func open(settledSources: Bool = false) async throws -> Self {
         let files = try AgentFixtureRoll.make()
         do {
+            if settledSources { try await Task.sleep(for: .milliseconds(2100)) }
             let model = agentFixtureModel(files)
             await model.open(files.roll)
             await model.manualRestoreTask?.value
@@ -276,6 +302,14 @@ private struct RollLookFixture {
 
     func revision() throws -> String {
         try #require(state.references.rollLook(in: model).revision)
+    }
+
+    func reference(for frame: Frame) throws -> AgentFrameReference {
+        _ = try SourceDigests.shared.digest(of: frame.url)
+        try #require(SourceDigests.shared.known(frame.url) != nil)
+        let reference = try #require(state.references.reference(for: frame, in: model))
+        try #require(reference.revision != nil)
+        return reference
     }
 
     func call(_ changes: AgentObject, revision expected: String? = nil, opening target: UUID? = nil,
