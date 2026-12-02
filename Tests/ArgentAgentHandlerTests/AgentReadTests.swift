@@ -12,6 +12,11 @@ struct AgentReadTests {
         try await withSession { fixture, model, service in
             let first = fixture.roll.appendingPathComponent("DSC00008.ARW")
             try addRawLayout(to: first)
+            let last = fixture.roll.appendingPathComponent("DSC00001.ARW")
+            var raw = try Data(contentsOf: last)
+            let aperture = try #require(raw.range(of: Data([0x9D, 0x82, 0x05, 0])))
+            raw[aperture.lowerBound] = 0
+            try raw.write(to: last)
             await model.open(fixture.roll)
             let frame = try #require(model.roll?.frames.first)
             model.setFlag(true, for: frame)
@@ -45,11 +50,13 @@ struct AgentReadTests {
             #expect(item["shutter_seconds"] == .number(1.0 / 250))
             #expect(item["aperture"] == .number(2.8))
             #expect(item["pixel_size"] == .object(["width": .integer(6000), "height": .integer(4000)]))
+            #expect(rows.last?["aperture"] == .null)
+            #expect(rows.last?["focal_length_mm"] == .null)
             #expect(rows.last?["pixel_size"] == .null)
             #expect(model.selected == selection)
             #expect(model.workspacePage == page)
             #expect(model.flagFilter == .flagged)
-            let wire = String(decoding: try JSONEncoder().encode(rows), as: UTF8.self)
+            let wire = try wireJSON(["frames": .array(rows.map(AgentValue.object))])
             for marker in [fixture.root.path, "2026:10:21", "camera-device-marker"] {
                 #expect(!wire.contains(marker))
             }
@@ -73,21 +80,20 @@ struct AgentReadTests {
         }
     }
 
-    @Test func duplicateNamesKeepTheirOwnReferencesAndMissingExposureIsUnknown() async throws {
+    @Test func identicalRawsWithDuplicateNamesKeepTheirOwnReferences() async throws {
         try await withSession { fixture, model, service in
+            let first = fixture.duplicateNamesRoll.appendingPathComponent("100MSDCF/DSC00001.ARW")
             let second = fixture.duplicateNamesRoll.appendingPathComponent("101MSDCF/DSC00001.ARW")
-            var raw = try Data(contentsOf: second)
-            let aperture = try #require(raw.range(of: Data([0x9D, 0x82, 0x05, 0])))
-            raw[aperture.lowerBound] = 0
-            try raw.write(to: second)
+            #expect(try Data(contentsOf: first) == Data(contentsOf: second))
             await model.open(fixture.duplicateNamesRoll)
+            await model.manualRestoreTask?.value
             let connection = try await allow(service)
             let fields = try await read("list_frames", service: service, connection: connection)
             let frames = try objects(fields["frames"])
             try #require(frames.count == 2)
             #expect(frames.map { $0["name"] } == [.string("DSC00001"), .string("DSC00001")])
             #expect(frames.map { $0["gap_seconds"] } == [.null, .number(0)])
-            #expect(frames.map { $0["aperture"] } == [.number(2.8), .null])
+            #expect(frames.map { $0["aperture"] } == [.number(2.8), .number(2.8)])
             #expect(frames.allSatisfy { $0["focal_length_mm"] == .null && $0["pixel_size"] == .null })
             let references = try frames.map { try AgentFrameReference(#require($0["reference"])) }
             #expect(references[0].openingID == references[1].openingID)
@@ -212,9 +218,12 @@ struct AgentReadTests {
             _ = model.reloadUserStocks()
             let monochrome = MonochromeFilm.stocks
             installMonochrome(monochrome, in: model)
+            await model.open(fixture.roll)
+            let rollConnection = try await allow(service)
+            let before = try await read("list_stocks", service: service, connection: rollConnection)
             await model.open(fixture.duplicateNamesRoll)
             let connection = try await allow(service)
-            let before = try await read("list_stocks", service: service, connection: connection)
+            #expect(try await read("list_stocks", service: service, connection: connection) == before)
             let original = try #require(objects(before["stocks"]).first { $0["id"] == .string(id) })
             #expect(Set(original.keys) == ["id", "revision", "name", "origin", "monochrome", "box_speed", "has_halation"])
             #expect(original["origin"] == .string("user_imported"))
@@ -276,6 +285,17 @@ struct AgentReadTests {
                 let new = try #require(objects(update["presets"]).first { $0["id"] == .string(missing.id.uuidString) })
                 #expect(old["revision"] != new["revision"])
                 model.reloadLookPresets()
+            }
+        }
+    }
+
+    @Test func catalogueExamplesCoverEachReadTool() throws {
+        for stage in [AgentStage.two, .three] {
+            let tools = AgentCatalogue.tools(at: stage).filter { readToolNames.contains($0.name) }
+            #expect(Set(tools.map(\.name)) == readToolNames)
+            for tool in tools {
+                let example = try MCPValidation.fixtureExample(for: tool, at: stage)
+                #expect(!example.result.isEmpty)
             }
         }
     }
