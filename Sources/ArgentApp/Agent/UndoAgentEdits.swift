@@ -264,8 +264,7 @@ final class AgentUndoHistory {
                 guard model.manualGeneration == generation, model.canChangeFlags,
                       values.before.flags.values.allSatisfy({ update in
                           model.flagIdentity(update.frame)?.matches(update.identity) == true
-                      }),
-                      !model.flagChangesWouldMoveSelection(Array(values.before.flags.values)) else { return }
+                      }) else { return }
                 values.before.write(to: model)
                 registerNativeUndo(Plan(before: values.after, after: values.before), title: title, in: model)
             }

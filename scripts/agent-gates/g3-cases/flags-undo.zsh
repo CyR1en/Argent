@@ -22,6 +22,7 @@ required = {
     "flagsAreValuesAndRepeatedRevisionsAreRefused",
     "filteredBatchAndUndoPreserveEverySelectedFrame",
     "unflaggedFilterCannotFillAnEmptySelection",
+    "nativeUndoRepairsTheFilteredSelectionAndCanRedo",
     "mixedBatchLeavesStaleAndHeldFramesOut",
     "closedStepBelongsToItsConnectionAndAHandEditBreaksTheRun",
     "changedRevisionsRejectUndoEvenWithTheSameFlagsAndTopGroup",

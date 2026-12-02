@@ -82,6 +82,9 @@ struct AgentFlagsUndoTests {
         let unflag = try await flags(references(for: [frames[0], frames[2]], in: fixture), isOn: false, in: fixture)
         #expect(unflag.code == .selectionWouldMove)
         #expect(try await undo(step, in: fixture).code == .selectionWouldMove)
+        #expect(throws: AgentCode.selectionWouldMove) {
+            try AgentUndoHistory.undoAgentEdits(in: model, state: fixture.state, stage: .two)
+        }
         #expect(model.selected == picked && model.selection == lead && model.flagFilter == .flagged)
         #expect(model.flagStore.record(for: folder) == stored)
         #expect(frames.allSatisfy(model.isFlagged))
@@ -100,6 +103,27 @@ struct AgentFlagsUndoTests {
         let result = try await flags(references(for: [frames[0]], in: fixture), isOn: false, in: fixture)
         #expect(result.code == .selectionWouldMove)
         #expect(model.selection == nil && model.shownFrames.isEmpty)
+    }
+
+    @Test func nativeUndoRepairsTheFilteredSelectionAndCanRedo() async throws {
+        let fixture = try await OpenFrameEditFixture.open()
+        defer { fixture.remove() }
+        let model = fixture.model, frame = fixture.frame
+        model.showRoll()
+        _ = try await flags(references(for: [frame], in: fixture), isOn: true, in: fixture)
+        model.showFrames(.flagged)
+        model.select(frame)
+
+        fixture.manager.undo()
+        await model.flagSave?.value
+        #expect(!model.isFlagged(frame))
+        #expect(model.selection == nil && model.flagFilter == .flagged)
+        try #require(fixture.manager.canRedo)
+
+        fixture.manager.redo()
+        await model.flagSave?.value
+        #expect(model.isFlagged(frame))
+        #expect(model.selection == frame.id && model.flagFilter == .flagged)
     }
 
     @Test func mixedBatchLeavesStaleAndHeldFramesOut() async throws {
