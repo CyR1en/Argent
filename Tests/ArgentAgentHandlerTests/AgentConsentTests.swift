@@ -1,5 +1,8 @@
+import ArgentAgent
 @testable import ArgentApp
+import ArgentTestSupport
 import Foundation
+import SwiftUI
 import Testing
 
 struct AgentConsentTests {
@@ -16,5 +19,76 @@ struct AgentConsentTests {
         let mounted = URL(fileURLWithPath: "/Volumes/Argent/Argent.app/Contents/MacOS/Argent")
         #expect(AgentLaunchCommand(executable: translocated, isDiskImage: false) == nil)
         #expect(AgentLaunchCommand(executable: mounted, isDiskImage: true) == nil)
+    }
+}
+
+extension AgentConsentTests {
+    @MainActor @Test func consentWaitsForTheLocalSheetAndKeepsItsPlaceInLine() throws {
+        let state = AgentState()
+        state.isEnabled = true
+        let opening = UUID()
+        state.openingID = opening
+        let first = state.connect(hostName: "Lane Host")
+        let second = state.connect(hostName: "Lane Host")
+        let fixture = try AgentFixtureRoll.make()
+        defer { try? fixture.remove() }
+        let model = agentFixtureModel(fixture)
+        model.quickDevelop = QuickDevelop(frames: [], output: model.output, folder: model.developFolder)
+
+        #expect(throws: AgentCode.waitingForPerson) { try state.admit(first, opening: opening) }
+        #expect(throws: AgentCode.waitingForPerson) { try state.admit(second, opening: opening) }
+        #expect(AgentConsentRequest.next(in: state, canPresent: model.canPresentAgentDevelop) == nil)
+        #expect(state.questions.map(\.id) == [first, second])
+
+        model.quickDevelop = nil
+        #expect(AgentConsentRequest.next(in: state, canPresent: model.canPresentAgentDevelop)
+                    == AgentConsentRequest(connection: first, opening: opening))
+        #expect(state.decline(first, opening: opening))
+        #expect(throws: AgentCode.notAllowed) { try state.admit(first, opening: opening) }
+        #expect(AgentConsentRequest.next(in: state, canPresent: model.canPresentAgentDevelop)
+                    == AgentConsentRequest(connection: second, opening: opening))
+
+        state.openingID = UUID()
+        #expect(AgentConsentRequest.next(in: state, canPresent: model.canPresentAgentDevelop) == nil)
+    }
+
+    @MainActor @Test func consentLetsAnEarlierDevelopQuestionKeepItsTurn() {
+        let state = AgentState()
+        state.isEnabled = true
+        let opening = UUID()
+        state.openingID = opening
+        let job = UUID()
+        state.questions.append(.develop(job: job, content: { AnyView(EmptyView()) }))
+        let connection = state.connect(hostName: "Lane Host")
+        #expect(throws: AgentCode.waitingForPerson) { try state.admit(connection, opening: opening) }
+        #expect(AgentConsentRequest.next(in: state, canPresent: true) == nil)
+
+        state.questions.removeFirst()
+        #expect(AgentConsentRequest.next(in: state, canPresent: true)
+                    == AgentConsentRequest(connection: connection, opening: opening))
+
+        #expect(!AgentTitleButton.isVisible(in: state))
+        #expect(state.allow(connection, opening: opening, changeEdits: true, seePreviews: false))
+        #expect(AgentTitleButton.isVisible(in: state))
+        state.end(connection, because: .notAllowed)
+        #expect(!AgentTitleButton.isVisible(in: state))
+    }
+
+    @Test func oneKnockOfferWaitsForItsTurnAndCannotBeShownAgain() {
+        var offer = AgentConnectionOffer.idle
+        offer.receive(agentsEnabled: true)
+        #expect(offer == .idle)
+
+        offer.receive(agentsEnabled: false)
+        offer.receive(agentsEnabled: false)
+        #expect(!offer.showIfReady(false))
+        #expect(offer == .pending)
+        #expect(offer.showIfReady(true))
+        #expect(!offer.showIfReady(true))
+        offer.dismiss()
+
+        offer.receive(agentsEnabled: false)
+        #expect(!offer.showIfReady(true))
+        #expect(offer == .finished)
     }
 }

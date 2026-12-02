@@ -3,7 +3,11 @@ import DiskArbitration
 import SwiftUI
 
 struct AgentsSettingsSection: View {
-    @State private var command = AgentLaunchCommand.installed
+    @Environment(AgentState.self) private var state: AgentState?
+    @Environment(RollModel.self) private var model
+    @State private var switchError: String?
+
+    private static let sharing = "Argent develops your photographs on this Mac. When you allow a connection, Argent gives the host details of the open roll and its edits. If you let it see previews, the host also receives the pictures it asks for. The host or the company that makes its model may keep or send on what it receives."
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -11,13 +15,86 @@ struct AgentsSettingsSection: View {
                 .frame(height: 20)
                 .padding(.top, 30)
                 .padding(.bottom, 14)
-            AgentCommandSettings(command: command)
-                .graphiteCard(cornerRadius: Graphite.Metric.m)
+            VStack(spacing: 0) {
+                let enabled = state?.isEnabled == true
+                SettingsRow(title: "Allow agents", note: Self.sharing) {
+                    InspectorSwitch(title: "Allow agents", isOn: enabled, help: Self.sharing) {
+                        setEnabled(!enabled)
+                    }
+                    .disabled(model.isSheetShown)
+                }
+                if let switchError {
+                    Text(verbatim: switchError)
+                        .font(Graphite.Typeface.small)
+                        .foregroundStyle(Graphite.secondaryText)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding([.horizontal, .bottom], Graphite.Metric.inspectorPadding)
+                }
+                SectionDivider()
+                AgentCommandSettings(command: AgentLaunchCommand.installed)
+                SectionDivider()
+                connectionSettings
+            }
+            .graphiteCard(cornerRadius: Graphite.Metric.m)
+        }
+    }
+
+    private var connectionSettings: some View {
+        let connections = state?.orderedConnections ?? []
+        return VStack(alignment: .leading, spacing: 0) {
+            SettingsRow(title: "Connected agents", note: connections.isEmpty
+                        ? "No agents connected"
+                        : "Turn off Allow agents to end all connections and prevent new ones.") {
+                EmptyView()
+            }
+            .accessibilityLabel("Connected agents")
+            ForEach(connections) { host in
+                SectionDivider()
+                SettingsRow(title: host.displayName, note: "\(host.attribution) • \(connectionStatus(host))") {
+                    if case .ended = host.grant {
+                        EmptyView()
+                    } else {
+                        Button("Disconnect") {
+                            AgentService.current(for: model)?.disconnect(host.id)
+                            model.announce("Disconnected \(host.displayName)")
+                        }
+                        .buttonStyle(.graphite(.secondary, size: .small))
+                        .help("End the connection to \(host.displayName)")
+                        .accessibilityLabel("Disconnect \(host.displayName)")
+                        .disabled(model.isSheetShown)
+                    }
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel(host.displayName)
+            }
+        }
+    }
+
+    private func connectionStatus(_ host: AgentConnection) -> String {
+        switch host.grant {
+        case .unasked: "Connected"
+        case .waiting: "Waiting for permission"
+        case .allowed: "Allowed"
+        case .declined: "Not allowed"
+        case .ended: "Disconnected"
+        }
+    }
+
+    private func setEnabled(_ enabled: Bool) {
+        guard let service = AgentService.current(for: model) else { return }
+        do {
+            try service.setEnabled(enabled)
+            switchError = nil
+            if enabled { AgentKnock.shared.agentsTurnedOn() }
+        } catch {
+            let message = enabled ? "Agents could not be turned on. Try again." : "Agents could not be turned off. Try again."
+            switchError = message
+            model.announce(message)
         }
     }
 }
 
-struct AgentLaunchCommand: Equatable {
+struct AgentLaunchCommand: Equatable, Sendable {
     let executable: String
     let argument = "--mcp"
 
@@ -32,7 +109,7 @@ struct AgentLaunchCommand: Equatable {
         self.executable = location.path
     }
 
-    static var installed: Self? {
+    static let installed: Self? = {
         let bundle = Bundle.main
         guard bundle.bundleURL.pathExtension == "app", let executable = bundle.executableURL,
               !bundle.bundleURL.pathComponents.contains("AppTranslocation") else { return nil }
@@ -47,7 +124,7 @@ struct AgentLaunchCommand: Equatable {
             return description[kDADiskDescriptionDeviceModelKey as String] as? String
         }()
         return Self(executable: executable, isDiskImage: diskModel == "Disk Image")
-    }
+    }()
 }
 
 private struct AgentCommandSettings: View {
