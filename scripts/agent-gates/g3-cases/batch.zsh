@@ -22,6 +22,7 @@ required = {
     "onlyReadyFramesWriteBeforeDeadline",
     "restoringTheRollBlocksEveryBatchWrite",
     "undoKeepsALiveSliderOnAFrameItRestores",
+    "undoRestoresAnotherCurveWhileThePersonKeepsDragging",
     "cancellingBatchLeavesThePersonsQueuedPaste",
     "batchOffsetsRemainStaleAfterUndo",
     "batchRechecksForAGestureBeforeWriting",

@@ -174,7 +174,18 @@ extension RollModel {
             return
         }
         var values = manualAdjustments(for: frame)
-        if start.curves != gesture.live.curves { values = values.settingCurves(gesture.live.curves) }
+        var curves = values.curves
+        for channel in ToneCurves.Channel.allCases {
+            let before = start.curves.curve(for: channel), live = gesture.live.curves.curve(for: channel)
+            guard before != live else { continue }
+            var restored = curves.curve(for: channel)
+            if before.points != live.points, let next = try? restored.setting(points: live.points) { restored = next }
+            for region in CurveRegion.allCases where before.regions.value(for: region) != live.regions.value(for: region) {
+                if let next = try? restored.setting(region, to: live.regions.value(for: region)) { restored = next }
+            }
+            if let next = try? curves.setting(channel, to: restored) { curves = next }
+        }
+        if curves != values.curves { values = values.settingCurves(curves) }
         if start.masks != gesture.live.masks { values = values.settingMasks(gesture.live.masks) }
         if start.removals != gesture.live.removals, let changed = try? values.settingRemovals(gesture.live.removals) { values = changed }
         guard values != manualAdjustments(for: frame), var edit = manualEdits[frame.url] ?? gesture.edit else { return }

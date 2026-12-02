@@ -223,6 +223,29 @@ struct AgentBatchTests {
         try await fixture.model.flushManualSaves()
     }
 
+    @Test func undoRestoresAnotherCurveWhileThePersonKeepsDragging() async throws {
+        let fixture = try await BatchEditFixture.open()
+        defer { fixture.remove() }
+        let frame = fixture.frames[0]
+        try await fixture.openInspector(on: frame)
+        let patch: AgentObject = ["curves": .object(["tone": .object(["regions": .object(["shadows": .integer(20)])])])]
+        let result = try await fixture.adjust([fixture.reference(frame)], patch)
+        #expect(try fixture.outcomes(result).first?["outcome"] == .string("applied"))
+        let model = fixture.model
+        let editedBlue = try ChannelCurve.identity.setting(.lights, to: 15)
+        model.beginManualGesture(for: frame)
+        let values = model.manualAdjustments(for: frame)
+        model.setManualAdjustments(values.settingCurves(try values.curves.setting(.blue, to: editedBlue)), for: frame)
+        fixture.manager.undo()
+        #expect(model.manualGestures[frame.url] != nil)
+        #expect(model.manualAdjustments(for: frame).curves.tone == .identity)
+        #expect(model.manualAdjustments(for: frame).curves.blue == editedBlue)
+        fixture.manager.beginUndoGrouping()
+        model.endManualGesture(for: frame)
+        fixture.manager.endUndoGrouping()
+        try await model.flushManualSaves()
+    }
+
     @Test func cancellingBatchLeavesThePersonsQueuedPaste() async throws {
         let fixture = try await BatchEditFixture.open()
         defer { fixture.remove() }
