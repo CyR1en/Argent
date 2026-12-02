@@ -427,20 +427,10 @@ extension RollModel {
                 return PasteReport(asked: frames.count)
             }
         }
-        // Each frame made ready as Update Automatic Baseline makes one: its recipe read, its raw verified as it is now, its
-        // measurement made. Side by side, since each mostly waits for its raw to be read.
         var done = 0
-        await withTaskGroup(of: Void.self) { group in
-            for frame in frames {
-                group.addTask {
-                    await self.prepareManualAdjustments(for: frame)
-                    if carried.contains(.masks) { _ = await self.films?.lensFile(for: frame) }
-                }
-            }
-            for await _ in group {
-                done += 1
-                if isCurrentPaste(generation) { showClipboardNotice(Self.pastingNotice(done: done, of: frames.count)) }
-            }
+        await preparePasteFrames(frames, needsMaskGeometry: carried.contains(.masks)) {
+            done += 1
+            if isCurrentPaste(generation) { showClipboardNotice(Self.pastingNotice(done: done, of: frames.count)) }
         }
         // An Auto pin is the roll's settled aim, never one it is about to leave (rule 2); an Original reads no decision.
         if frames.contains(where: { pinning(clipboard, carried: carried, on: $0) == (.auto, true) }) {
@@ -462,6 +452,18 @@ extension RollModel {
             return nil
         }
         return writePaste(clipboard, carried: carried, masks: masks, to: frames, batch: batch)
+    }
+
+    func preparePasteFrames(_ frames: [Frame], needsMaskGeometry: Bool, framePrepared: () -> Void = {}) async {
+        await withTaskGroup(of: Void.self) { group in
+            for frame in frames {
+                group.addTask {
+                    await self.prepareManualAdjustments(for: frame)
+                    if needsMaskGeometry { _ = await self.films?.lensFile(for: frame) }
+                }
+            }
+            for await _ in group { framePrepared() }
+        }
     }
 
     private func isCurrentPaste(_ generation: UUID) -> Bool { !Task.isCancelled && generation == manualGeneration }
@@ -599,18 +601,25 @@ extension RollModel {
             guard let stock = films?.stocks[safe: index] else { return refuse("No stock is loaded.") }
             if plan.origin == .auto, !isBalanced { return refuse("The roll has not settled on its Auto yet.") }
             let aim = plan.origin == .original ? PrintAim() : autoAims[url] ?? printAim(for: frame)
-            let controls = plan.own.applied(to: self.controls)
-            let base = try DevelopmentResolver.resolve(stock: stock, stockDigest: stockDigests[index], controls: controls, aim: aim,
-                                                       manual: nil, grain: grain.amount, grainSeed: frame.grainSeed, sharpen: true,
-                                                       origin: plan.origin)
-            let baseline = AutomaticBaseline(sourceSHA256: verified.sha256, stockID: stock.id, stockDigest: stockDigests[index],
-                                             controls: controls, aim: aim, analysisVersion: ExposureAnalysis.currentVersion,
-                                             resolverVersion: DevelopmentResolver.currentVersion,
-                                             baseRender: Recipe.Render(settings: base, grain: grain), origin: plan.origin)
+            let baseline = try freshManualBaseline(for: frame, verified: verified, stock: stock,
+                                                    stockDigest: stockDigests[index], controls: plan.own.applied(to: controls),
+                                                    aim: aim, grain: grain, origin: plan.origin)
             let values = try plan.values.updatingVersions()
             return .success((ManualEdit(adjustments: values, baseline: baseline, curveVersion: ManualRenderSettings.currentVersion,
                                         maskNotes: plan.notes), plan.own))
         } catch { return refuse(error.localizedDescription) }
+    }
+
+    func freshManualBaseline(for frame: Frame, verified: SourceDigests.Verified, stock: Stock, stockDigest: String,
+                             controls: RollControls, aim: PrintAim, grain: OutputSettings.Grain,
+                             origin: AutomaticBaseline.Origin) throws -> AutomaticBaseline {
+        let base = try DevelopmentResolver.resolve(stock: stock, stockDigest: stockDigest, controls: controls, aim: aim,
+                                                     manual: nil, grain: grain.amount, grainSeed: frame.grainSeed,
+                                                     sharpen: true, origin: origin)
+        return AutomaticBaseline(sourceSHA256: verified.sha256, stockID: stock.id, stockDigest: stockDigest,
+                                 controls: controls, aim: aim, analysisVersion: ExposureAnalysis.currentVersion,
+                                 resolverVersion: DevelopmentResolver.currentVersion,
+                                 baseRender: Recipe.Render(settings: base, grain: grain), origin: origin)
     }
 
     /// Writes the paste on every frame that can take it, in one turn: their edits, their own Rated at and Lab balance at once, one
