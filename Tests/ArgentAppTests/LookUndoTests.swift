@@ -329,7 +329,8 @@ import Testing
             recipe.editDate = Date().addingTimeInterval(1)
             try recipe.encoded().write(to: RecipeStore.besideRaw(raw))
             if arriving {
-                try #require(FrameFiles.move([raw], into: fixture.roll) == [.moved(first.url)])
+                let destination = fixture.roll.appendingPathComponent(raw.lastPathComponent)
+                try #require(FrameFiles.move([raw], into: fixture.roll) == [.moved(destination)])
             }
 
             let reopened = fixture.model(), next = MeasurementGate()
