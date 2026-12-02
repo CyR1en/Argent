@@ -1,6 +1,6 @@
 import Foundation
 
-struct MCPValidation {
+package struct MCPValidation {
     struct Violation: Error {
         let code: AgentCode
         let field: String
@@ -19,10 +19,11 @@ struct MCPValidation {
 
     private let root: AgentObject
     private var remaining = 8_192
+    private let maximumDepth: Int
 
     static func validate(_ value: AgentValue, against schema: AgentObject, root: AgentObject? = nil,
                          field: String = "arguments") -> Violation? {
-        var validation = Self(root: root ?? schema)
+        var validation = Self(root: root ?? schema, maximumDepth: 64)
         do {
             try validation.check(value, .object(schema), field: field, depth: 0)
             return nil
@@ -35,6 +36,16 @@ struct MCPValidation {
         }
     }
 
+    package static func validatesToolOutput(_ fields: AgentObject, against schema: AgentObject) -> Bool {
+        validate(.object(fields), against: schema, field: "structuredContent") == nil
+    }
+
+    static func validatesClientCapabilities(_ value: AgentValue, against schema: AgentObject) -> Bool {
+        // The wire limit allows a larger capability tree than the tool argument budget.
+        var validation = Self(root: schema, remaining: 2 * 1_024 * 1_024, maximumDepth: 4_096)
+        return (try? validation.check(value, .object(schema), field: "capabilities", depth: 0)) != nil
+    }
+
     private mutating func spend(_ work: Int = 1) throws {
         remaining -= work
         if remaining < 0 { throw Failure.limit }
@@ -42,7 +53,7 @@ struct MCPValidation {
 
     private mutating func check(_ value: AgentValue, _ rule: AgentValue, field: String, depth: Int) throws {
         try spend()
-        guard depth <= 64 else { throw Failure.limit }
+        guard depth <= maximumDepth else { throw Failure.limit }
         let invalid = Violation(code: .invalidArguments, field: field)
 
         if rule == .bool(true) { return }

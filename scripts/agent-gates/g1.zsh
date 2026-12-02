@@ -53,7 +53,8 @@ tests = list(ET.parse(report).iter("testcase"))
 required = {
     "recordedExchanges", "cataloguesMatchTheStage", "wireIDsRetainTheirTypeAndStringBytes",
     "boundedValidationUsesLocalReferencesAndStageFields", "validationAppliesArrayStringAndCombinationRules",
-    "backpressureKeepsFramesWholeAndDropsCancelledReplies",
+    "backpressureKeepsFramesWholeAndDropsCancelledReplies", "admissionLimitReportsAppBusy",
+    "clientCapabilitiesMatchTheReleasedShapes",
 }
 names = {test.get("name", "").split("(", 1)[0].split("/")[-1] for test in tests}
 assert required <= names, f"Missing test cases: {required - names}"
@@ -62,6 +63,7 @@ assert all(test.find("failure") is None and test.find("skipped") is None for tes
 print(f"Swift Testing recorded {len(tests)} passing cases.")
 
 wire = evidence / "wire"
+assert (wire / "replay-output-schema.json").stat().st_size > 0
 cases = Path("Tests/ArgentAgentProtocolTests/Replay")
 for path in sorted(cases.glob("*.json")):
     exchange = json.loads(path.read_text())
@@ -121,6 +123,7 @@ def inspect(era, label, arguments):
     run.check_returncode()
     return json.loads(run.stdout)["result"]
 
+output_schemas = {}
 for era, revision in (("modern", versions[0]), ("legacy", versions[1])):
     listing = inspect(era, "list", ["--method", "tools/list"])
     assert listing["tools"] == list_snapshot[revision], f"{era} catalogue differs from the wire replay"
@@ -131,6 +134,14 @@ for era, revision in (("modern", versions[0]), ("legacy", versions[1])):
         blocks = result["content"]
         assert isinstance(result["structuredContent"], dict), (era, tool)
         assert blocks[-1]["type"] == "text" and json.loads(blocks[-1]["text"]) == result["structuredContent"]
+        checked = subprocess.run(
+            [fixture, "--check-output", tool],
+            input=json.dumps(result["structuredContent"], ensure_ascii=False, separators=(",", ":")).encode(),
+            capture_output=True, timeout=10, env=dict(os.environ, ARGENT_AGENT_STAGE=str(stage)),
+        )
+        assert checked.returncode == 0, (era, tool, checked.stderr.decode())
+        output_schema = json.loads(checked.stdout)
+        assert output_schemas.setdefault(tool, output_schema) == output_schema, (era, tool)
         if tool in {"view_frame", "view_roll", "compare_frames"}:
             assert len(blocks) == 2
             assert blocks[0]["type"] == "image" and blocks[0]["mimeType"] == "image/jpeg"
@@ -140,4 +151,6 @@ for era, revision in (("modern", versions[0]), ("legacy", versions[1])):
         else:
             assert len(blocks) == 1
             print(f"Inspector {inspector_version} {era} {tool}: text matches structured content.")
+(evidence / "tool-output-schemas.json").write_text(json.dumps(output_schemas, indent=2, sort_keys=True) + "\n")
+print("Validated every successful fixture result against its declared output schema.")
 PY

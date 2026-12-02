@@ -68,9 +68,24 @@ private struct FixtureBackend: AgentBackend {
     }()
 }
 
-if CommandLine.arguments.dropFirst().elementsEqual(["--jpeg"]) {
+let arguments = Array(CommandLine.arguments.dropFirst())
+if arguments == ["--jpeg"] {
     guard let jpeg = FixtureBackend.jpeg else { exit(EX_SOFTWARE) }
     try FileHandle.standardOutput.write(contentsOf: jpeg)
+} else if arguments.count == 2, arguments[0] == "--check-output" {
+    let stage = AgentCatalogue.activeStage
+    guard let tool = AgentCatalogue.tools(at: stage).first(where: { $0.name == arguments[1] }) else {
+        exit(EX_USAGE)
+    }
+    let schema = tool.outputSchema.json(at: stage)
+    let limit = 256 * 1024
+    guard let bytes = try FileHandle.standardInput.read(upToCount: limit + 1), bytes.count <= limit,
+          let fields = try? JSONDecoder().decode(AgentObject.self, from: bytes),
+          MCPValidation.validatesToolOutput(fields, against: schema) else {
+        FileHandle.standardError.write(Data("fixture_output_schema_mismatch\n".utf8))
+        exit(EX_DATAERR)
+    }
+    try FileHandle.standardOutput.write(contentsOf: JSONEncoder().encode(schema))
 } else {
     do {
         try await MCPServer(backend: FixtureBackend(), version: "1.0.0", name: "argent-agent-fixture").run()

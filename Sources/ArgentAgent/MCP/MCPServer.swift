@@ -101,7 +101,22 @@ private extension MCPServer {
             var offset = 0
         }
 
-        private enum ToolEncodingError: Error { case tooLarge }
+        private enum ToolEncodingError: String, Error {
+            case pictures = "content"
+            case structured = "structuredContent"
+            case frame = "result"
+
+            var next: String {
+                switch self {
+                case .pictures:
+                    "Request fewer or smaller images. The image data limit is \(Session.maximumPictureBytes) bytes."
+                case .structured:
+                    "Request fewer items. The structured content limit is \(Session.maximumStructuredBytes) bytes."
+                case .frame:
+                    "Request a smaller result. The encoded reply limit is \(Session.maximumFrame) bytes."
+                }
+            }
+        }
 
         private let server: MCPServer
         private let outputFD: Int32
@@ -256,8 +271,8 @@ private extension MCPServer {
                 throw .invalidParams("Progress token is already in use")
             }
             guard workers.count < Self.maximumWorkers, calls.count < Self.maximumWorkers else {
-                reply(AgentToolResult(fields: ["next": .string("Wait for another call to finish and try again.")],
-                                      code: .busy), to: id, era: era)
+                reply(AgentToolResult(fields: ["next": .string("Wait for an in-flight Argent call to finish, then try again.")],
+                                      code: .appBusy), to: id, era: era)
                 return
             }
 
@@ -298,21 +313,21 @@ private extension MCPServer {
         }
 
         private func reply(_ result: AgentToolResult, to id: MCPID, era: MCPEra, callID: UUID? = nil) {
-            let fallback = AgentToolResult(fields: ["next": .string("Request a smaller result.")], code: .tooLarge)
-            for result in [result, fallback] {
-                do {
-                    let fields = try toolFields(result)
-                    let body = era.result(fields, serverInfo: server.serverInfo)
-                    let bytes = try encode(MCPMessage.result(body, to: id))
-                    if bytes.count > Self.maximumFrame { continue }
-                    queue(bytes, callID: callID, finalID: id)
+            do {
+                let fields = try toolFields(result)
+                let body = era.result(fields, serverInfo: server.serverInfo)
+                let bytes = try encode(MCPMessage.result(body, to: id))
+                guard bytes.count <= Self.maximumFrame else { throw ToolEncodingError.frame }
+                queue(bytes, callID: callID, finalID: id)
+                return
+            } catch let limit as ToolEncodingError {
+                let fallback = AgentToolResult(fields: ["field": .string(limit.rawValue), "next": .string(limit.next)],
+                                               code: .tooLarge)
+                if let fields = try? toolFields(fallback) {
+                    reply(fields, to: id, era: era, callID: callID)
                     return
-                } catch ToolEncodingError.tooLarge {
-                    continue
-                } catch {
-                    break
                 }
-            }
+            } catch {}
             send(MCPError.internalError.reply(to: id), callID: callID, finalID: id)
         }
 
@@ -322,12 +337,12 @@ private extension MCPServer {
             var pictureBytes = 0
             for picture in result.pictures {
                 guard picture.count <= Self.maximumPictureBytes - pictureBytes else {
-                    throw ToolEncodingError.tooLarge
+                    throw ToolEncodingError.pictures
                 }
                 pictureBytes += picture.count
             }
             let text = try encoder.encode(fields)
-            guard text.count <= Self.maximumStructuredBytes else { throw ToolEncodingError.tooLarge }
+            guard text.count <= Self.maximumStructuredBytes else { throw ToolEncodingError.structured }
             let pictures: [AgentValue] = result.pictures.map {
                 .object(["type": .string("image"), "mimeType": .string("image/jpeg"),
                          "data": .string($0.base64EncodedString())])

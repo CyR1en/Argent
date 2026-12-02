@@ -50,11 +50,14 @@ struct MCPEraNegotiation {
         guard case .idle = legacy else {
             throw .invalidParams("The legacy session has already been initialized")
         }
-        guard let version = params["protocolVersion"]?.string, params["capabilities"]?.object != nil,
+        guard let version = params["protocolVersion"]?.string,
               let name = Self.clientName(params["clientInfo"]) else {
             throw .invalidParams("Invalid initialize params")
         }
         let era = MCPEra(rawValue: version).flatMap { $0 == .modern ? nil : $0 } ?? .november
+        guard era.acceptsClientCapabilities(params["capabilities"]) else {
+            throw .invalidParams("Invalid client capabilities")
+        }
         legacy = .initializing(era, name)
         return era
     }
@@ -71,7 +74,7 @@ struct MCPEraNegotiation {
         let levels: [AgentValue] = ["debug", "info", "notice", "warning", "error", "critical", "alert", "emergency"]
             .map(AgentValue.string)
         guard let version = meta[prefix + "protocolVersion"]?.string,
-              meta[prefix + "clientCapabilities"]?.object != nil,
+              MCPEra.modern.acceptsClientCapabilities(meta[prefix + "clientCapabilities"]),
               client == nil || name != nil,
               logLevel == nil || logLevel.map(levels.contains) == true else {
             throw .invalidParams("Invalid or missing request metadata")
@@ -87,4 +90,58 @@ struct MCPEraNegotiation {
         guard let identity = value?.object, identity["version"]?.string != nil else { return nil }
         return identity["name"]?.string
     }
+}
+
+private extension MCPEra {
+    func acceptsClientCapabilities(_ value: AgentValue?) -> Bool {
+        guard let value, let schema = Self.clientCapabilitySchemas[self] else { return false }
+        return MCPValidation.validatesClientCapabilities(value, against: schema)
+    }
+
+    static let clientCapabilitySchemas: [Self: AgentObject] = {
+        let object: AgentValue = .object(["type": .string("object")])
+        func objectWith(_ properties: AgentObject) -> AgentValue {
+            .object(["type": .string("object"), "properties": .object(properties)])
+        }
+        func mapOf(_ value: AgentValue) -> AgentValue {
+            .object(["type": .string("object"), "additionalProperties": value])
+        }
+
+        let june: AgentObject = [
+            "elicitation": object, "experimental": mapOf(object), "sampling": object,
+            "roots": objectWith(["listChanged": .object(["type": .string("boolean")])]),
+        ]
+        var november = june
+        november["elicitation"] = objectWith(["form": object, "url": object])
+        november["sampling"] = objectWith(["context": object, "tools": object])
+        november["tasks"] = objectWith([
+            "cancel": object, "list": object, "requests": objectWith([
+                "elicitation": objectWith(["create": object]),
+                "sampling": objectWith(["createMessage": object]),
+            ]),
+        ])
+
+        let jsonObject: AgentValue = .object(["$ref": .string("#/$defs/JSONObject")])
+        let jsonValue: AgentValue = .object(["$ref": .string("#/$defs/JSONValue")])
+        let modern: AgentObject = [
+            "type": .string("object"),
+            "properties": .object([
+                "elicitation": objectWith(["form": jsonObject, "url": jsonObject]),
+                "experimental": mapOf(jsonObject), "extensions": mapOf(jsonObject), "roots": object,
+                "sampling": objectWith(["context": jsonObject, "tools": jsonObject]),
+            ]),
+            "$defs": .object([
+                "JSONObject": mapOf(jsonValue),
+                "JSONValue": .object(["anyOf": .array([
+                    jsonObject, .object(["type": .string("array"), "items": jsonValue]),
+                    .object(["type": .array(["string", "integer", "boolean"].map(AgentValue.string))]),
+                ])]),
+            ]),
+        ]
+        return [
+            .modern: modern,
+            .november: ["type": .string("object"), "properties": .object(november)],
+            .june: ["type": .string("object"), "properties": .object(june)],
+        ]
+    }()
 }

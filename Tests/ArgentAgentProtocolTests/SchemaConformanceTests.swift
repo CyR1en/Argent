@@ -14,7 +14,7 @@ struct ReleasedMCPSchema {
         definitions = try #require(root[era == .june ? "definitions" : "$defs"]?.object)
     }
 
-    func check(_ response: AgentObject, as methodSchema: String?) throws {
+    func check(_ response: AgentObject, as methodSchema: String?, outputSchema: AgentObject? = nil) throws {
         if response["id"] == .null {
             // JSON-RPC requires null when the ID is unreadable. MCP's schemas exclude that ID.
             #expect(response["jsonrpc"] == .string("2.0"))
@@ -43,6 +43,11 @@ struct ReleasedMCPSchema {
 
             if methodSchema == "CallToolResult" {
                 let structured = try #require(result["structuredContent"]?.object)
+                if result["isError"] != .bool(true) {
+                    let schema = try #require(outputSchema)
+                    let failure = MCPValidation.validate(.object(structured), against: schema, field: "structuredContent")
+                    #expect(failure == nil, "\(era.rawValue) tool output failed at \(failure?.field ?? "")")
+                }
                 let content = try #require(result["content"]?.array)
                 #expect(content.dropLast().allSatisfy { $0.object?["type"] == .string("image") })
                 let text = try #require(content.last?.object)
@@ -58,9 +63,50 @@ struct ReleasedMCPSchema {
         let failure = MCPValidation.validate(value, against: schema, root: root, field: name)
         #expect(failure == nil, "\(era.rawValue) \(name) failed at \(failure?.field ?? "")")
     }
+
+    func acceptsClientCapabilities(_ value: AgentValue) throws -> Bool {
+        let schema = try #require(definitions["ClientCapabilities"]?.object)
+        return MCPValidation.validate(value, against: schema, root: root) == nil
+    }
 }
 
 struct SchemaConformanceTests {
+    @Test(arguments: MCPEra.allCases)
+    func clientCapabilitiesMatchTheReleasedShapes(_ era: MCPEra) throws {
+        let bytes = Data("""
+        [
+          {}, [], {"custom":[null,1.5]}, {"roots":[]}, {"roots":{"listChanged":true}},
+          {"roots":{"listChanged":"custom"}}, {"sampling":false}, {"sampling":{"tools":[]}},
+          {"sampling":{"tools":{"values":[true,1,{"nested":"value"}]}}},
+          {"sampling":{"context":{"value":null}}}, {"elicitation":{"url":false}},
+          {"elicitation":{"form":{}}}, {"experimental":{"extension":[]}},
+          {"experimental":{"extension":{"value":1.5}}}, {"extensions":{"example.com/client":[]}},
+          {"extensions":{"example.com/client":{"value":{"nested":true}}}},
+          {"tasks":{"list":[]}}, {"tasks":{"requests":{"elicitation":{"create":[]}}}},
+          {"tasks":{"requests":{"sampling":{"createMessage":{}}}}}
+        ]
+        """.utf8)
+        let values = try JSONDecoder().decode([AgentValue].self, from: bytes)
+        let schema = try ReleasedMCPSchema(era)
+        for value in values {
+            var negotiation = MCPEraNegotiation()
+            let accepted: Bool
+            if era == .modern {
+                let message = MCPMessage(id: nil, method: "server/discover", params: [:], meta: [
+                    MCPEra.prefix + "protocolVersion": .string(era.rawValue),
+                    MCPEra.prefix + "clientCapabilities": value,
+                ])
+                accepted = (try? negotiation.context(for: message)) != nil
+            } else {
+                accepted = (try? negotiation.initialize([
+                    "protocolVersion": .string(era.rawValue), "capabilities": value,
+                    "clientInfo": .object(["name": .string("Fixture"), "version": .string("1")]),
+                ])) != nil
+            }
+            #expect(try accepted == schema.acceptsClientCapabilities(value), "\(era.rawValue) capabilities: \(value)")
+        }
+    }
+
     @Test func boundedValidationUsesLocalReferencesAndStageFields() throws {
         let value = ToolSchema(["$ref": .string("#/$defs/Value")])
         let schema = ToolSchema(["type": .string("object"), "additionalProperties": .bool(false),

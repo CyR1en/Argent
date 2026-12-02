@@ -4,7 +4,7 @@
     {"send": {"method": "tools/call", "id": 1, "params": {"_meta": "$modern", "name": "fixture", "arguments": {"mode": "picture"}}}},
     {"expect": {"id": 1, "result": {"structuredContent": {"writes": 0, "admissions": 1}, "isError": false, "content": [{"type": "image", "mimeType": "image/jpeg", "data": "/9j/2Q=="}, {"type": "text", "text": "{\"admissions\":1,\"client\":null,\"writes\":0}"}]}}, "schema": "CallToolResult"},
     {"send": {"method": "tools/call", "id": 2, "params": {"_meta": "$modern", "name": "fixture", "arguments": {"mode": "large"}}}},
-    {"expect": {"id": 2, "result": {"structuredContent": {"code": "too_large"}, "isError": true}}, "schema": "CallToolResult"},
+    {"expect": {"id": 2, "result": {"structuredContent": {"code": "too_large", "field": "content"}, "isError": true}}, "schema": "CallToolResult"},
     {"close": true}
   ]
 }

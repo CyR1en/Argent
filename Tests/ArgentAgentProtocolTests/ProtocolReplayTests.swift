@@ -21,6 +21,11 @@ struct ProtocolReplayTests {
 extension ProtocolReplayTests {
     @Test(arguments: MCPEra.allCases)
     func recordedExchanges(_ era: MCPEra) async throws {
+        let outputSchema = ReplayBackend.tool.outputSchema.json(at: .one)
+        if era == .modern, let evidence = ProcessInfo.processInfo.environment["ARGENT_G1_EVIDENCE"] {
+            let receipt = URL(fileURLWithPath: evidence).appending(path: "replay-output-schema.json")
+            try JSONEncoder().encode(outputSchema).write(to: receipt, options: .atomic)
+        }
         let cases = try FileManager.default.contentsOfDirectory(at: replayDirectory, includingPropertiesForKeys: nil)
             .filter { $0.pathExtension == "json" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
         #expect(cases.count >= 9)
@@ -40,7 +45,7 @@ extension ProtocolReplayTests {
                     if let expected = step.expect {
                         let response = try await wire.response()
                         let replySchema = try step.replyEra.map { try ReleasedMCPSchema(#require(MCPEra(rawValue: $0))) }
-                        try (replySchema ?? schema).check(response, as: step.schema)
+                        try (replySchema ?? schema).check(response, as: step.schema, outputSchema: outputSchema)
                         #expect(response.isSuperset(of: resolve(expected, era: era)),
                                 "\(name) \(era.rawValue): \(response)")
                     }
@@ -56,6 +61,19 @@ extension ProtocolReplayTests {
                 }
                 try await wire.save("\(name)-\(era.rawValue).log")
             }
+        }
+    }
+
+    @Test func admissionLimitReportsAppBusy() async throws {
+        let server = MCPServer(backend: ReplayBackend(), version: "1.0", stage: .one, tools: [ReplayBackend.tool])
+        try await withWire(server) { wire in
+            let requests = (1...9).map { call(id: Int64($0), mode: "before") }
+            try await wire.sendBatch(requests, era: .modern)
+            let response = try await wire.response()
+            #expect(response["id"] == .integer(9))
+            let result = try #require(response["result"]?.object)
+            #expect(result["isError"] == .bool(true))
+            #expect(result["structuredContent"]?.object?["code"] == .string("app_busy"))
         }
     }
 
@@ -102,12 +120,12 @@ extension ProtocolReplayTests {
             try await wire.send(call(id: 3, mode: "read"), era: .modern)
             try await backend.waitForAdmissions(3)
             let bulk = try await wire.response()
-            try schema.check(bulk, as: "CallToolResult")
+            try schema.check(bulk, as: "CallToolResult", outputSchema: ReplayBackend.tool.outputSchema.json(at: .one))
             #expect(bulk["id"] == .integer(1))
             let image = try #require(bulk["result"]?.object?["content"]?.array?.first?.object?["data"]?.string)
             #expect(Data(base64Encoded: image)?.count == 600_000)
             let next = try await wire.response()
-            try schema.check(next, as: "CallToolResult")
+            try schema.check(next, as: "CallToolResult", outputSchema: ReplayBackend.tool.outputSchema.json(at: .one))
             #expect(next["id"] == .integer(3))
             try await wire.closeInput()
             #expect(try await wire.read() == .eof)
@@ -170,7 +188,11 @@ private extension AgentObject {
 }
 
 private actor ReplayBackend: AgentBackend {
-    static let tool = ToolDescriptor("fixture", stage: .one, description: "Exercise an MCP call.", readOnly: false,
+    static let tool: ToolDescriptor = {
+        let count = ToolField(ToolSchema(["type": .string("integer")]), stage: .one, required: true)
+        let client = ToolField(ToolSchema(["type": .array([.string("string"), .string("null")])]),
+                               stage: .one, required: true)
+        return ToolDescriptor("fixture", stage: .one, description: "Exercise an MCP call.", readOnly: false,
                                      inputSchema: .object([
                                          "mode": ToolField(ToolSchema(["enum": .array([
                                              "read", "before", "after", "progress", "picture", "bulk", "large", "outdated",
@@ -178,7 +200,9 @@ private actor ReplayBackend: AgentBackend {
                                          "value": ToolField(ToolSchema(["type": .string("integer"),
                                                                         "minimum": .integer(0), "maximum": .integer(3)]),
                                                             stage: .one),
-                                     ]))
+                                     ]),
+                                     outputSchema: .object(["admissions": count, "client": client, "writes": count]))
+    }()
     private var writes: Int64 = 0
     private var admissions: Int64 = 0
 
@@ -297,11 +321,18 @@ private actor ReplayWire {
     }
 
     func send(_ request: AgentObject, era: MCPEra) throws {
-        var request = resolve(request, era: era)
-        request["jsonrpc"] = .string("2.0")
+        try sendBatch([request], era: era)
+    }
+
+    func sendBatch(_ requests: [AgentObject], era: MCPEra) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        try send(String(decoding: encoder.encode(request), as: UTF8.self))
+        let lines = try requests.map { request in
+            var request = resolve(request, era: era)
+            request["jsonrpc"] = .string("2.0")
+            return String(decoding: try encoder.encode(request), as: UTF8.self)
+        }
+        try send(lines.joined(separator: "\n"))
     }
 
     func send(_ raw: String) throws {
