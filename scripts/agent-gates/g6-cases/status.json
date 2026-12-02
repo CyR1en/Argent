@@ -89,7 +89,7 @@
     }
   },
   "definitions": {
-    "stock_id": {"type": ["string", "null"], "pattern": "[A-Za-z0-9_-]+"},
+    "stock_id": {"type": ["string", "null"], "minLength": 1},
     "frame": {
       "type": "object",
       "properties": {

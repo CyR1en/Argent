@@ -102,7 +102,7 @@ struct AgentStatusTests {
         #expect(projected.fields == ["items": .array([.object(["name": .string("roll name")])])])
     }
 
-    @Test func statusKeepsDistinctImportedStockIDsWhole() async throws {
+    @Test func statusKeepsImportedAndLoadedStockIDsWhole() async throws {
         let fixture = try AgentFixtureRoll.make()
         defer { try? fixture.remove() }
         let archive = fixture.root.appendingPathComponent("Archive")
@@ -111,13 +111,28 @@ struct AgentStatusTests {
         let original = try JSONSerialization.jsonObject(with: Data(contentsOf: manifest))
         var contents = try #require(original as? [String: Any])
         let prefix = "user-" + String(repeating: "a", count: 115)
-        let expected = [prefix + "-first", prefix + "-second"]
+        let importIDs = [prefix + "-first", prefix + "-second", "user-Az09_-",
+                         "user-" + String(repeating: "b", count: 235)]
         let store = UserStockStore(folder: fixture.userStocks)
-        for id in expected {
+        for id in importIDs {
             contents["id"] = id
             try JSONSerialization.data(withJSONObject: contents).write(to: manifest)
             let imported = try store.importStock(from: archive)
             #expect(imported.id == id)
+        }
+        let dottedID = "user-Az09_-.v2"
+        contents["id"] = dottedID
+        try JSONSerialization.data(withJSONObject: contents).write(to: manifest)
+        let imported = try store.importStock(from: archive)
+        let replacementID = UserStockStore.makeID(from: imported.displayName, existingIDs: Set(importIDs))
+        #expect(imported.id == replacementID)
+        let loadedIDs = [dottedID, "user-" + String(repeating: "é", count: 250)]
+        for (index, id) in loadedIDs.enumerated() {
+            let folder = fixture.userStocks.appendingPathComponent("legacy-\(index)")
+            try FileManager.default.copyItem(at: archive, to: folder)
+            contents["id"] = id
+            try JSONSerialization.data(withJSONObject: contents)
+                .write(to: folder.appendingPathComponent(Stock.manifestName))
         }
 
         let model = agentFixtureModel(fixture)
@@ -133,15 +148,31 @@ struct AgentStatusTests {
         let opening = try #require(service.state.openingID)
         #expect(service.allow(connection, opening: opening, changeEdits: false, seePreviews: false))
 
-        for id in expected {
+        for id in importIDs + [replacementID] + loadedIDs {
             let index = try #require(model.installedStocks.firstIndex { $0.id == id })
             model.selectStock(index)
             let result = try #require(await service.dispatch(call, from: connection))
-            #expect(result.code == nil)
-            let roll = try agentTestObject(result.fields["roll"])
+            #expect(result.code == nil, "Status rejected stock ID \(id)")
+            if result.code == nil {
+                let roll = try agentTestObject(result.fields["roll"])
+                let look = try agentTestObject(roll["look"])
+                #expect(look["stock_id"] == .string(id))
+                #expect(look["rendered_stock_id"] == .string(id))
+            }
+        }
+
+        var restored = RestoredRoll(frames: [], recipes: [])
+        let missingID = "user-retired.v2"
+        restored.stockID = missingID
+        model.applyRestoredRollStock(restored)
+        let restoredStatus = try #require(await service.dispatch(call, from: connection))
+        #expect(restoredStatus.code == nil)
+        if restoredStatus.code == nil {
+            let roll = try agentTestObject(restoredStatus.fields["roll"])
             let look = try agentTestObject(roll["look"])
-            #expect(look["stock_id"] == .string(id))
-            #expect(look["rendered_stock_id"] == .string(id))
+            let renderedID = model.currentStock.map { AgentValue.string($0.id) } ?? .null
+            #expect(look["stock_id"] == .string(missingID))
+            #expect(look["rendered_stock_id"] == renderedID)
         }
         await service.stop()
     }
@@ -152,9 +183,12 @@ struct AgentStatusTests {
             "halation": ToolField(bounded, stage: .one, required: true),
         ]))
         let valid = AgentToolResult(fields: ["halation": .integer(200)])
-        let invalid = AgentToolResult(fields: ["halation": .integer(201)])
+        let invalid = AgentToolResult(fields: ["halation": .integer(201)], pictures: [Data([0xFF])])
         #expect(AgentResultBuilder.build(valid, for: tool, stage: .one).fields == valid.fields)
-        #expect(AgentResultBuilder.build(invalid, for: tool, stage: .one).code == .appUnreachable)
+        let refused = AgentResultBuilder.build(invalid, for: tool, stage: .one)
+        #expect(refused.code?.rawValue == "internal_error")
+        #expect(Set(refused.fields.keys) == ["next"])
+        #expect(refused.pictures.isEmpty)
     }
 }
 

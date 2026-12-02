@@ -18,7 +18,7 @@ extension AgentCatalogue {
     ])
 
     public static let stockIDSchema = ToolSchema([
-        "type": .string("string"), "pattern": .string("^[A-Za-z0-9_-]+(?![\\s\\S])"),
+        "type": .string("string"), "minLength": .integer(1),
     ])
 
     public static let frameReferenceSchema = ToolSchema.object([

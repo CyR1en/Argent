@@ -1,7 +1,10 @@
 import ArgentAgent
 import Foundation
+import os
 
 enum AgentResultBuilder {
+    private static let log = Logger(subsystem: "camera.argent.Argent", category: "agents")
+
     static func label(_ value: String, maximum: Int = AgentCatalogue.resultLabelMaximum) -> AgentValue {
         .string(singleLine(value, maximum: maximum))
     }
@@ -46,10 +49,16 @@ enum AgentResultBuilder {
             }
             return AgentToolResult(fields: fields, code: code)
         }
-        guard let value = project(.object(result.fields), schema: tool.outputSchema.json(at: stage)),
-              case .object(let fields) = value
-        else { return error(.appUnreachable) }
-        return AgentToolResult(fields: fields, pictures: result.pictures)
+        do throws(ProjectionFailure) {
+            let value = try project(.object(result.fields), schema: tool.outputSchema.json(at: stage), path: "result")
+            guard case .object(let fields) = value else {
+                throw ProjectionFailure(detail: "result must be an object")
+            }
+            return AgentToolResult(fields: fields, pictures: result.pictures)
+        } catch {
+            log.error("Agent tool \(tool.name, privacy: .public) rejected its output. \(error.detail, privacy: .public)")
+            return Self.error(.internalError)
+        }
     }
 
     private static func nextStep(for code: AgentCode) -> String {
@@ -62,6 +71,7 @@ enum AgentResultBuilder {
         case .rollChanged: "Reconnect Argent in the host if access ended, then call status for the open roll."
         case .bridgeOutdated: "Reconnect Argent in the host to use its current bridge."
         case .appUnreachable: "Ask the person to open Argent. Read the frame again before repeating an edit."
+        case .internalError: "Tell the person Argent encountered a fault. Do not repeat the call. After a write, read before deciding what to do next."
         case .invalidArguments: "Use the fields and types in the tool's input schema."
         case .outOfRange: "Use a value within the range in the tool's input schema."
         case .tooLarge: "Send fewer or smaller values."
@@ -88,18 +98,28 @@ enum AgentResultBuilder {
         }
     }
 
-    private static func project(_ value: AgentValue, schema: AgentObject) -> AgentValue? {
+    private struct ProjectionFailure: Error {
+        let detail: String
+    }
+
+    private static func project(_ value: AgentValue, schema: AgentObject, path: String) throws(ProjectionFailure) -> AgentValue {
+        func failure(_ reason: String) -> ProjectionFailure {
+            ProjectionFailure(detail: "\(path) \(reason)")
+        }
         for keyword in ["oneOf", "anyOf"] {
             if case .array(let alternatives)? = schema[keyword] {
                 let accepted = alternatives.compactMap { alternative -> AgentValue? in
                     guard case .object(let shape) = alternative else { return nil }
-                    return project(value, schema: shape)
+                    return try? project(value, schema: shape, path: path)
                 }
-                return keyword == "oneOf" && accepted.count != 1 ? nil : accepted.first
+                guard let match = accepted.first, keyword != "oneOf" || accepted.count == 1 else {
+                    throw failure("does not satisfy \(keyword)")
+                }
+                return match
             }
         }
-        if let constant = schema["const"], constant != value { return nil }
-        if case .array(let choices)? = schema["enum"], !choices.contains(value) { return nil }
+        if let constant = schema["const"], constant != value { throw failure("does not match the required value") }
+        if case .array(let choices)? = schema["enum"], !choices.contains(value) { throw failure("is outside the allowed values") }
 
         switch (schema["type"], value) {
         case (.string("object"), .object(let fields)):
@@ -108,37 +128,53 @@ enum AgentResultBuilder {
             var kept: AgentObject = [:]
             for (name, property) in properties {
                 guard let field = fields[name] else { continue }
-                guard case .object(let shape) = property, let safe = project(field, schema: shape) else { return nil }
-                kept[name] = safe
+                guard case .object(let shape) = property else { throw failure("has an invalid schema for \(name)") }
+                kept[name] = try project(field, schema: shape, path: "\(path).\(name)")
             }
             if case .array(let required)? = schema["required"] {
                 for key in required {
-                    guard case .string(let name) = key, kept[name] != nil else { return nil }
+                    guard case .string(let name) = key else { throw failure("has an invalid required field declaration") }
+                    guard kept[name] != nil else { throw failure("is missing required field \(name)") }
                 }
             }
             return .object(kept)
         case (.string("array"), .array(let items)):
-            guard case .object(let shape)? = schema["items"] else { return items.isEmpty ? value : nil }
-            let kept = items.compactMap { project($0, schema: shape) }
-            return kept.count == items.count ? .array(kept) : nil
+            if items.isEmpty { return value }
+            guard case .object(let shape)? = schema["items"] else { throw failure("has no item schema") }
+            var kept: [AgentValue] = []
+            for (index, item) in items.enumerated() {
+                kept.append(try project(item, schema: shape, path: "\(path)[\(index)]"))
+            }
+            return .array(kept)
         case (.string("string"), .string(let string)):
-            if schema["format"] == .string("uuid") { return UUID(uuidString: string).map { .string($0.uuidString) } }
+            if schema["format"] == .string("uuid") {
+                guard let id = UUID(uuidString: string) else { throw failure("is not a UUID") }
+                return .string(id.uuidString)
+            }
             if case .string(let pattern)? = schema["pattern"], string.range(of: pattern, options: .regularExpression) == nil {
-                return nil
+                throw failure("does not match the required pattern")
             }
+            let text: String
             if case .integer(let maximum)? = schema["maxLength"] {
-                return label(string, maximum: min(AgentCatalogue.resultLabelMaximum, Int(clamping: maximum)))
+                text = singleLine(string, maximum: min(AgentCatalogue.resultLabelMaximum, Int(clamping: maximum)))
+            } else {
+                text = string
             }
-            if schema["enum"] != nil || schema["const"] != nil || schema["pattern"] != nil { return value }
-            return label(string)
+            if case .integer(let minimum)? = schema["minLength"], text.unicodeScalars.count < Int(clamping: minimum) {
+                throw failure("is shorter than its minimum length")
+            }
+            return .string(text)
         case (.string("number"), .number(let number)):
-            return number.isFinite && withinNumericBounds(value, schema: schema) ? value : nil
+            guard number.isFinite else { throw failure("is not finite") }
+            guard withinNumericBounds(value, schema: schema) else { throw failure("is outside its numeric bounds") }
+            return value
         case (.string("integer"), .integer), (.string("number"), .integer):
-            return withinNumericBounds(value, schema: schema) ? value : nil
+            guard withinNumericBounds(value, schema: schema) else { throw failure("is outside its numeric bounds") }
+            return value
         case (.string("boolean"), .bool), (.string("null"), .null):
             return value
         default:
-            return nil
+            throw failure("has the wrong type")
         }
     }
 

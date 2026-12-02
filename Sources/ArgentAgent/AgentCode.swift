@@ -7,6 +7,7 @@ public enum AgentCode: String, Codable, Error, Sendable {
     case rollChanged = "roll_changed"
     case bridgeOutdated = "bridge_outdated"
     case appUnreachable = "app_unreachable"
+    case internalError = "internal_error"
     case invalidArguments = "invalid_arguments"
     case outOfRange = "out_of_range"
     case tooLarge = "too_large"

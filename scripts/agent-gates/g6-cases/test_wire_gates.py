@@ -33,6 +33,12 @@ class WireGateTests(unittest.TestCase):
             with self.subTest(identity=malformed), self.assertRaises(gate["GateFailure"]):
                 gate["tool_reply"](reply({}, identity=malformed), gate["MODERN"])
 
+    def test_accepts_fixed_internal_error(self):
+        fields = {"code": "internal_error", "next": "Tell the person Argent encountered a fault."}
+        self.assertEqual(gate["tool_reply"](reply(fields, True), gate["LEGACY"]), (fields, [], "internal_error"))
+        with self.assertRaises(gate["GateFailure"]):
+            gate["tool_reply"](reply(dict(fields, detail="unexpected fault detail"), True), gate["LEGACY"])
+
     def test_progress_requires_a_token_and_finite_numbers(self):
         def receive_progress(params):
             bridge = gate["Bridge"].__new__(gate["Bridge"])
@@ -52,8 +58,10 @@ class WireGateTests(unittest.TestCase):
 
     def test_rejects_unseeded_absolute_paths_in_labels(self):
         gate["scan_result"]({"stock_name": "Before/after"}, [])
-        with self.assertRaises(gate["GateFailure"]):
-            gate["scan_result"]({"stock_name": "/Applications/ArgentFixture/Stock.output"}, [])
+        gate["scan_result"]({"stock_name": "https://example.invalid/stock"}, [])
+        for label in ["/Applications/ArgentFixture/Stock.output", "source:/Users/example/roll.raw"]:
+            with self.subTest(label=label), self.assertRaises(gate["GateFailure"]):
+                gate["scan_result"]({"stock_name": label}, [])
 
     def test_image_base64_is_checked_separately_from_text_paths(self):
         message = reply({"stock_name": "Before/after"})

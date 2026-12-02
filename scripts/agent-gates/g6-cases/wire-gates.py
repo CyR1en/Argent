@@ -74,6 +74,8 @@ def check_schema(value, schema, definitions, path="result"):
         for index, item in enumerate(value):
             check_schema(item, schema["items"], definitions, f"{path}[{index}]")
     if isinstance(value, str):
+        if "minLength" in schema:
+            require(len(value) >= schema["minLength"], f"{path} is shorter than its minimum length")
         if "maxLength" in schema:
             require(len(value) <= schema["maxLength"], f"{path} exceeds its label length")
             require(not any(unicodedata.category(char) in {"Cc", "Cf", "Zl", "Zp"} for char in value),
@@ -195,7 +197,7 @@ class Bridge:
 
 
 TOOL_ERRORS = {
-    "agents_off", "app_unreachable", "bridge_outdated", "waiting_for_person", "not_allowed",
+    "agents_off", "app_unreachable", "internal_error", "bridge_outdated", "waiting_for_person", "not_allowed",
     "no_roll", "roll_changed", "invalid_arguments", "out_of_range", "too_large",
     "unknown_reference", "edit_changed", "not_ready", "timed_out", "source_unavailable",
     "frame_busy", "app_busy", "developing", "no_frame_open", "frame_not_open",
@@ -226,6 +228,7 @@ def check_progress(response):
     if "total" in params:
         total = params["total"]
         require(finite_number(total) and total >= progress, "progress total must be finite and at least progress")
+    return params["progressToken"]
 
 
 def check_tool_error(fields):
@@ -298,7 +301,7 @@ def check_jpeg(image, forbidden, evidence):
 
 FORBIDDEN_KEYS = {"gps", "exif", "iptc", "xmp", "path", "folder", "source_path", "capture_time",
                   "capture_date", "camera_serial", "lens_serial", "camera_name", "lens_name", "recipe"}
-ABSOLUTE_PATH = re.compile(r"""file://|(?<![\w./:-])/+[^\s/'"\\]""", re.IGNORECASE)
+ABSOLUTE_PATH = re.compile(r"""file://|(?:(?<![\w./:-])/+|(?<=:)/)[^\s/'"\\]""", re.IGNORECASE)
 
 
 def scan_result(value, forbidden):
@@ -423,9 +426,7 @@ def g2(args, executable):
                 "name": held["tool"], "arguments": held.get("arguments", {}),
                 "_meta": {"progressToken": call_token(mode)},
             })
-            signal = bridge.receive()
-            require(signal.get("method") == "notifications/progress"
-                    and signal.get("params", {}).get("progressToken") == call_token(mode), "no in-flight call receipt")
+            require(check_progress(bridge.receive()) == call_token(mode), "no in-flight call receipt")
             fixture_driver(args, "disconnect")
             fixture_driver(args, "release", mode)
             fields, _, code = tool_reply(bridge.reply(call_id), LEGACY)
