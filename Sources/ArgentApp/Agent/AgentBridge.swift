@@ -14,7 +14,7 @@ actor AgentBridge: AgentBackend {
     private let socketPath: String
     private let stamp: BuildStamp
     private let startupTimeout: Duration
-    private let launch: @Sendable () async throws -> Void
+    private let launch: @Sendable () async throws -> Bool
     private let knock: @Sendable () -> Void
     private let log: @Sendable (String) -> Void
     private var startup: Task<Void, Never>?
@@ -24,7 +24,7 @@ actor AgentBridge: AgentBackend {
     private var pending: [UUID: Pending] = [:]
 
     init(switchFile: AgentSwitchFile, socketPath: String, stamp: BuildStamp = .current,
-         startupTimeout: Duration = .seconds(20), launch: @escaping @Sendable () async throws -> Void,
+         startupTimeout: Duration = .seconds(20), launch: @escaping @Sendable () async throws -> Bool,
          knock: @escaping @Sendable () -> Void = {}, log: @escaping @Sendable (String) -> Void = { _ in }) {
         self.switchFile = switchFile
         self.socketPath = socketPath
@@ -94,8 +94,7 @@ actor AgentBridge: AgentBackend {
                 channel = try ChannelSocket.connect(to: socketPath)
             } catch ChannelSocketError.system("connect", let code) where code == ENOENT || code == ECONNREFUSED {
                 if !askedToLaunch {
-                    askedToLaunch = true
-                    try await launch()
+                    askedToLaunch = try await launch()
                 }
                 try await clock.sleep(until: min(deadline, clock.now + .milliseconds(50)))
                 continue

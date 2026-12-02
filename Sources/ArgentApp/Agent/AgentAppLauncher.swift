@@ -22,18 +22,21 @@ struct AgentAppLauncher: Sendable {
     }
 
     @MainActor
-    func launchIfNeeded(switchFile: AgentSwitchFile) throws {
+    func launchIfNeeded(switchFile: AgentSwitchFile) throws -> Bool {
         try Task.checkCancellation()
         guard switchFile.isEnabled else { throw AgentCode.agentsOff }
         guard let bundleIdentifier, bundleURL.pathExtension == "app" else { throw AgentCode.appUnreachable }
+        let bridgePID = ProcessInfo.processInfo.processIdentifier
         if NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier).contains(where: {
-            !$0.isTerminated && $0.bundleURL?.resolvingSymlinksInPath() == bundleURL
-        }) { return }
+            $0.processIdentifier != bridgePID && !$0.isTerminated
+                && $0.bundleURL?.resolvingSymlinksInPath() == bundleURL
+        }) { return false }
 
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = false
         configuration.addsToRecentItems = false
         configuration.arguments = []
         NSWorkspace.shared.openApplication(at: bundleURL, configuration: configuration, completionHandler: nil)
+        return true
     }
 }
