@@ -199,19 +199,20 @@ struct BridgeLifecycleTests {
         try host.send("tools/call", id: 1, params: status)
         let peer = try await area.accept(on: app)
         defer { peer.close() }
-        let cancelled = try await receiveCall(on: peer)
+        let cancelled = try await receiveCall(on: peer, waitingFor: "held call 1")
         for id in 2...8 {
             try host.send("tools/call", id: Int64(id), params: status)
-            _ = try await receiveCall(on: peer)
+            _ = try await receiveCall(on: peer, waitingFor: "held call \(id)")
         }
         try host.send("tools/call", id: 9, params: status)
         let full = try await host.receive()
         #expect(full?["id"] == .integer(9))
-        #expect(full?["result"]?["structuredContent"]?["code"] == .string("busy"))
+        try #require(full?["result"]?["structuredContent"]?["code"] == .string("app_busy"))
 
         let serve = Task {
-            try #require(try await peer.receive()?.message == .cancel(id: cancelled.id))
-            let newCall = try await receiveCall(on: peer)
+            let packet = try await receivePacket(on: peer, waitingFor: "cancellation")
+            try #require(packet?.message == .cancel(id: cancelled.id))
+            let newCall = try await receiveCall(on: peer, waitingFor: "replacement call")
             try await peer.send(ChannelPacket(replyTo: newCall.id, result: AgentToolResult()))
         }
         defer { serve.cancel() }
@@ -222,8 +223,8 @@ struct BridgeLifecycleTests {
             try host.send("tools/call", id: id, params: status)
             let answer = try #require(try await host.receive())
             try #require(answer["id"] == .integer(id))
-            if answer["result"]?["structuredContent"]?["code"] != .string("busy") {
-                #expect(answer["result"]?["isError"] == .bool(false))
+            if answer["result"]?["structuredContent"]?["code"] != .string("app_busy") {
+                try #require(answer["result"]?["isError"] == .bool(false))
                 try await serve.value
                 host.closeInput()
                 try await host.server.value
@@ -277,12 +278,25 @@ struct BridgeLifecycleTests {
         await service.stop()
     }
 
-    private func receiveCall(on peer: ChannelConnection) async throws -> AgentCall {
-        guard case .call(let call) = try await peer.receive()?.message else {
-            Issue.record("Expected a tool call on the channel.")
+    private func receiveCall(on peer: ChannelConnection, waitingFor description: String) async throws -> AgentCall {
+        guard case .call(let call) = try await receivePacket(on: peer, waitingFor: description)?.message else {
+            Issue.record("Expected \(description) on the channel.")
             throw POSIXError(.EPROTO)
         }
         return call
+    }
+
+    private func receivePacket(on peer: ChannelConnection, waitingFor description: String) async throws -> ChannelPacket? {
+        try await withThrowingTaskGroup(of: ChannelPacket?.self) { group in
+            group.addTask { try await peer.receive() }
+            group.addTask {
+                try await Task.sleep(for: .seconds(5))
+                Issue.record("Timed out waiting for \(description).")
+                throw POSIXError(.ETIMEDOUT)
+            }
+            defer { group.cancelAll() }
+            return try await group.next() ?? nil
+        }
     }
 
     @Test func revocationEndsTheConnectionAndDropsItsCalls() async throws {
