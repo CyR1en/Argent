@@ -110,6 +110,8 @@ final class AgentUndoHistory {
         let after: AgentUndoValues
     }
 
+    @MainActor
+
     final class Step {
         var change: AgentChange
         let values: Plan
