@@ -24,7 +24,7 @@ export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 scripts/build-slot.zsh swift test --filter EditOrderReplayTests
 ```
 
-`all` runs both sets of bounds and requires each of the ten broken variants to violate its expected
+`all` runs both sets of bounds and requires each of the eleven broken variants to violate its expected
 rule. Save stdout, the exit status, and the wall time. Each correct run prints its bounds and the
 number of distinct states visited. Keep both state counts at or above the floors in
 `scripts/agent-gates/edit-orders/bounds.json`. The whole `all` run has a 300-second budget.
@@ -81,8 +81,9 @@ its original key once the call has ended. Each frame's revision is bounded separ
 - Journal completions may be reordered. A save ticket includes the opening, frame, RAW generation,
   and revision. Reopening waits for the old queue to drain, including retries after a failed write.
   An eligible applied call can reply with `saving` before the writer acknowledges its ticket.
-  Once the writer responds, the reply reports the exact ticket's save state and whether the
-  sidecar was published. Supersession or a replaced RAW yields `applied` with `save_failed` when
+  A reply reports the writer's current outcome for that exact ticket. If a retry succeeds before
+  sending, the reply says `saved` and gives that ticket's publication outcome. A failure reply sent
+  before the retry stands. Supersession or a replaced RAW yields `applied` with `save_failed` when
   the requested revision never reached the journal. Cancellation drops only that call's reply.
 - The model covers a single-frame edit or undo per turn. The Swift cases cover integration with real
   gestures, native Undo and Redo, batch writes, and disk I/O as those implementations land.

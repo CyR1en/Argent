@@ -75,6 +75,7 @@ class State:
     open_group: tuple[Step, ...] | None = None
     history: tuple[tuple[Step, ...], ...] = ()
     pending: tuple[Key, ...] = ()
+    writer_receipts: tuple[Receipt, ...] = ()
 
 
 class Move(NamedTuple):
@@ -105,6 +106,10 @@ def with_connection(state, index, **changes):
 def key_for(state, index):
     frame = state.frames[index]
     return Key(state.opening, index, frame.source, frame.revision)
+
+
+def writer_receipt_for(state, key):
+    return next((receipt for receipt in state.writer_receipts if receipt.key == key), None)
 
 
 def write(state, index, value, *, held):
@@ -248,7 +253,8 @@ def agent_moves(state, bounds, fault):
                 )
             yield from resume(state, bounds, agent, call, fault)
         elif isinstance(call, Applied):
-            finished = with_connection(state, agent, call=End.DONE)
+            remaining = tuple(receipt for receipt in state.writer_receipts if receipt.key != call.key)
+            finished = with_connection(replace(state, writer_receipts=remaining), agent, call=End.DONE)
             if connection.access != "granted" or call.key.opening != state.opening:
                 yield Move("agent drops reply after access ends", call.key.frame, agent), finished
             else:
@@ -302,11 +308,20 @@ def save_moves(state, fault):
             completions = (("saved", True, durable), ("saved", False, durable), ("save_failed", False, state))
         for outcome, published, updated in completions:
             receipt = Receipt(key, outcome, published)
+            # The writer records the exact outcome even if delivery to the call is stale or misrouted.
+            if any(isinstance(connection.call, Applied) and connection.call.key == key
+                   for connection in state.connections):
+                prior = tuple(result for result in state.writer_receipts if result.key != key)
+                updated = replace(updated, writer_receipts=tuple(sorted((*prior, receipt))))
             for agent, connection in enumerate(state.connections):
                 call = connection.call
-                if not isinstance(call, Applied) or call.receipt is not None:
+                if not isinstance(call, Applied):
                     continue
-                matches = key == call.key or (fault == "save_revision" and key.same_source(call.key))
+                if fault == "stale_save_reply" and call.receipt is not None:
+                    continue
+                matches = key == call.key or (
+                    fault == "save_revision" and call.receipt is None and key.same_source(call.key)
+                )
                 if matches:
                     updated = with_connection(updated, agent, call=replace(call, receipt=receipt))
             remaining = state.pending
@@ -378,11 +393,14 @@ def violation(before, move, after):
 
     if move.name == "agent reports save outcome":
         applied = before.connections[move.agent].call
-        receipt = applied.receipt
-        if receipt is not None and receipt.key != applied.key:
+        if applied.key.opening != before.opening or before.connections[move.agent].access != "granted":
+            return "reply_access", "the reply used a grant or opening that ended"
+        reported = applied.receipt
+        if reported is not None and reported.key != applied.key:
             return "save_revision", (
-                f"edit revision {applied.key.revision} received the outcome for revision {receipt.key.revision}"
+                f"edit revision {applied.key.revision} received the outcome for revision {reported.key.revision}"
             )
+        receipt = writer_receipt_for(before, applied.key)
         if receipt is None:
             valid_outcome = move.detail == "saving"
         else:
@@ -394,9 +412,9 @@ def violation(before, move, after):
                 ("source_changed", False, "save_failed"),
             }
         if not valid_outcome:
+            if reported != receipt:
+                return "stale_save_reply", "the reply used an outdated result for its save ticket"
             return "save_publication", "the reply misstated the save outcome or sidecar publication"
-        if applied.key.opening != before.opening or before.connections[move.agent].access != "granted":
-            return "reply_access", "the reply used a grant or opening that ended"
 
     if move.name == "recipe writer completes save":
         if any(old.durable > new.durable for old, new in zip(before.frames, after.frames)):

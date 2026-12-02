@@ -4,11 +4,11 @@ import argparse
 import json
 from pathlib import Path
 
-from model import Applied, Waiting, initial, successors, violation
+from model import Applied, Waiting, initial, successors, violation, writer_receipt_for
 
 
 HERE = Path(__file__).resolve().parent
-VARIANTS = tuple(f"v{number}" for number in range(1, 11))
+VARIANTS = tuple(f"v{number}" for number in range(1, 12))
 
 
 def describe(move):
@@ -41,6 +41,12 @@ def record_coverage(state, move, after, coverage):
     if move.name == "agent reports save outcome" and move.detail == "save_failed":
         outcome = state.connections[move.agent].call.receipt.outcome
         coverage.add(f"agent reports save failure after {outcome}")
+    if move.name == "recipe writer completes save":
+        for receipt in state.writer_receipts:
+            if receipt.outcome == "save_failed":
+                retried = writer_receipt_for(after, receipt.key)
+                if retried is not None and retried.outcome == "saved":
+                    coverage.add("retry saves an applied call's previously failed ticket")
     if move.name == "agent refuses another owner's undo":
         owner = state.history[-1][0].owner
         if owner is not None and owner != move.agent:

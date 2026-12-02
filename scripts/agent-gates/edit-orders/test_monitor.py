@@ -129,3 +129,49 @@ class MonitorTests(TestCase):
         repeat, rejected = take(answered, "agent repeats request after undo by hand", detail="edit_changed")
         self.assertIsNone(violation(answered, repeat, rejected))
         self.assertEqual(rejected, answered)
+
+    def test_reply_after_retry_uses_the_exact_tickets_current_save_state(self):
+        _, failed = take(self.applied_edit(), "recipe writer completes save",
+                         detail="opening 0, RAW generation 0, revision 1: save_failed")
+        self.assertEqual(failed.pending[0].revision, 1)
+        for writer_result, expected_reply in (
+            ("saved, sidecar published", "saved and published"),
+            ("saved", "saved in journal only"),
+        ):
+            with self.subTest(writer_result=writer_result):
+                _, saved = take(failed, "recipe writer completes save",
+                                detail=f"opening 0, RAW generation 0, revision 1: {writer_result}")
+                self.assertFalse(saved.pending)
+                reply, finished = take(saved, "agent reports save outcome")
+                self.assertEqual(reply.detail, expected_reply)
+                self.assertIsNone(violation(saved, reply, finished))
+
+                stale_call = replace(saved.connections[0].call, receipt=failed.connections[0].call.receipt)
+                stale = replace(saved, connections=(replace(saved.connections[0], call=stale_call),))
+                stale_reply = reply._replace(detail="save_failed")
+                self.assertEqual(violation(stale, stale_reply, finished), (
+                    "stale_save_reply", "the reply used an outdated result for its save ticket"
+                ))
+
+    def test_a_failure_reply_sent_before_retry_stays_sent(self):
+        _, failed = take(self.applied_edit(), "recipe writer completes save",
+                         detail="opening 0, RAW generation 0, revision 1: save_failed")
+        reply, finished = take(failed, "agent reports save outcome", detail="save_failed")
+        self.assertIsNone(violation(failed, reply, finished))
+
+        _, saved = take(finished, "recipe writer completes save",
+                        detail="opening 0, RAW generation 0, revision 1: saved, sidecar published")
+        self.assertEqual(saved.frames[0].durable, 1)
+        self.assertFalse(any(move.name == "agent reports save outcome"
+                             for move, _ in successors(saved, BOUNDS, None)))
+
+    def test_a_newer_publication_does_not_change_the_retried_tickets_reply(self):
+        _, failed = take(self.applied_edit(), "recipe writer completes save",
+                         detail="opening 0, RAW generation 0, revision 1: save_failed")
+        _, saved = take(failed, "recipe writer completes save",
+                        detail="opening 0, RAW generation 0, revision 1: saved")
+        _, undone = take(saved, "person undoes top step")
+        _, newer = take(undone, "recipe writer completes save",
+                        detail="opening 0, RAW generation 0, revision 2: saved, sidecar published")
+        reply, finished = take(newer, "agent reports save outcome", detail="saved in journal only")
+        self.assertIsNone(violation(newer, reply, finished))

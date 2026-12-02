@@ -6,7 +6,7 @@
     "revisions": 3,
     "reopens": 1,
     "source_replacements": 1,
-    "minimum_states": 85097,
+    "minimum_states": 81050,
     "required_moves": [
       "agent refuses: cancelled",
       "agent refuses: timed_out",
@@ -27,6 +27,7 @@
       "agent reports save outcome: save_failed",
       "agent reports save failure after superseded",
       "agent reports save failure after source_changed",
+      "retry saves an applied call's previously failed ticket",
       "agent cancels after write: dropped"
     ]
   },
@@ -37,10 +38,11 @@
     "revisions": 2,
     "reopens": 1,
     "source_replacements": 1,
-    "minimum_states": 174547,
+    "minimum_states": 172923,
     "required_moves": [
       "both connections wait on different frames",
       "both connections have applied edits on different frames",
+      "retry saves an applied call's previously failed ticket",
       "agent refuses another connection's undo",
       "one connection loses a race to the other on the same revision"
     ]
