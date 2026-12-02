@@ -20,7 +20,7 @@ HOSTS = ("claude-desktop", "claude-code", "codex")
 REVISIONS = ("2025-06-18", "2025-11-25", "2026-07-28")
 OUTCOMES = ("pass", "fail", "timeout", "skipped")
 HOST_CASES = (
-    ("settings-setup", "list-cost", "picture-limit", "text-limit", "random-word",
+    ("settings-setup", "list-cost", "picture-limit", "text-limit", "model-delivery", "random-word",
      "edit-and-command-z", "cancel", "timeout-retry", "update-reconnect"),
     ("roll-comparison", "preset", "flags-and-undo"),
     ("mask", "approve-develop-on-develop-page"),
@@ -35,6 +35,10 @@ HOST_FIELDS = {
     "picture-limit": ("reply_bytes", "model_image_bytes", "width_px", "height_px"),
     "text-limit": ("reply_text_bytes", "model_text_bytes"),
     "timeout-retry": ("timeout_ms", "delay_ms", "tool_calls"),
+}
+TEXT_DELIVERY_BASELINE = {
+    ("claude-code", "2026-07-28"): "structuredContent",
+    ("codex", "2025-06-18"): "structuredContent",
 }
 COUNTS = ("calls", "replies", "pictures", "request_bytes", "reply_bytes", "picture_bytes")
 
@@ -109,11 +113,21 @@ def check_host(record, host, stage):
     word = cases["random-word"]
     if not text(word.get("word")) or word.get("answer") != word["word"]:
         raise ValueError("random-word requires the word read from the picture")
+    delivery = cases["model-delivery"]
+    text_source = delivery.get("text_source")
+    if text_source not in ("text", "structuredContent", "both"):
+        raise ValueError("model-delivery requires a received text copy for a picture-free result")
+    if delivery.get("picture_received") is not True or delivery.get("picture_text_source") != "text":
+        raise ValueError("model-delivery requires the picture and its JSON text to reach the model")
     retry = cases["timeout-retry"]
     if (type(retry.get("repeated")) is not bool or retry["repeated"] != (retry["tool_calls"] > 1)
             or retry["delay_ms"] <= retry["timeout_ms"]):
         raise ValueError("timeout-retry requires a delay beyond the timeout and a matching call count")
-    return f"{host}: pass, {record['revision']}, timeout repeated={str(retry['repeated']).lower()}"
+    revision = record["revision"]
+    baseline = TEXT_DELIVERY_BASELINE.get((host, revision))
+    drift = f" (changed from {baseline})" if baseline and baseline != text_source else ""
+    return (f"{host}: pass, {record['host_version']}, {revision}, text source={text_source}{drift}, "
+            f"picture received with text, timeout repeated={str(retry['repeated']).lower()}")
 
 
 def check_owner(record, stage):
@@ -176,6 +190,7 @@ def template(args):
     if args.command == "host-template":
         for case, fields in HOST_FIELDS.items():
             cases[case].update(dict.fromkeys(fields))
+        cases["model-delivery"].update(text_source=None, picture_received=None, picture_text_source=None)
         cases["random-word"].update(word="", answer="")
         cases["timeout-retry"]["repeated"] = None
     record["cases"] = cases

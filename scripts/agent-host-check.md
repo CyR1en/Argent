@@ -19,6 +19,7 @@ Set up the bridge using the instructions in **Settings › Agents**. Record the 
 | `list-cost` | `tools_json_bytes` for the compact UTF-8 `tools` array from `tools/list` and `host_tools_json_bytes` for the advertised Argent definitions as delivered to the model. Record any token count the host reports and whether it forwards `instructions` in the evidence. |
 | `picture-limit` | Try several sizes, starting with a 1024 px long side. Record sizes tried, accepted, resized, or dropped. For the largest usable result, enter the total encoded MCP `reply_bytes`, decoded `model_image_bytes`, and the delivered `width_px` and `height_px`. Record whether the provider accepts the delivered result when the trial uses one. |
 | `text-limit` | Increase synthetic result text until the host clips it, writes it to a file, or refuses it. Use ASCII test text with start and end markers to check completeness. Enter the largest whole text at `reply_text_bytes` and `model_text_bytes`. Count the text copy and the serialized structured copy if the model receives both. Record the first size that failed and how it failed. |
+| `model-delivery` | Inspect the model request for a picture-free result and a picture result at the negotiated revision. Under `text_source`, record `text`, `structuredContent`, `both`, or `none` for the picture-free result. For the picture result, record `picture_received` as `true` or `false` and `picture_text_source` as `text` or `none`. Keep both wire replies and model requests as evidence. |
 | `random-word` | Draw a new random word on a synthetic picture. Send it as an image result and ask the model to read it. Put the word in `word` and the model's transcription in `answer`. Keep the word out of the prompt, labels, and text results. For a stand-in, read the pixels delivered by the host and record the transcription and delivered image dimensions. |
 | `edit-and-command-z` | Take a reference from `status`, edit the open frame, and record the changed value. Press Command-Z in Argent and read the restored value. |
 | `cancel` | Cancel a held call and record the cancellation and the outcome of a subsequent call on that connection. |
@@ -35,6 +36,25 @@ Set each case's `status` to `pass`, `fail`, `timeout`, or `skipped` and fill in 
 scripts/agent-gates.zsh g7 "$EVIDENCE" --host "$HOST"
 scripts/agent-gates.zsh g7 "$EVIDENCE"
 ```
+
+## Check what reaches the model
+
+Use separate synthetic markers in the two copies of a picture-free probe to identify which copy the host forwards. In actual Argent results, the two copies contain the same data. A result with a picture carries the JSON in a text block. For that case, look for the image and its JSON in the request sent to the model. A host log showing that it received the MCP reply is a separate observation.
+
+These loopback runs on 2026-12-01 are the first G7 delivery observations. The image-only and text-only controls show what the hosts forwarded when the fixture varied the reply shape.
+
+| Host version | MCP revision | Synthetic reply | What reached the model | Picture received | Evidence log |
+| --- | --- | --- | --- | --- | --- |
+| Claude Code 2.1.333 | `2026-07-28` | JPEG and both JSON copies | Image and a JSON text block | Yes | `glyph-claude.log` |
+| Codex 0.172.0 | `2025-06-18` | JPEG and both JSON copies | Wall-time string | No | `codex-jpg-structured-field.log` |
+| Codex 0.172.0 | `2025-06-18` | JPEG and JSON text | Image and the text block | Yes | `codex-jpg-no-structured.log` |
+| Codex 0.172.0 | `2025-06-18` | PNG image only | Image | Yes | `codex-png-image-only.log` |
+| Codex 0.172.0 | `2025-06-18` | Text block and structured object | Structured JSON as text after the wall-time prefix | No image sent | `codex-text-structured.log` |
+| Codex 0.172.0 | `2025-06-18` | Text block only | Text block and a separate wall-time item | No image sent | `codex-text-only.log` |
+| Claude Code 2.1.333 | `2026-07-28` | Text block and structured object | Structured JSON as text | No image sent | `claude-text-structured.log` |
+| OpenCode 2.3.2 | `2025-11-25` | Text block and structured object | Text block | No image sent | `opencode-text-structured.log` |
+
+Repeat both probes when changing a host version. G7 logs the host version and revision and flags changes from the observed Codex and Claude Code text sources. A picture-free result needs to deliver its data in at least one copy. A picture result needs to deliver the picture and its JSON text.
 
 ## Run the fixture tasks
 
