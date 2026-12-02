@@ -80,18 +80,21 @@ extension AgentEditTransaction {
         return frame
     }
 
+    func requireRestoredRoll() throws(AgentCode) {
+        guard !context.model.isRestoringManual else { throw .notReady }
+    }
+
     func waitForOpenFrame(_ reference: AgentFrameReference) async throws -> Frame {
         let clock = ContinuousClock()
         while clock.now < context.deadline {
             try Task.checkCancellation()
             try context.checkAccess(.edits)
+            try requireRestoredRoll()
             let frame = try openFrame(reference)
-            if !context.model.isRestoringManual {
-                let model = context.model
-                if idleUndoManager != nil, model.canAdjust(frame) { return frame }
-                if model.manualPreparationErrors[frame.url] != nil { throw AgentCode.sourceUnavailable }
-                if model.adjustmentIssue(for: frame) != nil { throw AgentCode.notReady }
-            }
+            let model = context.model
+            if idleUndoManager != nil, model.canAdjust(frame) { return frame }
+            if model.manualPreparationErrors[frame.url] != nil { throw AgentCode.sourceUnavailable }
+            if model.adjustmentIssue(for: frame) != nil { throw AgentCode.notReady }
             try await clock.sleep(until: min(context.deadline, clock.now + .milliseconds(25)))
         }
         throw AgentCode.timedOut
@@ -107,6 +110,7 @@ extension AgentEditTransaction {
     func withUndoGroup<Output>(_ write: () -> Output) throws -> Output {
         try Task.checkCancellation()
         guard ContinuousClock.now < context.deadline else { throw AgentCode.timedOut }
+        try requireRestoredRoll()
         guard let manager = idleUndoManager else { throw AgentCode.appBusy }
         let groupsByEvent = manager.groupsByEvent
         manager.groupsByEvent = false

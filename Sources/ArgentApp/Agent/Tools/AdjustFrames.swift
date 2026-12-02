@@ -43,7 +43,7 @@ extension AgentToolHandler {
         }, prepare: {
             try await transaction.waitForOpenFrame(request.reference)
         }, commit: { frame in
-            guard !model.isRestoringManual, model.canAdjust(frame) else { throw AgentCode.notReady }
+            guard model.canAdjust(frame) else { throw AgentCode.notReady }
             let before = model.manualAdjustments(for: frame)
             let after = try request.applying(to: before)
             guard before != after else { return request.result(values: before, reference: request.reference, step: nil) }

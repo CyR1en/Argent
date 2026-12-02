@@ -82,16 +82,40 @@ struct AgentEditTransactionTests {
         fixture.model.endLightAdjusting(for: fixture.frame)
     }
 
-    @Test func aRestoringRollCanReachTheDeadlineWithoutWriting() async throws {
+    @Test func restoringRollRejectsTheWriteUntilRestoreEnds() async throws {
         let fixture = try await OpenFrameEditFixture.open()
         defer { fixture.remove() }
-        fixture.model.isRestoringManual = true
-        let context = try fixture.context(deadline: .milliseconds(80))
-        await #expect(throws: AgentCode.timedOut) {
-            try await fixture.adjust(light: ["exposure": .integer(1)], context: context)
+        let model = fixture.model, frame = fixture.frame
+        let count = model.agentEdits.changeCount(for: frame.url)
+        let reference = try fixture.reference()
+        let request = AgentCall(tool: "adjust_frames", arguments: [
+            "reference": reference.value, "light": .object(["exposure": .integer(1)]),
+        ])
+
+        let release = AsyncStream<Void>.makeStream()
+        defer { release.continuation.finish() }
+        model.isRestoringManual = true
+        let restore = Task {
+            for await _ in release.stream {}
+            model.isRestoringManual = false
+            model.manualRestoreTask = nil
         }
-        fixture.model.isRestoringManual = false
+        model.manualRestoreTask = restore
+
+        let refused = try await AgentToolHandler.adjustFrames.run(request, fixture.context())
+        #expect(refused.code == .notReady)
         expectUnwritten(fixture)
+        #expect(model.agentEdits.changeCount(for: frame.url) == count)
+        #expect(try fixture.reference() == reference)
+
+        release.continuation.finish()
+        await restore.value
+        let applied = try await AgentToolHandler.adjustFrames.run(request, fixture.context())
+        #expect(applied.code == nil)
+        #expect(applied.fields["outcome"] == .string("applied"))
+        #expect(model.manualAdjustments(for: frame).exposureEV == 1)
+        #expect(model.agentEdits.changeCount(for: frame.url) == count + 1)
+        await model.manualSaveTasks[frame.url]?.value
     }
 
     @Test func opensItsOwnUndoGroupAfterThePersonsGroupCloses() async throws {

@@ -23,7 +23,7 @@ required = {
     "aLockedSidecarAndAFailedJournalHaveDifferentOutcomes",
     "opensItsOwnUndoGroupAfterThePersonsGroupCloses",
     "doesNotEndTheHeldSlider",
-    "aRestoringRollCanReachTheDeadlineWithoutWriting",
+    "restoringRollRejectsTheWriteUntilRestoreEnds",
     "cancellationAfterApplicationLeavesTheExactSaveQueued",
     "realHandlerRechecksAWaitingOpenFrame",
     "undoLeavesEarlierWriteArgumentsStale",

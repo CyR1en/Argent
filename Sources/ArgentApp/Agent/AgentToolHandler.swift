@@ -119,5 +119,6 @@ struct AgentEditTransaction {
         try Task.checkCancellation()
         guard ContinuousClock.now < context.deadline else { throw AgentCode.timedOut }
         try context.checkAccess(.edits)
+        try requireRestoredRoll()
     }
 }
