@@ -375,8 +375,12 @@ public final class FilmRenderer {
         var common: PooledTexture?, castGuide: PooledTexture?
         var finished = output
         if let cast = settings.localPrintCast {
-            let pass = try localPrintCastPass ?? LocalPrintCastPass(gpu: gpu)
-            localPrintCastPass = pass
+            let pass = try toneLock.withLock {
+                if let localPrintCastPass { return localPrintCastPass }
+                let pass = try LocalPrintCastPass(gpu: gpu)
+                localPrintCastPass = pass
+                return pass
+            }
             let alternate = try gpu.texturePool.acquire(width: frame.width, height: frame.height)
             common = alternate
             var commonSettings = settings

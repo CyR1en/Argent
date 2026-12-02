@@ -113,6 +113,18 @@ import Testing
         #expect(SceneRepeat.verify(image, headsA: [], image, headsB: [], registration: weak, cameraShift: 0).match == nil)
     }
 
+    @Test func verifiedBackdropWithoutSurfaceSamplesKeepsMatchAndWithholdsColor() {
+        let image = SceneColorRaster(width: 160, height: 120, pixels: Array(repeating: 0.2, count: 160 * 120 * 4))
+        var evidence = SceneColorRegistration.assess([], mutual: 23, geometric: 18, exposure: 0,
+                                                     personPresent: false, maskKnown: true)
+        evidence.setting = .init(anchors: 8, inliers: 7, comparableTiles: 16, matchingTiles: 12, span: 0.44, cells: 8)
+
+        let check = SceneRepeat.verify(image, headsA: [], image, headsB: [], registration: evidence, cameraShift: 0)
+        #expect(check.match == .registeredSurfaces)
+        #expect(!check.reframed)
+        #expect(check.colorVeto == .insufficientLocalLight)
+    }
+
     @Test func twoDetectedPeopleCanShareARegisteredSetting() {
         let image = SceneColorRaster(width: 160, height: 120, pixels: Array(repeating: 0.2, count: 160 * 120 * 4))
         let heads = [50 as Float, 110].map {

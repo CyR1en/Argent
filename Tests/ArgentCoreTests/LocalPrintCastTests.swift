@@ -120,6 +120,33 @@ struct LocalPrintCastTests {
         #expect(simd_length(pixels[size / 2] - desired) < 0.0006)
     }
 
+    @Test func concurrentCorrectedPreviewsMatchASerialRender() async throws {
+        let gpu = try GPU()
+        let stock = ToyStock.make()
+        let input = try gpu.texturePool.acquire(width: 96, height: 64)
+        write(Array(repeating: midtone, count: 96 * 64), to: input.texture)
+        // Preview renders share a stock renderer and only read the source frame.
+        nonisolated(unsafe) let frame = LinearFrame(image: input, decoderVersion: "synthetic", scale: 1)
+        nonisolated(unsafe) let shared = try FilmRenderer(gpu: gpu, stock: stock)
+        let serial = try FilmRenderer(gpu: gpu, stock: stock)
+        var settings = DevelopSettings()
+        settings.localPrintCast = LocalPrintCast(paperStops: RGB(0.125, -0.055, 0.02))
+        let corrected = settings
+        let expected = read(try serial.render(frame, settings: corrected).image.texture)
+        #expect(expected != read(try serial.render(frame, settings: DevelopSettings()).image.texture))
+
+        try await withThrowingTaskGroup(of: [RGB].self) { group in
+            for _ in 0..<8 {
+                group.addTask {
+                    self.read(try shared.render(frame, settings: corrected).image.texture)
+                }
+            }
+            for try await pixels in group {
+                #expect(pixels == expected)
+            }
+        }
+    }
+
     @Test func commonInputMatchesExplicitExposureAndKeepsPreviewSource() throws {
         let gpu = try GPU()
         let renderer = try FilmRenderer(gpu: gpu, stock: ToyStock.make())
