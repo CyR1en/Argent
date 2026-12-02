@@ -92,6 +92,9 @@ struct AgentMaskTests {
         #expect(try fixture.record(from: added)["state"] == .string("pending"))
         #expect(fixture.model.maskEditor.selection == nil)
         #expect(try await fixture.readState() == .string("pending"))
+        let overlay = try await fixture.call(.viewFrame, ["reference": try fixture.reference().value,
+                                                          "overlay_mask_id": .string(id.uuidString)])
+        #expect(overlay.code == .maskPending && overlay.pictures.isEmpty)
         try await fixture.waitUntil { engine.started }
         engine.release()
         await fixture.fill(id)?.value

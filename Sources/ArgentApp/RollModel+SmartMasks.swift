@@ -258,11 +258,17 @@ extension RollModel {
         if let old = smartMasks.run(key)?.ticket { queue.cancel(old) }
         if update { queue.forget(frame.url) }
         let source = SourceStamp.of(frame.url)
+        let agentPlaced = !update && agentMaskJobs.placed.contains(key.mask)
+        if agentPlaced, manualReadySources[frame.url].map({ $0.sha256 == sha && $0.source == source }) != true {
+            smartMasks.setRun(.init(kind: kind, state: .failed("The RAW changed before it could be looked at.", update: false),
+                                        ticket: nil, source: source), for: key)
+            return
+        }
         smartMasks.setRun(.init(kind: kind, state: .working(.queued, update: update), ticket: nil, source: source), for: key)
-        let smart = smartMasks, id = UUID()
+        let smart = smartMasks, fillID = UUID()
         let asked = queue.ask(kind, on: frame, sourceSHA256: sha, lens: lensSettings(for: frame)) { stage in
             Task { @MainActor in
-                guard smart.fills[key]?.id == id else { return }
+                guard smart.fills[key]?.id == fillID else { return }
                 smart.setStage(stage, for: key)
             }
         }
@@ -271,11 +277,10 @@ extension RollModel {
         smartMasks.setRun(run, for: key)
         smartMasks.fills[key]?.task.cancel()
         let generation = manualGeneration, frameCount = roll?.frames.count
-        let agentPlaced = !update && agentMaskJobs.placed.contains(key.mask)
-        smartMasks.fills[key] = (id, Task { [weak self] in
+        smartMasks.fills[key] = (fillID, Task { [weak self] in
             let outcome = await asked.outcome.value
             guard let self else { return }
-            defer { if self.smartMasks.fills[key]?.id == id { self.smartMasks.fills[key] = nil } }
+            defer { if self.smartMasks.fills[key]?.id == fillID { self.smartMasks.fills[key] = nil } }
             func matchingFrame() -> Frame? {
                 guard !Task.isCancelled, self.smartMasks.run(key)?.ticket == asked.ticket else { return nil }
                 guard self.manualGeneration == generation, self.roll?.frames.count == frameCount,
