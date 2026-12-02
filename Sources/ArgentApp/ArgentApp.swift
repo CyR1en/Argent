@@ -391,20 +391,20 @@ struct ArgentCommands: Commands {
             Divider()
             // The number keys switch built-in stocks, in library order. With the brush in hand they are
             // Flow's (Mask > Flow), and these stand aside; a key that beats the menu's refresh still does what the live tool says.
-            ForEach(model.stockNames.indices, id: \.self) { index in
-                let digit = model.stockDigit(for: index)
-                Toggle(model.stockNames[index], isOn: Binding(get: { model.shownStockIndex == index }, set: { isOn in
+            ForEach(model.installedStocks, id: \.id) { stock in
+                let digit = model.installedStockIndex(for: stock.id).flatMap { model.stockDigit(for: $0) }
+                Toggle(stock.displayName, isOn: Binding(get: { model.shownStock?.id == stock.id }, set: { isOn in
                     guard !model.isSheetShown else { return }
                     if model.maskEditor.tool == .brush {
                         if let digit { model.digitPressed(digit) }
-                    } else if isOn {
+                    } else if isOn, let index = model.installedStockIndex(for: stock.id) {
                         model.selectStock(index)
                     }
                 }))
                     .keyboardShortcut(digit.flatMap { StockChooserButton.key(for: $0 - 1) })
                     .disabled(!state.actsOnRoll || state.armedMaskTool == .brush)
                     // The film it models, as on the stock panel's tile.
-                    .help(model.stockAfterLines[index] ?? "")
+                    .help(stock.afterLine ?? "")
             }
         }
         CommandMenu("Roll") {
@@ -593,5 +593,11 @@ struct ArgentCommands: Commands {
                 .disabled(state.isShowingOnboarding)
             Divider()
         }
+    }
+}
+
+extension RollModel {
+    func installedStockIndex(for id: String) -> Int? {
+        installedStocks.firstIndex { $0.id == id }
     }
 }
