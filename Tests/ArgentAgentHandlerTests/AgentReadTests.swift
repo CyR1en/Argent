@@ -18,6 +18,7 @@ struct AgentReadTests {
             raw[aperture.lowerBound] = 0
             try raw.write(to: last)
             await model.open(fixture.roll)
+            await model.manualRestoreTask?.value
             let frame = try #require(model.roll?.frames.first)
             model.setFlag(true, for: frame)
             model.flagFilter = .flagged
@@ -71,6 +72,7 @@ struct AgentReadTests {
             #expect(AgentCatalogue.tools(at: .one).allSatisfy { !readToolNames.contains($0.name) })
 
             await model.open(fixture.roll)
+            await model.manualRestoreTask?.value
             let newConnection = try await allow(service)
             let old = try #require(firstCursor)
             let stale = await service.dispatch(AgentCall(tool: "list_frames", arguments: ["cursor": old]),
@@ -306,6 +308,70 @@ struct AgentReadTests {
                 #expect(old["revision"] != new["revision"])
                 _ = try model.presetStore.save(missing)
             }
+        }
+    }
+
+    @Test func readsSavedFrameStateOnlyAfterRestore() async throws {
+        try await withSession { fixture, model, service in
+            model.measureFrame = { _ in .stopped }
+            await model.open(fixture.roll)
+            await model.manualRestoreTask?.value
+            let roll = try #require(model.roll)
+            let frame = try #require(roll.frames.first)
+            let stock = try #require(model.stock(for: frame))
+            let raw = try SourceDigests.shared.digest(of: frame.url)
+            let baseline = AutomaticBaseline.original(sourceSHA256: raw.sha256, stockID: stock.id,
+                stockDigest: stock.digest, controls: model.controls(for: frame),
+                baseRender: Recipe.Render(settings: DevelopSettings(), grain: .off))
+            model.manualEdits[frame.url] = ManualEdit(adjustments: try ManualAdjustments(exposureEV: 1.25), baseline: baseline)
+            model.saveManualFrame(frame)
+            try await model.flushManualSaves()
+            let preset = UserPreset(name: "Fixture light", includedParts: [.light])
+            try model.presetStore.save(preset)
+
+            // Hold restoration before loading the saved recipes so the fixture cannot finish between calls.
+            model.clearManualSession()
+            model.isRestoringManual = true
+            let release = AsyncStream<Void>.makeStream()
+            let restore = Task {
+                for await _ in release.stream {
+                    model.restoreManualSession(roll)
+                    await model.manualRestoreTask?.value
+                }
+            }
+            model.manualRestoreTask = restore
+            defer {
+                release.continuation.finish()
+                model.isRestoringManual = false
+            }
+            let connection = try await allow(service)
+            let reference = try #require(service.state.references.reference(for: frame, in: model))
+            let status = await service.dispatch(AgentCall(tool: "status"), from: connection, stage: .two)
+            #expect(status?.fields["busy"] == .string("restoring"))
+            let earlyList = try #require(await service.dispatch(AgentCall(tool: "list_frames"), from: connection, stage: .two))
+            #expect(earlyList.code == .notReady)
+            let get = AgentCall(tool: "get_frame", arguments: ["frame": reference.value])
+            let earlyGet = try #require(await service.dispatch(get, from: connection, stage: .two))
+            #expect(earlyGet.code == .notReady)
+            let stocks = try await read("list_stocks", service: service, connection: connection)
+            #expect(try objects(stocks["stocks"]).contains { $0["id"] == .string(stock.id) })
+            let presets = try await read("list_presets", service: service, connection: connection)
+            #expect(try objects(presets["presets"]).map { $0["name"] } == [.string(preset.name)])
+
+            release.continuation.yield(())
+            release.continuation.finish()
+            await restore.value
+            let settled = try await read("list_frames", service: service, connection: connection)
+            let settledRow = try #require(objects(settled["frames"]).first)
+            let settledReference = try AgentFrameReference(#require(settledRow["reference"]))
+            #expect(settledReference.openingID == reference.openingID)
+            #expect(settledReference.frameID == reference.frameID)
+            #expect(settledRow["edited"] == .bool(true))
+            let fields = try await read(get.tool, get.arguments, service: service, connection: connection)
+            #expect(try agentTestObject(fields["light"])["exposure"] == .number(1.25))
+            let startingPoint = try agentTestObject(fields["starting_point"])
+            #expect(startingPoint["kind"] == .string("original"))
+            #expect(startingPoint["pinned"] == .bool(true))
         }
     }
 
