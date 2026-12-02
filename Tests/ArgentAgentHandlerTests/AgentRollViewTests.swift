@@ -68,6 +68,7 @@ struct AgentRollViewTests {
         let references = try tiles.map { try AgentFrameReference(#require($0["reference"])) }
         #expect(Set(references.map(\.frameID)).count == 2)
         #expect(Set(try tiles.map { try agentTestString($0["id"]) }).count == 2)
+        #expect(tiles.map { $0["name"] } == [.string("DSC00001"), .string("DSC00001")])
         #expect(tiles.allSatisfy { $0["picture"] == .string("neutral") })
         let tile = try Self.grayPicture(side: 256, shade: 0.4)
         let measurement = try #require(FrameMeasurements.measure(tile))
@@ -88,6 +89,17 @@ struct AgentRollViewTests {
         let mapped = try photoMap(partial, key: "tiles")
         #expect(mapped[0]["reference"] == tiles[0]["reference"] && mapped[0]["issue"] == .string("preview_unavailable"))
         #expect(mapped[0]["measurements"] == .null && mapped[1]["measurements"] == numbers)
+    }
+
+    @Test func trimsFileNamesAndKeepsThemOnOneLine() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.remove() }
+        let prefix = String(repeating: "a", count: 10)
+        let name = prefix + "\n" + String(repeating: "b", count: 289)
+        let url = fixture.frames[0].url.deletingLastPathComponent().appendingPathComponent(name + ".ARW")
+        let synthetic = Frame(id: 0, url: url, info: fixture.frames[0].info)
+        let tile = AgentRollView.Target(frame: synthetic, look: .contact, title: "")
+        #expect(tile.fileName == .string(prefix + " " + String(repeating: "b", count: 109)))
     }
 
     @Test func comparesThreeStockTrialsAtOneScaleWithoutAnEditOrAnUndo() async throws {
@@ -133,6 +145,7 @@ struct AgentRollViewTests {
         let panels = try photoMap(result, key: "panels")
         #expect(renderOrder == stocks.map(\.index))
         #expect(panels.map { $0["id"] } == [.string("A"), .string("B"), .string("C")])
+        #expect(panels.allSatisfy { $0["name"] == .string(frame.name) })
         #expect(panels.map { $0["stock"] } == stocks.map { $0.value })
         #expect(panels.allSatisfy { $0["pixel_size"] == panels[0]["pixel_size"] })
         #expect(model.manualEdits[frame.url] == edit && model.manualRecipes == recipes)
@@ -289,6 +302,60 @@ struct AgentRollViewTests {
         #expect(current.revision != nil && current.revision != old.revision)
     }
 
+    @Test(arguments: ["view_roll", "compare_frames"])
+    func returnsCompletedPicturesBeforeTheDeadlineAndFinishesOnRetry(_ tool: String) async throws {
+        let count = tool == "view_roll" ? 48 : 3
+        let fixture = try await Fixture(count: count)
+        defer { fixture.remove() }
+        let arguments: AgentObject = tool == "view_roll" ? ["page_size": .integer(Int64(count))] : [
+            "reference": try fixture.reference(fixture.frames[1]).value, "mode": .string("neighbours"),
+        ]
+        let mapKey = tool == "view_roll" ? "tiles" : "panels"
+        let unready = try await fixture.run(tool, arguments, budget: .seconds(2)) { _, request in
+            try await Task.sleep(for: .seconds(3))
+            return try fixture.render(request)
+        }
+        #expect(unready.code == .timedOut && unready.pictures.isEmpty)
+
+        var slow = true
+        let render: AgentFrameLook.Render = { _, request in
+            if slow && request.frame != fixture.frames[0] { try await Task.sleep(for: .seconds(3)) }
+            return try fixture.render(request, shade: slow ? 0.25 : 0.75)
+        }
+        let began = ContinuousClock.now
+        let first = try await fixture.run(tool, arguments, budget: .seconds(2), reuse: true, render: render)
+        #expect(ContinuousClock.now - began < .seconds(2))
+        let parts = try photoMap(first, key: mapKey)
+        #expect(parts.count == count && first.fields["pending"] == .integer(Int64(count - 1)))
+        #expect(first.fields["next"] != nil)
+        #expect(parts[0]["picture"] == .string("edited"))
+        #expect(parts.dropFirst().allSatisfy {
+            $0["picture"] == .null && $0["measurements"] == .null && $0["issue"] == .string("not_ready")
+        })
+
+        slow = false
+        let repeatReply = try await fixture.run(tool, arguments, reuse: true, render: render)
+        let finished = try photoMap(repeatReply, key: mapKey)
+        #expect(repeatReply.fields["pending"] == .integer(0) && repeatReply.fields["next"] == nil)
+        #expect(finished.allSatisfy { $0["picture"] == .string("edited") })
+        #expect(finished[0]["measurements"] == parts[0]["measurements"])
+        #expect(finished[1]["measurements"] != parts[0]["measurements"])
+
+        let changed = fixture.frames[0]
+        fixture.model.manualEdits[changed.url] = try agentTestEdit(SourceDigests.read(changed.url).sha256, exposure: 2)
+        let afterEdit = try await fixture.run(tool, arguments, reuse: true) { _, request in
+            try fixture.render(request, shade: 0.5)
+        }
+        let updated = try photoMap(afterEdit, key: mapKey)
+        #expect(updated[0]["reference"] != finished[0]["reference"])
+        #expect(updated[0]["measurements"] != finished[0]["measurements"])
+        #expect(updated[1]["measurements"] == finished[1]["measurements"])
+
+        fixture.previews = false
+        let refused = try await fixture.run(tool, arguments, reuse: true, render: render)
+        #expect(refused.code == .previewsNotAllowed && refused.pictures.isEmpty)
+    }
+
     @Test func reportsASupersededEditAndRefusesUncachedDevelopAndOversizedReplies() async throws {
         let fixture = try await Fixture()
         defer { fixture.remove() }
@@ -326,7 +393,19 @@ struct AgentRollViewTests {
         try #require(try SourceDigests.read(Self.cc0).sha256 == "cbbd0930c7d8706dff84c68a2004454266e6fd0d8354f5f76a106b5d776e0223")
         let fixture = try await Fixture(count: 12, extraStocks: true, raw: Self.cc0)
         defer { fixture.remove() }
-        let roll = try await fixture.run("view_roll", render: AgentFrameLook.render)
+        var work: [[OffWindowPreviews.Work]] = [[], []]
+        var pass = 0
+        let watch: AgentFrameLook.Render = { films, request in
+            let picture = try await AgentFrameLook.render(films, request)
+            work[pass].append(picture.retained?.work ?? [])
+            return picture
+        }
+        let roll = try await fixture.run("view_roll", reuse: true, render: watch)
+        pass = 1
+        let repeated = try await fixture.run("view_roll", reuse: true, render: watch)
+        print("Off-window work, cold/repeat: \(work.map { $0.map(\.rawValue) })")
+        #expect(repeated.fields == roll.fields && repeated.pictures == roll.pictures)
+        #expect(work[1].isEmpty)
         let tiles = try photoMap(roll, key: "tiles")
         #expect(tiles.count == 12)
         #expect(tiles.allSatisfy { $0["picture"] == .string("edited") && $0["measurements"] != .null })
@@ -397,6 +476,7 @@ struct AgentRollViewTests {
         let model: RollModel
         let frames: [Frame]
         let state = AgentState()
+        let tiles = AgentRollView.TileCache()
         var previews = true
         var release: AgentReplyRelease?
 
@@ -456,17 +536,18 @@ struct AgentRollViewTests {
         }
 
         func run(_ name: String, _ arguments: AgentObject = [:], limits: AgentFrameView.Limits = .init(),
+                 budget: Duration = .seconds(20), reuse: Bool = false,
                  render: AgentFrameLook.Render? = nil) async throws -> AgentToolResult {
             if let refusal = AgentCatalogue.rollViewInputError(arguments, tool: name) { return refusal }
             let opening = try #require(state.references.synchronize(with: model))
             let context = AgentToolContext(model: model, state: state, connectionID: UUID(), openingID: opening, stage: .two,
-                                           deadline: ContinuousClock.now.advanced(by: .seconds(20)),
+                                           deadline: ContinuousClock.now.advanced(by: budget),
                                            checkAccess: { [weak self] _ throws(AgentCode) in
                                                if self?.previews != true { throw .previewsNotAllowed }
                                            }, reportProgress: { _, _ in }, setReplyRelease: { [weak self] in self?.release = $0 })
             let render = render ?? { _, request in try self.render(request) }
-            let handler = name == "view_roll" ? AgentRollView.handler(limits: limits, render: render)
-                : AgentFrameComparison.handler(limits: limits, render: render)
+            let handler = name == "view_roll" ? AgentRollView.handler(limits: limits, cache: reuse ? tiles : nil, render: render)
+                : AgentFrameComparison.handler(limits: limits, cache: reuse ? tiles : nil, render: render)
             let result: AgentToolResult
             do {
                 result = try await handler.run(AgentCall(tool: name, arguments: arguments), context)

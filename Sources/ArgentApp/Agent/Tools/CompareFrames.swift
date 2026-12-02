@@ -3,12 +3,13 @@ import ArgentRoll
 import Foundation
 
 extension AgentToolHandler {
-    static let compareFrames = AgentFrameComparison.handler(limits: .live)
+    static let compareFrames = AgentFrameComparison.handler(limits: .live, cache: AgentRollView.cache)
 }
 
 @MainActor
 enum AgentFrameComparison {
     static func handler(limits: AgentFrameView.Limits = .init(),
+                        cache: AgentRollView.TileCache? = nil,
                         render: @escaping AgentFrameLook.Render = AgentFrameLook.render) -> AgentToolHandler {
         AgentToolHandler("compare_frames") { call, context in
             if let error = AgentCatalogue.rollViewInputError(call.arguments, tool: call.tool) { return error }
@@ -61,7 +62,7 @@ enum AgentFrameComparison {
                 }
             }
             return try await AgentRollView.reply(targets, kind: .comparison, fields: ["mode": .string(mode.rawValue)],
-                                                 context: context, limits: limits, render: render)
+                                                 context: context, limits: limits, cache: cache, render: render)
         }
     }
 

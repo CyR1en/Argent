@@ -4,12 +4,13 @@ import ArgentRoll
 import Foundation
 
 extension AgentToolHandler {
-    static let viewRoll = AgentRollView.handler(limits: .live)
+    static let viewRoll = AgentRollView.handler(limits: .live, cache: AgentRollView.cache)
 }
 
 @MainActor
 enum AgentRollView {
     static func handler(limits: AgentFrameView.Limits = .init(),
+                        cache: TileCache? = nil,
                         render: @escaping AgentFrameLook.Render = AgentFrameLook.render) -> AgentToolHandler {
         AgentToolHandler("view_roll") { call, context in
             if let error = AgentCatalogue.rollViewInputError(call.arguments, tool: call.tool) { return error }
@@ -34,7 +35,7 @@ enum AgentRollView {
             guard !tiles.isEmpty else { throw AgentCode.notReady }
             let next = end < roll.frames.count ? AgentRollCursor.value(opening: context.openingID, start: end) : .null
             return try await reply(tiles, kind: .sheet, fields: ["next_cursor": next], context: context,
-                                   limits: limits, render: render)
+                                   limits: limits, cache: cache, render: render)
         }
     }
 
@@ -80,7 +81,59 @@ enum AgentRollView {
         let frame: Frame
         let look: Look
         let title: String
+
+        var fileName: AgentValue { AgentResultBuilder.label(frame.name) }
     }
+
+    fileprivate struct RenderKey: Hashable {
+        enum Look: Hashable {
+            case film(Int, DevelopSettings)
+            case neutral(LensSettings)
+        }
+
+        let frame: UUID
+        let revision: String
+        let pixels: Int
+        let look: Look
+    }
+
+    @MainActor final class TileCache {
+        private weak var films: FilmPreviews?
+        private var opening: UUID?
+        private var stockVersion: Int?
+        private var tiles: [RenderKey: AgentSheetComposer.Tile] = [:]
+        private var recentlyUsed: [RenderKey] = []
+
+        fileprivate func use(_ films: FilmPreviews, opening: UUID, stockVersion: Int) {
+            guard self.films !== films || self.opening != opening || self.stockVersion != stockVersion else { return }
+            self.films = films
+            self.opening = opening
+            self.stockVersion = stockVersion
+            tiles.removeAll()
+            recentlyUsed.removeAll()
+        }
+
+        fileprivate func tile(for key: RenderKey) -> AgentSheetComposer.Tile? {
+            guard let tile = tiles[key] else { return nil }
+            recentlyUsed.removeAll { $0 == key }
+            recentlyUsed.append(key)
+            return tile
+        }
+
+        fileprivate func store(_ tile: AgentSheetComposer.Tile, for key: RenderKey) {
+            // A comparison must not evict any part of the page the agent is surveying.
+            let sameSize = recentlyUsed.filter { $0.pixels == key.pixels }
+            let capacity = key.pixels == Kind.sheet.side ? AgentCatalogue.rollViewMaximumPageSize : 4
+            if sameSize.count >= capacity, let oldest = sameSize.first {
+                tiles.removeValue(forKey: oldest)
+                recentlyUsed.removeAll { $0 == oldest }
+            }
+            tiles[key] = tile
+            recentlyUsed.append(key)
+        }
+    }
+
+    static let cache = TileCache()
 
     private struct Tile {
         let id: String
@@ -94,6 +147,15 @@ enum AgentRollView {
         let stock: StockChoice?
         let startingPoint: String?
         let issue: AgentCode?
+
+        var renderKey: RenderKey? {
+            guard let revision = reference.revision, let request else { return nil }
+            let look: RenderKey.Look = switch request.picture {
+            case .film(let stock, let settings): .film(stock, settings)
+            case .neutral(let lens): .neutral(lens)
+            }
+            return RenderKey(frame: reference.frameID, revision: revision, pixels: request.pixels, look: look)
+        }
 
         func label(picture: AgentFramePicture?) -> String {
             let startingLabel = switch startingPoint {
@@ -119,6 +181,7 @@ enum AgentRollView {
                 || model.isMeasured(tile.target.frame) != tile.measured
             var fields: AgentObject = [
                 "id": .string(tile.id),
+                "name": tile.target.fileName,
                 "reference": tile.reference.value,
                 "picture": sample.flatMap { _ in tile.picture }.map { .string($0.rawValue) } ?? .null,
                 "frame_changed": .bool(changed),
@@ -156,7 +219,8 @@ enum AgentRollView {
     }
 
     static func reply(_ targets: [Target], kind: Kind, fields initialFields: AgentObject, context: AgentToolContext,
-                      limits: AgentFrameView.Limits, render: AgentFrameLook.Render) async throws -> AgentToolResult {
+                      limits: AgentFrameView.Limits, cache: TileCache?,
+                      render: @escaping AgentFrameLook.Render) async throws -> AgentToolResult {
         guard !composing else { return refusal(.appBusy) }
         composing = true
         defer { composing = false }
@@ -164,6 +228,9 @@ enum AgentRollView {
         let model = context.model
         guard let films = model.films else { return refusal(.notReady) }
         let stockVersion = model.stockVersion
+        cache?.use(films, opening: context.openingID, stockVersion: stockVersion)
+        // Leave time to label unfinished cells, encode the sheet and release the reply.
+        let renderDeadline = context.deadline.advanced(by: .seconds(-1))
         let references = context.state.references
         var inputs: [(target: Target, reference: AgentFrameReference, stamp: SourceStamp?)] = []
         for target in targets {
@@ -189,7 +256,7 @@ enum AgentRollView {
                 try checkAccess(context)
                 try checkRenderInputs(films, stockVersion: stockVersion, context: context)
                 let frame = try references.resolve(reference, in: model)
-                let raw = try await AgentFrameLook.verify(frame.url, deadline: context.deadline)
+                let raw = try await AgentFrameLook.verify(frame.url, deadline: renderDeadline)
                 try checkAccess(context)
                 guard raw.source == stamp, SourceStamp.of(target.frame.url) == stamp
                 else { throw AgentCode.sourceUnavailable }
@@ -229,17 +296,22 @@ enum AgentRollView {
 
         let composer = try AgentSheetComposer(count: tiles.count, columns: kind.columns(for: tiles.count), side: kind.side)
         var rendered: [RenderedTile] = []
+        var pending = 0
         for (index, tile) in tiles.enumerated() {
             do {
                 try Task.checkCancellation()
                 try checkAccess(context)
                 try checkRenderInputs(films, stockVersion: stockVersion, context: context)
-                rendered.append(try await add(tile, at: index, to: composer, films: films, context: context, render: render))
+                let result = try await add(tile, at: index, to: composer, films: films, context: context,
+                                           cache: cache, deadline: renderDeadline, render: render)
+                pending += result.issue == .notReady ? 1 : 0
+                rendered.append(result)
                 try checkRenderInputs(films, stockVersion: stockVersion, context: context)
             } catch let code as AgentCode {
                 return refusal(code, reference: tile.reference)
             }
         }
+        if pending > 0, !rendered.contains(where: { $0.sample != nil }) { return refusal(.timedOut) }
 
         guard let picture = try await composer.picture(limit: limits.pictureBytes) else {
             return refusal(.tooLarge, field: "picture_bytes", limit: limits.pictureBytes)
@@ -254,6 +326,8 @@ enum AgentRollView {
             $0.fields(in: context, withStock: kind == .comparison, stockChanged: stockChanged)
         })
         fields["pixel_size"] = picture.size
+        fields["pending"] = .integer(Int64(pending))
+        if pending > 0 { fields["next"] = .string("Repeat the same call to fill the remaining pictures.") }
         guard try JSONEncoder().encode(fields).count <= limits.textBytes
         else { return refusal(.tooLarge, field: "text_bytes", limit: limits.textBytes) }
 
@@ -325,18 +399,30 @@ enum AgentRollView {
     }
 
     private static func add(_ tile: Tile, at index: Int, to composer: AgentSheetComposer, films: FilmPreviews,
-                            context: AgentToolContext, render: AgentFrameLook.Render) async throws -> RenderedTile {
+                            context: AgentToolContext, cache: TileCache?, deadline: ContinuousClock.Instant,
+                            render: @escaping AgentFrameLook.Render) async throws -> RenderedTile {
         var issue = tile.issue
         if let request = tile.request, let source = tile.source {
             do {
                 let frame = try context.state.references.resolve(tile.reference, in: context.model)
                 guard SourceStamp.of(frame.url) == source else { throw AgentCode.sourceUnavailable }
-                let rendered = try await render(films, request)
-                try Task.checkCancellation()
-                try checkAccess(context)
-                guard rendered.source == source, SourceStamp.of(frame.url) == source else { throw AgentCode.sourceUnavailable }
-                let sample = try await composer.add(rendered, at: index, label: tile.label(picture: tile.picture))
-                return RenderedTile(tile: tile, sample: sample, issue: issue)
+                let key = tile.renderKey
+                let prepared: AgentSheetComposer.Tile
+                if let key, let hit = cache?.tile(for: key) {
+                    prepared = hit
+                } else {
+                    let rendered = try await renderUntil(deadline, films: films, request: request, render: render)
+                    try Task.checkCancellation()
+                    try checkAccess(context)
+                    guard rendered.source == source, SourceStamp.of(frame.url) == source else { throw AgentCode.sourceUnavailable }
+                    prepared = try await composer.prepare(rendered)
+                    try Task.checkCancellation()
+                    if let key { cache?.store(prepared, for: key) }
+                }
+                await composer.add(prepared, at: index, label: tile.label(picture: tile.picture))
+                return RenderedTile(tile: tile, sample: prepared.sample, issue: issue)
+            } catch AgentCode.timedOut {
+                issue = .notReady
             } catch let failure as OffWindowPreviews.Failure {
                 let code = AgentFrameLook.renderFailure(failure)
                 guard tile.target.look.allowsFallback, code == .previewUnavailable else { throw code }
@@ -345,6 +431,33 @@ enum AgentRollView {
         }
         await composer.addPlaceholder(at: index, label: tile.label(picture: nil))
         return RenderedTile(tile: tile, sample: nil, issue: issue)
+    }
+
+    private static func renderUntil(_ deadline: ContinuousClock.Instant, films: FilmPreviews,
+                                    request: OffWindowPreviews.Request,
+                                    render: @escaping AgentFrameLook.Render) async throws -> AgentFrameLook.Rendered {
+        guard ContinuousClock.now < deadline else { throw AgentCode.timedOut }
+        let (stream, response) = AsyncThrowingStream<AgentFrameLook.Rendered, any Error>.makeStream(bufferingPolicy: .bufferingOldest(1))
+        let work = Task {
+            do {
+                response.yield(try await render(films, request))
+                response.finish()
+            } catch {
+                response.finish(throwing: error)
+            }
+        }
+        let timer = Task {
+            try await ContinuousClock().sleep(until: deadline)
+            response.finish(throwing: AgentCode.timedOut)
+        }
+        // The off-window operation can stop at its next checkpoint without holding up this reply.
+        defer {
+            timer.cancel()
+            work.cancel()
+        }
+        var replies = stream.makeAsyncIterator()
+        guard let rendered = try await replies.next() else { throw CancellationError() }
+        return rendered
     }
 
     private static func checkAccess(_ context: AgentToolContext) throws(AgentCode) {

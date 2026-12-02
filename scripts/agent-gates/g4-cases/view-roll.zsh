@@ -159,11 +159,17 @@ with head.listen(), base.listen(), wire["Bridge"](head.binary, wire["MODERN"], a
     sheet = {"page_size": 48}
     fields, image, code = decode_reply(bridge.call("view_roll", sheet))
     require(code is None and image and len(fields["tiles"]) == 48, "Start head with at least 48 fixture frames.")
-    comparison = {"reference": fields["tiles"][1]["reference"], "mode": "neighbours"}
+    references = [tile["reference"] for tile in fields["tiles"]]
+    comparison = {"reference": references[1], "mode": "neighbours"}
     fields, image, code = decode_reply(bridge.call("compare_frames", comparison))
     require(code is None and image and len(fields["panels"]) == 3, "The three neighbouring fixture frames must compare.")
     bridge.wire_path = Path(os.devnull)
     calls = [("view_roll", sheet), ("compare_frames", comparison)]
+    if args.gate == "g5":
+        # Keep asking for new panels so the case exercises Develop admission even with a warm sheet.
+        calls = [call for index in range(4, len(references) - 1, 3)
+                 for call in (("view_roll", sheet),
+                              ("compare_frames", {"reference": references[index], "mode": "neighbours"}))]
     for index in range(5 if args.gate == "g4" else 3):
         baseline, base_count = probe(base, args.baseline_output, index)
         quiet.append(baseline)

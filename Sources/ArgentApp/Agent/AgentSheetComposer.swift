@@ -10,6 +10,11 @@ actor AgentSheetComposer {
         let measurements: AgentValue
     }
 
+    struct Tile: Sendable {
+        let image: CGImage
+        let sample: Sample
+    }
+
     struct Picture: Sendable {
         let size: AgentValue
         let jpeg: Data
@@ -39,25 +44,28 @@ actor AgentSheetComposer {
         self.canvas = canvas
     }
 
-    func add(_ rendered: AgentFrameLook.Rendered, at index: Int, label: String) throws -> Sample {
-        // Copy into the sheet while the renderer still counts this source picture.
+    func prepare(_ rendered: AgentFrameLook.Rendered) throws -> Tile {
+        // Keep P05's lease until we have copied the pixels into our own bitmap.
         defer { withExtendedLifetime(rendered.retained) {} }
         try Task.checkCancellation()
         let image = rendered.image
-        guard let measurement = FrameMeasurements.measure(image, printLimits: rendered.limits)
+        let longSide = min(side, max(image.width, image.height))
+        guard let measurement = FrameMeasurements.measure(image, printLimits: rendered.limits),
+              let copy = AgentFrameLook.resized(image, longSide: longSide)
         else { throw AgentCode.previewUnavailable }
+        return Tile(image: copy, sample: Sample(size: AgentFrameLook.size(image.width, image.height),
+                    measurements: AgentFrameLook.measurements(measurement, region: AgentFrameLook.Crop.full)))
+    }
+
+    func add(_ tile: Tile, at index: Int, label: String) {
         let cell = cell(at: index)
-        let scale = min(1, Double(side) / Double(max(image.width, image.height)))
-        let w = max(1, Int((Double(image.width) * scale).rounded()))
-        let h = max(1, Int((Double(image.height) * scale).rounded()))
+        let w = tile.image.width, h = tile.image.height
         canvas.saveGState()
         canvas.setBlendMode(.copy)
-        canvas.draw(image, in: CGRect(x: Int(cell.minX) + (side - w) / 2, y: Int(cell.minY) + (side - h) / 2,
-                                     width: w, height: h))
+        canvas.draw(tile.image, in: CGRect(x: Int(cell.minX) + (side - w) / 2, y: Int(cell.minY) + (side - h) / 2,
+                                           width: w, height: h))
         canvas.restoreGState()
         drawLabel(label, below: cell)
-        return Sample(size: AgentFrameLook.size(image.width, image.height),
-                      measurements: AgentFrameLook.measurements(measurement, region: AgentFrameLook.Crop.full))
     }
 
     func addPlaceholder(at index: Int, label: String) {

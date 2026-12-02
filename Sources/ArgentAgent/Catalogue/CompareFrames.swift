@@ -7,7 +7,7 @@ package enum AgentComparisonMode: String, CaseIterable, Sendable {
 extension AgentCatalogue {
     static let compareFrames = ToolDescriptor(
         "compare_frames", stage: .two,
-        description: "See two to four panels at one scale in one JPEG. Use a reference from list_frames or status. With mode stocks, pass two to four distinct entries from list_stocks (id and revision). An optional try_settings.exposure applies equally to all stock panels. With starting_point, see the frame's pinned Auto or Original beside its edit. With neighbours, see the frame and its adjacent frames in capture order.",
+        description: "See two to four panels at one scale in one JPEG. When pending is positive, repeat the same call to fill the comparison. Use a reference from list_frames or status. With mode stocks, pass two to four distinct entries from list_stocks (id and revision). An optional try_settings.exposure applies equally to all stock panels. With starting_point, see the frame's pinned Auto or Original beside its edit. With neighbours, see the frame and its adjacent frames in capture order.",
         readOnly: true,
         inputSchema: .object([
             "reference": readRequired(frameReferenceSchema),
@@ -19,6 +19,8 @@ extension AgentCatalogue {
             "mode": readRequired(compareMode),
             "panels": readRequired(readArray(.object(comparePanelFields), minimum: 2, maximum: 4)),
             "pixel_size": readRequired(rollViewPixelSize),
+            "pending": readRequired(readInteger(0, 3)),
+            "next": ToolField(resultLabelSchema, stage: .two),
         ]),
         example: ToolExample(arguments: [
             "reference": .object(readExampleReference), "mode": .string("starting_point"),
@@ -31,6 +33,7 @@ extension AgentCatalogue {
                 .object(compareExampleTile.merging(["id": .string("B")]) { _, new in new }),
             ]),
             "pixel_size": .object(["width": .integer(1048), "height": .integer(554)]),
+            "pending": .integer(0),
         ])
     )
 

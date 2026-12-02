@@ -25,18 +25,21 @@
   ],
   "schema": {
     "type": "object",
-    "required": ["mode", "panels", "pixel_size"],
+    "required": ["mode", "panels", "pixel_size", "pending"],
     "properties": {
       "mode": {"enum": ["stocks", "starting_point", "neighbours"]},
+      "pending": {"type": "integer", "minimum": 0, "maximum": 3},
+      "next": {"type": "string", "minLength": 1, "maxLength": 120},
       "panels": {
         "type": "array",
         "minItems": 2,
         "maxItems": 4,
         "items": {
           "type": "object",
-          "required": ["id", "reference", "picture", "frame_changed", "pixel_size", "measurements"],
+          "required": ["id", "name", "reference", "picture", "frame_changed", "pixel_size", "measurements"],
           "properties": {
             "id": {"type": "string", "pattern": "^[A-Z0-9]{1,32}$"},
+            "name": {"type": "string", "maxLength": 120},
             "reference": {
               "type": "object",
               "required": ["opening_id", "frame_id"],
@@ -50,7 +53,7 @@
             "frame_changed": {"type": "boolean"},
             "pixel_size": {"anyOf": [{"$ref": "size"}, {"type": "null"}]},
             "measurements": {"anyOf": [{"$ref": "measurements"}, {"type": "null"}]},
-            "issue": {"enum": ["source_unavailable", "preview_unavailable", "stock_missing"]},
+            "issue": {"enum": ["source_unavailable", "preview_unavailable", "stock_missing", "not_ready"]},
             "stock": {
               "type": "object",
               "required": ["id", "revision", "name"],
