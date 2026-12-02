@@ -182,6 +182,7 @@ struct AgentDevelopTests {
             await model.open(fixture.duplicateNamesRoll)
             previous.approve()
             #expect(service.state.jobs[secondID]?.phase == .expired && model.developTask == nil)
+            await model.manualRestoreTask?.value
             let third = try await grant(service)
             #expect(await poll(secondID, service, third)?.code == .jobUnknown)
         }
