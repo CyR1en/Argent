@@ -272,7 +272,6 @@ struct AgentReadTests {
             let missing = UserPreset(name: "Missing", includedParts: [.stock], baseStockID: missingID)
             let none = UserPreset(name: "No stock", includedParts: [.presence, .curves], baseStockID: missingID)
             for preset in [installed, missing, none] { _ = try model.presetStore.save(preset) }
-            model.reloadLookPresets()
             var first: AgentObject?
             for folder in [fixture.roll, fixture.duplicateNamesRoll] {
                 await model.open(folder)
@@ -299,12 +298,12 @@ struct AgentReadTests {
                 }
                 var revised = missing
                 revised.name = "Revised"
-                model.lookPresets = model.lookPresets.map { $0.id == missing.id ? revised : $0 }
+                _ = try model.presetStore.save(revised)
                 let update = try await read("list_presets", service: service, connection: connection)
                 let old = try #require(presets.first { $0["id"] == .string(missing.id.uuidString) })
                 let new = try #require(objects(update["presets"]).first { $0["id"] == .string(missing.id.uuidString) })
                 #expect(old["revision"] != new["revision"])
-                model.reloadLookPresets()
+                _ = try model.presetStore.save(missing)
             }
         }
     }
