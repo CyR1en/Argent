@@ -21,8 +21,8 @@ enum MCPEra: String, CaseIterable {
 struct MCPEraNegotiation {
     private enum Legacy {
         case idle
-        case initializing(MCPEra, String)
-        case ready(MCPEra, String)
+        case initializing(MCPEra, String?)
+        case ready(MCPEra, String?)
     }
 
     private var legacy = Legacy.idle
@@ -50,13 +50,17 @@ struct MCPEraNegotiation {
         guard case .idle = legacy else {
             throw .invalidParams("The legacy session has already been initialized")
         }
-        guard let version = params["protocolVersion"]?.string,
-              let name = Self.clientName(params["clientInfo"]) else {
+        guard let version = params["protocolVersion"]?.string else {
             throw .invalidParams("Invalid initialize params")
         }
-        let era = MCPEra(rawValue: version).flatMap { $0 == .modern ? nil : $0 } ?? .november
-        guard era.acceptsClientCapabilities(params["capabilities"]) else {
-            throw .invalidParams("Invalid client capabilities")
+        let requested = MCPEra(rawValue: version)
+        let era = requested.flatMap { $0 == .modern ? nil : $0 } ?? .november
+        let name = Self.clientName(params["clientInfo"])
+        if requested == era {
+            guard name != nil else { throw .invalidParams("Invalid initialize params") }
+            guard era.acceptsClientCapabilities(params["capabilities"]) else {
+                throw .invalidParams("Invalid client capabilities")
+            }
         }
         legacy = .initializing(era, name)
         return era
@@ -68,20 +72,22 @@ struct MCPEraNegotiation {
 
     private func modernContext(_ meta: AgentObject) throws(MCPError) -> (MCPEra, String?) {
         let prefix = MCPEra.prefix
-        let client = meta[prefix + "clientInfo"]
-        let name = Self.clientName(client)
-        let logLevel = meta[prefix + "logLevel"]
-        let levels: [AgentValue] = ["debug", "info", "notice", "warning", "error", "critical", "alert", "emergency"]
-            .map(AgentValue.string)
-        guard let version = meta[prefix + "protocolVersion"]?.string,
-              MCPEra.modern.acceptsClientCapabilities(meta[prefix + "clientCapabilities"]),
-              client == nil || name != nil,
-              logLevel == nil || logLevel.map(levels.contains) == true else {
+        guard let version = meta[prefix + "protocolVersion"]?.string else {
             throw .invalidParams("Invalid or missing request metadata")
         }
         guard version == MCPEra.modern.rawValue else {
             throw MCPError(-32022, "Unsupported protocol version",
                            data: ["requested": .string(version), "supported": .array(MCPEra.supportedVersions)])
+        }
+        let client = meta[prefix + "clientInfo"]
+        let name = Self.clientName(client)
+        let logLevel = meta[prefix + "logLevel"]
+        let levels: [AgentValue] = ["debug", "info", "notice", "warning", "error", "critical", "alert", "emergency"]
+            .map(AgentValue.string)
+        guard MCPEra.modern.acceptsClientCapabilities(meta[prefix + "clientCapabilities"]),
+              client == nil || name != nil,
+              logLevel == nil || logLevel.map(levels.contains) == true else {
+            throw .invalidParams("Invalid or missing request metadata")
         }
         return (.modern, name)
     }
