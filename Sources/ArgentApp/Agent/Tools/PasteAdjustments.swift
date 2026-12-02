@@ -104,7 +104,7 @@ private struct AgentPasteRequest {
                     halation: preset.halation, monochromeFilter: preset.monochromeFilter, paperGrade: preset.paperGrade
                 )
             )
-            stockID = preset.includedParts.contains(.stock) ? preset.baseStockID : nil
+            stockID = carried.contains(.stock) ? preset.baseStockID : nil
         }
         let stockRevision = try stockID.map { try revision(ofStock: $0, in: model) }
         let copiesMasks = carried.contains(.masks) && !clipboard.adjustments.masks.isEmpty

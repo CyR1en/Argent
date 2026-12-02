@@ -12,6 +12,7 @@ extension AgentToolHandler {
         do {
             return try await AgentEditTransaction(context: context).runBatch(
                 references, actionName: { _ in reset.actionName }, needsSettledAuto: { _ in false },
+                requiresRenderableEdit: reset.requiresRenderableEdit,
                 plan: { frame in try reset.write(for: frame, in: model) }
             )
         } catch let refusal as AgentFrameEditRefusal {
@@ -50,6 +51,11 @@ private enum AgentFrameReset {
         case .masks: "Agent: Reset Masks"
         case .part(_, let title): "Agent: Reset " + title
         }
+    }
+
+    var requiresRenderableEdit: Bool {
+        if case .currentAuto = self { return false }
+        return true
     }
 
     @MainActor
