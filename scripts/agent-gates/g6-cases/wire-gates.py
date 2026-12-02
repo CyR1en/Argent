@@ -78,6 +78,8 @@ def check_schema(value, schema, definitions, path="result"):
         for key, item in value.items():
             check_schema(item, properties[key], definitions, f"{path}.{key}")
     if isinstance(value, list):
+        require(schema.get("minItems", len(value)) <= len(value) <= schema.get("maxItems", len(value)),
+                f"{path} has the wrong item count")
         for index, item in enumerate(value):
             check_schema(item, schema["items"], definitions, f"{path}[{index}]")
     if isinstance(value, str):
