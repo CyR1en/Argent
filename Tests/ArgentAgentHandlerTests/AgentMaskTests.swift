@@ -124,6 +124,109 @@ struct AgentMaskTests {
         await fixture.model.manualSaveTasks[fixture.frame.url]?.value
     }
 
+    @Test func savedUnfinishedMaskIsTheOnlyDevelopIssue() async throws {
+        let fixture = try await MaskFixture.open()
+        let engine = MaskFillStandIn()
+        fixture.use(engine)
+        defer { engine.release(); fixture.remove() }
+
+        let added = try await fixture.call(.addMask, [
+            "kind": .string("sky"), "light": .object(["exposure": .number(0.75)]),
+        ])
+        let id = try fixture.maskID(added), frame = fixture.frame, model = fixture.model
+        try await model.flushManualSaves()
+        #expect(try fixture.savedRecipe().manual?.adjustments.masks.masks.first?.pendingSmart == [.sky])
+        await model.open(fixture.fixture.roll)
+        await model.manualRestoreTask?.value
+        _ = try #require(await model.settledDecision())
+        #expect(model.smartMasks.run(.init(frame: frame.url, mask: id)) == nil)
+        #expect(model.manualIssue(for: frame) == nil)
+        #expect(model.manualSaveFailures[frame.url] == nil && !model.maskSeedUnsaved.contains(frame.url))
+        #expect(model.measurementFailures[frame.url] == nil && model.unavailableStockReason(for: frame) == nil)
+        #expect(try await fixture.readState() == .string("pending"))
+
+        func hasIssue() async throws -> AgentValue? {
+            let list = try await fixture.call(.listFrames, [:], stage: .two)
+            guard case .array(let rows) = list.fields["frames"] else { throw AgentCode.internalError }
+            let name = AgentValue.string(frame.name)
+            return try rows.map(agentTestObject).first { $0["name"] == name }?["has_issue"]
+        }
+        #expect(try await hasIssue() == .bool(true))
+
+        let off = try await fixture.call(.updateMask, ["mask_id": .string(id.uuidString), "enabled": .bool(false)])
+        #expect(off.fields["outcome"] == .string("applied"))
+        #expect(try await hasIssue() == .bool(false))
+    }
+
+    @Test func nativeUndoLeavesAPersonsGradientPressInProgress() async throws {
+        let fixture = try await MaskFixture.open()
+        defer { fixture.remove() }
+        let model = fixture.model, frame = fixture.frame
+        let added = try await fixture.call(.addMask, fixture.linear)
+        let agentMask = try fixture.maskID(added)
+        model.selection = frame.id
+        model.showFrame()
+
+        let editor = model.maskEditor
+        let canvas = MaskCanvasView(editor: editor)
+        let geometry = FrameGeometry(area: CGSize(width: 600, height: 300),
+            picture: CGRect(x: 0, y: 0, width: 600, height: 300), displayScale: 1)
+        editor.canvas = canvas
+        canvas.geometry = { geometry }
+        editor.arm(.linear)
+        func event(_ phase: MaskCanvasEvent.Phase, at point: CGPoint) {
+            editor.canvasEvent(.init(phase: phase, fractions: geometry.normalized(point), point: point,
+                                     modifiers: [], clickCount: 1))
+        }
+        event(.press, at: CGPoint(x: 100, y: 80))
+        event(.drag, at: CGPoint(x: 250, y: 160))
+        let draft = try #require(editor.press?.target?.mask)
+        #expect(model.mask(agentMask, for: frame) != nil)
+
+        fixture.manager.undo()
+
+        #expect(editor.press?.target?.mask == draft && editor.selection?.mask == draft)
+        #expect(model.manualGestures[frame.url] != nil)
+        #expect(model.masks(for: frame).map(\.id) == [draft])
+        await model.manualSaveTasks[frame.url]?.value
+        #expect(try fixture.savedRecipe().manual == nil)
+        #expect(AgentReferences.committedEdit(for: frame, in: model) == nil)
+
+        fixture.manager.beginUndoGrouping()
+        event(.release, at: CGPoint(x: 350, y: 200))
+        fixture.manager.endUndoGrouping()
+        try await model.flushManualSaves()
+        #expect(editor.press == nil && model.manualGestures[frame.url] == nil)
+        #expect(try fixture.savedRecipe().manual?.adjustments.masks.masks.map(\.id) == [draft])
+    }
+
+    @Test func sharedAdmissionRefusesMaskCallsWhileRestoring() async throws {
+        let fixture = try await MaskFixture.open()
+        defer { fixture.remove() }
+        let model = fixture.model
+        let container = try agentTestContainer()
+        defer { try? FileManager.default.removeItem(at: container) }
+        let service = AgentService(container: container)
+        service.start(for: model)
+        try service.setEnabled(true)
+        let connection = service.state.connect(hostName: "Mask restoration fixture")
+        _ = await service.dispatch(AgentCall(tool: "status"), from: connection, stage: .three)
+        let opening = try #require(service.state.openingID)
+        try #require(service.allow(connection, opening: opening, changeEdits: true, seePreviews: false))
+        _ = try fixture.reference()
+        let reference = try #require(service.state.references.reference(for: fixture.frame, in: model))
+        let arguments = fixture.linear.merging(["reference": reference.value]) { _, supplied in supplied }
+        model.isRestoringManual = true
+
+        let reply = await service.dispatch(AgentCall(tool: "add_mask", arguments: arguments),
+                                           from: connection, stage: .three)
+
+        #expect(reply?.code == .notReady)
+        #expect(model.masks(for: fixture.frame).isEmpty && !fixture.manager.canUndo)
+        model.isRestoringManual = false
+        await service.stop()
+    }
+
     @Test func smartFillWaitsForThePersonsGesture() async throws {
         let fixture = try await MaskFixture.open()
         let engine = MaskFillStandIn()
@@ -331,6 +434,7 @@ private final class MaskFixture {
         do {
             let raw = fixture.roll.resolvingSymlinksInPath().appendingPathComponent("DSC00001.ARW")
             try Self.header(portrait: portrait).write(to: raw)
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -5)], ofItemAtPath: raw.path)
             _ = try ARWFrameInfo.read(from: raw)
             _ = try ARWLayout.read(from: raw)
             let model = try await BatchEditFixture.openModel(fixture)

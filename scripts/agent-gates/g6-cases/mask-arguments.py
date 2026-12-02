@@ -1,3 +1,5 @@
+import json
+from pathlib import Path
 import uuid
 
 
@@ -11,9 +13,13 @@ LINEAR = {
 
 def prepare(tool, case, call):
     if tool == "add_mask" and case == "old_opening":
-        return None
+        suite = json.loads(Path(__file__).with_name("add-mask.json").read_text())
+        return next(item["arguments"] for item in suite["cases"] if item["name"] == case)
 
-    frame = call("status", {})["open_frame"]
+    response, error = call("status", {})
+    if error is not None:
+        raise ValueError(f"The granted fixture did not return status ({error}).")
+    frame = response["open_frame"]
     if frame is None or "revision" not in frame["reference"]:
         raise ValueError("The mask case needs the fixture frame open with a verified RAW.")
     reference = frame["reference"]
@@ -21,7 +27,9 @@ def prepare(tool, case, call):
         return {"reference": reference, **LINEAR}
 
     if (tool, case) in {("update_mask", "rename"), ("delete_mask", "delete")}:
-        seeded = call("add_mask", {"reference": reference, **LINEAR})
+        seeded, error = call("add_mask", {"reference": reference, **LINEAR})
+        if error is not None:
+            raise ValueError(f"The fixture could not seed a mask ({error}).")
         arguments = {"reference": seeded["reference"], "mask_id": seeded["mask_id"]}
         if tool == "update_mask":
             arguments["name"] = "Foreground"

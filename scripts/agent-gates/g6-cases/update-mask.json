@@ -1,9 +1,8 @@
 {
   "tool": "update_mask",
-  "stage": 3,
   "cases": [
-    {"name": "rename", "pictures": 0},
-    {"name": "unknown_mask", "pictures": 0, "error": "unknown_reference"}
+    {"name": "rename", "stage": 3, "pictures": 0},
+    {"name": "unknown_mask", "stage": 3, "pictures": 0, "error": "unknown_reference"}
   ],
   "schema": {
     "type": "object",
@@ -35,7 +34,7 @@
       "id": {"$ref": "id"}, "name": {"type": "string", "maxLength": 120}, "enabled": {"type": "boolean"},
       "state": {"$ref": "state"}, "amount": {"type": "number", "minimum": 0, "maximum": 200},
       "light": {"$ref": "light"}, "balance": {"$ref": "balance"},
-      "components": {"type": "array", "items": {"type": "object", "properties": {
+      "components": {"type": "array", "minItems": 1, "maxItems": 16, "items": {"type": "object", "properties": {
         "kind": {"enum": ["linear", "radial", "brush", "sky", "subject", "person", "background"]},
         "operation": {"enum": ["add", "subtract", "intersect"]}, "invert": {"type": "boolean"}, "state": {"$ref": "state"}
       }}}

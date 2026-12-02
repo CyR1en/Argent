@@ -1,13 +1,12 @@
 {
   "tool": "delete_mask",
-  "stage": 3,
   "cases": [
     {
-      "name": "delete",
+      "name": "delete", "stage": 3,
       "pictures": 0
     },
     {
-      "name": "unknown_mask",
+      "name": "unknown_mask", "stage": 3,
       "pictures": 0,
       "error": "unknown_reference"
     }

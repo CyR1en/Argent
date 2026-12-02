@@ -1,9 +1,8 @@
 {
   "tool": "status",
-  "stage": 3,
   "cases": [
-    {"name": "open_frame", "arguments": {}, "pictures": 0, "open_frame": true},
-    {"name": "roll_only", "arguments": {}, "pictures": 0, "open_frame": false}
+    {"name": "open_frame", "stage": 3, "arguments": {}, "pictures": 0, "open_frame": true},
+    {"name": "roll_only", "stage": 3, "arguments": {}, "pictures": 0, "open_frame": false}
   ],
   "schema": {
     "type": "object",

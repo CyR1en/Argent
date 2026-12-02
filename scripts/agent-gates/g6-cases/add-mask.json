@@ -1,9 +1,8 @@
 {
   "tool": "add_mask",
-  "stage": 3,
   "cases": [
-    {"name": "linear", "pictures": 0},
-    {"name": "old_opening", "pictures": 0, "error": "roll_changed", "arguments": {
+    {"name": "linear", "stage": 3, "pictures": 0},
+    {"name": "old_opening", "stage": 3, "pictures": 0, "error": "roll_changed", "arguments": {
       "reference": {"opening_id": "10000000-0000-4000-8000-000000000001", "frame_id": "10000000-0000-4000-8000-000000000002", "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
       "kind": "linear", "full": {"x": 0.5, "y": 0.25}, "zero": {"x": 0.5, "y": 0.75}
     }}
@@ -38,7 +37,7 @@
       "id": {"$ref": "id"}, "name": {"type": "string", "maxLength": 120}, "enabled": {"type": "boolean"},
       "state": {"$ref": "state"}, "amount": {"type": "number", "minimum": 0, "maximum": 200},
       "light": {"$ref": "light"}, "balance": {"$ref": "balance"},
-      "components": {"type": "array", "items": {"type": "object", "properties": {
+      "components": {"type": "array", "minItems": 1, "maxItems": 16, "items": {"type": "object", "properties": {
         "kind": {"enum": ["linear", "radial", "brush", "sky", "subject", "person", "background"]},
         "operation": {"enum": ["add", "subtract", "intersect"]}, "invert": {"type": "boolean"}, "state": {"$ref": "state"}
       }}}
