@@ -21,7 +21,7 @@ enum AgentRollView {
             }
             let start: Int
             if let cursor = call.arguments["cursor"] {
-                do {
+                do throws(AgentCode) {
                     start = try AgentRollCursor.start(cursor, opening: context.openingID, count: roll.frames.count)
                 } catch {
                     return refusal(error, field: "cursor")
@@ -96,8 +96,13 @@ enum AgentRollView {
         let issue: AgentCode?
 
         func label(picture: AgentFramePicture?) -> String {
-            let marks = [id, target.title, startingPoint == "auto" ? "Auto" : startingPoint == "original" ? "Original" : "",
-                         picture == .neutral ? "Not yet film" : picture == nil ? "Unavailable" : ""]
+            let startingLabel = switch startingPoint {
+            case "auto": "Auto"
+            case "original": "Original"
+            default: ""
+            }
+            let filmLabel = picture == .neutral || picture == nil ? "Not yet film" : ""
+            let marks = [id, target.title, startingLabel, filmLabel]
             return marks.filter { !$0.isEmpty }.joined(separator: "  ")
         }
     }

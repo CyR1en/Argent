@@ -38,6 +38,7 @@ struct AgentRollViewTests {
         #expect(refused.fields["field"] == .string("arguments.page_size"))
         #expect(refused.fields["minimum"] == .integer(1) && refused.fields["maximum"] == .integer(48))
         await model.open(fixture.files.duplicateNamesRoll)
+        await model.manualRestoreTask?.value
         let stale = try await fixture.run("view_roll", ["cursor": cursor])
         #expect(stale.code == .rollChanged && stale.pictures.isEmpty)
     }
@@ -79,6 +80,14 @@ struct AgentRollViewTests {
         let footer = CGRect(x: 0, y: 264.0 / Double(sheet.height), width: 1, height: 24.0 / Double(sheet.height))
         let label = try #require(FrameMeasurements.measure(sheet, region: footer))
         #expect(label.luminance.p95 > 0.1)
+
+        let partial = try await fixture.run("view_roll") { _, request in
+            if request.frame.url == fixture.frames[0].url { throw OffWindowPreviews.Failure.unavailable }
+            return try fixture.render(request)
+        }
+        let mapped = try photoMap(partial, key: "tiles")
+        #expect(mapped[0]["reference"] == tiles[0]["reference"] && mapped[0]["issue"] == .string("preview_unavailable"))
+        #expect(mapped[0]["measurements"] == .null && mapped[1]["measurements"] == numbers)
     }
 
     @Test func comparesThreeStockTrialsAtOneScaleWithoutAnEditOrAnUndo() async throws {

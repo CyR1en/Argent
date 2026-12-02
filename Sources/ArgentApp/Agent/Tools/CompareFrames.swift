@@ -17,7 +17,7 @@ enum AgentFrameComparison {
                   let mode = AgentComparisonMode(rawValue: name) else { throw AgentCode.invalidArguments }
             let reference = try AgentFrameReference(value)
             let frame: Frame
-            do {
+            do throws(AgentCode) {
                 frame = try context.state.references.resolve(reference, in: context.model)
             } catch {
                 return AgentRollView.refusal(error, reference: reference)
@@ -39,7 +39,7 @@ enum AgentFrameComparison {
                 } else {
                     exposure = nil
                 }
-                do {
+                do throws(AgentCode) {
                     targets = try stockTargets(stocks, for: frame, exposure: exposure, model: context.model)
                 } catch {
                     return AgentRollView.refusal(error, field: "stocks", reference: reference)
