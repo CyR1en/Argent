@@ -1,11 +1,11 @@
 {
   "tool": "view_frame",
   "cases": [
-    {"name": "edited", "arguments": {}, "pictures": 1, "structured_content": false},
-    {"name": "starting_point", "arguments": {"picture": "starting_point"}, "pictures": 1, "structured_content": false},
-    {"name": "neutral", "arguments": {"picture": "neutral", "long_side_px": 1536}, "pictures": 1, "structured_content": false},
-    {"name": "measurements_only", "arguments": {"measurements_only": true, "channel_percentiles": true}, "pictures": 0, "structured_content": true},
-    {"name": "out_of_range", "arguments": {"long_side_px": 1537}, "pictures": 0, "structured_content": true, "error": "out_of_range"}
+    {"stage": 1, "name": "edited", "arguments": {}, "pictures": 1, "structured_content": false},
+    {"stage": 1, "name": "starting_point", "arguments": {"picture": "starting_point"}, "pictures": 1, "structured_content": false},
+    {"stage": 1, "name": "neutral", "arguments": {"picture": "neutral", "long_side_px": 1536}, "pictures": 1, "structured_content": false},
+    {"stage": 1, "name": "measurements_only", "arguments": {"measurements_only": true, "channel_percentiles": true}, "pictures": 0, "structured_content": true},
+    {"stage": 1, "name": "out_of_range", "arguments": {"long_side_px": 1537}, "pictures": 0, "structured_content": true, "error": "out_of_range"}
   ],
   "schema": {
     "type": "object",
