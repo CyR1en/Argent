@@ -71,6 +71,15 @@ class Endpoint(HTTPServer):
         self.advertised = []
 
 
+def contains_marker(payload, marker):
+    if isinstance(payload, str):
+        return marker in payload
+    if isinstance(payload, list):
+        return any(isinstance(block, dict) and isinstance(block.get("text"), str) and marker in block["text"]
+                   for block in payload)
+    return False
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_args):
         pass
@@ -107,7 +116,8 @@ class Handler(BaseHTTPRequestHandler):
                     continue
                 for result in results:
                     if isinstance(result, dict) and result.get("type") in ("tool_result", "function_call_output"):
-                        fixture.received |= fixture.marker in json.dumps(result, ensure_ascii=False)
+                        payload = result.get("content" if anthropic else "output")
+                        fixture.received |= contains_marker(payload, fixture.marker)
         else:
             wanted = "mcp__argent__" + fixture.tool
             for candidate in body.get("tools", []):

@@ -80,6 +80,16 @@ def smoke(binary, fresh):
                 process.wait()
 
 
+def check_entitlements(app, expected):
+    signed = subprocess.run(
+        ["/usr/bin/codesign", "-d", "--entitlements", "-", "--xml", app], capture_output=True
+    )
+    require(signed.returncode == 0, signed.stderr.decode(errors="replace").strip())
+    actual_plist = plistlib.dumps(plistlib.loads(signed.stdout), fmt=plistlib.FMT_BINARY)
+    expected_plist = plistlib.dumps(plistlib.loads(expected.read_bytes()), fmt=plistlib.FMT_BINARY)
+    require(actual_plist == expected_plist, "unexpected app entitlements")
+
+
 def check(app, fresh, require_developer_id):
     info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
     require(info["CFBundleExecutable"] == "Argent", "unexpected app entry point")
@@ -87,10 +97,7 @@ def check(app, fresh, require_developer_id):
     arches = subprocess.check_output(["/usr/bin/lipo", "-archs", binary], text=True).split()
     require(arches == ["arm64"], "the app entry point is not arm64")
     subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", app], check=True)
-    signed = subprocess.check_output(
-        ["/usr/bin/codesign", "-d", "--entitlements", "-", "--xml", app], stderr=subprocess.DEVNULL
-    )
-    require(plistlib.loads(signed) == plistlib.loads(ENTITLEMENTS.read_bytes()), "unexpected app entitlements")
+    check_entitlements(app, ENTITLEMENTS)
     metadata = subprocess.run(
         ["/usr/bin/codesign", "-dv", "--verbose=4", app], check=True, capture_output=True, text=True
     ).stderr
@@ -120,8 +127,13 @@ if __name__ == "__main__":
     parser.add_argument("app", type=Path)
     parser.add_argument("--fresh", action="store_true", help="Call status in a fresh container and require agents_off.")
     parser.add_argument("--require-developer-id", action="store_true")
+    parser.add_argument("--verify-entitlements", type=Path, metavar="PLIST", help="Compare signed entitlements only.")
     args = parser.parse_args()
     try:
-        check(args.app.resolve(strict=True), args.fresh, args.require_developer_id)
+        app = args.app.resolve(strict=True)
+        if args.verify_entitlements:
+            check_entitlements(app, args.verify_entitlements)
+        else:
+            check(app, args.fresh, args.require_developer_id)
     except (KeyError, OSError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(1, f"MCP bundle check failed: {error}\n")

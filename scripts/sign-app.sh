@@ -72,8 +72,4 @@ fi
 codesign "${sign_args[@]}" --entitlements "$entitlements" "$app"
 codesign --verify --deep --strict "$app"
 
-signed_entitlements=$(codesign -d --entitlements - --xml "$app" 2>/dev/null | plutil -p -)
-if [[ $signed_entitlements != "$(plutil -p "$entitlements")" ]]; then
-  print -u2 "error: signed app entitlements differ from $entitlements"
-  exit 1
-fi
+python3 "$root/scripts/agent-gates/host-standins/check-bundle.py" "$app" --verify-entitlements "$entitlements"
