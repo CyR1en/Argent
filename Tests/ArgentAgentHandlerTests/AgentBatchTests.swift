@@ -1,0 +1,369 @@
+import AppKit
+import ArgentAgent
+@testable import ArgentApp
+import ArgentCore
+import ArgentRoll
+import ArgentTestSupport
+import Foundation
+import Testing
+
+@MainActor @Suite(.serialized)
+struct AgentBatchTests {
+    @Test func fiveFramesShareOneUndoStep() async throws {
+        let fixture = try await BatchEditFixture.open()
+        defer { fixture.remove() }
+        let frames = Array(fixture.frames.prefix(5))
+        let references = try frames.map(fixture.reference)
+        let selection = fixture.model.selected
+        let result = try await fixture.adjust(references, ["light_offset": .object(["exposure": .number(0.5)])])
+        let outcomes = try fixture.outcomes(result)
+        #expect(outcomes.count == frames.count)
+        #expect(outcomes.allSatisfy { $0["outcome"] == .string("applied") && $0["save"] == .string("saved") && $0["published"] == .bool(true) })
+        #expect(fixture.manager.undoActionName == "Agent: Exposure on 5 Frames")
+        #expect(fixture.manager.groupsByEvent && fixture.manager.groupingLevel == 0)
+        let change = try #require(fixture.state.changes.last)
+        #expect(change.frames == frames.map(\.url))
+        #expect(result.fields["step_id"] == .string(change.id.uuidString))
+        for (frame, reference) in zip(frames, references) {
+            #expect(change.revisions[frame.url]?.before == reference.revision)
+            #expect(change.revisions[frame.url]?.after == (try fixture.reference(frame)).revision)
+            #expect(fixture.model.manualAdjustments(for: frame).exposureEV == 0.5)
+        }
+        fixture.manager.undo()
+        #expect(fixture.model.selected == selection)
+        #expect(fixture.model.shownFrame == nil)
+        #expect(!fixture.manager.canUndo)
+        #expect(frames.allSatisfy { fixture.model.manualEdits[$0.url] == nil })
+        fixture.manager.redo()
+        #expect(frames.allSatisfy { fixture.model.manualAdjustments(for: $0).exposureEV == 0.5 })
+        try await fixture.model.flushManualSaves()
+    }
+
+    @Test func heldFrameIsLeftOutAndItsSliderStaysHeld() async throws {
+        let fixture = try await BatchEditFixture.open()
+        defer { fixture.remove() }
+        let held = fixture.frames[0]
+        try await fixture.openInspector(on: held)
+        let frames = Array(fixture.frames.prefix(5))
+        let references = try frames.map(fixture.reference)
+        fixture.model.beginLightAdjusting(for: held)
+        let selection = fixture.model.selected
+        let result = try await fixture.adjust(references, ["light_offset": .object(["exposure": .number(0.5)])])
+        let outcomes = try fixture.outcomes(result)
+        #expect(outcomes[0]["code"] == .string("frame_busy"))
+        #expect(outcomes.dropFirst().allSatisfy { $0["outcome"] == .string("applied") })
+        #expect(fixture.manager.undoActionName == "Agent: Exposure on 4 Frames")
+        #expect(fixture.model.manualGestures[held.url] != nil && fixture.model.lightAdjusting == held.url)
+        #expect(fixture.model.shownFrame == held && fixture.model.selected == selection)
+        fixture.model.endLightAdjusting(for: held)
+    }
+
+    @Test func offScreenPinMatchesTheInspectorAfterReopen() async throws {
+        let agent = try await BatchEditFixture.open()
+        defer { agent.remove() }
+        let hand = try await BatchEditFixture.open()
+        defer { hand.remove() }
+        let target = agent.frames[4], inspected = hand.frames[4]
+        #expect(agent.model.shownFrame == nil && agent.model.visibleAutomatic[target.url] == nil)
+        let result = try await agent.adjust([agent.reference(target)], ["light": .object(["exposure": .number(0.75)])])
+        #expect(try agent.outcomes(result).first?["save"] == .string("saved"))
+        try await hand.openInspector(on: inspected)
+        hand.manager.beginUndoGrouping()
+        hand.model.setManualAdjustments(try ManualAdjustments(exposureEV: 0.75), for: inspected)
+        hand.manager.endUndoGrouping()
+        try await hand.model.flushManualSaves()
+        let agentReopened = try await BatchEditFixture.openModel(agent.fixture)
+        let handReopened = try await BatchEditFixture.openModel(hand.fixture)
+        #expect(agentReopened.manualEdits[target.url] == handReopened.manualEdits[inspected.url])
+        #expect(agentReopened.settings(for: target, stock: 0) == handReopened.settings(for: inspected, stock: 0))
+        #expect(agentReopened.manualEdits[target.url]?.adjustments.exposureEV == 0.75)
+    }
+
+    @Test func validatesAnOffsetFromEachFramesCurrentValue() async throws {
+        let fixture = try await BatchEditFixture.open()
+        defer { fixture.remove() }
+        let first = fixture.frames[0], second = fixture.frames[1]
+        _ = try await fixture.adjust([fixture.reference(first)], ["light": .object(["exposure": .integer(5)])])
+        let result = try await fixture.adjust([fixture.reference(first), fixture.reference(second)], [
+            "light_offset": .object(["exposure": .number(0.5)]), "presence": .object(["clarity": .integer(20)]),
+        ])
+        let outcomes = try fixture.outcomes(result)
+        #expect(outcomes[0]["code"] == .string("out_of_range"))
+        #expect(outcomes[0]["field"] == .string("arguments.light_offset.exposure"))
+        #expect(fixture.model.manualAdjustments(for: first).presence.clarity == 0)
+        #expect(outcomes[1]["outcome"] == .string("applied"))
+        #expect(fixture.model.manualAdjustments(for: second).presence.clarity == 20)
+    }
+
+    @Test func curvesAndHuePairsReplaceWholeAndLookFollowsTheRollAgain() async throws {
+        let fixture = try await BatchEditFixture.open()
+        defer { fixture.remove() }
+        let frame = fixture.frames[1]
+        let reference = try fixture.reference(frame)
+        let narrow: AgentValue = .object(["defringe": .object(["purple_hue": .object(["low": .integer(75), "high": .integer(80)])])])
+        let rejected = try await fixture.adjust([reference], ["lens": narrow])
+        #expect(rejected.code == .outOfRange)
+        #expect(try fixture.reference(frame) == reference)
+        let patch: AgentObject = [
+            "curves": .object(["tone": .object(["points": .array([
+                .object(["input": .integer(0), "output": .integer(0)]),
+                .object(["input": .integer(120), "output": .integer(130)]),
+                .object(["input": .integer(255), "output": .integer(255)]),
+            ])])]),
+            "lens": .object(["defringe": .object([
+                "purple_hue": .object(["low": .integer(75), "high": .integer(95)]), "purple_amount": .integer(10),
+            ])]),
+            "look": .object(["rated_at": .integer(1), "halation": .integer(80)]),
+        ]
+        let applied = try await fixture.adjust([reference], patch)
+        #expect(try fixture.outcomes(applied).first?["save"] == .string("saved"))
+        let edit = try #require(fixture.model.manualEdits[frame.url])
+        #expect(edit.adjustments.curves.tone.points.map(\.output) == [0, 130, 255])
+        #expect(edit.adjustments.lens.defringe.purpleHue == 75...95)
+        #expect(edit.baseline.controls.ratedAt == .oneStopOver)
+        #expect(fixture.model.frameControls(frame).halation == 80)
+        let before = try fixture.reference(frame)
+        let result = try await fixture.adjust([before], ["look": .object([
+            "rated_at": .integer(Int64(fixture.model.controls.ratedAt.rawValue)), "halation": .null,
+        ])])
+        #expect(try fixture.outcomes(result).first?["save"] == .string("saved"))
+        #expect(fixture.model.frameControls(frame).isEmpty)
+        fixture.manager.undo()
+        #expect(fixture.model.frameControls(frame).halation == 80)
+        #expect(try fixture.reference(frame) != before)
+        try await fixture.model.flushManualSaves()
+    }
+
+    @Test func duplicateAndOverLimitCallsDoNotWrite() async throws {
+        let fixture = try await BatchEditFixture.open()
+        defer { fixture.remove() }
+        let target = try fixture.reference(fixture.frames[0])
+        let patch: AgentObject = ["light": .object(["exposure": .integer(2)])]
+        let duplicate = try await fixture.adjust([target, target], patch)
+        #expect(duplicate.code == .invalidArguments)
+        let oversize = try await fixture.adjust(Array(repeating: target, count: AgentCatalogue.adjustmentBatchLimit + 1), patch)
+        #expect(oversize.code == .tooLarge)
+        #expect(oversize.fields["field"] == .string("arguments.references"))
+        #expect(oversize.fields["limit"] == .integer(Int64(AgentCatalogue.adjustmentBatchLimit)))
+        let descriptor = try #require(AgentCatalogue.tools(at: .two).first { $0.name == "adjust_frames" })
+        let projected = AgentResultBuilder.build(oversize, for: descriptor, stage: .two)
+        #expect(projected.fields["field"] == oversize.fields["field"])
+        #expect(projected.fields["limit"] == oversize.fields["limit"])
+        #expect(fixture.state.changes.isEmpty && !fixture.manager.canUndo)
+    }
+
+    @Test func maximumBatchAppliesAndSavesEveryFrame() async throws {
+        let fixture = try await BatchEditFixture.open(count: AgentCatalogue.adjustmentBatchLimit)
+        defer { fixture.remove() }
+        let references = try fixture.frames.map(fixture.reference)
+        let clock = ContinuousClock(), start = clock.now
+        let result = try await fixture.adjust(references, ["light_offset": .object(["exposure": .number(0.25)])], deadline: .seconds(20))
+        let outcomes = try fixture.outcomes(result)
+        #expect(outcomes.count == AgentCatalogue.adjustmentBatchLimit)
+        #expect(outcomes.allSatisfy { $0["save"] == .string("saved") })
+        print("P15 batch \(outcomes.count) fixture frames to save receipts: \(start.duration(to: clock.now))")
+    }
+
+    @Test func onlyReadyFramesWriteBeforeDeadline() async throws {
+        let fixture = try await BatchEditFixture.open()
+        defer { fixture.remove() }
+        let ready = fixture.frames[0], waiting = fixture.frames[1]
+        await fixture.model.prepareManualAdjustments(for: ready)
+        fixture.model.analyses[waiting.url] = nil
+        fixture.model.manualReadySources[waiting.url] = nil
+        let pressure = BatchMeasurementHold()
+        fixture.model.measureFrame = { await pressure.measure($0) }
+        defer { pressure.release() }
+        let result = try await fixture.adjust([fixture.reference(ready), fixture.reference(waiting)],
+            ["light": .object(["exposure": .integer(1)])], deadline: .milliseconds(480))
+        let outcomes = try fixture.outcomes(result)
+        #expect(pressure.entered)
+        #expect(outcomes[0]["outcome"] == .string("applied"))
+        #expect(outcomes[1]["code"] == .string("timed_out"))
+        pressure.release()
+        await Task.yield()
+        #expect(fixture.model.manualEdits[waiting.url] == nil)
+        try await fixture.model.flushManualSaves()
+    }
+
+    @Test func restoringTheRollBlocksEveryBatchWrite() async throws {
+        let fixture = try await BatchEditFixture.open()
+        defer { fixture.remove() }
+        let frame = fixture.frames[0]
+        await fixture.model.prepareManualAdjustments(for: frame)
+        let reference = try fixture.reference(frame)
+        fixture.model.isRestoringManual = true
+        defer { fixture.model.isRestoringManual = false }
+        let result = try await fixture.adjust([reference], ["light": .object(["exposure": .integer(1)])],
+                                              deadline: .milliseconds(100))
+        #expect(try fixture.outcomes(result).first?["code"] == .string("timed_out"))
+        #expect(fixture.model.manualEdits[frame.url] == nil && fixture.state.changes.isEmpty)
+        #expect(!fixture.manager.canUndo)
+        #expect(try fixture.reference(frame) == reference)
+    }
+
+    @Test func undoKeepsALiveSliderOnAFrameItRestores() async throws {
+        let fixture = try await BatchEditFixture.open()
+        defer { fixture.remove() }
+        let shown = fixture.frames[0], other = fixture.frames[1]
+        try await fixture.openInspector(on: shown)
+        let result = try await fixture.adjust([fixture.reference(shown), fixture.reference(other)],
+                                              ["light": .object(["exposure": .integer(1)])])
+        #expect(try fixture.outcomes(result).count == 2)
+        fixture.model.beginLightAdjusting(for: shown)
+        fixture.model.moveLight(.light(.contrast), to: 20, for: shown)
+        let selection = fixture.model.selected
+        fixture.manager.undo()
+        #expect(fixture.model.lightAdjusting == shown.url && fixture.model.selected == selection)
+        #expect(fixture.model.shownFrame == shown)
+        #expect(fixture.model.manualEdits[other.url] == nil)
+        fixture.model.endLightAdjusting(for: shown)
+        #expect(fixture.model.manualAdjustments(for: shown).exposureEV == 0)
+        #expect(fixture.model.manualAdjustments(for: shown).contrast == 20)
+        try await fixture.model.flushManualSaves()
+    }
+
+    @Test func cancellingBatchLeavesThePersonsQueuedPaste() async throws {
+        let fixture = try await BatchEditFixture.open()
+        defer { fixture.remove() }
+        let source = fixture.frames[0], pasteTarget = fixture.frames[1], waiting = fixture.frames[2]
+        let clipboard = AdjustmentsClipboard(source: source.url, sourceName: source.name, origin: .auto,
+            adjustments: try ManualAdjustments(exposureEV: 0.75), maskNotes: .none, frameControls: FrameControls())
+        fixture.model.analyses[waiting.url] = nil
+        fixture.model.analyses[pasteTarget.url] = nil
+        let pressure = BatchMeasurementHold()
+        fixture.model.measureFrame = { await pressure.measure($0) }
+        defer { pressure.release() }
+        let paste = try #require(fixture.model.paste(clipboard, parts: .light, to: [pasteTarget], batch: true))
+        let reference = try fixture.reference(waiting)
+        let call = Task { try await fixture.adjust([reference], ["light": .object(["exposure": .integer(2)])]) }
+        let deadline = ContinuousClock.now + .seconds(2)
+        while pressure.frames.count < 2 && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(pressure.frames == Set([pasteTarget.url, waiting.url]))
+        call.cancel()
+        await #expect(throws: CancellationError.self) { try await call.value }
+        pressure.release()
+        let report = try #require(await paste.value)
+        #expect(report.pasted == [pasteTarget.url])
+        #expect(fixture.model.clipboardNotice?.kind == .pasted(frames: 1, skipped: 0))
+        #expect(fixture.manager.undoActionName == "Paste Adjustments to 1 Frame")
+        try await fixture.model.flushManualSaves()
+        #expect(fixture.model.manualEdits[waiting.url] == nil)
+    }
+}
+
+@MainActor
+final class BatchEditFixture {
+    let fixture: AgentFixtureRoll
+    let model: RollModel
+    let state = AgentState()
+    let connection = UUID()
+    let manager = UndoManager()
+    let frames: [Frame]
+
+    private init(_ fixture: AgentFixtureRoll, model: RollModel, frames: [Frame]) {
+        self.fixture = fixture
+        self.model = model
+        self.frames = frames
+        model.manualUndoManager = manager
+    }
+
+    static func open(count: Int = 8) async throws -> BatchEditFixture {
+        let fixture = try AgentFixtureRoll.make()
+        do {
+            if count > 8 {
+                let bytes = try Data(contentsOf: fixture.roll.appendingPathComponent("DSC00001.ARW"))
+                for index in 8..<count {
+                    var header = bytes
+                    header.append(contentsOf: "fixture-\(index)".utf8)
+                    try header.write(to: fixture.roll.appendingPathComponent("Extra\(index).ARW"))
+                }
+            }
+            let model = try await openModel(fixture)
+            return try BatchEditFixture(fixture, model: model, frames: #require(model.roll?.frames))
+        } catch {
+            try? fixture.remove()
+            throw error
+        }
+    }
+
+    static func openModel(_ fixture: AgentFixtureRoll) async throws -> RollModel {
+        let model = agentFixtureModel(fixture)
+        model.measureFrame = Self.measure
+        await model.open(fixture.roll)
+        await model.manualRestoreTask?.value
+        _ = try #require(await model.settledDecision())
+        return model
+    }
+
+    static func measure(_ frame: Frame) -> FilmPreviews.MeasurementOutcome {
+        guard let source = SourceStamp.of(frame.url) else { return .stopped }
+        let analysis = ExposureAnalysis(meanStops: -1, validWeight: 1, grayEstimate: [0, 0, 0])
+        return .measured(FrameMeasurement(analysis: analysis, source: source), nil)
+    }
+
+    func openInspector(on frame: Frame) async throws {
+        model.selection = frame.id
+        model.showFrame()
+        await model.prepareManualAdjustments(for: frame)
+        let stock = model.stockIndex(for: frame)
+        model.recordVisibleAutomatic(for: frame, stock: stock, aim: model.printAim(for: frame),
+                                     settings: model.settings(for: frame, stock: stock))
+        try #require(model.canAdjust(frame))
+    }
+
+    func reference(_ frame: Frame) throws -> AgentFrameReference {
+        _ = try SourceDigests.shared.digest(of: frame.url)
+        let reference = try #require(state.references.reference(for: frame, in: model))
+        try #require(reference.revision != nil)
+        return reference
+    }
+
+    func adjust(_ references: [AgentFrameReference], _ patch: AgentObject, deadline: Duration = .seconds(4),
+                checkAccess: @escaping (AgentAccess) throws(AgentCode) -> Void = { _ in }) async throws -> AgentToolResult {
+        let context = try AgentToolContext(model: model, state: state, connectionID: connection,
+            openingID: #require(state.references.synchronize(with: model)), stage: .two, deadline: .now + deadline,
+            checkAccess: checkAccess, reportProgress: { _, _ in })
+        var arguments = patch
+        arguments["references"] = .array(references.map(\.value))
+        return try await AgentToolHandler.adjustFrames.run(AgentCall(tool: "adjust_frames", arguments: arguments), context)
+    }
+
+    func outcomes(_ result: AgentToolResult) throws -> [AgentObject] {
+        try #require(result.code == nil)
+        let descriptor = try #require(AgentCatalogue.tools(at: .two).first { $0.name == "adjust_frames" })
+        let projected = AgentResultBuilder.build(result, for: descriptor, stage: .two)
+        try #require(projected.code == nil)
+        guard case .array(let outcomes) = projected.fields["outcomes"] else { throw AgentCode.internalError }
+        return try outcomes.map { outcome in
+            guard case .object(let fields) = outcome else { throw AgentCode.internalError }
+            return fields
+        }
+    }
+
+    func remove() {
+        model.analysisTask?.cancel()
+        model.clearManualSession()
+        try? fixture.remove()
+    }
+}
+
+@MainActor
+final class BatchMeasurementHold {
+    private var continuations: [CheckedContinuation<Void, Never>] = []
+    private var released = false
+    private(set) var frames: Set<URL> = []
+    var entered: Bool { !frames.isEmpty }
+
+    func measure(_ frame: Frame) async -> FilmPreviews.MeasurementOutcome {
+        frames.insert(frame.url)
+        if !released { await withCheckedContinuation { continuations.append($0) } }
+        return Task.isCancelled ? .stopped : BatchEditFixture.measure(frame)
+    }
+
+    func release() {
+        released = true
+        for continuation in continuations { continuation.resume() }
+        continuations.removeAll()
+    }
+}

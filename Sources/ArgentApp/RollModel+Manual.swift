@@ -654,31 +654,48 @@ extension RollModel {
     /// Registers a paste's step back to `states`, every frame it wrote, named `actionName`; its Redo keeps the name. With `reveal`,
     /// a paste on one frame, the Undo selects and opens that frame as any edit's does; a batch's moves neither the selection nor the
     /// page (docs/context-menus-plan.md, rule 6).
-    func registerPasteUndo(_ states: [PasteUndoState], actionName: String, reveal: Bool) {
+    func registerPasteUndo(_ states: [PasteUndoState], actionName: String, reveal: Bool, preserveGestures: Bool = false) {
         let edits = states.flatMap { [$0.edit.edit, $0.edit.held].compactMap { $0 } }
         undoSeeds.formUnion(edits.flatMap(\.adjustments.masks.rasters).map(\.id))
         undoPatches.formUnion(edits.flatMap(\.adjustments.removals).map(\.patch.id))
         manualUndoManager?.registerUndo(withTarget: self) { target in
-            MainActor.assumeIsolated { target.restorePasteUndo(states, actionName: actionName, reveal: reveal) }
+            MainActor.assumeIsolated { target.restorePasteUndo(states, actionName: actionName, reveal: reveal, preserveGestures: preserveGestures) }
         }
         manualUndoManager?.setActionName(actionName)
     }
 
-    private func restorePasteUndo(_ states: [PasteUndoState], actionName: String, reveal: Bool) {
+    private func restorePasteUndo(_ states: [PasteUndoState], actionName: String, reveal: Bool, preserveGestures: Bool) {
         guard frameMove == nil else { return }
         let current = Dictionary((roll?.frames ?? []).map { ($0.url, $0) }, uniquingKeysWith: { first, _ in first })
         let frames = states.compactMap { state in current[state.frame].map { (state, $0) } }
         guard !frames.isEmpty else { return }
-        maskEditor.cancelPress()
-        // The undo puts back each frame's own controls: a Halation gesture still open is written first, so its end does not write over them.
-        suspendHalationAdjusting(writing: true)
-        // A Light drag still held on a frame the undo writes, or on any when it opens its frame, is taken back as an edit's undo takes it.
-        let held = suspendLightAdjusting(on: reveal ? Set(current.keys) : Set(frames.map(\.1.url)), writing: false)
+        var gestures: [URL: BatchUndoGesture] = [:]
+        let held: URL?
+        if preserveGestures {
+            held = nil
+            for (_, frame) in frames {
+                guard let start = manualGestures[frame.url] else { continue }
+                let lightHeld = lightAdjusting == frame.url
+                let live = printedLight.flatMap { $0.frame == frame.url ? $0.values : nil } ?? manualAdjustments(for: frame)
+                gestures[frame.url] = BatchUndoGesture(start: start, live: live, edit: manualEdits[frame.url], lightHeld: lightHeld)
+                if lightHeld { takePrintedLight(for: frame, writing: false) }
+            }
+        } else {
+            maskEditor.cancelPress()
+            suspendHalationAdjusting(writing: true)
+            held = suspendLightAdjusting(on: reveal ? Set(current.keys) : Set(frames.map(\.1.url)), writing: false)
+        }
         defer { resumeLightAdjusting(on: held) }
-        registerPasteUndo(frames.map { pasteUndoState(for: $0.1) }, actionName: actionName, reveal: reveal)
+        let inverse = frames.map { _, frame in
+            var state = pasteUndoState(for: frame)
+            if let gesture = gestures[frame.url] { state.edit = gesture.start }
+            return state
+        }
+        registerPasteUndo(inverse, actionName: actionName, reveal: reveal, preserveGestures: preserveGestures)
         var own = overrides, masksBefore: [URL: [Mask]] = [:]
         for (state, frame) in frames {
             masksBefore[frame.url] = putBack(state.edit, for: frame)
+            if gestures[frame.url] != nil { manualGestures[frame.url] = undoState(for: frame) }
             own[frame.url] = state.own
         }
         let choicesSaved = writeOverrides(own)
@@ -687,27 +704,37 @@ extension RollModel {
             openFrame()
             isComparingAuto = false
             reconcileMaskSelection(from: masksBefore[frame.url] ?? [], for: frame)
-        } else if let shown = shownFrame, let before = masksBefore[shown.url] {
+        } else if !preserveGestures, let shown = shownFrame, let before = masksBefore[shown.url] {
             isComparingAuto = false
             reconcileMaskSelection(from: before, for: shown)
         }
-        for (_, frame) in frames { savePasted(frame, choicesSaved: choicesSaved) }
+        for (_, frame) in frames {
+            savePasted(frame, choicesSaved: choicesSaved)
+            if let gesture = gestures[frame.url] { resumeBatchUndoGesture(gesture, for: frame) }
+        }
         if developPhase == .done { developPhase = .idle }
     }
 
     /// Every frame's own Rated at and Lab balance at once, as a paste and its Undo give them: one write, so the roll's choices are
     /// saved once (`settingsChanged`), not once a frame. Whether that saved them.
-    func writeOverrides(_ own: [URL: FrameControls]) -> Bool {
+    func writeOverrides(_ own: [URL: FrameControls], onSave: [URL: (ManualSaveOutcome) -> Void] = [:]) -> Bool {
         guard own != overrides else { return false }
         let saves = roll != nil && !isScanning && manualRestoreTask == nil
-        overrides = own
+        if onSave.isEmpty {
+            overrides = own
+        } else {
+            let receipts = agentChoiceSaveCallbacks
+            receipts.callbacks = onSave
+            defer { receipts.callbacks = [:] }
+            overrides = own
+        }
         return saves
     }
 
     /// Saves a frame a paste or its Undo wrote, unless saving the roll's choices just did (`writeOverrides`).
-    func savePasted(_ frame: Frame, choicesSaved: Bool) {
+    func savePasted(_ frame: Frame, choicesSaved: Bool, onSave: ((ManualSaveOutcome) -> Void)? = nil) {
         if choicesSaved && savesWithChoices(frame.url) { recordAgentFrameChange(for: frame) }
-        else { saveManualFrame(frame) }
+        else { saveManualFrame(frame, onSave: onSave) }
     }
 
     func holdManualForChangedSource(_ url: URL) {
@@ -737,8 +764,9 @@ extension RollModel {
         guard (!isScanning || finishingRestore), manualRestoreTask == nil, let roll else { return }
         // Save roll choices through frames that already need a recipe. A first save on an
         // untouched copy of a missing raw can overwrite the missing raw's journal.
+        let callbacks = agentChoiceSaveCallbacks.callbacks
         for frame in roll.frames {
-            if savesWithChoices(frame.url) { saveManualFrame(frame) }
+            if savesWithChoices(frame.url) { saveManualFrame(frame, onSave: callbacks[frame.url]) }
             else { recordAgentFrameChange(for: frame) }
         }
     }
