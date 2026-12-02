@@ -656,12 +656,8 @@ extension RollModel {
 
     private func restoreAgentManualUndo(_ state: ManualUndoState, for frame: Frame, actionName: String) {
         registerManualUndo(manualGestures[frame.url] ?? undoState(for: frame), for: frame, actionName: actionName, reveal: false)
-        applyAgentUndoSnapshot(state, for: frame)
-    }
-
-    func applyAgentUndoSnapshot(_ state: ManualUndoState, for frame: Frame, onSave: ((ManualSaveOutcome) -> Void)? = nil) {
         _ = putBack(state, for: frame)
-        saveManualFrame(frame, onSave: onSave)
+        saveManualFrame(frame)
         if developPhase == .done { developPhase = .idle }
     }
 

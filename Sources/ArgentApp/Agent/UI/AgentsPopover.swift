@@ -1,3 +1,4 @@
+import ArgentAgent
 import ArgentRoll
 import SwiftUI
 
@@ -18,6 +19,19 @@ struct AgentsPopover: View {
                     .frame(height: 344)
             }
             .frame(maxHeight: 344)
+            if AgentCatalogue.activeStage >= .two {
+                Button("Undo Agent Edits") {
+                    do {
+                        try AgentUndoHistory.undoAgentEdits(in: model, state: state)
+                        dismiss()
+                        model.announce("Undid agent edits")
+                    } catch {
+                        model.announce("Agent edits can’t be undone now")
+                    }
+                }
+                .buttonStyle(.graphite(.secondary, size: .small))
+                .disabled((try? AgentUndoHistory.agentEditsPlan(in: model, state: state)) == nil)
+            }
         }
         .padding(Graphite.Metric.l)
         .frame(width: 360)

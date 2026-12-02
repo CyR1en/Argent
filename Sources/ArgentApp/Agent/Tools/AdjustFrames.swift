@@ -86,8 +86,7 @@ extension AgentToolHandler {
                 let change = AgentChange(id: id, connectionID: context.connectionID, openingID: context.openingID,
                                          title: actionName, frames: [frame.url], revisions: revisions)
                 let next = AgentUndoValues(manual: [frame.url: .init(frame: frame, snapshot: model.undoState(for: frame))])
-                let step = AgentUndoHistory.Step(change: change, values: .init(before: prior, after: next), previous: previous)
-                AgentUndoHistory.history(in: model).tag(step, in: model, state: context.state)
+                AgentUndoHistory.register(change, before: prior, after: next, previous: previous, in: context)
                 return (reference, change)
             }
             context.state.changes.append(change)

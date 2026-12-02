@@ -8,7 +8,7 @@ import Testing
 @MainActor
 struct AgentFlagsUndoTests {
     @Test func batchFlagsMatchTheHandStoreAndReopen() async throws {
-        let fixture = try await OpenFrameEditFixture.open()
+        let fixture = try await openFixture()
         defer { fixture.remove() }
         let model = fixture.model
         let frames = Array(try #require(model.roll).frames.prefix(3))
@@ -44,7 +44,7 @@ struct AgentFlagsUndoTests {
     }
 
     @Test func flagsAreValuesAndRepeatedRevisionsAreRefused() async throws {
-        let fixture = try await OpenFrameEditFixture.open()
+        let fixture = try await openFixture()
         defer { fixture.remove() }
         let frame = fixture.frame, model = fixture.model
         let first = try references(for: [frame], in: fixture)
@@ -67,7 +67,7 @@ struct AgentFlagsUndoTests {
     }
 
     @Test func filteredBatchAndUndoPreserveEverySelectedFrame() async throws {
-        let fixture = try await OpenFrameEditFixture.open()
+        let fixture = try await openFixture()
         defer { fixture.remove() }
         let model = fixture.model
         model.showRoll()
@@ -92,7 +92,7 @@ struct AgentFlagsUndoTests {
     }
 
     @Test func unflaggedFilterCannotFillAnEmptySelection() async throws {
-        let fixture = try await OpenFrameEditFixture.open()
+        let fixture = try await openFixture()
         defer { fixture.remove() }
         let model = fixture.model
         model.showRoll()
@@ -106,7 +106,7 @@ struct AgentFlagsUndoTests {
     }
 
     @Test func nativeUndoRepairsTheFilteredSelectionAndCanRedo() async throws {
-        let fixture = try await OpenFrameEditFixture.open()
+        let fixture = try await openFixture()
         defer { fixture.remove() }
         let model = fixture.model, frame = fixture.frame
         model.showRoll()
@@ -127,7 +127,7 @@ struct AgentFlagsUndoTests {
     }
 
     @Test func mixedBatchLeavesStaleAndHeldFramesOut() async throws {
-        let fixture = try await OpenFrameEditFixture.open()
+        let fixture = try await openFixture()
         defer { fixture.remove() }
         let model = fixture.model
         let frames = Array(try #require(model.roll).frames.prefix(3))
@@ -145,7 +145,7 @@ struct AgentFlagsUndoTests {
     }
 
     @Test func closedStepBelongsToItsConnectionAndAHandEditBreaksTheRun() async throws {
-        let fixture = try await OpenFrameEditFixture.open()
+        let fixture = try await openFixture()
         defer { fixture.remove() }
         let model = fixture.model
         let frames = Array(try #require(model.roll).frames.prefix(3))
@@ -175,7 +175,7 @@ struct AgentFlagsUndoTests {
     }
 
     @Test func changedRevisionsRejectUndoEvenWithTheSameFlagsAndTopGroup() async throws {
-        let fixture = try await OpenFrameEditFixture.open()
+        let fixture = try await openFixture()
         defer { fixture.remove() }
         let model = fixture.model, frame = fixture.frame
         let step = try await stepID(flags(references(for: [frame], in: fixture), isOn: true, in: fixture))
@@ -190,7 +190,7 @@ struct AgentFlagsUndoTests {
     }
 
     @Test func redoKeepsOwnershipAndAnAgentUndoHasItsOwnStep() async throws {
-        let fixture = try await OpenFrameEditFixture.open()
+        let fixture = try await openFixture()
         defer { fixture.remove() }
         let model = fixture.model, frame = fixture.frame
         let original = try await stepID(flags(references(for: [frame], in: fixture), isOn: true, in: fixture))
@@ -214,7 +214,7 @@ struct AgentFlagsUndoTests {
     }
 
     @Test func mixedRunOfThreeBecomesOneNativeUndoStep() async throws {
-        let fixture = try await OpenFrameEditFixture.open()
+        let fixture = try await openFixture()
         defer { fixture.remove() }
         let model = fixture.model, frame = fixture.frame
         let other = try #require(model.roll?.frames.first { $0.url != frame.url })
@@ -244,8 +244,60 @@ struct AgentFlagsUndoTests {
         #expect(try references(for: [frame, other], in: fixture) != before)
     }
 
+    @Test func rollLookUndoKeepsOwnershipAndStopsAtAnUnrelatedHandStep() async throws {
+        let fixture = try await openFixture()
+        defer { fixture.remove() }
+        let model = fixture.model, frame = fixture.frame
+        let other = try #require(model.roll?.frames.first { $0.url != frame.url })
+        let context = try context(in: fixture)
+        let current = try #require(fixture.state.references.rollLook(in: model).revision)
+        let initialLook = model.rollLook
+        let unchanged = try await AgentToolHandler.setRollLook.run(AgentCall(tool: "set_roll_look", arguments: [
+            "opening_id": .string(context.openingID.uuidString),
+            "revision": .string(current),
+            "rated_at_stops": .integer(Int64(initialLook.controls.ratedAt.stops)),
+        ]), context)
+        #expect(unchanged.fields["outcome"] == .string("unchanged"))
+        #expect(unchanged.fields["step_id"] == nil && !fixture.manager.canUndo)
+
+        let fields: AgentObject = ["opening_id": .string(context.openingID.uuidString),
+                                   "revision": .string(current), "rated_at_stops": .integer(-1)]
+        let lookStep = try await stepID(AgentToolHandler.setRollLook.run(
+            AgentCall(tool: "set_roll_look", arguments: fields), context))
+        let afterLook = model.rollLook
+        #expect(afterLook != initialLook)
+
+        fixture.manager.groupsByEvent = false
+        fixture.manager.beginUndoGrouping()
+        model.setFlag(true, for: other)
+        fixture.manager.endUndoGrouping()
+        let flagStep = try await stepID(flags(references(for: [frame], in: fixture), isOn: true, in: fixture))
+        #expect(try await undo(lookStep, in: fixture).code == .undoUnavailable)
+        fixture.manager.undo()
+        fixture.manager.redo()
+        #expect(try await undo(lookStep, in: fixture).code == .undoUnavailable)
+        #expect(fixture.state.changes.last?.id == flagStep)
+        try AgentUndoHistory.undoAgentEdits(in: model, state: fixture.state, stage: .two)
+        #expect(model.rollLook == afterLook && model.isFlagged(other) && !model.isFlagged(frame))
+        fixture.manager.undo()
+        #expect(model.rollLook == afterLook && model.isFlagged(other) && model.isFlagged(frame))
+
+        fixture.manager.undo()
+        fixture.manager.undo()
+        fixture.manager.undo()
+        #expect(model.rollLook == initialLook)
+        fixture.manager.redo()
+        #expect(model.rollLook == afterLook)
+        #expect(try await undo(lookStep, in: fixture, connection: UUID()).code == .undoUnavailable)
+        let reply = try await undo(lookStep, in: fixture)
+        #expect(reply.code == nil && reply.fields["roll_save"] == .string("saved"))
+        #expect(model.rollLook == initialLook)
+        #expect(fixture.state.references.rollLook(in: model).revision != current)
+        await model.flagSave?.value
+    }
+
     @Test func writesRespectRestorationGrantAndHeldGestures() async throws {
-        let fixture = try await OpenFrameEditFixture.open()
+        let fixture = try await openFixture()
         defer { fixture.remove() }
         let model = fixture.model, frame = fixture.frame
         let refs = try references(for: [frame], in: fixture)
@@ -258,7 +310,7 @@ struct AgentFlagsUndoTests {
             try await flags(refs, isOn: true, in: fixture, context: revoking)
         }
         model.isRestoringManual = true
-        await #expect(throws: AgentCode.appBusy) {
+        await #expect(throws: AgentCode.notReady) {
             try await flags(refs, isOn: true, in: fixture)
         }
         model.isRestoringManual = false
@@ -270,9 +322,69 @@ struct AgentFlagsUndoTests {
         #expect(model.manualGestures[frame.url] != nil && model.isFlagged(frame))
     }
 
+    @Test func nativeFlagsAdvanceTheRevisionOnlyOnChange() async throws {
+        let fixture = try await openFixture()
+        defer { fixture.remove() }
+        let model = fixture.model, frame = fixture.frame
+        let initial = try references(for: [frame], in: fixture)
+        let count = model.agentEdits.changeCount(for: frame.url)
+        fixture.manager.groupsByEvent = false
+        fixture.manager.beginUndoGrouping()
+        model.setFlag(true, for: frame)
+        model.setFlag(true, for: frame)
+        fixture.manager.endUndoGrouping()
+        #expect(model.agentEdits.changeCount(for: frame.url) == count + 1)
+        let flagged = try references(for: [frame], in: fixture)
+        #expect(flagged != initial)
+        #expect(try await flags(initial, isOn: false, in: fixture).code == .editChanged)
+        fixture.manager.undo()
+        await model.flagSave?.value
+        let undone = try references(for: [frame], in: fixture)
+        #expect(undone != initial && undone != flagged)
+        #expect(model.agentEdits.changeCount(for: frame.url) == count + 2)
+        fixture.manager.redo()
+        await model.flagSave?.value
+        #expect(try references(for: [frame], in: fixture) != flagged)
+        #expect(model.agentEdits.changeCount(for: frame.url) == count + 3)
+    }
+
+    @Test func batchUndoRestoresEditsAndFrameControls() async throws {
+        let fixture = try await openFixture()
+        defer { fixture.remove() }
+        let model = fixture.model
+        let frames = Array(try #require(model.roll).frames.prefix(2))
+        let refs = try references(for: frames, in: fixture)
+        let context = try context(in: fixture)
+        let original = frames.map(model.pasteUndoState)
+        let reply = try await AgentToolHandler.adjustFrames.run(AgentCall(tool: "adjust_frames", arguments: [
+            "references": .array(refs.map(\.value)), "light": .object(["exposure": .number(0.5)]),
+            "look": .object(["rated_at": .integer(-1)]),
+        ]), context)
+        let step = try stepID(reply)
+        #expect(frames.allSatisfy { model.manualAdjustments(for: $0).exposureEV == 0.5 && model.overrides[$0.url] != nil })
+        let result = try await undo(step, in: fixture)
+        #expect(result.code == nil)
+        #expect(frames.map(model.pasteUndoState) == original)
+        #expect(try references(for: frames, in: fixture) != refs)
+        fixture.manager.undo()
+        #expect(frames.allSatisfy { model.manualAdjustments(for: $0).exposureEV == 0.5 && model.overrides[$0.url] != nil })
+        try await model.flushManualSaves()
+    }
+
+    private func openFixture() async throws -> OpenFrameEditFixture {
+        let fixture = try await OpenFrameEditFixture.open()
+        do {
+            try await Task.sleep(for: .seconds(2))
+            return fixture
+        } catch {
+            fixture.remove()
+            throw error
+        }
+    }
+
     private func references(for frames: [Frame], in fixture: OpenFrameEditFixture) throws -> [AgentFrameReference] {
         try frames.map { frame in
-            fixture.model.manualReadySources[frame.url] = try SourceDigests.shared.digest(of: frame.url)
+            _ = try SourceDigests.shared.digest(of: frame.url)
             let reference = try #require(fixture.state.references.reference(for: frame, in: fixture.model))
             try #require(reference.revision != nil)
             return reference

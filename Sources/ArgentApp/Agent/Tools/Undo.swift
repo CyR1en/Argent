@@ -15,7 +15,6 @@ extension AgentToolHandler {
         do {
             let reply = try await AgentEditTransaction(context: context).run(validate: {
                 guard state.references.synchronize(with: model) == context.openingID else { throw AgentCode.rollChanged }
-                guard !model.isRestoringManual else { throw AgentCode.appBusy }
             }, prepare: {}, commit: { _ in
                 guard AgentUndoHistory.eligibleManager(in: model) != nil, let step = AgentUndoHistory.top(in: model),
                       step.change.id == id, step.change.connectionID == context.connectionID,
@@ -25,7 +24,7 @@ extension AgentToolHandler {
                 let oldDevelopPhase = model.developPhase
                 let saves = AgentUndoSaves(plan.before)
                 pendingSave = saves
-                let change = try AgentUndoHistory.apply(.init(before: plan.after, after: plan.before), title: "Agent: Undo Edit",
+                let (change, rollSave) = try AgentUndoHistory.apply(.init(before: plan.after, after: plan.before), title: "Agent: Undo Edit",
                                                         saves: saves, context: context)
                 step.consumed = true
                 urls = change.frames
@@ -35,12 +34,18 @@ extension AgentToolHandler {
                           reference.revision != nil else { throw AgentCode.internalError }
                     return reference
                 }
-                return AgentToolResult(fields: [
+                var fields: AgentObject = [
                     "outcome": .string("applied"),
                     "step_id": .string(change.id.uuidString),
                     "undone_step_id": .string(id.uuidString),
                     "develop_mark_cleared": .bool(oldDevelopPhase == .done && model.developPhase != .done),
-                ])
+                ]
+                if let rollSave {
+                    guard let revision = change.rollLook?.revisions.after else { throw AgentCode.internalError }
+                    fields["roll_revision"] = .string(revision)
+                    fields["roll_save"] = .string(rollSave == .saved ? "saved" : "save_failed")
+                }
+                return AgentToolResult(fields: fields)
             })
             let saves = await pendingSave?.outcomes(until: context.deadline) ?? [:]
             try Task.checkCancellation()

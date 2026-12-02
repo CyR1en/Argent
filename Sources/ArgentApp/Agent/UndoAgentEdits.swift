@@ -8,32 +8,90 @@ struct AgentUndoValues {
     struct Manual {
         let frame: Frame
         let snapshot: ManualUndoState
+        var gestureAutoPin: AutomaticBaseline? = nil
     }
 
+    struct Choices {
+        let frame: Frame
+        let own: FrameControls?
+    }
+
+    struct Look {
+        let folder: URL
+        let snapshot: RollLook
+        let frames: [URL: Frame]
+    }
+
+    var look: Look?
     var flags: [URL: FrameFlagUpdate] = [:]
     var manual: [URL: Manual] = [:]
+    var choices: [URL: Choices] = [:]
 
-    var frames: [URL: Frame] {
-        flags.mapValues(\.frame).merging(manual.mapValues(\.frame)) { frame, _ in frame }
+    init(look: Look? = nil, flags: [URL: FrameFlagUpdate] = [:], manual: [URL: Manual] = [:],
+         choices: [URL: Choices] = [:]) {
+        self.look = look
+        self.flags = flags
+        self.manual = manual
+        self.choices = choices
     }
 
+    init(paste states: [PasteUndoState], frames: [Frame], autoPins: [URL: AutomaticBaseline]) {
+        for (state, frame) in zip(states, frames) {
+            manual[frame.url] = Manual(frame: frame, snapshot: state.edit, gestureAutoPin: autoPins[frame.url])
+            choices[frame.url] = Choices(frame: frame, own: state.own)
+        }
+    }
+
+    var frames: [URL: Frame] {
+        flags.mapValues(\.frame).merging(editFrames) { frame, _ in frame }
+    }
+
+    var editFrames: [URL: Frame] {
+        manual.mapValues(\.frame).merging(choices.mapValues(\.frame)) { frame, _ in frame }
+    }
+
+    var revisionFrames: [URL: Frame] {
+        frames.merging(look?.frames ?? [:]) { frame, _ in frame }
+    }
+
+    var isEmpty: Bool { look == nil && flags.isEmpty && manual.isEmpty && choices.isEmpty }
+
     func preferring(_ other: Self) -> Self {
-        Self(flags: flags.merging(other.flags) { _, preferred in preferred },
-             manual: manual.merging(other.manual) { _, preferred in preferred })
+        Self(look: other.look ?? look, flags: flags.merging(other.flags) { _, preferred in preferred },
+             manual: manual.merging(other.manual) { _, preferred in preferred },
+             choices: choices.merging(other.choices) { _, preferred in preferred })
     }
 
     func matches(_ model: RollModel) -> Bool {
-        flags.values.allSatisfy { model.isFlagged($0.frame) == $0.isOn }
-            && manual.values.allSatisfy { model.undoState(for: $0.frame) == $0.snapshot }
+        (look.map { $0.folder == model.roll?.folder && $0.snapshot == model.rollLook } ?? true)
+            && flags.values.allSatisfy { model.isFlagged($0.frame) == $0.isOn }
+            && manual.values.allSatisfy { (model.manualGestures[$0.frame.url] ?? model.undoState(for: $0.frame)) == $0.snapshot }
+            && choices.values.allSatisfy { model.overrides[$0.frame.url] == $0.own }
     }
 
-    func write(to model: RollModel, saves: AgentUndoSaves? = nil) {
-        for (url, entry) in manual {
-            model.applyAgentUndoSnapshot(entry.snapshot, for: entry.frame, onSave: saves?.manualReceipt(for: url))
+    @discardableResult
+    func write(to model: RollModel, saves: AgentUndoSaves? = nil) -> RollLookResult? {
+        let lookSave = look.map { model.writeRollLook($0.snapshot) }
+        let edited = editFrames
+        if !edited.isEmpty {
+            for entry in manual.values {
+                _ = model.putBack(entry.snapshot, for: entry.frame, gestureAutoPin: entry.gestureAutoPin)
+            }
+            var own = model.overrides
+            for entry in choices.values { own[entry.frame.url] = entry.own }
+            let callbacks = saves.map { saves in edited.mapValues { saves.manualReceipt(for: $0.url) } } ?? [:]
+            let scope = AgentChoiceSaves.Scope(frames: Set(edited.keys), callbacks: callbacks)
+            let choicesSaved = model.writeOverrides(own, agentSaveScope: scope)
+            for frame in edited.values { model.savePasted(frame, choicesSaved: choicesSaved, onSave: callbacks[frame.url]) }
+            if let shown = model.shownFrame, edited[shown.url] != nil, !model.hasManualAdjustments(shown) {
+                model.isComparingAuto = false
+            }
+            if model.developPhase == .done { model.developPhase = .idle }
         }
         if !flags.isEmpty {
             model.writeFlags(Array(flags.values), onSave: saves?.flagReceipt(for: Set(flags.keys)))
         }
+        return lookSave
     }
 }
 
@@ -75,10 +133,11 @@ struct AgentUndoSaves {
     }
 
     func outcomes(until deadline: ContinuousClock.Instant) async -> [URL: Outcome] {
-        var pending = (values.flags.isEmpty ? 0 : 1) + values.manual.count
+        let edited = values.editFrames
+        var pending = (values.flags.isEmpty ? 0 : 1) + edited.count
         guard pending > 0 else { return [:] }
         var outcomes = values.flags.mapValues { _ in Outcome.saving }
-        for url in values.manual.keys { outcomes[url] = Outcome(status: "saving", published: .null) }
+        for url in edited.keys { outcomes[url] = Outcome(status: "saving", published: .null) }
         let expiry = Task {
             try? await ContinuousClock().sleep(until: deadline)
             channel.continuation.finish()
@@ -123,7 +182,7 @@ final class AgentUndoHistory {
             self.change = change
             self.values = values
             self.previous = previous
-            sources = values.after.frames.compactMapValues { SourceStamp.of($0.url) }
+            sources = values.after.revisionFrames.compactMapValues { SourceStamp.of($0.url) }
         }
     }
 
@@ -131,6 +190,7 @@ final class AgentUndoHistory {
     private var observers: [NSObjectProtocol] = []
     private weak var watchedManager: UndoManager?
     private var redoBefore: [URL: String] = [:]
+    private var redoLookBefore: String?
 
     isolated deinit {
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
@@ -151,10 +211,16 @@ final class AgentUndoHistory {
     }
 
     static func revisions(of values: AgentUndoValues, in model: RollModel, state: AgentState) -> [URL: String] {
-        values.frames.compactMapValues { state.references.revision(of: $0, in: model) }
+        values.revisionFrames.compactMapValues { state.references.revision(of: $0, in: model) }
     }
 
-    func tag(_ step: Step, in model: RollModel, state: AgentState) {
+    static func register(_ change: AgentChange, before: AgentUndoValues, after: AgentUndoValues,
+                         previous: Step?, in context: AgentToolContext) {
+        let step = Step(change: change, values: .init(before: before, after: after), previous: previous)
+        history(in: context.model).tag(step, in: context.model, state: context.state)
+    }
+
+    private func tag(_ step: Step, in model: RollModel, state: AgentState) {
         guard let manager = model.manualUndoManager else { return }
         manager.setActionUserInfoValue(step, forKey: Self.key)
         if watchedManager !== manager { watch(manager, model: model, state: state) }
@@ -184,20 +250,31 @@ final class AgentUndoHistory {
 
     private func prepareRedo(in model: RollModel, state: AgentState) {
         redoBefore.removeAll()
+        redoLookBefore = nil
         guard let step = model.manualUndoManager?.redoActionUserInfoValue(forKey: Self.key) as? Step,
               step.change.openingID == state.references.synchronize(with: model),
               step.values.before.matches(model),
-              step.sources.count == step.values.before.frames.count,
+              step.sources.count == step.values.before.revisionFrames.count,
               step.sources.allSatisfy({ SourceStamp.of($0.key) == $0.value }) else { return }
         redoBefore = Self.revisions(of: step.values.before, in: model, state: state)
+        if step.change.rollLook != nil { redoLookBefore = state.references.rollLook(in: model).revision }
     }
 
     private func finishRedo(in model: RollModel, state: AgentState) {
-        defer { redoBefore.removeAll() }
-        guard let step = Self.top(in: model), !redoBefore.isEmpty, step.values.after.matches(model),
+        defer {
+            redoBefore.removeAll()
+            redoLookBefore = nil
+        }
+        guard let step = Self.top(in: model), !redoBefore.isEmpty || redoLookBefore != nil,
+              step.values.after.matches(model),
               step.change.openingID == state.references.synchronize(with: model) else { return }
         let after = Self.revisions(of: step.values.after, in: model, state: state)
         step.change.revisions = Self.revisionPairs(before: redoBefore, after: after)
+        if let record = step.change.rollLook, let before = redoLookBefore,
+           let after = state.references.rollLook(in: model).revision {
+            step.change.rollLook = .init(folder: record.folder, before: record.before,
+                                         revisions: .init(before: before, after: after))
+        }
         if let index = state.changes.lastIndex(where: { $0.id == step.change.id }) {
             state.changes[index] = step.change
         }
@@ -211,47 +288,88 @@ final class AgentUndoHistory {
         return pairs
     }
 
+    struct LookCapture {
+        let previous: Step?
+        let frames: [URL: Frame]
+        let revisions: [URL: String]
+    }
+
+    static func captureLook(in context: AgentToolContext) -> LookCapture {
+        let previous = top(in: context.model)
+        var cursor = previous
+        var frames: [URL: Frame] = [:]
+        while let step = cursor, step.change.openingID == context.openingID {
+            frames.merge(step.values.after.revisionFrames) { frame, _ in frame }
+            cursor = step.previous
+        }
+        let revisions = frames.compactMapValues { context.state.references.revision(of: $0, in: context.model) }
+        return LookCapture(previous: previous, frames: frames.filter { revisions[$0.key] != nil }, revisions: revisions)
+    }
+
+    static func registerRollLook(_ change: AgentChange, capture: LookCapture, in context: AgentToolContext) -> AgentChange {
+        guard let look = change.rollLook else { return change }
+        let model = context.model, state = context.state
+        let before = AgentUndoValues(look: .init(folder: look.folder, snapshot: look.before, frames: capture.frames))
+        let after = AgentUndoValues(look: .init(folder: look.folder, snapshot: model.rollLook, frames: capture.frames))
+        var recorded = change
+        recorded.revisions = revisionPairs(before: capture.revisions, after: revisions(of: after, in: model, state: state))
+        register(recorded, before: before, after: after, previous: capture.previous, in: context)
+        return recorded
+    }
+
     static func apply(_ plan: Plan, title: String, saves: AgentUndoSaves,
-                      context: AgentToolContext) throws -> AgentChange {
+                      context: AgentToolContext) throws -> (change: AgentChange, rollSave: RollLookResult?) {
         let model = context.model, state = context.state
         let previous = top(in: model)
         let before = revisions(of: plan.before, in: model, state: state)
-        let step = try AgentEditTransaction(context: context).withUndoGroup {
-            plan.after.write(to: model, saves: saves)
+        let rollBefore = plan.before.look.flatMap { _ in state.references.rollLook(in: model).revision }
+        let (step, save) = try AgentEditTransaction(context: context).withUndoGroup {
+            let save = plan.after.write(to: model, saves: saves)
             registerNativeUndo(plan, title: title, in: model)
             let after = revisions(of: plan.after, in: model, state: state)
             let changed = plan.after.frames
             let frames = model.roll?.frames.filter { changed[$0.url] != nil }.map(\.url) ?? []
-            let change = AgentChange(id: UUID(), connectionID: context.connectionID, openingID: context.openingID,
+            var change = AgentChange(id: UUID(), connectionID: context.connectionID, openingID: context.openingID,
                                      title: title, frames: frames, revisions: revisionPairs(before: before, after: after))
+            if let look = plan.before.look, let rollBefore, let rollAfter = state.references.rollLook(in: model).revision {
+                change.rollLook = .init(folder: look.folder, before: look.snapshot,
+                                        revisions: .init(before: rollBefore, after: rollAfter))
+            }
             let step = Step(change: change, values: plan, previous: previous)
             history(in: model).tag(step, in: model, state: state)
-            return step
+            return (step, save)
         }
         state.changes.append(step.change)
-        return step.change
+        return (step.change, save)
     }
 
     static func plan(from newest: Step, includeEarlier: Bool, in model: RollModel,
                      state: AgentState, opening: UUID) throws(AgentCode) -> Plan {
         var previousRevisions: [URL: String] = [:]
+        var lookRevision: String?
         var before = AgentUndoValues(), after = AgentUndoValues()
         var cursor: Step? = newest
         while let step = cursor, step.change.openingID == opening {
-            let frames = step.values.after.frames
-            guard frames.count == step.change.revisions.count, !frames.isEmpty,
+            let frames = step.values.after.revisionFrames
+            guard !step.values.after.isEmpty, frames.count == step.change.revisions.count,
                   frames.allSatisfy({ url, frame in
                       guard let revisions = step.change.revisions[url] else { return false }
                       return revisions.after == (previousRevisions[url] ?? state.references.revision(of: frame, in: model))
                   }) else { break }
+            if let look = step.values.after.look {
+                guard model.canChangeRollLook(for: look.folder), let revisions = step.change.rollLook?.revisions,
+                      revisions.after == (lookRevision ?? state.references.rollLook(in: model).revision) else { break }
+                lookRevision = revisions.before
+            }
             for (url, revisions) in step.change.revisions { previousRevisions[url] = revisions.before }
             before = before.preferring(step.values.before)
             after = step.values.after.preferring(after)
             cursor = includeEarlier ? step.previous : nil
         }
 
-        guard !before.frames.isEmpty else { throw .undoUnavailable }
-        guard !before.frames.values.contains(where: model.agentFrameHasGesture) else { throw .frameBusy }
+        guard !before.isEmpty else { throw .undoUnavailable }
+        let touched = before.look == nil ? Array(before.frames.values) : model.roll?.frames ?? []
+        guard !touched.contains(where: model.agentFrameHasGesture) else { throw .frameBusy }
         guard !model.flagChangesWouldMoveSelection(Array(before.flags.values)) else { throw .selectionWouldMove }
         return Plan(before: before, after: after)
     }
@@ -262,6 +380,7 @@ final class AgentUndoHistory {
         manager.registerUndo(withTarget: model) { model in
             MainActor.assumeIsolated {
                 guard model.manualGeneration == generation, model.canChangeFlags,
+                      values.before.look.map({ model.canChangeRollLook(for: $0.folder) }) != false,
                       values.before.flags.values.allSatisfy({ update in
                           model.flagIdentity(update.frame)?.matches(update.identity) == true
                       }) else { return }

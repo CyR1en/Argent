@@ -19,6 +19,8 @@ passed = {
 }
 required = {
     "batchFlagsMatchTheHandStoreAndReopen",
+    "batchUndoRestoresEditsAndFrameControls",
+    "nativeFlagsAdvanceTheRevisionOnlyOnChange",
     "flagsAreValuesAndRepeatedRevisionsAreRefused",
     "filteredBatchAndUndoPreserveEverySelectedFrame",
     "unflaggedFilterCannotFillAnEmptySelection",
@@ -29,6 +31,7 @@ required = {
     "redoKeepsOwnershipAndAnAgentUndoHasItsOwnStep",
     "mixedRunOfThreeBecomesOneNativeUndoStep",
     "writesRespectRestorationGrantAndHeldGestures",
+    "rollLookUndoKeepsOwnershipAndStopsAtAnUnrelatedHandStep",
 }
 missing = required - passed
 if missing:

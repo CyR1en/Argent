@@ -16,6 +16,7 @@ extension AgentCatalogue {
                 ]]), required: false),
             ])])),
             "roll_revision": flagField(flagRevision, required: false),
+            "roll_save": flagField(flagChoice(["saved", "save_failed"]), required: false),
             "develop_mark_cleared": flagField(flagBoolean),
         ]),
         example: ToolExample(

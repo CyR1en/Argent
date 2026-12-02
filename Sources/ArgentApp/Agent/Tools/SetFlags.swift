@@ -6,6 +6,7 @@ extension AgentToolHandler {
     static let setFlags = AgentToolHandler("set_flags", run: applyFlags)
 
     private static func applyFlags(_ call: AgentCall, _ context: AgentToolContext) async throws -> AgentToolResult {
+        if let issue = AgentCatalogue.flagInputError(call.arguments, stage: context.stage) { return issue }
         guard call.arguments.count == 2, case .array(let values)? = call.arguments["references"],
               (1...AgentCatalogue.flagBatchLimit).contains(values.count),
               case .bool(let flagged)? = call.arguments["flagged"] else { throw AgentCode.invalidArguments }
@@ -24,7 +25,7 @@ extension AgentToolHandler {
         let reply = try await AgentEditTransaction(context: context).run(validate: {
             guard references.allSatisfy({ $0.openingID == context.openingID }),
                   state.references.synchronize(with: model) == context.openingID else { throw AgentCode.rollChanged }
-            guard !model.isRestoringManual, model.canChangeFlags else { throw AgentCode.appBusy }
+            guard model.canChangeFlags else { throw AgentCode.appBusy }
         }, prepare: {}, commit: { _ in
             var updating: [URL: FrameFlagUpdate] = [:]
             for reference in references {
@@ -57,7 +58,7 @@ extension AgentToolHandler {
             pendingSave = saves
             let action = flagged ? "Flag" : "Unflag"
             let title = "Agent: \(action) \(RollModel.framesTitle(updating.count))"
-            let change = try AgentUndoHistory.apply(.init(before: before, after: after), title: title, saves: saves, context: context)
+            let (change, _) = try AgentUndoHistory.apply(.init(before: before, after: after), title: title, saves: saves, context: context)
             developMarkCleared = oldDevelopPhase == .done && model.developPhase != .done
             for index in rows.indices {
                 guard case .frame(_, let frame) = rows[index], updating[frame.url] != nil else { continue }

@@ -17,7 +17,7 @@ extension AgentCatalogue {
                 "reference": flagField(flagReference),
                 "outcome": flagField(flagChoice(["applied", "unchanged", "left_out"])),
                 "flagged": flagField(flagBoolean, required: false),
-                "reason": flagField(flagChoice(["edit_changed", "unknown_reference", "frame_busy", "source_unavailable"]),
+                "reason": flagField(flagChoice(["edit_changed", "unknown_reference", "frame_busy", "not_ready", "source_unavailable"]),
                                     required: false),
                 "save": flagField(flagSave, required: false),
             ])])),
@@ -36,6 +36,10 @@ extension AgentCatalogue {
             ]
         )
     )
+
+    package static func flagInputError(_ arguments: AgentObject, stage: AgentStage) -> AgentToolResult? {
+        MCPValidation.validate(.object(arguments), against: setFlags.inputSchema.json(at: stage))?.result
+    }
 
     static let flagStepID = ToolSchema(["type": .string("string"), "format": .string("uuid")])
     static let flagRevision = ToolSchema(["type": .string("string"), "pattern": .string("^[0-9a-f]{64}$")])

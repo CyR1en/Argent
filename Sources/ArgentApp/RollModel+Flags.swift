@@ -163,14 +163,19 @@ extension RollModel {
     }
 
     func writeFlags(_ updates: [FrameFlagUpdate], onSave: (@Sendable (Bool) -> Void)? = nil) {
+        let changing = updates.filter { isFlagged($0.frame) != $0.isOn }
+        guard !changing.isEmpty else {
+            onSave?(true)
+            return
+        }
         var flags = flagged
-        for update in updates {
+        for update in changing {
             flags[update.frame.url] = update.isOn ? update.identity : nil
             // A kept entry of the same raw would flag it again on the next open.
             otherFlags.removeAll { $0.matches(update.identity) }
         }
         flagged = flags
-        for update in updates { recordAgentFrameChange(for: update.frame) }
+        for update in changing { recordAgentFrameChange(for: update.frame) }
         if flagFilter != .all { shownFramesChanged() }
         saveFlags(onSave: onSave)
     }
