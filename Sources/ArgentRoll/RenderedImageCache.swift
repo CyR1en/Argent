@@ -78,17 +78,20 @@ final class RenderedImageCache: @unchecked Sendable {
     private var focusedPrefix: String?
 
     struct CoverKey: Equatable {
-        let decode: String
-        let pixels: Int
-        let refined: Bool
+        let scene: UUID
         let version: String
         let mask: Mask.Coverage
         let perPixel: Bool
         let fractions: CGRect
     }
 
-    private struct Entry {
+    struct Picture {
         let image: CGImage
+        let scene: OffWindowPreviews.Scene?
+    }
+
+    private struct Entry {
+        let picture: Picture
         let bytes: Int
         var used: UInt64
     }
@@ -136,7 +139,11 @@ final class RenderedImageCache: @unchecked Sendable {
     var metadataCount: Int { lock.withLock { requests.count } }
 
     func peek(_ key: RenderedImageKey) -> CGImage? {
-        lock.withLock { images[key]?.image }
+        peekPicture(key)?.image
+    }
+
+    func peekPicture(_ key: RenderedImageKey) -> Picture? {
+        lock.withLock { images[key]?.picture }
     }
 
     func peekCover(_ key: CoverKey) -> RegionCoverage? {
@@ -160,7 +167,7 @@ final class RenderedImageCache: @unchecked Sendable {
                 request.used = entry.used
                 requests[key.slot] = request
             }
-            return entry.image
+            return entry.picture.image
         }
     }
 
@@ -208,7 +215,7 @@ final class RenderedImageCache: @unchecked Sendable {
     }
 
     @discardableResult
-    func store(_ image: CGImage, for key: RenderedImageKey, ticket: Ticket? = nil) -> Bool {
+    func store(_ image: CGImage, for key: RenderedImageKey, ticket: Ticket? = nil, scene: OffWindowPreviews.Scene? = nil) -> Bool {
         lock.withLock {
             if let ticket {
                 guard requests[ticket.slot]?.generation == ticket.generation else { return false }
@@ -224,8 +231,7 @@ final class RenderedImageCache: @unchecked Sendable {
             // Slider positions and successive live Auto aims replace their own family slot.
             // The other slot remains available for instantaneous Auto comparison.
             for old in images.keys.filter({ $0.slot == key.slot }) { remove(old) }
-            images[key] = Entry(image: image, bytes: cost.partialValue,
-                                used: tick())
+            images[key] = Entry(picture: Picture(image: image, scene: scene), bytes: cost.partialValue, used: tick())
             bytes += cost.partialValue
             trimImages()
             return images[key] != nil

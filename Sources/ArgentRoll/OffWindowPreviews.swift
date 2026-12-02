@@ -88,6 +88,7 @@ public enum OffWindowPreviews {
         private let lock = NSLock()
         private var pending = 0
         private var retained = 0
+        private var windowWork = 0
         private var developing = false
         private var generation: UInt64 = 0
         private static let maximumRetained = 4
@@ -125,23 +126,58 @@ public enum OffWindowPreviews {
             }
         }
 
-        // The develop transition shares the lock. Only running work enters DecodeTurns.
-        func begin(_ expected: UInt64, turns: DecodeTurns) throws {
+        func beginWindowWork() { lock.withLock { windowWork += 1 } }
+        func endWindowWork() { lock.withLock { windowWork -= 1 } }
+        var hasWindowWork: Bool { lock.withLock { windowWork > 0 } }
+
+        // Window demand and a develop can both take precedence before a miss takes its turn.
+        func begin(_ expected: UInt64, turns: DecodeTurns, queuesBusy: () -> Bool) throws -> Bool {
             try lock.withLock {
                 guard !developing, generation == expected else { throw Failure.developing }
+                guard windowWork == 0, !queuesBusy() else { return false }
                 guard turns.beginPreview(stopped: { false }) else { throw Failure.developing }
+                return true
             }
         }
     }
 }
 
 extension OffWindowPreviews {
+    enum Sampling: Sendable {
+        case scaled(side: Int, fillsSide: Bool)
+        case refined(width: Int, height: Int, tile: Int?)
+    }
+
+    // The picture can outlive its decode. Keep the recipe for the scene without pinning its textures.
+    final class Scene: @unchecked Sendable {
+        private(set) weak var entry: FilmPreviews.LinearEntry?
+        let id: UUID
+        let decoderVersion: String
+        let sampling: Sampling
+        let lens: ResolvedLensCorrection?
+        let downscaledTo: Int?
+        let width: Int
+        let height: Int
+
+        init(_ entry: FilmPreviews.LinearEntry) {
+            self.entry = entry
+            id = entry.id
+            decoderVersion = entry.frame.decoderVersion
+            sampling = entry.sampling
+            lens = entry.frame.lens
+            downscaledTo = entry.downscaledTo
+            width = entry.frame.width
+            height = entry.frame.height
+        }
+    }
+
     struct Plan: Sendable {
         let source: SourceStamp
         let generation: UInt64
         let route: DecoderRoute
         let stock: Stock?
         let image: CGImage?
+        let coverScene: Scene?
         let mask: Mask?
         let coverage: RegionCoverage?
         let probe: DevelopSettings?
@@ -150,15 +186,17 @@ extension OffWindowPreviews {
         var work: Work {
             var work: Work = []
             if image == nil { work.formUnion([.decode, .render]) }
-            if mask != nil && coverage == nil { work.insert(.cover) }
+            if mask != nil && coverage == nil {
+                work.insert(.cover)
+                if let coverScene, coverScene.entry == nil { work.insert(.decode) }
+            }
             if probe != nil && limits == nil { work.insert(.printLimits) }
             return work
         }
     }
 
-    static func coverKey(decode: String, pixels: Int, refined: Bool, mask: Mask, version: String,
-                         fractions: CGRect) -> RenderedImageCache.CoverKey {
-        .init(decode: decode, pixels: pixels, refined: refined, version: version, mask: mask.coverage,
+    static func coverKey(scene: UUID, mask: Mask, version: String, fractions: CGRect) -> RenderedImageCache.CoverKey {
+        .init(scene: scene, version: version, mask: mask.coverage,
               perPixel: MaskRefiner.perPixelSelection(mask) != nil, fractions: fractions)
     }
 
@@ -174,39 +212,53 @@ extension OffWindowPreviews {
     static func make(_ request: Request, plan: Plan, lease: Lane.Lease,
                      patches: (any RemovalPatchSource)?, seeds: (any MaskSeedProvider)?,
                      check: () throws -> Void) throws -> Preview {
+        try check()
         let gpu = try GPU(maxIdlePoolBytes: 0), resize = try AreaResize(gpu: gpu)
         let seeds: (any MaskSeedProvider)? = (seeds as? StoredMaskSeeds).map { StoredMaskSeeds(store: $0.store) } ?? seeds
         let patches: (any RemovalPatchSource)? = (patches as? PatchStore.Cache).map { $0.store.source() } ?? patches
         gpu.maskRefiner.seeds = seeds
-        let renderer = try plan.stock.map { try FilmRenderer(gpu: gpu, stock: $0) }
         try check()
+        var work = plan.work
+        let renderer = (work.contains(.render) || work.contains(.printLimits)) ? try plan.stock.map { try FilmRenderer(gpu: gpu, stock: $0) } : nil
         var image = plan.image
         var cover = plan.coverage
+        var decoded: LinearFrame?
         if image == nil {
-            let decoder = ChosenDecoder(gpu: gpu, choices: DecoderChoices(route: plan.route), contextPerDecode: true)
-            decoder.keepsInHouseBuffers = false
-            var options = FilmPreviews.frameDecodeOptions(longSide: request.pixels)
-            options.lensCorrection = false
-            let input = try decoder.decode(request.frame.url, options: options)
+            let input = try decode(request.frame.url, route: plan.route, sampling: .scaled(side: request.pixels, fillsSide: true),
+                                   gpu: gpu, resize: resize, check: check)
             try check()
             let lens = LensResolver.resolve(LensFile(reading: request.frame.url), settings: request.picture.lens)
-            let decoded = try LensStage(gpu: gpu, patches: patches).correct(input, with: lens)
+            let scene = try LensStage(gpu: gpu, patches: patches).correct(input, with: lens)
+            decoded = scene
             try check()
             let texture: PooledTexture
             switch request.picture {
             case .film(_, let settings):
                 guard let renderer else { throw Failure.invalidRequest }
-                texture = try renderer.render(decoded, settings: settings).image
+                texture = try renderer.render(scene, settings: settings).image
             case .neutral:
-                texture = decoded.image
+                texture = scene.image
             }
             try check()
             image = try withExtendedLifetime(texture) {
                 try FilmPreviews.displayImage(texture.texture, space: request.space, maxPixelSize: request.pixels,
                                               gpu: gpu, resize: resize, context: gpu.ciContext)
             }
-            if let mask = plan.mask, let requestCover = request.cover, case .film(_, let settings) = request.picture {
-                try check()
+        }
+        if work.contains(.cover), let mask = plan.mask, let requestCover = request.cover,
+           case .film(_, let settings) = request.picture {
+            try check()
+            if let source = plan.coverScene {
+                if let held = source.entry {
+                    decoded = held.frame
+                    work.remove(.decode)
+                } else {
+                    work.insert(.decode)
+                    decoded = try? replay(source, url: request.frame.url, gpu: gpu, resize: resize, patches: patches, check: check)
+                    try check()
+                }
+            }
+            if let decoded {
                 cover = try? coverage(on: decoded, fractions: requestCover.fractions) {
                     try gpu.regionCoverage(of: mask, version: settings.manual.adjustments.masks.version, on: decoded, region: $0, seeds: seeds)
                 }
@@ -219,6 +271,49 @@ extension OffWindowPreviews {
                                                    gpu: gpu, resize: resize, context: gpu.ciContext)
         }
         guard let image else { throw Failure.unavailable }
-        return Preview(image: image, source: plan.source, work: plan.work, printLimits: limits, cover: cover, lease: lease)
+        return Preview(image: image, source: plan.source, work: work, printLimits: limits, cover: cover, lease: lease)
+    }
+
+    private static func replay(_ scene: Scene, url: URL, gpu: GPU, resize: AreaResize,
+                               patches: (any RemovalPatchSource)?, check: () throws -> Void) throws -> LinearFrame? {
+        let route = route(for: DecoderChoice.of(decoderVersion: scene.decoderVersion))
+        let input = try decode(url, route: route, sampling: scene.sampling, gpu: gpu, resize: resize, check: check)
+        guard input.decoderVersion == scene.decoderVersion, let lens = scene.lens else { return nil }
+        try check()
+        var staged = try LensStage(gpu: gpu, patches: patches).correct(input, with: lens)
+        if let side = scene.downscaledTo {
+            try check()
+            staged = try FilmPreviews.downscaled(staged, longSide: side, resize: resize)
+        }
+        return staged.width == scene.width && staged.height == scene.height ? staged : nil
+    }
+
+    static func route(for choice: DecoderChoice) -> DecoderRoute {
+        switch choice {
+        case .apple: .apple
+        case .raw9: .raw9
+        case .inHouse: .inHouse
+        }
+    }
+
+    private static func decode(_ url: URL, route: DecoderRoute, sampling: Sampling,
+                               gpu: GPU, resize: AreaResize, check: () throws -> Void) throws -> LinearFrame {
+        var options = DecodeOptions()
+        options.lensCorrection = false
+        switch sampling {
+        case .scaled(let side, let fillsSide):
+            options.maxLongSide = side
+            options.fillsMaxLongSide = fillsSide
+            let decoder = ChosenDecoder(gpu: gpu, choices: DecoderChoices(route: route), contextPerDecode: true)
+            decoder.keepsInHouseBuffers = false
+            return try decoder.decode(url, options: options)
+        case .refined(let width, let height, let tile):
+            options.tileSize = tile
+            options.appleDecoder = route == .raw9 ? .learned : .classic
+            return try AppleRawDecoder(gpu: gpu, contextPerDecode: true).decode(
+                url, options: options, areaResizedTo: (width, height), using: resize,
+                stopped: { (try? check()) == nil }
+            )
+        }
     }
 }

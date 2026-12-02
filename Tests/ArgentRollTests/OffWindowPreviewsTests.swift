@@ -152,21 +152,30 @@ struct OffWindowPreviewsTests {
         let cropped = CGRect(x: 0.2, y: 0, width: 0.5, height: 0.6)
         let hit = fixture.request(settings: settings, cover: .init(maskID: mask.id, fractions: full))
         let miss = fixture.request(settings: settings, cover: .init(maskID: mask.id, fractions: cropped))
+        _ = try await fixture.windowFilm(settings: settings)
+        try #require(await films.refineFrame(fixture.frame, lens: .default, pixels: 144))
         let shown = try await fixture.windowFilm(settings: settings)
         let window = try #require(await films.regionCoverage(of: mask, version: masks.version, on: fixture.frame,
                                                              lens: .default, pixels: 144, fractions: full))
         films.isDevelopRunning = true
         let kept = try await films.offWindowPreview(hit)
         #expect(kept.work.isEmpty && kept.image === shown && kept.cover?.values == window.values)
-        #expect(try films.offWindowWork(for: miss) == [.decode, .render, .cover])
+        #expect(try films.offWindowWork(for: miss) == [.cover])
         await #expect(throws: OffWindowPreviews.Failure.developing) { try await films.offWindowPreview(miss) }
         films.isDevelopRunning = false
 
         let rendered = try await films.offWindowPreview(miss)
         let cover = try #require(rendered.cover)
+        #expect(rendered.image === shown && rendered.work == [.cover])
         #expect(cover.width < rendered.image.width && cover.height < rendered.image.height)
         #expect(cover.values.count == cover.width * cover.height)
         #expect(cover.fractions.minX <= cropped.minX && cover.fractions.maxX >= cropped.maxX)
+        _ = try await fixture.windowFilm(pixels: 160, settings: settings)
+        #expect(!films.keepsFrameDecode(fixture.frame, lens: .default, pixels: 144))
+        #expect(try films.offWindowWork(for: miss) == [.decode, .cover])
+        let replay = try await films.offWindowPreview(miss)
+        #expect(replay.image === shown && replay.work == [.decode, .cover])
+        #expect(replay.cover?.values == cover.values && replay.cover?.fractions == cover.fractions)
         #expect(try await fixture.windowFilm(settings: settings) === shown)
     }
 
@@ -240,6 +249,33 @@ struct OffWindowPreviewsTests {
         #expect(waited == false)
         if waited != nil { films.decodeTurns.frameLeft() }
         await #expect(throws: OffWindowPreviews.Failure.developing) { try await work.value }
+    }
+
+    @Test func aMissWaitsForTheWindowsRefinement() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let films = fixture.films, release = DispatchSemaphore(value: 0)
+        _ = try await fixture.windowFilm()
+        let (events, event) = AsyncStream<String>.makeStream()
+        films.observeWork = { line in
+            event.yield(line)
+            if line == "refine Fixture 144 +" { _ = release.wait(timeout: .now() + 20) }
+        }
+        let timeout = Task {
+            try? await Task.sleep(for: .seconds(15))
+            event.finish()
+        }
+        defer { release.signal(); films.observeWork = nil; timeout.cancel() }
+        let refinement = Task { await films.refineFrame(fixture.frame, lens: .default, pixels: 144) }
+        var observed = events.makeAsyncIterator()
+        #expect(await observed.next() == "refine Fixture 144 +")
+        let miss = Task { try await films.offWindowPreview(fixture.request(pixels: 128)) }
+        #expect(await observed.next() == "off-window Fixture 128 waiting")
+        release.signal()
+        #expect(await refinement.value)
+        #expect(try await miss.value.work == [.decode, .render])
+        #expect(await observed.next() == "refine Fixture 144 -")
+        #expect(await observed.next() == "off-window Fixture 128 +")
     }
 
     @Test func aRawReplacedBeforeTheRenderReturnsDropsThePicture() async throws {
