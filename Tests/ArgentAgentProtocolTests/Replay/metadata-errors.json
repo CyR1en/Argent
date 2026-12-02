@@ -1,0 +1,30 @@
+{
+  "eras": ["2026-07-28"],
+  "steps": [
+    {"send": {"method": "server/discover", "id": 1}},
+    {"expect": {"id": 1, "error": {"code": -32602}}},
+    {"send": {"method": "server/discover", "id": 2, "params": {"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}}}},
+    {"expect": {"id": 2, "error": {"code": -32602}}},
+    {"send": {"method": "server/discover", "id": 3, "params": {"_meta": {"io.modelcontextprotocol/clientCapabilities": {}}}}},
+    {"expect": {"id": 3, "error": {"code": -32602}}},
+    {"send": {"method": "server/discover", "id": 4, "params": {"_meta": {"io.modelcontextprotocol/protocolVersion": 27, "io.modelcontextprotocol/clientCapabilities": {}}}}},
+    {"expect": {"id": 4, "error": {"code": -32602}}},
+    {"send": {"method": "server/discover", "id": 5, "params": {"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": false}}}},
+    {"expect": {"id": 5, "error": {"code": -32602}}},
+    {"send": {"method": "server/discover", "id": 6, "params": {"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}, "io.modelcontextprotocol/clientInfo": []}}}},
+    {"expect": {"id": 6, "error": {"code": -32602}}},
+    {"send": {"method": "server/discover", "id": 7, "params": {"_meta": {"io.modelcontextprotocol/protocolVersion": "2030-01-01", "io.modelcontextprotocol/clientCapabilities": {}}}}},
+    {"expect": {"id": 7, "error": {"code": -32022, "data": {"requested": "2030-01-01", "supported": ["2026-07-28", "2025-11-25", "2025-06-18"]}}}, "schema": "UnsupportedProtocolVersionError"},
+    {"send": {"method": "ping", "id": 8, "params": {"_meta": "$modern"}}},
+    {"expect": {"id": 8, "error": {"code": -32601}}},
+    {"send": {"method": "server/discover", "id": 9, "params": {"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {"roots": []}}}}},
+    {"expect": {"id": 9, "error": {"code": -32602}}},
+    {"send": {"method": "server/discover", "id": 10, "params": {"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {"extensions": {"example.com/option": {"values": [1.5]}}}}}}},
+    {"expect": {"id": 10, "error": {"code": -32602}}},
+    {"send": {"method": "server/discover", "id": 11, "params": {"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {"roots": {"listChanged": "extension value"}, "extensions": {"example.com/option": {"values": [1, {"enabled": true}]}}, "future": [null, 1.5]}}}}},
+    {"expect": {"id": 11, "result": {"resultType": "complete"}}, "schema": "DiscoverResult"},
+    {"send": {"method": "server/discover", "id": 12, "params": {"_meta": {"io.modelcontextprotocol/protocolVersion": "2030-01-01", "io.modelcontextprotocol/clientCapabilities": {"roots": []}}}}},
+    {"expect": {"id": 12, "error": {"code": -32022, "data": {"requested": "2030-01-01", "supported": ["2026-07-28", "2025-11-25", "2025-06-18"]}}}, "schema": "UnsupportedProtocolVersionError"},
+    {"close": true}
+  ]
+}

@@ -1,0 +1,411 @@
+@testable import ArgentAgent
+import Foundation
+import Testing
+
+struct ProtocolReplayTests {
+    @Test func wireIDsRetainTheirTypeAndStringBytes() throws {
+        let ids = ["1", "\"1\"", "9223372036854775807", "\"é\"", "\"e\\u0301\""]
+        let decoded = try ids.map { id in
+            let bytes = Data(#"{"jsonrpc":"2.0","method":"ping","id":\#(id)}"#.utf8)
+            guard case .message(let message) = MCPMessage.decode(bytes) else {
+                Issue.record("Rejected request ID \(id)")
+                return try #require(nil as MCPID?)
+            }
+            return try #require(message.id)
+        }
+        #expect(Set(decoded).count == ids.count)
+        #expect(decoded[2].json == .integer(Int64.max))
+    }
+}
+
+extension ProtocolReplayTests {
+    @Test(arguments: MCPEra.allCases)
+    func recordedExchanges(_ era: MCPEra) async throws {
+        let outputSchema = ReplayBackend.tool.outputSchema.json(at: .one)
+        if era == .modern, let evidence = ProcessInfo.processInfo.environment["ARGENT_G1_EVIDENCE"] {
+            let receipt = URL(fileURLWithPath: evidence).appending(path: "replay-output-schema.json")
+            try JSONEncoder().encode(outputSchema).write(to: receipt, options: .atomic)
+        }
+        let cases = try FileManager.default.contentsOfDirectory(at: replayDirectory, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "json" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+        #expect(cases.count >= 9)
+        for url in cases {
+            let exchange = try JSONDecoder().decode(Exchange.self, from: Data(contentsOf: url))
+            guard exchange.eras?.contains(era.rawValue) ?? true else { continue }
+            let name = url.deletingPathExtension().lastPathComponent
+            let schema = try ReleasedMCPSchema(era)
+            let server = MCPServer(backend: ReplayBackend(), version: "1.0", stage: .one,
+                                   tools: [ReplayBackend.tool], instructions: "A fixture guide.")
+            try await withWire(server, socket: exchange.socket ?? false) { wire in
+                if exchange.handshake ?? true { try await wire.initialize(era, schema: schema) }
+                for step in exchange.steps {
+                    if let raw = step.raw { try await wire.send(raw) }
+                    if let oversized = step.oversized { try await wire.send(String(repeating: "x", count: oversized)) }
+                    if let request = step.send { try await wire.send(request, era: era) }
+                    if let expected = step.expect {
+                        let response = try await wire.response()
+                        let replySchema = try step.replyEra.map { try ReleasedMCPSchema(#require(MCPEra(rawValue: $0))) }
+                        try (replySchema ?? schema).check(response, as: step.schema, outputSchema: outputSchema)
+                        #expect(response.isSuperset(of: resolve(expected, era: era)),
+                                "\(name) \(era.rawValue): \(response)")
+                    }
+                    if let quiet = step.quietMs {
+                        #expect(try await wire.read(timeout: .milliseconds(quiet)) == .timeout)
+                    }
+                    if step.close == true {
+                        try await wire.closeInput()
+                    }
+                    if step.close == true || step.eof == true {
+                        #expect(try await wire.read() == .eof)
+                    }
+                }
+                try await wire.save("\(name)-\(era.rawValue).log")
+            }
+        }
+    }
+
+    @Test func admissionLimitReportsAppBusy() async throws {
+        let server = MCPServer(backend: ReplayBackend(), version: "1.0", stage: .one, tools: [ReplayBackend.tool])
+        try await withWire(server) { wire in
+            let requests = (1...9).map { call(id: Int64($0), mode: "before") }
+            try await wire.sendBatch(requests, era: .modern)
+            let response = try await wire.response()
+            #expect(response["id"] == .integer(9))
+            let result = try #require(response["result"]?.object)
+            #expect(result["isError"] == .bool(true))
+            #expect(result["structuredContent"]?.object?["code"] == .string("app_busy"))
+        }
+    }
+
+    @Test(arguments: MCPEra.allCases)
+    func cataloguesMatchTheStage(_ era: MCPEra) async throws {
+        let schema = try ReleasedMCPSchema(era)
+        for stage in AgentStage.allCases {
+            let server = MCPServer(backend: ReplayBackend(), version: "1.0", stage: stage)
+            try await withWire(server) { wire in
+                try await wire.initialize(era, schema: schema)
+                try await wire.send(["method": .string("tools/list"), "id": .integer(5), "params": .object([
+                    "_meta": .string("$modern"),
+                ])], era: era)
+                let response = try await wire.response()
+                try schema.check(response, as: "ListToolsResult")
+                let result = try #require(response["result"]?.object)
+                let expected = AgentCatalogue.tools(at: stage).map { tool in
+                    AgentValue.object(["name": .string(tool.name), "description": .string(tool.description),
+                                       "inputSchema": .object(tool.inputSchema.json(at: stage)),
+                                       "annotations": .object(tool.annotations)])
+                }
+                #expect(result["tools"] == .array(expected))
+                #expect(result["nextCursor"] == nil)
+                #expect(result["ttlMs"] == (era == .modern ? .integer(0) : nil))
+                #expect(result["cacheScope"] == (era == .modern ? .string("private") : nil))
+                try await wire.save("catalogue-stage-\(stage.rawValue)-\(era.rawValue).log")
+            }
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func backpressureKeepsFramesWholeAndDropsCancelledReplies(_ socket: Bool) async throws {
+        let backend = ReplayBackend()
+        let server = MCPServer(backend: backend, version: "1.0", stage: .one, tools: [ReplayBackend.tool])
+        let schema = try ReleasedMCPSchema(.modern)
+        try await withWire(server, socket: socket) { wire in
+            try await wire.send(call(id: 1, mode: "bulk"), era: .modern)
+            try await wire.waitForReadable()
+            try await wire.send(call(id: 2, mode: "before", token: "held"), era: .modern)
+            try await backend.waitForAdmissions(2)
+            try await wire.send(["method": .string("notifications/cancelled"), "params": .object([
+                "requestId": .integer(2),
+            ])], era: .modern)
+            try await wire.send(call(id: 3, mode: "read"), era: .modern)
+            try await backend.waitForAdmissions(3)
+            let bulk = try await wire.response()
+            try schema.check(bulk, as: "CallToolResult", outputSchema: ReplayBackend.tool.outputSchema.json(at: .one))
+            #expect(bulk["id"] == .integer(1))
+            let image = try #require(bulk["result"]?.object?["content"]?.array?.first?.object?["data"]?.string)
+            #expect(Data(base64Encoded: image)?.count == 600_000)
+            let next = try await wire.response()
+            try schema.check(next, as: "CallToolResult", outputSchema: ReplayBackend.tool.outputSchema.json(at: .one))
+            #expect(next["id"] == .integer(3))
+            try await wire.closeInput()
+            #expect(try await wire.read() == .eof)
+        }
+    }
+
+    private func call(id: Int64, mode: String, token: String? = nil) -> AgentObject {
+        var meta = modernMeta.object ?? [:]
+        meta["progressToken"] = token.map(AgentValue.string)
+        return ["method": .string("tools/call"), "id": .integer(id), "params": .object([
+            "name": .string("fixture"), "arguments": .object(["mode": .string(mode)]), "_meta": .object(meta),
+        ])]
+    }
+}
+
+private struct Exchange: Decodable {
+    let eras: [String]?
+    let handshake: Bool?
+    let socket: Bool?
+    let steps: [Step]
+
+    struct Step: Decodable {
+        let send: AgentObject?
+        let raw: String?
+        let oversized: Int?
+        let expect: AgentObject?
+        let schema: String?
+        let replyEra: String?
+        let quietMs: Int?
+        let close: Bool?
+        let eof: Bool?
+    }
+}
+
+let replayDirectory = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appending(path: "Replay")
+
+private let modernMeta: AgentValue = .object([
+    "io.modelcontextprotocol/protocolVersion": .string("2026-07-28"),
+    "io.modelcontextprotocol/clientCapabilities": .object([:]),
+])
+
+private func resolve(_ object: AgentObject, era: MCPEra) -> AgentObject {
+    object.compactMapValues { value in
+        switch value {
+        case .string("$modern"): era == .modern ? modernMeta : nil
+        case .string("$revision"): .string(era.rawValue)
+        case .object(let object): .object(resolve(object, era: era))
+        default: value
+        }
+    }
+}
+
+private extension AgentObject {
+    func isSuperset(of expected: AgentObject) -> Bool {
+        expected.allSatisfy { key, value in
+            if let object = value.object { return self[key]?.object?.isSuperset(of: object) == true }
+            return self[key] == value
+        }
+    }
+}
+
+private actor ReplayBackend: AgentBackend {
+    static let tool: ToolDescriptor = {
+        let count = ToolField(ToolSchema(["type": .string("integer")]), stage: .one, required: true)
+        let client = ToolField(ToolSchema(["type": .array([.string("string"), .string("null")])]),
+                               stage: .one, required: true)
+        return ToolDescriptor("fixture", stage: .one, description: "Exercise an MCP call.", readOnly: false,
+                                     inputSchema: .object([
+                                         "mode": ToolField(ToolSchema(["enum": .array([
+                                             "read", "before", "after", "progress", "picture", "bulk", "large", "outdated",
+                                         ].map(AgentValue.string))]), stage: .one),
+                                         "value": ToolField(ToolSchema(["type": .string("integer"),
+                                                                        "minimum": .integer(0), "maximum": .integer(3)]),
+                                                            stage: .one),
+                                     ]),
+                                     outputSchema: .object(["admissions": count, "client": client, "writes": count]))
+    }()
+    private var writes: Int64 = 0
+    private var admissions: Int64 = 0
+
+    func waitForAdmissions(_ count: Int64) async throws {
+        let deadline = ContinuousClock.now + .seconds(3)
+        while admissions < count {
+            if ContinuousClock.now >= deadline { throw ReplayWire.Failure.io }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    func call(_ call: AgentCall, clientName: String?,
+              progress: @escaping @Sendable (Double, Double?) async -> Void) async -> AgentToolResult {
+        admissions += 1
+        var pictures: [Data] = []
+        switch call.arguments["mode"]?.string {
+        case "before", "after":
+            if call.arguments["mode"] == .string("after") { writes += 1 }
+            await progress(1, 2)
+            do {
+                try await Task.sleep(for: .seconds(2))
+                if call.arguments["mode"] == .string("before") { writes += 1 }
+            } catch {}
+            await progress(2, 2)
+        case "progress":
+            await progress(1, 2)
+            try? await Task.sleep(for: .milliseconds(65))
+            await progress(0, 2)
+            await progress(2, 2)
+        case "picture":
+            pictures = [Data([0xff, 0xd8, 0xff, 0xd9])]
+        case "bulk":
+            pictures = [Data(count: 600_000)]
+        case "large":
+            pictures = [Data(count: 2 * 1024 * 1024 + 1)]
+        case "outdated":
+            return AgentToolResult(fields: ["next": .string("Reconnect Argent.")], code: .bridgeOutdated)
+        default:
+            break
+        }
+        return AgentToolResult(fields: ["writes": .integer(writes), "admissions": .integer(admissions),
+                                        "client": clientName.map(AgentValue.string) ?? .null], pictures: pictures)
+    }
+}
+
+private func withWire(_ server: MCPServer, socket: Bool = false,
+                      _ body: (ReplayWire) async throws -> Void) async throws {
+    let input: FileHandle
+    let output: FileHandle
+    let wire: ReplayWire
+    if socket {
+        var fds: [Int32] = [0, 0]
+        guard socketpair(AF_UNIX, SOCK_STREAM, 0, &fds) == 0 else { throw ReplayWire.Failure.io }
+        input = FileHandle(fileDescriptor: fds[0], closeOnDealloc: true)
+        output = input
+        let peer = FileHandle(fileDescriptor: fds[1], closeOnDealloc: true)
+        wire = ReplayWire(writer: peer, reader: peer, socket: true)
+    } else {
+        let requests = Pipe()
+        let replies = Pipe()
+        input = requests.fileHandleForReading
+        output = replies.fileHandleForWriting
+        wire = ReplayWire(writer: requests.fileHandleForWriting, reader: replies.fileHandleForReading, socket: false)
+    }
+    let runner = Task {
+        defer {
+            try? output.close()
+            if input != output { try? input.close() }
+        }
+        try await server.run(input: input, output: output)
+    }
+    do {
+        try await body(wire)
+        try await wire.closeInput()
+        try await runner.value
+    } catch {
+        try? await wire.closeInput()
+        runner.cancel()
+        _ = await runner.result
+        throw error
+    }
+}
+
+private actor ReplayWire {
+    enum Read: Equatable {
+        case line(Data)
+        case timeout
+        case eof
+    }
+
+    enum Failure: Error { case io, expectedReply(Read) }
+
+    private let writer: FileHandle
+    private let reader: FileHandle
+    private let socket: Bool
+    private var buffer = Data()
+    private var transcript: [String] = []
+    private var inputClosed = false
+
+    init(writer: FileHandle, reader: FileHandle, socket: Bool) {
+        self.writer = writer
+        self.reader = reader
+        self.socket = socket
+    }
+
+    func initialize(_ era: MCPEra, schema: ReleasedMCPSchema) async throws {
+        guard era != .modern else { return }
+        try send(["method": .string("initialize"), "id": .integer(0), "params": .object([
+            "protocolVersion": .string(era.rawValue), "capabilities": .object([:]),
+            "clientInfo": .object(["name": .string("Replay"), "version": .string("1")]),
+        ])], era: era)
+        let response = try await response()
+        try schema.check(response, as: "InitializeResult")
+        #expect(response["result"]?.object?["protocolVersion"] == .string(era.rawValue))
+        try send(["method": .string("notifications/initialized")], era: era)
+    }
+
+    func send(_ request: AgentObject, era: MCPEra) throws {
+        try sendBatch([request], era: era)
+    }
+
+    func sendBatch(_ requests: [AgentObject], era: MCPEra) throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let lines = try requests.map { request in
+            var request = resolve(request, era: era)
+            request["jsonrpc"] = .string("2.0")
+            return String(decoding: try encoder.encode(request), as: UTF8.self)
+        }
+        try send(lines.joined(separator: "\n"))
+    }
+
+    func send(_ raw: String) throws {
+        transcript.append(raw.utf8.count > 262_144 ? "> [\(raw.utf8.count)-byte request]" : "> \(raw)")
+        try writer.write(contentsOf: Data((raw + "\n").utf8))
+    }
+
+    func closeInput() throws {
+        if inputClosed { return }
+        inputClosed = true
+        if socket {
+            guard shutdown(writer.fileDescriptor, SHUT_WR) == 0 || errno == ENOTCONN else { throw Failure.io }
+        } else {
+            try writer.close()
+        }
+        transcript.append("> [EOF]")
+    }
+
+    func response() async throws -> AgentObject {
+        let read = try await read()
+        guard case .line(let bytes) = read else { throw Failure.expectedReply(read) }
+        transcript.append("< " + String(decoding: bytes, as: UTF8.self))
+        return try JSONDecoder().decode(AgentObject.self, from: bytes)
+    }
+
+    func waitForReadable() async throws {
+        let deadline = ContinuousClock.now + .seconds(3)
+        var descriptor = pollfd(fd: reader.fileDescriptor, events: Int16(POLLIN), revents: 0)
+        while poll(&descriptor, 1, 0) == 0 {
+            if ContinuousClock.now >= deadline { throw Failure.io }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    func read(timeout: Duration = .seconds(3)) async throws -> Read {
+        let deadline = ContinuousClock.now + timeout
+        while true {
+            if let newline = buffer.firstIndex(of: 0x0a) {
+                let data = Data(buffer[..<newline])
+                buffer.removeSubrange(...newline)
+                return .line(data)
+            }
+            let remaining = (deadline - ContinuousClock.now).components
+            let ms = remaining.seconds * 1000 + remaining.attoseconds / 1_000_000_000_000_000
+            if ms <= 0 { return .timeout }
+            let fd = reader.fileDescriptor
+            let bytes = try await withCheckedThrowingContinuation { continuation in
+                DispatchQueue.global().async {
+                    continuation.resume(with: Result { try Self.read(fd, timeout: Int32(ms)) })
+                }
+            }
+            guard let bytes else { return .timeout }
+            if bytes.isEmpty { return .eof }
+            buffer.append(bytes)
+        }
+    }
+
+    private static func read(_ fd: Int32, timeout: Int32) throws -> Data? {
+        var descriptor = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+        let ready = poll(&descriptor, 1, timeout)
+        if ready == 0 { return nil }
+        guard ready > 0 else { throw Failure.io }
+        var buffer = Data(count: 16_384)
+        let bytes = buffer.withUnsafeMutableBytes { Darwin.read(fd, $0.baseAddress, $0.count) }
+        guard bytes >= 0 else { throw Failure.io }
+        buffer.count = bytes
+        return buffer
+    }
+
+    func save(_ name: String) throws {
+        guard let evidence = ProcessInfo.processInfo.environment["ARGENT_G1_EVIDENCE"] else { return }
+        try (transcript.joined(separator: "\n") + "\n").write(
+            to: URL(fileURLWithPath: evidence).appending(path: name), atomically: true, encoding: .utf8
+        )
+    }
+}

@@ -1,0 +1,7 @@
+{
+  "steps": [
+    {"send": {"method": "tools/call", "id": 1, "params": {"_meta": "$modern", "name": "fixture", "arguments": {"mode": "outdated"}}}},
+    {"expect": {"id": 1, "result": {"structuredContent": {"code": "bridge_outdated", "next": "Reconnect Argent."}, "isError": true}}, "schema": "CallToolResult"},
+    {"eof": true}
+  ]
+}
