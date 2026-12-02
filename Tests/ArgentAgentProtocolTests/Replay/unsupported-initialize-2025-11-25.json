@@ -1,0 +1,12 @@
+{
+  "eras": ["2025-11-25"],
+  "handshake": false,
+  "steps": [
+    {"send": {"method": "initialize", "id": 1, "params": {"protocolVersion": "2025-03-26", "capabilities": {"roots": []}, "clientInfo": {"name": "Legacy", "version": "1"}}}},
+    {"expect": {"id": 1, "result": {"protocolVersion": "2025-11-25", "capabilities": {"tools": {}}}}, "schema": "InitializeResult", "replyEra": "2025-11-25"},
+    {"send": {"method": "notifications/initialized"}},
+    {"send": {"method": "ping", "id": 2}},
+    {"expect": {"id": 2, "result": {}}, "schema": "EmptyResult", "replyEra": "2025-11-25"},
+    {"close": true}
+  ]
+}

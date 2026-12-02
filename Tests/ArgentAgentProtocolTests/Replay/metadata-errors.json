@@ -23,6 +23,8 @@
     {"expect": {"id": 10, "error": {"code": -32602}}},
     {"send": {"method": "server/discover", "id": 11, "params": {"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {"roots": {"listChanged": "extension value"}, "extensions": {"example.com/option": {"values": [1, {"enabled": true}]}}, "future": [null, 1.5]}}}}},
     {"expect": {"id": 11, "result": {"resultType": "complete"}}, "schema": "DiscoverResult"},
+    {"send": {"method": "server/discover", "id": 12, "params": {"_meta": {"io.modelcontextprotocol/protocolVersion": "2030-01-01", "io.modelcontextprotocol/clientCapabilities": {"roots": []}}}}},
+    {"expect": {"id": 12, "error": {"code": -32022, "data": {"requested": "2030-01-01", "supported": ["2026-07-28", "2025-11-25", "2025-06-18"]}}}, "schema": "UnsupportedProtocolVersionError"},
     {"close": true}
   ]
 }
