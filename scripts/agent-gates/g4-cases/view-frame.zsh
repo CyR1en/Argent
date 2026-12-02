@@ -110,6 +110,7 @@ def develop(lane, root, index):
 def viewing(bridge):
     stop = threading.Event()
     results = Counter()
+    picture_timing = []
     failures = []
     started = threading.Event()
 
@@ -118,7 +119,10 @@ def viewing(bridge):
         try:
             while not stop.is_set():
                 size = (1024, 1536)[index % 2]
+                sent = time.monotonic()
                 _, pictures, code = tool_reply(bridge.call("view_frame", {"long_side_px": size}), era)
+                if args.gate == "g4" and pictures:
+                    picture_timing.append((size, sent, time.monotonic()))
                 need((code is None and len(pictures) == 1) or (code == "developing" and not pictures),
                      f"Unexpected view_frame reply ({code}).")
                 results[code or "picture"] += 1
@@ -134,7 +138,7 @@ def viewing(bridge):
         need(started.wait(timeout=25), "No result from view_frame.")
         if failures:
             raise failures[0]
-        yield results
+        yield results, picture_timing
     finally:
         stop.set()
         worker.join(timeout=25)
@@ -162,20 +166,33 @@ with baseline.listen(), head.listen(), Bridge(head.binary, era, args.evidence, "
     bridge.wire_path = Path(os.devnull)
     for index in range(1, 6 if args.gate == "g4" else 4):
         if args.gate == "g4":
+            quiet_load = os.getloadavg()[0]
             quiet.append(latency(baseline))
-            with viewing(bridge) as replies:
-                before = sum(replies.values())
+            with viewing(bridge) as (replies, picture_timing):
+                loaded_load = os.getloadavg()[0]
+                slider_start = time.monotonic()
                 loaded.append(latency(head))
-                need(replies["picture"] > before, "No picture replies arrived during the slider run.")
+                slider_end = time.monotonic()
+            overlapping = [(size, sent, received) for size, sent, received in picture_timing
+                           if sent <= slider_end and received >= slider_start]
+            durations = [f"{size}px {(received - sent) * 1000:.1f} ms"
+                         + (" entirely during slider run" if slider_start <= sent and received <= slider_end
+                            else " overlapping slider run")
+                         for size, sent, received in overlapping]
+            print(f"pair {index}: quiet {quiet[-1]}, loaded {loaded[-1]}, replies {dict(replies)}, "
+                  f"quiet load {quiet_load:.2f}, loaded load {loaded_load:.2f}, "
+                  f"picture timings {durations}", flush=True)
+            need(any(received <= slider_end for _, _, received in overlapping),
+                 "No picture replies arrived during the slider run.")
         else:
             base_peak, base_frames = develop(baseline, args.baseline_output, index)
             quiet.append(base_peak)
-            with viewing(bridge) as replies:
+            with viewing(bridge) as (replies, _):
                 head_peak, head_frames = develop(head, args.head_output, index)
                 loaded.append(head_peak)
                 need(base_frames == head_frames, "Baseline and head developed different fixture counts.")
                 need(replies["developing"] > 0, "No cache miss was refused during the develop.")
-        print(f"pair {index}: quiet {quiet[-1]}, loaded {loaded[-1]}, replies {dict(replies)}", flush=True)
+            print(f"pair {index}: quiet {quiet[-1]}, loaded {loaded[-1]}, replies {dict(replies)}", flush=True)
 
 if args.gate == "g4":
     need(max(loaded) <= min(100, max(quiet)), "Loaded slider p95 exceeded the quiet spread or 100 ms.")

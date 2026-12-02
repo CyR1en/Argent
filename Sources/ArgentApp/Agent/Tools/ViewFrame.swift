@@ -133,6 +133,7 @@ enum AgentFrameView {
             else { throw Refusal(code: .notReady, reference: reference, rawSettling: true) }
             reference = settled
         }
+        // A versioned crop reuses a location chosen on that picture. A whole-frame read uses the current picture.
         if options.crop != nil, let supplied = options.reference?.revision, supplied != reference.revision {
             throw Refusal(code: .editChanged, reference: reference)
         }
@@ -195,13 +196,12 @@ enum AgentFrameView {
             } catch {
                 throw Refusal(code: error, reference: reference)
             }
-            if context.stage == .one, model.shownFrame?.url != frame.url {
+            if context.stage == .one, context.openFrame?.frame.url != frame.url {
                 throw Refusal(code: .frameNotOpen, reference: reference)
             }
         } else {
-            guard let shown = model.shownFrame, let reference = context.state.references.reference(for: shown, in: model)
-            else { throw AgentCode.noFrameOpen }
-            frame = try context.state.references.resolve(reference, in: model)
+            guard let shown = context.openFrame else { throw AgentCode.noFrameOpen }
+            frame = try context.state.references.resolve(shown.reference, in: model)
         }
         return frame
     }

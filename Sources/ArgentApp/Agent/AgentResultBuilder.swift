@@ -35,6 +35,9 @@ enum AgentResultBuilder {
     static func build(_ result: AgentToolResult, for tool: ToolDescriptor, stage: AgentStage) -> AgentToolResult {
         if let code = result.code {
             var fields = error(code).fields
+            if code == .editChanged, tool.name == "view_frame" {
+                fields["next"] = .string("View the frame again, then repeat the closer look.")
+            }
             if case .string(let busy)? = result.fields["busy"], AgentBusyReason(rawValue: busy) != nil {
                 fields["busy"] = .string(busy)
             }

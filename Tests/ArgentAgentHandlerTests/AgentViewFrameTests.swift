@@ -49,8 +49,9 @@ struct AgentViewFrameTests {
         func remove() { try? files.remove() }
 
         func context(stage: AgentStage = .one, previews: Bool = true,
+                     connectionID: UUID = UUID(),
                      deadline: ContinuousClock.Instant = ContinuousClock.now.advanced(by: .seconds(20))) -> AgentToolContext {
-            AgentToolContext(model: model, state: state, connectionID: UUID(), openingID: opening,
+            AgentToolContext(model: model, state: state, connectionID: connectionID, openingID: opening,
                              stage: stage, deadline: deadline, checkAccess: { access throws(AgentCode) in
                                  if case .previews = access, !previews { throw .previewsNotAllowed }
                              }, reportProgress: { _, _ in })
@@ -138,6 +139,72 @@ struct AgentViewFrameTests {
         #expect(allowed.code == nil)
         #expect(allowed.pictures.isEmpty)
         #expect(try agentTestObject(allowed.fields["measurements"])["channel_percentiles"] == nil)
+    }
+
+    @Test func stageOneViewsOnlyTheFrameStatusShows() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.remove() }
+        let state = fixture.state
+        state.openingID = fixture.opening
+        let connection = state.connect(hostName: nil)
+        #expect(throws: AgentCode.waitingForPerson) { try state.admit(connection, opening: fixture.opening) }
+        try #require(state.allow(connection, opening: fixture.opening, changeEdits: false, seePreviews: true))
+        let context = fixture.context(connectionID: connection)
+        let views: [(AgentObject, AgentCode)] = [
+            ([:], .noFrameOpen), (["reference": fixture.reference.value], .frameNotOpen),
+            (["measurements_only": .bool(true)], .noFrameOpen),
+        ]
+
+        for page: WorkspacePage in [.roll, .settings, .develop, .rolls, .roll] {
+            fixture.model.showWorkspacePage(page)
+            #expect(fixture.model.workspacePage == page)
+            let status = try await AgentToolHandler.status.run(.init(tool: "status"), context)
+            #expect(status.code == nil)
+            let open = status.fields["open_frame"]
+            if page == .roll {
+                #expect(try agentTestObject(open)["reference"] == fixture.reference.value)
+            } else {
+                #expect(open == .null)
+            }
+            for (arguments, hiddenCode) in views {
+                let view = try await fixture.run(arguments.merging(["long_side_px": .integer(32)]) { first, _ in first })
+                if page == .roll {
+                    #expect(view.code == nil)
+                    #expect(view.fields["reference"] == fixture.reference.value)
+                    #expect(view.pictures.count == (arguments["measurements_only"] == .bool(true) ? 0 : 1))
+                } else {
+                    #expect(view.code == hiddenCode)
+                    #expect(view.pictures.isEmpty)
+                    #expect(view.fields["measurements"] == nil)
+                }
+            }
+        }
+    }
+
+    @Test func aCloserLookRequiresTheRevisionItWasFramedOn() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.remove() }
+        let old = fixture.reference
+        let raw = try SourceDigests.read(fixture.frame.url)
+        fixture.model.manualEdits[fixture.frame.url] = try agentTestEdit(raw.sha256, exposure: 1)
+        let current = try #require(fixture.state.references.reference(for: fixture.frame, in: fixture.model))
+        #expect(old.revision != nil && current.revision != nil && old.revision != current.revision)
+        var arguments: AgentObject = ["reference": old.value, "picture": .string("neutral"), "long_side_px": .integer(64)]
+        let whole = try await fixture.run(arguments, stage: .two)
+        #expect(whole.code == nil && whole.pictures.count == 1)
+        #expect(whole.fields["reference"] == current.value)
+
+        arguments["crop"] = AgentFrameLook.rectangle(CGRect(x: 0.25, y: 0.25, width: 0.5, height: 0.5))
+        let stale = try await fixture.run(arguments, stage: .two)
+        #expect(stale.code == .editChanged && stale.pictures.isEmpty)
+        #expect(stale.fields["reference"] == current.value)
+        #expect(stale.fields["next"] == .string("View the frame again, then repeat the closer look."))
+
+        for reference in [current, .init(openingID: current.openingID, frameID: current.frameID, revision: nil)] {
+            arguments["reference"] = reference.value
+            let closer = try await fixture.run(arguments, stage: .two)
+            #expect(closer.code == nil && closer.pictures.count == 1)
+        }
     }
 
     @Test(arguments: ["view_roll", "compare_frames"])
@@ -480,6 +547,18 @@ struct AgentViewFrameTests {
                 #expect(payload == photos.fields)
             }
         }
+        var invalid: AgentObject = ["name": .string("view_frame"), "arguments": .object(["long_side_px": .integer(1537)])]
+        if modern {
+            invalid["_meta"] = .object(["io.modelcontextprotocol/protocolVersion": .string(version),
+                                         "io.modelcontextprotocol/clientCapabilities": .object([:])])
+        }
+        try send("tools/call", id: 4, invalid)
+        let rejected = try agentTestObject((try await receive())["result"])
+        let bounds = try agentTestObject(rejected["structuredContent"])
+        #expect(rejected["isError"] == .bool(true))
+        #expect(bounds["code"] == .string("out_of_range"))
+        #expect(bounds["field"] == .string("arguments.long_side_px"))
+        #expect(bounds["minimum"] == .integer(1) && bounds["maximum"] == .integer(1536))
         try writer.close()
         try await runner.value
     }
