@@ -4,6 +4,8 @@ import Foundation
 import ImageIO
 
 private struct FixtureBackend: AgentBackend {
+    let exampleResults: [String: AgentObject]
+
     func call(_ call: AgentCall, clientName: String?,
               progress: @escaping @Sendable (Double, Double?) async -> Void) async -> AgentToolResult {
         await progress(1, 2)
@@ -23,7 +25,7 @@ private struct FixtureBackend: AgentBackend {
             pictures = []
         }
         await progress(2, 2)
-        return AgentToolResult(pictures: pictures)
+        return AgentToolResult(fields: exampleResults[call.tool] ?? [:], pictures: pictures)
     }
 
     static let jpeg: Data? = {
@@ -69,12 +71,23 @@ private struct FixtureBackend: AgentBackend {
 }
 
 let arguments = Array(CommandLine.arguments.dropFirst())
+let stage = AgentCatalogue.activeStage
+let tools = AgentCatalogue.tools(at: stage)
 if arguments == ["--jpeg"] {
     guard let jpeg = FixtureBackend.jpeg else { exit(EX_SOFTWARE) }
     try FileHandle.standardOutput.write(contentsOf: jpeg)
+} else if arguments == ["--examples"] {
+    do {
+        let examples = try Dictionary(uniqueKeysWithValues: tools.map { tool in
+            (tool.name, try MCPValidation.fixtureExample(for: tool, at: stage))
+        })
+        try FileHandle.standardOutput.write(contentsOf: JSONEncoder().encode(examples))
+    } catch {
+        FileHandle.standardError.write(Data("\(error.localizedDescription)\n".utf8))
+        exit(EX_DATAERR)
+    }
 } else if arguments.count == 2, arguments[0] == "--check-output" {
-    let stage = AgentCatalogue.activeStage
-    guard let tool = AgentCatalogue.tools(at: stage).first(where: { $0.name == arguments[1] }) else {
+    guard let tool = tools.first(where: { $0.name == arguments[1] }) else {
         exit(EX_USAGE)
     }
     let schema = tool.outputSchema.json(at: stage)
@@ -88,7 +101,11 @@ if arguments == ["--jpeg"] {
     try FileHandle.standardOutput.write(contentsOf: JSONEncoder().encode(schema))
 } else {
     do {
-        try await MCPServer(backend: FixtureBackend(), version: "1.0.0", name: "argent-agent-fixture").run()
+        let exampleResults = Dictionary(uniqueKeysWithValues: tools.compactMap { tool in
+            tool.example.map { (tool.name, $0.result) }
+        })
+        try await MCPServer(backend: FixtureBackend(exampleResults: exampleResults),
+                            version: "1.0.0", name: "argent-agent-fixture", stage: stage).run()
     } catch {
         FileHandle.standardError.write(Data("mcp_stdio_failed\n".utf8))
         exit(EX_IOERR)

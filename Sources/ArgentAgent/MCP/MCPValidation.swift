@@ -40,6 +40,21 @@ package struct MCPValidation {
         validate(.object(fields), against: schema, field: "structuredContent") == nil
     }
 
+    package static func fixtureExample(for tool: ToolDescriptor, at stage: AgentStage) throws -> ToolExample {
+        let example = tool.example ?? ToolExample()
+        let violation = validate(.object(example.arguments), against: tool.inputSchema.json(at: stage))
+            ?? validate(.object(example.result), against: tool.outputSchema.json(at: stage), field: "result")
+        if let violation {
+            let problem = tool.example == nil ? "missing G1 example" : "invalid G1 example"
+            throw FixtureExampleError(errorDescription: "\(tool.name): \(problem) at \(violation.field)")
+        }
+        return example
+    }
+
+    private struct FixtureExampleError: LocalizedError {
+        let errorDescription: String?
+    }
+
     static func validatesClientCapabilities(_ value: AgentValue, against schema: AgentObject) -> Bool {
         // The wire limit allows a larger capability tree than the tool argument budget.
         var validation = Self(root: schema, remaining: 2 * 1_024 * 1_024, maximumDepth: 4_096)

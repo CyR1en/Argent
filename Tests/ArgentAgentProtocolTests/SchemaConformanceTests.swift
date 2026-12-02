@@ -42,18 +42,22 @@ struct ReleasedMCPSchema {
             }
 
             if methodSchema == "CallToolResult" {
-                let structured = try #require(result["structuredContent"]?.object)
-                if result["isError"] != .bool(true) {
-                    let schema = try #require(outputSchema)
-                    let failure = MCPValidation.validate(.object(structured), against: schema, field: "structuredContent")
-                    #expect(failure == nil, "\(era.rawValue) tool output failed at \(failure?.field ?? "")")
-                }
                 let content = try #require(result["content"]?.array)
                 #expect(content.dropLast().allSatisfy { $0.object?["type"] == .string("image") })
                 let text = try #require(content.last?.object)
                 #expect(text["type"] == .string("text"))
                 let textBytes = Data(try #require(text["text"]?.string).utf8)
-                #expect(try JSONDecoder().decode(AgentObject.self, from: textBytes) == structured)
+                let fields = try JSONDecoder().decode(AgentObject.self, from: textBytes)
+                if content.count > 1 {
+                    #expect(result["structuredContent"] == nil, "\(era.rawValue) image result included structuredContent")
+                } else {
+                    #expect(result["structuredContent"] == .object(fields))
+                }
+                if result["isError"] != .bool(true) {
+                    let schema = try #require(outputSchema)
+                    let failure = MCPValidation.validate(.object(fields), against: schema, field: "result")
+                    #expect(failure == nil, "\(era.rawValue) tool output failed at \(failure?.field ?? "")")
+                }
             }
         }
     }
