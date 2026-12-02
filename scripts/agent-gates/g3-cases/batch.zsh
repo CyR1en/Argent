@@ -1,7 +1,9 @@
 #!/bin/zsh
 set -euo pipefail
 
-report=${1:A:h}/g3.xml
+evidence=${1:A:h}
+report="$evidence/g3-swift-testing.xml"
+[[ -f $report ]] || report="$evidence/g3.xml"
 python3 -I - "$report" <<'PY'
 import sys
 import xml.etree.ElementTree as ET
