@@ -305,8 +305,15 @@ struct AgentBatchTests {
         let fixture = try await BatchEditFixture.open()
         defer { fixture.remove() }
         let frame = fixture.frames[1]
-        let result = try await fixture.adjust([fixture.reference(frame)], ["light": .object(["exposure": .integer(1)])])
+        let originalControls = fixture.model.controls(for: frame)
+        let originalAim = fixture.model.printAim(for: frame)
+        let rating: RollControls.RatedAt = originalControls.ratedAt == .oneStopOver ? .boxSpeed : .oneStopOver
+        let result = try await fixture.adjust([fixture.reference(frame)], [
+            "light": .object(["exposure": .integer(1)]),
+            "look": .object(["rated_at": .integer(Int64(rating.rawValue))]),
+        ])
         #expect(try fixture.outcomes(result).first?["outcome"] == .string("applied"))
+        #expect(fixture.model.manualEdits[frame.url]?.baseline.controls.ratedAt == rating)
         try await fixture.openInspector(on: frame)
         #expect(fixture.model.visibleAutomatic[frame.url] == nil)
         fixture.model.beginLightAdjusting(for: frame)
@@ -321,6 +328,9 @@ struct AgentBatchTests {
         try await fixture.model.flushManualSaves()
         let reopened = try await BatchEditFixture.openModel(fixture.fixture)
         #expect(reopened.manualAdjustments(for: frame).contrast == 20)
+        #expect(reopened.controls(for: frame) == originalControls)
+        #expect(reopened.manualEdits[frame.url]?.baseline.controls == originalControls)
+        #expect(reopened.manualEdits[frame.url]?.baseline.aim == originalAim)
     }
 
     @Test func decimalOffsetsReachBothSliderEndpoints() async throws {

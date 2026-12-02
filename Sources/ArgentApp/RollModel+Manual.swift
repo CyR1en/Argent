@@ -654,17 +654,22 @@ extension RollModel {
     /// Registers a paste's step back to `states`, every frame it wrote, named `actionName`; its Redo keeps the name. With `reveal`,
     /// a paste on one frame, the Undo selects and opens that frame as any edit's does; a batch's moves neither the selection nor the
     /// page (docs/context-menus-plan.md, rule 6).
-    func registerPasteUndo(_ states: [PasteUndoState], actionName: String, reveal: Bool, preserveGestures: Bool = false) {
+    func registerPasteUndo(_ states: [PasteUndoState], actionName: String, reveal: Bool, preserveGestures: Bool = false,
+                           autoPins: [URL: AutomaticBaseline] = [:]) {
         let edits = states.flatMap { [$0.edit.edit, $0.edit.held].compactMap { $0 } }
         undoSeeds.formUnion(edits.flatMap(\.adjustments.masks.rasters).map(\.id))
         undoPatches.formUnion(edits.flatMap(\.adjustments.removals).map(\.patch.id))
         manualUndoManager?.registerUndo(withTarget: self) { target in
-            MainActor.assumeIsolated { target.restorePasteUndo(states, actionName: actionName, reveal: reveal, preserveGestures: preserveGestures) }
+            MainActor.assumeIsolated {
+                target.restorePasteUndo(states, actionName: actionName, reveal: reveal,
+                                        preserveGestures: preserveGestures, autoPins: autoPins)
+            }
         }
         manualUndoManager?.setActionName(actionName)
     }
 
-    private func restorePasteUndo(_ states: [PasteUndoState], actionName: String, reveal: Bool, preserveGestures: Bool) {
+    private func restorePasteUndo(_ states: [PasteUndoState], actionName: String, reveal: Bool, preserveGestures: Bool,
+                                  autoPins: [URL: AutomaticBaseline]) {
         guard frameMove == nil else { return }
         let current = Dictionary((roll?.frames ?? []).map { ($0.url, $0) }, uniquingKeysWith: { first, _ in first })
         let frames = states.compactMap { state in current[state.frame].map { (state, $0) } }
@@ -691,7 +696,9 @@ extension RollModel {
             if let gesture = gestures[frame.url] { state.edit = gesture.start }
             return state
         }
-        registerPasteUndo(inverse, actionName: actionName, reveal: reveal, preserveGestures: preserveGestures)
+        let inversePins = preserveGestures ? agentUndoPins(for: frames.map(\.1)) : [:]
+        registerPasteUndo(inverse, actionName: actionName, reveal: reveal,
+                          preserveGestures: preserveGestures, autoPins: inversePins)
         var own = overrides, masksBefore: [URL: [Mask]] = [:]
         for (state, frame) in frames {
             masksBefore[frame.url] = putBack(state.edit, for: frame)
@@ -711,7 +718,7 @@ extension RollModel {
         }
         for (_, frame) in frames {
             savePasted(frame, choicesSaved: choicesSaved)
-            if let gesture = gestures[frame.url] { resumeBatchUndoGesture(gesture, for: frame) }
+            if let gesture = gestures[frame.url] { resumeBatchUndoGesture(gesture, for: frame, autoPin: autoPins[frame.url]) }
         }
         if preserveGestures, let shown = shownFrame, masksBefore[shown.url] != nil, !hasManualAdjustments(shown) {
             isComparingAuto = false

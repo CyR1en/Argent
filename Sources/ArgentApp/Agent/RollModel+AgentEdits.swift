@@ -169,19 +169,25 @@ extension RollModel {
         let lightHeld: Bool
     }
 
-    func resumeBatchUndoGesture(_ gesture: BatchUndoGesture, for frame: Frame) {
+    func resumeBatchUndoGesture(_ gesture: BatchUndoGesture, for frame: Frame, autoPin: AutomaticBaseline?) {
         let start = gesture.start.edit?.adjustments ?? .identity
+        let pin: AutomaticBaseline? = if manualEdits[frame.url] == nil,
+            let raw = manualReadySources[frame.url], raw.source == SourceStamp.of(frame.url),
+            let candidate = autoPin ?? (try? agentAutomaticPin(for: frame, own: frameControls(frame), aim: printAim(for: frame))),
+            raw.sha256 == candidate.sourceSHA256 {
+            candidate
+        } else { nil }
         if gesture.lightHeld {
             beginLightAdjusting(for: frame)
             let moved = ManualAdjustments.Slider.allCases.filter { start.value(for: $0) != gesture.live.value(for: $0) }
             guard !moved.isEmpty else { return }
-            if manualEdits[frame.url] == nil, var edit = gesture.edit,
-               let raw = manualReadySources[frame.url], raw.source == SourceStamp.of(frame.url), raw.sha256 == edit.baseline.sourceSHA256 {
+            if let pin, var edit = gesture.edit {
                 // An off-screen first edit may have no visible Auto print to repin the person's live gesture.
                 var values = manualAdjustments(for: frame)
                 for slider in moved {
                     if let next = try? values.setting(slider, to: gesture.live.value(for: slider)) { values = next }
                 }
+                edit.baseline = pin
                 edit.adjustments = values
                 manualEdits[frame.url] = edit
             } else {
@@ -204,7 +210,8 @@ extension RollModel {
         if curves != values.curves { values = values.settingCurves(curves) }
         if start.masks != gesture.live.masks { values = values.settingMasks(gesture.live.masks) }
         if start.removals != gesture.live.removals, let changed = try? values.settingRemovals(gesture.live.removals) { values = changed }
-        guard values != manualAdjustments(for: frame), var edit = manualEdits[frame.url] ?? gesture.edit else { return }
+        guard values != manualAdjustments(for: frame) else { return }
+        guard var edit = manualEdits[frame.url] ?? pin.map({ ManualEdit(adjustments: values, baseline: $0) }) else { return }
         edit.adjustments = values
         if start.masks != gesture.live.masks, let live = gesture.edit {
             edit.maskNotes = live.maskNotes
@@ -225,20 +232,31 @@ extension RollModel {
             edit?.adjustments = values
             if edit?.isEmpty == true { edit = nil }
         } else if !values.isIdentity {
-            guard isBalanced, let verified = manualReadySources[frame.url] else { throw AgentCode.notReady }
-            let index = stockIndex(own: own)
-            guard let stock = films?.stocks[safe: index], let digest = stockDigests[safe: index] else {
-                throw AgentCode.stockMissing
-            }
-            let effectiveControls = own.applied(to: controls)
-            let changed = index != stockIndex(for: frame) || effectiveControls != controls(for: frame)
+            let changed = stockIndex(own: own) != stockIndex(for: frame) || own.applied(to: controls) != controls(for: frame)
             let changedAim = changed ? autoAims(applying: [frame.url: own])[frame.url] : nil
-            let baseline = try freshManualBaseline(for: frame, verified: verified, stock: stock, stockDigest: digest,
-                controls: effectiveControls, aim: changedAim ?? printAim(for: frame), grain: own.grain ?? output.grain,
-                halation: OutputSettings.halationAmount(own.halation ?? output.halation), origin: .auto)
+            let baseline = try agentAutomaticPin(for: frame, own: own, aim: changedAim ?? printAim(for: frame))
             edit = ManualEdit(adjustments: values, baseline: baseline)
         }
         return FrameEditWrite(frame: frame, edit: edit, own: own)
+    }
+
+    func agentUndoPins(for frames: [Frame]) -> [URL: AutomaticBaseline] {
+        Dictionary(uniqueKeysWithValues: frames.compactMap { frame in
+            guard AgentReferences.committedEdit(for: frame, in: self) == nil, heldManualEdits[frame.url] == nil,
+                  let pin = try? agentAutomaticPin(for: frame, own: frameControls(frame), aim: printAim(for: frame)) else { return nil }
+            return (frame.url, pin)
+        })
+    }
+
+    private func agentAutomaticPin(for frame: Frame, own: FrameControls, aim: PrintAim) throws -> AutomaticBaseline {
+        guard isBalanced, let raw = manualReadySources[frame.url], raw.source == SourceStamp.of(frame.url) else {
+            throw AgentCode.notReady
+        }
+        let index = stockIndex(own: own)
+        guard let stock = films?.stocks[safe: index], let digest = stockDigests[safe: index] else { throw AgentCode.stockMissing }
+        return try freshManualBaseline(for: frame, verified: raw, stock: stock, stockDigest: digest,
+            controls: own.applied(to: controls), aim: aim, grain: own.grain ?? output.grain,
+            halation: OutputSettings.halationAmount(own.halation ?? output.halation), origin: .auto)
     }
 }
 
@@ -324,9 +342,10 @@ extension AgentEditTransaction {
                 guard !writes.isEmpty else { return AgentToolResult(fields: ["outcomes": .array(outcomes)]) }
                 let id = UUID(), name = actionName(writes.count)
                 let callbacks = Dictionary(uniqueKeysWithValues: committed.map { ($0.url, saves.callback(for: $0.url)) })
+                let autoPins = model.agentUndoPins(for: writes.map(\.frame))
                 try withUndoGroup {
                     let states = model.writeFrameEdits(writes, onSave: callbacks)
-                    model.registerPasteUndo(states, actionName: name, reveal: false, preserveGestures: true)
+                    model.registerPasteUndo(states, actionName: name, reveal: false, preserveGestures: true, autoPins: autoPins)
                 }
                 var revisions: [URL: AgentChange.Revisions] = [:]
                 for (entry, write) in zip(committed, writes) {
