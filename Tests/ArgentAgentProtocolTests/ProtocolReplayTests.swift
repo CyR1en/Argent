@@ -20,6 +20,80 @@ struct ProtocolReplayTests {
 
 extension ProtocolReplayTests {
     @Test(arguments: MCPEra.allCases)
+    func fixtureExampleRepliesFitToolSchema(_ era: MCPEra) async throws {
+        let tool = ToolDescriptor("fixture_example", stage: .one, description: "Exercise fixture outputs.", readOnly: true,
+                                  inputSchema: Self.exampleInput, outputSchema: Self.exampleOutput,
+                                  example: Self.example)
+        try await checkFixtureExamples([tool], at: .one, era: era, transcript: "fixture-example-\(era.rawValue).log")
+    }
+
+    @Test func fixtureExamplesRejectMissingOrInvalidValues() {
+        let wrongType = ToolField(ToolSchema(["type": .string("boolean")]), stage: .one, required: true)
+        let cases = [
+            (ToolDescriptor("input_required", stage: .one, description: "", readOnly: true, inputSchema: Self.exampleInput),
+             "missing G1 example at arguments.reference"),
+            (ToolDescriptor("output_required", stage: .one, description: "", readOnly: true, outputSchema: Self.exampleOutput),
+             "missing G1 example at result.revision"),
+            (ToolDescriptor("invalid_input", stage: .one, description: "", readOnly: true,
+                            inputSchema: .object(["reference": wrongType]), example: Self.example),
+             "invalid G1 example at arguments.reference"),
+            (ToolDescriptor("invalid_output", stage: .one, description: "", readOnly: true,
+                            inputSchema: Self.exampleInput, outputSchema: .object(["revision": wrongType]),
+                            example: Self.example),
+             "invalid G1 example at result.revision"),
+        ]
+        for (tool, diagnostic) in cases {
+            do {
+                _ = try MCPValidation.fixtureExample(for: tool, at: .one)
+                Issue.record("Accepted \(tool.name)")
+            } catch {
+                #expect(error.localizedDescription == "\(tool.name): \(diagnostic)")
+            }
+        }
+    }
+
+    @Test(arguments: MCPEra.allCases)
+    func catalogueExamplesFitTheWire(_ era: MCPEra) async throws {
+        let stage = AgentCatalogue.activeStage
+        try await checkFixtureExamples(AgentCatalogue.tools(at: stage), at: stage, era: era,
+                                       transcript: "examples-stage-\(stage.rawValue)-\(era.rawValue).log")
+    }
+
+    private static let exampleInput: ToolSchema = .object([
+        "reference": ToolField(ToolSchema(["type": .string("string")]), stage: .one, required: true),
+    ])
+    private static let exampleOutput: ToolSchema = .object([
+        "revision": ToolField(ToolSchema(["type": .string("integer")]), stage: .one, required: true),
+    ])
+    private static let example = ToolExample(arguments: ["reference": .string("synthetic-reference")],
+                                             result: ["revision": .integer(7)])
+
+    private func checkFixtureExamples(_ tools: [ToolDescriptor], at stage: AgentStage,
+                                      era: MCPEra, transcript: String) async throws {
+        let fixtures = try tools.map { tool in (tool, try MCPValidation.fixtureExample(for: tool, at: stage)) }
+        let results = Dictionary(uniqueKeysWithValues: fixtures.map { tool, example in (tool.name, example.result) })
+        let server = MCPServer(backend: ExampleReplayBackend(results: results), version: "1.0", stage: stage, tools: tools)
+        let schema = try ReleasedMCPSchema(era)
+        try await withWire(server) { wire in
+            try await wire.initialize(era, schema: schema)
+            for (index, fixture) in fixtures.enumerated() {
+                let (tool, example) = fixture
+                let id = AgentValue.integer(Int64(index + 1))
+                try await wire.send(["method": .string("tools/call"), "id": id, "params": .object([
+                    "name": .string(tool.name), "arguments": .object(example.arguments), "_meta": .string("$modern"),
+                ])], era: era)
+                let response = try await wire.response()
+                try schema.check(response, as: "CallToolResult", outputSchema: tool.outputSchema.json(at: stage))
+                let result = try #require(response["result"]?.object)
+                #expect(response["id"] == id)
+                #expect(result["isError"] == .bool(false), "\(tool.name)")
+                #expect(result["structuredContent"] == .object(example.result), "\(tool.name)")
+            }
+            try await wire.save(transcript)
+        }
+    }
+
+    @Test(arguments: MCPEra.allCases)
     func recordedExchanges(_ era: MCPEra) async throws {
         let outputSchema = ReplayBackend.tool.outputSchema.json(at: .one)
         if era == .modern, let evidence = ProcessInfo.processInfo.environment["ARGENT_G1_EVIDENCE"] {
@@ -48,6 +122,10 @@ extension ProtocolReplayTests {
                         try (replySchema ?? schema).check(response, as: step.schema, outputSchema: outputSchema)
                         #expect(response.isSuperset(of: resolve(expected, era: era)),
                                 "\(name) \(era.rawValue): \(response)")
+                        if let imageCount = step.imageCount {
+                            let blocks = try #require(response["result"]?.object?["content"]?.array)
+                            #expect(blocks.filter { $0.object?["type"] == .string("image") }.count == imageCount)
+                        }
                     }
                     if let quiet = step.quietMs {
                         #expect(try await wire.read(timeout: .milliseconds(quiet)) == .timeout)
@@ -153,6 +231,7 @@ private struct Exchange: Decodable {
         let oversized: Int?
         let expect: AgentObject?
         let schema: String?
+        let imageCount: Int?
         let replyEra: String?
         let quietMs: Int?
         let close: Bool?
@@ -184,6 +263,15 @@ private extension AgentObject {
             if let object = value.object { return self[key]?.object?.isSuperset(of: object) == true }
             return self[key] == value
         }
+    }
+}
+
+private struct ExampleReplayBackend: AgentBackend {
+    let results: [String: AgentObject]
+
+    func call(_ call: AgentCall, clientName: String?,
+              progress: @escaping @Sendable (Double, Double?) async -> Void) async -> AgentToolResult {
+        AgentToolResult(fields: results[call.tool] ?? [:])
     }
 }
 

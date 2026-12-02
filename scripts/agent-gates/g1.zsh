@@ -54,7 +54,8 @@ required = {
     "recordedExchanges", "cataloguesMatchTheStage", "wireIDsRetainTheirTypeAndStringBytes",
     "boundedValidationUsesLocalReferencesAndStageFields", "validationAppliesArrayStringAndCombinationRules",
     "backpressureKeepsFramesWholeAndDropsCancelledReplies", "admissionLimitReportsAppBusy",
-    "clientCapabilitiesMatchTheReleasedShapes",
+    "clientCapabilitiesMatchTheReleasedShapes", "fixtureExampleRepliesFitToolSchema",
+    "fixtureExamplesRejectMissingOrInvalidValues", "catalogueExamplesFitTheWire",
 }
 names = {test.get("name", "").split("(", 1)[0].split("/")[-1] for test in tests}
 assert required <= names, f"Missing test cases: {required - names}"
@@ -71,6 +72,14 @@ for path in sorted(cases.glob("*.json")):
         assert (wire / f"{path.stem}-{era}.log").stat().st_size > 0
 
 stage = int(os.environ.get("ARGENT_AGENT_STAGE", "1")) if os.environ.get("ARGENT_AGENT_STAGE") in {"2", "3"} else 1
+for revision in versions:
+    assert (wire / f"examples-stage-{stage}-{revision}.log").stat().st_size > 0
+fixture_env = dict(os.environ, ARGENT_AGENT_STAGE=str(stage))
+examples = subprocess.run([fixture, "--examples"], capture_output=True, timeout=10, env=fixture_env)
+if examples.returncode != 0:
+    raise SystemExit(examples.stderr.decode().strip() or "Fixture example check failed.")
+tool_examples = json.loads(examples.stdout)
+(evidence / "tool-examples.json").write_text(json.dumps(tool_examples, indent=2, sort_keys=True) + "\n")
 list_snapshot = {}
 for era in versions:
     for at_stage in range(1, 4):
@@ -123,21 +132,36 @@ def inspect(era, label, arguments):
     run.check_returncode()
     return json.loads(run.stdout)["result"]
 
+def encode_payload(value):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+
 output_schemas = {}
 for era, revision in (("modern", versions[0]), ("legacy", versions[1])):
     listing = inspect(era, "list", ["--method", "tools/list"])
     assert listing["tools"] == list_snapshot[revision], f"{era} catalogue differs from the wire replay"
     for entry in listing["tools"]:
         tool = entry["name"]
-        result = inspect(era, tool, ["--method", "tools/call", "--tool-name", tool, "--tool-args-json", "{}"])
+        example = tool_examples[tool]
+        arguments = encode_payload(example["arguments"])
+        result = inspect(era, tool, ["--method", "tools/call", "--tool-name", tool, "--tool-args-json", arguments])
         assert result.get("isError") is False, (era, tool, result)
         blocks = result["content"]
-        assert isinstance(result["structuredContent"], dict), (era, tool)
-        assert blocks[-1]["type"] == "text" and json.loads(blocks[-1]["text"]) == result["structuredContent"]
+        assert blocks and blocks[-1]["type"] == "text", (era, tool, "missing final text block")
+        assert all(block["type"] == "image" for block in blocks[:-1]), (era, tool, "unexpected content block")
+        fields = json.loads(blocks[-1]["text"])
+        assert isinstance(fields, dict), (era, tool, "text must encode an object")
+        payload = encode_payload(fields)
+        if len(blocks) > 1:
+            assert "structuredContent" not in result, (era, tool, "image reply included structuredContent")
+        else:
+            assert "structuredContent" in result and encode_payload(result["structuredContent"]) == payload, (
+                era, tool, "text and structuredContent differ"
+            )
+        assert payload == encode_payload(example["result"]), (era, tool, "fixture example result differs")
         checked = subprocess.run(
             [fixture, "--check-output", tool],
-            input=json.dumps(result["structuredContent"], ensure_ascii=False, separators=(",", ":")).encode(),
-            capture_output=True, timeout=10, env=dict(os.environ, ARGENT_AGENT_STAGE=str(stage)),
+            input=payload.encode(),
+            capture_output=True, timeout=10, env=fixture_env,
         )
         assert checked.returncode == 0, (era, tool, checked.stderr.decode())
         output_schema = json.loads(checked.stdout)

@@ -347,9 +347,11 @@ private extension MCPServer {
                 .object(["type": .string("image"), "mimeType": .string("image/jpeg"),
                          "data": .string($0.base64EncodedString())])
             }
-            return ["content": .array(pictures + [
+            var body: AgentObject = ["content": .array(pictures + [
                 .object(["type": .string("text"), "text": .string(String(decoding: text, as: UTF8.self))])
-            ]), "structuredContent": .object(fields), "isError": .bool(result.code != nil)]
+            ]), "isError": .bool(result.code != nil)]
+            if pictures.isEmpty { body["structuredContent"] = .object(fields) }
+            return body
         }
 
         private func encode(_ message: AgentObject) throws -> Data {
