@@ -12,9 +12,12 @@ struct AgentGrantTests {
         #expect(grant.admit(opening: opening) == .failure(.waitingForPerson))
         #expect(grant.admit(opening: opening) == .failure(.waitingForPerson))
         #expect(grant == .waiting(opening: opening))
-        #expect(!grant.allow(opening: UUID(), changeEdits: true, seePreviews: true))
-        #expect(!grant.decline(opening: UUID()))
-        #expect(grant.allow(opening: opening, changeEdits: true, seePreviews: true))
+        let wrongAllow = grant.allow(opening: UUID(), changeEdits: true, seePreviews: true)
+        let wrongDecline = grant.decline(opening: UUID())
+        let allowedCurrent = grant.allow(opening: opening, changeEdits: true, seePreviews: true)
+        #expect(!wrongAllow)
+        #expect(!wrongDecline)
+        #expect(allowedCurrent)
         let allowed = try grant.admit(opening: opening).get()
         try allowed.check(.details)
         try allowed.check(.edits)
@@ -25,7 +28,8 @@ struct AgentGrantTests {
     func twoTicksGrantIndependentAccess(edits: Bool, previews: Bool) throws {
         let opening = UUID()
         var grant = AgentGrantState.waiting(opening: opening)
-        #expect(grant.allow(opening: opening, changeEdits: edits, seePreviews: previews))
+        let allowedCurrent = grant.allow(opening: opening, changeEdits: edits, seePreviews: previews)
+        #expect(allowedCurrent)
         let allowed = try grant.admit(opening: opening).get()
         try allowed.check(.details)
         if edits {
@@ -43,10 +47,12 @@ struct AgentGrantTests {
     @Test func declineLastsForTheConnection() {
         let opening = UUID()
         var grant = AgentGrantState.waiting(opening: opening)
-        #expect(grant.decline(opening: opening))
+        let declined = grant.decline(opening: opening)
+        #expect(declined)
         #expect(grant.admit(opening: opening) == .failure(.notAllowed))
         #expect(grant.admit(opening: UUID()) == .failure(.notAllowed))
-        #expect(!grant.allow(opening: opening, changeEdits: true, seePreviews: true))
+        let allowed = grant.allow(opening: opening, changeEdits: true, seePreviews: true)
+        #expect(!allowed)
     }
 
     @Test(arguments: [AgentCode.notAllowed, .agentsOff, .appUnreachable])
@@ -56,7 +62,8 @@ struct AgentGrantTests {
         state.end(reason)
         state.end(.rollChanged)
         #expect(state.admit(opening: opening) == .failure(reason))
-        #expect(!state.allow(opening: opening, changeEdits: true, seePreviews: true))
+        let allowed = state.allow(opening: opening, changeEdits: true, seePreviews: true)
+        #expect(!allowed)
     }
 
     @Test(arguments: [false, true], [false, true])
@@ -66,6 +73,7 @@ struct AgentGrantTests {
         if allowed { state.allow(opening: opening, changeEdits: false, seePreviews: false) }
         #expect(state.admit(opening: reopen ? UUID() : nil) == .failure(.rollChanged))
         #expect(state.admit(opening: opening) == .failure(.rollChanged))
-        #expect(!state.allow(opening: opening, changeEdits: true, seePreviews: true))
+        let reopened = state.allow(opening: opening, changeEdits: true, seePreviews: true)
+        #expect(!reopened)
     }
 }

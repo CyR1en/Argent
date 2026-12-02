@@ -1,5 +1,6 @@
 import argparse
 import base64
+from contextlib import redirect_stdout
 import hashlib
 import json
 import math
@@ -8,6 +9,7 @@ from pathlib import Path
 import platform
 import plistlib
 import re
+import runpy
 import selectors
 import stat
 import subprocess
@@ -231,50 +233,13 @@ def tool_reply(response, era):
     return fields, content[:-1], None
 
 
-def check_jpeg(image, forbidden):
+def check_jpeg(image, forbidden, evidence):
     data = base64.b64decode(image["data"], validate=True)
-    require(data.startswith(b"\xff\xd8") and data.endswith(b"\xff\xd9"), "image is not a complete JPEG")
     require(not any(marker.encode() in data for marker in forbidden), "fixture marker in JPEG")
-    pos = 2
-    chunks = {}
-    chunk_count = None
-    scan = False
-    while pos < len(data):
-        if scan:
-            pos = data.find(b"\xff", pos)
-            require(pos >= 0, "unterminated JPEG scan")
-        require(data[pos] == 0xff, "bad marker boundary in JPEG")
-        while pos < len(data) and data[pos] == 0xff:
-            pos += 1
-        require(pos < len(data), "truncated JPEG marker")
-        marker = data[pos]
-        pos += 1
-        if scan and (marker == 0 or 0xd0 <= marker <= 0xd7):
-            continue
-        if marker == 0xd9:
-            require(pos == len(data), "bytes followed the JPEG end marker")
-            break
-        require(pos + 2 <= len(data), "truncated JPEG segment")
-        length = int.from_bytes(data[pos:pos + 2], "big")
-        require(length >= 2 and pos + length <= len(data), "bad JPEG segment length")
-        payload = data[pos + 2:pos + length]
-        pos += length
-        scan = marker == 0xda
-        if marker == 0xe0:
-            require(len(payload) == 14 and payload.startswith(b"JFIF\0") and payload[-2:] == b"\0\0",
-                    "unexpected JPEG APP0 data")
-        elif marker == 0xe2:
-            require(payload.startswith(b"ICC_PROFILE\0") and len(payload) > 14, "unexpected JPEG APP2 data")
-            index, count = payload[12:14]
-            require(1 <= index <= count and index not in chunks and chunk_count in (None, count), "bad ICC chunks")
-            chunks[index] = payload[14:]
-            chunk_count = count
-        else:
-            require(marker in {0xc0, 0xc1, 0xc2, 0xc4, 0xda, 0xdb, 0xdd}, "unexpected JPEG segment")
-    require(chunk_count is not None and len(chunks) == chunk_count, "JPEG lacks a complete ICC profile")
-    profile = b"".join(chunks[index] for index in range(1, chunk_count + 1))
-    require(profile[16:20] == b"RGB " and (b"sRGB" in profile or "sRGB".encode("utf-16-be") in profile),
-            "JPEG profile is not sRGB")
+    checker = Path(__file__).resolve().parents[1] / "jpeg-segments.py"
+    inspect = runpy.run_path(checker)["list_segments"]
+    with evidence.open("w") as log, redirect_stdout(log):
+        inspect(data)
 
 
 FORBIDDEN_KEYS = {"gps", "exif", "iptc", "xmp", "path", "folder", "source_path", "capture_time",
@@ -448,8 +413,9 @@ def g6(args, executable):
                         check_schema(fields, case.get("schema", suite["schema"]), suite.get("definitions", {}))
                     require(len(images) == case["pictures"], f"{tool}/{case['name']} returned the wrong image count")
                     scan_result(fields, forbidden)
-                    for image in images:
-                        check_jpeg(image, forbidden)
+                    for index, image in enumerate(images):
+                        log = args.evidence / f"{era}-{tool}-{case['name']}-{index}.segments"
+                        check_jpeg(image, forbidden, log)
         for line in bridge.wire_path.read_text().splitlines():
             scan_result(json.loads(line), forbidden)
         scan_result(bridge.stderr_path.read_text(), forbidden)
