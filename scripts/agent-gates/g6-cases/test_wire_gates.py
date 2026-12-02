@@ -276,6 +276,18 @@ class WireGateTests(unittest.TestCase):
             with self.subTest(fields=malformed), self.assertRaises(gate["GateFailure"]):
                 gate["tool_reply"](reply(malformed, True), gate["LEGACY"])
 
+    def test_range_error_bounds_are_finite_ordered_and_specific_to_the_code(self):
+        fields = {"code": "out_of_range", "field": "arguments.light.contrast", "minimum": -100, "maximum": 100}
+        self.assertEqual(gate["tool_reply"](reply(fields, True), gate["LEGACY"]), (fields, [], "out_of_range"))
+        for malformed in [
+            dict(fields, code="invalid_arguments"),
+            dict(fields, maximum=True),
+            dict(fields, minimum=101),
+            dict(fields, maximum=float("inf")),
+        ]:
+            with self.subTest(fields=malformed), self.assertRaises(gate["GateFailure"]):
+                gate["check_tool_error"](malformed)
+
     def test_tool_preparation_requests_live_arguments_through_the_bridge(self):
         with TemporaryDirectory() as folder:
             cases = Path(folder)
@@ -340,6 +352,34 @@ class WireGateTests(unittest.TestCase):
         content[-1]["text"] = "/Applications/ArgentFixture/Stock.output"
         with self.assertRaises(gate["GateFailure"]):
             gate["scan_wire_reply"](message, [])
+
+    def test_range_error_can_report_the_only_bound_declared_in_an_input_schema(self):
+        for key, value in (("minimum", -0.5), ("maximum", 0)):
+            with self.subTest(bound=key):
+                fields = {"code": "out_of_range", "field": "arguments.exposure", key: value}
+                self.assertEqual(gate["check_tool_error"](fields), "out_of_range")
+                for invalid in (True, "0", float("nan"), float("inf"), float("-inf")):
+                    with self.subTest(value=invalid), self.assertRaisesRegex(gate["GateFailure"], "invalid tool error bounds"):
+                        gate["check_tool_error"](dict(fields, **{key: invalid}))
+
+    def test_case_error_schema_can_require_both_bounds(self):
+        suite = {"definitions": {"range_error": {"type": "object", "properties": {
+            "code": {"enum": ["out_of_range"]},
+            "field": {"enum": ["arguments.long_side_px"]},
+            "minimum": {"enum": [1]},
+            "maximum": {"enum": [1536]},
+            "next": {"type": "string"},
+        }}}}
+        case = {"error_schema": {"$ref": "range_error"}}
+        fields = {"code": "out_of_range", "field": "arguments.long_side_px", "minimum": 1, "maximum": 1536,
+                  "next": "Use a value within the range in the tool's input schema."}
+        gate["check_case_error"](fields, suite, case)
+        for missing in ("minimum", "maximum"):
+            single_bound = {key: value for key, value in fields.items() if key != missing}
+            with self.subTest(missing=missing), self.assertRaisesRegex(gate["GateFailure"], "wrong fields"):
+                gate["check_case_error"](single_bound, suite, case)
+        with self.assertRaises(gate["GateFailure"]):
+            gate["check_case_error"](dict(fields, maximum=1537), suite, case)
 
 
 if __name__ == "__main__":

@@ -242,7 +242,12 @@ def check_tool_error(fields):
     code = fields.get("code")
     text_fields = {"message", "next", "busy", "field", "reason"}
     require(type(code) is str and code in TOOL_ERRORS, "tool error has unknown code")
-    require(fields.keys() <= text_fields | {"code", "reference", "job_id", "limit"}, "unexpected field in tool error")
+    bounds = {"minimum", "maximum"} if code == "out_of_range" else set()
+    require(fields.keys() <= text_fields | bounds | {"code", "reference", "job_id", "limit"},
+            "unexpected field in tool error")
+    require(all(finite_number(fields[key]) for key in bounds & fields.keys()), "invalid tool error bounds")
+    if bounds and bounds <= fields.keys():
+        require(fields["minimum"] <= fields["maximum"], "tool error bounds are reversed")
     require(all(type(fields[key]) is str for key in text_fields & fields.keys()), "tool error text must be a string")
     if code == "internal_error":
         require(fields.keys() == {"code", "next"} and fields["next"].strip(), "invalid internal error guidance")
@@ -518,6 +523,11 @@ def check_case_success(fields, suite, case):
                 f"status/{case['name']} has an unexpected frame state")
 
 
+def check_case_error(fields, suite, case):
+    if "error_schema" in case:
+        check_schema(fields, case["error_schema"], suite.get("definitions", {}))
+
+
 def check_status_probe(reply, active_cases):
     require(reply.get("code") is None and reply.get("pictureBytes") == [], "status probe did not succeed")
     fields = reply["fields"]
@@ -599,6 +609,8 @@ def g6(args, executable):
                     require(code == case.get("error"), f"{tool}/{case['name']} returned an unexpected code")
                     if code is None:
                         check_case_success(fields, suite, case)
+                    else:
+                        check_case_error(fields, suite, case)
                     require(len(images) == case["pictures"], f"{tool}/{case['name']} returned the wrong image count")
                     check_content(fields, images, label)
                     if args.allow_unbuilt:
