@@ -102,7 +102,8 @@ if arguments == ["--jpeg"] {
 } else {
     do {
         let exampleResults = Dictionary(uniqueKeysWithValues: tools.compactMap { tool in
-            tool.example.map { (tool.name, $0.result) }
+            let form = tool.form(at: stage)
+            return form.example.map { (form.name, $0.result) }
         })
         try await MCPServer(backend: FixtureBackend(exampleResults: exampleResults),
                             version: "1.0.0", name: "argent-agent-fixture", stage: stage).run()

@@ -227,9 +227,9 @@ struct AgentBatchTests {
         let reference = try fixture.reference(frame)
         fixture.model.isRestoringManual = true
         defer { fixture.model.isRestoringManual = false }
-        let result = try await fixture.adjust([reference], ["light": .object(["exposure": .integer(1)])],
-                                              deadline: .milliseconds(100))
-        #expect(try fixture.outcomes(result).first?["code"] == .string("timed_out"))
+        await #expect(throws: AgentCode.notReady) {
+            try await fixture.adjust([reference], ["light": .object(["exposure": .integer(1)])])
+        }
         #expect(fixture.model.manualEdits[frame.url] == nil && fixture.state.changes.isEmpty)
         #expect(!fixture.manager.canUndo)
         #expect(try fixture.reference(frame) == reference)

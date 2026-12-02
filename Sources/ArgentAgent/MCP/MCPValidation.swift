@@ -49,7 +49,8 @@ package struct MCPValidation {
         validate(.object(fields), against: schema, field: "structuredContent") == nil
     }
 
-    package static func fixtureExample(for tool: ToolDescriptor, at stage: AgentStage) throws -> ToolExample {
+    package static func fixtureExample(for descriptor: ToolDescriptor, at stage: AgentStage) throws -> ToolExample {
+        let tool = descriptor.form(at: stage)
         let example = tool.example ?? ToolExample()
         let violation = validate(.object(example.arguments), against: tool.inputSchema.json(at: stage))
             ?? validate(.object(example.result), against: tool.outputSchema.json(at: stage), field: "result")

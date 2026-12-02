@@ -44,6 +44,9 @@ enum AgentResultBuilder {
             if case .string(let field)? = result.fields["field"],
                let schema = inputField(field, tool: tool, stage: stage) {
                 fields["field"] = .string(field)
+                if code == .tooLarge, case .integer(let limit)? = result.fields["limit"], limit > 0 {
+                    fields["limit"] = .integer(limit)
+                }
                 if code == .outOfRange {
                     fields["minimum"] = schema.keywords["minimum"] ?? schema.keywords["exclusiveMinimum"]
                     fields["maximum"] = schema.keywords["maximum"] ?? schema.keywords["exclusiveMaximum"]

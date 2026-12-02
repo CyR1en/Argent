@@ -318,7 +318,6 @@ extension AgentEditTransaction {
                         _ = try admitted[index].get()
                         let frame = try batchFrame(target)
                         if let reason = preparation[frame.url] { throw reason }
-                        guard !model.isRestoringManual else { throw AgentCode.timedOut }
                         guard try batchFrameReady(frame, needsSettledAuto: needsSettledAuto(frame)) else { throw AgentCode.timedOut }
                         let write = try plan(frame)
                         if model.manualEdits[frame.url] == write.edit, model.frameControls(frame) == write.own {
@@ -436,37 +435,36 @@ extension AgentEditTransaction {
             try context.checkAccess(.edits)
             try checkBatchOpening()
             try extra?.get()
-            if !model.isRestoringManual {
-                if frameWork == nil {
-                    let preparing = frames.filter { frame in
-                        needsMaskGeometry || (try? batchFrameReady(frame, needsSettledAuto: false)) == false
+            try requireRestoredRoll()
+            if frameWork == nil {
+                let preparing = frames.filter { frame in
+                    needsMaskGeometry || (try? batchFrameReady(frame, needsSettledAuto: false)) == false
+                }
+                let describing = needsAutoDescriptors ? frames.filter(needsSettledAuto) : []
+                frameWork = Task {
+                    await model.preparePasteFrames(preparing, needsMaskGeometry: needsMaskGeometry) { frame in
+                        prepared.insert(frame.url)
                     }
-                    let describing = needsAutoDescriptors ? frames.filter(needsSettledAuto) : []
-                    frameWork = Task {
-                        await model.preparePasteFrames(preparing, needsMaskGeometry: needsMaskGeometry) { frame in
-                            prepared.insert(frame.url)
-                        }
-                        if !describing.isEmpty, !Task.isCancelled {
-                            await model.prepareAutoDescriptors(for: describing, generation: model.balanceGeneration)
-                        }
-                        descriptorsReady = true
+                    if !describing.isEmpty, !Task.isCancelled {
+                        await model.prepareAutoDescriptors(for: describing, generation: model.balanceGeneration)
                     }
+                    descriptorsReady = true
                 }
-                waiting.removeAll { frame in
-                    do throws(AgentCode) {
-                        return try batchFrameReady(frame, needsSettledAuto: needsSettledAuto(frame))
-                            && (!needsMaskGeometry || prepared.contains(frame.url))
-                    } catch {
-                        result[frame.url] = error
-                        return true
-                    }
+            }
+            waiting.removeAll { frame in
+                do throws(AgentCode) {
+                    return try batchFrameReady(frame, needsSettledAuto: needsSettledAuto(frame))
+                        && (!needsMaskGeometry || prepared.contains(frame.url))
+                } catch {
+                    result[frame.url] = error
+                    return true
                 }
-                if waiting.isEmpty, descriptorsReady, extra != nil, idleUndoManager != nil || result.count == frames.count {
-                    return result
-                }
-                if !model.isBalanced, balance == nil, waiting.contains(where: needsSettledAuto) {
-                    balance = Task { _ = await model.settledDecision(priority: .veryHigh) }
-                }
+            }
+            if waiting.isEmpty, descriptorsReady, extra != nil, idleUndoManager != nil || result.count == frames.count {
+                return result
+            }
+            if !model.isBalanced, balance == nil, waiting.contains(where: needsSettledAuto) {
+                balance = Task { _ = await model.settledDecision(priority: .veryHigh) }
             }
             try await clock.sleep(until: min(deadline, clock.now + .milliseconds(25)))
         }
