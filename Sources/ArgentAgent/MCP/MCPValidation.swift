@@ -5,13 +5,21 @@ package struct MCPValidation {
         let code: AgentCode
         let field: String
 
+        var minimum: AgentValue? = nil
+        var maximum: AgentValue? = nil
+        var limit: AgentValue? = nil
+
         var result: AgentToolResult {
             let next: String = switch code {
             case .outOfRange: "Use a value within the range in the tool's input schema."
             case .tooLarge: "Send fewer or smaller values."
             default: "Use the fields and types in the tool's input schema."
             }
-            return AgentToolResult(fields: ["field": .string(field), "next": .string(next)], code: code)
+            var fields: AgentObject = ["field": .string(field), "next": .string(next)]
+            fields["minimum"] = minimum
+            fields["maximum"] = maximum
+            fields["limit"] = limit
+            return AgentToolResult(fields: fields, code: code)
         }
     }
 
@@ -153,7 +161,7 @@ package struct MCPValidation {
     private mutating func checkAlternatives(_ value: AgentValue, _ rules: [AgentValue],
                                            one: Bool, field: String, depth: Int) throws {
         var matching = 0
-        var rangeFailure: Violation?
+        var argumentFailure: Violation?
         for rule in rules {
             do {
                 try check(value, rule, field: field, depth: depth)
@@ -161,11 +169,11 @@ package struct MCPValidation {
                 matching += 1
                 if matching > 1 { break }
             } catch let violation as Violation {
-                if violation.code == .outOfRange { rangeFailure = violation }
+                if violation.code == .outOfRange || violation.code == .tooLarge { argumentFailure = violation }
             }
         }
         if matching != 1 {
-            throw (matching == 0 ? rangeFailure : nil) ?? Violation(code: .invalidArguments, field: field)
+            throw (matching == 0 ? argumentFailure : nil) ?? Violation(code: .invalidArguments, field: field)
         }
     }
 
@@ -192,8 +200,11 @@ package struct MCPValidation {
     }
 
     private mutating func checkArray(_ array: [AgentValue], _ schema: AgentObject, field: String, depth: Int) throws {
+        if let limit = schema["maxItems"], let maximum = limit.numericValue, Double(array.count) > maximum {
+            throw Violation(code: .tooLarge, field: field, limit: limit)
+        }
         try spend(array.count)
-        try Self.checkCount(array.count, min: schema["minItems"], max: schema["maxItems"], field: field)
+        try Self.checkCount(array.count, min: schema["minItems"], max: nil, field: field)
         let prefix = schema["prefixItems"]?.array ?? []
         for (index, value) in array.enumerated() {
             let item = "\(field)[\(index)]"
@@ -243,7 +254,9 @@ package struct MCPValidation {
             guard let bound = schema[key] else { continue }
             let order = compare(value, bound)
             if order == (minimum ? .orderedAscending : .orderedDescending) || (exclusive && order == .orderedSame) {
-                throw Violation(code: .outOfRange, field: field)
+                throw Violation(code: .outOfRange, field: field,
+                                minimum: schema["minimum"] ?? schema["exclusiveMinimum"],
+                                maximum: schema["maximum"] ?? schema["exclusiveMaximum"])
             }
         }
     }
