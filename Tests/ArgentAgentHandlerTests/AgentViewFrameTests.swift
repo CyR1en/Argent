@@ -287,6 +287,23 @@ struct AgentViewFrameTests {
     }
 
     #if DEBUG
+    @Test(.enabled(if: FileManager.default.fileExists(atPath: cc0.path), "Stage the verified CC0 samples"))
+    func aDevelopServesACachedPictureAndRefusesAnotherSize() async throws {
+        try #require(try SourceDigests.read(Self.cc0).sha256 == "cbbd0930c7d8706dff84c68a2004454266e6fd0d8354f5f76a106b5d776e0223")
+        let fixture = try await Fixture(raw: Self.cc0)
+        defer { fixture.remove() }
+        let films = try #require(fixture.model.films)
+        let cached = try #require(await films.frameNeutral(fixture.frame, lens: .default, space: .sRGB, pixels: 144))
+        films.isDevelopRunning = true
+        defer { films.isDevelopRunning = false }
+        let hit = try await fixture.run(["picture": .string("neutral"), "long_side_px": .integer(144)], render: AgentFrameLook.render)
+        #expect(hit.code == nil && hit.pictures.count == 1)
+        #expect(max(cached.width, cached.height) == 144)
+        let miss = try await fixture.run(["picture": .string("neutral"), "long_side_px": .integer(145)], render: AgentFrameLook.render)
+        #expect(miss.code == .developing && miss.pictures.isEmpty)
+        #expect(miss.fields["busy"] == .string("developing"))
+    }
+
     @Test(.enabled(if: FileManager.default.fileExists(atPath: cc0.path), "Stage the verified CC0 samples"),
           arguments: ["raw", "previews", "disconnect", "opening"])
     func aHeldPictureCannotCrossTheSocketAfterItsAuthorityChanges(_ change: String) async throws {

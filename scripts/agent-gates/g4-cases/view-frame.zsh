@@ -9,6 +9,7 @@ import argparse
 from collections import Counter
 from contextlib import contextmanager
 import datetime
+import os
 import plistlib
 from pathlib import Path
 import re
@@ -158,6 +159,7 @@ with baseline.listen(), head.listen(), Bridge(head.binary, era, args.evidence, "
     need(head.command("agent allow previews", "agent") == "allowed", "Preview consent failed.")
     _, pictures, code = tool_reply(bridge.call("view_frame"), era)
     need(code is None and len(pictures) == 1, "The head fixture must produce a JPEG before the probe.")
+    bridge.wire_path = Path(os.devnull)
     for index in range(1, 6 if args.gate == "g4" else 4):
         if args.gate == "g4":
             quiet.append(latency(baseline))

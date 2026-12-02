@@ -68,7 +68,7 @@ extension AgentCatalogue {
     )
 
     private static let viewExample = ToolExample(
-        arguments: ["measurements_only": .bool(true), "long_side_px": .integer(32)],
+        arguments: ["long_side_px": .integer(600)],
         result: [
             "reference": .object([
                 "opening_id": .string("10000000-0000-4000-8000-000000000001"),
@@ -77,13 +77,13 @@ extension AgentCatalogue {
             ]),
             "picture": .string("edited"),
             "frame_changed": .bool(false),
-            "pixel_size": .object(["width": .integer(32), "height": .integer(24)]),
+            "pixel_size": .object(["width": .integer(600), "height": .integer(600)]),
             "measurements": .object([
                 "luminance": .object(["p05": .number(0.08), "p50": .number(0.22), "p95": .number(0.69)]),
                 "shadows_clipped": .number(0),
                 "highlights_clipped": .number(0),
                 "channel_means": .object(["red": .number(123), "green": .number(113), "blue": .number(107)]),
-                "sample_count": .integer(768),
+                "sample_count": .integer(65_536),
                 "ends": .string("print"),
                 "region": .object(["x": .number(0), "y": .number(0), "width": .number(1), "height": .number(1)]),
             ]),
