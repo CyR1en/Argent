@@ -212,4 +212,108 @@ import Testing
             #expect(reopened.currentStock?.id == alternate && reopened.controls == controls)
         }
     }
+
+    @Test func aFailedPristineLookSaveStaysPendingUntilQuitCanWriteIt() async throws {
+        try await AutoDecisionStateTests.withRoll { fixture in
+            let model = fixture.model(), gate = MeasurementGate()
+            try await AutoDecisionStateTests.open(fixture, in: model, through: gate)
+            defer { AutoDecisionStateTests.close(model, gate) }
+            let blocked = fixture.library.appendingPathComponent("Roll Looks")
+            try FileManager.default.createDirectory(at: fixture.library, withIntermediateDirectories: true)
+            try Data().write(to: blocked)
+            let look = RollControls(ratedAt: .oneStopOver)
+            let result = try model.setRollLook(for: fixture.roll, controls: look)
+            guard case .saveFailed = result else {
+                Issue.record("Expected a save failure")
+                return
+            }
+            #expect(model.controls == look)
+
+            var prompts = 0
+            model.askAboutUnsavedAdjustments = { _ in prompts += 1; return .keep }
+            #expect(await model.saveAdjustmentsForQuit() == false)
+            #expect(prompts == 1)
+            try FileManager.default.removeItem(at: blocked)
+            #expect(await model.saveAdjustmentsForQuit())
+            #expect(prompts == 1)
+
+            let reopened = fixture.model(), next = MeasurementGate()
+            try await AutoDecisionStateTests.open(fixture, in: reopened, through: next)
+            defer { AutoDecisionStateTests.close(reopened, next) }
+            #expect(reopened.controls == look)
+        }
+    }
+
+    @Test func aSavedLookFollowsTheFolderWhenItsOldPathIsReused() async throws {
+        try await AutoDecisionStateTests.withRoll { fixture in
+            let model = fixture.model(), gate = MeasurementGate()
+            try await AutoDecisionStateTests.open(fixture, in: model, through: gate)
+            let firstLook = RollControls(ratedAt: .oneStopUnder)
+            try model.setRollLook(for: fixture.roll, controls: firstLook)
+            AutoDecisionStateTests.close(model, gate)
+
+            let renamed = fixture.folder.appendingPathComponent("Renamed Roll", isDirectory: true)
+            try FileManager.default.moveItem(at: fixture.roll, to: renamed)
+            try FileManager.default.createDirectory(at: fixture.roll, withIntermediateDirectories: true)
+            let copied = renamed.appendingPathComponent(fixture.raw(0).lastPathComponent)
+            try FileManager.default.copyItem(at: copied, to: fixture.raw(0))
+
+            let replacement = fixture.model(), replacementGate = MeasurementGate()
+            try await AutoDecisionStateTests.open(fixture, in: replacement, through: replacementGate)
+            defer { AutoDecisionStateTests.close(replacement, replacementGate) }
+            #expect(replacement.controls == RollControls())
+            try replacement.setRollLook(for: fixture.roll, controls: RollControls(labBalance: .warm))
+
+            let reopened = fixture.model(), next = MeasurementGate()
+            reopened.measureFrame = { await next.measure($0) }
+            await reopened.open(renamed)
+            defer { AutoDecisionStateTests.close(reopened, next) }
+            await reopened.manualRestoreTask?.value
+            #expect(reopened.controls == firstLook)
+        }
+    }
+
+    @Test func aNewerRecipeCanSupersedeAStandaloneLook() async throws {
+        try await AutoDecisionStateTests.withRoll { fixture in
+            let model = fixture.model(), gate = MeasurementGate()
+            try await AutoDecisionStateTests.open(fixture, in: model, through: gate)
+            defer { AutoDecisionStateTests.close(model, gate) }
+            let frame = try #require(model.selectedFrame)
+            let stock = try #require(model.currentStock)
+            try model.setRollLook(for: fixture.roll, controls: RollControls(ratedAt: .oneStopUnder))
+
+            let newer = RollControls(labBalance: .cool)
+            var recipe = Recipe(frame: frame, byteCount: RecipeStore.byteCount(of: frame.url),
+                                stock: stock, stockDigest: stock.digest, roll: newer, own: FrameControls(),
+                                editRevision: model.editRevision + 1)
+            recipe.raw.sha256 = try SourceDigests.shared.digest(of: frame.url).sha256
+            try recipe.encoded().write(to: RecipeStore.besideRaw(frame.url))
+
+            let reopened = fixture.model(), next = MeasurementGate()
+            try await AutoDecisionStateTests.open(fixture, in: reopened, through: next)
+            defer { AutoDecisionStateTests.close(reopened, next) }
+            #expect(reopened.controls == newer)
+        }
+    }
+
+    @Test func aNewFrameGrainEditReplacesTheRedoOfSameAsRoll() async throws {
+        try await AutoDecisionStateTests.withRoll { fixture in
+            let model = fixture.model(), gate = MeasurementGate()
+            try await AutoDecisionStateTests.open(fixture, in: model, through: gate)
+            defer { AutoDecisionStateTests.close(model, gate) }
+            let frame = try #require(model.selectedFrame)
+            let undo = UndoManager()
+            model.manualUndoManager = undo
+
+            model.setRatedAt(.oneStopUnder, for: frame)
+            model.clearOverrides(for: frame)
+            undo.undo()
+            #expect(undo.canRedo)
+            let grain: OutputSettings.Grain = model.output.grain == .off ? .natural : .off
+            model.setGrain(grain, for: frame)
+            #expect(!undo.canRedo && undo.undoActionName == "Grain")
+            #expect(model.frameControls(frame).grain == grain && model.frameControls(frame).ratedAt == .oneStopUnder)
+            try await model.flushManualSaves()
+        }
+    }
 }

@@ -90,7 +90,7 @@ final class RollModel {
                 setRollControlsFromUI(newValue, for: folder)
                 return
             }
-            guard !isApplyingRestoredChoices || !hasSavedRollLook else { return }
+            guard !isApplyingRestoredChoices || savedRollLook == nil else { return }
             rollControls = newValue
             settingsChanged()
         }
@@ -200,8 +200,9 @@ final class RollModel {
     var manualSaveFailed = false
     var manualSaveFailures: [URL: ManualSaveFailure] = [:]
     private var rollControls = RollControls()
-    /// Once saved separately, a roll's look takes precedence over copies in frame recipes.
-    @ObservationIgnored private var hasSavedRollLook = false
+    @ObservationIgnored private var rollLookFile: URL?
+    @ObservationIgnored private var savedRollLook: SavedRollLook?
+    @ObservationIgnored private var pendingRollLook: SavedRollLook?
     var isComparingAuto = false
     var isAutoComparisonReady = false
     /// Lightroom's clipping view over the frame view's film, while Option is held as a Light slider
@@ -773,7 +774,11 @@ final class RollModel {
     /// Applies `restored`'s roll stock to the model: selects it if installed, or records it as missing and
     /// falls back to `argent-neutral` for previewing without losing the saved stock id.
     func applyRestoredRollStock(_ restored: RestoredRoll) {
-        guard !hasSavedRollLook, let id = restored.stockID else { return }
+        if let savedRollLook {
+            guard savedRollLook.isSuperseded(by: restored, recipes: manualRecipes.values) else { return }
+            self.savedRollLook = nil
+        }
+        guard let id = restored.stockID else { return }
         applyRollStock(id, displayName: restored.stockDisplayName)
     }
 
@@ -796,20 +801,37 @@ final class RollModel {
         roll?.folder == folder && opening == nil && frameMove == nil
     }
 
-    func writeRollLook(_ look: RollLook, for folder: URL) -> RollLookResult {
-        let result: RollLookResult
-        do {
-            try look.save(for: folder, library: recipeLibrary)
-            hasSavedRollLook = true
-            result = .saved
-        } catch {
-            let reason = error.localizedDescription
-            message = "Could not save the roll's look: \(reason)"
-            result = .saveFailed(reason)
-        }
+    func writeRollLook(_ look: RollLook) -> RollLookResult {
+        editRevision &+= 1
+        pendingRollLook = SavedRollLook(look: look, editedAt: Date(), editRevision: editRevision)
+        let result = retryPendingRollLook()
         applyRollLook(look)
         settingsChanged()
         return result
+    }
+
+    func retryPendingRollLook() -> RollLookResult {
+        guard pendingRollLook != nil else { return .unchanged }
+        do {
+            try flushPendingRollLook()
+            return .saved
+        } catch {
+            message = error.localizedDescription
+            return .saveFailed(error.localizedDescription)
+        }
+    }
+
+    private func flushPendingRollLook() throws {
+        guard let look = pendingRollLook else { return }
+        do {
+            guard let rollLookFile else { throw CocoaError(.fileWriteUnknown) }
+            try look.save(to: rollLookFile)
+        } catch {
+            throw RollLookSaveError(reason: error.localizedDescription)
+        }
+        savedRollLook = look
+        pendingRollLook = nil
+        if message?.hasPrefix("Could not save the roll's look: ") == true { message = nil }
     }
 
     private func applyRollLook(_ look: RollLook) {
@@ -925,7 +947,7 @@ final class RollModel {
     func setGrain(_ grain: OutputSettings.Grain?, for frame: Frame) {
         var own = frameControls(frame)
         own.setGrain(grain, roll: output.grain)
-        overrides[frame.url] = own.isEmpty ? nil : own
+        setFrameLook(own.grain, for: frame, at: \.grain, actionName: "Grain")
     }
 
     /// The Halation `frame` develops with, 0 to 200: its own, or the roll's (`OutputSettings.halation`).
@@ -1487,6 +1509,7 @@ final class RollModel {
         saving: while true {
             do {
                 try await flushManualSaves()
+                try flushPendingRollLook()
                 break saving
             } catch {
                 guard isCurrent() else { return }
@@ -1525,14 +1548,17 @@ final class RollModel {
         // its flags.
         await decisionSave?.value
         await flagSave?.value
-        let (restored, look, kept, flags) = await Task.detached(priority: .userInitiated) {
-            let restored = RestoredRoll(frames: frames, checked: RecipeStore.checked(for: frames, library: library, check: .knownOnly,
-                                                                                     stopped: { request.isSuperseded }))
+        let (restored, lookFile, savedLook, kept, flags) = await Task.detached(priority: .userInitiated) {
+            let checked = RecipeStore.checked(for: frames, library: library, check: .knownOnly, stopped: { request.isSuperseded })
+            let restored = RestoredRoll(frames: frames, checked: checked)
+            let lookFile = SavedRollLook.file(for: rollFolder, library: library)
+            var savedLook = SavedRollLook.read(from: lookFile)
+            if savedLook?.isSuperseded(by: restored, recipes: checked.compactMap({ $0?.recipe })) == true { savedLook = nil }
             // The decision the roll settled on before, with its raws as they are now to tell whether it holds.
             let kept = decisions.record(for: rollFolder).map { record in
                 (record, Dictionary(uniqueKeysWithValues: frames.map { ($0.url, AutoDecisions.Identity($0, stamp: SourceStamp.of($0.url))) }))
             }
-            return (restored, RollLook.read(for: rollFolder, library: library), kept, flagStore.stored(for: rollFolder))
+            return (restored, lookFile, savedLook, kept, flagStore.stored(for: rollFolder))
         }.value
         guard isCurrent() else { return }
         // Each frame's raw as a flag names it, its size the version its header was read from; a frame
@@ -1540,7 +1566,8 @@ final class RollModel {
         let identities = Dictionary(uniqueKeysWithValues: frames.compactMap { frame in
             sources[frame.url].map { (frame.url, FlagRecord.Entry(frame, byteCount: Int($0.size))) }
         })
-        install(roll, restored: restored, look: look, kept: kept, flags: (flags, identities), sources: opened.sources, seen: opened.seen,
+        install(roll, restored: restored, lookFile: lookFile, savedLook: savedLook, kept: kept,
+                flags: (flags, identities), sources: opened.sources, seen: opened.seen,
                 accessed: accessing ? folder : nil)
     }
 
@@ -1549,7 +1576,7 @@ final class RollModel {
     /// A decision `kept` for the roll, its raws as their identities are now, settles it at once if
     /// it still holds. The roll's `flags`, as stored, are matched to its raws as they are now, and it
     /// opens showing every frame.
-    private func install(_ roll: Roll, restored: RestoredRoll, look: RollLook?,
+    private func install(_ roll: Roll, restored: RestoredRoll, lookFile: URL, savedLook: SavedRollLook?,
                          kept: (AutoDecisions.Record, [URL: AutoDecisions.Identity])?,
                          flags: (FlagStore.Stored, [URL: FlagRecord.Entry]), sources: [URL: SourceStamp], seen: [URL: SourceStamp],
                          accessed: URL?) {
@@ -1566,9 +1593,11 @@ final class RollModel {
         missingRollStockID = nil
         missingRollStockName = nil
         isMissingStockNoticeDismissed = false
-        hasSavedRollLook = look != nil
-        if let look {
-            applyRollLook(look)
+        rollLookFile = lookFile
+        savedRollLook = savedLook
+        pendingRollLook = nil
+        if let savedLook {
+            applyRollLook(savedLook.look)
         } else {
             applyRestoredRollStock(restored)
             rollControls = restored.controls ?? RollControls()
@@ -1805,6 +1834,7 @@ final class RollModel {
                 let revision = editRevision
                 let hasUnsaved = await RecipeWriter.shared.hasUnsavedAdjustments(library: recipeLibrary)
                 guard revision == editRevision, manualGestures.isEmpty else { continue }
+                try flushPendingRollLook()
                 if hasUnsaved {
                     error = ManualSaveError.missingSource
                 } else {
@@ -1819,8 +1849,10 @@ final class RollModel {
                 }
             } catch let failure {
                 error = failure
-                manualSaveMessage = "Could not save adjustments: \(failure.localizedDescription)"
-                manualSaveFailed = true
+                if !(failure is RollLookSaveError) {
+                    manualSaveMessage = "Could not save adjustments: \(failure.localizedDescription)"
+                    manualSaveFailed = true
+                }
             }
             switch askAboutUnsavedAdjustments(UnsavedAdjustments(error: error, keep: "Keep Open",
                                                                  discard: "Quit Without Saving")) {

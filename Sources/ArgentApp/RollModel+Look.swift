@@ -6,22 +6,55 @@ struct RollLook: Codable, Equatable, Sendable {
     var stockID: String?
     var stockDisplayName: String?
     var controls: RollControls
+}
 
-    private static func file(for folder: URL, library: URL) -> URL {
-        let key = SHA256.hash(data: Data(folder.canonicalPath.utf8)).map { String(format: "%02x", $0) }.joined()
+struct SavedRollLook: Codable, Sendable {
+    let look: RollLook
+    let editedAt: Date
+    let editRevision: UInt64
+
+    static func file(for folder: URL, library: URL) -> URL {
+        let url = URL(fileURLWithPath: folder.path, isDirectory: true)
+        let values = try? url.resourceValues(forKeys: [.volumeUUIDStringKey, .volumeURLForRemountingKey,
+                                                        .fileIdentifierKey, .creationDateKey])
+        let remote = values?.volumeURLForRemounting.flatMap { url in
+            var parts = URLComponents(url: url, resolvingAgainstBaseURL: false)
+            parts?.user = nil
+            parts?.password = nil
+            return parts?.string
+        }
+        let volume = values?.volumeUUIDString ?? remote
+        let identity = if let volume, let id = values?.fileIdentifier, id != 0 {
+            "\(volume)|\(id)"
+        } else {
+            "\(folder.canonicalPath)|\(values?.fileIdentifier ?? 0)"
+        }
+        let birth = values?.creationDate?.timeIntervalSinceReferenceDate ?? 0
+        let key = SHA256.hash(data: Data("\(identity)|\(birth)".utf8)).map { String(format: "%02x", $0) }.joined()
         return library.appendingPathComponent("Roll Looks/v1", isDirectory: true)
             .appendingPathComponent(key).appendingPathExtension("json")
     }
 
-    static func read(for folder: URL, library: URL) -> Self? {
-        guard let data = try? Data(contentsOf: file(for: folder, library: library)) else { return nil }
+    static func read(from url: URL) -> Self? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
         return try? JSONDecoder().decode(Self.self, from: data)
     }
 
-    func save(for folder: URL, library: URL) throws {
-        let url = Self.file(for: folder, library: library)
+    func save(to url: URL) throws {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try JSONEncoder().encode(self).write(to: url, options: .atomic)
+    }
+
+    // An older Argent can save through frame recipes while the standalone look is on disk.
+    func isSuperseded(by restored: RestoredRoll, recipes: some Sequence<Recipe>) -> Bool {
+        guard let controls = restored.controls, let stockID = restored.stockID,
+              controls != look.controls || stockID != look.stockID else { return false }
+        return recipes.contains { recipe in
+            let savedStock = recipe.frame.stock == nil ? recipe.stock.id : recipe.rollStock ?? recipe.stock.id
+            guard savedStock == stockID, recipe.roll == controls else { return false }
+            if let revision = recipe.editRevision { return revision > editRevision }
+            return (recipe.editDate ?? recipe.develops.last?.date ?? .distantPast) > editedAt
+        }
     }
 }
 
@@ -34,6 +67,11 @@ enum RollLookResult: Equatable {
     case unchanged
     case saved
     case saveFailed(String)
+}
+
+struct RollLookSaveError: LocalizedError {
+    let reason: String
+    var errorDescription: String? { "Could not save the roll's look: \(reason)" }
 }
 
 extension RollModel {
@@ -58,12 +96,15 @@ extension RollModel {
             after.stockDisplayName = stock.displayName
         }
         if let controls { after.controls = controls }
-        guard before != after else { return .unchanged }
-        let result = writeRollLook(after, for: folder)
+        guard before != after else {
+            _ = retryPendingRollLook()
+            return .unchanged
+        }
+        let result = writeRollLook(after)
         let generation = manualGeneration
         registerLookUndo(actionName, before: before, after: after) { model, look in
             guard model.manualGeneration == generation, model.canChangeRollLook(for: folder) else { return false }
-            _ = model.writeRollLook(look, for: folder)
+            _ = model.writeRollLook(look)
             return true
         }
         return result
