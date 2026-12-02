@@ -1,6 +1,7 @@
 #!/bin/zsh
 # Runs each stage's cases as zsh CASE.zsh CASE_EVIDENCE [ARG ...].
-# Each case must emit a report to stdout or stderr and exit 0.
+# Each case process sets its own deadline and exits nonzero on timeout.
+# A pass requires exit 0 and a nonempty report without a SKIP or SKIPPED status line.
 set -euo pipefail
 setopt null_glob
 
@@ -46,8 +47,12 @@ for script in "$cases_dir"/*.zsh; do
   rc=0
   /bin/zsh "$script" "$case_out" "$@" > "$case_out/run.log" 2>&1 || rc=$?
   record "$name exit $rc ($case_out/run.log)"
-  if (( rc != 0 )) || [[ ! -s $case_out/run.log ]]; then
-    if [[ ! -s $case_out/run.log ]]; then record "empty report for $name"; fi
+  if (( rc != 0 )); then failed=1; fi
+  if [[ ! -s $case_out/run.log ]]; then
+    record "empty report for $name"
+    failed=1
+  elif /usr/bin/grep -Eiq '^[[:space:]]*skip(ped)?([[:space:]:]|$)' "$case_out/run.log"; then
+    record "skipped case $name"
     failed=1
   fi
 done
