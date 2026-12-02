@@ -498,7 +498,7 @@ extension RollModel {
     /// Where the frame's values start after the paste, and whether it pins anew there: Paste Adjustments is a new edit and pins anew
     /// (rule 2), as does a part on a frame with no edit; Paste Only keeps a pin it finds where it starts from (rule 5), so only Light
     /// from the other starting point moves it.
-    private func pinning(_ clipboard: AdjustmentsClipboard, carried: AdjustmentParts, isWholePaste: Bool?,
+    private func pinning(_ clipboard: AdjustmentsClipboard, carried: AdjustmentParts, isWholePaste: Bool? = nil,
                          on frame: Frame) -> (AutomaticBaseline.Origin, Bool) {
         let edit = manualEdits[frame.url]
         let origin = carried.contains(.light) ? clipboard.origin : edit?.baseline.origin ?? .auto
