@@ -11,7 +11,7 @@ mkdir -p "$EVIDENCE"
 scripts/agent-scorecard.py host-template --host "$HOST" > "$EVIDENCE/host-$HOST.json"
 ```
 
-Set up the bridge using the instructions in **Settings › Agents**. Record the steps and the exact host and Argent versions. Save the initial MCP probe, any fallback, and the selected revision in a redacted transcript. Put the selected revision in `revision`.
+Set up the bridge using the instructions in **Settings › Agents**. Record the steps and the exact host and Argent versions. Put the build stamp or source SHA in `argent_build`. Save the initial MCP probe, any fallback, and the selected revision in a redacted transcript. Put the selected revision in `revision`.
 
 | Case | What to record |
 | --- | --- |
@@ -34,8 +34,10 @@ Set each case's `status` to `pass`, `fail`, `timeout`, or `skipped` and fill in 
 
 ```sh
 scripts/agent-gates.zsh g7 "$EVIDENCE" --host "$HOST"
-scripts/agent-gates.zsh g7 "$EVIDENCE"
+scripts/agent-gates.zsh g7 "$EVIDENCE" --argent-build "$ARGENT_BUILD_STAMP"
 ```
+
+The combined check requires all three records to identify the same Argent build. `--argent-build` also checks the records against the release candidate's build stamp.
 
 ## Check what reaches the model
 
@@ -68,7 +70,14 @@ The driver receives one JSON line on stdin. `task` contains the fixture ID, prom
 
 The table counts `tools/call` requests, matched replies, and image blocks. Request and reply bytes are the compact UTF-8 sizes of those MCP messages, without line separators. The JSON scorecard also records decoded image bytes and elapsed seconds. Capture model-side counts in G7, where host transformations and duplicated text are visible.
 
-Use `--task lift-midtones --without-instructions` before `--driver` to repeat task one using tool descriptions alone. The driver must withhold the guide before the host receives it and trace what the host received. The scorecard checks that the trace contains tool descriptions and omits `instructions`.
+Repeat task one using tool descriptions alone. Use a separate output path for the comparison. `--replace` allows deliberate replacement of an existing scorecard.
+
+```sh
+scripts/agent-scorecard.py run --task lift-midtones --without-instructions \
+  --output "$EVIDENCE/fixture-$HOST-without-instructions.json" --driver "$DRIVER" "$HOST"
+```
+
+The driver must withhold the guide before the host receives it and trace what the host received. The scorecard checks that the trace contains tool descriptions and omits `instructions`.
 
 ## Record the owner's trial
 

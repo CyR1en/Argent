@@ -98,7 +98,7 @@ def check_host(record, host, stage):
     check_record(record, "host", stage)
     if record.get("host") != host:
         raise ValueError(f"expected a record for {host}")
-    for name in ("host_version", "argent_version"):
+    for name in ("host_version", "argent_version", "argent_build"):
         if not text(record.get(name)):
             raise ValueError(f"missing {name}")
     if record.get("revision") not in REVISIONS:
@@ -161,14 +161,24 @@ def gate(args):
 
     lines = []
     pending = False
+    builds = set()
     for path, host in checks:
         try:
             record = read_json(path)
             result = check_host(record, host, args.stage) if host else check_owner(record, args.stage)
+            if host:
+                build = record["argent_build"]
+                if args.argent_build is not None and build != args.argent_build:
+                    raise ValueError(f"expected Argent build {args.argent_build}, found {build}")
+                builds.add((record["argent_version"], build))
+                result += f", Argent {record['argent_version']} build {build}"
         except (OSError, ValueError) as error:
             result = f"pending, {path.name}: {error}"
             pending = True
         lines.append(result)
+    if len(builds) > 1:
+        lines.append("pending: mixed Argent builds in host records")
+        pending = True
     report = "\n".join(lines) + "\n"
     (args.evidence / f"{name}.log").write_text(report, encoding="utf-8")
     print(report, end="")
@@ -178,7 +188,8 @@ def gate(args):
 def template(args):
     stage = args.stage
     if args.command == "host-template":
-        record = dict(kind="host", stage=stage, host=args.host, host_version="", argent_version="", revision="")
+        record = dict(kind="host", stage=stage, host=args.host, host_version="", argent_version="", argent_build="",
+                      revision="")
         groups = HOST_CASES
     else:
         record = dict(kind="owner", stage=stage, tasks={
@@ -245,10 +256,12 @@ def drive(command, request, timeout):
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True) as driver:
         try:
             output, _ = driver.communicate(json_bytes(request) + b"\n", timeout=timeout)
-        except subprocess.TimeoutExpired:
+        except (subprocess.TimeoutExpired, KeyboardInterrupt) as error:
             with suppress(ProcessLookupError):
                 os.killpg(driver.pid, signal.SIGKILL)
             driver.wait()
+            if isinstance(error, KeyboardInterrupt):
+                raise
             return {"status": "timeout", "note": f"Driver exceeded {timeout:g} seconds."}
     if driver.returncode != 0:
         return {"status": "fail", "note": f"Driver exited {driver.returncode}."}
@@ -293,6 +306,8 @@ def run_trial(args):
         tasks = [task for task in tasks if task["id"] == args.task]
     if not tasks or not args.driver or not 0 < args.timeout < math.inf:
         raise ValueError("supply a driver, a positive timeout, and a task in the selected stage")
+    if not args.replace and os.path.lexists(args.output):
+        raise ValueError(f"{args.output} already exists. Choose a new output or use --replace.")
 
     rows = {}
     print(f"{'Task':<25} {'Calls':>5} {'Replies':>7} {'Pictures':>8} {'Request B':>10} {'Reply B':>10} Outcome")
@@ -312,7 +327,10 @@ def run_trial(args):
             json.dump(record, output, indent=2)
             output.write("\n")
             output.close()
-            temporary.replace(args.output)
+            if args.replace:
+                temporary.replace(args.output)
+            else:
+                os.link(temporary, args.output)
         finally:
             temporary.unlink(missing_ok=True)
     return int(any(row["status"] != "pass" for row in rows.values()))
@@ -332,10 +350,13 @@ def main():
             sub.add_argument("evidence", type=Path)
         if command in ("g7", "host-template"):
             sub.add_argument("--host", required=command == "host-template", choices=HOSTS)
+        if command == "g7":
+            sub.add_argument("--argent-build", help="Expected build stamp or source SHA for all records.")
         if command == "g8":
             sub.add_argument("--scorecard", type=Path)
         if command == "run":
             sub.add_argument("--output", type=Path, required=True)
+            sub.add_argument("--replace", action="store_true", help="Replace an existing scorecard at --output.")
             sub.add_argument("--task")
             sub.add_argument("--without-instructions", action="store_true")
             sub.add_argument("--timeout", type=float, default=120)
@@ -343,6 +364,8 @@ def main():
     args = parser.parse_args()
     try:
         return args.action(args) if args.command else list_tasks(argparse.Namespace(stage=stage))
+    except KeyboardInterrupt:
+        return 130
     except (OSError, ValueError) as error:
         parser.exit(1, f"{error}\n")
 
