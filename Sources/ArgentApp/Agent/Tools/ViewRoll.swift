@@ -150,7 +150,6 @@ enum AgentRollView {
         let model = context.model
         guard !model.isQuitting, !model.isOpeningRoll, !model.isScanning, model.frameMove == nil
         else { throw AgentCode.appBusy }
-        guard !model.isRestoringManual else { throw AgentCode.notReady }
         guard let roll = model.roll else { throw AgentCode.noRoll }
         guard context.state.references.synchronize(with: model) == context.openingID else { throw AgentCode.rollChanged }
         return roll
