@@ -381,6 +381,103 @@ import Testing
         }
     }
 
+    enum EarlyLookEdit: String, CaseIterable {
+        case stock = "Stock"
+        case rating = "Rated at"
+        case balance = "Lab balance"
+        case halation = "Halation"
+        case filter = "Lens filter"
+        case grade = "Paper grade"
+    }
+
+    @Test(arguments: EarlyLookEdit.allCases)
+    func anEarlyLookEditChangesOnlyItsFieldAfterRestore(_ edit: EarlyLookEdit) async throws {
+        try await editLookDuringRestore(edit, undoWhileRestoring: false)
+    }
+
+    @Test func anEarlyUndoAndRedoKeepTheRestoredLookAsTheirStartingPoint() async throws {
+        try await editLookDuringRestore(.balance, undoWhileRestoring: true)
+    }
+
+    private func editLookDuringRestore(_ edit: EarlyLookEdit, undoWhileRestoring: Bool) async throws {
+        let stored = UserDefaults.standard.data(forKey: "outputSettings")
+        defer { UserDefaults.standard.set(stored, forKey: "outputSettings") }
+        try await AutoDecisionStateTests.withRoll { fixture in
+            try AutoDecisionStateTests.writeToyStock("alternate", in: fixture.stocks)
+            try AutoDecisionStateTests.writeToyStock("third", in: fixture.stocks)
+            let model = fixture.model(), gate = MeasurementGate()
+            try await AutoDecisionStateTests.open(fixture, in: model, through: gate)
+            let frame = try #require(model.selectedFrame)
+            let stock = try #require(model.installedStocks.first { $0.id == "toy" })
+            let old = RollControls(labBalance: .warm)
+            try #require(try model.setRollLook(for: fixture.roll, stockID: "alternate", controls: old) == .saved)
+            let revision = model.editRevision + 1
+            AutoDecisionStateTests.close(model, gate)
+
+            let winner = RollControls(ratedAt: .oneStopOver, labBalance: .cool, monochromeFilter: .yellow, paperGrade: .soft)
+            var recipe = Recipe(frame: frame, byteCount: RecipeStore.byteCount(of: frame.url),
+                                stock: stock, stockDigest: stock.digest, roll: winner, own: FrameControls(),
+                                editRevision: revision)
+            recipe.raw.sha256 = try SourceDigests.read(frame.url).sha256
+            try recipe.encoded().write(to: RecipeStore.besideRaw(frame.url))
+
+            let reopened = fixture.model(), next = MeasurementGate()
+            for (index, name) in AutoDecisionStateTests.names.enumerated() {
+                next.analyses[name] = AutoDecisionStateTests.analysis(index)
+            }
+            reopened.measureFrame = { await next.measure($0) }
+            await reopened.open(fixture.roll)
+            defer { AutoDecisionStateTests.close(reopened, next) }
+            let restore = try #require(reopened.manualRestoreTask)
+            try #require(reopened.isRestoringManual && reopened.currentStock?.id == "alternate" && reopened.controls == old)
+            let undo = UndoManager()
+            reopened.manualUndoManager = undo
+            let startHalation = reopened.output.halation
+            var expected = winner, expectedStock = stock.id, expectedHalation = startHalation
+            switch edit {
+            case .stock:
+                expectedStock = "third"
+                let index = try #require(reopened.installedStocks.firstIndex { $0.id == expectedStock })
+                reopened.selectStock(index)
+            case .rating:
+                expected.ratedAt = .oneStopUnder
+                reopened.controls.ratedAt = expected.ratedAt
+            case .balance:
+                expected.labBalance = .auto
+                reopened.controls.labBalance = expected.labBalance
+            case .halation:
+                expectedHalation = startHalation == 143 ? 144 : 143
+                reopened.beginHalationAdjusting(for: nil)
+                reopened.moveHalation(expectedHalation, for: nil)
+                reopened.endHalationAdjusting()
+            case .filter:
+                expected.monochromeFilter = .red
+                reopened.controls.monochromeFilter = expected.monochromeFilter
+            case .grade:
+                expected.paperGrade = .hard
+                reopened.controls.paperGrade = expected.paperGrade
+            }
+            #expect(undo.undoCount == 1 && undo.undoActionName == edit.rawValue)
+            if undoWhileRestoring { undo.undo() }
+            await restore.value
+            if undoWhileRestoring {
+                #expect(reopened.currentStock?.id == stock.id && reopened.controls == winner)
+                #expect(!undo.canUndo && undo.redoActionName == edit.rawValue)
+                undo.redo()
+            }
+            #expect(reopened.currentStock?.id == expectedStock)
+            #expect(reopened.controls == expected && reopened.output.halation == expectedHalation)
+            #expect(undo.undoCount == 1 && undo.undoActionName == edit.rawValue)
+            undo.undo()
+            #expect(reopened.currentStock?.id == stock.id && reopened.controls == winner)
+            #expect(reopened.output.halation == startHalation && !undo.canUndo)
+            undo.redo()
+            #expect(reopened.currentStock?.id == expectedStock)
+            #expect(reopened.controls == expected && reopened.output.halation == expectedHalation && !undo.canRedo)
+            try await reopened.flushManualSaves()
+        }
+    }
+
     @Test func aQueuedLightPasteKeepsTheFinishedHalationDragInItsOwnUndoStep() async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             let stock = fixture.stocks.appendingPathComponent("toy").appendingPathComponent(Stock.manifestName)

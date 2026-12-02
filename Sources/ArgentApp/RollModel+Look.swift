@@ -61,6 +61,67 @@ struct RollLookSaveError: LocalizedError {
     var errorDescription: String? { "Could not save the roll's look: \(reason)" }
 }
 
+/// One undo entry can exist before its starting values have been restored.
+@MainActor
+final class DeferredLookEdit {
+    typealias Replay = @MainActor (RollModel, Bool) -> Bool
+    private var prepare: (@MainActor (RollModel) -> Replay?)?
+    private var replay: Replay?
+    private var wantsChange = true
+    private let actionName: String
+    private weak var undo: UndoManager?
+
+    init(_ actionName: String, undo: UndoManager?, prepare: @escaping @MainActor (RollModel) -> Replay?) {
+        self.actionName = actionName
+        self.undo = undo
+        self.prepare = prepare
+    }
+
+    func resolve(in model: RollModel) {
+        guard let prepare else { return }
+        self.prepare = nil
+        replay = prepare(model)
+        guard let replay else { removeUndo(); return }
+        if wantsChange { _ = replay(model, true) }
+    }
+
+    func removeUndo() { undo?.removeAllActions(withTarget: self) }
+
+    func register(in model: RollModel) {
+        guard let undo, undo.isUndoRegistrationEnabled else { return }
+        undo.registerLookAction(named: actionName) {
+            undo.registerUndo(withTarget: self) { [weak model] edit in
+                MainActor.assumeIsolated {
+                    guard let model, !model.isScanning, model.frameMove == nil else { return }
+                    let wantsChange = !edit.wantsChange
+                    if let replay = edit.replay, !replay(model, wantsChange) { return }
+                    edit.wantsChange = wantsChange
+                    edit.register(in: model)
+                }
+            }
+        }
+    }
+}
+
+@MainActor
+private extension UndoManager {
+    func registerLookAction(named actionName: String, _ register: () -> Void) {
+        let inUndoOrRedo = isUndoing || isRedoing
+        let byEvent = groupsByEvent
+        let needsGroup = groupingLevel == 0 && !inUndoOrRedo
+        if needsGroup {
+            groupsByEvent = false
+            beginUndoGrouping()
+        }
+        register()
+        if !inUndoOrRedo { setActionName(actionName) }
+        if needsGroup {
+            endUndoGrouping()
+            groupsByEvent = byEvent
+        }
+    }
+}
+
 extension RollModel {
     var rollLook: RollLook {
         let stock = currentStock
@@ -72,7 +133,7 @@ extension RollModel {
     @discardableResult
     func setRollLook(for folder: URL, stockID: String? = nil, controls: RollControls? = nil,
                      actionName: String = "Roll Look") throws -> RollLookResult {
-        guard canChangeRollLook(for: folder) else { throw RollLookError.rollChanged }
+        guard !isRestoringManual, canChangeRollLook(for: folder) else { throw RollLookError.rollChanged }
         let before = rollLook
         var after = before
         if let stockID {
@@ -97,7 +158,17 @@ extension RollModel {
         return result
     }
 
+    func selectRollStock(_ id: String, displayName: String, for folder: URL) {
+        guard canChangeRollLook(for: folder) else { return }
+        if holdRollLookEdit("Stock", for: folder, changing: { look in
+            look.stockID = id
+            look.stockDisplayName = displayName
+        }) { return }
+        _ = try? setRollLook(for: folder, stockID: id, actionName: "Stock")
+    }
+
     func setRollControlsFromUI(_ value: RollControls, for folder: URL) {
+        guard canChangeRollLook(for: folder) else { return }
         let before = controls
         let fields = [
             (value.ratedAt != before.ratedAt, "Rated at"),
@@ -106,7 +177,45 @@ extension RollModel {
             (value.paperGrade != before.paperGrade, "Paper grade"),
         ].filter(\.0)
         let actionName = fields.count == 1 ? fields[0].1 : "Roll Look"
+        if fields.isEmpty == false, holdRollLookEdit(actionName, for: folder, changing: { look in
+            if before.ratedAt != value.ratedAt { look.controls.ratedAt = value.ratedAt }
+            if before.labBalance != value.labBalance { look.controls.labBalance = value.labBalance }
+            if before.monochromeFilter != value.monochromeFilter { look.controls.monochromeFilter = value.monochromeFilter }
+            if before.paperGrade != value.paperGrade { look.controls.paperGrade = value.paperGrade }
+        }) { return }
         _ = try? setRollLook(for: folder, controls: value, actionName: actionName)
+    }
+
+    private func holdRollLookEdit(_ actionName: String, for folder: URL,
+                                  changing: @escaping @MainActor (inout RollLook) -> Void) -> Bool {
+        holdLookEdit(actionName, values: { model in
+            let before = model.rollLook
+            var after = before
+            changing(&after)
+            return (before, after)
+        }) { model, look in
+            guard model.roll?.folder == folder, model.frameMove == nil else { return false }
+            _ = model.writeRollLook(look)
+            return true
+        }
+    }
+
+    private func holdLookEdit<Value: Equatable>(_ actionName: String,
+                                                values: @escaping @MainActor (RollModel) -> (Value, Value)?,
+                                                apply: @escaping @MainActor (RollModel, Value) -> Bool) -> Bool {
+        guard isRestoringManual else { return false }
+        let generation = manualGeneration
+        let edit = DeferredLookEdit(actionName, undo: manualUndoManager) { model in
+            guard model.manualGeneration == generation,
+                  let (before, after) = values(model), before != after else { return nil }
+            return { model, redo in
+                guard model.manualGeneration == generation else { return false }
+                return apply(model, redo ? after : before)
+            }
+        }
+        deferredLookEdits.append(edit)
+        edit.register(in: self)
+        return true
     }
 
     @discardableResult
@@ -123,26 +232,42 @@ extension RollModel {
                                                    actionName: String) -> Bool {
         if let roll, !roll.frames.contains(where: { $0.url == frame.url }) { return false }
         let url = frame.url, generation = manualGeneration
+        if holdLookEdit(actionName, values: { model in (model.frameControls(frame)[keyPath: field], value) },
+                        apply: { model, value in model.replayFrameLook(value, at: field, url: url, finishingRestore: true) }) {
+            return true
+        }
         var own = frameControls(frame)
         let before = own[keyPath: field]
         guard before != value else { return false }
         own[keyPath: field] = value
         setRestoredFrameControls(own, url: url)
         registerLookUndo(actionName, before: before, after: value) { model, value in
-            guard model.manualGeneration == generation, model.frameMove == nil, !model.isScanning,
-                  let frame = model.roll?.frames.first(where: { $0.url == url }) else { return false }
-            if model.halationAdjusting == .frame(url), field == \FrameControls.halation || field == \FrameControls.self {
-                model.suspendHalationAdjusting(writing: false)
-            }
-            var own = model.frameControls(frame)
-            own[keyPath: field] = value
-            model.setRestoredFrameControls(own, url: url)
-            return true
+            guard model.manualGeneration == generation else { return false }
+            return model.replayFrameLook(value, at: field, url: url)
         }
         return true
     }
 
+    private func replayFrameLook<Value>(_ value: Value, at field: WritableKeyPath<FrameControls, Value>,
+                                        url: URL, finishingRestore: Bool = false) -> Bool {
+        guard frameMove == nil, finishingRestore || !isScanning,
+              let frame = roll?.frames.first(where: { $0.url == url }) else { return false }
+        if halationAdjusting == .frame(url), field == \FrameControls.halation || field == \FrameControls.self {
+            suspendHalationAdjusting(writing: false)
+        }
+        var own = frameControls(frame)
+        own[keyPath: field] = value
+        setRestoredFrameControls(own, url: url)
+        if isScanning, manualLoaded.contains(url) { saveManualFrame(frame) }
+        return true
+    }
+
     func setRollHalation(_ value: Int) {
+        if holdLookEdit("Halation", values: { model in (model.output.halation, value) }, apply: { model, value in
+            if model.halationAdjusting == .roll { model.suspendHalationAdjusting(writing: false) }
+            model.output.halation = value
+            return true
+        }) { return }
         let before = output.halation
         guard before != value else { return }
         output.halation = value
@@ -159,25 +284,15 @@ extension RollModel {
                                                     restoring: Bool = false,
                                                     apply: @escaping @MainActor @Sendable (RollModel, Value) -> Bool) {
         guard let undo = manualUndoManager, undo.isUndoRegistrationEnabled else { return }
-        let inUndoOrRedo = undo.isUndoing || undo.isRedoing
-        guard restoring || !inUndoOrRedo else { return }
-        let byEvent = undo.groupsByEvent
-        let needsGroup = undo.groupingLevel == 0 && !inUndoOrRedo
-        if needsGroup {
-            undo.groupsByEvent = false
-            undo.beginUndoGrouping()
-        }
-        undo.registerUndo(withTarget: self) { target in
-            MainActor.assumeIsolated {
-                if apply(target, before) {
-                    target.registerLookUndo(actionName, before: after, after: before, restoring: true, apply: apply)
+        guard restoring || !(undo.isUndoing || undo.isRedoing) else { return }
+        undo.registerLookAction(named: actionName) {
+            undo.registerUndo(withTarget: self) { target in
+                MainActor.assumeIsolated {
+                    if apply(target, before) {
+                        target.registerLookUndo(actionName, before: after, after: before, restoring: true, apply: apply)
+                    }
                 }
             }
-        }
-        if !inUndoOrRedo { undo.setActionName(actionName) }
-        if needsGroup {
-            undo.endUndoGrouping()
-            undo.groupsByEvent = byEvent
         }
     }
 }

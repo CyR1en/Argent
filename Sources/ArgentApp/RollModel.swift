@@ -177,7 +177,13 @@ final class RollModel {
     var manualLineages: [URL: String] = [:]
     var manualLoaded: Set<URL> = []
     var editRevision: UInt64 = UInt64(Date().timeIntervalSince1970 * 1_000_000)
-    var isRestoringManual = false
+    var isRestoringManual = false {
+        didSet {
+            if oldValue && !isRestoringManual {
+                for edit in deferredLookEdits { edit.resolve(in: self) }
+            }
+        }
+    }
     var isQuitting = false
     var presetPresentation: PresetPresentation? {
         didSet { syncStockBuilderSession() }
@@ -203,6 +209,7 @@ final class RollModel {
     @ObservationIgnored private var rollLookFile: URL?
     @ObservationIgnored private var savedRollLook: SavedRollLook?
     @ObservationIgnored private var pendingRollLook: SavedRollLook?
+    @ObservationIgnored var deferredLookEdits: [DeferredLookEdit] = []
     /// Number of changes to the roll's look in this opening, including undo, redo, and recipe adoption.
     @ObservationIgnored private(set) var rollLookChangeCount: UInt64 = 0
     var isComparingAuto = false
@@ -705,7 +712,7 @@ final class RollModel {
         if let frame = shownFrame {
             setFrameLook(for: frame, stockID: stock.id)
         } else if let folder = roll?.folder {
-            _ = try? setRollLook(for: folder, stockID: stock.id, actionName: "Stock")
+            selectRollStock(stock.id, displayName: stock.displayName, for: folder)
         } else {
             stockIndex = index
         }
@@ -1596,6 +1603,8 @@ final class RollModel {
                          flags: (FlagStore.Stored, [URL: FlagRecord.Entry]), sources: [URL: SourceStamp], seen: [URL: SourceStamp],
                          accessed: URL?) {
         opening = nil
+        for edit in deferredLookEdits { edit.removeUndo() }
+        deferredLookEdits.removeAll()
         clearManualSession()
         // Each start is matched by one stop, also when the same folder opens again.
         accessedFolder?.stopAccessingSecurityScopedResource()
