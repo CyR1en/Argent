@@ -342,8 +342,8 @@ public final class RollDeveloper: @unchecked Sendable {
     /// boundaries.
     public func develop(_ jobs: [Job], to destination: URL, output: OutputSettings,
                         memoryTarget: Int? = nil,
-                        receiptFailed: (@Sendable (Int, URL) -> Void)? = nil,
-                        progress: @escaping @Sendable (Int, Outcome) -> Void = { _, _ in }) async -> [Outcome] {
+                        progress: @escaping @Sendable (Int, Outcome) -> Void = { _, _ in },
+                        receiptFailed: (@Sendable (Int, URL) -> Void)? = nil) async -> [Outcome] {
         let target = memoryTarget ?? self.memoryTarget
         let learnedTile = learnedDecodeTile(forMemoryTarget: target)
         reportLock.withLock {

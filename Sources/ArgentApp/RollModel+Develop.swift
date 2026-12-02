@@ -14,6 +14,10 @@ enum DevelopPhase: Equatable {
     case done
 }
 
+@MainActor private final class DevelopProgressDelivery {
+    var isOpen = true
+}
+
 /// The choices and raw versions captured by a develop, compared with the roll when it finishes,
 /// and the settled Auto decision it printed at, so Reveal in Finder gives way once the aims move.
 /// Frames' own choices and raws are those of the frames developed (`frames`), the frames shown or
@@ -458,18 +462,17 @@ extension RollModel {
             let receiptFailed: (@Sendable (Int, URL) -> Void)? = failedReceipts.map { receipts in
                 { @Sendable index, file in receipts.withLock { $0[index] = file } }
             }
-            var acceptsProgress = true
-            let applyProgress: @MainActor @Sendable (Int, RollDeveloper.Outcome, URL?) -> Void = { index, outcome, failedReceipt in
-                guard acceptsProgress, let raw = developed[safe: index] else { return }
-                self.frameDeveloped(raw, outcome)
-                agent?.record(.init(frame: raw, outcome: outcome, fileWithFailedReceipt: failedReceipt))
-            }
+            let delivery = DevelopProgressDelivery()
             let made = await developer.develop(jobs, to: destination, output: output, memoryTarget: memoryTarget,
-                                               receiptFailed: receiptFailed) { index, outcome in
+                                               progress: { index, outcome in
                 let failedReceipt = failedReceipts?.withLock { $0[index] }
-                Task { @MainActor in applyProgress(index, outcome, failedReceipt) }
-            }
-            acceptsProgress = false
+                Task { @MainActor in
+                    guard delivery.isOpen, let raw = developed[safe: index] else { return }
+                    self.frameDeveloped(raw, outcome)
+                    agent?.record(.init(frame: raw, outcome: outcome, fileWithFailedReceipt: failedReceipt))
+                }
+            }, receiptFailed: receiptFailed)
+            delivery.isOpen = false
             let byFrame = Dictionary(zip(developed, made), uniquingKeysWith: { first, _ in first })
             let outcomes = frames.map { frame in unavailable[frame.url].map(RollDeveloper.Outcome.failed) ?? byFrame[frame.url] ?? .stopped }
             let failedByFrame = failedReceipts?.withLock { receipts in
