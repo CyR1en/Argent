@@ -40,7 +40,8 @@ class Receipt(NamedTuple):
 class Waiting:
     key: Key
     early_base: int | None
-    stopped: str | None = None
+    cancelled: bool = False
+    expired: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -157,8 +158,10 @@ def resume(state, bounds, agent, call, fault):
     index = call.key.frame
     frame = state.frames[index]
     current = key_for(state, index)
-    if call.stopped is not None:
-        reason = call.stopped
+    if call.cancelled:
+        reason = "cancelled"
+    elif call.expired:
+        reason = "timed_out"
     elif call.key.opening != current.opening and fault != "opening":
         reason = "roll_changed"
     elif state.connections[agent].access != "granted":
@@ -209,11 +212,14 @@ def agent_moves(state, bounds, fault):
                     state, agent, call=waiting
                 )
         elif isinstance(call, Waiting):
-            if call.stopped is None:
-                for signal, reason in (("agent cancels during wait", "cancelled"), ("deadline passes", "timed_out")):
-                    yield Move(signal, call.key.frame, agent), with_connection(
-                        state, agent, call=replace(call, stopped=reason)
-                    )
+            if not call.cancelled:
+                yield Move("agent cancels during wait", call.key.frame, agent), with_connection(
+                    state, agent, call=replace(call, cancelled=True)
+                )
+            if not call.expired:
+                yield Move("deadline passes", call.key.frame, agent), with_connection(
+                    state, agent, call=replace(call, expired=True)
+                )
             yield from resume(state, bounds, agent, call, fault)
         elif isinstance(call, Applied):
             finished = with_connection(state, agent, call=End.DONE)
@@ -268,6 +274,8 @@ def save_moves(state, fault):
                     updated = with_connection(updated, agent, call=replace(call, receipt=receipt))
             remaining = tuple(item for item in state.pending if item != key)
             result = f"opening {key.opening}, RAW generation {key.source}, revision {key.revision}: {outcome}"
+            if published:
+                result += ", sidecar published"
             yield Move("recipe writer completes save", key.frame, detail=result), replace(
                 updated, pending=remaining
             )
@@ -290,7 +298,8 @@ def violation(before, move, after):
             return "revision", f"reference revision {call.key.revision} wrote over revision {frame.revision}"
         if frame.held:
             return "gesture", "the agent wrote while the person held a gesture"
-        if call.stopped or before.connections[move.agent].access != "granted" or before.shown != move.frame:
+        if (call.cancelled or call.expired or before.connections[move.agent].access != "granted"
+                or before.shown != move.frame):
             return "admission", "the write lost its deadline, grant, or visible frame"
         if frame.value is None or changed.value != frame.value + 1:
             return "offset", f"the offset wrote {changed.value} when the current value was {frame.value}"
@@ -318,6 +327,12 @@ def violation(before, move, after):
             return "save_revision", (
                 f"edit revision {applied.key.revision} received the outcome for revision {applied.receipt.key.revision}"
             )
+        if (applied.receipt.outcome, applied.receipt.published, move.detail) not in {
+            ("saved", True, "saved and published"),
+            ("saved", False, "saved in journal only"),
+            ("save_failed", False, "save_failed"),
+        }:
+            return "save_publication", "the reply misstated the save outcome or sidecar publication"
         if applied.key.opening != before.opening or before.connections[move.agent].access != "granted":
             return "reply_access", "the reply used a grant or opening that ended"
 
@@ -325,8 +340,16 @@ def violation(before, move, after):
         if any(old.durable > new.durable for old, new in zip(before.frames, after.frames)):
             return "journal_regression", "the recipe writer replaced a newer durable revision"
 
+    if move.name == "agent refuses":
+        call = before.connections[move.agent].call
+        if call.cancelled and move.detail != "cancelled":
+            return "cancel_precedence", "the call reported another refusal after it was cancelled"
+
     if move.name in {"agent refuses", "agent drops reply after access ends", "agent cancels after write"}:
-        work_preserved = (before.frames, before.history, before.pending) == (after.frames, after.history, after.pending)
+        work_preserved = (
+            (before.frames, before.history, before.open_group, before.pending)
+            == (after.frames, after.history, after.open_group, after.pending)
+        )
         if move.name == "agent cancels after write" and (move.detail != "dropped" or not work_preserved):
             return "cancel_after_write", "cancellation after the write reported it unwritten or discarded its work"
         if not work_preserved:

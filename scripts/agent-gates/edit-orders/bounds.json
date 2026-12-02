@@ -6,10 +6,11 @@
     "revisions": 3,
     "reopens": 1,
     "source_replacements": 1,
-    "minimum_states": 194089,
+    "minimum_states": 214071,
     "required_moves": [
       "agent refuses: cancelled",
       "agent refuses: timed_out",
+      "agent refuses a cancelled call after its deadline passed",
       "agent refuses: not_allowed",
       "agent refuses: roll_changed",
       "agent refuses: frame_not_open",
@@ -32,7 +33,7 @@
     "revisions": 2,
     "reopens": 1,
     "source_replacements": 1,
-    "minimum_states": 174397,
+    "minimum_states": 188145,
     "required_moves": [
       "both connections wait on different frames",
       "both connections have applied edits on different frames",

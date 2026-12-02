@@ -34,6 +34,9 @@ def record_coverage(state, move, after, coverage):
     coverage.add(move.name)
     if move.name in {"agent refuses", "agent reports save outcome", "agent cancels after write"}:
         coverage.add(f"{move.name}: {move.detail}")
+    if move.name == "agent refuses" and move.detail == "cancelled":
+        if state.connections[move.agent].call.expired:
+            coverage.add("agent refuses a cancelled call after its deadline passed")
     if move.name == "agent refuses another owner's undo":
         owner = state.history[-1][0].owner
         if owner is not None and owner != move.agent:

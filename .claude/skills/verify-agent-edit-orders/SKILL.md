@@ -19,6 +19,7 @@ From the repository root, with Python 3.10 or later on the path, run:
 ```sh
 scripts/verify-agent-edit-orders.sh all
 scripts/verify-agent-edit-orders.sh wide
+python3 -B -m unittest discover -s scripts/agent-gates/edit-orders
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 scripts/build-slot.zsh swift test --filter EditOrderReplayTests
 ```
@@ -71,6 +72,7 @@ frame per opening, and one edit request per connection. Each frame's revision is
   available during that wait. Once ready, edits and RAW replacement advance the revision.
 - The commit turn checks access, deadline, cancellation, opening, visible frame, source, revision,
   gesture, and the undo group. It reads the offset base and queues the save in that same turn.
+  If the deadline passes and the call is cancelled during preparation, cancellation takes precedence.
 - Undo acts on the latest closed step and checks its owner and revision. The model starts with the
   window's undo manager attached and abstracts grouping by event to whether a group is open.
 - Journal completions may be reordered. A save ticket includes the opening, frame, RAW generation,
