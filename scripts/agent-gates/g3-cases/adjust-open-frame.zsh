@@ -27,6 +27,7 @@ required = {
     "cancellationAfterApplicationLeavesTheExactSaveQueued",
     "realHandlerRechecksAWaitingOpenFrame",
     "undoLeavesEarlierWriteArgumentsStale",
+    "ratedAtRoundTripInvalidatesAnUnreadRevision",
     "undoKeepsTheSliderHeldOnTheSameFrame",
     "revisionsAdvanceForTheInspectorPasteResetAndRestore",
     "anAppliedEditCanStillBeSavingAtTheDeadline",

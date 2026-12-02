@@ -9,6 +9,17 @@ import Testing
 
 @MainActor
 struct AgentAdjustFramesTests {
+    @Test func stageOneExampleUsesTheSameFrameAndANewRevision() throws {
+        let tool = try #require(AgentCatalogue.tools(at: .one).first { $0.name == "adjust_frames" })
+        let example = try MCPValidation.fixtureExample(for: tool, at: .one)
+        let before = try AgentFrameReference(#require(example.arguments["reference"]))
+        let after = try AgentFrameReference(#require(example.result["reference"]))
+        #expect(before.openingID == after.openingID)
+        #expect(before.frameID == after.frameID)
+        #expect(before.revision != after.revision)
+        #expect(example.result["outcome"] == .string("applied"))
+    }
+
     @Test func firstEditMatchesInspectorAfterReopenAndUndo() async throws {
         let agent = try await OpenFrameEditFixture.open(prepareInspector: false)
         defer { agent.remove() }

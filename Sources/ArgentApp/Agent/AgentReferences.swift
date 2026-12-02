@@ -57,6 +57,7 @@ final class AgentReferences {
         let edit: ManualEdit?
         let own: FrameControls
         let look: AgentLook
+        let changeCount: UInt64
     }
 
     private struct FrameVersion: Encodable {
@@ -154,7 +155,8 @@ final class AgentReferences {
                              controls: model.controls(for: frame), grain: model.grain(for: frame),
                              halation: model.halation(for: frame))
         let inputs = FrameInputs(sha256: verified.sha256, source: verified.source,
-                                 edit: Self.committedEdit(for: frame, in: model), own: own, look: look)
+                                 edit: Self.committedEdit(for: frame, in: model), own: own, look: look,
+                                 changeCount: model.agentEdits.changeCount(for: frame.url))
         if let cached = opening?.frameRevisions[frame.url], cached.inputs == inputs { return cached.digest }
         let digest = Self.digest(FrameVersion(inputs: inputs))
         opening?.frameRevisions[frame.url] = CachedRevision(inputs: inputs, digest: digest)
