@@ -777,11 +777,20 @@ final class RollModel {
     /// With no saved look, an older recipe can still supply the initial stock.
     func applyRestoredRollStock(_ restored: RestoredRoll) {
         let kept = pendingRollLook ?? savedRollLook
-        if let revision = restored.localChoicesEditRevision, kept.map({ revision > $0.editRevision }) ?? true,
-           let stockID = restored.stockID, let controls = restored.controls {
-            let look = RollLook(stockID: stockID, stockDisplayName: restored.stockDisplayName, controls: controls)
-            _ = writeRollLook(look, adopting: revision)
-            return
+        if let roll, !manualRecipes.isEmpty {
+            // RecipeWriter reconciled these recipes after verifying the RAW. A fresh digest can be
+            // absent from the cache even though the session loaded the recipe on the right bytes.
+            let recipes = roll.frames.map { frame -> Recipe? in
+                guard let recipe = manualRecipes[frame.url], recipe.raw.sha256 != nil else { return nil }
+                return recipe
+            }
+            let loaded = RestoredRoll(frames: roll.frames, recipes: recipes)
+            if let revision = loaded.localChoicesEditRevision, kept.map({ revision > $0.editRevision }) ?? true,
+               let stockID = loaded.stockID, let controls = loaded.controls {
+                let look = RollLook(stockID: stockID, stockDisplayName: loaded.stockDisplayName, controls: controls)
+                _ = writeRollLook(look, adopting: revision)
+                return
+            }
         }
         guard kept == nil, let id = restored.stockID else { return }
         applyRollStock(id, displayName: restored.stockDisplayName)
@@ -1599,7 +1608,6 @@ final class RollModel {
         missingRollStockID = nil
         missingRollStockName = nil
         isMissingStockNoticeDismissed = false
-        message = nil
         rollLookFile = lookFile
         savedRollLook = savedLook
         pendingRollLook = nil
@@ -1608,9 +1616,9 @@ final class RollModel {
             editRevision = max(editRevision, savedLook.editRevision)
             applyRollLook(savedLook.look)
         } else {
+            if let id = restored.stockID { applyRollStock(id, displayName: restored.stockDisplayName) }
             rollControls = restored.controls ?? RollControls()
         }
-        applyRestoredRollStock(restored)
         overrides = restored.overrides
         // A frame developed before is printed as it was measured then.
         for frame in roll.frames {
@@ -1640,6 +1648,7 @@ final class RollModel {
         // A roll opens fitted even when its first frame has the same selection id as the last roll's.
         frameZoom = FrameZoom()
         frameZoomRoom = nil
+        message = nil
         flagFilter = .all
         selectionAnchor = nil
         // The roll before its measurements, so its aims (`printAims`) are this roll's frames'.

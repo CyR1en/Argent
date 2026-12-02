@@ -345,6 +345,42 @@ import Testing
         }
     }
 
+    @Test func aNewerSidecarForAReplacedRawCannotReplaceTheSavedLook() async throws {
+        try await AutoDecisionStateTests.withRoll { fixture in
+            try AutoDecisionStateTests.writeToyStock("alternate", in: fixture.stocks)
+            let model = fixture.model(), gate = MeasurementGate()
+            try await AutoDecisionStateTests.open(fixture, in: model, through: gate)
+            let frame = try #require(model.selectedFrame)
+            let stock = try #require(model.installedStocks.first { $0.id == "toy" })
+            let original = RollControls(labBalance: .warm)
+            try model.setRollLook(for: fixture.roll, stockID: "alternate", controls: original)
+            let savedRevision = model.editRevision
+            AutoDecisionStateTests.close(model, gate)
+
+            var raw = try Data(contentsOf: frame.url)
+            var recipe = Recipe(frame: frame, byteCount: raw.count, stock: stock, stockDigest: stock.digest,
+                                roll: RollControls(labBalance: .cool), own: FrameControls(), editRevision: savedRevision + 1)
+            recipe.raw.sha256 = try SourceDigests.shared.digest(of: frame.url).sha256
+            let sidecar = RecipeStore.besideRaw(frame.url)
+            try recipe.encoded().write(to: sidecar)
+            raw[raw.index(before: raw.endIndex)] ^= 1
+            try raw.write(to: frame.url, options: .atomic)
+            try #require(SourceDigests.shared.known(frame.url) == nil)
+
+            let reopened = fixture.model(), next = MeasurementGate()
+            try await AutoDecisionStateTests.open(fixture, in: reopened, through: next)
+            #expect(reopened.controls == original && reopened.currentStock?.id == "alternate")
+            #expect(reopened.rollLookChangeCount == 0)
+            AutoDecisionStateTests.close(reopened, next)
+
+            try FileManager.default.removeItem(at: sidecar)
+            let afterRemoval = fixture.model(), last = MeasurementGate()
+            try await AutoDecisionStateTests.open(fixture, in: afterRemoval, through: last)
+            defer { AutoDecisionStateTests.close(afterRemoval, last) }
+            #expect(afterRemoval.controls == original && afterRemoval.currentStock?.id == "alternate")
+        }
+    }
+
     @Test func aQueuedLightPasteKeepsTheFinishedHalationDragInItsOwnUndoStep() async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             let stock = fixture.stocks.appendingPathComponent("toy").appendingPathComponent(Stock.manifestName)
@@ -453,6 +489,9 @@ import Testing
                                 editRevision: oldRevision + 1)
             recipe.raw.sha256 = try SourceDigests.shared.digest(of: frame.url).sha256
             try recipe.encoded().write(to: RecipeStore.besideRaw(frame.url))
+            let raw = try Data(contentsOf: frame.url)
+            try raw.write(to: frame.url, options: .atomic)
+            try #require(SourceDigests.shared.known(frame.url) == nil)
 
             let second = fixture.model(), secondGate = MeasurementGate()
             try await AutoDecisionStateTests.open(fixture, in: second, through: secondGate)
