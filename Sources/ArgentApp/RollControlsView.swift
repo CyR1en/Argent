@@ -91,17 +91,16 @@ struct RollControlsView: View {
         }
     }
 
-    private func filmChoice<Value: Hashable>(_ label: String, values: [Value], defaultValue: Value,
+    private func filmChoice<Value: Hashable & Sendable>(_ label: String, values: [Value], defaultValue: Value,
                                              roll: WritableKeyPath<RollControls, Value?>,
-                                             own: WritableKeyPath<FrameControls, Value?>,
+                                             own: WritableKeyPath<FrameControls, Value?> & Sendable,
                                              title: @escaping (Value) -> String) -> some View {
         let rollValue = model.controls[keyPath: roll] ?? defaultValue
         let override = frame.flatMap { model.frameControls($0)[keyPath: own] }
         let selection = Binding(get: { override ?? rollValue }, set: { value in
             if let frame {
-                var controls = model.frameControls(frame)
-                controls[keyPath: own] = value == rollValue ? nil : value
-                model.setRestoredFrameControls(controls, url: frame.url)
+                let rollValue = model.controls[keyPath: roll] ?? defaultValue
+                model.setFrameLook(value == rollValue ? nil : value, for: frame, at: own, actionName: label)
             } else {
                 model.controls[keyPath: roll] = value == defaultValue ? nil : value
             }
@@ -115,9 +114,7 @@ struct RollControlsView: View {
             if let frame {
                 Divider()
                 Button(Self.sameAsRollItem(title(rollValue))) {
-                    var controls = model.frameControls(frame)
-                    controls[keyPath: own] = nil
-                    model.setRestoredFrameControls(controls, url: frame.url)
+                    model.setFrameLook(nil, for: frame, at: own, actionName: label)
                 }
                 .disabled(override == nil)
             }
