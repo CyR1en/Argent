@@ -1,0 +1,371 @@
+import ArgentAgent
+@testable import ArgentApp
+import ArgentCore
+import ArgentRoll
+import ArgentTestSupport
+import Foundation
+import Testing
+
+@MainActor
+struct AgentReadTests {
+    @Test func pagesCaptureOrderAcrossFilterAndRejectsCursorAfterReopening() async throws {
+        try await withSession { fixture, model, service in
+            let first = fixture.roll.appendingPathComponent("DSC00008.ARW")
+            try addRawLayout(to: first)
+            await model.open(fixture.roll)
+            let frame = try #require(model.roll?.frames.first)
+            model.setFlag(true, for: frame)
+            model.flagFilter = .flagged
+            let selection = model.selected
+            let page = model.workspacePage
+            let connection = try await allow(service)
+            var cursor: AgentValue = .null
+            var firstCursor: AgentValue?
+            var rows: [AgentObject] = []
+            for size in [3, 3, 3] {
+                var arguments: AgentObject = ["page_size": .integer(Int64(size))]
+                if cursor != .null { arguments["cursor"] = cursor }
+                let reply = try await read("list_frames", arguments, service: service, connection: connection)
+                #expect(Set(reply.keys) == ["frames", "next_cursor"])
+                rows += try objects(reply["frames"])
+                cursor = try #require(reply["next_cursor"])
+                if firstCursor == nil { firstCursor = cursor }
+            }
+            #expect(cursor == .null)
+            #expect(try rows.map { try agentTestString($0["name"]) } ==
+                    (1...8).reversed().map { String(format: "DSC%05d", $0) })
+            #expect(rows.map { $0["gap_seconds"] } == [.null] + Array(repeating: .number(5), count: 7))
+            #expect(rows.map { $0["flagged"] } == [.bool(true)] + Array(repeating: .bool(false), count: 7))
+            let item = try #require(rows.first)
+            #expect(Set(item.keys) == [
+                "reference", "name", "gap_seconds", "iso", "shutter_seconds", "aperture", "focal_length_mm",
+                "pixel_size", "flagged", "edited", "has_own_stock", "has_develop_receipt", "has_issue",
+            ])
+            #expect(item["iso"] == .integer(400))
+            #expect(item["shutter_seconds"] == .number(1.0 / 250))
+            #expect(item["aperture"] == .number(2.8))
+            #expect(item["pixel_size"] == .object(["width": .integer(6000), "height": .integer(4000)]))
+            #expect(rows.last?["pixel_size"] == .null)
+            #expect(model.selected == selection)
+            #expect(model.workspacePage == page)
+            #expect(model.flagFilter == .flagged)
+            let wire = String(decoding: try JSONEncoder().encode(rows), as: UTF8.self)
+            for marker in [fixture.root.path, "2026:10:21", "camera-device-marker"] {
+                #expect(!wire.contains(marker))
+            }
+            let invalid = await service.dispatch(AgentCall(tool: "list_frames", arguments: ["cursor": .string("recipe-path")]),
+                                                 from: connection, stage: .two)
+            #expect(invalid?.code == .invalidArguments)
+            #expect(invalid?.fields["field"] == .string("cursor"))
+            let oversized = await service.dispatch(AgentCall(tool: "list_frames", arguments: ["page_size": .integer(101)]),
+                                                   from: connection, stage: .two)
+            #expect(oversized?.code == .outOfRange)
+            #expect(oversized?.fields["field"] == .string("page_size"))
+            #expect(AgentCatalogue.tools(at: .one).allSatisfy { !readToolNames.contains($0.name) })
+
+            await model.open(fixture.roll)
+            let newConnection = try await allow(service)
+            let old = try #require(firstCursor)
+            let stale = await service.dispatch(AgentCall(tool: "list_frames", arguments: ["cursor": old]),
+                                               from: newConnection, stage: .two)
+            #expect(stale?.code == .rollChanged)
+            #expect(stale?.fields["field"] == .string("cursor"))
+        }
+    }
+
+    @Test func duplicateNamesKeepTheirOwnReferencesAndMissingExposureIsUnknown() async throws {
+        try await withSession { fixture, model, service in
+            let second = fixture.duplicateNamesRoll.appendingPathComponent("101MSDCF/DSC00001.ARW")
+            var raw = try Data(contentsOf: second)
+            let aperture = try #require(raw.range(of: Data([0x9D, 0x82, 0x05, 0])))
+            raw[aperture.lowerBound] = 0
+            try raw.write(to: second)
+            await model.open(fixture.duplicateNamesRoll)
+            let connection = try await allow(service)
+            let fields = try await read("list_frames", service: service, connection: connection)
+            let frames = try objects(fields["frames"])
+            try #require(frames.count == 2)
+            #expect(frames.map { $0["name"] } == [.string("DSC00001"), .string("DSC00001")])
+            #expect(frames.map { $0["gap_seconds"] } == [.null, .number(0)])
+            #expect(frames.map { $0["aperture"] } == [.number(2.8), .null])
+            #expect(frames.allSatisfy { $0["focal_length_mm"] == .null && $0["pixel_size"] == .null })
+            let references = try frames.map { try AgentFrameReference(#require($0["reference"])) }
+            #expect(references[0].openingID == references[1].openingID)
+            #expect(references[0].frameID != references[1].frameID)
+            for reference in references {
+                let get = try await read("get_frame", ["frame": reference.value], service: service, connection: connection)
+                #expect(get["reference"] == reference.value)
+                #expect(get["name"] == .string("DSC00001"))
+            }
+            print("list_frames duplicate names", try wireJSON(fields))
+
+            let outsideFixture = fixture.roll.appendingPathComponent("DSC00008.ARW")
+            try addRawLayout(to: outsideFixture)
+            try FileManager.default.removeItem(at: second)
+            try FileManager.default.createSymbolicLink(at: second, withDestinationURL: outsideFixture)
+            let page = try await read("list_frames", service: service, connection: connection)
+            let outsideRow = try #require(objects(page["frames"]).last)
+            #expect(outsideRow["pixel_size"] == .null)
+            #expect(outsideRow["has_issue"] == .bool(true))
+            let outside = await service.dispatch(AgentCall(tool: "get_frame", arguments: ["frame": references[1].value]),
+                                                 from: connection, stage: .two)
+            #expect(outside?.code == .sourceUnavailable)
+            #expect(outside?.fields["reference"] == references[1].value)
+        }
+    }
+
+    @Test func readsCommittedFrameLookWithItsOwnMonochromeControlsAndMasks() async throws {
+        try await withSession { fixture, model, service in
+            let monochrome = MonochromeFilm.stocks
+            installMonochrome(monochrome, in: model)
+            await model.open(fixture.roll)
+            await model.manualRestoreTask?.value
+            let frame = try #require(model.roll?.frames.first)
+            model.selectStock(try #require(model.installedStocks.firstIndex { $0.id == monochrome[0].id }))
+            var controls = model.controls
+            controls.monochromeFilter = .yellow
+            controls.paperGrade = .hard
+            model.controls = controls
+            model.setRestoredFrameControls(FrameControls(ratedAt: .oneStopUnder, stock: monochrome[1].id,
+                                                         grain: .off, monochromeFilter: .red), url: frame.url)
+            let verified = try SourceDigests.read(frame.url)
+            model.manualReadySources[frame.url] = verified
+            let baseline = AutomaticBaseline.original(
+                sourceSHA256: verified.sha256, stockID: monochrome[1].id,
+                stockDigest: model.stockDigests[model.stockIndex(for: frame)], controls: model.controls(for: frame),
+                baseRender: Recipe.Render(settings: DevelopSettings(), grain: .off)
+            )
+            let curve = try ChannelCurve(points: ChannelCurve.identity.points, regions: CurveRegions(darks: 12))
+            let lens = try LensSettings.default.setting(.vignette, to: -24).settingDistortion(isOn: false)
+            let pending = Mask(components: [MaskComponent(shape: .smart(SmartSelection(kind: .sky)))])
+            let gradient = Mask(isEnabled: false, components: [
+                MaskComponent(shape: .linear(.init(full: MaskPoint(x: 0, y: 0), zero: MaskPoint(x: 0.5, y: 0.5)))),
+            ])
+            let values = try ManualAdjustments(exposureEV: 1.25, curves: ToneCurves(tone: curve),
+                                               masks: MaskSet(masks: [pending, gradient]),
+                                               presence: Presence([.texture: -3]), lens: lens)
+            let label = "Sky\n" + String(repeating: "a", count: 150)
+            let notes = MaskNotes(names: [pending.id.uuidString: label])
+            let edit = ManualEdit(adjustments: values, baseline: baseline, maskNotes: notes)
+            model.manualEdits[frame.url] = edit
+            model.beginManualGesture(for: frame)
+            var duringGesture = edit
+            duringGesture.adjustments = try values.setting(.exposure, to: 2)
+            model.manualEdits[frame.url] = duringGesture
+            let aim = PrintAim(level: 0.75, cast: SIMD3(0.25, 0, -0.25), burn: -0.5, dodge: 0.25)
+            model.printAims[frame.url] = aim
+            model.decidedAims[frame.url] = aim
+            model.measurementFailures[frame.url] = nil
+
+            let connection = try await allow(service)
+            let list = try await read("list_frames", service: service, connection: connection)
+            let item = try #require(objects(list["frames"]).first)
+            #expect(item["has_own_stock"] == .bool(true))
+            #expect(item["edited"] == .bool(true))
+            #expect(item["has_develop_receipt"] == .bool(false))
+            var reference = try AgentFrameReference(#require(item["reference"]))
+            #expect(reference.revision != nil)
+            reference.revision = String(repeating: "0", count: 64)
+            let fields = try await read("get_frame", ["frame": reference.value], service: service, connection: connection)
+            print("get_frame edited monochrome", try wireJSON(fields))
+            #expect(Set(fields.keys) == [
+                "reference", "name", "look", "auto", "starting_point", "light", "presence", "curves", "lens", "masks",
+                "can_adjust",
+            ])
+            #expect(fields["reference"] == item["reference"])
+            #expect(fields["can_adjust"] == .bool(false))
+            #expect(try agentTestObject(fields["auto"])["state"] == .string("settled"))
+            #expect(try agentTestObject(agentTestObject(fields["auto"])["aim"])["level_stops"] == .number(0.75))
+            #expect(try agentTestObject(fields["starting_point"])["kind"] == .string("original"))
+            #expect(try agentTestObject(fields["starting_point"])["pinned"] == .bool(true))
+            let look = try agentTestObject(fields["look"])
+            #expect(try agentTestObject(look["stock"])["id"] == .string(monochrome[1].id))
+            #expect(try agentTestObject(look["stock"])["source"] == .string("frame"))
+            #expect(look["rated_at_stops"] == .object(["source": .string("frame"), "value": .integer(-1)]))
+            #expect(look["lab_balance"] == .object(["source": .string("roll"), "value": .string("auto")]))
+            #expect(look["grain"] == .object(["source": .string("frame"), "value": .string("off")]))
+            #expect(try agentTestObject(look["halation"])["source"] == .string("roll"))
+            #expect(look["monochrome_filter"] == .object(["source": .string("frame"), "value": .string("red")]))
+            #expect(look["paper_grade"] == .object(["source": .string("roll"), "value": .integer(4)]))
+            #expect(try agentTestObject(fields["light"])["exposure"] == .number(1.25))
+            #expect(try agentTestObject(fields["presence"])["texture"] == .number(-3))
+            let tone = try agentTestObject(agentTestObject(fields["curves"])["tone"])
+            #expect(try agentTestObject(tone["regions"])["darks"] == .number(12))
+            #expect(try agentTestObject(fields["lens"])["vignette"] == .number(-24))
+            #expect(try agentTestObject(fields["lens"])["distortion_enabled"] == .bool(false))
+            let masks = try objects(fields["masks"])
+            #expect(masks.map { $0["state"] } == [.string("pending"), .string("ready")])
+            #expect(masks.map { $0["id"] } == [.string(pending.id.uuidString), .string(gradient.id.uuidString)])
+            #expect(masks.first?["name"] == .string("Sky " + String(repeating: "a", count: 116)))
+            #expect(masks.last?["enabled"] == .bool(false))
+            #expect(model.manualEdits[frame.url] == duringGesture)
+            model.manualGestures[frame.url] = nil
+            model.manualEdits[frame.url] = nil
+        }
+    }
+
+    @Test func listsCurrentStockRevisionsAndKeepsFullIDs() async throws {
+        try await withSession { fixture, model, service in
+            let id = "user-" + String(repeating: "s", count: 160)
+            let store = try #require(model.userStockStore)
+            try store.install(stock(id, midGray: 0.18))
+            _ = model.reloadUserStocks()
+            let monochrome = MonochromeFilm.stocks
+            installMonochrome(monochrome, in: model)
+            await model.open(fixture.duplicateNamesRoll)
+            let connection = try await allow(service)
+            let before = try await read("list_stocks", service: service, connection: connection)
+            let original = try #require(objects(before["stocks"]).first { $0["id"] == .string(id) })
+            #expect(Set(original.keys) == ["id", "revision", "name", "origin", "monochrome", "box_speed", "has_halation"])
+            #expect(original["origin"] == .string("user_imported"))
+            #expect(original["has_halation"] == .bool(true))
+            #expect(try objects(before["stocks"]).contains { $0["monochrome"] == .bool(true) && $0["origin"] == .string("bundled") })
+            print("list_stocks custom and monochrome", try wireJSON(before))
+
+            try store.delete(id: id)
+            _ = model.reloadUserStocks()
+            let deleted = try await read("list_stocks", service: service, connection: connection)
+            #expect(try !objects(deleted["stocks"]).contains { $0["id"] == .string(id) })
+            try store.install(stock(id, midGray: 0.25))
+            _ = model.reloadUserStocks()
+            let after = try await read("list_stocks", service: service, connection: connection)
+            let replaced = try #require(objects(after["stocks"]).first { $0["id"] == .string(id) })
+            #expect(replaced["name"] == original["name"])
+            #expect(replaced["revision"] != original["revision"])
+            #expect(try await read("list_stocks", service: service, connection: connection) == after)
+        }
+    }
+
+    @Test func listsPresetPartsAndBaseStockAcrossBothRolls() async throws {
+        try await withSession { fixture, model, service in
+            let missingID = "user-" + String(repeating: "z", count: 140)
+            let installed = UserPreset(name: "Installed", includedParts: [.light, .filmControls, .stock], baseStockID: "toy")
+            let missing = UserPreset(name: "Missing", includedParts: [.stock], baseStockID: missingID)
+            let none = UserPreset(name: "No stock", includedParts: [.presence, .curves], baseStockID: missingID)
+            for preset in [installed, missing, none] { _ = try model.presetStore.save(preset) }
+            model.reloadLookPresets()
+            var first: AgentObject?
+            for folder in [fixture.roll, fixture.duplicateNamesRoll] {
+                await model.open(folder)
+                let connection = try await allow(service)
+                let fields = try await read("list_presets", service: service, connection: connection)
+                if let first {
+                    #expect(fields == first)
+                } else {
+                    first = fields
+                    print("list_presets base stock states", try wireJSON(fields))
+                }
+                let presets = try objects(fields["presets"])
+                #expect(presets.count == 3)
+                for (preset, id, state, parts) in [
+                    (installed, AgentValue.string("toy"), "installed", ["light", "film_controls", "stock"]),
+                    (missing, .string(missingID), "missing", ["stock"]),
+                    (none, .null, "not_needed", ["presence", "curves"]),
+                ] {
+                    let row = try #require(presets.first { $0["id"] == .string(preset.id.uuidString) })
+                    #expect(Set(row.keys) == ["id", "revision", "name", "parts", "base_stock"])
+                    #expect(row["name"] == .string(preset.name))
+                    #expect(row["parts"] == .array(parts.map(AgentValue.string)))
+                    #expect(row["base_stock"] == .object(["id": id, "state": .string(state)]))
+                }
+                var revised = missing
+                revised.name = "Revised"
+                model.lookPresets = model.lookPresets.map { $0.id == missing.id ? revised : $0 }
+                let update = try await read("list_presets", service: service, connection: connection)
+                let old = try #require(presets.first { $0["id"] == .string(missing.id.uuidString) })
+                let new = try #require(objects(update["presets"]).first { $0["id"] == .string(missing.id.uuidString) })
+                #expect(old["revision"] != new["revision"])
+                model.reloadLookPresets()
+            }
+        }
+    }
+
+    private let readToolNames: Set<String> = ["list_frames", "get_frame", "list_stocks", "list_presets"]
+
+    private func withSession(_ body: (AgentFixtureRoll, RollModel, AgentService) async throws -> Void) async throws {
+        let fixture = try AgentFixtureRoll.make()
+        defer { try? fixture.remove() }
+        let container = try agentTestContainer()
+        defer { try? FileManager.default.removeItem(at: container) }
+        let model = agentFixtureModel(fixture)
+        let service = AgentService(container: container)
+        service.start(for: model)
+        do {
+            try service.setEnabled(true)
+            try await body(fixture, model, service)
+        } catch {
+            await service.stop()
+            throw error
+        }
+        await service.stop()
+    }
+
+    private func allow(_ service: AgentService) async throws -> UUID {
+        let connection = service.state.connect(hostName: "read-test")
+        let question = await service.dispatch(AgentCall(tool: "status"), from: connection, stage: .two)
+        try #require(question?.code == .waitingForPerson)
+        let opening = try #require(service.state.openingID)
+        try #require(service.allow(connection, opening: opening, changeEdits: false, seePreviews: false))
+        return connection
+    }
+
+    private func read(_ tool: String, _ arguments: AgentObject = [:], service: AgentService,
+                      connection: UUID) async throws -> AgentObject {
+        let result = try #require(await service.dispatch(AgentCall(tool: tool, arguments: arguments),
+                                                        from: connection, stage: .two))
+        try #require(result.code == nil)
+        #expect(result.pictures.isEmpty)
+        let descriptor = try #require(AgentCatalogue.tools(at: .two).first { $0.name == tool })
+        #expect(descriptor.readOnly)
+        #expect(MCPValidation.validatesToolOutput(result.fields, against: descriptor.outputSchema.json(at: .two)))
+        return result.fields
+    }
+
+    private func objects(_ value: AgentValue?) throws -> [AgentObject] {
+        guard case .array(let items) = value else { throw AgentCode.invalidArguments }
+        return try items.map { try agentTestObject($0) }
+    }
+
+    private func wireJSON(_ value: AgentObject) throws -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return String(decoding: try encoder.encode(value), as: UTF8.self)
+    }
+
+    private func stock(_ id: String, midGray: Float) -> Stock {
+        Stock(id: id, displayName: "Custom Test", status: "synthetic", boxSpeed: 200, densityRange: 2.5,
+              negative: LUT3D.identity(size: 2, encoding: LogEncoding(midGray: midGray)),
+              print: LUT3D.identity(size: 2), halation: Stock.Halation(strength: 0.1, greenShare: 0.2, radiusMicrometres: 10),
+              origin: .userImported)
+    }
+
+    private func installMonochrome(_ monochrome: [Stock], in model: RollModel) {
+        let stocks = model.installedStocks + monochrome
+        model.films?.reloadStocks(stocks)
+        model.stockDigests = stocks.map(\.digest)
+        model.stockNames = stocks.map(\.displayName)
+        model.stockAfterLines = stocks.map(\.afterLine)
+        model.stockVersion += 1
+    }
+
+    private func addRawLayout(to url: URL) throws {
+        func u16(_ value: UInt16) -> Data { withUnsafeBytes(of: value.littleEndian) { Data($0) } }
+        func u32(_ value: UInt32) -> Data { withUnsafeBytes(of: value.littleEndian) { Data($0) } }
+        func entry(_ tag: UInt16, _ type: UInt16, _ value: UInt32, count: UInt32 = 1) -> Data {
+            u16(tag) + u16(type) + u32(count) + u32(value)
+        }
+        var raw = try Data(contentsOf: url)
+        let oldExifPointer = raw.subdata(in: 18..<22)
+        let deviceOffset = UInt32(raw.count)
+        let device = Data("camera-device-marker\0".utf8)
+        raw += device
+        let rawIFD = UInt32(raw.count)
+        raw += u16(4) + entry(0x0100, 4, 6000) + entry(0x0101, 4, 4000)
+        raw += entry(0x0103, 3, 1) + entry(0x0106, 3, 32803) + u32(0)
+        let mainIFD = UInt32(raw.count)
+        raw += u16(3) + entry(0x0110, 2, deviceOffset, count: UInt32(device.count))
+        raw += entry(0x014A, 4, rawIFD) + u16(0x8769) + u16(4) + u32(1) + oldExifPointer + u32(0)
+        raw.replaceSubrange(4..<8, with: u32(mainIFD))
+        try raw.write(to: url)
+    }
+}

@@ -1,0 +1,174 @@
+{
+  "tool": "get_frame",
+  "cases": [
+    {"name": "frame_reference", "pictures": 0},
+    {
+      "name": "old_reference",
+      "arguments": {"frame": {"opening_id": "00000000-0000-4000-8000-000000000001", "frame_id": "00000000-0000-4000-8000-000000000002"}},
+      "pictures": 0,
+      "error": "roll_changed"
+    }
+  ],
+  "schema": {
+    "type": "object",
+    "properties": {
+      "reference": {"$ref": "frame"},
+      "name": {"type": "string", "maxLength": 120},
+      "look": {
+        "type": "object",
+        "properties": {
+          "stock": {
+            "type": "object",
+            "properties": {
+              "source": {"$ref": "source"},
+              "id": {"$ref": "stock_id"},
+              "name": {"type": ["string", "null"], "maxLength": 120},
+              "rendered_id": {"$ref": "stock_id"},
+              "installed": {"type": "boolean"}
+            }
+          },
+          "rated_at_stops": {
+            "type": "object",
+            "properties": {"source": {"$ref": "source"}, "value": {"type": "integer", "minimum": -2, "maximum": 1}}
+          },
+          "lab_balance": {
+            "type": "object",
+            "properties": {"source": {"$ref": "source"}, "value": {"enum": ["auto", "neutral", "warm", "cool"]}}
+          },
+          "grain": {
+            "type": "object",
+            "properties": {"source": {"$ref": "source"}, "value": {"enum": ["off", "natural"]}}
+          },
+          "halation": {
+            "type": "object",
+            "properties": {"source": {"$ref": "source"}, "value": {"type": "integer", "minimum": 0, "maximum": 200}}
+          },
+          "monochrome_filter": {
+            "type": "object",
+            "properties": {"source": {"$ref": "source"}, "value": {"enum": [null, "none", "yellow", "orange", "red"]}}
+          },
+          "paper_grade": {
+            "type": "object",
+            "properties": {"source": {"$ref": "source"}, "value": {"type": ["integer", "null"], "minimum": 0, "maximum": 5}}
+          }
+        }
+      },
+      "auto": {
+        "type": "object",
+        "properties": {
+          "state": {"enum": ["pending", "provisional", "settled", "unavailable"]},
+          "aim": {"$ref": "aim"}
+        }
+      },
+      "starting_point": {
+        "type": "object",
+        "properties": {
+          "kind": {"enum": ["auto", "original"]},
+          "pinned": {"type": "boolean"},
+          "aim": {"$ref": "aim"}
+        }
+      },
+      "light": {
+        "type": "object",
+        "properties": {
+          "exposure": {"type": "number", "minimum": -5, "maximum": 5},
+          "contrast": {"$ref": "slider"},
+          "highlights": {"$ref": "slider"},
+          "shadows": {"$ref": "slider"},
+          "whites": {"$ref": "slider"},
+          "blacks": {"$ref": "slider"}
+        }
+      },
+      "presence": {
+        "type": "object",
+        "properties": {
+          "texture": {"$ref": "slider"},
+          "clarity": {"$ref": "slider"},
+          "dehaze": {"$ref": "slider"},
+          "vibrance": {"$ref": "slider"},
+          "saturation": {"$ref": "slider"}
+        }
+      },
+      "curves": {
+        "type": "object",
+        "properties": {
+          "tone": {"$ref": "curve"},
+          "red": {"$ref": "curve"},
+          "green": {"$ref": "curve"},
+          "blue": {"$ref": "curve"}
+        }
+      },
+      "lens": {
+        "type": "object",
+        "properties": {
+          "distortion_enabled": {"type": "boolean"},
+          "distortion": {"type": "number", "minimum": 0, "maximum": 200},
+          "defringe-purple": {"type": "number", "minimum": 0, "maximum": 20},
+          "defringe-purple-hue-low": {"type": "number", "minimum": 0, "maximum": 90},
+          "defringe-purple-hue-high": {"type": "number", "minimum": 10, "maximum": 100},
+          "defringe-green": {"type": "number", "minimum": 0, "maximum": 20},
+          "defringe-green-hue-low": {"type": "number", "minimum": 0, "maximum": 90},
+          "defringe-green-hue-high": {"type": "number", "minimum": 10, "maximum": 100},
+          "vignette": {"$ref": "slider"},
+          "vignette-midpoint": {"type": "number", "minimum": 0, "maximum": 100},
+          "has_removals": {"type": "boolean"}
+        }
+      },
+      "masks": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "id": {"type": "string", "format": "uuid"},
+            "name": {"type": "string", "maxLength": 120},
+            "enabled": {"type": "boolean"},
+            "state": {"enum": ["pending", "ready", "empty", "failed", "unavailable"]}
+          }
+        }
+      },
+      "can_adjust": {"type": "boolean"}
+    }
+  },
+  "definitions": {
+    "frame": {
+      "type": "object",
+      "properties": {
+        "opening_id": {"type": "string", "format": "uuid"},
+        "frame_id": {"type": "string", "format": "uuid"},
+        "revision": {"type": "string", "pattern": "[0-9a-f]{64}"}
+      },
+      "required": ["opening_id", "frame_id"]
+    },
+    "source": {"enum": ["roll", "frame"]},
+    "stock_id": {"type": ["string", "null"], "minLength": 1},
+    "slider": {"type": "number", "minimum": -100, "maximum": 100},
+    "aim": {
+      "type": ["object", "null"],
+      "properties": {
+        "level_stops": {"type": "number"},
+        "cast_stops": {"type": "object", "properties": {"red": {"type": "number"}, "green": {"type": "number"}, "blue": {"type": "number"}}},
+        "burn_stops": {"type": "number"},
+        "dodge_stops": {"type": "number"}
+      }
+    },
+    "curve": {
+      "type": "object",
+      "properties": {
+        "points": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "input": {"type": "integer", "minimum": 0, "maximum": 255},
+              "output": {"type": "integer", "minimum": 0, "maximum": 255}
+            }
+          }
+        },
+        "regions": {
+          "type": "object",
+          "properties": {"shadows": {"$ref": "slider"}, "darks": {"$ref": "slider"}, "lights": {"$ref": "slider"}, "highlights": {"$ref": "slider"}}
+        }
+      }
+    }
+  }
+}
