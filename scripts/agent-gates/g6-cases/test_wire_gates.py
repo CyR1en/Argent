@@ -288,6 +288,16 @@ class WireGateTests(unittest.TestCase):
             with self.subTest(fields=malformed), self.assertRaises(gate["GateFailure"]):
                 gate["check_tool_error"](malformed)
 
+    def test_error_case_schema_requires_the_declared_bounds(self):
+        suite = json.loads(Path(__file__).with_name("adjust_frames.json").read_text())
+        case = next(item for item in suite["cases"] if item["name"] == "contrast_out_of_range")
+        fields = {"code": "out_of_range", "field": "arguments.light.contrast", "minimum": -100, "maximum": 100,
+                  "next": "Use a value within the range in the tool's input schema."}
+        gate["check_case_error"](fields, suite, case)
+        for malformed in [dict(fields, maximum=101), {key: value for key, value in fields.items() if key != "minimum"}]:
+            with self.subTest(fields=malformed), self.assertRaises(gate["GateFailure"]):
+                gate["check_case_error"](malformed, suite, case)
+
     def test_tool_preparation_requests_live_arguments_through_the_bridge(self):
         with TemporaryDirectory() as folder:
             cases = Path(folder)
