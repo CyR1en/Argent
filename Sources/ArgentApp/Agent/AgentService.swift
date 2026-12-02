@@ -244,11 +244,13 @@ final class AgentService {
         peer.calls[call.id] = request
         request.task = Task { [weak self] in
             defer {
+                request.checkRelease = nil
                 if peer.calls[call.id] === request { peer.calls[call.id] = nil }
                 request.progress?.cancel()
             }
             guard let self else { return }
-            let result = await self.dispatch(call, from: id, authorized: { request.opening = $0 }, progress: { completed, total in
+            let result = await self.dispatch(call, from: id, authorized: { request.opening = $0 },
+                                             setReplyRelease: { [weak request = request] in request?.checkRelease = $0 }, progress: { completed, total in
                 guard request.progress == nil else { return }
                 request.progress = Task {
                     defer { request.progress = nil }
@@ -258,31 +260,38 @@ final class AgentService {
             })
             if let result {
                 let packet = ChannelPacket(replyTo: call.id, result: result)
-                await self.write(packet, from: id, call: call.id, request: request, on: peer.channel)
+                let check = result.code == nil ? request.checkRelease : nil
+                await self.write(packet, from: id, call: call.id, request: request, on: peer.channel, checking: check)
             }
         }
     }
 
     private func write(_ packet: ChannelPacket, from id: UUID, call: UUID, request: Request,
-                       on channel: ChannelConnection) async {
-        let shouldRelease: @Sendable () -> Bool = { [weak self] in
+                       on channel: ChannelConnection, checking check: AgentReplyRelease? = nil) async {
+        let mayRelease: @Sendable (AgentReplyRelease?) -> Bool = { [weak self] check in
             DispatchQueue.main.sync {
                 guard let self, self.peers[id]?.calls[call] === request, self.isSwitchEnabled else { return false }
-                if let opening = request.opening {
-                    return (try? self.checkAccess(id, opening: opening, access: .details)) != nil
+                if let opening = request.opening,
+                   (try? self.checkAccess(id, opening: opening, access: .details)) == nil { return false }
+                if let check {
+                    request.releaseFailure = check()
+                    return request.releaseFailure == nil
                 }
                 return true
             }
         }
         do {
-            try await channel.send(packet, if: shouldRelease)
+            try await channel.send(packet) { mayRelease(check) }
         } catch ChannelSocketError.releaseRefused {
-            return
+            if check != nil, let failure = request.releaseFailure {
+                let refused = ChannelPacket(replyTo: call, result: AgentResultBuilder.error(failure))
+                try? await channel.send(refused) { mayRelease(nil) }
+            }
         } catch is CancellationError {
             return
         } catch ChannelFramingError.tooLarge {
             let refused = ChannelPacket(replyTo: call, result: AgentResultBuilder.error(.tooLarge))
-            try? await channel.send(refused, if: shouldRelease)
+            try? await channel.send(refused) { mayRelease(nil) }
         } catch {
             channel.close()
         }
@@ -306,6 +315,8 @@ final class AgentService {
     @MainActor
     private final class Request {
         var opening: UUID?
+        var checkRelease: AgentReplyRelease?
+        var releaseFailure: AgentCode?
         var task: Task<Void, Never>?
         var progress: Task<Void, Never>?
 

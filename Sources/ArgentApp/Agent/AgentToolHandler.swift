@@ -1,4 +1,5 @@
 import ArgentAgent
+import ArgentRoll
 import Foundation
 import SwiftUI
 
@@ -47,6 +48,8 @@ struct AgentChange: Identifiable {
     let frames: [URL]
 }
 
+typealias AgentReplyRelease = @MainActor @Sendable () -> AgentCode?
+
 enum AgentAccess {
     case details, previews, edits
 }
@@ -61,6 +64,13 @@ struct AgentToolContext {
     let deadline: ContinuousClock.Instant
     let checkAccess: (AgentAccess) throws(AgentCode) -> Void
     let reportProgress: (Double, Double?) -> Void
+    var setReplyRelease: (@escaping AgentReplyRelease) -> Void = { _ in }
+
+    var openFrame: (frame: Frame, reference: AgentFrameReference)? {
+        guard model.workspacePage == .roll, let frame = model.shownFrame,
+              let reference = state.references.reference(for: frame, in: model) else { return nil }
+        return (frame, reference)
+    }
 }
 
 @MainActor

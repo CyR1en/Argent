@@ -19,9 +19,10 @@ extension AgentToolHandler {
         let stockName = model.missingRollStockName ?? model.currentStock?.displayName
         let isMonochrome = model.currentStock?.monochrome != nil
         let busy = model.agentBusyReason
-        let lead = model.selectedFrame.flatMap { state.references.reference(for: $0, in: model) }
+        let shown = context.openFrame
+        let lead = shown?.reference ?? model.selectedFrame.flatMap { state.references.reference(for: $0, in: model) }
         let openFrame: AgentValue
-        if model.workspacePage == .roll, let frame = model.shownFrame, let reference = lead {
+        if let (frame, reference) = shown {
             let adjustments = AgentReferences.committedEdit(for: frame, in: model)?.adjustments ?? .identity
             let light = ManualAdjustments.Control.allCases.map { ($0.rawValue, AgentValue.number(Double(adjustments.value(for: $0)))) }
             let presence = Presence.Control.allCases.map { ($0.rawValue, AgentValue.number(Double(adjustments.presence.value(for: $0)))) }

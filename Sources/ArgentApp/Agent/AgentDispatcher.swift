@@ -7,6 +7,7 @@ extension AgentService {
     func dispatch(_ call: AgentCall, from connection: UUID, stage: AgentStage = AgentCatalogue.activeStage,
                   handler override: AgentToolHandler? = nil,
                   authorized: @MainActor (UUID) -> Void = { _ in },
+                  setReplyRelease: @escaping (@escaping AgentReplyRelease) -> Void = { _ in },
                   progress: @escaping @MainActor (Double, Double?) -> Void = { _, _ in }) async -> AgentToolResult? {
         guard !Task.isCancelled else { return nil }
         guard isSwitchEnabled else { return AgentResultBuilder.error(.agentsOff) }
@@ -37,7 +38,8 @@ extension AgentService {
                       let self, (try? self.checkAccess(connection, opening: opening, access: .details)) != nil
                 else { return }
                 progress(completed, total)
-            })
+            },
+            setReplyRelease: setReplyRelease)
         let result: AgentToolResult
         do {
             if !descriptor.readOnly {
