@@ -1,0 +1,451 @@
+import AppKit
+import ArgentAgent
+@testable import ArgentApp
+import ArgentCore
+import ArgentRoll
+import ArgentTestSupport
+import Foundation
+import os
+import Testing
+
+@MainActor @Suite(.serialized)
+struct AgentMaskTests {
+    @Test func linearGradientPinsOffScreenAndMatchesTheInspectorAfterReopen() async throws {
+        let agent = try await MaskFixture.open(), hand = try await MaskFixture.open()
+        defer { agent.remove(); hand.remove() }
+        let frame = agent.frame, other = hand.frame
+        let before = try agent.reference()
+        let selected = agent.model.selected
+        #expect(agent.model.shownFrame == nil)
+        let added = try await agent.call(.addMask, agent.linear.merging([
+            "light": .object(["exposure": .number(0.75)]),
+            "amount": .integer(150), "balance": .object(["warmth": .integer(20)]),
+        ]) { _, new in new }, reference: before)
+        #expect(added.fields["save"] == .string("saved"))
+        #expect(added.fields["published"] == .bool(true))
+        #expect(try agent.record(from: added)["state"] == .string("ready"))
+        #expect(agent.model.selected == selected && agent.model.shownFrame == nil)
+        #expect(agent.model.maskEditor.selection == nil)
+        let change = try #require(agent.state.changes.last)
+        #expect(change.frames == [frame.url])
+        #expect(change.revisions[frame.url]?.before == before.revision)
+        #expect(change.revisions[frame.url]?.after == (try agent.reference()).revision)
+        #expect(agent.manager.groupingLevel == 0)
+
+        hand.model.selection = other.id
+        hand.model.showFrame()
+        await hand.model.prepareManualAdjustments(for: other)
+        let stock = hand.model.stockIndex(for: other)
+        hand.model.recordVisibleAutomatic(for: other, stock: stock, aim: hand.model.printAim(for: other),
+                                          settings: hand.model.settings(for: other, stock: stock))
+        hand.manager.beginUndoGrouping()
+        let target = try #require(hand.model.beginDrawnShape(.linear(.init(full: .init(x: 0.5, y: 0.125),
+            zero: .init(x: 0.5, y: 0.375))), tool: .linear, operation: nil, for: other))
+        hand.model.setMaskValue(.exposure, to: 0.75, mask: target.mask, for: other)
+        hand.model.setMaskAmount(1.5, mask: target.mask, for: other)
+        hand.model.setMaskBalance(.warmth, to: 20, mask: target.mask, for: other)
+        hand.model.endManualGesture(for: other)
+        hand.manager.endUndoGrouping()
+        try await hand.model.flushManualSaves()
+
+        let (agentRecipe, handRecipe) = try (agent.savedRecipe(), hand.savedRecipe())
+        let a = try #require(agentRecipe.manual?.adjustments.masks.masks.first)
+        let b = try #require(handRecipe.manual?.adjustments.masks.masks.first)
+        #expect(a.copy(id: b.id) == b)
+        #expect(agentRecipe.manual?.maskNotes.names[a.id.uuidString] == handRecipe.manual?.maskNotes.names[b.id.uuidString])
+        let reopened = try await BatchEditFixture.openModel(agent.fixture)
+        #expect(reopened.masks(for: frame) == [a])
+    }
+
+    @Test func radialPlacementUsesUprightAspectAndStaleLensReferenceIsRefused() async throws {
+        let fixture = try await MaskFixture.open(portrait: true)
+        defer { fixture.remove() }
+        let added = try await fixture.call(.addMask, [
+            "kind": .string("radial"), "center": .object(["x": .number(0.5), "y": .number(0.75)]),
+            "semi_axis_a": .number(0.2), "semi_axis_b": .number(0.1), "angle_degrees": .integer(90), "feather": .integer(25),
+        ])
+        let mask = try #require(fixture.model.masks(for: fixture.frame).first)
+        guard case .radial(let radial) = mask.components[0].shape else { Issue.record("Expected a radial gradient"); return }
+        #expect(radial.center == MaskPoint(x: 0.25, y: 0.75))
+        #expect(radial.semiAxisA == 0.2 && radial.semiAxisB == 0.1 && abs(radial.angle - .pi / 2) < 0.000_001 && radial.feather == 25)
+        #expect(radial.geometry != nil)
+        let old = try AgentFrameReference(#require(added.fields["reference"]))
+        var edit = try #require(fixture.model.manualEdits[fixture.frame.url])
+        edit.adjustments = edit.adjustments.settingLens(try LensSettings(arguments: "distortion-amount=150"))
+        fixture.model.manualEdits[fixture.frame.url] = edit
+        fixture.model.recordAgentFrameChange(for: fixture.frame)
+        let refused = try await fixture.call(.updateMask,
+            ["mask_id": .string(mask.id.uuidString), "name": .string("Stale")], reference: old)
+        #expect(refused.code == .editChanged)
+        #expect(fixture.model.maskName(mask.id, for: fixture.frame) == "Radial 1")
+    }
+
+    @Test(arguments: SmartKind.allCases)
+    func smartKindsReturnPendingAndStoreTheirFill(kind: SmartKind) async throws {
+        let fixture = try await MaskFixture.open()
+        let engine = MaskFillStandIn()
+        fixture.use(engine)
+        defer { engine.release(); fixture.remove() }
+        let added = try await fixture.call(.addMask, ["kind": .string(kind.rawValue)])
+        #expect(added.fields["save"] == .string("saving") && added.fields["published"] == .null)
+        let id = try fixture.maskID(added)
+        #expect(try fixture.record(from: added)["state"] == .string("pending"))
+        #expect(fixture.model.maskEditor.selection == nil)
+        #expect(try await fixture.readState() == .string("pending"))
+        try await fixture.waitUntil { engine.started }
+        engine.release()
+        await fixture.fill(id)?.value
+        #expect(try await fixture.readState() == .string("ready"))
+        let saved = try #require(fixture.model.mask(id, for: fixture.frame))
+        guard case .smart(let smart) = saved.components[0].shape else { Issue.record("Expected a smart selection"); return }
+        #expect(smart.kind == kind)
+        let raster = try #require(smart.raster)
+        #expect(try fixture.model.maskSeedStore.load(raster) == engine.raster)
+        try await fixture.model.flushManualSaves()
+        #expect(try fixture.savedRecipe().manual?.adjustments.masks.rasters == [raster])
+        fixture.manager.undo()
+        #expect(fixture.model.masks(for: fixture.frame).isEmpty)
+        #expect(!fixture.manager.canUndo)
+        await fixture.model.manualSaveTasks[fixture.frame.url]?.value
+    }
+
+    @Test func smartFillWaitsForThePersonsGesture() async throws {
+        let fixture = try await MaskFixture.open()
+        let engine = MaskFillStandIn()
+        fixture.use(engine)
+        defer { engine.release(); fixture.remove() }
+        let added = try await fixture.call(.addMask, ["kind": .string("sky")])
+        let id = try fixture.maskID(added)
+        try await fixture.waitUntil { engine.started }
+        let fill = try #require(fixture.fill(id))
+        fixture.model.beginManualGesture(for: fixture.frame)
+        engine.release()
+        try await fixture.waitUntil { fixture.model.maskSeedStore.contains(engine.raster.identity) }
+        #expect(try await fixture.readState() == .string("pending"))
+        #expect(fixture.model.manualGestures[fixture.frame.url] != nil)
+        fixture.model.endManualGesture(for: fixture.frame)
+        await fill.value
+        #expect(try await fixture.readState() == .string("ready"))
+        await fixture.model.manualSaveTasks[fixture.frame.url]?.value
+    }
+
+    @Test func undoBeforeTheFillDiscardsItAndRestoresThePin() async throws {
+        let fixture = try await MaskFixture.open()
+        let engine = MaskFillStandIn()
+        fixture.use(engine)
+        defer { engine.release(); fixture.remove() }
+        let added = try await fixture.call(.addMask, ["kind": .string("sky")])
+        let id = try fixture.maskID(added)
+        try await fixture.waitUntil { engine.started }
+        let fill = try #require(fixture.fill(id))
+        fixture.manager.undo()
+        engine.release()
+        await fill.value
+        #expect(fixture.model.manualEdits[fixture.frame.url] == nil)
+        #expect(fixture.model.smartMasks.arrived[id] == nil)
+        #expect(fixture.model.maskEditor.selection == nil && fixture.model.shownFrame == nil)
+        try await fixture.model.flushManualSaves()
+        #expect(try fixture.savedRecipe().manual == nil)
+    }
+
+    @Test func rawReplacementDiscardsTheOldFill() async throws {
+        let fixture = try await MaskFixture.open()
+        let engine = MaskFillStandIn()
+        fixture.use(engine)
+        defer { engine.release(); fixture.remove() }
+        let added = try await fixture.call(.addMask, ["kind": .string("sky")])
+        let id = try fixture.maskID(added)
+        try await fixture.waitUntil { engine.started }
+        let fill = try #require(fixture.fill(id))
+        let raw = fixture.frame.url
+        var bytes = try Data(contentsOf: raw)
+        bytes.append(0)
+        try bytes.write(to: raw, options: .atomic)
+        engine.release()
+        await fill.value
+        #expect(fixture.model.smartMasks.arrived[id] == nil)
+        #expect(fixture.model.mask(id, for: fixture.frame)?.pendingSmart == [.sky])
+        #expect(try await fixture.readState() == .string("failed"))
+        await fixture.model.manualSaveTasks[raw]?.value
+    }
+
+    @Test func aNewRollOpeningDiscardsTheOldFill() async throws {
+        let fixture = try await MaskFixture.open()
+        let engine = MaskFillStandIn()
+        fixture.use(engine)
+        defer { engine.release(); fixture.remove() }
+        let added = try await fixture.call(.addMask, ["kind": .string("sky")])
+        let id = try fixture.maskID(added)
+        try await fixture.waitUntil { engine.started }
+        let fill = try #require(fixture.fill(id))
+        let opening = try fixture.reference().openingID
+        await fixture.model.open(fixture.fixture.duplicateNamesRoll)
+        engine.release()
+        await fill.value
+        #expect(fixture.state.references.synchronize(with: fixture.model) != opening)
+        #expect(fixture.model.smartMasks.arrived[id] == nil)
+        #expect(fixture.model.roll?.frames.allSatisfy { fixture.model.masks(for: $0).isEmpty } == true)
+    }
+
+    @Test(arguments: ["empty", "failed"])
+    func unsuccessfulSmartFillsRemainReadable(state: String) async throws {
+        let fixture = try await MaskFixture.open()
+        let engine = MaskFillStandIn(state: state)
+        fixture.use(engine)
+        defer { engine.release(); fixture.remove() }
+        let added = try await fixture.call(.addMask, ["kind": .string("person")])
+        let id = try fixture.maskID(added)
+        try await fixture.waitUntil { engine.started }
+        engine.release()
+        await fixture.fill(id)?.value
+        #expect(try await fixture.readState() == .string(state))
+        #expect(fixture.model.mask(id, for: fixture.frame) != nil)
+        await fixture.model.manualSaveTasks[fixture.frame.url]?.value
+    }
+
+    @Test func missingModelsDoNotPlaceAMaskOrOpenSettingsAndStatusNamesVision() async throws {
+        let fixture = try await MaskFixture.open()
+        fixture.use(MaskFillStandIn(availability: [.sky: .needsModels("pack missing"), .subject: .needsModels("pack missing"),
+                                                    .background: .needsModels("pack missing"), .person: .available]))
+        defer { fixture.remove() }
+        let result = try await fixture.call(.addMask, ["kind": .string("subject")])
+        #expect(result.code == .modelsMissing)
+        #expect(try agentTestString(result.fields["next"]).contains("Settings › Mask models"))
+        #expect(fixture.model.masks(for: fixture.frame).isEmpty && !fixture.manager.canUndo)
+        #expect(!fixture.model.maskModels.isShown && !fixture.model.maskModels.isRunning)
+        let status = try await fixture.call(.status, [:])
+        let kinds = try agentTestObject(status.fields["smart_masks"])
+        #expect(kinds == ["sky": .string("models_missing"), "person": .string("available"),
+                          "subject": .string("models_missing"), "background": .string("models_missing")])
+        let stageTwo = try await fixture.call(.status, [:], stage: .two)
+        #expect(stageTwo.fields["smart_masks"] == nil)
+    }
+
+    @Test func updateAndDeleteEachHaveOneUndoAndKeepCompareToAuto() async throws {
+        let fixture = try await MaskFixture.open()
+        defer { fixture.remove() }
+        fixture.model.selection = fixture.frame.id
+        fixture.model.showFrame()
+        fixture.model.isComparingAuto = true
+        let start = try fixture.reference()
+        let added = try await fixture.call(.addMask, fixture.linear, reference: start)
+        let id = try fixture.maskID(added)
+        #expect(fixture.model.isComparingAuto)
+        #expect(fixture.model.maskEditor.selection == nil)
+        let repeated = try await fixture.call(.addMask, fixture.linear, reference: start)
+        #expect(repeated.code == .editChanged && fixture.model.masks(for: fixture.frame).count == 1)
+        let patch: [(String, AgentValue, String)] = [
+            ("name", .string("Hills"), "Agent: Rename Mask"), ("invert", .bool(true), "Agent: Invert Mask"),
+            ("enabled", .bool(false), "Agent: Turn Mask Off"),
+        ]
+        for (key, value, title) in patch {
+            let result = try await fixture.call(.updateMask, ["mask_id": .string(id.uuidString), key: value])
+            #expect(result.fields["outcome"] == .string("applied"))
+            #expect(fixture.manager.undoActionName == title)
+            #expect(fixture.manager.groupingLevel == 0 && fixture.model.isComparingAuto)
+            let same = try await fixture.call(.updateMask, ["mask_id": .string(id.uuidString), key: value])
+            #expect(same.fields["outcome"] == .string("unchanged") && same.fields["step_id"] == nil)
+        }
+        let deleted = try await fixture.call(.deleteMask, ["mask_id": .string(id.uuidString)])
+        #expect(deleted.fields["save"] == .string("saved"))
+        #expect(fixture.model.masks(for: fixture.frame).isEmpty)
+        #expect(fixture.manager.undoActionName == "Agent: Delete Mask")
+        fixture.manager.undo()
+        #expect(fixture.model.mask(id, for: fixture.frame)?.isEnabled == false)
+        fixture.manager.undo()
+        #expect(fixture.model.mask(id, for: fixture.frame)?.isEnabled == true)
+        fixture.manager.undo()
+        #expect(fixture.model.mask(id, for: fixture.frame)?.components[0].invert == false)
+        fixture.manager.undo()
+        #expect(fixture.model.maskName(id, for: fixture.frame) == "Linear 1")
+        fixture.manager.undo()
+        #expect(!fixture.manager.canUndo && fixture.model.masks(for: fixture.frame).isEmpty)
+        #expect(fixture.model.shownFrame == fixture.frame)
+        await fixture.model.manualSaveTasks[fixture.frame.url]?.value
+    }
+
+    @Test func seventeenthMaskIsRefusedAndRenamingACompoundMaskKeepsItsComponents() async throws {
+        let fixture = try await MaskFixture.open()
+        defer { fixture.remove() }
+        _ = try await fixture.call(.addMask, fixture.linear)
+        var edit = try #require(fixture.model.manualEdits[fixture.frame.url])
+        var compound = try #require(edit.adjustments.masks.masks.first)
+        compound.components.append(.init(operation: .subtract, shape: .radial(.init(center: .init(x: 0.5, y: 0.4),
+            semiAxisA: 0.2, semiAxisB: 0.1))))
+        let masks = [compound] + (1..<MaskSet.maximumMasks).map { _ in compound.copy() }
+        edit.adjustments = try edit.adjustments.settingMasks(MaskSet(masks: masks))
+        fixture.model.manualEdits[fixture.frame.url] = edit
+        fixture.model.recordAgentFrameChange(for: fixture.frame)
+        let refused = try await fixture.call(.addMask, fixture.linear)
+        #expect(refused.code == .maskLimit)
+        let renamed = try await fixture.call(.updateMask, ["mask_id": .string(compound.id.uuidString), "name": .string("Compound")])
+        let info = try fixture.record(from: renamed)
+        #expect(info["name"] == .string("Compound"))
+        let invert = try await fixture.call(.updateMask, ["mask_id": .string(compound.id.uuidString), "invert": .bool(true)])
+        #expect(invert.code == .invalidArguments)
+        #expect(fixture.model.masks(for: fixture.frame) == masks)
+        #expect(try fixture.savedRecipe().manual?.adjustments.masks.masks == masks)
+        let stageTwo = try await fixture.call(.getFrame, ["frame": try fixture.reference().value], stage: .two)
+        let stageThree = try await fixture.call(.getFrame, ["frame": try fixture.reference().value])
+        guard case .array(let two) = stageTwo.fields["masks"], case .array(let three) = stageThree.fields["masks"] else {
+            Issue.record("Expected mask lists at both stages"); return
+        }
+        #expect(try agentTestObject(two.first)["components"] == nil)
+        #expect(try agentTestObject(three.first)["components"] == info["components"])
+    }
+}
+
+@MainActor
+private final class MaskFixture {
+    let fixture: AgentFixtureRoll
+    let model: RollModel
+    let frame: Frame
+    let state = AgentState()
+    let manager = UndoManager()
+    let connection = UUID()
+
+    private init(_ fixture: AgentFixtureRoll, model: RollModel, frame: Frame) {
+        self.fixture = fixture
+        self.model = model
+        self.frame = frame
+        model.manualUndoManager = manager
+    }
+
+    static func open(portrait: Bool = false) async throws -> MaskFixture {
+        let fixture = try AgentFixtureRoll.make()
+        do {
+            let raw = fixture.roll.appendingPathComponent("DSC00001.ARW")
+            try Self.header(portrait: portrait).write(to: raw)
+            let model = try await BatchEditFixture.openModel(fixture)
+            let frame = try #require(model.roll?.frames.first { $0.url == raw })
+            return MaskFixture(fixture, model: model, frame: frame)
+        } catch {
+            try? fixture.remove()
+            throw error
+        }
+    }
+
+    func remove() {
+        model.analysisTask?.cancel()
+        model.clearManualSession()
+        try? fixture.remove()
+    }
+
+    func reference() throws -> AgentFrameReference {
+        if model.manualReadySources[frame.url] == nil {
+            model.manualReadySources[frame.url] = try SourceDigests.shared.digest(of: frame.url)
+        }
+        let reference = try #require(state.references.reference(for: frame, in: model))
+        try #require(reference.revision != nil)
+        return reference
+    }
+
+    var linear: AgentObject { [
+        "kind": .string("linear"), "full": .object(["x": .number(0.5), "y": .number(0.25)]),
+        "zero": .object(["x": .number(0.5), "y": .number(0.75)]),
+    ] }
+
+    func call(_ handler: AgentToolHandler, _ arguments: AgentObject, reference: AgentFrameReference? = nil,
+              stage: AgentStage = .three) async throws -> AgentToolResult {
+        var input = arguments
+        if ["add_mask", "update_mask", "delete_mask"].contains(handler.name) {
+            input["reference"] = try (reference ?? self.reference()).value
+        }
+        let opening = try #require(state.references.synchronize(with: model))
+        if handler.name == "status", state.connections[connection] == nil {
+            state.openingID = opening
+            state.connect(hostName: "Mask fixture", id: connection)
+            _ = try? state.admit(connection, opening: opening)
+            _ = state.allow(connection, opening: opening, changeEdits: true, seePreviews: false)
+        }
+        let context = AgentToolContext(model: model, state: state, connectionID: connection, openingID: opening,
+            stage: stage, deadline: .now + .seconds(4), checkAccess: { _ in }, reportProgress: { _, _ in })
+        let result = try await handler.run(AgentCall(tool: handler.name, arguments: input), context)
+        let descriptor = try #require(AgentCatalogue.tools(at: stage).first { $0.name == handler.name })
+        let projected = AgentResultBuilder.build(result, for: descriptor, stage: stage)
+        if result.code == nil {
+            #expect(projected.code == nil)
+            #expect(MCPValidation.validatesToolOutput(result.fields, against: descriptor.outputSchema.json(at: stage)))
+        }
+        return projected
+    }
+
+    func record(from result: AgentToolResult) throws -> AgentObject { try agentTestObject(result.fields["mask"]) }
+
+    func maskID(_ result: AgentToolResult) throws -> UUID {
+        try #require(UUID(uuidString: agentTestString(result.fields["mask_id"])))
+    }
+
+    func readState() async throws -> AgentValue? {
+        let reference = try #require(state.references.reference(for: frame, in: model))
+        let result = try await call(.getFrame, ["frame": reference.value])
+        guard case .array(let masks) = result.fields["masks"] else { throw AgentCode.internalError }
+        return try agentTestObject(masks.first)["state"]
+    }
+
+    func savedRecipe() throws -> Recipe {
+        try Recipe.decodeStrict(Data(contentsOf: RecipeStore.besideRaw(frame.url)))
+    }
+
+    func use(_ engine: MaskFillStandIn) {
+        model.smartMasks.inference = MaskInference(engine: engine, turns: DecodeTurns())
+    }
+
+    func fill(_ id: UUID) -> Task<Void, Never>? { model.smartMasks.fills[.init(frame: frame.url, mask: id)]?.task }
+
+    func waitUntil(_ condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(4)
+        while !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(condition())
+    }
+
+    private static func header(portrait: Bool) -> Data {
+        func u16(_ n: Int) -> [UInt8] { [UInt8(n & 255), UInt8(n >> 8 & 255)] }
+        func u32(_ n: Int) -> [UInt8] { (0..<4).map { UInt8(n >> (8 * $0) & 255) } }
+        func short(_ tag: Int, _ n: Int) -> [UInt8] { u16(tag) + u16(3) + u32(1) + u16(n) + u16(0) }
+        func long(_ tag: Int, _ n: Int) -> [UInt8] { u16(tag) + u16(4) + u32(1) + u32(n) }
+        var bytes = [0x49, 0x49] + u16(42) + u32(8)
+        bytes += u16(2) + short(0x0112, portrait ? 6 : 1) + long(0x014A, 38) + u32(0)
+        bytes += u16(4) + long(0x0100, 1200) + long(0x0101, 600)
+        bytes += short(0x0103, 1) + short(0x0106, 32803) + u32(0)
+        return Data(bytes)
+    }
+}
+
+private final class MaskFillStandIn: SmartMaskEngine {
+    private let gate = AsyncStream<Void>.makeStream()
+    private let began = OSAllocatedUnfairLock(initialState: false)
+    private let available: [SmartKind: SmartAvailability]
+    private let state: String
+    let raster = try! MaskRaster(width: 16, height: 16, plane: Array(repeating: 127, count: 256))
+    var pins: SmartModelPins { SmartModelPins() }
+    var started: Bool { began.withLock { $0 } }
+
+    init(state: String = "ready", availability: [SmartKind: SmartAvailability] = [:]) {
+        self.state = state
+        available = availability
+    }
+
+    func availability(of kind: SmartKind) -> SmartAvailability { available[kind] ?? .available }
+    func release() { gate.continuation.finish() }
+
+    func picture(of frame: Frame, lens: LensSettings, stopped: @escaping @Sendable () -> Bool) async -> SmartPictureHandle? {
+        SmartPictureHandle(frame: frame.url, content: 0)
+    }
+
+    func find(_ kind: SmartKind, on picture: SmartPictureHandle, frame: Frame, sourceSHA256: String,
+              stage: @escaping @Sendable (SmartStage) -> Void) async throws -> (SmartResult, MaskFrame) {
+        began.withLock { $0 = true }
+        for await _ in gate.stream {}
+        if state == "failed" { throw CocoaError(.fileReadCorruptFile) }
+        let shape = try MaskFrame(orientation: 1, width: 1200, height: 600, decoder: .raw9, lensCorrection: false)
+        let provenance = RasterProvenance(engine: "test", engineRevision: "1", parameters: [:], operatingSystem: "test", app: "test",
+            input: .init(kind: "neutral-print", width: 1200, height: 600, colorSpace: "sRGB", sourceSHA256: sourceSHA256),
+            created: Date(timeIntervalSince1970: 0))
+        if state == "empty" { return (.nothingFound(kind, provenance), shape) }
+        return (.seed(SmartSeed(kind: kind, raster: raster, provenance: provenance)), shape)
+    }
+
+    func unloadSky() async -> Bool { false }
+    func releasePictures() {}
+}
