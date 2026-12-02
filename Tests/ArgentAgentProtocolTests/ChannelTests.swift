@@ -176,7 +176,7 @@ struct ChannelTests {
         }
     }
 
-    @Test func aRevokedQueuedReplyWritesNoBytes() async throws {
+    @Test(.timeLimit(.minutes(1))) func aRevokedQueuedReplyWritesNoBytes() async throws {
         let directory = try socketDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let listener = try ChannelListener(path: ChannelSocket.path(in: directory))
@@ -192,18 +192,25 @@ struct ChannelTests {
         let gate = DispatchSemaphore(value: 0)
         let reachedWriter = AsyncStream<Void>.makeStream()
         let firstSend = Task {
+            defer { reachedWriter.continuation.finish() }
             try await server.send(first, if: {
                 reachedWriter.continuation.yield(())
                 return gate.wait(timeout: .now() + .seconds(20)) == .success
             })
         }
         var writerEvents = reachedWriter.stream.makeAsyncIterator()
-        _ = await writerEvents.next()
+        guard await writerEvents.next() != nil else {
+            try await firstSend.value
+            Issue.record("The first reply never reached the writer")
+            return
+        }
         let reserved = server.queuedWriteBytes
         let secondSend = Task { try await server.send(revoked, if: { mayRelease.withLock { $0 } }) }
         let clock = ContinuousClock()
         let deadline = clock.now + .seconds(10)
-        while server.queuedWriteBytes <= reserved && clock.now < deadline { await Task.yield() }
+        while server.queuedWriteBytes <= reserved && clock.now < deadline {
+            try await clock.sleep(for: .milliseconds(1))
+        }
         let secondWasQueued = server.queuedWriteBytes > reserved
         mayRelease.withLock { $0 = false }
         gate.signal()
