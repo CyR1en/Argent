@@ -246,6 +246,29 @@ import Testing
         }
     }
 
+    @Test func resumeContinuesWithTheApprovedFramesStillInTheRoll() async throws {
+        try await QuickDevelopStateTests.withModel { model, frames, fixture in
+            let state = AgentState()
+            let selected = Array(frames.prefix(2))
+            let capture = FlagStateTests.capture(model)
+            let asked = try ask(model, state, selected)
+            let question = try #require(model.agentDevelopQuestion)
+            question.chooseFolder(fixture.folder.appendingPathComponent("Approved"))
+            await FlagStateTests.develop(model) { question.approve() }
+            #expect(state.jobs[asked.id]?.phase == .stopped)
+
+            model.dropFrames([selected[0].url])
+            #expect(model.canPerformDevelopPrimary)
+            await FlagStateTests.develop(model) { model.performDevelopPrimary() }
+            #expect(capture.runs.count == 2)
+            #expect(capture.last == [selected[1].url])
+            #expect(state.jobs[asked.id]?.phase == .stopped)
+
+            model.dropFrames([selected[1].url])
+            #expect(model.developPrimary == .develop(count: frames.count - 2))
+        }
+    }
+
     @Test(arguments: [false, true]) func continuingAnUnfinishedJobAsksBeforeReplacingAReturnedOutput(retry: Bool) async throws {
         try await QuickDevelopStateTests.withModel { model, frames, fixture in
             let state = AgentState(), frame = frames[0]
