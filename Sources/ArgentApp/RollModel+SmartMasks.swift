@@ -281,7 +281,7 @@ extension RollModel {
             let outcome = await asked.outcome.value
             guard let self else { return }
             defer { if self.smartMasks.fills[key]?.id == fillID { self.smartMasks.fills[key] = nil } }
-            func matchingFrame() -> Frame? {
+            @MainActor func matchingFrame() -> Frame? {
                 guard !Task.isCancelled, self.smartMasks.run(key)?.ticket == asked.ticket else { return nil }
                 guard self.manualGeneration == generation, self.roll?.frames.count == frameCount,
                       let frame = self.roll?.frames.first(where: { $0.url == key.frame }),
@@ -306,7 +306,7 @@ extension RollModel {
     /// with its frame and provenance and saved, with no undo step (C: the store before the record that names it).
     private func receive(_ outcome: SmartOutcome, kind: SmartKind, key: SmartMasks.RunKey,
                          source: SourceStamp?, sourceSHA256: String, update: Bool, agentPlaced: Bool,
-                         matchingFrame: () -> Frame?) async {
+                         matchingFrame: @MainActor () -> Frame?) async {
         guard matchingFrame() != nil else { return }
         switch outcome {
         case .found(let seed, let maskFrame):
