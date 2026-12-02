@@ -64,26 +64,6 @@ enum AgentFrameLook {
         return settings
     }
 
-    struct Revision: Sendable {
-        let edit: ManualEdit?
-        let own: FrameControls
-        let look: AgentLook
-
-        @MainActor init(frame: Frame, model: RollModel) {
-            edit = AgentReferences.committedEdit(for: frame, in: model)
-            own = model.frameControls(frame)
-            look = AgentLook(stockID: own.stock ?? model.missingRollStockID ?? model.currentStock?.id,
-                             renderedStockID: model.stock(for: frame)?.id,
-                             renderDigest: model.stockDigests[safe: model.stockIndex(for: frame)],
-                             controls: model.controls(for: frame), grain: model.grain(for: frame),
-                             halation: model.halation(for: frame))
-        }
-
-        @MainActor func digest(_ verified: SourceDigests.Verified) -> String? {
-            AgentReferences.frameRevision(raw: verified, edit: edit, own: own, look: look)
-        }
-    }
-
     @concurrent static func verify(_ url: URL, deadline: ContinuousClock.Instant) async throws -> SourceDigests.Verified {
         do {
             return try SourceDigests.shared.digest(of: url) {

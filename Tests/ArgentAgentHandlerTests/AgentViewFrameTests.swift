@@ -27,6 +27,8 @@ struct AgentViewFrameTests {
                 if let raw {
                     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
                     try FileManager.default.copyItem(at: raw, to: folder.appendingPathComponent(raw.lastPathComponent))
+                    // Backdating mtime still changes ctime, so let the copy settle before the model opens it.
+                    try await Task.sleep(for: .milliseconds(2100))
                 }
                 model = agentFixtureModel(files)
                 await model.open(folder)
@@ -35,7 +37,7 @@ struct AgentViewFrameTests {
                 frame = try #require(model.shownFrame)
                 let verified = try SourceDigests.read(frame.url)
                 stamp = verified.source
-                model.manualReadySources[frame.url] = verified
+                if raw == nil { model.manualReadySources[frame.url] = verified }
                 opening = try #require(state.references.synchronize(with: model))
                 reference = try #require(state.references.reference(for: frame, in: model))
             } catch {
@@ -138,6 +140,23 @@ struct AgentViewFrameTests {
         #expect(try agentTestObject(allowed.fields["measurements"])["channel_percentiles"] == nil)
     }
 
+    @Test(arguments: ["view_roll", "compare_frames"])
+    func keepsByteLimitsForOtherViewTools(_ name: String) throws {
+        let tool = try #require(AgentCatalogue.tools(at: .two).first { $0.name == name })
+        for field in ["picture_bytes", "text_bytes"] {
+            let reply = AgentToolResult(fields: ["field": .string(field), "limit": .integer(256)], code: .tooLarge)
+            let result = AgentResultBuilder.build(reply, for: tool, stage: .two)
+            #expect(result.fields["field"] == .string(field))
+            #expect(result.fields["limit"] == .integer(256))
+        }
+        for (code, limit) in [(AgentCode.tooLarge, Int64(0)), (.outOfRange, 256)] {
+            let reply = AgentToolResult(fields: ["field": .string("picture_bytes"), "limit": .integer(limit)], code: code)
+            let result = AgentResultBuilder.build(reply, for: tool, stage: .two)
+            #expect(result.fields["field"] == nil)
+            #expect(result.fields["limit"] == nil)
+        }
+    }
+
     @Test func mapsRenderFailuresAndNamesTheIndependentByteLimits() async throws {
         let fixture = try await Fixture()
         defer { fixture.remove() }
@@ -220,18 +239,15 @@ struct AgentViewFrameTests {
         defer { fixture.remove() }
         let other = try #require(fixture.model.roll?.frames.first(where: { $0 != fixture.frame }))
         let verified = try SourceDigests.read(other.url)
-        try Data("New fixture frame bytes".utf8).write(to: other.url, options: .atomic)
-        let updated = try SourceDigests.read(other.url)
-        #expect(updated.source != verified.source)
+        fixture.model.manualReadySources[other.url] = verified
         let reference = try #require(fixture.state.references.reference(for: other, in: fixture.model))
-        #expect(reference.revision == nil)
         let arguments = ["reference": reference.value, "measurements_only": .bool(true)]
         let denied = try await fixture.run(arguments)
         #expect(denied.code == .frameNotOpen)
         let allowed = try await fixture.run(arguments, stage: .two) { _, request in
             #expect(request.frame == other)
             let image = try Self.picture(width: 16, height: 16)
-            return .init(image: image, source: updated.source)
+            return .init(image: image, source: verified.source)
         }
         #expect(allowed.code == nil)
         let viewed = try AgentFrameReference(#require(allowed.fields["reference"]))
@@ -241,6 +257,33 @@ struct AgentViewFrameTests {
         #expect(fixture.model.shownFrame == fixture.frame)
         let hidden = try await fixture.run(["overlay_mask_id": .string(UUID().uuidString)], stage: .two)
         #expect(hidden.code == .invalidArguments)
+    }
+
+    @Test func waitsForTheRawToSettleBeforeReturningTheSharedRevision() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.remove() }
+        try Data("Replacement fixture bytes".utf8).write(to: fixture.frame.url, options: .atomic)
+        let source = try #require(SourceStamp.of(fixture.frame.url))
+        #expect(source != fixture.stamp)
+
+        let pending = try await fixture.run { _, _ in
+            throw AgentCode.internalError
+        }
+        #expect(pending.code == .notReady)
+        #expect(pending.fields["reason"] == .string("raw_settling"))
+        #expect(pending.pictures.isEmpty)
+
+        try await Task.sleep(for: .milliseconds(2100))
+        let ready = try await fixture.run { _, _ in
+            let image = try Self.picture(width: 16, height: 16)
+            return .init(image: image, source: source)
+        }
+        #expect(ready.code == nil)
+        #expect(ready.pictures.count == 1)
+        let reference = try AgentFrameReference(#require(ready.fields["reference"]))
+        #expect(reference.revision != nil)
+        #expect(reference == fixture.state.references.reference(for: fixture.frame, in: fixture.model))
+        #expect(try fixture.state.references.resolve(reference, in: fixture.model, forWrite: true) == fixture.frame)
     }
 
     @Test func drawsTheMaskAfterMeasuringTheUnmarkedPicture() async throws {

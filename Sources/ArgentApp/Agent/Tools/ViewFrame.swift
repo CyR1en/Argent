@@ -41,6 +41,7 @@ enum AgentFrameView {
                 fields["field"] = refusal.field.map(AgentValue.string)
                 fields["limit"] = refusal.limit.map { .integer(Int64($0)) }
                 fields["reference"] = refusal.reference?.value
+                if refusal.rawSettling { fields["reason"] = .string("raw_settling") }
                 return AgentToolResult(fields: fields, code: refusal.code)
             }
         }
@@ -51,6 +52,7 @@ enum AgentFrameView {
         var field: String?
         var limit: Int?
         var reference: AgentFrameReference?
+        var rawSettling = false
     }
 
     private struct Options: Sendable {
@@ -120,9 +122,18 @@ enum AgentFrameView {
         guard let source = SourceStamp.of(frame.url) else { throw Refusal(code: .sourceUnavailable, reference: options.reference) }
         guard var reference = references.reference(for: frame, in: model), reference.openingID == context.openingID
         else { throw Refusal(code: .rollChanged, reference: options.reference) }
-        let revision = reference.revision == nil ? AgentFrameLook.Revision(frame: frame, model: model) : nil
-        if options.crop != nil, let supplied = options.reference?.revision,
-           let current = reference.revision, supplied != current {
+        if reference.revision == nil {
+            let verified = try await AgentFrameLook.verify(frame.url, deadline: context.deadline)
+            try check(context, access: access)
+            guard verified.source == source, SourceStamp.of(frame.url) == source
+            else { throw Refusal(code: .sourceUnavailable, reference: reference) }
+            guard let settled = references.reference(for: frame, in: model), settled.openingID == context.openingID
+            else { throw Refusal(code: .rollChanged, reference: reference) }
+            guard settled.revision != nil
+            else { throw Refusal(code: .notReady, reference: reference, rawSettling: true) }
+            reference = settled
+        }
+        if options.crop != nil, let supplied = options.reference?.revision, supplied != reference.revision {
             throw Refusal(code: .editChanged, reference: reference)
         }
         guard let films = model.films else { throw Refusal(code: .notReady, reference: reference) }
@@ -140,27 +151,11 @@ enum AgentFrameView {
         try check(context, access: access)
         guard rendered.source == source, SourceStamp.of(frame.url) == source
         else { throw Refusal(code: .sourceUnavailable, reference: reference) }
-        var verified: SourceDigests.Verified?
-        if let revision {
-            let raw = try await AgentFrameLook.verify(frame.url, deadline: context.deadline)
-            try check(context, access: access)
-            guard raw.source == source else { throw Refusal(code: .sourceUnavailable, reference: reference) }
-            reference.revision = revision.digest(raw)
-            guard reference.revision != nil else { throw AgentCode.internalError }
-            if options.crop != nil, let supplied = options.reference?.revision, supplied != reference.revision {
-                throw Refusal(code: .editChanged, reference: reference)
-            }
-            verified = raw
-        }
         let result = try await makeResult(rendered, reference: reference, picture: picture, starting: starting,
                                           options: options, limits: limits)
         try check(context, access: access)
         guard SourceStamp.of(frame.url) == source else { throw Refusal(code: .sourceUnavailable, reference: reference) }
-        let currentRevision = if let verified {
-            AgentFrameLook.Revision(frame: frame, model: model).digest(verified)
-        } else {
-            references.revision(of: frame, in: model)
-        }
+        let currentRevision = references.revision(of: frame, in: model)
         let currentPicture = try? Self.picture(for: frame, options: options, in: model)
         let changed = currentRevision != reference.revision || (currentPicture.map { !samePicture($0, picture) } ?? true)
         var fields = result.fields
