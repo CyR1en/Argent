@@ -433,9 +433,11 @@ import Testing
             let undo = UndoManager()
             reopened.manualUndoManager = undo
             let startHalation = reopened.output.halation
+            var immediate = old
             var expected = winner, expectedStock = stock.id, expectedHalation = startHalation
             if undoWhileRestoring {
                 expected.ratedAt = .oneStopUnder
+                immediate.ratedAt = expected.ratedAt
                 reopened.controls.ratedAt = expected.ratedAt
             }
             switch edit {
@@ -445,9 +447,11 @@ import Testing
                 reopened.selectStock(index)
             case .rating:
                 expected.ratedAt = .oneStopUnder
+                immediate.ratedAt = expected.ratedAt
                 reopened.controls.ratedAt = expected.ratedAt
             case .balance:
                 expected.labBalance = .auto
+                immediate.labBalance = expected.labBalance
                 reopened.controls.labBalance = expected.labBalance
             case .halation:
                 expectedHalation = startHalation == 143 ? 144 : 143
@@ -456,16 +460,22 @@ import Testing
                 reopened.endHalationAdjusting()
             case .filter:
                 expected.monochromeFilter = .red
+                immediate.monochromeFilter = expected.monochromeFilter
                 reopened.controls.monochromeFilter = expected.monochromeFilter
             case .grade:
                 expected.paperGrade = .hard
+                immediate.paperGrade = expected.paperGrade
                 reopened.controls.paperGrade = expected.paperGrade
             }
+            #expect(reopened.isRestoringManual && reopened.controls == immediate)
+            #expect(reopened.currentStock?.id == (edit == .stock ? expectedStock : "alternate"))
+            #expect(reopened.output.halation == expectedHalation)
             let stepCount = undoWhileRestoring ? 2 : 1
             #expect(undo.undoCount == stepCount && undo.undoActionName == edit.rawValue)
             if undoWhileRestoring {
                 undo.undo()
                 undo.undo()
+                #expect(reopened.isRestoringManual && reopened.controls == old)
             }
             let secondDrag = edit == .halation ? expectedHalation + 1 : nil
             if let secondDrag {

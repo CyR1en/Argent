@@ -179,9 +179,7 @@ final class RollModel {
     var editRevision: UInt64 = UInt64(Date().timeIntervalSince1970 * 1_000_000)
     var isRestoringManual = false {
         didSet {
-            if oldValue && !isRestoringManual {
-                for edit in deferredLookEdits { edit.resolve(in: self) }
-            }
+            if oldValue && !isRestoringManual { finishRollLookRestore() }
         }
     }
     var isQuitting = false
@@ -209,7 +207,14 @@ final class RollModel {
     @ObservationIgnored private var rollLookFile: URL?
     @ObservationIgnored private var savedRollLook: SavedRollLook?
     @ObservationIgnored private var pendingRollLook: SavedRollLook?
-    @ObservationIgnored var deferredLookEdits: [DeferredLookEdit] = []
+    private struct OpeningRollLook {
+        let saved: SavedRollLook?
+        let sources: [URL: SourceStamp]
+        let generation: UUID
+        var edited: RollLook.Fields = []
+    }
+    @ObservationIgnored private var openingRollLook: OpeningRollLook?
+    @ObservationIgnored private(set) var rollLookUndoBase: RollLook?
     /// Number of changes to the roll's look in this opening, including undo, redo, and recipe adoption.
     @ObservationIgnored private(set) var rollLookChangeCount: UInt64 = 0
     var isComparingAuto = false
@@ -712,7 +717,7 @@ final class RollModel {
         if let frame = shownFrame {
             setFrameLook(for: frame, stockID: stock.id)
         } else if let folder = roll?.folder {
-            selectRollStock(stock.id, displayName: stock.displayName, for: folder)
+            _ = try? setRollLook(for: folder, stockID: stock.id, actionName: "Stock")
         } else {
             stockIndex = index
         }
@@ -780,27 +785,38 @@ final class RollModel {
         return library
     }
 
-    /// Keeps a newer local recipe's roll choices with the roll even if its frame later leaves.
-    /// With no saved look, an older recipe can still supply the initial stock.
+    /// With no saved look, an unrevisioned recipe can still supply the initial stock.
     func applyRestoredRollStock(_ restored: RestoredRoll) {
         let kept = pendingRollLook ?? savedRollLook
-        if let roll, !manualRecipes.isEmpty {
-            // RecipeWriter reconciled these recipes after verifying the RAW. A fresh digest can be
-            // absent from the cache even though the session loaded the recipe on the right bytes.
-            let recipes = roll.frames.map { frame -> Recipe? in
-                guard let recipe = manualRecipes[frame.url], recipe.raw.sha256 != nil else { return nil }
-                return recipe
-            }
-            let loaded = RestoredRoll(frames: roll.frames, recipes: recipes)
-            if let revision = loaded.localChoicesEditRevision, kept.map({ revision > $0.editRevision }) ?? true,
-               let stockID = loaded.stockID, let controls = loaded.controls {
-                let look = RollLook(stockID: stockID, stockDisplayName: loaded.stockDisplayName, controls: controls)
-                _ = writeRollLook(look, adopting: revision)
-                return
-            }
-        }
         guard kept == nil, let id = restored.stockID else { return }
         applyRollStock(id, displayName: restored.stockDisplayName)
+    }
+
+    /// Returns the fields whose first edit still undoes to the opening's look.
+    func recordRollLookEdit(_ fields: RollLook.Fields, undoing: Bool = false) -> RollLook.Fields {
+        guard isRestoringManual, let edited = openingRollLook?.edited else { return [] }
+        openingRollLook?.edited = undoing ? edited.subtracting(fields) : edited.union(fields)
+        return fields.subtracting(edited)
+    }
+
+    private func finishRollLookRestore() {
+        guard let opening = openingRollLook else { return }
+        openingRollLook = nil
+        guard opening.generation == manualGeneration, let roll, !manualRecipes.isEmpty else { return }
+        let recipes = roll.frames.map { frame -> Recipe? in
+            // A fresh RAW can lack a cached digest. The writer verified its recipe, but a RAW
+            // replaced since the opening scan cannot supply the durable choices.
+            guard let recipe = manualRecipes[frame.url], recipe.raw.sha256 != nil,
+                  let stamp = opening.sources[frame.url], SourceStamp.of(frame.url) == stamp else { return nil }
+            return recipe
+        }
+        let restored = RestoredRoll(frames: roll.frames, recipes: recipes)
+        guard let revision = restored.localChoicesEditRevision, opening.saved.map({ revision > $0.editRevision }) ?? true,
+              let stockID = restored.stockID, let controls = restored.controls else { return }
+        var look = RollLook(stockID: stockID, stockDisplayName: restored.stockDisplayName, controls: controls)
+        rollLookUndoBase = look
+        look.take(opening.edited, from: rollLook)
+        _ = writeRollLook(look, adopting: opening.edited.isEmpty ? revision : max(editRevision, revision))
     }
 
     private func applyRollStock(_ id: String, displayName: String?) {
@@ -829,7 +845,7 @@ final class RollModel {
         pendingRollLook = SavedRollLook(look: look, editRevision: revision)
         let result = retryPendingRollLook()
         applyRollLook(look)
-        settingsChanged()
+        if recipeRevision == nil { settingsChanged() } else { autoControlsChanged() }
         return result
     }
 
@@ -1603,8 +1619,8 @@ final class RollModel {
                          flags: (FlagStore.Stored, [URL: FlagRecord.Entry]), sources: [URL: SourceStamp], seen: [URL: SourceStamp],
                          accessed: URL?) {
         opening = nil
-        for edit in deferredLookEdits { edit.removeUndo() }
-        deferredLookEdits.removeAll()
+        openingRollLook = nil
+        rollLookUndoBase = nil
         clearManualSession()
         // Each start is matched by one stop, also when the same folder opens again.
         accessedFolder?.stopAccessingSecurityScopedResource()
@@ -1619,6 +1635,7 @@ final class RollModel {
         isMissingStockNoticeDismissed = false
         rollLookFile = lookFile
         savedRollLook = savedLook
+        openingRollLook = OpeningRollLook(saved: savedLook, sources: seen, generation: manualGeneration)
         pendingRollLook = nil
         rollLookChangeCount = 0
         if let savedLook {

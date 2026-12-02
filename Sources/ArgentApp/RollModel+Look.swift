@@ -6,6 +6,36 @@ struct RollLook: Codable, Equatable, Sendable {
     var stockID: String?
     var stockDisplayName: String?
     var controls: RollControls
+
+    struct Fields: OptionSet, Sendable {
+        let rawValue: UInt8
+        static let stock = Self(rawValue: 1 << 0)
+        static let ratedAt = Self(rawValue: 1 << 1)
+        static let labBalance = Self(rawValue: 1 << 2)
+        static let monochromeFilter = Self(rawValue: 1 << 3)
+        static let paperGrade = Self(rawValue: 1 << 4)
+    }
+
+    func changedFields(from before: Self) -> Fields {
+        var fields: Fields = []
+        if stockID != before.stockID || stockDisplayName != before.stockDisplayName { fields.insert(.stock) }
+        if controls.ratedAt != before.controls.ratedAt { fields.insert(.ratedAt) }
+        if controls.labBalance != before.controls.labBalance { fields.insert(.labBalance) }
+        if controls.monochromeFilter != before.controls.monochromeFilter { fields.insert(.monochromeFilter) }
+        if controls.paperGrade != before.controls.paperGrade { fields.insert(.paperGrade) }
+        return fields
+    }
+
+    mutating func take(_ fields: Fields, from look: Self) {
+        if fields.contains(.stock) {
+            stockID = look.stockID
+            stockDisplayName = look.stockDisplayName
+        }
+        if fields.contains(.ratedAt) { controls.ratedAt = look.controls.ratedAt }
+        if fields.contains(.labBalance) { controls.labBalance = look.controls.labBalance }
+        if fields.contains(.monochromeFilter) { controls.monochromeFilter = look.controls.monochromeFilter }
+        if fields.contains(.paperGrade) { controls.paperGrade = look.controls.paperGrade }
+    }
 }
 
 struct SavedRollLook: Codable, Sendable {
@@ -61,76 +91,6 @@ struct RollLookSaveError: LocalizedError {
     var errorDescription: String? { "Could not save the roll's look: \(reason)" }
 }
 
-/// One undo entry can exist before its starting values have been restored.
-@MainActor
-final class DeferredLookEdit {
-    enum Phase { case finishRestore, undo, redo }
-    typealias Replay = @MainActor (RollModel, Phase) -> Bool
-    private var prepare: (@MainActor (RollModel) -> Replay?)?
-    private var replay: Replay?
-    private var wantsChange = true
-    private let actionName: String
-    private weak var undo: UndoManager?
-
-    init(_ actionName: String, undo: UndoManager?, prepare: @escaping @MainActor (RollModel) -> Replay?) {
-        self.actionName = actionName
-        self.undo = undo
-        self.prepare = prepare
-    }
-
-    func resolve(in model: RollModel, phase: Phase = .finishRestore) {
-        // An edit undone while waiting takes its starting values when it is redone.
-        guard wantsChange, let prepare else { return }
-        self.prepare = nil
-        replay = prepare(model)
-        if let replay {
-            _ = replay(model, phase)
-        } else if phase == .finishRestore {
-            removeUndo()
-        }
-    }
-
-    func removeUndo() { undo?.removeAllActions(withTarget: self) }
-
-    func register(in model: RollModel) {
-        guard let undo, undo.isUndoRegistrationEnabled else { return }
-        undo.registerLookAction(named: actionName) {
-            undo.registerUndo(withTarget: self) { [weak model] edit in
-                MainActor.assumeIsolated {
-                    guard let model, !model.isScanning, model.frameMove == nil else { return }
-                    let wantsChange = !edit.wantsChange
-                    if let replay = edit.replay, !replay(model, wantsChange ? .redo : .undo) { return }
-                    edit.wantsChange = wantsChange
-                    if wantsChange && !model.isRestoringManual && edit.replay == nil {
-                        edit.resolve(in: model, phase: .redo)
-                        guard edit.replay != nil else { return }
-                    }
-                    edit.register(in: model)
-                }
-            }
-        }
-    }
-}
-
-@MainActor
-private extension UndoManager {
-    func registerLookAction(named actionName: String, _ register: () -> Void) {
-        let inUndoOrRedo = isUndoing || isRedoing
-        let byEvent = groupsByEvent
-        let needsGroup = groupingLevel == 0 && !inUndoOrRedo
-        if needsGroup {
-            groupsByEvent = false
-            beginUndoGrouping()
-        }
-        register()
-        if !inUndoOrRedo { setActionName(actionName) }
-        if needsGroup {
-            endUndoGrouping()
-            groupsByEvent = byEvent
-        }
-    }
-}
-
 extension RollModel {
     var rollLook: RollLook {
         let stock = currentStock
@@ -142,7 +102,7 @@ extension RollModel {
     @discardableResult
     func setRollLook(for folder: URL, stockID: String? = nil, controls: RollControls? = nil,
                      actionName: String = "Roll Look") throws -> RollLookResult {
-        guard !isRestoringManual, canChangeRollLook(for: folder) else { throw RollLookError.rollChanged }
+        guard canChangeRollLook(for: folder) else { throw RollLookError.rollChanged }
         let before = rollLook
         var after = before
         if let stockID {
@@ -153,31 +113,28 @@ extension RollModel {
             after.stockDisplayName = stock.displayName
         }
         if let controls { after.controls = controls }
-        guard before != after else {
+        let fields = after.changedFields(from: before)
+        guard !fields.isEmpty else {
             _ = retryPendingRollLook()
             return .unchanged
         }
+        let openingFields = recordRollLookEdit(fields)
         let result = writeRollLook(after)
         let generation = manualGeneration
-        registerLookUndo(actionName, before: before, after: after) { model, look in
+        registerLookUndo(actionName, before: (look: before, undo: true), after: (look: after, undo: false)) { model, entry in
             guard model.manualGeneration == generation, model.canChangeRollLook(for: folder) else { return false }
-            _ = model.writeRollLook(look)
+            _ = model.recordRollLookEdit(openingFields, undoing: entry.undo)
+            var values = entry.look
+            if entry.undo, let base = model.rollLookUndoBase { values.take(openingFields, from: base) }
+            var look = model.rollLook
+            look.take(fields, from: values)
+            if look != model.rollLook { _ = model.writeRollLook(look) }
             return true
         }
         return result
     }
 
-    func selectRollStock(_ id: String, displayName: String, for folder: URL) {
-        guard canChangeRollLook(for: folder) else { return }
-        if holdRollLookEdit("Stock", for: folder, changing: { look in
-            look.stockID = id
-            look.stockDisplayName = displayName
-        }) { return }
-        _ = try? setRollLook(for: folder, stockID: id, actionName: "Stock")
-    }
-
     func setRollControlsFromUI(_ value: RollControls, for folder: URL) {
-        guard canChangeRollLook(for: folder) else { return }
         let before = controls
         let fields = [
             (value.ratedAt != before.ratedAt, "Rated at"),
@@ -186,45 +143,7 @@ extension RollModel {
             (value.paperGrade != before.paperGrade, "Paper grade"),
         ].filter(\.0)
         let actionName = fields.count == 1 ? fields[0].1 : "Roll Look"
-        if fields.isEmpty == false, holdRollLookEdit(actionName, for: folder, changing: { look in
-            if before.ratedAt != value.ratedAt { look.controls.ratedAt = value.ratedAt }
-            if before.labBalance != value.labBalance { look.controls.labBalance = value.labBalance }
-            if before.monochromeFilter != value.monochromeFilter { look.controls.monochromeFilter = value.monochromeFilter }
-            if before.paperGrade != value.paperGrade { look.controls.paperGrade = value.paperGrade }
-        }) { return }
         _ = try? setRollLook(for: folder, controls: value, actionName: actionName)
-    }
-
-    private func holdRollLookEdit(_ actionName: String, for folder: URL,
-                                  changing: @escaping @MainActor (inout RollLook) -> Void) -> Bool {
-        holdLookEdit(actionName, values: { model in
-            let before = model.rollLook
-            var after = before
-            changing(&after)
-            return (before, after)
-        }) { model, look, _ in
-            guard model.roll?.folder == folder, model.frameMove == nil else { return false }
-            _ = model.writeRollLook(look)
-            return true
-        }
-    }
-
-    private func holdLookEdit<Value: Equatable & Sendable>(_ actionName: String,
-                                                values: @escaping @MainActor (RollModel) -> (Value, Value)?,
-                                                apply: @escaping @MainActor (RollModel, Value, DeferredLookEdit.Phase) -> Bool) -> Bool {
-        guard isRestoringManual else { return false }
-        let generation = manualGeneration
-        let edit = DeferredLookEdit(actionName, undo: manualUndoManager) { model in
-            guard model.manualGeneration == generation,
-                  let (before, after) = values(model), before != after else { return nil }
-            return { model, phase in
-                guard model.manualGeneration == generation else { return false }
-                return apply(model, phase == .undo ? before : after, phase)
-            }
-        }
-        deferredLookEdits.append(edit)
-        edit.register(in: self)
-        return true
     }
 
     @discardableResult
@@ -241,44 +160,26 @@ extension RollModel {
                                                    actionName: String) -> Bool {
         if let roll, !roll.frames.contains(where: { $0.url == frame.url }) { return false }
         let url = frame.url, generation = manualGeneration
-        if holdLookEdit(actionName, values: { model in (model.frameControls(frame)[keyPath: field], value) },
-                        apply: { model, value, phase in
-            model.replayFrameLook(value, at: field, url: url, finishingRestore: phase == .finishRestore)
-        }) {
-            return true
-        }
         var own = frameControls(frame)
         let before = own[keyPath: field]
         guard before != value else { return false }
         own[keyPath: field] = value
         setRestoredFrameControls(own, url: url)
         registerLookUndo(actionName, before: before, after: value) { model, value in
-            guard model.manualGeneration == generation else { return false }
-            return model.replayFrameLook(value, at: field, url: url)
+            guard model.manualGeneration == generation, model.frameMove == nil, !model.isScanning,
+                  let frame = model.roll?.frames.first(where: { $0.url == url }) else { return false }
+            if model.halationAdjusting == .frame(url), field == \FrameControls.halation || field == \FrameControls.self {
+                model.suspendHalationAdjusting(writing: false)
+            }
+            var own = model.frameControls(frame)
+            own[keyPath: field] = value
+            model.setRestoredFrameControls(own, url: url)
+            return true
         }
-        return true
-    }
-
-    private func replayFrameLook<Value>(_ value: Value, at field: WritableKeyPath<FrameControls, Value>,
-                                        url: URL, finishingRestore: Bool = false) -> Bool {
-        guard frameMove == nil, finishingRestore || !isScanning,
-              let frame = roll?.frames.first(where: { $0.url == url }) else { return false }
-        if !finishingRestore, halationAdjusting == .frame(url), field == \FrameControls.halation || field == \FrameControls.self {
-            suspendHalationAdjusting(writing: false)
-        }
-        var own = frameControls(frame)
-        own[keyPath: field] = value
-        setRestoredFrameControls(own, url: url)
-        if isScanning, manualLoaded.contains(url) { saveManualFrame(frame) }
         return true
     }
 
     func setRollHalation(_ value: Int) {
-        if holdLookEdit("Halation", values: { model in (model.output.halation, value) }, apply: { model, value, phase in
-            if phase != .finishRestore, model.halationAdjusting == .roll { model.suspendHalationAdjusting(writing: false) }
-            model.output.halation = value
-            return true
-        }) { return }
         let before = output.halation
         guard before != value else { return }
         output.halation = value
@@ -295,15 +196,25 @@ extension RollModel {
                                                     restoring: Bool = false,
                                                     apply: @escaping @MainActor @Sendable (RollModel, Value) -> Bool) {
         guard let undo = manualUndoManager, undo.isUndoRegistrationEnabled else { return }
-        guard restoring || !(undo.isUndoing || undo.isRedoing) else { return }
-        undo.registerLookAction(named: actionName) {
-            undo.registerUndo(withTarget: self) { target in
-                MainActor.assumeIsolated {
-                    if apply(target, before) {
-                        target.registerLookUndo(actionName, before: after, after: before, restoring: true, apply: apply)
-                    }
+        let inUndoOrRedo = undo.isUndoing || undo.isRedoing
+        guard restoring || !inUndoOrRedo else { return }
+        let byEvent = undo.groupsByEvent
+        let needsGroup = undo.groupingLevel == 0 && !inUndoOrRedo
+        if needsGroup {
+            undo.groupsByEvent = false
+            undo.beginUndoGrouping()
+        }
+        undo.registerUndo(withTarget: self) { target in
+            MainActor.assumeIsolated {
+                if apply(target, before) {
+                    target.registerLookUndo(actionName, before: after, after: before, restoring: true, apply: apply)
                 }
             }
+        }
+        if !inUndoOrRedo { undo.setActionName(actionName) }
+        if needsGroup {
+            undo.endUndoGrouping()
+            undo.groupsByEvent = byEvent
         }
     }
 }
