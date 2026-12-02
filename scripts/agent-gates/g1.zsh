@@ -117,7 +117,7 @@ def inspect(era, label, arguments):
     run = subprocess.run(command, text=True, capture_output=True, timeout=45)
     logfile.write_text(run.stdout + ("\n[stderr]\n" + run.stderr if run.stderr else ""))
     run.check_returncode()
-    return json.loads(run.stdout)
+    return json.loads(run.stdout)["result"]
 
 for era, revision in (("modern", versions[0]), ("legacy", versions[1])):
     listing = inspect(era, "list", ["--method", "tools/list"])
