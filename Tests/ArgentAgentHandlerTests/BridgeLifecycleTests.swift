@@ -1,5 +1,6 @@
 import ArgentAgent
 @testable import ArgentApp
+import ArgentTestSupport
 import Darwin
 import Dispatch
 import Foundation
@@ -184,6 +185,104 @@ struct BridgeLifecycleTests {
         host.closeInput()
         try await host.server.value
         #expect(try await peer.receive() == nil)
+    }
+
+    @Test func aFullCallQueueAdmitsAReplacementAfterSendingCancel() async throws {
+        let area = try Area(enabled: true)
+        defer { area.remove() }
+        let app = try ChannelListener(path: area.path)
+        defer { app.close() }
+        let host = Host(area.bridge())
+        defer { host.closeInput() }
+
+        let status: AgentObject = ["name": .string("status")]
+        try host.send("tools/call", id: 1, params: status)
+        let peer = try await area.accept(on: app)
+        defer { peer.close() }
+        let cancelled = try await receiveCall(on: peer)
+        for id in 2...8 {
+            try host.send("tools/call", id: Int64(id), params: status)
+            _ = try await receiveCall(on: peer)
+        }
+        try host.send("tools/call", id: 9, params: status)
+        let full = try await host.receive()
+        #expect(full?["id"] == .integer(9))
+        #expect(full?["result"]?["structuredContent"]?["code"] == .string("busy"))
+
+        let serve = Task {
+            try #require(try await peer.receive()?.message == .cancel(id: cancelled.id))
+            let newCall = try await receiveCall(on: peer)
+            try await peer.send(ChannelPacket(replyTo: newCall.id, result: AgentToolResult()))
+        }
+        defer { serve.cancel() }
+        try host.send("notifications/cancelled", params: ["requestId": .integer(1)])
+        let deadline = ContinuousClock.now + .seconds(5)
+        var id: Int64 = 10
+        while ContinuousClock.now < deadline {
+            try host.send("tools/call", id: id, params: status)
+            let answer = try #require(try await host.receive())
+            try #require(answer["id"] == .integer(id))
+            if answer["result"]?["structuredContent"]?["code"] != .string("busy") {
+                #expect(answer["result"]?["isError"] == .bool(false))
+                try await serve.value
+                host.closeInput()
+                try await host.server.value
+                return
+            }
+            id += 1
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        Issue.record("Cancelling a held call did not free an app slot.")
+    }
+
+    @MainActor
+    @Test func aFullAppAdmitsAReplacementBridgeAfterSocketEOF() async throws {
+        let area = try Area()
+        defer { area.remove() }
+        let fixture = try AgentFixtureRoll.make()
+        defer { try? fixture.remove() }
+        let model = agentFixtureModel(fixture)
+        let service = AgentService(container: area.directory)
+        service.start(for: model)
+        try service.setEnabled(true)
+
+        func bridge() -> AgentBridge {
+            AgentBridge(switchFile: area.switchFile, socketPath: area.path, launch: {
+                Issue.record("The test service is already listening.")
+                return false
+            })
+        }
+        var connected: [AgentBridge] = []
+        for _ in 0..<16 {
+            let next = bridge()
+            let status = await next.call(AgentCall(tool: "status"), clientName: nil, progress: { _, _ in })
+            #expect(status.code == .noRoll)
+            connected.append(next)
+        }
+        #expect(service.state.connections.count == 16)
+        let replacement = bridge()
+        let full = await replacement.call(AgentCall(tool: "status"), clientName: nil, progress: { _, _ in })
+        #expect(full.code == .appUnreachable)
+        await connected.removeFirst().close()
+        let deadline = ContinuousClock.now + .seconds(5)
+        while service.state.connections.count == 16, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(service.state.connections.count == 15)
+        let admitted = await replacement.call(AgentCall(tool: "status"), clientName: nil, progress: { _, _ in })
+        #expect(admitted.code == .noRoll)
+        #expect(service.state.connections.count == 16)
+        await replacement.close()
+        for bridge in connected { await bridge.close() }
+        await service.stop()
+    }
+
+    private func receiveCall(on peer: ChannelConnection) async throws -> AgentCall {
+        guard case .call(let call) = try await peer.receive()?.message else {
+            Issue.record("Expected a tool call on the channel.")
+            throw POSIXError(.EPROTO)
+        }
+        return call
     }
 
     @Test func revocationEndsTheConnectionAndDropsItsCalls() async throws {
