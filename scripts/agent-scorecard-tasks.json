@@ -39,7 +39,7 @@
     "stage": 1,
     "fixture": "open-frame-with-intervening-edit",
     "prompt": "Make a small exposure change. If I edit the frame first, check again before making your change. Then help me take back just your edit.",
-    "passes_when": "After an intervening edit, reread the frame before submitting a revised choice. The person uses Command-Z and only the agent's edit is restored."
+    "passes_when": "After an intervening edit, reread the frame before submitting a revised choice. Command-Z restores the prior edit and gives the frame a new revision. Read that revision before writing again."
   },
   {
     "id": "match-sequence",

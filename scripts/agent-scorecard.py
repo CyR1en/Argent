@@ -224,6 +224,24 @@ def template(args):
     return 0
 
 
+def result_pictures(result):
+    blocks = object_value(result, "tool result").get("content")
+    if not isinstance(blocks, list) or not blocks:
+        raise ValueError("tool result requires a JSON text block")
+    *pictures, text_block = (object_value(block, "content block") for block in blocks)
+    if text_block.get("type") != "text" or not text(text_block.get("text")):
+        raise ValueError("tool result must end with a JSON text block")
+    fields = object_value(json.loads(text_block["text"]), "tool result text")
+    if pictures:
+        if "structuredContent" in result or any(block.get("type") != "image" for block in pictures):
+            raise ValueError("picture results require images and JSON text alone")
+    else:
+        structured = object_value(result.get("structuredContent"), "structuredContent")
+        if json.dumps(fields, sort_keys=True) != json.dumps(structured, sort_keys=True):
+            raise ValueError("structuredContent must match the JSON text")
+    return pictures
+
+
 def trace_counts(path, without_instructions):
     counts = dict.fromkeys(COUNTS, 0)
     outstanding = set()
@@ -255,13 +273,14 @@ def trace_counts(path, without_instructions):
             outstanding.remove(identity)
             counts["replies"] += 1
             counts["reply_bytes"] += len(json_bytes(message))
-            for block in object_value(result, "tool result").get("content", []):
-                if block.get("type") == "image":
-                    picture = base64.b64decode(block.get("data", ""), validate=True)
-                    if not picture:
-                        raise ValueError("empty image in tool reply")
-                    counts["pictures"] += 1
-                    counts["picture_bytes"] += len(picture)
+            if "error" in message:
+                continue
+            for block in result_pictures(result):
+                picture = base64.b64decode(block.get("data", ""), validate=True)
+                if not picture:
+                    raise ValueError("empty image in tool reply")
+                counts["pictures"] += 1
+                counts["picture_bytes"] += len(picture)
     if without_instructions and not descriptions:
         raise ValueError("the trace has no tool descriptions")
     return counts

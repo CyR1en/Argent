@@ -79,7 +79,7 @@ scripts/agent-scorecard.py run --output "$EVIDENCE/fixture-$HOST.json" --driver 
 
 The driver receives one JSON line on stdin. `task` contains the fixture ID, prompt, and `passes_when` text. `stage` selects the tools. `trace` gives the path where the driver writes the host's MCP transcript. Use the request and reply format from `agent-gates/host-standins/trace_bridge.py`. Each line has `direction` (`request` or `reply`) and `message` (the MCP object). Send the prompt to the host, check the result against `passes_when`, and print one JSON object on stdout with `status` and a short `note` describing what you observed. Send diagnostics to stderr. A driver may report `pass`, `fail`, `timeout`, or `skipped`.
 
-The table counts `tools/call` requests, matched replies, and image blocks. Request and reply bytes are the compact UTF-8 sizes of those MCP messages, without line separators. The JSON scorecard also records decoded image bytes and elapsed seconds. Capture model-side counts in G7, where host transformations and duplicated text are visible.
+The table counts `tools/call` requests, matched replies, and image blocks. Request and reply bytes are the compact UTF-8 sizes of those MCP messages, without line separators. The JSON scorecard also records decoded image bytes and elapsed seconds. The scorer checks that picture replies carry images and JSON text and that both JSON copies of other replies match. Capture model-side counts in G7, where host transformations and duplicated text are visible.
 
 Repeat task one using tool descriptions alone. Use a separate output path for the comparison. `--replace` allows deliberate replacement of an existing scorecard.
 
