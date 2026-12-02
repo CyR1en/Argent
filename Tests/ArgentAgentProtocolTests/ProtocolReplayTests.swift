@@ -285,6 +285,9 @@ private actor ReplayBackend: AgentBackend {
                                          "mode": ToolField(ToolSchema(["enum": .array([
                                              "read", "before", "after", "progress", "picture", "bulk", "large", "outdated",
                                          ].map(AgentValue.string))]), stage: .one),
+                                         "items": ToolField(ToolSchema([
+                                             "type": .string("array"), "minItems": .integer(1), "maxItems": .integer(2),
+                                         ], subschemas: ["items": ToolSchema(["type": .string("integer")])]), stage: .one),
                                          "value": ToolField(ToolSchema(["type": .string("integer"),
                                                                         "minimum": .integer(0), "maximum": .integer(3)]),
                                                             stage: .one),
