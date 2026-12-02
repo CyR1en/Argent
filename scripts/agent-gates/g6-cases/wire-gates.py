@@ -237,6 +237,8 @@ def check_tool_error(fields):
     require(type(code) is str and code in TOOL_ERRORS, "tool error has unknown code")
     require(fields.keys() <= text_fields | {"code", "reference", "job_id", "limit"}, "unexpected field in tool error")
     require(all(type(fields[key]) is str for key in text_fields & fields.keys()), "tool error text must be a string")
+    if code == "internal_error":
+        require(fields.keys() == {"code", "next"} and fields["next"].strip(), "invalid internal error guidance")
     if "limit" in fields:
         require(finite_number(fields["limit"]) and fields["limit"] >= 0, "invalid tool error limit")
     if "job_id" in fields:
@@ -301,7 +303,9 @@ def check_jpeg(image, forbidden, evidence):
 
 FORBIDDEN_KEYS = {"gps", "exif", "iptc", "xmp", "path", "folder", "source_path", "capture_time",
                   "capture_date", "camera_serial", "lens_serial", "camera_name", "lens_name", "recipe"}
-ABSOLUTE_PATH = re.compile(r"""file://|(?:(?<![\w./:-])/+|(?<=:)/)[^\s/'"\\]""", re.IGNORECASE)
+ABSOLUTE_PATH = re.compile(r"""file://|(?<![\w./:-])/+[^\s/'"\\]""", re.IGNORECASE)
+COLON_PATH = re.compile(r"""(?<=:)/[^\s/'"\\]""")
+HTTP_URL = re.compile(r"""(?<![\w+.-])https?://[^\s<>'"\\]+""", re.IGNORECASE)
 
 
 def scan_result(value, forbidden):
@@ -314,7 +318,8 @@ def scan_result(value, forbidden):
             scan_result(item, forbidden)
     elif isinstance(value, str):
         require(not any(marker in value for marker in forbidden), "fixture marker in reply or log")
-        require(ABSOLUTE_PATH.search(value) is None, "filesystem path in reply or log")
+        require(ABSOLUTE_PATH.search(value) is None and COLON_PATH.search(HTTP_URL.sub(" ", value)) is None,
+                "filesystem path in reply or log")
 
 
 def scan_wire_reply(reply, forbidden):
