@@ -45,12 +45,16 @@ struct AgentPasteResetTests {
         let source = fixture.frames[0], target = fixture.frames[1]
         _ = try await fixture.adjust([fixture.reference(source)], ["light": .object(["exposure": .number(0.5)])])
         try await fixture.openInspector(on: target)
+        fixture.manager.beginUndoGrouping()
+        #expect(fixture.model.setManualAdjustments(try ManualAdjustments(exposureEV: 0.25), for: target))
+        fixture.manager.endUndoGrouping()
         fixture.model.isComparingAuto = true
         let result = try await fixture.paste(self.source(source, in: fixture), to: [target])
         #expect(try fixture.pasteResetOutcomes(result, "paste_adjustments").first?["outcome"] == .string("applied"))
         #expect(fixture.model.isComparingAuto && fixture.model.shownFrame == target)
         fixture.manager.undo()
         #expect(fixture.model.isComparingAuto && fixture.model.shownFrame == target)
+        #expect(fixture.model.manualAdjustments(for: target).exposureEV == 0.25)
     }
 
     @Test func savedPresetPartsApplyToSixFramesInOneUndoStep() async throws {
