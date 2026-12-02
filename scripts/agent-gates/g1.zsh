@@ -102,7 +102,9 @@ digest = hashlib.sha256(sample).hexdigest()
 (evidence / "fixture.jpg").write_bytes(sample)
 
 config = evidence / "inspector" / "server.json"
-config.write_text(json.dumps({"mcpServers": {"argent-fixture": {"command": fixture, "args": []}}}))
+config.write_text(json.dumps({"mcpServers": {"argent-fixture": {
+    "command": fixture, "args": [], "env": {"ARGENT_AGENT_STAGE": str(stage)},
+}}}))
 client_config = evidence / "inspector" / "client.json"
 client_config.write_text("{}\n")
 cli = [*inspector, "--cli"]
