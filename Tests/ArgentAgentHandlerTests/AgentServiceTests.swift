@@ -50,6 +50,7 @@ struct AgentServiceTests {
         defer { try? fixture.remove() }
         let model = agentFixtureModel(fixture)
         await model.open(fixture.roll)
+        await model.manualRestoreTask?.value
         let container = try agentTestContainer()
         defer { try? FileManager.default.removeItem(at: container) }
         let service = AgentService(container: container)
