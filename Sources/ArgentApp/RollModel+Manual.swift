@@ -25,6 +25,27 @@ struct PasteUndoState: Equatable {
     var own: FrameControls?
 }
 
+struct ManualEditRevision {
+    struct Contents: Equatable {
+        let edit: ManualUndoState
+        let own: FrameControls
+        let stockID: String?
+        let renderedStockID: String?
+        let stockDigest: String?
+        let controls: RollControls
+        let grain: OutputSettings.Grain
+        let halation: Int
+    }
+
+    let count: UInt64
+    let contents: Contents
+}
+
+enum ManualSaveOutcome: Sendable {
+    case saved(published: Bool)
+    case failed
+}
+
 /// A frame's save that failed, and the edit revision it was saving.
 struct ManualSaveFailure: Equatable {
     let revision: UInt64
@@ -207,6 +228,12 @@ extension RollModel {
         }
         if values == current { return true }
         if standalone { beginManualGesture(for: frame) }
+        writeManualAdjustments(values, for: frame)
+        if standalone { endManualGesture(for: frame) }
+        return true
+    }
+
+    private func writeManualAdjustments(_ values: ManualAdjustments, for frame: Frame) {
         if var edit = manualEdits[frame.url] {
             edit.adjustments = values
             manualEdits[frame.url] = edit
@@ -218,8 +245,6 @@ extension RollModel {
             manualEdits[frame.url] = ManualEdit(adjustments: values, baseline: baseline)
         }
         if developPhase == .done { developPhase = .idle }
-        if standalone { endManualGesture(for: frame) }
-        return true
     }
 
     /// Ends the frame's gesture as one undo step called `actionName`. An edit from Auto left with no
@@ -231,8 +256,7 @@ extension RollModel {
         guard let before = manualGestures.removeValue(forKey: frame.url) else { return }
         // A removal whose patch arrived during the gesture enters the edit after it, as a step of its own.
         defer { removalRuns.gestureEnded(on: frame.url) }
-        if manualEdits[frame.url]?.isEmpty == true { manualEdits[frame.url] = nil }
-        smartMasksChanged(for: frame)
+        finishManualEdit(for: frame)
         if frame.url == shownFrame?.url {
             let kept = MaskEditor.kept(maskEditor.selection, in: masks(for: frame))
             if kept != maskEditor.selection { maskEditor.selection = kept }
@@ -240,6 +264,20 @@ extension RollModel {
         guard before != undoState(for: frame) else { return }
         registerManualUndo(before, for: frame, actionName: actionName)
         saveManualFrame(frame)
+    }
+
+    func commitAgentManualEdit(_ values: ManualAdjustments, for frame: Frame, actionName: String,
+                               onSave: @escaping (ManualSaveOutcome) -> Void) {
+        let before = undoState(for: frame)
+        writeManualAdjustments(values, for: frame)
+        finishManualEdit(for: frame)
+        registerManualUndo(before, for: frame, actionName: actionName, reveal: false)
+        saveManualFrame(frame, onSave: onSave)
+    }
+
+    private func finishManualEdit(for frame: Frame) {
+        if manualEdits[frame.url]?.isEmpty == true { manualEdits[frame.url] = nil }
+        smartMasksChanged(for: frame)
     }
 
     /// Abandons the frame's gesture: back to how it began, with no undo step and nothing to save. A smart selection that arrived
@@ -453,19 +491,26 @@ extension RollModel {
     }
 
     /// Registers the step back to `state`, named `actionName`; its Redo keeps the name.
-    private func registerManualUndo(_ state: ManualUndoState, for frame: Frame, actionName: String = "Adjust Frame") {
+    private func registerManualUndo(_ state: ManualUndoState, for frame: Frame,
+                                    actionName: String = "Adjust Frame", reveal: Bool = true) {
         // A step that brings a smart mask back brings its seed's name back: the sweep keeps that seed while the step exists. A
         // removal's patch likewise: Try Again leaves the patch it replaced for its Undo to return to.
         undoSeeds.formUnion([state.edit, state.held].compactMap { $0 }.flatMap(\.adjustments.masks.rasters).map(\.id))
         undoPatches.formUnion([state.edit, state.held].compactMap { $0 }.flatMap(\.adjustments.removals).map(\.patch.id))
         manualUndoManager?.registerUndo(withTarget: self) { target in
-            MainActor.assumeIsolated { target.restoreManualUndo(state, for: frame, actionName: actionName) }
+            MainActor.assumeIsolated {
+                target.restoreManualUndo(state, for: frame, actionName: actionName, reveal: reveal)
+            }
         }
         manualUndoManager?.setActionName(actionName)
     }
 
-    private func restoreManualUndo(_ state: ManualUndoState, for frame: Frame, actionName: String) {
+    private func restoreManualUndo(_ state: ManualUndoState, for frame: Frame, actionName: String, reveal: Bool) {
         guard frameMove == nil, let current = roll?.frames.first(where: { $0.url == frame.url }) else { return }
+        if !reveal {
+            restoreAgentManualUndo(state, for: current, actionName: actionName)
+            return
+        }
         // A gradient moving under the pointer is let go first: the undo cannot sit inside its gesture. A Light drag still held is taken
         // back with the step, unwritten, and goes on from what the undo leaves; the undo opens this frame, so a drag on another is
         // left behind too.
@@ -479,6 +524,27 @@ extension RollModel {
         isComparingAuto = false
         reconcileMaskSelection(from: masksBefore, for: current)
         saveManualFrame(current)
+        if developPhase == .done { developPhase = .idle }
+    }
+
+    private func restoreAgentManualUndo(_ state: ManualUndoState, for frame: Frame, actionName: String) {
+        let gesture = manualGestures[frame.url]
+        let lightHeld = lightAdjusting == frame.url
+        let live = printedLight.flatMap { $0.frame == frame.url ? $0.values : nil } ?? manualAdjustments(for: frame)
+        registerManualUndo(gesture ?? undoState(for: frame), for: frame, actionName: actionName, reveal: false)
+        if lightHeld { takePrintedLight(for: frame, writing: false) }
+        _ = putBack(state, for: frame)
+        if gesture != nil { manualGestures[frame.url] = undoState(for: frame) }
+        saveManualFrame(frame)
+        if lightHeld, let gesture {
+            // A held slider carries its unsaved values onto the restored edit, including when the
+            // step released an Auto pin. Saving above keeps this drag out of the undo's recipe.
+            let start = gesture.edit?.adjustments ?? .identity
+            beginLightAdjusting(for: frame)
+            for slider in ManualAdjustments.Slider.allCases where start.value(for: slider) != live.value(for: slider) {
+                moveLight(slider, to: live.value(for: slider), for: frame)
+            }
+        }
         if developPhase == .done { developPhase = .idle }
     }
 
@@ -555,8 +621,8 @@ extension RollModel {
 
     /// Saves a frame a paste or its Undo wrote, unless saving the roll's choices just did (`writeOverrides`).
     func savePasted(_ frame: Frame, choicesSaved: Bool) {
-        guard !(choicesSaved && savesWithChoices(frame.url)) else { return }
-        saveManualFrame(frame)
+        if choicesSaved && savesWithChoices(frame.url) { recordManualEditRevision(for: frame) }
+        else { saveManualFrame(frame) }
     }
 
     func holdManualForChangedSource(_ url: URL) {
@@ -569,6 +635,7 @@ extension RollModel {
         manualPreparationErrors[url] = nil
         visibleAutomatic[url] = nil
         manualRecipes[url] = nil
+        if let frame = roll?.frames.first(where: { $0.url == url }) { recordManualEditRevision(for: frame) }
     }
 
     /// A held edit is the frame's own again once its RAW is back as the bytes the edit was pinned
@@ -578,13 +645,17 @@ extension RollModel {
         manualEdits[url] = held
         heldManualEdits[url] = nil
         manualErrors[url] = nil
+        if let frame = roll?.frames.first(where: { $0.url == url }) { recordManualEditRevision(for: frame) }
     }
 
     func saveManualChoices() {
         guard !isScanning, manualRestoreTask == nil, let roll else { return }
         // Save roll choices through frames that already need a recipe. A first save on an
         // untouched copy of a missing raw can overwrite the missing raw's journal.
-        for frame in roll.frames where savesWithChoices(frame.url) { saveManualFrame(frame) }
+        for frame in roll.frames {
+            if savesWithChoices(frame.url) { saveManualFrame(frame) }
+            else { recordManualEditRevision(for: frame) }
+        }
     }
 
     /// Whether saving the roll's choices saves the frame: its recipe was read, and it has an edit, a held one, its own controls
@@ -595,10 +666,27 @@ extension RollModel {
             || overrides[url] != nil || manualSaveTasks[url] != nil)
     }
 
-    func saveManualFrame(_ frame: Frame) {
+    private func recordManualEditRevision(for frame: Frame) {
+        let url = frame.url
+        let own = frameControls(frame)
+        let contents = ManualEditRevision.Contents(
+            edit: manualGestures[url] ?? undoState(for: frame), own: own,
+            stockID: own.stock ?? missingRollStockID ?? currentStock?.id,
+            renderedStockID: stock(for: frame)?.id, stockDigest: stockDigests[safe: stockIndex(for: frame)],
+            controls: controls(for: frame), grain: grain(for: frame), halation: halation(for: frame))
+        let previous = manualEditRevisions[url]
+        guard previous?.contents != contents else { return }
+        manualEditRevisions[url] = ManualEditRevision(count: (previous?.count ?? 0) + 1, contents: contents)
+    }
+
+    func saveManualFrame(_ frame: Frame, onSave: ((ManualSaveOutcome) -> Void)? = nil) {
+        recordManualEditRevision(for: frame)
         // A frame whose files are on their way out of the roll was saved before they went (`RollModel+Frames`); a save
         // now would leave a recipe beside a raw that is no longer there. A raw removed outside the app also keeps its last save.
-        guard let stock = stock(for: frame), !movingFrames.contains(frame.url), !SourceStamp.isMissing(frame.url) else { return }
+        guard let stock = stock(for: frame), !movingFrames.contains(frame.url), !SourceStamp.isMissing(frame.url) else {
+            onSave?(.failed)
+            return
+        }
         editRevision &+= 1
         let lineage = manualRecipes[frame.url]?.editLineage ?? manualLineages[frame.url] ?? editLineage
         let revision = editRevision, generation = manualGeneration
@@ -611,6 +699,8 @@ extension RollModel {
         let preceding = manualSaveTasks[frame.url]
         manualSaveMessage = "Saving adjustments…"
         manualSaveTasks[frame.url] = Task {
+            var outcome = ManualSaveOutcome.failed
+            defer { onSave?(outcome) }
             if let preceding { await preceding.value }
             do {
                 let verified = try await Task.detached(priority: .utility) { try SourceDigests.shared.digest(of: frame.url) }.value
@@ -656,6 +746,13 @@ extension RollModel {
                 }
                 recipe.raw.sha256 = verified.sha256
                 let committed = try await RecipeWriter.shared.commit(recipe: recipe, for: frame, library: recipeLibrary, replacing: released)
+                if onSave != nil, committed.editRevision == revision {
+                    let sidecar = await Task.detached(priority: .utility) {
+                        try? Recipe.decodeStrict(Data(contentsOf: RecipeStore.besideRaw(frame.url)))
+                    }.value
+                    outcome = .saved(published: sidecar?.editRevision == revision
+                        && sidecar?.editLineage == committed.editLineage && sidecar?.raw.sha256 == verified.sha256)
+                }
                 guard generation == manualGeneration else { return }
                 if let release = releasedHeldEdits[frame.url], release.sha256 == verified.sha256, revision >= release.revision {
                     releasedHeldEdits[frame.url] = nil
@@ -780,7 +877,7 @@ extension RollModel {
         releasedHeldEdits = [:]
         manualPreparationErrors = [:]
         manualReadySources = [:]; visibleAutomatic = [:]; manualRecipes = [:]; manualLineages = [:]; manualLoaded = []
-        manualGestures = [:]; manualSaveTasks = [:]
+        manualGestures = [:]; manualSaveTasks = [:]; manualEditRevisions = [:]
         manualSaveMessage = nil; manualSaveFailed = false; manualSaveFailures = [:]; isComparingAuto = false; isAutoComparisonReady = false
         curveHistogram = nil; curveHistogramFrame = nil
         frameHistogram = nil; frameHistogramFrame = nil
@@ -794,7 +891,7 @@ extension RollModel {
     /// smart mask's selection still running for it. Its recipe beside its raw went with the raw, as it was last saved.
     func forgetManual(_ url: URL) {
         for key in smartMasks.runs.keys where key.frame == url { stopSelection(key) }
-        manualGestures[url] = nil; manualSaveTasks[url] = nil
+        manualGestures[url] = nil; manualSaveTasks[url] = nil; manualEditRevisions[url] = nil
         forgetRemovals(url)
         manualEdits[url] = nil; heldManualEdits[url] = nil; manualErrors[url] = nil; manualPreparationErrors[url] = nil
         releasedHeldEdits[url] = nil
@@ -847,6 +944,7 @@ extension RollModel {
                 films?.seedAnalysis(analysis, for: frame, source: source)
                 recordRestored(FrameMeasurement(analysis: analysis, source: source), for: frame)
             }
+            for frame in roll.frames { recordManualEditRevision(for: frame) }
             manualRestoreTask = nil
             isRestoringManual = false
             if manualChoicesChangedDuringRestore { saveManualChoices() }
@@ -862,6 +960,9 @@ extension RollModel {
     /// out of `manualLoaded`, so nothing saves over them, with an error that reading it again
     /// clears, from the inspector's Retry or before the next develop (`retryUnreadManualRecipes`).
     fileprivate func loadManualRecipe(for frame: Frame, generation: UUID) async -> ManualLoad {
+        defer {
+            if generation == manualGeneration, manualLoaded.contains(frame.url) { recordManualEditRevision(for: frame) }
+        }
         do {
             let recipe = try await RecipeWriter.shared.load(for: frame, library: recipeLibrary)
             // A held edit on the bytes it was pinned on is the frame's: its RAW was put back while the app
@@ -873,6 +974,8 @@ extension RollModel {
             guard generation == manualGeneration else { return .superseded }
             manualPreparationErrors[frame.url] = nil
             manualLoaded.insert(frame.url)
+            let verified = SourceDigests.shared.known(frame.url)
+            manualReadySources[frame.url] = verified
             guard let recipe else { return .loaded(nil) }
             manualRecipes[frame.url] = recipe
             manualEdits[frame.url] = recipe.manual
@@ -890,8 +993,7 @@ extension RollModel {
                     editLineage = RecipeWriter.rollLineage(lineage, of: frame)
                 }
             }
-            guard let verified = SourceDigests.shared.known(frame.url) else { return .loaded(nil) }
-            manualReadySources[frame.url] = verified
+            guard let verified else { return .loaded(nil) }
             return .loaded(RecipeStore.Checked(recipe: recipe, source: verified.source))
         } catch {
             guard !Task.isCancelled, generation == manualGeneration else { return .superseded }
