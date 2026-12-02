@@ -342,6 +342,7 @@ public final class RollDeveloper: @unchecked Sendable {
     /// boundaries.
     public func develop(_ jobs: [Job], to destination: URL, output: OutputSettings,
                         memoryTarget: Int? = nil,
+                        receiptFailed: (@Sendable (Int, URL) -> Void)? = nil,
                         progress: @escaping @Sendable (Int, Outcome) -> Void = { _, _ in }) async -> [Outcome] {
         let target = memoryTarget ?? self.memoryTarget
         let learnedTile = learnedDecodeTile(forMemoryTarget: target)
@@ -444,7 +445,8 @@ public final class RollDeveloper: @unchecked Sendable {
                 }
                 developOne(jobs[index], index: index, to: files[index], output: Self.output(output, for: jobs[index]), source: source,
                            outputSource: outputSources[index], learnedTile: learnedTile,
-                           pictures: pictures, gate: gate, stopped: { operation?.isCancelled ?? true }, finish: finish)
+                           pictures: pictures, gate: gate, stopped: { operation?.isCancelled ?? true },
+                           receiptFailed: receiptFailed, finish: finish)
             }
             operation.completionBlock = {
                 if !started.value {
@@ -561,6 +563,7 @@ public final class RollDeveloper: @unchecked Sendable {
     private func developOne(_ job: Job, index: Int, to file: URL, output: OutputSettings, source: SourceStamp, outputSource: SourceStamp?,
                             learnedTile: Int?,
                             pictures: DispatchSemaphore, gate: MemoryGate, stopped: () -> Bool,
+                            receiptFailed: (@Sendable (Int, URL) -> Void)?,
                             finish: @escaping @Sendable (Outcome) -> Void) {
         let observe = observeStage
         let recipe = job.recipe
@@ -791,6 +794,7 @@ public final class RollDeveloper: @unchecked Sendable {
                         _ = try await recipeWriter.mergeExport(recipe: receipt, for: job.frame, library: library)
                         finish(.developed(file))
                     } catch {
+                        receiptFailed?(index, file)
                         finish(.failed("\(job.frame.name): the image was written to \(file.path), but its recipe could not be saved: \(error.localizedDescription)"))
                     }
                 }
