@@ -196,6 +196,28 @@ struct AgentRollViewTests {
         fixture.release = nil
     }
 
+    @Test(.enabled(if: geteuid() != 0, "File permissions must restrict reads"))
+    func anUnreadableRawLeavesItsTileUnavailable() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.remove() }
+        let raw = fixture.frames[1].url
+        let unreadable = try fixture.reference(fixture.frames[1])
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: raw.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: raw.path) }
+        try #require(SourceStamp.of(raw) != nil && !FileManager.default.isReadableFile(atPath: raw.path))
+
+        let sheet = try await fixture.run("view_roll", ["page_size": .integer(2)])
+        let tiles = try photoMap(sheet, key: "tiles")
+        #expect(tiles.count == 2 && tiles[0]["picture"] == .string("edited"))
+        #expect(tiles[1]["issue"] == .string("source_unavailable") && tiles[1]["measurements"] == .null)
+        #expect(try AgentFrameReference(#require(tiles[1]["reference"])).frameID == unreadable.frameID)
+
+        let strict = try await fixture.run("compare_frames", [
+            "reference": unreadable.value, "mode": .string("starting_point"),
+        ])
+        #expect(strict.code == .sourceUnavailable && strict.pictures.isEmpty)
+    }
+
     @Test func waitsForEverySourceToSettleBeforeRenderingAPage() async throws {
         let fixture = try await Fixture()
         defer { fixture.remove() }

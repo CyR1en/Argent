@@ -165,7 +165,7 @@ enum AgentRollView {
         guard let films = model.films else { return refusal(.notReady) }
         let stockVersion = model.stockVersion
         let references = context.state.references
-        var inputs: [(Target, AgentFrameReference, SourceStamp?)] = []
+        var inputs: [(target: Target, reference: AgentFrameReference, stamp: SourceStamp?)] = []
         for target in targets {
             guard let reference = references.reference(for: target.frame, in: model),
                   reference.openingID == context.openingID else { throw AgentCode.rollChanged }
@@ -181,8 +181,9 @@ enum AgentRollView {
             inputs.append((target, reference, source))
         }
 
-        for (target, reference, stamp) in inputs where reference.revision == nil {
-            guard let stamp else { continue }
+        for index in inputs.indices {
+            let (target, reference, stamp) = inputs[index]
+            guard reference.revision == nil, let stamp else { continue }
             do {
                 try Task.checkCancellation()
                 try checkAccess(context)
@@ -196,7 +197,14 @@ enum AgentRollView {
                 else { throw AgentCode.rollChanged }
                 guard settled.revision != nil else { return refusal(.notReady, reference: reference, rawSettling: true) }
             } catch let code as AgentCode {
-                return refusal(code, reference: reference)
+                guard code == .sourceUnavailable, target.look.allowsFallback
+                else { return refusal(code, reference: reference) }
+                try Task.checkCancellation()
+                try checkAccess(context)
+                try checkRenderInputs(films, stockVersion: stockVersion, context: context)
+                let current = try references.resolve(reference, in: model)
+                guard SourceStamp.of(current.url) == stamp else { return refusal(code, reference: reference) }
+                inputs[index].stamp = nil
             }
         }
 
