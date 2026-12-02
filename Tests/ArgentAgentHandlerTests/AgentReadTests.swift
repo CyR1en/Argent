@@ -141,6 +141,7 @@ struct AgentReadTests {
 
     @Test func readsCommittedFrameLookWithItsOwnMonochromeControlsAndMasks() async throws {
         try await withSession { fixture, model, service in
+            model.measureFrame = { _ in .stopped }
             let monochrome = MonochromeFilm.stocks
             installMonochrome(monochrome, in: model)
             try await Task.sleep(for: .milliseconds(2_100))
