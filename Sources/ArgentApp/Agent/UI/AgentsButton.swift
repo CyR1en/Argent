@@ -37,7 +37,7 @@ struct AgentTitleButton: View {
             .accessibilityLabel("Agent activity")
             .accessibilityValue(status)
             .disabled(model.isSheetShown)
-            .focusedSceneValue(\.showAgentActivity) { isShown = true }
+            .focusedSceneValue(\.agentActivityShown, $isShown)
             .popover(isPresented: $isShown, arrowEdge: .bottom) {
                 AgentsPopover { isShown = false }
                     .environment(state)
@@ -51,19 +51,19 @@ struct AgentTitleButton: View {
 }
 
 extension FocusedValues {
-    @Entry var showAgentActivity: (() -> Void)?
+    @Entry var agentActivityShown: Binding<Bool>?
 }
 
 struct AgentMenuCommands: Commands {
     let model: RollModel
     let state: AgentState
 
-    @FocusedValue(\.showAgentActivity) private var showActivity
+    @FocusedBinding(\.agentActivityShown) private var isActivityShown
 
     var body: some Commands {
         CommandGroup(after: .appSettings) {
-            Button("Agent Activity…") { showActivity?() }
-                .disabled(showActivity == nil || !AgentTitleButton.isVisible(in: state) || model.isSheetShown)
+            Button("Agent Activity…") { isActivityShown = true }
+                .disabled(isActivityShown == nil || !AgentTitleButton.isVisible(in: state) || model.isSheetShown)
         }
     }
 }

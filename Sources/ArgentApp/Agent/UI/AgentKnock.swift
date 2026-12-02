@@ -73,6 +73,7 @@ struct AgentKnockNotice: View {
             }
             .buttonStyle(.graphite(.secondary, size: .small))
             .help("Open Agents in Settings")
+            .accessibilityLabel("Open Agents in Settings")
         }
     }
 }
