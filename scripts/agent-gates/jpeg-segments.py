@@ -6,22 +6,34 @@ from pathlib import Path
 
 SRGB_PROFILE = Path("/System/Library/ColorSync/Profiles/sRGB Profile.icc")
 JFIF = b"JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00"
-SEGMENTS = {0xC0: "SOF0", 0xC4: "DHT", 0xDB: "DQT", 0xDD: "DRI", 0xDA: "SOS"}
+SEGMENTS = {
+    0xC0: ("SOF0", 9),
+    0xC4: ("DHT", 18),
+    0xDB: ("DQT", 65),
+    0xDD: ("DRI", 2),
+    0xDA: ("SOS", 6),
+}
 
 
 def scan_end(data, offset):
-    while (offset := data.find(b"\xff", offset)) != -1:
-        offset += 1
+    has_entropy = False
+    while (prefix := data.find(b"\xff", offset)) != -1:
+        has_entropy |= prefix > offset
+        offset = prefix + 1
         while offset < len(data) and data[offset] == 0xFF:
             offset += 1
         if offset == len(data):
             break
         marker = data[offset]
         if marker == 0xD9:
+            if not has_entropy:
+                raise ValueError("empty scan")
             if offset != len(data) - 1:
                 raise ValueError("bytes after EOI")
             return
-        if marker != 0x00 and not 0xD0 <= marker <= 0xD7:
+        if marker == 0x00:
+            has_entropy = True
+        elif not 0xD0 <= marker <= 0xD7:
             raise ValueError(f"unexpected marker FF{marker:02X} in scan")
         offset += 1
     raise ValueError("missing EOI")
@@ -46,14 +58,16 @@ def list_segments(data):
         elif marker == 0xE2 and marker not in seen and payload == b"ICC_PROFILE\x00\x01\x01" + profile:
             label = "APP2 ICC_PROFILE sRGB"
         elif marker in SEGMENTS:
-            label = SEGMENTS[marker]
+            label, minimum = SEGMENTS[marker]
+            if len(payload) < minimum:
+                raise ValueError(f"short {label} payload")
         else:
             raise ValueError(f"forbidden marker or payload FF{marker:02X}")
         print(f"{label} ({len(payload)} bytes)")
         seen.add(marker)
         if marker == 0xDA:
-            if not {0xC0, 0xC4, 0xDB, 0xE2}.issubset(seen):
-                raise ValueError("missing baseline headers or the sRGB profile")
+            if not {0xC0, 0xC4, 0xDB, 0xE0, 0xE2}.issubset(seen):
+                raise ValueError("missing baseline headers, JFIF, or the sRGB profile")
             scan_end(data, end)
             print("EOI")
             return
