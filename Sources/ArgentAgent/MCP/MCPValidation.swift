@@ -8,6 +8,7 @@ package struct MCPValidation {
         var minimum: AgentValue? = nil
         var maximum: AgentValue? = nil
         var limit: AgentValue? = nil
+        var namesForbiddenProperty = false
 
         var result: AgentToolResult {
             let next: String = switch code {
@@ -162,6 +163,7 @@ package struct MCPValidation {
                                            one: Bool, field: String, depth: Int) throws {
         var matching = 0
         var argumentFailure: Violation?
+        var propertyFailure: Violation?
         for rule in rules {
             do {
                 try check(value, rule, field: field, depth: depth)
@@ -169,32 +171,61 @@ package struct MCPValidation {
                 matching += 1
                 if matching > 1 { break }
             } catch let violation as Violation {
-                if violation.code == .outOfRange || violation.code == .tooLarge { argumentFailure = violation }
+                if violation.code == .outOfRange || violation.code == .tooLarge {
+                    argumentFailure = violation
+                } else if violation.namesForbiddenProperty,
+                          propertyFailure.map({ violation.field < $0.field }) ?? true {
+                    propertyFailure = violation
+                }
             }
         }
         if matching != 1 {
-            throw (matching == 0 ? argumentFailure : nil) ?? Violation(code: .invalidArguments, field: field)
+            throw (matching == 0 ? argumentFailure ?? propertyFailure : nil)
+                ?? Violation(code: .invalidArguments, field: field)
         }
     }
 
     private mutating func checkObject(_ object: AgentObject, _ schema: AgentObject,
                                        field: String, depth: Int) throws {
         try spend(object.count)
-        try Self.checkCount(object.count, min: schema["minProperties"], max: schema["maxProperties"], field: field)
         for name in schema["required"]?.array ?? [] {
             if let name = name.string, object[name] == nil {
                 throw Violation(code: .invalidArguments, field: field + "." + name)
             }
         }
+        try Self.checkCount(object.count, min: schema["minProperties"], max: schema["maxProperties"], field: field)
         for (name, rule) in schema["dependentSchemas"]?.object ?? [:] where object[name] != nil {
             try check(.object(object), rule, field: field, depth: depth)
         }
         let properties = schema["properties"]?.object ?? [:]
+        let additionalProperties = schema["additionalProperties"]
         for (name, value) in object {
             if let rule = properties[name] {
                 try check(value, rule, field: field + "." + name, depth: depth)
-            } else if let rule = schema["additionalProperties"] {
+            } else if let rule = additionalProperties, rule != .bool(false) {
                 try check(value, rule, field: field, depth: depth)
+            }
+        }
+
+        guard additionalProperties == .bool(false) else { return }
+        let forbidden = object.keys.lazy.filter { properties[$0] == nil }
+        if let name = forbidden.filter(Self.isPlainPropertyName).min() {
+            throw Violation(code: .invalidArguments, field: field + "." + name, namesForbiddenProperty: true)
+        }
+        if !forbidden.isEmpty {
+            throw Violation(code: .invalidArguments, field: field)
+        }
+    }
+
+    private static func isPlainPropertyName(_ name: String) -> Bool {
+        let bytes = name.utf8.prefix(65)
+        return !bytes.isEmpty && bytes.count <= 64 && bytes.allSatisfy { byte in
+            switch byte {
+            case UInt8(ascii: "0")...UInt8(ascii: "9"),
+                 UInt8(ascii: "A")...UInt8(ascii: "Z"),
+                 UInt8(ascii: "a")...UInt8(ascii: "z"), UInt8(ascii: "_"):
+                true
+            default: false
             }
         }
     }

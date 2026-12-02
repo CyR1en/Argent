@@ -128,6 +128,113 @@ struct SchemaConformanceTests {
         #expect(MCPValidation.validate(.integer(1), against: ["$ref": .string("#")])?.code == .tooLarge)
     }
 
+    @Test func disallowedPropertiesNameTheirPath() {
+        let closed: AgentObject = ["type": .string("object"), "additionalProperties": .bool(false)]
+        var schema = closed
+        schema["properties"] = .object([
+            "mask": .object(["properties": .object(["shape": .object(closed)])]),
+            "frames": .object(["type": .string("array"), "items": .object(closed)]),
+        ])
+        let cases: [(AgentObject, String)] = [
+            (["grain": .bool(true)], "arguments.grain"),
+            (["mask": .object(["shape": .object(["extra": .null])])], "arguments.mask.shape.extra"),
+            (["frames": .array([.object([:]), .object(["extra": .null])])], "arguments.frames[1].extra"),
+            (["zeta": .null, "alpha": .null], "arguments.alpha"),
+        ]
+        for (arguments, field) in cases {
+            let refusal = MCPValidation.validate(.object(arguments), against: schema)
+            #expect(refusal?.code == .invalidArguments)
+            #expect(refusal?.field == field)
+        }
+    }
+
+    @Test func disallowedPropertiesOnlyNamePlainASCIIKeys() {
+        let schema: AgentObject = ["type": .string("object"), "additionalProperties": .bool(false)]
+        let unsafe = ["", "scene.tone", "frames[1]", "paper grade", "print\"stock", "label\nNext step",
+                      "é", String(repeating: "a", count: 65), String(repeating: "a", count: 1_100)]
+        for name in unsafe {
+            let refusal = MCPValidation.validate(.object([name: .null]), against: schema, field: "arguments.look")
+            #expect(refusal?.code == .invalidArguments)
+            #expect(refusal?.field == "arguments.look")
+        }
+
+        let longestPlain = "A0_" + String(repeating: "a", count: 61)
+        let boundary = MCPValidation.validate(.object([longestPlain: .null]), against: schema)
+        #expect(boundary?.code == .invalidArguments)
+        #expect(boundary?.field == "arguments." + longestPlain)
+
+        let mixed = MCPValidation.validate(.object(["": .null, "a.b": .null, "alpha": .null, "zeta": .null]),
+                                            against: schema)
+        #expect(mixed?.code == .invalidArguments)
+        #expect(mixed?.field == "arguments.alpha")
+
+        let noPlain = MCPValidation.validate(.object(["": .null, "a.b": .null]), against: schema)
+        #expect(noPlain?.code == .invalidArguments)
+        #expect(noPlain?.field == "arguments")
+    }
+
+    @Test(arguments: ["plain", "oneOf", "anyOf"])
+    func allowedValuesAreCheckedBeforeDisallowedProperties(_ keyword: String) {
+        let closed: AgentObject = [
+            "type": .string("object"), "additionalProperties": .bool(false),
+            "properties": .object([
+                "rating": .object(["type": .string("integer"), "minimum": .integer(-2), "maximum": .integer(1)]),
+                "frames": .object(["type": .string("array"), "maxItems": .integer(1)]),
+            ]),
+        ]
+        let fallback: AgentValue = .object(["type": .string("string")])
+        let schema = keyword == "plain" ? closed : [keyword: .array([fallback, .object(closed)])]
+
+        let range = MCPValidation.validate(.object(["rating": .integer(2), "extra": .null]), against: schema)
+        #expect(range?.code == .outOfRange)
+        #expect(range?.field == "arguments.rating")
+        #expect(range?.minimum == .integer(-2) && range?.maximum == .integer(1))
+
+        let size = MCPValidation.validate(.object(["frames": .array([.null, .null]), "extra": .null]), against: schema)
+        #expect(size?.code == .tooLarge)
+        #expect(size?.field == "arguments.frames")
+        #expect(size?.limit == .integer(1))
+    }
+
+    @Test func aMissingRequiredPropertyWinsOverTheMinimumPropertyCount() {
+        let schema: AgentObject = ["type": .string("object"), "properties": .object([
+            "look": .object(["type": .string("object"), "minProperties": .integer(1),
+                             "required": .array([.string("revision")])]),
+        ])]
+        let refusal = MCPValidation.validate(.object(["look": .object([:])]), against: schema)
+        #expect(refusal?.code == .invalidArguments)
+        #expect(refusal?.field == "arguments.look.revision")
+    }
+
+    @Test(arguments: ["oneOf", "anyOf"])
+    func alternativeSchemasNameDisallowedPropertiesAndKeepLimitErrors(_ keyword: String) {
+        let closed: AgentValue = .object(["type": .string("object"), "additionalProperties": .bool(false)])
+        let text: AgentValue = .object(["type": .string("string")])
+        let unknown: AgentValue = .object(["halation": .integer(120)])
+        let refusal = MCPValidation.validate(unknown, against: [keyword: .array([closed, text])])
+        #expect(refusal?.code == .invalidArguments)
+        #expect(refusal?.field == "arguments.halation")
+        #expect(MCPValidation.validate(unknown, against: [keyword: .array([closed, .bool(true)])]) == nil)
+
+        let number: AgentValue = .object(["properties": .object([
+            "rating": .object(["type": .string("integer"), "minimum": .integer(-2), "maximum": .integer(1)]),
+        ])])
+        let range = MCPValidation.validate(.object(["rating": .integer(2)]),
+                                           against: [keyword: .array([number, closed])])
+        #expect(range?.code == .outOfRange)
+        #expect(range?.field == "arguments.rating")
+        #expect(range?.minimum == .integer(-2) && range?.maximum == .integer(1))
+
+        let array: AgentValue = .object(["properties": .object([
+            "frames": .object(["type": .string("array"), "maxItems": .integer(1)]),
+        ])])
+        let size = MCPValidation.validate(.object(["frames": .array([.integer(1), .integer(2)])]),
+                                          against: [keyword: .array([array, closed])])
+        #expect(size?.code == .tooLarge)
+        #expect(size?.field == "arguments.frames")
+        #expect(size?.limit == .integer(1))
+    }
+
     @Test(arguments: ["oneOf", "anyOf"])
     func alternativeSchemasPreserveBoundsAndItemLimits(_ keyword: String) throws {
         let fallback: AgentValue = .object(["type": .string("string")])
