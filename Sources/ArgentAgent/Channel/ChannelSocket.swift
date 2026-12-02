@@ -9,6 +9,7 @@ public enum ChannelSocketError: Error, Equatable {
     case pathInUse
     case wrongPeer
     case closed
+    case releaseRefused
     case writeQueueFull
     case system(operation: String, code: Int32)
 }
@@ -111,6 +112,8 @@ public final class ChannelConnection: Sendable {
     private let writer = DispatchQueue(label: "argent.channel.write")
     private let queuedBytes = Mutex(0)
 
+    var queuedWriteBytes: Int { queuedBytes.withLock { $0 } }
+
     fileprivate init(_ fd: Int32) throws {
         var enabled: Int32 = 1
         var timeout = timeval(tv_sec: 5, tv_usec: 0)
@@ -126,7 +129,11 @@ public final class ChannelConnection: Sendable {
         try await send(ChannelPacket(message))
     }
 
-    public func send(_ packet: ChannelPacket) async throws {
+    /// Checks `shouldRelease` on the writer immediately before publishing the packet.
+    /// A refusal throws `ChannelSocketError.releaseRefused` without writing any bytes or closing the stream.
+    /// Once released, the writer finishes the frame even if the task is cancelled or the predicate changes.
+    /// If I/O fails partway through a frame, the writer closes the stream.
+    public func send(_ packet: ChannelPacket, if shouldRelease: @escaping @Sendable () -> Bool = { true }) async throws {
         try Task.checkCancellation()
         let parts = try ChannelFraming.parts(of: packet)
         let byteCount = parts.reduce(0) { $0 + $1.count }
@@ -139,6 +146,7 @@ public final class ChannelConnection: Sendable {
         defer { queuedBytes.withLock { $0 -= byteCount } }
         try await perform(on: writer) {
             try self.descriptor.withDuplicate(writing: true) { fd in
+                guard shouldRelease() else { throw ChannelSocketError.releaseRefused }
                 do {
                     for part in parts { try writeAll(part, to: fd) }
                 } catch {
