@@ -66,14 +66,16 @@ struct AgentToolContext {
 @MainActor
 struct AgentToolHandler {
     let name: String
+    let isImplemented: Bool
+    let requiresRestoredRoll: Bool
     let run: @MainActor (AgentCall, AgentToolContext) async throws -> AgentToolResult
 
-    init(_ name: String,
-         run: @escaping @MainActor (AgentCall, AgentToolContext) async throws -> AgentToolResult = { _, _ in
-             AgentToolResult(code: .notBuilt)
-         }) {
+    init(_ name: String, requiresRestoredRoll: Bool = true,
+         run: (@MainActor (AgentCall, AgentToolContext) async throws -> AgentToolResult)? = nil) {
         self.name = name
-        self.run = run
+        self.isImplemented = run != nil
+        self.requiresRestoredRoll = requiresRestoredRoll
+        self.run = run ?? { _, _ in AgentToolResult(code: .notBuilt) }
     }
 
     static let all: [Self] = [

@@ -40,6 +40,12 @@ extension AgentService {
             })
         let result: AgentToolResult
         do {
+            if handler.isImplemented, handler.requiresRestoredRoll, model.isRestoringManual {
+                try state.checkGrant(connection, opening: opening, access: descriptor.readOnly ? .details : .edits)
+                return AgentToolResult(fields: [
+                    "next": .string("The roll is still opening. Call status until busy clears, then send the same call again."),
+                ], code: .notReady)
+            }
             if !descriptor.readOnly {
                 try context.checkAccess(.edits)
                 #if DEBUG

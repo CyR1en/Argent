@@ -1,5 +1,6 @@
 import ArgentAgent
 @testable import ArgentApp
+import ArgentRoll
 import ArgentTestSupport
 import Foundation
 import Testing
@@ -134,6 +135,59 @@ struct AgentServiceTests {
         await service.stop()
     }
 
+    @Test func restoreKeepsStatusAndLibraryHandlersAvailable() async throws {
+        let fixture = try AgentFixtureRoll.make()
+        defer { try? fixture.remove() }
+        let model = agentFixtureModel(fixture)
+        await model.open(fixture.roll)
+        await model.manualRestoreTask?.value
+        model.showFrame()
+        let frame = try #require(model.shownFrame)
+        let source = try SourceDigests.read(frame.url)
+        let container = try agentTestContainer()
+        defer { try? FileManager.default.removeItem(at: container) }
+        let service = AgentService(container: container)
+        service.start(for: model)
+        try service.setEnabled(true)
+        let connection = service.state.connect(hostName: "read-only fixture")
+        let status = AgentCall(tool: "status")
+        #expect(await service.dispatch(status, from: connection)?.code == .waitingForPerson)
+        let opening = try #require(service.state.openingID)
+        try #require(service.allow(connection, opening: opening, changeEdits: false, seePreviews: false))
+
+        model.isRestoringManual = true
+        let loading = try #require(await service.dispatch(status, from: connection))
+        #expect(loading.code == nil)
+        #expect(loading.fields["busy"] == .string("restoring"))
+        #expect(try agentTestObject(loading.fields["open_frame"])["can_adjust"] == .bool(false))
+
+        for declaration in [AgentToolHandler.listStocks, .listPresets] {
+            let tool = try #require(AgentCatalogue.tools(at: .two).first { $0.name == declaration.name })
+            let fields = tool.example?.result ?? [:]
+            let library = AgentToolHandler(declaration.name, requiresRestoredRoll: declaration.requiresRestoredRoll) { _, _ in
+                AgentToolResult(fields: fields)
+            }
+            let read = try #require(await service.dispatch(AgentCall(tool: tool.name), from: connection, stage: .two,
+                                                           handler: library))
+            #expect(read.code == nil)
+            #expect(read.fields == fields)
+        }
+
+        let write = AgentToolHandler("adjust_frames") { _, _ in AgentToolResult() }
+        #expect(await service.dispatch(AgentCall(tool: "adjust_frames"), from: connection, handler: write)?.code == .notAllowed)
+
+        model.manualReadySources[frame.url] = source
+        model.manualEdits[frame.url] = try agentTestEdit(source.sha256, exposure: 1.25)
+        model.isRestoringManual = false
+        let restored = try #require(await service.dispatch(status, from: connection))
+        #expect(restored.code == nil)
+        #expect(restored.fields["busy"] == .null)
+        let openFrame = try agentTestObject(restored.fields["open_frame"])
+        #expect(try agentTestObject(openFrame["light"])["exposure"] == .number(1.25))
+        #expect(try agentTestObject(restored.fields["roll"])["opening_id"] == .string(opening.uuidString))
+        await service.stop()
+    }
+
     @Test func openingIsBusyBeforeTheScanCanBegin() async throws {
         let fixture = try AgentFixtureRoll.make()
         defer { try? fixture.remove() }
@@ -148,15 +202,6 @@ struct AgentServiceTests {
         _ = await service.dispatch(AgentCall(tool: "status"), from: connection)
         let opening = try #require(service.state.openingID)
         #expect(service.allow(connection, opening: opening, changeEdits: true, seePreviews: false))
-
-        model.isRestoringManual = true
-        let prepare = AgentToolHandler("adjust_frames") { _, context in
-            try context.checkAccess(.edits)
-            return AgentToolResult()
-        }
-        #expect(await service.dispatch(AgentCall(tool: "adjust_frames"), from: connection, handler: prepare)?.code == nil)
-        #expect(await service.dispatch(AgentCall(tool: "status"), from: connection)?.fields["busy"] == .string("restoring"))
-        model.isRestoringManual = false
 
         let release = AsyncStream<Void>.makeStream()
         model.frameMoveTask = Task {
