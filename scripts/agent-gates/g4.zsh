@@ -1,4 +1,6 @@
 #!/bin/zsh
+# Runs each stage's cases as zsh CASE.zsh CASE_EVIDENCE [ARG ...].
+# Each case must emit a report to stdout or stderr and exit 0.
 set -euo pipefail
 setopt null_glob
 
@@ -27,26 +29,26 @@ report=$evidence/$gate.log
 : > "$report"
 record() { print -r -- "$*" | tee -a "$report"; }
 
-status=0
+failed=0
 record "$gate stage $stage"
 for name in "${required[@]}"; do
   if [[ ! -f $cases_dir/$name.zsh ]]; then
     record "missing $name.zsh"
-    status=1
+    failed=1
   fi
 done
 
 for script in "$cases_dir"/*.zsh; do
   name=${script:t:r}
   if [[ $name == view-roll && $stage == 1 || $name == develop && $stage != 3 ]]; then continue; fi
-  case_out=$evidence/$name
+  case_out=$evidence/$gate-cases/$name
   mkdir -p -- "$case_out"
   rc=0
   /bin/zsh "$script" "$case_out" "$@" > "$case_out/run.log" 2>&1 || rc=$?
   record "$name exit $rc ($case_out/run.log)"
   if (( rc != 0 )) || [[ ! -s $case_out/run.log ]]; then
     if [[ ! -s $case_out/run.log ]]; then record "empty report for $name"; fi
-    status=1
+    failed=1
   fi
 done
-exit $status
+exit $failed
