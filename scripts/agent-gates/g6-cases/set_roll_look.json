@@ -3,11 +3,13 @@
   "cases": [
     {
       "name": "set_rating_and_balance",
+      "stage": 2,
       "arguments": {"rated_at_stops": -1, "lab_balance": "warm"},
       "pictures": 0
     },
     {
       "name": "missing_stock",
+      "stage": 2,
       "error": "stock_missing",
       "pictures": 0,
       "error_schema": {
@@ -21,6 +23,7 @@
     },
     {
       "name": "grain_not_in_schema",
+      "stage": 2,
       "arguments": {"grain": "natural"},
       "error": "invalid_arguments",
       "pictures": 0,
@@ -29,6 +32,21 @@
         "properties": {
           "code": {"enum": ["invalid_arguments"]},
           "field": {"enum": ["arguments.grain"]},
+          "next": {"type": "string", "minLength": 1}
+        }
+      }
+    },
+    {
+      "name": "halation_not_in_schema",
+      "stage": 2,
+      "arguments": {"halation": 120},
+      "error": "invalid_arguments",
+      "pictures": 0,
+      "error_schema": {
+        "type": "object",
+        "properties": {
+          "code": {"enum": ["invalid_arguments"]},
+          "field": {"enum": ["arguments.halation"]},
           "next": {"type": "string", "minLength": 1}
         }
       }
