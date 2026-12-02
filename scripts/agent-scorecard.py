@@ -168,7 +168,6 @@ def gate(args):
         hosts = (args.host,) if args.host else HOSTS
         name = f"g7-{args.host}" if args.host else "g7"
         checks = [(args.evidence / f"host-{host}.json", host) for host in hosts]
-        expected_build = build_stamp(args.argent_build) if args.argent_build is not None else None
     else:
         name = "g8"
         checks = [(args.scorecard or args.evidence / "owner-scorecard.json", None)]
@@ -182,6 +181,7 @@ def gate(args):
             result = check_host(record, host, args.stage) if host else check_owner(record, args.stage)
             if host:
                 build = build_stamp(record["argent_build"])
+                expected_build = build_stamp(args.argent_build) if args.argent_build is not None else None
                 if expected_build is not None and build != expected_build:
                     raise ValueError(f"expected Argent build {expected_build}, found {build}")
                 builds.add((record["argent_version"], build))
