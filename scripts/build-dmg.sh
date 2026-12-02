@@ -135,7 +135,14 @@ fi
     mcp_checks+=(--require-developer-id)
   fi
   "$venv/bin/python" scripts/agent-gates/host-standins/check-bundle.py "$mount/Argent.app" "${mcp_checks[@]}"
-  hdiutil detach -quiet "$mount"
+  # System services can still hold the image briefly after the bridge exits.
+  for attempt in {1..5}; do
+    detach_status=0
+    hdiutil detach "$mount" || detach_status=$?
+    (( detach_status == 0 )) && break
+    (( detach_status == 16 && attempt < 5 )) || exit "$detach_status"
+    sleep 1
+  done
 )
 
 rm -rf "$stage"
