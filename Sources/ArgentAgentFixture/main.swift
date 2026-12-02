@@ -47,7 +47,7 @@ private struct FixtureBackend: AgentBackend {
         guard let destination = CGImageDestinationCreateWithData(encoded, "public.jpeg" as CFString, 1, nil) else {
             return nil
         }
-        let options = [kCGImageDestinationLossyCompressionQuality: 0.65] as CFDictionary
+        let options = [kCGImageDestinationLossyCompressionQuality: 0.4] as CFDictionary
         CGImageDestinationAddImage(destination, image, options)
         guard CGImageDestinationFinalize(destination), encoded.length <= size - 4 else { return nil }
 

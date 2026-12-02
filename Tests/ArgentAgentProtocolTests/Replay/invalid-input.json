@@ -1,0 +1,17 @@
+{
+  "steps": [
+    {"send": {"method": "tools/call", "id": 1, "params": {"_meta": "$modern", "name": "absent"}}},
+    {"expect": {"id": 1, "error": {"code": -32602}}},
+    {"send": {"method": "tools/call", "id": 2, "params": {"_meta": "$modern", "name": "fixture", "arguments": []}}},
+    {"expect": {"id": 2, "error": {"code": -32602}}},
+    {"send": {"method": "tools/call", "id": 3, "params": {"_meta": "$modern", "name": "fixture", "arguments": {"value": "bad"}}}},
+    {"expect": {"id": 3, "result": {"structuredContent": {"code": "invalid_arguments", "field": "arguments.value"}, "isError": true}}, "schema": "CallToolResult"},
+    {"send": {"method": "tools/call", "id": 4, "params": {"_meta": "$modern", "name": "fixture", "arguments": {"value": 4}}}},
+    {"expect": {"id": 4, "result": {"structuredContent": {"code": "out_of_range", "field": "arguments.value"}, "isError": true}}, "schema": "CallToolResult"},
+    {"send": {"method": "tools/list", "id": 5, "params": {"_meta": "$modern", "cursor": null}}},
+    {"expect": {"id": 5, "error": {"code": -32602}}},
+    {"send": {"method": "tools/call", "id": 6, "params": {"_meta": "$modern", "name": "fixture", "arguments": {"mode": "read"}}}},
+    {"expect": {"id": 6, "result": {"structuredContent": {"admissions": 1, "writes": 0}, "isError": false}}, "schema": "CallToolResult"},
+    {"close": true}
+  ]
+}

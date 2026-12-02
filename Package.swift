@@ -70,7 +70,7 @@ let package = Package(
             dependencies: ["ArgentApp", "ArgentTestSupport"]
         ),
         .target(name: "ArgentTestSupport", dependencies: ["ArgentCore"], path: "Tests/ArgentTestSupport"),
-        .testTarget(name: "ArgentAgentProtocolTests", dependencies: ["ArgentAgent"]),
+        .testTarget(name: "ArgentAgentProtocolTests", dependencies: ["ArgentAgent"], exclude: ["Replay"]),
         .testTarget(
             name: "ArgentAgentHandlerTests",
             dependencies: ["ArgentApp", "ArgentAgent", "ArgentCore", "ArgentRoll", "ArgentTestSupport"]

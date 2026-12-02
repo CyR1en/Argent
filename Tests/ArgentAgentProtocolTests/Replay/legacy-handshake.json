@@ -1,0 +1,18 @@
+{
+  "eras": ["2025-11-25", "2025-06-18"],
+  "handshake": false,
+  "steps": [
+    {"send": {"method": "ping", "id": 1}},
+    {"expect": {"id": 1, "result": {}}, "schema": "EmptyResult"},
+    {"send": {"method": "initialize", "id": 2, "params": {"protocolVersion": "$revision", "capabilities": {}, "clientInfo": {"name": "Legacy", "version": "1.0"}}}},
+    {"expect": {"id": 2, "result": {"protocolVersion": "$revision", "capabilities": {"tools": {}}, "serverInfo": {"name": "Argent", "version": "1.0"}, "instructions": "A fixture guide."}}, "schema": "InitializeResult"},
+    {"send": {"method": "tools/list", "id": 3, "params": {"_meta": "$modern"}}},
+    {"expect": {"id": 3, "error": {"code": -32602}}},
+    {"send": {"method": "notifications/initialized"}},
+    {"send": {"method": "tools/list", "id": 4, "params": {"_meta": "$modern"}}},
+    {"expect": {"id": 4, "result": {}}, "schema": "ListToolsResult"},
+    {"send": {"method": "tools/call", "id": 5, "params": {"_meta": "$modern", "name": "fixture", "arguments": {"mode": "read"}}}},
+    {"expect": {"id": 5, "result": {"structuredContent": {"client": "Legacy", "admissions": 1}, "isError": false}}, "schema": "CallToolResult"},
+    {"close": true}
+  ]
+}

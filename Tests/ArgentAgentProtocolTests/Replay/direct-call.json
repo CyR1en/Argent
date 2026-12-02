@@ -1,0 +1,7 @@
+{
+  "steps": [
+    {"send": {"method": "tools/call", "id": 1, "params": {"_meta": "$modern", "name": "fixture", "arguments": {"mode": "read"}}}},
+    {"expect": {"id": 1, "result": {"structuredContent": {"writes": 0, "admissions": 1}, "isError": false}}, "schema": "CallToolResult"},
+    {"close": true}
+  ]
+}
