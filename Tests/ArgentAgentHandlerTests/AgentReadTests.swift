@@ -309,6 +309,73 @@ struct AgentReadTests {
         }
     }
 
+    @Test func getFrameKeepsValidMissingStockIDsAndSuppressesInvalidRecipeIDs() async throws {
+        try await withSession { fixture, model, service in
+            await model.open(fixture.roll)
+            await model.manualRestoreTask?.value
+            let stock = try #require(model.currentStock)
+            let validID = "user-" + String(repeating: "z", count: 140)
+            let entries: [(String, AgentValue)] = [
+                (validID, .string(validID)),
+                ("user-/private/tmp/p13-recipe-stock-marker", .null),
+                ("", .null),
+            ]
+            let frames = try #require(model.roll?.frames)
+            for (frame, (id, _)) in zip(frames, entries) {
+                var recipe = try Recipe.make(frame: frame, byteCount: RecipeStore.byteCount(of: frame.url),
+                    stock: stock, stockDigest: stock.digest, roll: model.controls, own: FrameControls(stock: id), rollStock: stock.id)
+                recipe.stock.id = id
+                recipe.stock.displayName = id
+                try RecipeStore.write(recipe, for: frame, library: fixture.library)
+            }
+
+            await model.open(fixture.roll)
+            await model.manualRestoreTask?.value
+            let connection = try await allow(service)
+            let list = try await read("list_frames", service: service, connection: connection)
+            let rows = try objects(list["frames"])
+            try #require(rows.count >= entries.count)
+            for (row, (_, expectedID)) in zip(rows, entries) {
+                #expect(row["has_own_stock"] == .bool(true))
+                let reference = try #require(row["reference"])
+                let fields = try await read("get_frame", ["frame": reference], service: service, connection: connection)
+                let look = try agentTestObject(agentTestObject(fields["look"])["stock"])
+                #expect(look["source"] == .string("frame"))
+                #expect(look["installed"] == .bool(false))
+                #expect(look["id"] == expectedID)
+                if expectedID == .null { #expect(look["name"] == .null) }
+                #expect(look["rendered_id"] == .string(stock.id))
+                #expect(try !wireJSON(fields).contains("p13-recipe-stock-marker"))
+            }
+        }
+    }
+
+    @Test(arguments: ["", "user-/private/tmp/p13-preset-stock-marker"])
+    func listsInvalidImportedPresetStockAsMissing(_ id: String) async throws {
+        try await withSession { fixture, model, service in
+            await model.open(fixture.roll)
+            await model.manualRestoreTask?.value
+            let connection = try await allow(service)
+            let clean = UserPreset(name: "Valid light", includedParts: [.light])
+            try model.presetStore.save(clean)
+            let before = try await read("list_presets", service: service, connection: connection)
+            let cleanRow = try #require(objects(before["presets"]).first)
+
+            let imported = UserPreset(name: "Imported stock", includedParts: [.stock], baseStockID: id)
+            let source = fixture.root.appendingPathComponent("Imported.argentpreset")
+            try JSONEncoder().encode(imported).write(to: source)
+            try #require(model.openPresets([source]))
+            #expect(try model.presetStore.load(id: imported.id).baseStockID == id)
+
+            let fields = try await read("list_presets", service: service, connection: connection)
+            let rows = try objects(fields["presets"])
+            #expect(rows.count == 2 && rows.contains(cleanRow))
+            let row = try #require(rows.first { $0["id"] == .string(imported.id.uuidString) })
+            #expect(row["base_stock"] == .object(["id": .null, "state": .string("missing")]))
+            #expect(try !wireJSON(fields).contains("p13-preset-stock-marker"))
+        }
+    }
+
     @Test func catalogueExamplesCoverEachReadTool() throws {
         for stage in [AgentStage.two, .three] {
             let tools = AgentCatalogue.tools(at: stage).filter { readToolNames.contains($0.name) }

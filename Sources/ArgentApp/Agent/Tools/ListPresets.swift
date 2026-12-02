@@ -15,12 +15,17 @@ extension AgentToolHandler {
             (.light, "light"), (.presence, "presence"), (.curves, "curves"), (.filmControls, "film_controls"),
             (.stock, "stock"),
         ]
-        let installed = Set(context.model.installedStocks.map(\.id))
+        let installedIDs = Set(context.model.installedStocks.map(\.id))
         let presets = try saved.map { preset -> AgentValue in
             try Task.checkCancellation()
             guard let revision = AgentReferences.presetRevision(preset) else { throw AgentCode.internalError }
-            let id = preset.includedParts.contains(.stock) ? preset.baseStockID : nil
-            let state = id.map { installed.contains($0) ? "installed" : "missing" } ?? "not_needed"
+            let baseStock = preset.includedParts.contains(.stock) ? preset.baseStockID : nil
+            let installed = baseStock.map(installedIDs.contains) ?? false
+            let id = baseStock.flatMap { agentReadStockID($0, installed: installed) }
+            let state: String
+            if installed && id != nil { state = "installed" }
+            else if baseStock != nil { state = "missing" }
+            else { state = "not_needed" }
             return .object([
                 "id": .string(preset.id.uuidString),
                 "revision": .string(revision),

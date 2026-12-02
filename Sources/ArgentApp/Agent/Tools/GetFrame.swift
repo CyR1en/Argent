@@ -71,11 +71,15 @@ private func frameReadLook(_ frame: Frame, model: RollModel) -> AgentValue {
     let own = model.frameControls(frame)
     let controls = model.controls(for: frame)
     let rendered = model.stock(for: frame)
-    let stockID = own.stock ?? model.missingRollStockID ?? model.currentStock?.id
-    let installed = stockID != nil && rendered?.id == stockID
+    let requestedID = own.stock ?? model.missingRollStockID ?? model.currentStock?.id
+    let matchesRendered = requestedID != nil && requestedID == rendered?.id
+    let stockID = requestedID.flatMap { agentReadStockID($0, installed: matchesRendered) }
+    let renderedID = rendered.flatMap { agentReadStockID($0.id, installed: true) }
+    let installed = matchesRendered && stockID != nil
     let recorded = model.manualRecipes[frame.url]?.stock
     let name: String?
-    if installed { name = rendered?.displayName }
+    if stockID == nil { name = nil }
+    else if installed { name = rendered?.displayName }
     else if own.stock == nil { name = model.missingRollStockName }
     else { name = recorded?.id == stockID ? recorded?.displayName : nil }
     let mono = rendered?.monochrome != nil
@@ -84,7 +88,7 @@ private func frameReadLook(_ frame: Frame, model: RollModel) -> AgentValue {
             "source": .string(own.stock == nil ? "roll" : "frame"),
             "id": stockID.map(AgentValue.string) ?? .null,
             "name": AgentResultBuilder.optionalLabel(name),
-            "rendered_id": rendered.map { .string($0.id) } ?? .null,
+            "rendered_id": renderedID.map(AgentValue.string) ?? .null,
             "installed": .bool(installed),
         ]),
         "rated_at_stops": frameReadControl(.integer(Int64(controls.ratedAt.stops)), own: own.ratedAt != nil),
@@ -96,6 +100,12 @@ private func frameReadLook(_ frame: Frame, model: RollModel) -> AgentValue {
         "paper_grade": frameReadControl(mono ? .integer(Int64((controls.paperGrade ?? .normal).rawValue)) : .null,
                                         own: own.paperGrade != nil),
     ])
+}
+
+func agentReadStockID(_ id: String, installed: Bool) -> String? {
+    // Bundled IDs have no user prefix. Check their component with the same rule as user stock IDs.
+    let candidate = installed && !id.hasPrefix(Stock.userIDPrefix) ? Stock.userIDPrefix + id : id
+    return UserStockStore.isValidUserStockID(candidate) ? id : nil
 }
 
 private func frameReadControl(_ value: AgentValue, own: Bool) -> AgentValue {
