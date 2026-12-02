@@ -315,8 +315,7 @@ final class RollModel {
     @ObservationIgnored var manualUndoManager: UndoManager?
     @ObservationIgnored var manualGestures: [URL: ManualUndoState] = [:]
     @ObservationIgnored var manualSaveTasks: [URL: Task<Void, Never>] = [:]
-    /// Opening-local counts keep an Undo from bringing back an earlier frame reference.
-    @ObservationIgnored var manualEditRevisions: [URL: ManualEditRevision] = [:]
+    @ObservationIgnored let agentEdits = AgentEditState()
     @ObservationIgnored var manualRestoreTask: Task<Void, Never>?
     @ObservationIgnored var manualGeneration = UUID()
     /// A native Light slider's pending write belongs to the frame and gesture that queued it.

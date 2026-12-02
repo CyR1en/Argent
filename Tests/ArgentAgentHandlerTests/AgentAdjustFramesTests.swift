@@ -173,7 +173,7 @@ struct AgentAdjustFramesTests {
 
         let reopened = try await fixture.reopen()
         let restored = try #require(reopened.shownFrame)
-        #expect(reopened.manualEditRevisions[restored.url]?.count ?? 0 > 0)
+        #expect(reopened.agentEdits.changeCount(for: restored.url) > 0)
         #expect(reopened.manualEdits[restored.url]?.adjustments.exposureEV == 1)
 
         model.resetManualAdjustments(for: frame)

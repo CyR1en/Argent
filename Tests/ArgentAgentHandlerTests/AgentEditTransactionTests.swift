@@ -6,6 +6,34 @@ import Testing
 
 @MainActor
 struct AgentEditTransactionTests {
+    private final class FlagPart {}
+    private final class UndoPart {}
+
+    @Test func frameChangesAndTypedPartsBelongToOneOpening() async throws {
+        let fixture = try await OpenFrameEditFixture.open()
+        defer { fixture.remove() }
+        let model = fixture.model, frame = fixture.frame, state = model.agentEdits
+        let flagPart = state.part(FlagPart.self) { FlagPart() }
+        let undoPart = state.part(UndoPart.self) { UndoPart() }
+        #expect(state.part(FlagPart.self) { FlagPart() } === flagPart)
+        #expect(state.part(UndoPart.self) { UndoPart() } === undoPart)
+
+        let count = state.changeCount(for: frame.url)
+        #expect(state.changeCount(for: frame.url) == count)
+        model.flagged[frame.url] = try #require(model.flagIdentity(frame))
+        model.recordAgentFrameChange(for: frame)
+        model.recordAgentFrameChange(for: frame)
+        #expect(state.changeCount(for: frame.url) == count + 1)
+        model.flagged[frame.url] = nil
+        model.recordAgentFrameChange(for: frame)
+        #expect(state.changeCount(for: frame.url) == count + 2)
+
+        model.clearManualSession()
+        #expect(state.changeCount(for: frame.url) == 0)
+        #expect(state.part(FlagPart.self) { FlagPart() } !== flagPart)
+        #expect(state.part(UndoPart.self) { UndoPart() } !== undoPart)
+    }
+
     @Test func refusesARevokedGrantBeforePreparation() async throws {
         let fixture = try await OpenFrameEditFixture.open()
         defer { fixture.remove() }
