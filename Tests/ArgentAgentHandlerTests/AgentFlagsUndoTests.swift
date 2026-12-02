@@ -1,0 +1,299 @@
+import AppKit
+import ArgentAgent
+@testable import ArgentApp
+import ArgentRoll
+import Foundation
+import Testing
+
+@MainActor
+struct AgentFlagsUndoTests {
+    @Test func batchFlagsMatchTheHandStoreAndReopen() async throws {
+        let fixture = try await OpenFrameEditFixture.open()
+        defer { fixture.remove() }
+        let model = fixture.model
+        let frames = Array(try #require(model.roll).frames.prefix(3))
+        let refs = try references(for: frames, in: fixture)
+        let lead = model.selection, selected = model.selected, page = model.workspacePage
+        let result = try await flags(refs, isOn: true, in: fixture)
+        let fields = try outcomes(result)
+        try #require(fields.count == 3)
+        #expect(fields.allSatisfy { $0["outcome"] == .string("applied") && $0["save"] == .string("saved") })
+        #expect(zip(fields, refs).allSatisfy { (try? AgentFrameReference($0.0["reference"] ?? .null))?.revision != $0.1.revision })
+        #expect(result.fields["step_id"] != nil)
+        #expect(fixture.manager.undoActionName == "Agent: Flag 3 Frames")
+        #expect(fixture.manager.groupingLevel == 0)
+        #expect(fixture.manager.groupsByEvent)
+        #expect(model.selection == lead && model.selected == selected && model.workspacePage == page)
+
+        let folder = try #require(model.roll?.folder)
+        let agentRecord = try #require(model.flagStore.record(for: folder))
+        let reopened = try await fixture.reopen()
+        let reopenedFrames = Array(try #require(reopened.roll).frames.prefix(3))
+        #expect(reopenedFrames.allSatisfy(reopened.isFlagged))
+
+        fixture.manager.undo()
+        await model.flagSave?.value
+        #expect(frames.allSatisfy { !model.isFlagged($0) })
+        #expect(model.selection == lead && model.selected == selected && model.workspacePage == page)
+        fixture.manager.groupsByEvent = false
+        fixture.manager.beginUndoGrouping()
+        model.setFlag(true, for: frames)
+        fixture.manager.endUndoGrouping()
+        await model.flagSave?.value
+        #expect(model.flagStore.record(for: folder) == agentRecord)
+    }
+
+    @Test func flagsAreValuesAndRepeatedRevisionsAreRefused() async throws {
+        let fixture = try await OpenFrameEditFixture.open()
+        defer { fixture.remove() }
+        let frame = fixture.frame, model = fixture.model
+        let first = try references(for: [frame], in: fixture)
+        let unchanged = try await flags(first, isOn: false, in: fixture)
+        #expect(try outcomes(unchanged).first?["outcome"] == .string("unchanged"))
+        #expect(unchanged.fields["step_id"] == nil && !fixture.manager.canUndo)
+
+        let result = try await flags(first, isOn: true, in: fixture)
+        #expect(try await flags(first, isOn: true, in: fixture).code == .editChanged)
+        fixture.manager.undo()
+        await model.flagSave?.value
+        #expect(!model.isFlagged(frame))
+        #expect(try await flags(first, isOn: true, in: fixture).code == .editChanged)
+
+        let now = try references(for: [frame], in: fixture)
+        await #expect(throws: AgentCode.invalidArguments) {
+            try await flags(first + now, isOn: true, in: fixture)
+        }
+        #expect(fixture.state.changes.count == 1 && result.fields["step_id"] != nil)
+    }
+
+    @Test func filteredBatchAndUndoPreserveEverySelectedFrame() async throws {
+        let fixture = try await OpenFrameEditFixture.open()
+        defer { fixture.remove() }
+        let model = fixture.model
+        model.showRoll()
+        let frames = Array(try #require(model.roll).frames.prefix(3))
+        let step = try await stepID(flags(references(for: frames, in: fixture), isOn: true, in: fixture))
+        model.showFrames(.flagged)
+        model.select(frames[0])
+        model.select(frames[1], .toggle)
+        let picked = model.selected, lead = model.selection
+        let folder = try #require(model.roll?.folder)
+        let stored = model.flagStore.record(for: folder)
+        let unflag = try await flags(references(for: [frames[0], frames[2]], in: fixture), isOn: false, in: fixture)
+        #expect(unflag.code == .selectionWouldMove)
+        #expect(try await undo(step, in: fixture).code == .selectionWouldMove)
+        #expect(model.selected == picked && model.selection == lead && model.flagFilter == .flagged)
+        #expect(model.flagStore.record(for: folder) == stored)
+        #expect(frames.allSatisfy(model.isFlagged))
+        #expect(fixture.state.changes.count == 1)
+    }
+
+    @Test func unflaggedFilterCannotFillAnEmptySelection() async throws {
+        let fixture = try await OpenFrameEditFixture.open()
+        defer { fixture.remove() }
+        let model = fixture.model
+        model.showRoll()
+        let frames = try #require(model.roll?.frames)
+        _ = try await flags(references(for: frames, in: fixture), isOn: true, in: fixture)
+        model.showFrames(.unflagged)
+        #expect(model.selection == nil)
+        let result = try await flags(references(for: [frames[0]], in: fixture), isOn: false, in: fixture)
+        #expect(result.code == .selectionWouldMove)
+        #expect(model.selection == nil && model.shownFrames.isEmpty)
+    }
+
+    @Test func mixedBatchLeavesStaleAndHeldFramesOut() async throws {
+        let fixture = try await OpenFrameEditFixture.open()
+        defer { fixture.remove() }
+        let model = fixture.model
+        let frames = Array(try #require(model.roll).frames.prefix(3))
+        let first = try references(for: frames, in: fixture)
+        let change = try await flags([first[0]], isOn: true, in: fixture)
+        #expect(change.code == nil)
+        model.beginManualGesture(for: frames[1])
+        defer { model.cancelManualGesture(for: frames[1]) }
+        let result = try await flags(first, isOn: true, in: fixture)
+        let rows = try outcomes(result)
+        #expect(rows.compactMap { $0["outcome"] } == [.string("left_out"), .string("left_out"), .string("applied")])
+        #expect(rows.compactMap { $0["reason"] } == [.string("edit_changed"), .string("frame_busy")])
+        #expect(model.manualGestures[frames[1].url] != nil)
+        #expect(model.isFlagged(frames[0]) && !model.isFlagged(frames[1]) && model.isFlagged(frames[2]))
+    }
+
+    @Test func closedStepBelongsToItsConnectionAndAHandEditBreaksTheRun() async throws {
+        let fixture = try await OpenFrameEditFixture.open()
+        defer { fixture.remove() }
+        let model = fixture.model
+        let frames = Array(try #require(model.roll).frames.prefix(3))
+        let first = try await stepID(flags(references(for: [frames[0]], in: fixture), isOn: true, in: fixture))
+        #expect(try await undo(first, in: fixture, connection: UUID()).code == .undoUnavailable)
+
+        fixture.manager.groupsByEvent = false
+        fixture.manager.beginUndoGrouping()
+        model.toggleFlag(frames[1])
+        #expect(try await undo(first, in: fixture).code == .undoUnavailable)
+        fixture.manager.endUndoGrouping()
+        fixture.manager.groupsByEvent = true
+        #expect(try await undo(first, in: fixture).code == .undoUnavailable)
+
+        let newest = try await stepID(flags(references(for: [frames[2]], in: fixture), isOn: true, in: fixture))
+        #expect(try await undo(first, in: fixture).code == .undoUnavailable)
+        fixture.manager.undo()
+        fixture.manager.redo()
+        #expect(try await undo(first, in: fixture).code == .undoUnavailable)
+        try AgentUndoHistory.undoAgentEdits(in: model, state: fixture.state, stage: .two)
+        await model.flagSave?.value
+        #expect(frames.map(model.isFlagged) == [true, true, false])
+        fixture.manager.undo()
+        await model.flagSave?.value
+        #expect(frames.allSatisfy(model.isFlagged))
+        #expect(fixture.state.changes.last?.id == newest)
+    }
+
+    @Test func changedRevisionsRejectUndoEvenWithTheSameFlagsAndTopGroup() async throws {
+        let fixture = try await OpenFrameEditFixture.open()
+        defer { fixture.remove() }
+        let model = fixture.model, frame = fixture.frame
+        let step = try await stepID(flags(references(for: [frame], in: fixture), isOn: true, in: fixture))
+        model.manualUndoManager = nil
+        model.setFlag(false, for: frame)
+        model.setFlag(true, for: frame)
+        model.manualUndoManager = fixture.manager
+        await model.flagSave?.value
+        #expect(try await undo(step, in: fixture).code == .undoUnavailable)
+        #expect(model.isFlagged(frame))
+        #expect(fixture.state.changes.count == 1)
+    }
+
+    @Test func redoKeepsOwnershipAndAnAgentUndoHasItsOwnStep() async throws {
+        let fixture = try await OpenFrameEditFixture.open()
+        defer { fixture.remove() }
+        let model = fixture.model, frame = fixture.frame
+        let original = try await stepID(flags(references(for: [frame], in: fixture), isOn: true, in: fixture))
+        let applied = try references(for: [frame], in: fixture)
+        fixture.manager.undo()
+        fixture.manager.redo()
+        let redone = try references(for: [frame], in: fixture)
+        #expect(redone != applied)
+        #expect(try await undo(original, in: fixture, connection: UUID()).code == .undoUnavailable)
+        let reversed = try await undo(original, in: fixture)
+        #expect(reversed.code == nil)
+        #expect(reversed.fields["undone_step_id"] == .string(original.uuidString))
+        #expect(reversed.fields["step_id"] != .string(original.uuidString))
+        #expect(!model.isFlagged(frame))
+        #expect(try await undo(original, in: fixture).code == .undoUnavailable)
+
+        let compensation = try stepID(reversed)
+        #expect(try await undo(compensation, in: fixture).code == nil)
+        #expect(model.isFlagged(frame))
+        #expect(try await undo(original, in: fixture).code == .undoUnavailable)
+    }
+
+    @Test func mixedRunOfThreeBecomesOneNativeUndoStep() async throws {
+        let fixture = try await OpenFrameEditFixture.open()
+        defer { fixture.remove() }
+        let model = fixture.model, frame = fixture.frame
+        let other = try #require(model.roll?.frames.first { $0.url != frame.url })
+        let stageTwo = try context(in: fixture)
+        _ = try await fixture.adjust(light: ["exposure": .number(0.5)], context: stageTwo)
+        _ = try await flags(references(for: [frame, other], in: fixture), isOn: true, in: fixture)
+        _ = try await fixture.adjust(light: ["exposure": .number(1.25)], context: stageTwo)
+        #expect(throws: AgentCode.undoUnavailable) {
+            try AgentUndoHistory.agentEditsPlan(in: model, state: fixture.state, stage: .one)
+        }
+
+        let before = try references(for: [frame, other], in: fixture)
+        let selected = model.selected
+        try AgentUndoHistory.undoAgentEdits(in: model, state: fixture.state, stage: .two)
+        await model.flagSave?.value
+        await model.manualSaveTasks[frame.url]?.value
+        #expect(fixture.manager.undoActionName == "Undo Agent Edits")
+        #expect(model.manualAdjustments(for: frame).exposureEV == 0)
+        #expect(!model.isFlagged(frame) && !model.isFlagged(other))
+        #expect(model.selected == selected && model.shownFrame?.id == frame.id)
+        fixture.manager.undo()
+        await model.flagSave?.value
+        await model.manualSaveTasks[frame.url]?.value
+        #expect(model.manualAdjustments(for: frame).exposureEV == 1.25)
+        #expect(model.isFlagged(frame) && model.isFlagged(other))
+        #expect(model.selected == selected && model.shownFrame?.id == frame.id)
+        #expect(try references(for: [frame, other], in: fixture) != before)
+    }
+
+    @Test func writesRespectRestorationGrantAndHeldGestures() async throws {
+        let fixture = try await OpenFrameEditFixture.open()
+        defer { fixture.remove() }
+        let model = fixture.model, frame = fixture.frame
+        let refs = try references(for: [frame], in: fixture)
+        var checks = 0
+        let revoking = try context(in: fixture, access: { _ throws(AgentCode) in
+            checks += 1
+            if checks == 2 { throw .notAllowed }
+        })
+        await #expect(throws: AgentCode.notAllowed) {
+            try await flags(refs, isOn: true, in: fixture, context: revoking)
+        }
+        model.isRestoringManual = true
+        await #expect(throws: AgentCode.appBusy) {
+            try await flags(refs, isOn: true, in: fixture)
+        }
+        model.isRestoringManual = false
+        #expect(!model.isFlagged(frame) && !fixture.manager.canUndo)
+        let step = try await stepID(flags(refs, isOn: true, in: fixture))
+        model.beginManualGesture(for: frame)
+        defer { model.cancelManualGesture(for: frame) }
+        #expect(try await undo(step, in: fixture).code == .frameBusy)
+        #expect(model.manualGestures[frame.url] != nil && model.isFlagged(frame))
+    }
+
+    private func references(for frames: [Frame], in fixture: OpenFrameEditFixture) throws -> [AgentFrameReference] {
+        try frames.map { frame in
+            _ = try SourceDigests.shared.digest(of: frame.url)
+            return try #require(fixture.state.references.reference(for: frame, in: fixture.model))
+        }
+    }
+
+    private func context(in fixture: OpenFrameEditFixture, connection: UUID? = nil,
+                         access: @escaping (AgentAccess) throws(AgentCode) -> Void = { _ in }) throws -> AgentToolContext {
+        let opening = try fixture.reference().openingID
+        fixture.state.openingID = opening
+        return AgentToolContext(model: fixture.model, state: fixture.state,
+                                connectionID: connection ?? fixture.connection, openingID: opening,
+                                stage: .two, deadline: ContinuousClock.now + .seconds(3),
+                                checkAccess: access, reportProgress: { _, _ in })
+    }
+
+    private func flags(_ refs: [AgentFrameReference], isOn: Bool, in fixture: OpenFrameEditFixture,
+                       context supplied: AgentToolContext? = nil) async throws -> AgentToolResult {
+        let call = AgentCall(tool: "set_flags", arguments: ["references": .array(refs.map(\.value)), "flagged": .bool(isOn)])
+        let context = try supplied ?? context(in: fixture)
+        return try await AgentToolHandler.setFlags.run(call, context)
+    }
+
+    private func undo(_ id: UUID, in fixture: OpenFrameEditFixture, connection: UUID? = nil) async throws -> AgentToolResult {
+        let call = AgentCall(tool: "undo", arguments: ["step_id": .string(id.uuidString)])
+        return try await AgentToolHandler.undo.run(call, context(in: fixture, connection: connection))
+    }
+
+    private func stepID(_ result: AgentToolResult) throws -> UUID {
+        guard case .string(let value)? = result.fields["step_id"] else {
+            Issue.record("Missing step ID")
+            throw AgentCode.internalError
+        }
+        return try #require(UUID(uuidString: value))
+    }
+
+    private func outcomes(_ result: AgentToolResult) throws -> [AgentObject] {
+        guard case .array(let values)? = result.fields["frames"] else {
+            Issue.record("Missing frame outcomes")
+            throw AgentCode.internalError
+        }
+        return try values.map { value in
+            guard case .object(let row) = value else {
+                Issue.record("Frame outcome is not an object")
+                throw AgentCode.internalError
+            }
+            return row
+        }
+    }
+}

@@ -68,6 +68,8 @@ struct FrameFlagUpdate {
     let frame: Frame
     let identity: FlagRecord.Entry
     let isOn: Bool
+
+    var reversed: Self { Self(frame: frame, identity: identity, isOn: !isOn) }
 }
 
 extension RollModel {
@@ -151,7 +153,16 @@ extension RollModel {
         writeFlags(changing)
     }
 
-    func writeFlags(_ updates: [FrameFlagUpdate]) {
+    func flagChangesWouldMoveSelection(_ updates: [FrameFlagUpdate]) -> Bool {
+        guard !updates.isEmpty, flagFilter != .all, !isFrameOpen else { return false }
+        if selection != nil {
+            return updates.contains { selected.contains($0.frame.id) && !flagFilter.shows(flagged: $0.isOn) }
+        }
+        let proposed = Dictionary(uniqueKeysWithValues: updates.map { ($0.frame.url, $0.isOn) })
+        return roll?.frames.contains { flagFilter.shows(flagged: proposed[$0.url] ?? isFlagged($0)) } == true
+    }
+
+    func writeFlags(_ updates: [FrameFlagUpdate], onSave: (@Sendable (Bool) -> Void)? = nil) {
         var flags = flagged
         for update in updates {
             flags[update.frame.url] = update.isOn ? update.identity : nil
@@ -159,8 +170,9 @@ extension RollModel {
             otherFlags.removeAll { $0.matches(update.identity) }
         }
         flagged = flags
+        for update in updates { recordAgentFrameChange(for: update.frame) }
         if flagFilter != .all { shownFramesChanged() }
-        saveFlags()
+        saveFlags(onSave: onSave)
     }
 
     /// Edit > Undo Flag 3 Frames: every frame of the step back as it was, the selection left where it is.
@@ -289,6 +301,7 @@ extension RollModel {
         var changed = false
         for url in urls {
             guard let frame = roll.frames.first(where: { $0.url == url }) else { continue }
+            let before = flagged[url]
             // A raw gone, or one whose header cannot be read, is not the flagged raw until it is back.
             let identity = flagIdentity(frame)
             if let entry = flagged[url], identity.map(entry.matches) != true {
@@ -300,27 +313,35 @@ extension RollModel {
                 flagged[url] = otherFlags.remove(at: kept)
                 changed = true
             }
+            if flagged[url] != before { recordAgentFrameChange(for: frame) }
         }
         if changed, flagFilter != .all { shownFramesChanged() }
     }
 
     /// Writes the roll's flags, its own and those kept for other raws, after any write before it.
-    func saveFlags() {
-        guard let roll else { return }
+    func saveFlags(onSave: (@Sendable (Bool) -> Void)? = nil) {
+        guard let roll else {
+            onSave?(false)
+            return
+        }
         guard !areFlagsUnsaved else {
             message = Self.unsavedFlagsLine
+            onSave?(false)
             return
         }
         let record = FlagRecord(frames: otherFlags + roll.frames.compactMap { flagged[$0.url] })
         let store = flagStore, folder = roll.folder, previous = flagSave
         flagSave = Task.detached(priority: .utility) {
             await previous?.value
+            var saved = false
+            defer { onSave?(saved) }
             do {
                 guard try store.save(record, for: folder) else {
                     Self.flagLog.notice("left a flags file this build cannot read for \(folder.lastPathComponent, privacy: .public)")
                     await self.flagsNotSaved(Self.unsavedFlagsLine, folder: folder, refused: true)
                     return
                 }
+                saved = true
             } catch {
                 Self.flagLog.error("flags not kept: \(error.localizedDescription, privacy: .public)")
                 await self.flagsNotSaved("Could not save this roll’s flags: \(error.localizedDescription)", folder: folder, refused: false)

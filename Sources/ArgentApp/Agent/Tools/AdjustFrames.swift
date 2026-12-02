@@ -69,18 +69,29 @@ extension AgentToolHandler {
             guard before != after else { return request.result(values: before, reference: request.reference, step: nil) }
 
             let id = UUID(), actionName = request.actionName
-            try transaction.withUndoGroup {
+            let previous = AgentUndoHistory.top(in: model)
+            let prior = AgentUndoValues(manual: [frame.url: .init(frame: frame, snapshot: model.undoState(for: frame))])
+            let (reference, change) = try transaction.withUndoGroup {
                 model.commitAgentManualEdit(after, for: frame, actionName: actionName) { outcome in
                     receipt.continuation.yield(outcome)
                     receipt.continuation.finish()
                 }
+                let reference = context.state.references.reference(for: frame, in: model)
+                let revisions: [URL: AgentChange.Revisions]
+                if let beforeRevision = request.reference.revision, let afterRevision = reference?.revision {
+                    revisions = [frame.url: .init(before: beforeRevision, after: afterRevision)]
+                } else {
+                    revisions = [:]
+                }
+                let change = AgentChange(id: id, connectionID: context.connectionID, openingID: context.openingID,
+                                         title: actionName, frames: [frame.url], revisions: revisions)
+                let next = AgentUndoValues(manual: [frame.url: .init(frame: frame, snapshot: model.undoState(for: frame))])
+                let step = AgentUndoHistory.Step(change: change, values: .init(before: prior, after: next), previous: previous)
+                AgentUndoHistory.history(in: model).tag(step, in: model, state: context.state)
+                return (reference, change)
             }
-            guard let reference = context.state.references.reference(for: frame, in: model),
-                  let beforeRevision = request.reference.revision, let afterRevision = reference.revision
-            else { throw AgentCode.internalError }
-            let revisions = AgentChange.Revisions(before: beforeRevision, after: afterRevision)
-            context.state.changes.append(AgentChange(id: id, connectionID: context.connectionID,
-                openingID: context.openingID, title: actionName, frames: [frame.url], revisions: [frame.url: revisions]))
+            context.state.changes.append(change)
+            guard let reference, reference.revision != nil else { throw AgentCode.internalError }
             return request.result(values: model.manualAdjustments(for: frame), reference: reference, step: id)
         })
         guard reply.fields["step_id"] != nil else { return reply }
