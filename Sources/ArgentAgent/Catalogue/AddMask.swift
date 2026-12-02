@@ -3,12 +3,7 @@ extension AgentCatalogue {
         "add_mask", stage: .three,
         description: "Add one mask to a frame using the current reference from get_frame. Points are fractions of the upright picture after Lens, measured from the top left. Smart masks return pending; read get_frame for the fill. For model availability, call status. The limit is 16 masks per frame.",
         readOnly: false,
-        inputSchema: ToolSchema(alternatives: ["oneOf": [
-            maskAddSchema("linear", fields: ["full": maskPoint, "zero": maskPoint]),
-            maskAddSchema("radial", fields: ["center": maskPoint, "semi_axis_a": maskAxis, "semi_axis_b": maskAxis],
-                          optional: ["angle_degrees": maskAngle, "feather": maskNumber(0, 100)]),
-            maskAddSchema("sky"), maskAddSchema("subject"), maskAddSchema("person"), maskAddSchema("background"),
-        ]]),
+        inputSchema: maskAddInput,
         outputSchema: maskEditResult(includesMask: true, changed: true),
         example: ToolExample(arguments: [
             "reference": maskExampleReference, "kind": .string("linear"),
@@ -17,11 +12,33 @@ extension AgentCatalogue {
         ], result: maskExampleResult(includesMask: true))
     )
 
-    private static func maskAddSchema(_ kind: String, fields: [String: ToolSchema] = [:],
+    private static let maskAddInput: ToolSchema = {
+        let linear = ["full": maskPoint, "zero": maskPoint]
+        let radial = ["center": maskPoint, "semi_axis_a": maskAxis, "semi_axis_b": maskAxis]
+        let radialOptions = ["angle_degrees": maskAngle, "feather": maskNumber(0, 100)]
+        let smartKinds = ["sky", "subject", "person", "background"]
+        var fields = maskPatchFields
+        fields["reference"] = maskField(maskReference)
+        fields["kind"] = maskField(maskChoice(["linear", "radial"] + smartKinds))
+        for group in [linear, radial, radialOptions] {
+            for (name, schema) in group { fields[name] = maskField(schema, required: false) }
+        }
+        return ToolSchema(["type": .string("object"), "additionalProperties": .bool(false)], properties: fields,
+            alternatives: ["oneOf": [maskAddSchema(["linear"], fields: linear),
+                                     maskAddSchema(["radial"], fields: radial, optional: radialOptions),
+                                     maskAddSchema(smartKinds)]])
+    }()
+
+    package static func maskInputError(_ arguments: AgentObject, tool: String) -> AgentToolResult? {
+        guard let descriptor = all.first(where: { $0.name == tool }) else { return AgentToolResult(code: .internalError) }
+        return MCPValidation.validate(.object(arguments), against: descriptor.inputSchema.json(at: .three))?.result
+    }
+
+    private static func maskAddSchema(_ kinds: [String], fields: [String: ToolSchema] = [:],
                                       optional: [String: ToolSchema] = [:]) -> ToolSchema {
         var properties = maskPatchFields
         properties["reference"] = maskField(maskReference)
-        properties["kind"] = maskField(maskChoice([kind]))
+        properties["kind"] = maskField(maskChoice(kinds))
         for (name, schema) in fields { properties[name] = maskField(schema) }
         for (name, schema) in optional { properties[name] = maskField(schema, required: false) }
         return .object(properties)
@@ -104,7 +121,7 @@ extension AgentCatalogue {
         "revision": .string(String(repeating: "a", count: 64)),
     ])
 
-    static func maskExampleResult(includesMask: Bool, name: String = "Linear Gradient 1") -> AgentObject {
+    static func maskExampleResult(includesMask: Bool, name: String = "Linear 1") -> AgentObject {
         var reference = maskExampleReference.object ?? [:]
         reference["revision"] = .string(String(repeating: "b", count: 64))
         var result: AgentObject = [
@@ -122,5 +139,38 @@ extension AgentCatalogue {
             ])
         }
         return result
+    }
+}
+
+extension AgentCatalogue {
+    static func addingMaskFields(to tool: ToolDescriptor) -> ToolDescriptor {
+        let output = tool.outputSchema
+        guard var fields = output.properties else { return tool }
+        var example = tool.example
+        switch tool.name {
+        case "status":
+            let availability = maskField(maskChoice(["available", "models_missing", "downloading", "unavailable"]))
+            let kinds = ["sky", "subject", "person", "background"]
+            fields["smart_masks"] = maskField(.object(Dictionary(uniqueKeysWithValues: kinds.map { ($0, availability) })))
+            if let original = example {
+                var result = original.result
+                result["smart_masks"] = .object(Dictionary(uniqueKeysWithValues: kinds.map { kind in
+                    (kind, .string(kind == "person" ? "available" : "models_missing"))
+                }))
+                example = ToolExample(arguments: original.arguments, result: result)
+            }
+        case "get_frame":
+            guard let masks = fields["masks"], let item = masks.schema.subschemas["items"], var properties = item.properties,
+                  let maskFields = maskRecord.properties else { return tool }
+            for (name, field) in maskFields where properties[name] == nil { properties[name] = field }
+            var subschemas = masks.schema.subschemas
+            subschemas["items"] = .object(properties)
+            fields["masks"] = ToolField(ToolSchema(masks.schema.keywords, subschemas: subschemas), stage: masks.stage, required: masks.required)
+        default: return tool
+        }
+        return ToolDescriptor(tool.name, stage: tool.stage, description: tool.description, readOnly: tool.readOnly,
+                              inputSchema: tool.inputSchema,
+                              outputSchema: ToolSchema(output.keywords, properties: fields, subschemas: output.subschemas, alternatives: output.alternatives),
+                              example: example)
     }
 }
