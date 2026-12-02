@@ -1,7 +1,7 @@
 {
   "tool": "list_presets",
   "cases": [
-    {"name": "saved_presets", "arguments": {}, "pictures": 0}
+    {"name": "saved_presets", "stage": 2, "arguments": {}, "pictures": 0}
   ],
   "schema": {
     "type": "object",

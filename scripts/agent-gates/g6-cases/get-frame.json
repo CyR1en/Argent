@@ -1,9 +1,10 @@
 {
   "tool": "get_frame",
   "cases": [
-    {"name": "frame_reference", "pictures": 0},
+    {"name": "frame_reference", "stage": 2, "pictures": 0},
     {
       "name": "old_reference",
+      "stage": 2,
       "arguments": {"frame": {"opening_id": "00000000-0000-4000-8000-000000000001", "frame_id": "00000000-0000-4000-8000-000000000002"}},
       "pictures": 0,
       "error": "roll_changed"

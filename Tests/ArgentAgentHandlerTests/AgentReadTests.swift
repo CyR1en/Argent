@@ -124,6 +124,7 @@ struct AgentReadTests {
         try await withSession { fixture, model, service in
             let monochrome = MonochromeFilm.stocks
             installMonochrome(monochrome, in: model)
+            try await Task.sleep(for: .milliseconds(2_100))
             await model.open(fixture.roll)
             await model.manualRestoreTask?.value
             let frame = try #require(model.roll?.frames.first)
@@ -134,8 +135,8 @@ struct AgentReadTests {
             model.controls = controls
             model.setRestoredFrameControls(FrameControls(ratedAt: .oneStopUnder, stock: monochrome[1].id,
                                                          grain: .off, monochromeFilter: .red), url: frame.url)
-            let verified = try SourceDigests.read(frame.url)
-            model.manualReadySources[frame.url] = verified
+            let verified = try SourceDigests.shared.digest(of: frame.url)
+            try #require(SourceDigests.shared.known(frame.url) != nil)
             let baseline = AutomaticBaseline.original(
                 sourceSHA256: verified.sha256, stockID: monochrome[1].id,
                 stockDigest: model.stockDigests[model.stockIndex(for: frame)], controls: model.controls(for: frame),

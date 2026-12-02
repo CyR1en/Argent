@@ -1,7 +1,7 @@
 {
   "tool": "list_stocks",
   "cases": [
-    {"name": "installed_stocks", "arguments": {}, "pictures": 0}
+    {"name": "installed_stocks", "stage": 2, "arguments": {}, "pictures": 0}
   ],
   "schema": {
     "type": "object",
