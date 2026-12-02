@@ -8,7 +8,7 @@ package struct MCPValidation {
         var minimum: AgentValue? = nil
         var maximum: AgentValue? = nil
         var limit: AgentValue? = nil
-        var forbiddenProperty = false
+        var namesForbiddenProperty = false
 
         var result: AgentToolResult {
             let next: String = switch code {
@@ -173,7 +173,7 @@ package struct MCPValidation {
             } catch let violation as Violation {
                 if violation.code == .outOfRange || violation.code == .tooLarge {
                     argumentFailure = violation
-                } else if violation.forbiddenProperty,
+                } else if violation.namesForbiddenProperty,
                           propertyFailure.map({ violation.field < $0.field }) ?? true {
                     propertyFailure = violation
                 }
@@ -198,15 +198,34 @@ package struct MCPValidation {
             try check(.object(object), rule, field: field, depth: depth)
         }
         let properties = schema["properties"]?.object ?? [:]
-        if schema["additionalProperties"] == .bool(false),
-           let name = object.keys.lazy.filter({ properties[$0] == nil }).min() {
-            throw Violation(code: .invalidArguments, field: field + "." + name, forbiddenProperty: true)
-        }
+        let additionalProperties = schema["additionalProperties"]
         for (name, value) in object {
             if let rule = properties[name] {
                 try check(value, rule, field: field + "." + name, depth: depth)
-            } else if let rule = schema["additionalProperties"] {
+            } else if let rule = additionalProperties, rule != .bool(false) {
                 try check(value, rule, field: field, depth: depth)
+            }
+        }
+
+        guard additionalProperties == .bool(false) else { return }
+        let forbidden = object.keys.lazy.filter { properties[$0] == nil }
+        if let name = forbidden.filter(Self.isPlainPropertyName).min() {
+            throw Violation(code: .invalidArguments, field: field + "." + name, namesForbiddenProperty: true)
+        }
+        if !forbidden.isEmpty {
+            throw Violation(code: .invalidArguments, field: field)
+        }
+    }
+
+    private static func isPlainPropertyName(_ name: String) -> Bool {
+        let bytes = name.utf8.prefix(65)
+        return !bytes.isEmpty && bytes.count <= 64 && bytes.allSatisfy { byte in
+            switch byte {
+            case UInt8(ascii: "0")...UInt8(ascii: "9"),
+                 UInt8(ascii: "A")...UInt8(ascii: "Z"),
+                 UInt8(ascii: "a")...UInt8(ascii: "z"), UInt8(ascii: "_"):
+                true
+            default: false
             }
         }
     }
