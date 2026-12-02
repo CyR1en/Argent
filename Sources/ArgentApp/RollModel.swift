@@ -802,7 +802,24 @@ final class RollModel {
     private func finishRollLookRestore() {
         guard let opening = openingRollLook else { return }
         openingRollLook = nil
-        guard opening.generation == manualGeneration, let roll, !manualRecipes.isEmpty else { return }
+        guard opening.generation == manualGeneration else {
+            pendingRollLook = nil
+            return
+        }
+        if let winner = restoredRollLook(during: opening) {
+            var look = winner.look
+            rollLookUndoBase = look
+            look.take(opening.edited, from: rollLook)
+            _ = writeRollLook(look, adopting: opening.edited.isEmpty ? winner.editRevision : max(editRevision, winner.editRevision))
+        } else if opening.edited.isEmpty {
+            pendingRollLook = nil
+        } else {
+            _ = retryPendingRollLook()
+        }
+    }
+
+    private func restoredRollLook(during opening: OpeningRollLook) -> SavedRollLook? {
+        guard let roll, !manualRecipes.isEmpty else { return nil }
         let recipes = roll.frames.map { frame -> Recipe? in
             // A fresh RAW can lack a cached digest. The writer verified its recipe, but a RAW
             // replaced since the opening scan cannot supply the durable choices.
@@ -812,11 +829,9 @@ final class RollModel {
         }
         let restored = RestoredRoll(frames: roll.frames, recipes: recipes)
         guard let revision = restored.localChoicesEditRevision, opening.saved.map({ revision > $0.editRevision }) ?? true,
-              let stockID = restored.stockID, let controls = restored.controls else { return }
-        var look = RollLook(stockID: stockID, stockDisplayName: restored.stockDisplayName, controls: controls)
-        rollLookUndoBase = look
-        look.take(opening.edited, from: rollLook)
-        _ = writeRollLook(look, adopting: opening.edited.isEmpty ? revision : max(editRevision, revision))
+              let stockID = restored.stockID, let controls = restored.controls else { return nil }
+        let look = RollLook(stockID: stockID, stockDisplayName: restored.stockDisplayName, controls: controls)
+        return SavedRollLook(look: look, editRevision: revision)
     }
 
     private func applyRollStock(_ id: String, displayName: String?) {
@@ -851,6 +866,7 @@ final class RollModel {
 
     func retryPendingRollLook() -> RollLookResult {
         guard pendingRollLook != nil else { return .unchanged }
+        guard !isRestoringManual else { return .pendingRestore }
         do {
             try flushPendingRollLook()
             return .saved
@@ -861,7 +877,7 @@ final class RollModel {
     }
 
     private func flushPendingRollLook() throws {
-        guard let look = pendingRollLook else { return }
+        guard !isRestoringManual, let look = pendingRollLook else { return }
         do {
             guard let rollLookFile else { throw CocoaError(.fileWriteUnknown) }
             try look.save(to: rollLookFile)

@@ -14,6 +14,7 @@ struct RollLook: Codable, Equatable, Sendable {
         static let labBalance = Self(rawValue: 1 << 2)
         static let monochromeFilter = Self(rawValue: 1 << 3)
         static let paperGrade = Self(rawValue: 1 << 4)
+        static let controls: Self = [.ratedAt, .labBalance, .monochromeFilter, .paperGrade]
     }
 
     func changedFields(from before: Self) -> Fields {
@@ -82,6 +83,7 @@ enum RollLookError: Error {
 
 enum RollLookResult: Equatable {
     case unchanged
+    case pendingRestore
     case saved
     case saveFailed(String)
 }
@@ -101,7 +103,7 @@ extension RollModel {
 
     @discardableResult
     func setRollLook(for folder: URL, stockID: String? = nil, controls: RollControls? = nil,
-                     actionName: String = "Roll Look") throws -> RollLookResult {
+                     actionName: String = "Roll Look", selecting: RollLook.Fields? = nil) throws -> RollLookResult {
         guard canChangeRollLook(for: folder) else { throw RollLookError.rollChanged }
         let before = rollLook
         var after = before
@@ -113,12 +115,15 @@ extension RollModel {
             after.stockDisplayName = stock.displayName
         }
         if let controls { after.controls = controls }
-        let fields = after.changedFields(from: before)
+        let changed = after.changedFields(from: before)
+        var requested = selecting ?? (controls == nil ? [] : .controls)
+        if stockID != nil { requested.insert(.stock) }
+        let openingFields = recordRollLookEdit(changed.union(requested))
+        let fields = changed.union(openingFields)
         guard !fields.isEmpty else {
             _ = retryPendingRollLook()
             return .unchanged
         }
-        let openingFields = recordRollLookEdit(fields)
         let result = writeRollLook(after)
         let generation = manualGeneration
         registerLookUndo(actionName, before: (look: before, undo: true), after: (look: after, undo: false)) { model, entry in
@@ -143,7 +148,26 @@ extension RollModel {
             (value.paperGrade != before.paperGrade, "Paper grade"),
         ].filter(\.0)
         let actionName = fields.count == 1 ? fields[0].1 : "Roll Look"
-        _ = try? setRollLook(for: folder, controls: value, actionName: actionName)
+        _ = try? setRollLook(for: folder, controls: value, actionName: actionName, selecting: [])
+    }
+
+    func setRollRatedAt(_ value: RollControls.RatedAt) {
+        setRollControl(value, at: \.ratedAt, field: .ratedAt, actionName: "Rated at")
+    }
+
+    func setRollLabBalance(_ value: RollControls.LabBalance) {
+        setRollControl(value, at: \.labBalance, field: .labBalance, actionName: "Lab balance")
+    }
+
+    func setRollControl<Value>(_ value: Value, at keyPath: WritableKeyPath<RollControls, Value>,
+                               field: RollLook.Fields, actionName: String) {
+        var next = controls
+        next[keyPath: keyPath] = value
+        guard let folder = roll?.folder else {
+            controls = next
+            return
+        }
+        _ = try? setRollLook(for: folder, controls: next, actionName: actionName, selecting: field)
     }
 
     @discardableResult

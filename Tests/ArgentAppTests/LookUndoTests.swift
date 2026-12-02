@@ -381,6 +381,122 @@ import Testing
         }
     }
 
+    enum RestoreExit: CaseIterable {
+        case interrupted, quit, anotherRoll
+    }
+
+    @Test(arguments: RestoreExit.allCases)
+    func earlyLookSavesOnlyWhenRestoreFinishes(_ exit: RestoreExit) async throws {
+        try await AutoDecisionStateTests.withRoll { fixture in
+            let frame = try await seedOlderLookAndNewerRecipe(fixture)
+            let file = SavedRollLook.file(for: fixture.roll, library: fixture.library)
+            let sidecar = RecipeStore.besideRaw(frame.url)
+            let oldLook = try Data(contentsOf: file), oldRecipe = try Data(contentsOf: sidecar)
+            var model: RollModel? = fixture.model()
+            let gate = MeasurementGate()
+            await startLookRestore(fixture, in: try #require(model), through: gate)
+            let restore = try #require(model?.manualRestoreTask)
+            model?.controls.labBalance = .auto
+            if exit == .interrupted { model?.setHalation(141, for: frame) }
+            #expect(model?.isRestoringManual == true && model?.controls.labBalance == .auto)
+            #expect(try Data(contentsOf: file) == oldLook)
+            #expect(try Data(contentsOf: sidecar) == oldRecipe)
+
+            switch exit {
+            case .interrupted:
+                if let model {
+                    AutoDecisionStateTests.close(model, gate)
+                    fixture.made.models.removeAll { $0 === model }
+                }
+                model = nil
+                await restore.value
+                #expect(try Data(contentsOf: file) == oldLook)
+                #expect(try Data(contentsOf: sidecar) == oldRecipe)
+
+                let reopened = fixture.model(), next = MeasurementGate()
+                try await AutoDecisionStateTests.open(fixture, in: reopened, through: next)
+                defer { AutoDecisionStateTests.close(reopened, next) }
+                #expect(reopened.currentStock?.id == "toy" && reopened.controls.ratedAt == .oneStopOver)
+                #expect(reopened.controls.labBalance == .cool && reopened.frameControls(frame).halation == 125)
+                reopened.controls.labBalance = .warm
+                try await reopened.flushManualSaves()
+                let recipe = try Recipe.decodeStrict(Data(contentsOf: sidecar))
+                #expect(recipe.stock.id == "toy" && recipe.roll.ratedAt == .oneStopOver)
+                #expect(recipe.roll.labBalance == .warm && recipe.frame.halation == 125)
+            case .quit:
+                let live = try #require(model)
+                defer { AutoDecisionStateTests.close(live, gate) }
+                live.isQuitting = true
+                #expect(await live.saveAdjustmentsForQuit())
+            case .anotherRoll:
+                let live = try #require(model)
+                defer { AutoDecisionStateTests.close(live, gate) }
+                let other = fixture.folder.appendingPathComponent("Other roll", isDirectory: true)
+                try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+                try FileManager.default.copyItem(at: frame.url, to: other.appendingPathComponent(frame.url.lastPathComponent))
+                await live.open(other)
+                #expect(live.roll?.folder.canonicalPath == other.canonicalPath)
+                await live.manualRestoreTask?.value
+            }
+            if exit != .interrupted {
+                let saved = try #require(SavedRollLook.read(from: file)?.look)
+                #expect(saved.stockID == "toy" && saved.controls.ratedAt == .oneStopOver && saved.controls.labBalance == .auto)
+            }
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func reselectingAVisibleRollFieldKeepsItThroughRestore(stock: Bool) async throws {
+        try await AutoDecisionStateTests.withRoll { fixture in
+            _ = try await seedOlderLookAndNewerRecipe(fixture)
+            let model = fixture.model(), gate = MeasurementGate()
+            await startLookRestore(fixture, in: model, through: gate)
+            defer { AutoDecisionStateTests.close(model, gate) }
+            let restore = try #require(model.manualRestoreTask)
+            let undo = UndoManager()
+            model.manualUndoManager = undo
+            try #require(model.isRestoringManual && model.currentStock?.id == "alternate" && model.controls.labBalance == .warm)
+            if stock { model.selectStock(model.stockIndex) } else { model.setRollLabBalance(.warm) }
+            #expect(undo.undoCount == 1)
+            await restore.value
+            #expect(model.currentStock?.id == (stock ? "alternate" : "toy"))
+            #expect(model.controls.ratedAt == .oneStopOver && model.controls.labBalance == (stock ? .cool : .warm))
+            try #require(undo.canUndo)
+            undo.undo()
+            #expect(model.currentStock?.id == "toy" && model.controls.ratedAt == .oneStopOver && model.controls.labBalance == .cool)
+            undo.redo()
+            #expect(model.currentStock?.id == (stock ? "alternate" : "toy") && model.controls.labBalance == (stock ? .cool : .warm))
+            if stock { model.selectStock(model.stockIndex) } else { model.setRollLabBalance(.warm) }
+            #expect(undo.undoCount == 1)
+            try await model.flushManualSaves()
+        }
+    }
+
+    private func seedOlderLookAndNewerRecipe(_ fixture: AutoDecisionStateTests.Fixture) async throws -> Frame {
+        try AutoDecisionStateTests.writeToyStock("alternate", in: fixture.stocks)
+        let model = fixture.model(), gate = MeasurementGate()
+        try await AutoDecisionStateTests.open(fixture, in: model, through: gate)
+        defer { AutoDecisionStateTests.close(model, gate) }
+        let frame = try #require(model.selectedFrame)
+        let newerStock = try #require(model.installedStocks.first { $0.id == "toy" })
+        try model.setRollLook(for: fixture.roll, stockID: "alternate", controls: RollControls(labBalance: .warm))
+        var recipe = Recipe(frame: frame, byteCount: RecipeStore.byteCount(of: frame.url),
+                            stock: newerStock, stockDigest: newerStock.digest,
+                            roll: RollControls(ratedAt: .oneStopOver, labBalance: .cool), own: FrameControls(halation: 125),
+                            editRevision: model.editRevision + 1)
+        recipe.raw.sha256 = try SourceDigests.read(frame.url).sha256
+        try recipe.encoded().write(to: RecipeStore.besideRaw(frame.url))
+        return frame
+    }
+
+    private func startLookRestore(_ fixture: AutoDecisionStateTests.Fixture, in model: RollModel, through gate: MeasurementGate) async {
+        for (index, name) in AutoDecisionStateTests.names.enumerated() {
+            gate.analyses[name] = AutoDecisionStateTests.analysis(index)
+        }
+        model.measureFrame = { await gate.measure($0) }
+        await model.open(fixture.roll)
+    }
+
     enum EarlyLookEdit: String, CaseIterable {
         case stock = "Stock"
         case rating = "Rated at"

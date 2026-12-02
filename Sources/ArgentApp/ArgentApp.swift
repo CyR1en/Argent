@@ -408,11 +408,11 @@ struct ArgentCommands: Commands {
             }
         }
         CommandMenu("Roll") {
-            Picker("Rated At", selection: Binding(get: { model.controls.ratedAt }, set: { model.controls.ratedAt = $0 })) {
+            Picker("Rated At", selection: Binding(get: { model.controls.ratedAt }, set: { model.setRollRatedAt($0) })) {
                 ratedAtItems(frame: false)
             }
             .disabled(!state.actsOnRoll)
-            Picker("Lab Balance", selection: Binding(get: { model.controls.labBalance }, set: { model.controls.labBalance = $0 })) {
+            Picker("Lab Balance", selection: Binding(get: { model.controls.labBalance }, set: { model.setRollLabBalance($0) })) {
                 labBalanceItems
             }
             .disabled(!state.canSetRollLabBalance)
