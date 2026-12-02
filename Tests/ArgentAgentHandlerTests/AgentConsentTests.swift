@@ -1,5 +1,7 @@
 import ArgentAgent
+import ArgentCore
 @testable import ArgentApp
+import ArgentRoll
 import ArgentTestSupport
 import Foundation
 import SwiftUI
@@ -72,6 +74,21 @@ extension AgentConsentTests {
         #expect(AgentTitleButton.isVisible(in: state))
         state.end(connection, because: .notAllowed)
         #expect(!AgentTitleButton.isVisible(in: state))
+    }
+
+    @MainActor @Test func showFrameWaitsForImportReviewEvenFromSettings() throws {
+        let fixture = try AgentFixtureRoll.make()
+        defer { try? fixture.remove() }
+        let model = agentFixtureModel(fixture)
+        let card = Card(volume: fixture.roll, name: "Fixture card", rawCount: 0)
+        #expect(AgentsPopover.canShowFrame(in: model))
+
+        model.importSession = .reviewing(ImportReview(card: card, frames: [], headers: [], settings: CullSettings()))
+        model.showWorkspacePage(.settings)
+        #expect(!AgentsPopover.canShowFrame(in: model))
+
+        model.importSession = .idle
+        #expect(AgentsPopover.canShowFrame(in: model))
     }
 
     @Test func oneKnockOfferWaitsForItsTurnAndCannotBeShownAgain() {

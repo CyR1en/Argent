@@ -94,12 +94,18 @@ struct AgentsPopover: View {
                 Button("Show Frame") { show(frame, opening: opening) }
                     .buttonStyle(.graphite(.quiet, size: .small))
                     .accessibilityLabel("Show frame \(name)")
+                    .disabled(!Self.canShowFrame(in: model))
             }
         }
     }
 
+    static func canShowFrame(in model: RollModel) -> Bool {
+        !model.isSheetShown && model.frameMove == nil
+            && (model.importSession == .idle || model.importSession.isCopying)
+    }
+
     private func show(_ frame: Frame, opening: UUID) {
-        guard let service = AgentService.current(for: model), !model.isSheetShown, model.frameMove == nil else { return }
+        guard Self.canShowFrame(in: model), let service = AgentService.current(for: model) else { return }
         service.refreshOpening()
         guard state.openingID == opening else { return }
         dismiss()
