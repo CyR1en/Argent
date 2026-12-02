@@ -1,3 +1,210 @@
+import ArgentAgent
+import ArgentCore
+import ArgentRoll
+import Foundation
+
 extension AgentToolHandler {
-    static let setRollLook = AgentToolHandler("set_roll_look")
+    static let setRollLook = AgentToolHandler("set_roll_look", run: applyRollLook)
+
+    private static func applyRollLook(_ call: AgentCall, _ context: AgentToolContext) async throws -> AgentToolResult {
+        do {
+            let request = try RollLookRequest(call.arguments)
+            let model = context.model
+            let transaction = AgentEditTransaction(context: context)
+            let reply = try await transaction.run(validate: {
+                try request.validate(in: context)
+            }, prepare: { () }, commit: { _ in
+                guard let roll = model.roll else { throw AgentCode.rollChanged }
+                let before = model.rollLook
+                let controls = request.controls(applyingTo: before.controls)
+                let title = "Agent: Roll Look"
+                let write = try transaction.withUndoGroup {
+                    Result {
+                        try model.setRollLook(for: roll.folder, stockID: request.stock?.id,
+                                              controls: controls, actionName: title)
+                    }
+                }
+                let save: RollLookResult
+                do {
+                    save = try write.get()
+                } catch RollLookError.rollChanged {
+                    throw AgentCode.rollChanged
+                } catch RollLookError.stockMissing {
+                    throw RollLookRefusal(.stockMissing, field: "stock")
+                } catch {
+                    throw AgentCode.internalError
+                }
+                let (look, lookRevision) = context.state.references.rollLook(in: model)
+                guard let revision = lookRevision else { throw AgentCode.internalError }
+                var fields = request.result(look, revision: revision, monochrome: model.currentStock?.monochrome != nil)
+                if save != .unchanged {
+                    let id = UUID()
+                    fields["outcome"] = .string("applied")
+                    fields["step_id"] = .string(id.uuidString)
+                    fields["save"] = .string(save == .saved ? "saved" : "save_failed")
+                    let change = AgentChange.RollLookChange(folder: roll.folder, before: before,
+                        revisions: AgentChange.Revisions(before: request.revision, after: revision))
+                    context.state.changes.append(AgentChange(id: id, connectionID: context.connectionID,
+                        openingID: context.openingID, title: title, frames: [], rollLook: change))
+                }
+                return AgentToolResult(fields: fields)
+            })
+            try context.checkAccess(.details)
+            return reply
+        } catch let refusal as RollLookRefusal {
+            return refusal.result
+        }
+    }
+}
+
+private struct RollLookRefusal: Error {
+    let code: AgentCode
+    let field: String
+    let range: ClosedRange<Int64>?
+
+    init(_ code: AgentCode, field: String, range: ClosedRange<Int64>? = nil) {
+        self.code = code
+        self.field = field
+        self.range = range
+    }
+
+    var result: AgentToolResult {
+        var fields = AgentResultBuilder.error(code).fields
+        fields["field"] = .string(field)
+        if let range {
+            fields["minimum"] = .integer(range.lowerBound)
+            fields["maximum"] = .integer(range.upperBound)
+        }
+        return AgentToolResult(fields: fields, code: code)
+    }
+}
+
+private struct RollLookRequest {
+    struct StockReference {
+        let id: String
+        let revision: String
+
+        init(_ value: AgentValue) throws {
+            guard case .object(let fields) = value, fields.count == 2,
+                  case .string(let id)? = fields["id"], !id.isEmpty,
+                  case .string(let revision)? = fields["revision"], AgentFrameReference.isRevision(revision)
+            else { throw RollLookRefusal(.invalidArguments, field: "stock") }
+            self.id = id
+            self.revision = revision
+        }
+    }
+
+    let opening: UUID
+    let revision: String
+    let stock: StockReference?
+    let rating: RollControls.RatedAt?
+    let balance: RollControls.LabBalance?
+    let filter: MonochromeFilter?
+    let grade: PaperGrade?
+
+    init(_ arguments: AgentObject) throws {
+        guard case .string(let opening)? = arguments["opening_id"], let id = UUID(uuidString: opening) else {
+            throw RollLookRefusal(.invalidArguments, field: "opening_id")
+        }
+        guard case .string(let revision)? = arguments["revision"], AgentFrameReference.isRevision(revision) else {
+            throw RollLookRefusal(.invalidArguments, field: "revision")
+        }
+        let allowed = AgentCatalogue.setRollLook.inputSchema.properties ?? [:]
+        guard arguments.count >= 3, arguments.keys.allSatisfy({ allowed[$0] != nil }) else {
+            throw AgentCode.invalidArguments
+        }
+
+        self.opening = id
+        self.revision = revision
+        stock = try arguments["stock"].map(StockReference.init)
+        rating = try Self.integerChoice(arguments["rated_at_stops"], key: "rated_at_stops", range: -2...1)
+        balance = try Self.stringChoice(arguments["lab_balance"], key: "lab_balance")
+        filter = try Self.stringChoice(arguments["monochrome_filter"], key: "monochrome_filter")
+        grade = try Self.integerChoice(arguments["paper_grade"], key: "paper_grade", range: 0...5)
+    }
+
+    private static func integerChoice<Value: RawRepresentable>(_ value: AgentValue?, key: String,
+        range: ClosedRange<Int64>) throws -> Value? where Value.RawValue == Int {
+        guard let value else { return nil }
+        let number: Double
+        switch value {
+        case .integer(let actual):
+            number = Double(actual)
+        case .number(let actual) where actual.isFinite && actual.rounded(.towardZero) == actual:
+            number = actual
+        default:
+            throw RollLookRefusal(.invalidArguments, field: key)
+        }
+        guard (Double(range.lowerBound)...Double(range.upperBound)).contains(number) else {
+            throw RollLookRefusal(.outOfRange, field: "arguments.\(key)", range: range)
+        }
+        guard let choice = Value(rawValue: Int(number)) else { throw RollLookRefusal(.invalidArguments, field: key) }
+        return choice
+    }
+
+    private static func stringChoice<Value: RawRepresentable>(_ value: AgentValue?, key: String) throws -> Value?
+    where Value.RawValue == String {
+        guard let value else { return nil }
+        guard case .string(let text) = value, let choice = Value(rawValue: text) else {
+            throw RollLookRefusal(.invalidArguments, field: key)
+        }
+        return choice
+    }
+
+    @MainActor
+    func validate(in context: AgentToolContext) throws {
+        let model = context.model, references = context.state.references
+        guard opening == context.openingID, references.synchronize(with: model) == opening, let roll = model.roll
+        else { throw AgentCode.rollChanged }
+        guard !model.isRestoringManual, model.canChangeRollLook(for: roll.folder) else { throw AgentCode.appBusy }
+        guard model.halationAdjusting != .roll, !roll.frames.contains(where: model.agentFrameHasGesture)
+        else { throw AgentCode.frameBusy }
+
+        let target: Stock?
+        if let stock {
+            let installed = model.installedStocks
+            guard let index = installed.firstIndex(where: { $0.id == stock.id }) else {
+                throw RollLookRefusal(.stockMissing, field: "stock")
+            }
+            let candidate = installed[index]
+            guard let current = AgentReferences.stockRevision(candidate, renderDigest: model.stockDigests[safe: index])
+            else { throw AgentCode.internalError }
+            guard stock.revision == current else { throw RollLookRefusal(.stockChanged, field: "stock") }
+            target = candidate
+        } else {
+            target = model.missingRollStockID == nil ? model.currentStock : nil
+        }
+
+        guard let current = references.rollLook(in: model).revision else { throw AgentCode.internalError }
+        guard revision == current else { throw RollLookRefusal(.editChanged, field: "revision") }
+        if target?.monochrome == nil {
+            if filter != nil { throw RollLookRefusal(.invalidArguments, field: "monochrome_filter") }
+            if grade != nil { throw RollLookRefusal(.invalidArguments, field: "paper_grade") }
+        }
+    }
+
+    func controls(applyingTo current: RollControls) -> RollControls {
+        var updated = current
+        if let rating { updated.ratedAt = rating }
+        if let balance { updated.labBalance = balance }
+        if let filter, filter != (current.monochromeFilter ?? .none) { updated.monochromeFilter = filter }
+        if let grade, grade != (current.paperGrade ?? .normal) { updated.paperGrade = grade }
+        return updated
+    }
+
+    func result(_ look: AgentLook, revision: String, monochrome: Bool) -> AgentObject {
+        [
+            "opening_id": .string(opening.uuidString),
+            "outcome": .string("unchanged"),
+            "look": .object([
+                "revision": .string(revision),
+                "stock_id": look.stockID.map(AgentValue.string) ?? .null,
+                "rendered_stock_id": look.renderedStockID.map(AgentValue.string) ?? .null,
+                "rated_at_stops": .integer(Int64(look.controls.ratedAt.stops)),
+                "lab_balance": .string(look.controls.labBalance.rawValue),
+                "monochrome_filter": monochrome ? .string((look.controls.monochromeFilter ?? .none).rawValue) : .null,
+                "paper_grade": monochrome ? .integer(Int64((look.controls.paperGrade ?? .normal).rawValue)) : .null,
+            ]),
+        ]
+    }
 }

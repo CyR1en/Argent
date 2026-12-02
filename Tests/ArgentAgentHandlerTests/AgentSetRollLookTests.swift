@@ -1,0 +1,305 @@
+import AppKit
+import ArgentAgent
+@testable import ArgentApp
+import ArgentCore
+import ArgentRoll
+import ArgentTestSupport
+import Foundation
+import Testing
+
+@MainActor
+struct AgentSetRollLookTests {
+    @Test func undoDoesNotReviveTheRevisionOfAnEarlierCall() async throws {
+        let fixture = try await RollLookFixture.open()
+        defer { fixture.remove() }
+
+        let before = try fixture.revision()
+        let write = ["rated_at_stops": AgentValue.integer(1)]
+        let first = try await fixture.call(write, revision: before)
+        try #require(first.fields["outcome"] == .string("applied"))
+        #expect(try await fixture.call(write, revision: before).code == .editChanged)
+
+        fixture.undo.undo()
+        #expect(fixture.model.controls.ratedAt == .boxSpeed)
+        let afterUndo = try fixture.revision()
+        #expect(afterUndo != before)
+        let repeated = try await fixture.call(write, revision: before)
+        #expect(repeated.code == .editChanged)
+        #expect(fixture.model.controls.ratedAt == .boxSpeed)
+        #expect(fixture.state.changes.count == 1)
+
+        fixture.undo.redo()
+        #expect(fixture.model.controls.ratedAt == .oneStopOver)
+        #expect(try fixture.revision() != agentTestString(first.lookFields()["revision"]))
+    }
+
+    @Test func stockAndControlsChangeTogetherWithAnOpenFrame() async throws {
+        let fixture = try await RollLookFixture.open()
+        defer { fixture.remove() }
+        let model = fixture.model
+        let mono = MonochromeFilm.stocks
+        let stocks = model.installedStocks + mono
+        model.films?.reloadStocks(stocks)
+        model.stockDigests = stocks.map(\.digest)
+
+        model.showFrame()
+        let frame = try #require(model.shownFrame)
+        let follower = try #require(model.roll?.frames.first { $0.url != frame.url })
+        let own = FrameControls(ratedAt: .oneStopOver, stock: mono[1].id)
+        model.setRestoredFrameControls(own, url: frame.url)
+        await model.manualSaveTasks[frame.url]?.value
+        let selection = model.selected
+        let unchangedOutput = model.output
+        let before = model.rollLook
+        let revision = try fixture.revision()
+        let verified = try SourceDigests.read(follower.url)
+        model.manualReadySources[follower.url] = verified
+        let reference = try #require(fixture.state.references.reference(for: follower, in: model))
+        try #require(reference.revision != nil)
+        let beforeCount = model.agentEdits.changeCount(for: follower.url)
+        let result = try await fixture.call([
+            "stock": fixture.stock(mono[0].id),
+            "rated_at_stops": .integer(1), "lab_balance": .string("cool"),
+            "monochrome_filter": .string("orange"), "paper_grade": .integer(4),
+        ])
+        #expect(result.code == nil)
+        #expect(result.fields["save"] == .string("saved"))
+        let look = try result.lookFields()
+        #expect(look["stock_id"] == .string(mono[0].id))
+        #expect(look["rendered_stock_id"] == .string(mono[0].id))
+        #expect(look["rated_at_stops"] == .integer(1))
+        #expect(look["lab_balance"] == .string("cool"))
+        #expect(look["monochrome_filter"] == .string("orange"))
+        #expect(look["paper_grade"] == .integer(4))
+
+        #expect(model.stock(for: follower)?.id == mono[0].id)
+        #expect(model.controls(for: follower) == RollControls(ratedAt: .oneStopOver, labBalance: .cool,
+                                                                monochromeFilter: .orange, paperGrade: .hard))
+        #expect(throws: AgentCode.editChanged) {
+            try fixture.state.references.resolve(reference, in: model, forWrite: true)
+        }
+        let afterCount = model.agentEdits.changeCount(for: follower.url)
+        #expect(afterCount > beforeCount)
+        #expect(model.stock(for: frame)?.id == mono[1].id)
+        #expect(model.frameControls(frame) == own)
+        #expect(model.output.grain == unchangedOutput.grain)
+        #expect(model.output.halation == unchangedOutput.halation)
+        #expect(model.selected == selection && model.shownFrame == frame && model.workspacePage == .roll)
+
+        let step = try #require(fixture.state.changes.first)
+        let rollChange = try #require(step.rollLook)
+        #expect(result.fields["step_id"] == .string(step.id.uuidString))
+        #expect(step.connectionID == fixture.connection && step.openingID == fixture.opening)
+        #expect(rollChange.folder == model.roll?.folder)
+        #expect(rollChange.before == before)
+        #expect(rollChange.revisions.before == revision)
+        #expect(.string(rollChange.revisions.after) == look["revision"])
+        #expect(fixture.undo.undoActionName == "Agent: Roll Look")
+        #expect(fixture.undo.groupingLevel == 0 && fixture.undo.groupsByEvent)
+
+        fixture.undo.undo()
+        #expect(model.rollLook == before && !fixture.undo.canUndo)
+        #expect(model.frameControls(frame) == own)
+        #expect(model.selected == selection && model.shownFrame == frame && model.workspacePage == .roll)
+        #expect(model.stock(for: follower)?.id == before.stockID)
+        #expect(model.agentEdits.changeCount(for: follower.url) > afterCount)
+        try await model.flushManualSaves()
+    }
+
+    @Test func rejectsStaleOpeningStaleLookAndUnavailableStockVersions() async throws {
+        let fixture = try await RollLookFixture.open()
+        defer { fixture.remove() }
+        let before = try fixture.revision()
+        let toy = try fixture.stock("toy")
+        let request = ["rated_at_stops": AgentValue.integer(-1)]
+        try fixture.model.setRollLook(for: fixture.files.roll, controls: RollControls(labBalance: .warm))
+        let old = try await fixture.call(request, revision: before)
+        #expect(old.code == .editChanged)
+        #expect(old.fields["field"] == .string("revision"))
+        let staleOpening = try await fixture.call(request, opening: UUID())
+        #expect(staleOpening.code == .rollChanged)
+        let missing = try await fixture.call(["stock": .object([
+            "id": .string("user-absent"), "revision": .string(before),
+        ])])
+        #expect(missing.code == .stockMissing && missing.fields["field"] == .string("stock"))
+
+        let beforeReload = try fixture.revision()
+        let manifest = fixture.files.stocks.appendingPathComponent("toy/\(Stock.manifestName)")
+        let data = try Data(contentsOf: manifest)
+        var stock = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        var negative = try #require(stock["negative"] as? [String: Any])
+        var encoding = try #require(negative["logEncoding"] as? [String: Any])
+        encoding["midGray"] = 0.23
+        negative["logEncoding"] = encoding
+        stock["negative"] = negative
+        try JSONSerialization.data(withJSONObject: stock).write(to: manifest)
+        fixture.model.reloadUserStocks()
+        #expect(try fixture.revision() != beforeReload)
+
+        let changed = try await fixture.call(["stock": toy])
+        #expect(changed.code == .stockChanged && changed.fields["field"] == .string("stock"))
+        #expect(fixture.model.controls == RollControls(labBalance: .warm))
+        #expect(fixture.state.changes.isEmpty)
+    }
+
+    @Test func validatesTheFieldsAndLeavesARepeatedValueAlone() async throws {
+        let fixture = try await RollLookFixture.open()
+        defer { fixture.remove() }
+        for key in ["monochrome_filter", "paper_grade"] {
+            let valid: AgentValue = key == "paper_grade" ? .integer(3) : .string("red")
+            let refused = try await fixture.call([key: valid])
+            #expect(refused.code == .invalidArguments && refused.fields["field"] == .string(key))
+        }
+        for key in ["grain", "halation"] {
+            #expect(try await fixture.call([key: .integer(50)]).code == .invalidArguments)
+        }
+        let range = try await fixture.call(["rated_at_stops": .integer(2)])
+        #expect(range.code == .outOfRange && range.fields["minimum"] == .integer(-2))
+        #expect(range.fields["maximum"] == .integer(1))
+        #expect(try await fixture.call([:]).code == .invalidArguments)
+        #expect(try await fixture.call(["stock": .object(["id": .string("toy")])]).code == .invalidArguments)
+        let before = try fixture.revision()
+        let unchanged = try await fixture.call(["rated_at_stops": .integer(0)])
+        #expect(unchanged.fields["outcome"] == .string("unchanged"))
+        #expect(unchanged.fields["step_id"] == nil && unchanged.fields["save"] == nil)
+        #expect(try fixture.revision() == before)
+        #expect(fixture.state.changes.isEmpty && !fixture.undo.canUndo)
+    }
+
+    @Test func aPristineRollKeepsItsLookAfterReopen() async throws {
+        let fixture = try await RollLookFixture.open()
+        defer { fixture.remove() }
+        let id = "fixture-alternate"
+        let destination = fixture.files.stocks.appendingPathComponent(id)
+        try FileManager.default.copyItem(at: fixture.files.stocks.appendingPathComponent("toy"), to: destination)
+        let manifest = destination.appendingPathComponent(Stock.manifestName)
+        var stock = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: manifest)) as? [String: Any])
+        stock["id"] = id
+        stock["displayName"] = "Fixture Alternate"
+        try JSONSerialization.data(withJSONObject: stock).write(to: manifest)
+        fixture.model.reloadUserStocks()
+        let result = try await fixture.call([
+            "stock": fixture.stock(id), "rated_at_stops": .integer(-2), "lab_balance": .string("warm"),
+        ])
+        #expect(result.code == nil && result.fields["save"] == .string("saved"))
+        let frames = try #require(fixture.model.roll?.frames)
+        #expect(frames.allSatisfy { RecipeStore.read(for: $0, library: fixture.files.library) == nil })
+
+        let reopened = agentFixtureModel(fixture.files)
+        await reopened.open(fixture.files.roll)
+        await reopened.manualRestoreTask?.value
+        #expect(reopened.rollLook == fixture.model.rollLook)
+        #expect(reopened.currentStock?.id == id)
+        #expect(reopened.controls == RollControls(ratedAt: .twoStopsUnder, labBalance: .warm))
+    }
+
+    @Test func aSaveFailureKeepsTheAppliedChangeAndReportsItWithoutThePath() async throws {
+        let fixture = try await RollLookFixture.open()
+        defer { fixture.remove() }
+        try FileManager.default.createDirectory(at: fixture.files.library, withIntermediateDirectories: true)
+        try Data().write(to: fixture.files.library.appendingPathComponent("Roll Looks"))
+        let result = try await fixture.call(["lab_balance": .string("neutral")])
+        #expect(result.code == nil && result.fields["outcome"] == .string("applied"))
+        #expect(result.fields["save"] == .string("save_failed") && fixture.undo.canUndo)
+        #expect(fixture.model.controls.labBalance == .neutral)
+        let wire = String(decoding: try JSONEncoder().encode(result.fields), as: UTF8.self)
+        #expect(!wire.contains(fixture.files.root.path))
+    }
+
+    @Test func restorationAndGesturesBlockTheCommit() async throws {
+        let fixture = try await RollLookFixture.open()
+        defer { fixture.remove() }
+        let model = fixture.model
+        let before = model.rollLook
+        let request = ["rated_at_stops": AgentValue.integer(-1)]
+
+        var checks = 0
+        let restoring = try await fixture.call(request, checkAccess: { access throws(AgentCode) in
+            if case .edits = access {
+                checks += 1
+                if checks == 2 { model.isRestoringManual = true }
+            }
+        })
+        #expect(checks == 2 && restoring.code == .appBusy)
+        model.isRestoringManual = false
+
+        model.beginHalationAdjusting(for: nil)
+        let gesture = try await fixture.call(request)
+        #expect(gesture.code == .frameBusy && model.halationAdjusting == .roll)
+        model.endHalationAdjusting()
+
+        fixture.undo.groupsByEvent = false
+        fixture.undo.beginUndoGrouping()
+        let busy = try await fixture.call(request)
+        #expect(busy.code == .appBusy && fixture.undo.groupingLevel == 1)
+        fixture.undo.endUndoGrouping()
+        #expect(model.rollLook == before && fixture.state.changes.isEmpty)
+    }
+}
+
+@MainActor
+private struct RollLookFixture {
+    let files: AgentFixtureRoll
+    let model: RollModel
+    let state: AgentState
+    let undo: UndoManager
+    let connection: UUID
+    let opening: UUID
+
+    static func open() async throws -> Self {
+        let files = try AgentFixtureRoll.make()
+        do {
+            let model = agentFixtureModel(files)
+            await model.open(files.roll)
+            await model.manualRestoreTask?.value
+            let state = AgentState()
+            let opening = try #require(state.references.synchronize(with: model))
+            let undo = UndoManager()
+            model.manualUndoManager = undo
+            return Self(files: files, model: model, state: state, undo: undo,
+                        connection: UUID(), opening: opening)
+        } catch {
+            try? files.remove()
+            throw error
+        }
+    }
+
+    func remove() { try? files.remove() }
+
+    func stock(_ id: String) throws -> AgentValue {
+        let index = try #require(model.installedStocks.firstIndex { $0.id == id })
+        let revision = try #require(AgentReferences.stockRevision(model.installedStocks[index],
+                                                                  renderDigest: model.stockDigests[index]))
+        return .object(["id": .string(id), "revision": .string(revision)])
+    }
+
+    func revision() throws -> String {
+        try #require(state.references.rollLook(in: model).revision)
+    }
+
+    func call(_ changes: AgentObject, revision expected: String? = nil, opening target: UUID? = nil,
+              checkAccess: (AgentAccess) throws(AgentCode) -> Void = { _ in }) async throws -> AgentToolResult {
+        var arguments = changes
+        arguments["opening_id"] = .string((target ?? opening).uuidString)
+        arguments["revision"] = .string(try expected ?? revision())
+        let context = AgentToolContext(model: model, state: state, connectionID: connection, openingID: opening,
+            stage: .two, deadline: ContinuousClock.now + .seconds(2), checkAccess: checkAccess, reportProgress: { _, _ in })
+        let call = AgentCall(tool: "set_roll_look", arguments: arguments)
+        let result: AgentToolResult
+        do {
+            result = try await AgentToolHandler.setRollLook.run(call, context)
+        } catch let code as AgentCode {
+            return AgentResultBuilder.error(code, busy: model.agentBusyReason)
+        }
+        if result.code != nil { return result }
+        let descriptor = AgentCatalogue.setRollLook
+        let projected = AgentResultBuilder.build(result, for: descriptor, stage: .two)
+        #expect(projected.fields == result.fields)
+        #expect(projected.pictures.isEmpty)
+        return projected
+    }
+}
+
+private extension AgentToolResult {
+    func lookFields() throws -> AgentObject { try agentTestObject(fields["look"]) }
+}

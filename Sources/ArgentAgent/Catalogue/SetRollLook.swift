@@ -1,5 +1,5 @@
 extension AgentCatalogue {
-    static let setRollLook = ToolDescriptor(
+    package static let setRollLook = ToolDescriptor(
         "set_roll_look", stage: .two,
         description: "Set the open roll's look in one Undo step. Take opening_id and the look revision from status. To set Stock, send its id and revision from list_stocks. Send only the controls to change. Lens filter and Paper grade require a monochrome stock. Each frame keeps its own overrides. The save outcome refers to the roll's look record.",
         readOnly: false,
@@ -18,8 +18,31 @@ extension AgentCatalogue {
                 "paper_grade": rollLookField(rollLookGrade, required: false),
             ]
         ),
-        outputSchema: ToolSchema(alternatives: ["oneOf": [rollLookResult(applied: false), rollLookResult(applied: true)]])
+        outputSchema: ToolSchema(alternatives: ["oneOf": [rollLookResult(applied: false), rollLookResult(applied: true)]]),
+        example: rollLookExample
     )
+
+    private static let rollLookExample: ToolExample = {
+        let opening = AgentValue.string("11111111-1111-4111-8111-111111111111")
+        let stock = AgentValue.string("fixture-colour")
+        return ToolExample(
+            arguments: [
+                "opening_id": opening, "revision": .string(String(repeating: "a", count: 64)),
+                "stock": .object(["id": stock, "revision": .string(String(repeating: "b", count: 64))]),
+                "rated_at_stops": .integer(-1), "lab_balance": .string("warm"),
+            ],
+            result: [
+                "opening_id": opening, "outcome": .string("applied"),
+                "look": .object([
+                    "revision": .string(String(repeating: "c", count: 64)),
+                    "stock_id": stock, "rendered_stock_id": stock,
+                    "rated_at_stops": .integer(-1), "lab_balance": .string("warm"),
+                    "monochrome_filter": .null, "paper_grade": .null,
+                ]),
+                "step_id": .string("22222222-2222-4222-8222-222222222222"), "save": .string("saved"),
+            ]
+        )
+    }()
 
     private static func rollLookResult(applied: Bool) -> ToolSchema {
         var fields: [String: ToolField] = [

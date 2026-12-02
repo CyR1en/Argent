@@ -1,0 +1,61 @@
+{
+  "tool": "set_roll_look",
+  "cases": [
+    {
+      "name": "set_rating_and_balance",
+      "arguments": {"rated_at_stops": -1, "lab_balance": "warm"},
+      "pictures": 0
+    },
+    {
+      "name": "missing_stock",
+      "error": "stock_missing",
+      "pictures": 0,
+      "error_schema": {
+        "type": "object",
+        "properties": {
+          "code": {"enum": ["stock_missing"]},
+          "field": {"enum": ["stock"]},
+          "next": {"type": "string", "minLength": 1}
+        }
+      }
+    },
+    {
+      "name": "grain_not_in_schema",
+      "arguments": {"grain": "natural"},
+      "error": "invalid_arguments",
+      "pictures": 0,
+      "error_schema": {
+        "type": "object",
+        "properties": {
+          "code": {"enum": ["invalid_arguments"]},
+          "field": {"enum": ["arguments.grain"]},
+          "next": {"type": "string", "minLength": 1}
+        }
+      }
+    }
+  ],
+  "schema": {
+    "type": "object",
+    "properties": {
+      "outcome": {"enum": ["applied"]},
+      "opening_id": {"type": "string", "format": "uuid"},
+      "look": {
+        "type": "object",
+        "properties": {
+          "revision": {"type": "string", "pattern": "[0-9a-f]{64}"},
+          "stock_id": {"$ref": "stock_id"},
+          "rendered_stock_id": {"$ref": "stock_id"},
+          "rated_at_stops": {"enum": [-1]},
+          "lab_balance": {"enum": ["warm"]},
+          "monochrome_filter": {"enum": [null, "none", "yellow", "orange", "red"]},
+          "paper_grade": {"type": ["integer", "null"], "minimum": 0, "maximum": 5}
+        }
+      },
+      "step_id": {"type": "string", "format": "uuid"},
+      "save": {"enum": ["saved"]}
+    }
+  },
+  "definitions": {
+    "stock_id": {"type": ["string", "null"], "minLength": 1}
+  }
+}
