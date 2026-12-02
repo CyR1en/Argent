@@ -1,0 +1,95 @@
+import ArgentAgent
+import ArgentRoll
+import CoreGraphics
+import CoreText
+import Foundation
+
+actor AgentSheetComposer {
+    struct Sample: Sendable {
+        let size: AgentValue
+        let measurements: AgentValue
+    }
+
+    struct Picture: Sendable {
+        let size: AgentValue
+        let jpeg: Data
+    }
+
+    private static let gutter = 8
+    private static let labelHeight = 26
+    private let side: Int
+    private let columns: Int
+    private let width: Int
+    private let height: Int
+    private let canvas: CGContext
+
+    init(count: Int, columns: Int, side: Int) throws {
+        self.columns = columns
+        self.side = side
+        let rows = (count + columns - 1) / columns
+        width = columns * side + (columns + 1) * Self.gutter
+        height = rows * (side + Self.labelHeight) + (rows + 1) * Self.gutter
+        guard let canvas = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                     bytesPerRow: 0, space: OutputSpace.sRGB.colorSpace,
+                                     bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue)
+        else { throw AgentCode.previewUnavailable }
+        canvas.setFillColor(red: 0.08, green: 0.08, blue: 0.08, alpha: 1)
+        canvas.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        self.canvas = canvas
+    }
+
+    func add(_ rendered: AgentFrameLook.Rendered, at index: Int, label: String) throws -> Sample {
+        // Copy into the sheet while the renderer still counts this source picture.
+        defer { withExtendedLifetime(rendered.retained) {} }
+        try Task.checkCancellation()
+        let image = rendered.image
+        guard let measurement = FrameMeasurements.measure(image, printLimits: rendered.limits)
+        else { throw AgentCode.previewUnavailable }
+        let cell = cell(at: index)
+        let scale = min(1, Double(side) / Double(max(image.width, image.height)))
+        let w = Int((Double(image.width) * scale).rounded())
+        let h = Int((Double(image.height) * scale).rounded())
+        canvas.draw(image, in: CGRect(x: cell.minX + Double(side - w) / 2, y: cell.minY + Double(side - h) / 2,
+                                     width: Double(w), height: Double(h)))
+        drawLabel(label, below: cell)
+        return Sample(size: AgentFrameLook.size(image.width, image.height),
+                      measurements: AgentFrameLook.measurements(measurement, region: AgentFrameLook.Crop.full))
+    }
+
+    func addPlaceholder(at index: Int, label: String) {
+        let cell = cell(at: index)
+        canvas.setFillColor(red: 0.14, green: 0.14, blue: 0.14, alpha: 1)
+        canvas.fill(cell)
+        drawLabel(label, below: cell)
+    }
+
+    func picture(limit: Int) throws -> Picture? {
+        guard let full = canvas.makeImage() else { throw AgentCode.previewUnavailable }
+        let fullSide = max(width, height)
+        for side in [fullSide, fullSide * 3 / 4, fullSide / 2] {
+            try Task.checkCancellation()
+            let output = side == fullSide ? full : AgentFrameLook.resized(full, longSide: side)
+            guard let output, let jpeg = AgentPreviewEncoder.encode(output) else { throw AgentCode.previewUnavailable }
+            if jpeg.count <= limit {
+                return Picture(size: AgentFrameLook.size(output.width, output.height), jpeg: jpeg)
+            }
+        }
+        return nil
+    }
+
+    private func cell(at index: Int) -> CGRect {
+        let x = Self.gutter + index % columns * (side + Self.gutter)
+        let top = Self.gutter + index / columns * (side + Self.labelHeight + Self.gutter)
+        return CGRect(x: x, y: height - top - side, width: side, height: side)
+    }
+
+    private func drawLabel(_ label: String, below cell: CGRect) {
+        let attributes: [NSAttributedString.Key: Any] = [
+            .init(kCTFontAttributeName as String): CTFontCreateWithName("Menlo-Bold" as CFString, 16, nil),
+            .init(kCTForegroundColorAttributeName as String): CGColor(gray: 0.96, alpha: 1),
+        ]
+        let line = CTLineCreateWithAttributedString(NSAttributedString(string: label, attributes: attributes))
+        canvas.textPosition = CGPoint(x: cell.minX + 2, y: cell.minY - 19)
+        CTLineDraw(line, canvas)
+    }
+}
