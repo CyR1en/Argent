@@ -177,6 +177,69 @@ struct AgentStatusTests {
         await service.stop()
     }
 
+    @Test func replacingAnImportedStockInvalidatesRollAndFrameRevisions() async throws {
+        let fixture = try AgentFixtureRoll.make()
+        defer { try? fixture.remove() }
+        let archive = fixture.root.appendingPathComponent("Replacement")
+        try FileManager.default.copyItem(at: fixture.stocks.appendingPathComponent("toy"), to: archive)
+        let manifest = archive.appendingPathComponent(Stock.manifestName)
+        var document = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: manifest)) as? [String: Any])
+        document["id"] = "user-replacement"
+        try JSONSerialization.data(withJSONObject: document).write(to: manifest)
+        let store = UserStockStore(folder: fixture.userStocks)
+        let first = try store.importStock(from: archive)
+
+        let model = agentFixtureModel(fixture)
+        await model.open(fixture.roll)
+        model.selectStock(try #require(model.installedStocks.firstIndex { $0.id == first.id }))
+        model.showFrame()
+        let frame = try #require(model.shownFrame)
+        model.manualReadySources[frame.url] = try SourceDigests.read(frame.url)
+        let container = try agentTestContainer()
+        defer { try? FileManager.default.removeItem(at: container) }
+        let service = AgentService(container: container)
+        service.start(for: model)
+        try service.setEnabled(true)
+        let connection = service.state.connect(hostName: nil)
+        let call = AgentCall(tool: "status")
+        #expect(await service.dispatch(call, from: connection)?.code == .waitingForPerson)
+        let opening = try #require(service.state.openingID)
+        #expect(service.allow(connection, opening: opening, changeEdits: true, seePreviews: false))
+
+        func readLook() async throws -> (String, AgentFrameReference) {
+            let result = try #require(await service.dispatch(call, from: connection))
+            #expect(result.code == nil)
+            let roll = try agentTestObject(result.fields["roll"])
+            let look = try agentTestObject(roll["look"])
+            let open = try agentTestObject(result.fields["open_frame"])
+            return try (agentTestString(look["revision"]), AgentFrameReference(#require(open["reference"])))
+        }
+
+        let (oldLook, oldFrame) = try await readLook()
+        model.deleteCustomStock(first)
+        #expect(model.missingRollStockID == first.id)
+        var negative = try #require(document["negative"] as? [String: Any])
+        var encoding = try #require(negative["logEncoding"] as? [String: Any])
+        encoding["midGray"] = 0.22
+        negative["logEncoding"] = encoding
+        document["negative"] = negative
+        try JSONSerialization.data(withJSONObject: document).write(to: manifest)
+        let replacement = try store.importStock(from: archive)
+        #expect(replacement.id == first.id)
+        #expect(replacement.digest == first.digest)
+        #expect(replacement.negative.encoding.midGray != first.negative.encoding.midGray)
+        model.reloadUserStocks()
+
+        let (newLook, newFrame) = try await readLook()
+        #expect(newFrame.openingID == opening)
+        #expect(newFrame.frameID == oldFrame.frameID)
+        #expect(newLook != oldLook)
+        #expect(try #require(newFrame.revision) != #require(oldFrame.revision))
+        #expect(throws: AgentCode.editChanged) { try service.state.references.resolve(oldFrame, in: model, forWrite: true) }
+        #expect(try service.state.references.resolve(newFrame, in: model, forWrite: true).url == frame.url)
+        await service.stop()
+    }
+
     @Test func rejectsAResultOutsideItsNumericBounds() {
         let bounded = ToolSchema(["type": .string("integer"), "minimum": .integer(0), "maximum": .integer(200)])
         let tool = ToolDescriptor("look", stage: .one, description: "", readOnly: true, outputSchema: .object([

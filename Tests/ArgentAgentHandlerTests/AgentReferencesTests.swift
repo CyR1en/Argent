@@ -94,6 +94,31 @@ struct AgentReferencesTests {
         #expect(try references.resolve(handle, in: model).url == frame.url)
     }
 
+    @Test func aFrameRevisionStaysLocalAndDoesNotReturnAfterAnObservedChange() async throws {
+        let fixture = try AgentFixtureRoll.make()
+        defer { try? fixture.remove() }
+        let model = agentFixtureModel(fixture)
+        await model.open(fixture.roll)
+        let frames = try #require(model.roll?.frames)
+        let frame = try #require(frames.first)
+        let other = try #require(frames.dropFirst().first)
+        let verified = try SourceDigests.read(frame.url)
+        model.manualReadySources[frame.url] = verified
+        model.manualReadySources[other.url] = try SourceDigests.read(other.url)
+
+        let references = AgentReferences()
+        let first = try #require(references.revision(of: frame, in: model))
+        let untouched = try #require(references.revision(of: other, in: model))
+        model.manualEdits[frame.url] = try agentTestEdit(verified.sha256, exposure: 1)
+        let edited = try #require(references.revision(of: frame, in: model))
+        #expect(edited != first)
+        model.manualEdits[frame.url] = nil
+        let restored = try #require(references.revision(of: frame, in: model))
+        #expect(restored != first && restored != edited)
+        #expect(references.revision(of: frame, in: model) == restored)
+        #expect(references.revision(of: other, in: model) == untouched)
+    }
+
     @Test func stockAndPresetRevisionsFollowTheirContents() throws {
         let fixture = try AgentFixtureRoll.make()
         defer { try? fixture.remove() }

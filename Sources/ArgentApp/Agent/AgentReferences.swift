@@ -46,6 +46,24 @@ struct AgentFrameReference: Equatable, Sendable {
 
 @MainActor
 final class AgentReferences {
+    private struct CachedRevision<Inputs> {
+        let inputs: Inputs
+        let digest: String?
+    }
+
+    private struct FrameInputs: Encodable, Equatable {
+        let sha256: String
+        let source: SourceStamp
+        let edit: ManualEdit?
+        let own: FrameControls
+        let look: AgentLook
+    }
+
+    private struct FrameVersion: Encodable {
+        let inputs: FrameInputs
+        let nonce = UUID()
+    }
+
     private struct Opening {
         let id = UUID()
         let generation: UUID
@@ -53,6 +71,10 @@ final class AgentReferences {
         let count: Int
         let ids: [URL: UUID]
         let slots: [UUID: Int]
+        var stockVersion: Int?
+        var stockRevisions: [Int: String] = [:]
+        var frameRevisions: [URL: CachedRevision<FrameInputs>] = [:]
+        var rollRevision: CachedRevision<AgentLook>?
 
         init(roll: Roll, generation: UUID) {
             self.generation = generation
@@ -107,7 +129,11 @@ final class AgentReferences {
     }
 
     func revision(of frame: Frame, in model: RollModel) -> String? {
-        guard let roll = model.roll, Self.isInsideRoll(frame, roll: roll) else { return nil }
+        guard synchronize(with: model) != nil, let roll = model.roll else { return nil }
+        guard Self.isInsideRoll(frame, roll: roll) else {
+            opening?.frameRevisions.removeValue(forKey: frame.url)
+            return nil
+        }
         let verified: SourceDigests.Verified?
         let source = SourceStamp.of(frame.url)
         if let ready = model.manualReadySources[frame.url], ready.source == source {
@@ -115,14 +141,47 @@ final class AgentReferences {
         } else {
             verified = SourceDigests.shared.known(frame.url)
         }
-        guard let verified else { return nil }
+        guard let verified else {
+            opening?.frameRevisions.removeValue(forKey: frame.url)
+            return nil
+        }
         let own = model.frameControls(frame)
+        let index = model.stockIndex(for: frame)
+        let stock = model.installedStocks[safe: index]
         let look = AgentLook(stockID: own.stock ?? model.missingRollStockID ?? model.currentStock?.id,
-                             renderedStockID: model.stock(for: frame)?.id,
-                             renderDigest: model.stockDigests[safe: model.stockIndex(for: frame)],
+                             renderedStockID: stock?.id,
+                             stockRevision: stockRevision(stock, at: index, in: model),
                              controls: model.controls(for: frame), grain: model.grain(for: frame),
                              halation: model.halation(for: frame))
-        return Self.frameRevision(raw: verified, edit: Self.committedEdit(for: frame, in: model), own: own, look: look)
+        let inputs = FrameInputs(sha256: verified.sha256, source: verified.source,
+                                 edit: Self.committedEdit(for: frame, in: model), own: own, look: look)
+        if let cached = opening?.frameRevisions[frame.url], cached.inputs == inputs { return cached.digest }
+        let digest = Self.digest(FrameVersion(inputs: inputs))
+        opening?.frameRevisions[frame.url] = CachedRevision(inputs: inputs, digest: digest)
+        return digest
+    }
+
+    func rollLook(in model: RollModel) -> (look: AgentLook, revision: String?) {
+        let stock = model.currentStock
+        let look = AgentLook(stockID: model.missingRollStockID ?? stock?.id, renderedStockID: stock?.id,
+                             stockRevision: stockRevision(stock, at: model.stockIndex, in: model),
+                             controls: model.controls, grain: model.output.grain, halation: model.output.halation)
+        if let cached = opening?.rollRevision, cached.inputs == look { return (look, cached.digest) }
+        let digest = Self.digest(look)
+        opening?.rollRevision = CachedRevision(inputs: look, digest: digest)
+        return (look, digest)
+    }
+
+    private func stockRevision(_ stock: Stock?, at index: Int, in model: RollModel) -> String? {
+        guard let stock else { return nil }
+        if opening?.stockVersion != model.stockVersion {
+            opening?.stockVersion = model.stockVersion
+            opening?.stockRevisions.removeAll(keepingCapacity: true)
+        }
+        if let cached = opening?.stockRevisions[index] { return cached }
+        let digest = Self.stockRevision(stock, renderDigest: model.stockDigests[safe: index])
+        opening?.stockRevisions[index] = digest
+        return digest
     }
 
     static func committedEdit(for frame: Frame, in model: RollModel) -> ManualEdit? {
@@ -134,18 +193,6 @@ final class AgentReferences {
         let folder = roll.folder.canonicalPath
         let path = frame.url.canonicalPath
         return path == frame.url.standardizedFileURL.path && path.hasPrefix(folder == "/" ? folder : folder + "/")
-    }
-
-    static func frameRevision(raw: SourceDigests.Verified, edit: ManualEdit?, own: FrameControls,
-                              look: AgentLook) -> String? {
-        struct Inputs: Encodable {
-            let sha256: String
-            let source: SourceStamp
-            let edit: ManualEdit?
-            let own: FrameControls
-            let look: AgentLook
-        }
-        return digest(Inputs(sha256: raw.sha256, source: raw.source, edit: edit, own: own, look: look))
     }
 
     static func stockRevision(_ stock: Stock, renderDigest: String? = nil) -> String? {
@@ -184,29 +231,11 @@ final class AgentReferences {
     }
 }
 
-struct AgentLook: Encodable {
-    var stockID: String?
-    var renderedStockID: String?
-    var renderDigest: String?
-    var controls: RollControls
-    var grain: OutputSettings.Grain
-    var halation: Int
-
-    @MainActor init(roll model: RollModel) {
-        self.init(stockID: model.missingRollStockID ?? model.currentStock?.id,
-                  renderedStockID: model.currentStock?.id, renderDigest: model.stockDigests[safe: model.stockIndex],
-                  controls: model.controls, grain: model.output.grain, halation: model.output.halation)
-    }
-
-    init(stockID: String?, renderedStockID: String?, renderDigest: String?, controls: RollControls,
-         grain: OutputSettings.Grain, halation: Int) {
-        self.stockID = stockID
-        self.renderedStockID = renderedStockID
-        self.renderDigest = renderDigest
-        self.controls = controls
-        self.grain = grain
-        self.halation = halation
-    }
-
-    var revision: String? { AgentReferences.digest(self) }
+struct AgentLook: Encodable, Equatable {
+    let stockID: String?
+    let renderedStockID: String?
+    let stockRevision: String?
+    let controls: RollControls
+    let grain: OutputSettings.Grain
+    let halation: Int
 }

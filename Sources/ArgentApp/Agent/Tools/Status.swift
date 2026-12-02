@@ -14,8 +14,8 @@ extension AgentToolHandler {
         guard case .allowed(let grant)? = state.connections[context.connectionID]?.grant else {
             throw AgentCode.notAllowed
         }
-        let look = AgentLook(roll: model)
-        guard let revision = look.revision else { throw AgentCode.appUnreachable }
+        let (look, lookRevision) = state.references.rollLook(in: model)
+        guard let revision = lookRevision else { throw AgentCode.internalError }
         let stockName = model.missingRollStockName ?? model.currentStock?.displayName
         let isMonochrome = model.currentStock?.monochrome != nil
         let busy = model.agentBusyReason
