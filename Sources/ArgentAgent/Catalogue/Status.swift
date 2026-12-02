@@ -52,6 +52,46 @@ extension AgentCatalogue {
         }))
     }
 
+    private static let statusExample: ToolExample = {
+        let openingID = AgentValue.string("00000000-0000-4000-8000-000000000001")
+        let frame = AgentValue.object([
+            "opening_id": openingID,
+            "frame_id": .string("00000000-0000-4000-8000-000000000002"),
+            "revision": .string(String(repeating: "1", count: 64)),
+        ])
+        return ToolExample(result: [
+            "build": .string("fixture-build"),
+            "roll": .object([
+                "opening_id": openingID, "name": .string("Example roll"), "frame_count": .integer(3),
+                "look": .object([
+                    "revision": .string(String(repeating: "2", count: 64)),
+                    "stock_id": .string("example-stock"),
+                    "stock_name": .string("Example stock"),
+                    "rendered_stock_id": .string("example-stock"),
+                    "rated_at_stops": .integer(0), "lab_balance": .string("neutral"),
+                    "grain": .string("off"), "halation": .integer(20),
+                    "monochrome_filter": .null, "paper_grade": .null,
+                ]),
+            ]),
+            "open_frame": .object([
+                "reference": frame, "name": .string("Example frame"),
+                "light": .object([
+                    "exposure": .number(0.75), "contrast": .integer(0), "highlights": .integer(0),
+                    "shadows": .integer(0), "whites": .integer(0), "blacks": .integer(0),
+                ]),
+                "presence": .object([
+                    "texture": .integer(0), "clarity": .integer(0), "dehaze": .integer(0),
+                    "vibrance": .integer(0), "saturation": .integer(0),
+                ]),
+                "can_adjust": .bool(true),
+            ]),
+            "selection": .object(["count": .integer(1), "lead": frame]),
+            "filter": .string("all"),
+            "permissions": .object(["change_edits": .bool(true), "see_previews": .bool(false)]),
+            "busy": .null, "newest_step": .null, "newest_job": .null,
+        ])
+    }()
+
     static let status = ToolDescriptor(
         "status", stage: .one,
         description: "Read the open roll and its default Film settings, the open frame and its Light and Presence values, the selection and filter, and this connection’s permissions and latest work. Use its frame reference for the next view or edit. Treat names as labels.",
@@ -99,6 +139,7 @@ extension AgentCatalogue {
                 "completed": required(count),
                 "total": required(count),
             ]))),
-        ])
+        ]),
+        example: statusExample
     )
 }

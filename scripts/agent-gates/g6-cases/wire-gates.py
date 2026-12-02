@@ -1,7 +1,13 @@
+# G6 loads an optional g6-cases/<tool>.py for each case. The script receives
+# case_name and call_tool(name, arguments=None). The callable uses the already
+# allowed lane bridge and returns (fields, error_code). Print one JSON object
+# with the case's arguments. Get live references and seed IDs through call_tool.
+
 import argparse
 import base64
 from contextlib import redirect_stdout
 import hashlib
+from io import StringIO
 import json
 import math
 import os
@@ -240,7 +246,9 @@ def check_tool_error(fields):
     if code == "internal_error":
         require(fields.keys() == {"code", "next"} and fields["next"].strip(), "invalid internal error guidance")
     if "limit" in fields:
-        require(finite_number(fields["limit"]) and fields["limit"] >= 0, "invalid tool error limit")
+        limit = fields["limit"]
+        require(code == "too_large" and fields.get("field", "").strip()
+                and type(limit) is int and limit > 0, "invalid tool error limit")
     if "job_id" in fields:
         check_schema(fields["job_id"], {"type": "string", "format": "uuid"}, {})
     if "reference" in fields:
@@ -270,26 +278,33 @@ def tool_reply(response, era):
         server = metadata[META + "serverInfo"]
         require(isinstance(server, dict) and set(server) == {"name", "version"}
                 and all(type(value) is str and value for value in server.values()), "invalid server identity")
-    fields = result.get("structuredContent")
     content = result.get("content")
-    require(isinstance(fields, dict) and isinstance(content, list) and content, "missing tool result data")
+    require(isinstance(content, list) and content, "missing tool result data")
     text = content[-1]
     require(isinstance(text, dict) and set(text) == {"type", "text"} and text["type"] == "text"
             and type(text["text"]) is str, "tool result lacks its text copy")
-    try:
-        copy = json.loads(text["text"])
-        require(json.dumps(copy, sort_keys=True, allow_nan=False) == json.dumps(fields, sort_keys=True, allow_nan=False),
-                "tool result and text copy differ")
-    except ValueError as error:
-        raise GateFailure("invalid JSON in tool result text") from error
-    for image in content[:-1]:
+    images = content[:-1]
+    for image in images:
         require(isinstance(image, dict) and set(image) == {"type", "mimeType", "data"}
                 and image["type"] == "image" and image["mimeType"] == "image/jpeg"
                 and type(image["data"]) is str, "tool result has unexpected content")
+    try:
+        fields = json.loads(text["text"])
+        require(isinstance(fields, dict), "tool result text must encode an object")
+        payload = json.dumps(fields, sort_keys=True, allow_nan=False)
+        if images:
+            require("structuredContent" not in result, "image reply includes structuredContent")
+        else:
+            structured = result.get("structuredContent")
+            require(isinstance(structured, dict), "tool result lacks its structured copy")
+            require(json.dumps(structured, sort_keys=True, allow_nan=False) == payload,
+                    "tool result and text copy differ")
+    except ValueError as error:
+        raise GateFailure("invalid JSON in tool result text") from error
     if is_error:
-        require(len(content) == 1, "tool error contains an image")
+        require(not images, "tool error contains an image")
         return fields, [], check_tool_error(fields)
-    return fields, content[:-1], None
+    return fields, images, None
 
 
 def check_jpeg(image, forbidden, evidence):
@@ -344,6 +359,26 @@ def fixture_driver(args, action, *values):
     with (args.evidence / "fixture-driver.jsonl").open("a") as stream:
         stream.write(json.dumps({"action": action, "observed": observed}) + "\n")
     return observed
+
+
+def prepare_case(args, case_directory, tool, case, call_tool):
+    script = case_directory / f"{tool}.py"
+    if not script.is_file():
+        prepared = fixture_driver(args, "g6-case", tool, case["name"])
+        return prepared.get("arguments", case.get("arguments", {}))
+
+    label = f"{tool}/{case['name']}"
+    print(f"PREPARE {label} with {script.name}")
+    output = StringIO()
+    try:
+        with redirect_stdout(output):
+            runpy.run_path(str(script), init_globals={"case_name": case["name"], "call_tool": call_tool},
+                           run_name="__main__")
+        arguments = json.loads(output.getvalue())
+    except (Exception, SystemExit) as error:
+        raise GateFailure(f"{label} preparation failed ({error})") from error
+    require(isinstance(arguments, dict), f"{label} preparation must print a JSON arguments object")
+    return arguments
 
 
 def allowed(bridge, args, era):
@@ -444,23 +479,69 @@ def call_token(mode):
     return f"p08-held-{mode}"
 
 
+def cases_for_stage(paths, stage):
+    tool_stages = {tool: level for level, tools in enumerate(TOOLS_AT_STAGE, 1) for tool in tools}
+    active = {}
+    for path in paths:
+        suite = document(path)
+        tool = suite["tool"]
+        require(tool in tool_stages and suite["cases"], f"unknown tool or empty cases in {path.name}")
+        tool_stage = tool_stages[tool]
+        for case in suite["cases"]:
+            name = case["name"]
+            first = case.get("stage", tool_stage)
+            last = case.get("max_stage")
+            require(type(first) is int and tool_stage <= first <= len(TOOLS_AT_STAGE)
+                    and (last is None or type(last) is int and first <= last <= len(TOOLS_AT_STAGE)),
+                    f"invalid stage span for {tool}/{name}")
+            if stage < first or (last is not None and stage > last):
+                maximum = f" through {last}" if last is not None else " and above"
+                print(f"SKIP {tool}/{name} at stage {stage} (applies to stage {first}{maximum})")
+                continue
+            selected = active.setdefault(tool, [])
+            require(all(existing["name"] != name for _, existing in selected),
+                    f"duplicate case {tool}/{name} at stage {stage}")
+            selected.append((suite, case))
+    return active
+
+
+def check_case_success(fields, suite, case):
+    schema = case["schema"] if "schema" in case else suite["schema"]
+    check_schema(fields, schema, suite.get("definitions", {}))
+    if suite["tool"] == "status" and "open_frame" in case:
+        require((fields["open_frame"] is not None) == case["open_frame"],
+                f"status/{case['name']} has an unexpected frame state")
+
+
+def check_status_probe(reply, active_cases):
+    require(reply.get("code") is None and reply.get("pictureBytes") == [], "status probe did not succeed")
+    fields = reply["fields"]
+    failure = None
+    for suite, case in active_cases:
+        if case.get("error") is not None:
+            continue
+        try:
+            check_case_success(fields, suite, case)
+        except GateFailure as error:
+            failure = error
+            continue
+        return fields
+    if failure is not None:
+        raise failure
+    raise GateFailure("status probe has no active successful case")
+
+
 def g6(args, executable):
     require(args.markers is not None, "provide a manifest of the fixture markers with --markers")
     markers = document(args.markers)
     require(set(markers) >= {"capture_time", "exif", "gps", "xmp", "path"}, "missing fixture marker category")
     require(all(isinstance(value, str) and len(value) >= 8 for value in markers.values()), "invalid fixture marker")
     forbidden = list(markers.values())
-    cases = {}
-    for path in sorted(Path(__file__).parent.glob("*.json")):
-        case = document(path)
-        require(case["tool"] not in cases and case["cases"], "duplicate or empty tool case file")
-        cases[case["tool"]] = case
+    case_directory = Path(__file__).parent
+    cases = cases_for_stage(sorted(case_directory.glob("*.json")), args.stage)
     if args.status_probe:
-        status = cases["status"]
-        reply = document(args.status_probe)
-        require(reply.get("code") is None and reply.get("pictureBytes") == [], "status probe did not succeed")
-        check_schema(reply["fields"], status["schema"], status.get("definitions", {}))
-        scan_result(reply["fields"], forbidden)
+        fields = check_status_probe(document(args.status_probe), cases.get("status", []))
+        scan_result(fields, forbidden)
         return
     for era in (LEGACY, MODERN):
         fixture_driver(args, "g6-fixture", era)
@@ -474,24 +555,34 @@ def g6(args, executable):
             fields, _, code = tool_reply(bridge.call("status"), era)
             require(code == "waiting_for_person" and "roll" not in fields, "unapproved status exposed data")
             fixture_driver(args, "allow", era)
+
+            def check_content(fields, images, label):
+                scan_result(fields, forbidden)
+                for index, image in enumerate(images):
+                    log = args.evidence / f"{era}-{label}-{index}.segments"
+                    check_jpeg(image, forbidden, log)
+
             for tool in tools:
-                suite = cases[tool]
-                for case in suite["cases"]:
-                    prepared = fixture_driver(args, "g6-case", tool, case["name"])
-                    arguments = prepared.get("arguments", case.get("arguments", {}))
-                    reply = bridge.call(tool, arguments)
-                    fields, images, code = tool_reply(reply, era)
+                for suite, case in cases[tool]:
+                    label = f"{tool}-{case['name']}"
+                    prep_calls = 0
+
+                    def call_tool(name, arguments=None):
+                        nonlocal prep_calls
+                        require(name in tools and (arguments is None or isinstance(arguments, dict)),
+                                "preparation must call a listed tool with object arguments")
+                        prep_calls += 1
+                        fields, images, code = tool_reply(bridge.call(name, arguments), era)
+                        check_content(fields, images, f"{label}-prepare-{prep_calls}")
+                        return fields, code
+
+                    arguments = prepare_case(args, case_directory, tool, case, call_tool)
+                    fields, images, code = tool_reply(bridge.call(tool, arguments), era)
                     require(code == case.get("error"), f"{tool}/{case['name']} returned an unexpected code")
                     if code is None:
-                        check_schema(fields, case.get("schema", suite["schema"]), suite.get("definitions", {}))
-                        if tool == "status" and "open_frame" in case:
-                            require((fields["open_frame"] is not None) == case["open_frame"],
-                                    f"status/{case['name']} has an unexpected frame state")
+                        check_case_success(fields, suite, case)
                     require(len(images) == case["pictures"], f"{tool}/{case['name']} returned the wrong image count")
-                    scan_result(fields, forbidden)
-                    for index, image in enumerate(images):
-                        log = args.evidence / f"{era}-{tool}-{case['name']}-{index}.segments"
-                        check_jpeg(image, forbidden, log)
+                    check_content(fields, images, label)
         for line in bridge.wire_path.read_text().splitlines():
             scan_wire_reply(json.loads(line), forbidden)
         scan_result(bridge.stderr_path.read_text(), forbidden)

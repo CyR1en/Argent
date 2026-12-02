@@ -1,6 +1,9 @@
+from contextlib import redirect_stdout
+from io import StringIO
 import json
 from pathlib import Path
 import runpy
+from tempfile import TemporaryDirectory
 import unittest
 
 
@@ -44,6 +47,113 @@ class WireGateTests(unittest.TestCase):
         ]:
             with self.subTest(fields=malformed), self.assertRaises(gate["GateFailure"]):
                 gate["tool_reply"](reply(malformed, True), gate["LEGACY"])
+
+    def test_picture_result_uses_text_without_a_structured_copy(self):
+        fields = {"name": "Example frame"}
+        image = {"type": "image", "mimeType": "image/jpeg", "data": "/9j/2Q=="}
+        for era in (gate["LEGACY"], gate["MODERN"]):
+            with self.subTest(era=era):
+                identity = {"name": "Argent", "version": "1"} if era == gate["MODERN"] else None
+                message = reply(fields, identity=identity)
+                result = message["result"]
+                result["content"].insert(0, image)
+                with self.assertRaises(gate["GateFailure"]):
+                    gate["tool_reply"](message, era)
+                result["structuredContent"] = None
+                with self.assertRaises(gate["GateFailure"]):
+                    gate["tool_reply"](message, era)
+                del result["structuredContent"]
+                self.assertEqual(gate["tool_reply"](message, era), (fields, [image], None))
+                result["content"][-1]["text"] = "[]"
+                with self.assertRaises(gate["GateFailure"]):
+                    gate["tool_reply"](message, era)
+
+    def test_nonpicture_result_requires_both_matching_copies(self):
+        fields = {"count": 1}
+        for era in (gate["LEGACY"], gate["MODERN"]):
+            with self.subTest(era=era):
+                identity = {"name": "Argent", "version": "1"} if era == gate["MODERN"] else None
+                message = reply(fields, identity=identity)
+                result = message["result"]
+                self.assertEqual(gate["tool_reply"](message, era), (fields, [], None))
+                result["structuredContent"] = {"count": True}
+                with self.assertRaises(gate["GateFailure"]):
+                    gate["tool_reply"](message, era)
+                del result["structuredContent"]
+                with self.assertRaises(gate["GateFailure"]):
+                    gate["tool_reply"](message, era)
+
+    def test_cases_skip_below_and_above_their_stage_span(self):
+        with TemporaryDirectory() as folder:
+            first = Path(folder) / "status.json"
+            first.write_text(json.dumps({"tool": "status", "cases": [
+                {"name": "default"},
+                {"name": "stage_one_only", "max_stage": 1},
+                {"name": "through_stage_two", "max_stage": 2},
+            ]}))
+            second = Path(folder) / "status_stage_three.json"
+            second.write_text(json.dumps({"tool": "status", "cases": [
+                {"name": "stage_three", "stage": 3},
+            ]}))
+
+            third = Path(folder) / "list_frames.json"
+            third.write_text(json.dumps({"tool": "list_frames", "cases": [{"name": "default"}]}))
+            paths = [first, second, third]
+            with redirect_stdout(StringIO()) as lower:
+                stage_one = gate["cases_for_stage"](paths, 1)
+            self.assertNotIn("list_frames", stage_one)
+            self.assertIn("SKIP list_frames/default at stage 1", lower.getvalue())
+
+            receipts = StringIO()
+            with redirect_stdout(receipts):
+                stage_two = gate["cases_for_stage"](paths, 2)
+            self.assertEqual([case["name"] for _, case in stage_two["status"]], ["default", "through_stage_two"])
+            self.assertEqual([case["name"] for _, case in stage_two["list_frames"]], ["default"])
+            self.assertIn("SKIP status/stage_one_only at stage 2", receipts.getvalue())
+            self.assertIn("SKIP status/stage_three at stage 2", receipts.getvalue())
+
+            with redirect_stdout(StringIO()):
+                stage_three = gate["cases_for_stage"](paths, 3)["status"]
+            self.assertEqual([case["name"] for _, case in stage_three], ["default", "stage_three"])
+
+    def test_limit_requires_a_named_field_and_positive_integer_on_too_large(self):
+        fields = {"code": "too_large", "field": "arguments.frames", "limit": 32}
+        self.assertEqual(gate["tool_reply"](reply(fields, True), gate["LEGACY"])[2], "too_large")
+        self.assertEqual(gate["tool_reply"](reply({"code": "too_large"}, True), gate["LEGACY"])[2], "too_large")
+        for malformed in [
+            dict(fields, code="out_of_range"),
+            {"code": "too_large", "limit": 32},
+            dict(fields, field=" "),
+            *(dict(fields, limit=value) for value in (0, -1, 1.5, True, "32")),
+        ]:
+            with self.subTest(fields=malformed), self.assertRaises(gate["GateFailure"]):
+                gate["tool_reply"](reply(malformed, True), gate["LEGACY"])
+
+    def test_tool_preparation_requests_live_arguments_through_the_bridge(self):
+        with TemporaryDirectory() as folder:
+            cases = Path(folder)
+            (cases / "throwaway.py").write_text(
+                "import json\n"
+                "status, code = call_tool('status')\n"
+                "assert code is None\n"
+                "reference = status['open_frame']['reference']\n"
+                "frame, code = call_tool('get_frame', {'reference': reference})\n"
+                "assert code is None and case_name == 'seeded_mask'\n"
+                "print(json.dumps({'reference': reference, 'mask_id': frame['masks'][0]['id']}))\n"
+            )
+            requests = []
+            reference = {"opening_id": "live-opening", "frame_id": "live-frame", "revision": "live-revision"}
+
+            def call_tool(name, arguments=None):
+                requests.append((name, arguments))
+                if name == "status":
+                    return {"open_frame": {"reference": reference}}, None
+                return {"masks": [{"id": "seeded-mask"}]}, None
+
+            case = {"name": "seeded_mask", "arguments": {"reference": "stale"}}
+            result = gate["prepare_case"](None, cases, "throwaway", case, call_tool)
+            self.assertEqual(requests, [("status", None), ("get_frame", {"reference": reference})])
+            self.assertEqual(result, {"reference": reference, "mask_id": "seeded-mask"})
 
     def test_progress_requires_a_token_and_finite_numbers(self):
         def receive_progress(params):
