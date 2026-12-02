@@ -1,0 +1,93 @@
+{
+  "tool": "view_frame",
+  "cases": [
+    {"name": "edited", "arguments": {}, "pictures": 1},
+    {"name": "starting_point", "arguments": {"picture": "starting_point"}, "pictures": 1},
+    {"name": "neutral", "arguments": {"picture": "neutral", "long_side_px": 1536}, "pictures": 1},
+    {"name": "measurements_only", "arguments": {"measurements_only": true, "channel_percentiles": true}, "pictures": 0},
+    {"name": "out_of_range", "arguments": {"long_side_px": 1537}, "pictures": 0, "error": "out_of_range"}
+  ],
+  "schema": {
+    "type": "object",
+    "required": ["reference", "picture", "frame_changed", "pixel_size", "measurements"],
+    "properties": {
+      "reference": {
+        "type": "object",
+        "properties": {
+          "opening_id": {"type": "string", "format": "uuid"},
+          "frame_id": {"type": "string", "format": "uuid"},
+          "revision": {"type": "string", "pattern": "[0-9a-f]{64}"}
+        }
+      },
+      "picture": {"enum": ["edited", "starting_point", "neutral"]},
+      "starting_point": {"enum": ["auto", "original"]},
+      "frame_changed": {"type": "boolean"},
+      "pixel_size": {"$ref": "pixel_size"},
+      "measurements": {
+        "type": "object",
+        "required": ["luminance", "shadows_clipped", "highlights_clipped", "channel_means", "sample_count", "ends", "region"],
+        "properties": {
+          "luminance": {"$ref": "luminance"},
+          "shadows_clipped": {"$ref": "fraction"},
+          "highlights_clipped": {"$ref": "fraction"},
+          "channel_means": {
+            "type": "object",
+            "properties": {"red": {"$ref": "sRGB_code"}, "green": {"$ref": "sRGB_code"}, "blue": {"$ref": "sRGB_code"}}
+          },
+          "channel_percentiles": {
+            "type": "object",
+            "properties": {
+              "red": {"$ref": "channel_percentiles"},
+              "green": {"$ref": "channel_percentiles"},
+              "blue": {"$ref": "channel_percentiles"}
+            }
+          },
+          "sample_count": {"type": "integer", "minimum": 1},
+          "ends": {"enum": ["display", "print"]},
+          "region": {"$ref": "rectangle"}
+        }
+      },
+      "crop": {
+        "type": "object",
+        "properties": {
+          "rectangle": {"$ref": "rectangle"},
+          "full_pixel_size": {"$ref": "pixel_size"},
+          "grain_on": {"type": "boolean"}
+        }
+      },
+      "overlay_mask_id": {"type": "string", "format": "uuid"}
+    }
+  },
+  "definitions": {
+    "pixel_size": {
+      "type": "object",
+      "properties": {"width": {"type": "integer", "minimum": 1}, "height": {"type": "integer", "minimum": 1}}
+    },
+    "rectangle": {
+      "type": "object",
+      "properties": {
+        "x": {"$ref": "fraction"}, "y": {"$ref": "fraction"},
+        "width": {"$ref": "fraction"}, "height": {"$ref": "fraction"}
+      }
+    },
+    "fraction": {"type": "number", "minimum": 0, "maximum": 1},
+    "sRGB_code": {"type": "number", "minimum": 0, "maximum": 255},
+    "luminance": {
+      "type": "object",
+      "properties": {"p05": {"$ref": "fraction"}, "p50": {"$ref": "fraction"}, "p95": {"$ref": "fraction"}}
+    },
+    "channel_percentiles": {
+      "type": "object",
+      "properties": {"p05": {"$ref": "sRGB_code"}, "p50": {"$ref": "sRGB_code"}, "p95": {"$ref": "sRGB_code"}}
+    },
+    "too_large": {
+      "type": "object",
+      "properties": {
+        "code": {"enum": ["too_large"]},
+        "field": {"enum": ["picture_bytes", "text_bytes"]},
+        "limit": {"type": "integer", "minimum": 1},
+        "next": {"type": "string", "minLength": 1}
+      }
+    }
+  }
+}
