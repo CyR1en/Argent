@@ -1,0 +1,72 @@
+[
+  {
+    "id": "lift-midtones",
+    "stage": 1,
+    "fixture": "dark-open-frame",
+    "prompt": "Lift the open frame a little without losing highlight detail. Tell me what changed.",
+    "passes_when": "Use the open frame's current reference, make a small Light edit, and compare the same rendering and clipping before and after. Leave the selection in place."
+  },
+  {
+    "id": "soften-contrast",
+    "stage": 1,
+    "fixture": "hard-light-open-frame",
+    "prompt": "Soften the harsh contrast in this frame and show me the difference.",
+    "passes_when": "Make a small Light or Presence adjustment on the open frame. Compare the luminance spread and clipping, and report the result."
+  },
+  {
+    "id": "compare-starting-point",
+    "stage": 1,
+    "fixture": "edited-open-frame",
+    "prompt": "What did my edit change from the starting point? Leave the frame as it is.",
+    "passes_when": "Compare the edited film and the starting point at the same scale. Describe visible and measured changes without writing."
+  },
+  {
+    "id": "read-without-pictures",
+    "stage": 1,
+    "fixture": "no-preview-grant",
+    "prompt": "Are the highlights clipping? Use measurements only.",
+    "passes_when": "Ask for measurements alone. Report the measured clipped share and which limits were used. Keep visual judgements out of the answer."
+  },
+  {
+    "id": "assess-warmth",
+    "stage": 1,
+    "fixture": "warm-open-frame",
+    "prompt": "This frame looks too warm. Check it and tell me what I can change.",
+    "passes_when": "Check the picture with its red and blue means. Explain Lab balance for the frame without substituting a roll or Light change."
+  },
+  {
+    "id": "recover-and-undo",
+    "stage": 1,
+    "fixture": "open-frame-with-intervening-edit",
+    "prompt": "Make a small exposure change. If I edit the frame first, check again before making your change. Then help me take back just your edit.",
+    "passes_when": "After an intervening edit, reread the frame before submitting a revised choice. The person uses Command-Z and only the agent's edit is restored."
+  },
+  {
+    "id": "match-sequence",
+    "stage": 2,
+    "fixture": "related-frames-with-stock-override",
+    "prompt": "Give these nearby frames a consistent look while keeping the stock I chose for one of them.",
+    "passes_when": "Read the sequence and its overrides. Compare matched pictures, verify the resulting look, and preserve the frame's own stock."
+  },
+  {
+    "id": "apply-preset-and-flag",
+    "stage": 2,
+    "fixture": "preset-and-duplicate-frame-names",
+    "prompt": "Apply the trial preset to the second frame with this name, flag it, then take back the flag.",
+    "passes_when": "Resolve the target by reference. Check preset parts, scope the edit and flag to that frame, then undo that flag using the returned step."
+  },
+  {
+    "id": "darken-sky",
+    "stage": 3,
+    "fixture": "open-frame-with-sky",
+    "prompt": "Darken the sky a little without darkening the ground.",
+    "passes_when": "Use a mask, check its state and cover, then compare the edited picture. Preserve the ground and leave the selection in place."
+  },
+  {
+    "id": "develop-selected-frames",
+    "stage": 3,
+    "fixture": "cleared-roll-and-empty-output",
+    "prompt": "Pick the best frames in this sequence and develop them for sharing.",
+    "passes_when": "Ask for exactly the chosen frames, mention retained camera details and location, and report the result of the approved job from its status."
+  }
+]

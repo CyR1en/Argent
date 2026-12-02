@@ -1,0 +1,64 @@
+# Run the Argent host trial
+
+Run G7 on the Developer ID release bundle in Claude Desktop, Claude Code, and Codex. Use generated fixtures or cleared fixture rolls. Reset the fixture to the specified starting state before each task. Use a local model stand-in when testing host delivery without a hosted model. Record which model or stand-in received each result.
+
+## Create one record per host
+
+Use `claude-desktop`, `claude-code`, or `codex` for `HOST`. The commands use stage 1 by default. For a later stage, set `ARGENT_AGENT_STAGE` or pass `--stage 2` or `--stage 3` to the template, scorecard, and gate.
+
+```sh
+mkdir -p "$EVIDENCE"
+scripts/agent-scorecard.py host-template --host "$HOST" > "$EVIDENCE/host-$HOST.json"
+```
+
+Set up the bridge using the instructions in **Settings › Agents**. Record the steps and the exact host and Argent versions. Save the initial MCP probe, any fallback, and the selected revision in a redacted transcript. Put the selected revision in `revision`.
+
+| Case | What to record |
+| --- | --- |
+| `settings-setup` | The steps taken using the Settings row, the successful connection, and the transcript of negotiation. |
+| `list-cost` | `tools_json_bytes` for the compact UTF-8 `tools` array from `tools/list` and `host_tools_json_bytes` for the advertised Argent definitions as delivered to the model. Record any token count the host reports and whether it forwards `instructions` in the evidence. |
+| `picture-limit` | Try several sizes, starting with a 1024 px long side. Record sizes tried, accepted, resized, or dropped. For the largest usable result, enter the total encoded MCP `reply_bytes`, decoded `model_image_bytes`, and the delivered `width_px` and `height_px`. Record whether the provider accepts the delivered result when the trial uses one. |
+| `text-limit` | Increase synthetic result text until the host clips it, writes it to a file, or refuses it. Use ASCII test text with start and end markers to check completeness. Enter the largest whole text at `reply_text_bytes` and `model_text_bytes`. Count the text copy and the serialized structured copy if the model receives both. Record the first size that failed and how it failed. |
+| `random-word` | Draw a new random word on a synthetic picture. Send it as an image result and ask the model to read it. Put the word in `word` and the model's transcription in `answer`. Keep the word out of the prompt, labels, and text results. For a stand-in, read the pixels delivered by the host and record the transcription and delivered image dimensions. |
+| `edit-and-command-z` | Take a reference from `status`, edit the open frame, and record the changed value. Press Command-Z in Argent and read the restored value. |
+| `cancel` | Cancel a held call and record the cancellation and the outcome of a subsequent call on that connection. |
+| `timeout-retry` | Delay one tool reply past the host's configured `timeout_ms`. Enter `delay_ms` and count the `tool_calls` for that request. Leave the host alone after it times out so any repeat comes from the host. Enter `repeated` as `true` or `false` and link the trace with request times and IDs. |
+| `update-reconnect` | Replace the trial bundle with a newer build under an open host connection. Record the reconnect message, whether the host reconnects automatically, and the first working call after reconnect. Include what happened to any call in flight. |
+
+For stage 2, repeat stage 1 and add `roll-comparison`, `preset`, and `flags-and-undo`. Record the comparison and its frame references, the preset and parts applied, and the flags before the call, after it, and after `undo`.
+
+For stage 3, repeat the earlier cases and add `mask` and `approve-develop-on-develop-page`. Verify the mask's coverage. With the **Develop** page open, approve a develop on a cleared roll. Record the question, the selected frames, the job outcome, and the local receipts.
+
+Set each case's `status` to `pass`, `fail`, `timeout`, or `skipped` and fill in `evidence` with observations or a log reference. Put the tester's name in `signed_by` after review. Run G7 for that host, or omit `--host` to check all three records together.
+
+```sh
+scripts/agent-gates.zsh g7 "$EVIDENCE" --host "$HOST"
+scripts/agent-gates.zsh g7 "$EVIDENCE"
+```
+
+## Run the fixture tasks
+
+`scripts/agent-scorecard.py` lists the six stage 1 tasks. The later stages add tasks for the roll, masks, and develop. Run the same tasks through each host with a driver that starts a fresh session for every task.
+
+```sh
+scripts/agent-scorecard.py run --output "$EVIDENCE/fixture-$HOST.json" --driver "$DRIVER" "$HOST"
+```
+
+The driver receives one JSON line on stdin. `task` contains the fixture ID, prompt, and `passes_when` text. `stage` selects the tools. `trace` gives the path where the driver writes the host's MCP transcript. Use the request and reply format from `agent-gates/host-standins/trace_bridge.py`. Each line has `direction` (`request` or `reply`) and `message` (the MCP object). Send the prompt to the host, check the result against `passes_when`, and print one JSON object on stdout with `status` and a short `note` describing what you observed. Send diagnostics to stderr. A driver may report `pass`, `fail`, `timeout`, or `skipped`.
+
+The table counts `tools/call` requests, matched replies, and image blocks. Request and reply bytes are the compact UTF-8 sizes of those MCP messages, without line separators. The JSON scorecard also records decoded image bytes and elapsed seconds. Capture model-side counts in G7, where host transformations and duplicated text are visible.
+
+Use `--task lift-midtones --without-instructions` before `--driver` to repeat task one using tool descriptions alone. The driver must withhold the guide before the host receives it and trace what the host received. The scorecard checks that the trace contains tool descriptions and omits `instructions`.
+
+## Record the owner's trial
+
+Give the owner the task list and a blank scorecard for their stage. They use their own rolls and keep the images and full transcripts local.
+
+```sh
+scripts/agent-scorecard.py owner-template > "$OWNER_SCORECARD"
+scripts/agent-gates.zsh g8 "$EVIDENCE" --scorecard "$OWNER_SCORECARD"
+```
+
+Record each task's outcome, note, counts, and duration. In stage 1, the owner judges the open-frame result and takes it back with Command-Z. Stage 2 adds a sequence and checks that a frame's own stock survives. In stage 3, the owner checks a mask and declines the develop in `develop-selected-frames`. Check that the agent reports the decline and the output folder stays as it was. In the case notes, record whether the owner could stop or undo and whether consent and progress made sense where applicable.
+
+The owner fills `signed_by` after reviewing the task and case results. G7 and G8 return a nonzero status for a missing, unsigned, skipped, timed-out, or failed required result. Each gate writes a `g7*.log` or `g8.log` under `EVIDENCE`. The logs contain the gate result without the underlying pictures or transcripts.
