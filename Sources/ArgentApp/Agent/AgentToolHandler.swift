@@ -47,6 +47,8 @@ struct AgentChange: Identifiable {
     let frames: [URL]
 }
 
+typealias AgentReplyRelease = @MainActor @Sendable () -> AgentCode?
+
 enum AgentAccess {
     case details, previews, edits
 }
@@ -61,6 +63,7 @@ struct AgentToolContext {
     let deadline: ContinuousClock.Instant
     let checkAccess: (AgentAccess) throws(AgentCode) -> Void
     let reportProgress: (Double, Double?) -> Void
+    var setReplyRelease: (@escaping AgentReplyRelease) -> Void = { _ in }
 }
 
 @MainActor
