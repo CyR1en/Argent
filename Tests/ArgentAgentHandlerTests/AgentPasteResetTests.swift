@@ -112,6 +112,77 @@ struct AgentPasteResetTests {
         #expect(own.ratedAt == .oneStopOver && own.grain == .off && own.stock == nil)
     }
 
+    @Test func presetOnlyUsesTheStocksItsChosenPartsNeed() async throws {
+        let fixture = try await BatchEditFixture.open()
+        defer { fixture.remove() }
+        let target = fixture.frames[0]
+        let preset = UserPreset(name: "Missing stock", includedParts: [.light, .stock], baseStockID: "fixture-missing-stock",
+                                adjustments: try ManualAdjustments(exposureEV: 0.75))
+        fixture.model.lookPresets = [preset]
+        let source = try presetSource(preset)
+        let all = try await fixture.paste(source, to: [target])
+        #expect(all.code == .stockMissing)
+        let only = try await fixture.paste(source, to: [target], only: ["light"])
+        #expect(try fixture.pasteResetOutcomes(only, "paste_adjustments").first?["outcome"] == .string("applied"))
+        #expect(fixture.model.manualAdjustments(for: target).exposureEV == 0.75)
+        #expect(fixture.model.frameControls(target).stock == nil)
+    }
+
+    @Test func pasteOnlyAllSevenPartsKeepsTheMatchingPin() async throws {
+        let fixture = try await BatchEditFixture.open()
+        defer { fixture.remove() }
+        let source = fixture.frames[0], target = fixture.frames[1], whole = fixture.frames[2]
+        _ = try await fixture.adjust([fixture.reference(target), fixture.reference(whole)], [
+            "light": .object(["exposure": .number(0.25)]),
+        ])
+        _ = try await fixture.adjust([fixture.reference(source)], [
+            "light": .object(["exposure": .number(0.75)]), "presence": .object(["clarity": .integer(15)]),
+            "curves": .object(["tone": .object(["regions": .object(["darks": .integer(12)])])]),
+            "lens": .object(["vignetting": .object(["amount": .integer(10)])]),
+            "look": .object(["rated_at": .integer(1), "grain": .string("off")]),
+        ])
+        var edit = try #require(fixture.model.manualEdits[source.url])
+        let mask = Mask(components: [MaskComponent(shape: .linear(.init(full: .init(x: 0, y: 0), zero: .init(x: 1, y: 1))))])
+        edit.adjustments = edit.adjustments.settingMasks(try MaskSet(masks: [mask]))
+        fixture.model.manualEdits[source.url] = edit
+        fixture.model.recordAgentFrameChange(for: source)
+        try #require(fixture.model.clipboard(of: source).parts == .all)
+        let pin = try #require(fixture.model.manualEdits[target.url]?.baseline)
+        let sourceArgument = try self.source(source, in: fixture)
+        let only = try await fixture.paste(sourceArgument, to: [target], only: [
+            "light", "presence", "curves", "masks", "lens", "frame_controls", "film",
+        ])
+        #expect(try fixture.pasteResetOutcomes(only, "paste_adjustments").first?["outcome"] == .string("applied"))
+        #expect(fixture.model.manualEdits[target.url]?.baseline == pin)
+        #expect(fixture.model.frameControls(target).ratedAt == .oneStopOver)
+        let all = try await fixture.paste(sourceArgument, to: [whole])
+        #expect(try fixture.pasteResetOutcomes(all, "paste_adjustments").first?["outcome"] == .string("applied"))
+        #expect(fixture.model.manualEdits[whole.url]?.baseline.controls.ratedAt == .oneStopOver)
+    }
+
+    @Test func undoOfAnOriginalPasteResumesTheHeldSliderOnAuto() async throws {
+        let fixture = try await BatchEditFixture.open()
+        defer { fixture.remove() }
+        let source = fixture.frames[0], target = fixture.frames[1]
+        _ = try await fixture.reset([source], mode: "original")
+        let sourceArgument = try self.source(source, in: fixture)
+        let pasted = try await fixture.paste(sourceArgument, to: [target], only: ["light"])
+        #expect(try fixture.pasteResetOutcomes(pasted, "paste_adjustments").first?["outcome"] == .string("applied"))
+        try #require(fixture.model.manualEdits[target.url]?.baseline.origin == .original)
+        try await fixture.openInspector(on: target)
+        fixture.model.beginLightAdjusting(for: target)
+        fixture.model.moveLight(.light(.contrast), to: 20, for: target)
+        fixture.manager.undo()
+        #expect(fixture.model.lightAdjusting == target.url)
+        fixture.manager.beginUndoGrouping()
+        fixture.model.endLightAdjusting(for: target)
+        fixture.manager.endUndoGrouping()
+        try await fixture.model.flushManualSaves()
+        let reopened = try await BatchEditFixture.openModel(fixture.fixture)
+        #expect(reopened.manualEdits[target.url]?.baseline.origin == .auto)
+        #expect(reopened.manualAdjustments(for: target).contrast == 20)
+    }
+
     @Test func pasteRefusesStaleMissingAndSelfSources() async throws {
         let fixture = try await BatchEditFixture.open()
         defer { fixture.remove() }
@@ -248,6 +319,21 @@ struct AgentPasteResetTests {
         let auto = try await fixture.reset([target], mode: "current_auto")
         #expect(try fixture.pasteResetOutcomes(auto, "reset_frames").first?["outcome"] == .string("applied"))
         #expect(fixture.model.manualEdits[target.url] == nil && fixture.model.frameControls(target) == own)
+    }
+
+    @Test func currentAutoDiscardsTheUnrenderablePinThatOtherBatchEditsRefuse() async throws {
+        let fixture = try await BatchEditFixture.open()
+        defer { fixture.remove() }
+        let target = fixture.frames[0]
+        _ = try await fixture.adjust([fixture.reference(target)], ["light": .object(["exposure": .number(0.75)])])
+        fixture.model.stockDigests[fixture.model.stockIndex(for: target)] = String(repeating: "b", count: 64)
+        try #require(fixture.model.adjustmentIssue(for: target) != nil)
+        let adjustment = try await fixture.adjust([fixture.reference(target)], ["light": .object(["exposure": .integer(2)])])
+        #expect(try fixture.outcomes(adjustment).first?["code"] == .string("not_ready"))
+        #expect(fixture.model.manualAdjustments(for: target).exposureEV == 0.75)
+        let reset = try await fixture.reset([target], mode: "current_auto")
+        #expect(try fixture.pasteResetOutcomes(reset, "reset_frames").first?["outcome"] == .string("applied"))
+        #expect(fixture.model.manualEdits[target.url] == nil)
     }
 
     @Test func resetWholeSkipsRemovalsAndNamedPartsPreserveThem() async throws {
