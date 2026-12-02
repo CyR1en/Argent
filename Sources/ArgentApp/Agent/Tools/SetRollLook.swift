@@ -16,24 +16,8 @@ extension AgentToolHandler {
             }, prepare: { () }, commit: { _ in
                 guard let roll = model.roll else { throw AgentCode.rollChanged }
                 let before = model.rollLook
-                let controls = request.controls(applyingTo: before.controls)
                 let title = "Agent: Roll Look"
-                let write = try transaction.withUndoGroup {
-                    Result {
-                        try model.setRollLook(for: roll.folder, stockID: request.stock?.id,
-                                              controls: controls, actionName: title)
-                    }
-                }
-                let save: RollLookResult
-                do {
-                    save = try write.get()
-                } catch RollLookError.rollChanged {
-                    throw AgentCode.rollChanged
-                } catch RollLookError.stockMissing {
-                    throw RollLookRefusal(.stockMissing, field: "stock")
-                } catch {
-                    throw AgentCode.internalError
-                }
+                let save = try request.write(in: transaction, folder: roll.folder, before: before, actionName: title)
                 let (look, lookRevision) = context.state.references.rollLook(in: model)
                 guard let revision = lookRevision else { throw AgentCode.internalError }
                 var fields = request.result(look, revision: revision, monochrome: model.currentStock?.monochrome != nil)
@@ -184,13 +168,35 @@ private struct RollLookRequest {
         }
     }
 
-    func controls(applyingTo current: RollControls) -> RollControls {
+    private func controls(applyingTo current: RollControls) -> RollControls {
         var updated = current
         if let rating { updated.ratedAt = rating }
         if let balance { updated.labBalance = balance }
         if let filter, filter != (current.monochromeFilter ?? .none) { updated.monochromeFilter = filter }
         if let grade, grade != (current.paperGrade ?? .normal) { updated.paperGrade = grade }
         return updated
+    }
+
+    @MainActor
+    func write(in transaction: AgentEditTransaction, folder: URL, before: RollLook, actionName: String) throws -> RollLookResult {
+        let stockID = stock?.id
+        let afterControls = controls(applyingTo: before.controls)
+        guard afterControls != before.controls || (stockID != nil && stockID != before.stockID) else { return .unchanged }
+        let write = try transaction.withUndoGroup {
+            Result {
+                try transaction.context.model.setRollLook(for: folder, stockID: stockID,
+                                                          controls: afterControls, actionName: actionName)
+            }
+        }
+        do {
+            return try write.get()
+        } catch RollLookError.rollChanged {
+            throw AgentCode.rollChanged
+        } catch RollLookError.stockMissing {
+            throw RollLookRefusal(.stockMissing, field: "stock")
+        } catch {
+            throw AgentCode.internalError
+        }
     }
 
     func result(_ look: AgentLook, revision: String, monochrome: Bool) -> AgentObject {
