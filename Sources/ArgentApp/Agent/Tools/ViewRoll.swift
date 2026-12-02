@@ -23,8 +23,8 @@ enum AgentRollView {
             if let cursor = call.arguments["cursor"] {
                 do {
                     start = try AgentRollCursor.start(cursor, opening: context.openingID, count: roll.frames.count)
-                } catch let code as AgentCode {
-                    return refusal(code, field: "cursor")
+                } catch {
+                    return refusal(error, field: "cursor")
                 }
             } else {
                 start = 0
@@ -55,7 +55,7 @@ enum AgentRollView {
         let revision: String
         let name: AgentValue
 
-        init?(index: Int, in model: RollModel) {
+        @MainActor init?(index: Int, in model: RollModel) {
             guard let stock = model.installedStocks[safe: index],
                   let revision = AgentReferences.stockRevision(stock, renderDigest: model.stockDigests[safe: index])
             else { return nil }
@@ -109,14 +109,14 @@ enum AgentRollView {
         let sample: AgentSheetComposer.Sample?
         let issue: AgentCode?
 
-        func fields(in context: AgentToolContext, withStock: Bool) -> AgentValue {
+        @MainActor func fields(in context: AgentToolContext, withStock: Bool, stockChanged: Bool) -> AgentValue {
             let model = context.model
             let revision = if let verified {
                 AgentFrameLook.Revision(frame: tile.target.frame, model: model).digest(verified)
             } else {
                 context.state.references.revision(of: tile.target.frame, in: model)
             }
-            let changed = revision != reference.revision || model.printAim(for: tile.target.frame) != tile.aim
+            let changed = stockChanged || revision != reference.revision || model.printAim(for: tile.target.frame) != tile.aim
                 || model.isMeasured(tile.target.frame) != tile.measured
             var fields: AgentObject = [
                 "id": .string(tile.id),
@@ -201,13 +201,8 @@ enum AgentRollView {
         try Task.checkCancellation()
         var fields = initialFields
         let stockChanged = model.stockVersion != stockVersion
-        fields[kind.mapKey] = .array(rendered.map { tile in
-            var fields = tile.fields(in: context, withStock: kind == .comparison)
-            if stockChanged, case .object(var item) = fields {
-                item["frame_changed"] = .bool(true)
-                fields = .object(item)
-            }
-            return fields
+        fields[kind.mapKey] = .array(rendered.map {
+            $0.fields(in: context, withStock: kind == .comparison, stockChanged: stockChanged)
         })
         fields["pixel_size"] = picture.size
         guard try JSONEncoder().encode(fields).count <= limits.textBytes

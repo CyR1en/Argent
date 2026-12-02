@@ -25,14 +25,18 @@ extension AgentCatalogue {
         ], result: [
             "mode": .string("starting_point"),
             "panels": .array([
-                .object(rollViewExampleTile.merging([
+                .object(compareExampleTile.merging([
                     "id": .string("A"), "picture": .string("starting_point"), "starting_point": .string("auto"),
                 ]) { _, new in new }),
-                .object(rollViewExampleTile.merging(["id": .string("B")]) { _, new in new }),
+                .object(compareExampleTile.merging(["id": .string("B")]) { _, new in new }),
             ]),
-            "pixel_size": .object(["width": .integer(1032), "height": .integer(536)]),
+            "pixel_size": .object(["width": .integer(1048), "height": .integer(554)]),
         ])
     )
+
+    private static let compareExampleTile = rollViewExampleTile.merging([
+        "pixel_size": .object(["width": .integer(512), "height": .integer(384)]),
+    ]) { _, new in new }
 
     private static let compareMode = readChoice(AgentComparisonMode.allCases.map(\.rawValue))
     private static let compareStockReference = ToolSchema.object([

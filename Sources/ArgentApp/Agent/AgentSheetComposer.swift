@@ -1,4 +1,5 @@
 import ArgentAgent
+import ArgentCore
 import ArgentRoll
 import CoreGraphics
 import CoreText
@@ -33,6 +34,7 @@ actor AgentSheetComposer {
                                      bytesPerRow: 0, space: OutputSpace.sRGB.colorSpace,
                                      bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue)
         else { throw AgentCode.previewUnavailable }
+        canvas.interpolationQuality = .none
         canvas.setFillColor(red: 0.08, green: 0.08, blue: 0.08, alpha: 1)
         canvas.fill(CGRect(x: 0, y: 0, width: width, height: height))
         self.canvas = canvas
@@ -47,10 +49,10 @@ actor AgentSheetComposer {
         else { throw AgentCode.previewUnavailable }
         let cell = cell(at: index)
         let scale = min(1, Double(side) / Double(max(image.width, image.height)))
-        let w = Int((Double(image.width) * scale).rounded())
-        let h = Int((Double(image.height) * scale).rounded())
-        canvas.draw(image, in: CGRect(x: cell.minX + Double(side - w) / 2, y: cell.minY + Double(side - h) / 2,
-                                     width: Double(w), height: Double(h)))
+        let w = max(1, Int((Double(image.width) * scale).rounded()))
+        let h = max(1, Int((Double(image.height) * scale).rounded()))
+        canvas.draw(image, in: CGRect(x: Int(cell.minX) + (side - w) / 2, y: Int(cell.minY) + (side - h) / 2,
+                                     width: w, height: h))
         drawLabel(label, below: cell)
         return Sample(size: AgentFrameLook.size(image.width, image.height),
                       measurements: AgentFrameLook.measurements(measurement, region: AgentFrameLook.Crop.full))

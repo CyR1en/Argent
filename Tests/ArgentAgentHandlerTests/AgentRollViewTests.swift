@@ -1,0 +1,392 @@
+import ArgentAgent
+@testable import ArgentApp
+import ArgentCore
+import ArgentRoll
+import ArgentTestSupport
+import CoreGraphics
+import Foundation
+import ImageIO
+import Testing
+
+@MainActor
+@Suite(.serialized, .timeLimit(.minutes(1)))
+struct AgentRollViewTests {
+    @Test func pagesTheRollInCaptureOrderAndKeepsThePersonsView() async throws {
+        let fixture = try await Fixture(count: 14)
+        defer { fixture.remove() }
+        let model = fixture.model
+        model.flagFilter = .flagged
+        let selected = model.selectedFrame
+        let page = try await fixture.run("view_roll")
+        let first = try photoMap(page, key: "tiles")
+        #expect(first.count == 12)
+        #expect(try first.map { try AgentFrameReference(#require($0["reference"])).frameID } ==
+                fixture.references(fixture.frames.prefix(12)).map(\.frameID))
+        #expect(Set(try first.map { try agentTestString($0["id"]) }).count == 12)
+        #expect(first.allSatisfy { $0["picture"] == .string("edited") && $0["measurements"] != .null })
+
+        let cursor = try #require(page.fields["next_cursor"])
+        let next = try await fixture.run("view_roll", ["cursor": cursor])
+        let last = try photoMap(next, key: "tiles")
+        #expect(try last.map { try AgentFrameReference(#require($0["reference"])).frameID } ==
+                fixture.references(fixture.frames.suffix(2)).map(\.frameID))
+        #expect(next.fields["next_cursor"] == .null)
+        #expect(model.selectedFrame == selected && model.flagFilter == .flagged)
+
+        let refused = try await fixture.run("view_roll", ["page_size": .integer(49)])
+        #expect(refused.code == .outOfRange && refused.pictures.isEmpty)
+        #expect(refused.fields["field"] == .string("arguments.page_size"))
+        #expect(refused.fields["minimum"] == .integer(1) && refused.fields["maximum"] == .integer(48))
+        await model.open(fixture.files.duplicateNamesRoll)
+        let stale = try await fixture.run("view_roll", ["cursor": cursor])
+        #expect(stale.code == .rollChanged && stale.pictures.isEmpty)
+    }
+
+    @Test func aFullPageOfFortyEightTilesUsesOnePictureAndLeavesOneFrame() async throws {
+        let fixture = try await Fixture(count: 49)
+        defer { fixture.remove() }
+        let page = try await fixture.run("view_roll", ["page_size": .integer(48)])
+        let tiles = try photoMap(page, key: "tiles")
+        #expect(tiles.count == 48 && page.pictures.count == 1)
+        let cursor = try #require(page.fields["next_cursor"])
+        let next = try await fixture.run("view_roll", ["page_size": .integer(48), "cursor": cursor])
+        let last = try photoMap(next, key: "tiles")
+        #expect(last.count == 1 && next.fields["next_cursor"] == .null)
+    }
+
+    @Test func measuresTheUnlabelledTileAndMarksNeutralWithOneReferencePerName() async throws {
+        let fixture = try await Fixture(duplicates: true, measured: false)
+        defer { fixture.remove() }
+        #expect(fixture.frames.map(\.name) == ["DSC00001", "DSC00001"])
+        let reply = try await fixture.run("view_roll") { _, request in
+            guard case .neutral = request.picture else { throw AgentCode.internalError }
+            #expect(request.space == .sRGB && request.pixels == 256 && !request.printLimits)
+            return try fixture.render(request, shade: 0.4)
+        }
+        let tiles = try photoMap(reply, key: "tiles")
+        let references = try tiles.map { try AgentFrameReference(#require($0["reference"])) }
+        #expect(Set(references.map(\.frameID)).count == 2)
+        #expect(Set(try tiles.map { try agentTestString($0["id"]) }).count == 2)
+        #expect(tiles.allSatisfy { $0["picture"] == .string("neutral") })
+        let tile = try Self.grayPicture(side: 256, shade: 0.4)
+        let measurement = try #require(FrameMeasurements.measure(tile))
+        let numbers = AgentFrameLook.measurements(measurement, region: AgentFrameLook.Crop.full)
+        #expect(tiles.map { $0["measurements"] } == [numbers, numbers])
+
+        let sheet = try jpeg(reply)
+        let full = try #require(FrameMeasurements.measure(sheet))
+        #expect(full.channelMeans.red < measurement.channelMeans.red)
+        let footer = CGRect(x: 0, y: 264.0 / Double(sheet.height), width: 1, height: 24.0 / Double(sheet.height))
+        let label = try #require(FrameMeasurements.measure(sheet, region: footer))
+        #expect(label.luminance.p95 > 0.1)
+    }
+
+    @Test func comparesThreeStockTrialsAtOneScaleWithoutAnEditOrAnUndo() async throws {
+        let fixture = try await Fixture(extraStocks: true)
+        defer { fixture.remove() }
+        let model = fixture.model
+        let frame = fixture.frames[0]
+        let reference = try fixture.reference(frame)
+        let stockIndex = model.stockIndex(for: frame)
+        let installed = try #require(model.installedStocks[safe: stockIndex])
+        let digest = try #require(model.stockDigests[safe: stockIndex])
+        let raw = try SourceDigests.read(frame.url)
+        let lens = LensSettings.default.settingDistortion(isOn: false)
+        let aim = PrintAim(level: 0.7)
+        let controls = model.controls(for: frame)
+        let baseline = AutomaticBaseline(sourceSHA256: raw.sha256, stockID: installed.id, stockDigest: digest,
+                                         controls: controls, aim: aim, analysisVersion: "fixture",
+                                         baseRender: Recipe.Render(settings: controls.settings(for: installed, aim: aim), grain: .off))
+        model.manualEdits[frame.url] = ManualEdit(adjustments: try ManualAdjustments(exposureEV: 1, lens: lens),
+                                                 baseline: baseline)
+        let undo = UndoManager()
+        model.manualUndoManager = undo
+        let edit = model.manualEdits[frame.url]
+        let recipes = model.manualRecipes
+        let selection = model.selectedFrame
+        let stocks = try model.installedStocks.indices.map { index in
+            try #require(AgentRollView.StockChoice(index: index, in: model))
+        }
+        try #require(stocks.count == 3)
+        let choices = stocks.map { AgentValue.object(["id": .string($0.id), "revision": .string($0.revision)]) }
+        var renderOrder: [Int] = []
+        let result = try await fixture.run("compare_frames", [
+            "reference": reference.value, "mode": .string("stocks"), "stocks": .array(choices),
+            "try_settings": .object(["exposure": .number(1.5)]),
+        ]) { _, request in
+            guard case .film(let index, let settings) = request.picture else { throw AgentCode.internalError }
+            #expect(request.frame == frame && request.pixels == 512 && request.space == .sRGB)
+            #expect(settings.manual.adjustments.exposureEV == 1.5 && settings.lens == lens)
+            #expect(settings.manual.referenceStops == baseline.aim.level && settings.grainSeed == frame.grainSeed)
+            renderOrder.append(index)
+            return try fixture.render(request, shade: 0.2 + Double(index) * 0.2)
+        }
+        let panels = try photoMap(result, key: "panels")
+        #expect(renderOrder == stocks.map(\.index))
+        #expect(panels.map { $0["id"] } == [.string("A"), .string("B"), .string("C")])
+        #expect(panels.map { $0["stock"] } == stocks.map { $0.value })
+        #expect(panels.allSatisfy { $0["pixel_size"] == panels[0]["pixel_size"] })
+        #expect(model.manualEdits[frame.url] == edit && model.manualRecipes == recipes)
+        #expect(model.stockIndex(for: frame) == stockIndex && model.selectedFrame == selection)
+        #expect(!undo.canUndo && !undo.canRedo)
+
+        let beforeAfter = try await fixture.run("compare_frames", [
+            "reference": reference.value, "mode": .string("starting_point"),
+        ])
+        let pair = try photoMap(beforeAfter, key: "panels")
+        #expect(pair.map { $0["picture"] } == [.string("starting_point"), .string("edited")])
+        #expect(pair[0]["starting_point"] == .string("auto"))
+
+        let stale = try await fixture.run("compare_frames", [
+            "reference": reference.value, "mode": .string("stocks"), "stocks": .array([
+                choices[0], .object(["id": .string(stocks[1].id), "revision": .string(String(repeating: "0", count: 64))]),
+            ]),
+        ])
+        #expect(stale.code == .stockChanged && stale.pictures.isEmpty)
+    }
+
+    @Test func comparesAdjacentFramesInCaptureOrderAndRejectsTooManyStocks() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.remove() }
+        let anchor = try fixture.reference(fixture.frames[1])
+        let result = try await fixture.run("compare_frames", ["reference": anchor.value, "mode": .string("neighbours")])
+        let panels = try photoMap(result, key: "panels")
+        #expect(panels.map { $0["reference"] } == fixture.references(fixture.frames.prefix(3)).map(\.value))
+        let first = try fixture.reference(fixture.frames[0])
+        let edge = try await fixture.run("compare_frames", ["reference": first.value, "mode": .string("neighbours")])
+        #expect(try photoMap(edge, key: "panels").count == 2)
+
+        let choice = AgentValue.object(["id": .string("toy"), "revision": .string(String(repeating: "0", count: 64))])
+        let refused = try await fixture.run("compare_frames", ["reference": anchor.value, "mode": .string("stocks"),
+                                                               "stocks": .array(Array(repeating: choice, count: 5))])
+        #expect(refused.code == .tooLarge && refused.pictures.isEmpty)
+        #expect(refused.fields["field"] == .string("arguments.stocks") && refused.fields["limit"] == .integer(4))
+    }
+
+    @Test func previewConsentAndEveryRawAreCheckedAtRelease() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.remove() }
+        fixture.previews = false
+        let denied = try await fixture.run("view_roll", ["page_size": .integer(2)]) { _, _ in
+            Issue.record("Renderer ran without preview permission")
+            throw AgentCode.internalError
+        }
+        #expect(denied.code == .previewsNotAllowed && denied.pictures.isEmpty)
+        fixture.previews = true
+        let allowed = try await fixture.run("view_roll", ["page_size": .integer(2)])
+        #expect(allowed.code == nil && allowed.pictures.count == 1)
+        let release = try #require(fixture.release)
+        #expect(release() == nil)
+        fixture.previews = false
+        #expect(release() == .previewsNotAllowed)
+        fixture.previews = true
+        try Data("Replacement fixture".utf8).write(to: fixture.frames[1].url, options: .atomic)
+        #expect(release() == .sourceUnavailable)
+        await fixture.model.open(fixture.files.duplicateNamesRoll)
+        #expect(release() == .rollChanged)
+        fixture.release = nil
+    }
+
+    @Test func reportsASupersededEditAndRefusesUncachedDevelopAndOversizedReplies() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.remove() }
+        let frame = fixture.frames[0]
+        let reference = try fixture.reference(frame)
+        let page = ["page_size": AgentValue.integer(1)]
+        let edited = try await fixture.run("view_roll", page) { _, request in
+            let picture = try fixture.render(request)
+            fixture.model.manualEdits[frame.url] = try agentTestEdit(SourceDigests.read(frame.url).sha256, exposure: 2)
+            return picture
+        }
+        let tile = try #require(photoMap(edited, key: "tiles").first)
+        #expect(tile["reference"] == reference.value && tile["frame_changed"] == .bool(true))
+        fixture.model.manualEdits[frame.url] = nil
+
+        let films = try #require(fixture.model.films)
+        films.isDevelopRunning = true
+        let developing = try await fixture.run("view_roll", page, render: AgentFrameLook.render)
+        films.isDevelopRunning = false
+        #expect(developing.code == .developing && developing.pictures.isEmpty)
+
+        for (limits, field) in [(AgentFrameView.Limits(pictureBytes: 1), "picture_bytes"),
+                                (AgentFrameView.Limits(textBytes: 1), "text_bytes")] {
+            let refused = try await fixture.run("view_roll", page, limits: limits)
+            #expect(refused.code == .tooLarge && refused.pictures.isEmpty)
+            #expect(refused.fields["field"] == .string(field) && refused.fields["limit"] == .integer(1))
+        }
+    }
+
+    private static let cc0 = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().appendingPathComponent("samples/ILCE-7M4_DSC06676_FullFrame-LossLess-Compressed-Small.ARW")
+
+    @Test(.enabled(if: FileManager.default.fileExists(atPath: cc0.path), "Stage the verified CC0 samples"))
+    func rendersTwelveTilesAndThreeStockTrialsFromTheVerifiedSample() async throws {
+        try #require(try SourceDigests.read(Self.cc0).sha256 == "cbbd0930c7d8706dff84c68a2004454266e6fd0d8354f5f76a106b5d776e0223")
+        let fixture = try await Fixture(count: 12, extraStocks: true, raw: Self.cc0)
+        defer { fixture.remove() }
+        let roll = try await fixture.run("view_roll", render: AgentFrameLook.render)
+        let tiles = try photoMap(roll, key: "tiles")
+        #expect(tiles.count == 12)
+        #expect(tiles.allSatisfy { $0["picture"] == .string("edited") && $0["measurements"] != .null })
+        let sheet = try jpeg(roll)
+        #expect(roll.fields["pixel_size"] == AgentFrameLook.size(sheet.width, sheet.height))
+
+        let frame = fixture.frames[0]
+        let stock = fixture.model.stockIndex(for: frame)
+        let stocks = try fixture.model.installedStocks.indices.map { index in
+            let choice = try #require(AgentRollView.StockChoice(index: index, in: fixture.model))
+            return AgentValue.object(["id": .string(choice.id), "revision": .string(choice.revision)])
+        }
+        let comparison = try await fixture.run("compare_frames", [
+            "mode": .string("stocks"), "reference": try fixture.reference(frame).value, "stocks": .array(stocks),
+        ], render: AgentFrameLook.render)
+        let panels = try photoMap(comparison, key: "panels")
+        #expect(panels.count == 3)
+        #expect(panels.allSatisfy { $0["picture"] == .string("edited") && $0["pixel_size"] == panels[0]["pixel_size"] })
+        #expect(panels[0]["measurements"] != panels[1]["measurements"])
+        #expect(panels[1]["measurements"] != panels[2]["measurements"])
+        let image = try jpeg(comparison)
+        #expect(comparison.fields["pixel_size"] == AgentFrameLook.size(image.width, image.height))
+        #expect(fixture.model.stockIndex(for: frame) == stock && fixture.model.manualEdits[frame.url] == nil)
+    }
+
+    @Test func stageTwoExamplesConformToTheirSchemas() throws {
+        for name in ["view_roll", "compare_frames"] {
+            #expect(!AgentCatalogue.tools(at: .one).contains { $0.name == name })
+            let tool = try #require(AgentCatalogue.tools(at: .two).first { $0.name == name })
+            let example = try #require(tool.example)
+            #expect(tool.readOnly)
+            #expect(AgentCatalogue.rollViewInputError(example.arguments, tool: name) == nil)
+            #expect(MCPValidation.validatesToolOutput(example.result, against: tool.outputSchema.json(at: .two)))
+        }
+    }
+
+    private func photoMap(_ result: AgentToolResult, key: String) throws -> [AgentObject] {
+        try #require(result.code == nil)
+        try #require(result.pictures.count == 1)
+        guard case .array(let entries)? = result.fields[key] else { throw AgentCode.internalError }
+        return try entries.map { try agentTestObject($0) }
+    }
+
+    private func jpeg(_ result: AgentToolResult) throws -> CGImage {
+        let jpeg = try #require(result.pictures.first)
+        let source = try #require(CGImageSourceCreateWithData(jpeg as CFData, nil))
+        let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        #expect(image.colorSpace?.name == CGColorSpace.sRGB)
+        let properties = try #require(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any])
+        for key in [kCGImagePropertyExifDictionary, kCGImagePropertyGPSDictionary, kCGImagePropertyIPTCDictionary] {
+            #expect(properties[key as String] == nil)
+        }
+        return image
+    }
+
+    private static func grayPicture(side: Int, shade: Double) throws -> CGImage {
+        let height = side * 3 / 4
+        let canvas = try #require(CGContext(data: nil, width: side, height: height, bitsPerComponent: 8,
+                                           bytesPerRow: 0, space: OutputSpace.sRGB.colorSpace,
+                                           bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        canvas.setFillColor(red: shade, green: shade, blue: shade, alpha: 1)
+        canvas.fill(CGRect(x: 0, y: 0, width: side, height: height))
+        return try #require(canvas.makeImage())
+    }
+
+    @MainActor private final class Fixture {
+        let files: AgentFixtureRoll
+        let model: RollModel
+        let frames: [Frame]
+        let state = AgentState()
+        var previews = true
+        var release: AgentReplyRelease?
+
+        init(count: Int = 8, duplicates: Bool = false, measured: Bool = true, extraStocks: Bool = false,
+             raw: URL? = nil) async throws {
+            files = try AgentFixtureRoll.make()
+            do {
+                let folder = raw == nil ? (duplicates ? files.duplicateNamesRoll : files.roll)
+                    : files.root.appendingPathComponent("CC0")
+                if raw != nil { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false) }
+                for index in (raw == nil ? 8 : 0)..<count {
+                    let source = raw ?? files.roll.appendingPathComponent("DSC00001.ARW")
+                    let name = String(format: "DSC%05d.ARW", index + 1)
+                    try FileManager.default.copyItem(at: source, to: folder.appendingPathComponent(name))
+                }
+                if extraStocks {
+                    for index in 1...2 { try Self.addStock(index, to: files.stocks) }
+                }
+                model = agentFixtureModel(files)
+                model.measureFrame = { _ in .stopped }
+                await model.open(folder)
+                await model.manualRestoreTask?.value
+                frames = try #require(model.roll?.frames)
+                for frame in frames {
+                    let verified = try SourceDigests.read(frame.url)
+                    model.manualReadySources[frame.url] = verified
+                    if measured {
+                        let analysis = ExposureAnalysis(meanStops: 0.2, validWeight: 1)
+                        model.record(FrameMeasurement(analysis: analysis, source: verified.source), for: frame)
+                    }
+                }
+            } catch {
+                try? files.remove()
+                throw error
+            }
+        }
+
+        func remove() {
+            release = nil
+            try? files.remove()
+        }
+
+        func reference(_ frame: Frame) throws -> AgentFrameReference {
+            try #require(state.references.reference(for: frame, in: model))
+        }
+
+        func references(_ frames: ArraySlice<Frame>) -> [AgentFrameReference] {
+            frames.compactMap { state.references.reference(for: $0, in: model) }
+        }
+
+        func render(_ request: OffWindowPreviews.Request, shade: Double = 0.4) throws -> AgentFrameLook.Rendered {
+            let source = try #require(SourceStamp.of(request.frame.url))
+            let image = try AgentRollViewTests.grayPicture(side: request.pixels, shade: shade)
+            let limits = PrintLimits(white: SIMD3(repeating: 239), black: SIMD3(repeating: 5))
+            return AgentFrameLook.Rendered(image: image, source: source, limits: request.printLimits ? limits : nil)
+        }
+
+        func run(_ name: String, _ arguments: AgentObject = [:], limits: AgentFrameView.Limits = .init(),
+                 render: AgentFrameLook.Render? = nil) async throws -> AgentToolResult {
+            let opening = try #require(state.references.synchronize(with: model))
+            let context = AgentToolContext(model: model, state: state, connectionID: UUID(), openingID: opening, stage: .two,
+                                           deadline: ContinuousClock.now.advanced(by: .seconds(20)),
+                                           checkAccess: { [weak self] _ throws(AgentCode) in
+                                               if self?.previews != true { throw .previewsNotAllowed }
+                                           }, reportProgress: { _, _ in }, setReplyRelease: { [weak self] in self?.release = $0 })
+            let render = render ?? { _, request in try self.render(request) }
+            let handler = name == "view_roll" ? AgentRollView.handler(limits: limits, render: render)
+                : AgentFrameComparison.handler(limits: limits, render: render)
+            let result: AgentToolResult
+            do {
+                result = try await handler.run(AgentCall(tool: name, arguments: arguments), context)
+            } catch let code as AgentCode {
+                result = AgentResultBuilder.error(code)
+            }
+            let descriptor = try #require(AgentCatalogue.tools(at: .two).first { $0.name == name })
+            return AgentResultBuilder.build(result, for: descriptor, stage: .two)
+        }
+
+        private static func addStock(_ index: Int, to library: URL) throws {
+            let source = library.appendingPathComponent("toy")
+            let folder = library.appendingPathComponent("trial-\(index)")
+            try FileManager.default.copyItem(at: source, to: folder)
+            let manifest = folder.appendingPathComponent(Stock.manifestName)
+            let bytes = try Data(contentsOf: manifest)
+            var json = try #require(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+            json["id"] = "trial-\(index)"
+            json["displayName"] = "Trial \(index)"
+            json["boxSpeed"] = 400 * index
+            try JSONSerialization.data(withJSONObject: json).write(to: manifest)
+            let values = LUT3D.identity(size: 2).values.map { $0 * Float(1 + index) / 4 }
+            let print = try LUT3D(size: 2, values: values)
+            try print.binaryData().write(to: folder.appendingPathComponent("print.lut3d"))
+        }
+    }
+}

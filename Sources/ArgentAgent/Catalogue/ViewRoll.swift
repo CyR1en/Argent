@@ -7,23 +7,28 @@ extension AgentCatalogue {
         description: "See the open roll in capture order, including frames hidden by the sheet filter. Returns one JPEG and a tile-to-frame map with linear sRGB luminance, clipping and channel means measured before labelling. Tiles without film are marked. Pages default to \(rollViewDefaultPageSize) frames, up to \(rollViewMaximumPageSize). Pass next_cursor as cursor for the next page.",
         readOnly: true,
         inputSchema: .object([
-            "page_size": ToolField(readInteger(1, Int64(rollViewMaximumPageSize)), stage: .two),
-            "cursor": ToolField(ToolSchema([
-                "type": .string("string"),
-                "pattern": .string("^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}:[1-9][0-9]{0,18}$"),
+            "page_size": ToolField(ToolSchema([
+                "type": .string("integer"), "minimum": .integer(1),
+                "maximum": .integer(Int64(rollViewMaximumPageSize)), "default": .integer(Int64(rollViewDefaultPageSize)),
             ]), stage: .two),
+            "cursor": ToolField(rollViewCursor, stage: .two),
         ]),
         outputSchema: .object([
             "tiles": readRequired(readArray(.object(rollViewTileFields), maximum: rollViewMaximumPageSize)),
             "pixel_size": readRequired(rollViewPixelSize),
-            "next_cursor": readRequired(readNullable(ToolSchema(["type": .string("string"), "maxLength": .integer(56)]))),
+            "next_cursor": readRequired(readNullable(rollViewCursor)),
         ]),
         example: ToolExample(arguments: ["page_size": .integer(1)], result: [
             "tiles": .array([.object(rollViewExampleTile)]),
-            "pixel_size": rollViewExampleSize,
+            "pixel_size": .object(["width": .integer(272), "height": .integer(298)]),
             "next_cursor": .string("00000000-0000-4000-8000-000000000001:1"),
         ])
     )
+
+    private static let rollViewCursor = ToolSchema([
+        "type": .string("string"),
+        "pattern": .string("^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}:[1-9][0-9]{0,18}$"),
+    ])
 
     static let rollViewPixelSize = ToolSchema.object([
         "width": readRequired(readInteger(1)),
@@ -56,8 +61,6 @@ extension AgentCatalogue {
         ])
     }()
 
-    static let rollViewExampleSize: AgentValue = .object(["width": .integer(256), "height": .integer(280)])
-
     static let rollViewExampleTile: AgentObject = [
         "id": .string("F01"),
         "reference": .object(readExampleReference),
@@ -77,10 +80,6 @@ extension AgentCatalogue {
 
     package static func rollViewInputError(_ arguments: AgentObject, tool name: String) -> AgentToolResult? {
         let tool = name == viewRoll.name ? viewRoll : compareFrames
-        guard let issue = MCPValidation.validate(.object(arguments), against: tool.inputSchema.json(at: .two))
-        else { return nil }
-        var fields = issue.result.fields
-        fields["field"] = issue.field.split(separator: ".").dropFirst().first.map(String.init).map(AgentValue.string)
-        return AgentToolResult(fields: fields, code: issue.code)
+        return MCPValidation.validate(.object(arguments), against: tool.inputSchema.json(at: .two))?.result
     }
 }

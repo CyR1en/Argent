@@ -1,5 +1,5 @@
 import ArgentAgent
-import ArgentCore
+import ArgentRoll
 import Foundation
 
 extension AgentToolHandler {
@@ -41,8 +41,8 @@ enum AgentFrameComparison {
                 }
                 do {
                     targets = try stockTargets(stocks, for: frame, exposure: exposure, model: context.model)
-                } catch let code as AgentCode {
-                    return AgentRollView.refusal(code, field: "stocks", reference: reference)
+                } catch {
+                    return AgentRollView.refusal(error, field: "stocks", reference: reference)
                 }
             case .startingPoint, .neighbours:
                 if call.arguments["stocks"] != nil { return AgentRollView.refusal(.invalidArguments, field: "stocks") }
