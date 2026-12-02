@@ -17,6 +17,7 @@ required = {
     "fiveFramesShareOneUndoStep",
     "heldFrameIsLeftOutAndItsSliderStaysHeld",
     "offScreenPinMatchesTheInspectorAfterReopen",
+    "shownFrameEditsKeepCompareToAuto",
     "validatesAnOffsetFromEachFramesCurrentValue",
     "curvesAndHuePairsReplaceWholeAndLookFollowsTheRollAgain",
     "duplicateAndOverLimitCallsDoNotWrite",

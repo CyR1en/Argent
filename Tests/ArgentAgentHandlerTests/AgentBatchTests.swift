@@ -79,6 +79,40 @@ struct AgentBatchTests {
         #expect(agentReopened.manualEdits[target.url]?.adjustments.exposureEV == 0.75)
     }
 
+    @Test func shownFrameEditsKeepCompareToAuto() async throws {
+        let hand = try await BatchEditFixture.open()
+        defer { hand.remove() }
+        let agent = try await BatchEditFixture.open()
+        defer { agent.remove() }
+        let handFrame = hand.frames[0], agentFrame = agent.frames[0]
+        try await hand.openInspector(on: handFrame)
+        try await agent.openInspector(on: agentFrame)
+        let initial = try ManualAdjustments(exposureEV: 0.25)
+        for (fixture, frame) in [(hand, handFrame), (agent, agentFrame)] {
+            fixture.manager.beginUndoGrouping()
+            #expect(fixture.model.setManualAdjustments(initial, for: frame))
+            fixture.manager.endUndoGrouping()
+            fixture.model.isComparingAuto = true
+        }
+
+        hand.manager.beginUndoGrouping()
+        #expect(hand.model.setManualAdjustments(try ManualAdjustments(exposureEV: 0.75), for: handFrame))
+        hand.manager.endUndoGrouping()
+        let batch = try await agent.adjust([agent.reference(agentFrame)], ["light": .object(["exposure": .number(0.75)])])
+        #expect(try agent.outcomes(batch).first?["outcome"] == .string("applied"))
+        #expect(hand.model.manualAdjustments(for: handFrame) == agent.model.manualAdjustments(for: agentFrame))
+        #expect(hand.model.isComparingAuto)
+        #expect(agent.model.isComparingAuto == hand.model.isComparingAuto)
+
+        let source = hand.frames[1]
+        let clipboard = AdjustmentsClipboard(source: source.url, sourceName: source.name, origin: .auto,
+            adjustments: try ManualAdjustments(exposureEV: 1), maskNotes: .none, frameControls: FrameControls())
+        let paste = try #require(hand.model.paste(clipboard, parts: .light, to: [handFrame], batch: false))
+        #expect(await paste.value?.pasted == [handFrame.url])
+        #expect(!hand.model.isComparingAuto)
+        try await hand.model.flushManualSaves()
+    }
+
     @Test func validatesAnOffsetFromEachFramesCurrentValue() async throws {
         let fixture = try await BatchEditFixture.open()
         defer { fixture.remove() }

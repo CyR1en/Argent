@@ -666,6 +666,7 @@ extension RollModel {
         }
         let states = writeFrameEdits(writes)
         report.pasted = writes.map(\.frame.url)
+        if let shown = shownFrame, report.pasted.contains(shown.url) { isComparingAuto = false }
         report.isUndoable = zip(states, writes).contains { $0 != pasteUndoState(for: $1.frame) }
         if report.isUndoable {
             let name = batch ? "Paste Adjustments to \(writes.count) \(writes.count == 1 ? "Frame" : "Frames")" : "Paste Adjustments"
@@ -697,7 +698,6 @@ extension RollModel {
         }
         for frame in written { savePasted(frame, choicesSaved: choicesSaved, onSave: onSave[frame.url]) }
         if let shown = shownFrame, written.contains(where: { $0.url == shown.url }) {
-            isComparingAuto = false
             let kept = MaskEditor.kept(maskEditor.selection, in: masks(for: shown))
             if kept != maskEditor.selection { maskEditor.selection = kept }
         }
