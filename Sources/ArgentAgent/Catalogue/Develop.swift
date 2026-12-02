@@ -1,5 +1,7 @@
 extension AgentCatalogue {
-    static let developFrameLimit = 256
+    // One poll must fit every outcome in a single channel header.
+    package static let developFrameLimit = 256
+    static let developExampleJobID = "00000000-0000-4000-8000-000000000001"
     static let developJobIDSchema = ToolSchema(["type": .string("string"), "format": .string("uuid")])
 
     static let develop = ToolDescriptor(
@@ -13,7 +15,7 @@ extension AgentCatalogue {
                     "frames": developField(ToolSchema([
                         "type": .string("array"), "minItems": .integer(1),
                         "maxItems": .integer(Int64(developFrameLimit)),
-                    ], subschemas: ["items": developFrameReferenceSchema])),
+                    ], subschemas: ["items": frameReferenceSchema])),
                 ]),
                 .object(["scope": developField(developScope("shown"))]),
                 .object(["scope": developField(developScope("flagged"))]),
@@ -22,14 +24,12 @@ extension AgentCatalogue {
         outputSchema: .object([
             "job_id": developField(developJobIDSchema),
             "state": developField(ToolSchema(["type": .string("string"), "const": .string("asked")])),
-        ])
+        ]),
+        example: ToolExample(
+            arguments: ["target": .object(["scope": .string("shown")])],
+            result: ["job_id": .string(developExampleJobID), "state": .string("asked")]
+        )
     )
-
-    static let developFrameReferenceSchema = ToolSchema.object([
-        "opening_id": developField(developJobIDSchema),
-        "frame_id": developField(developJobIDSchema),
-        "revision": developField(ToolSchema(["type": .string("string"), "pattern": .string("^[0-9a-f]{64}$")]), required: false),
-    ])
 
     static func developField(_ schema: ToolSchema, required: Bool = true) -> ToolField {
         ToolField(schema, stage: .three, required: required)

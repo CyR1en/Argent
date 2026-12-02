@@ -12,13 +12,26 @@ extension AgentCatalogue {
             "outcomes": developField(ToolSchema(
                 ["type": .string("array"), "maxItems": .integer(Int64(developFrameLimit))],
                 subschemas: ["items": .object([
-                    "reference": developField(developFrameReferenceSchema),
+                    "reference": developField(frameReferenceSchema),
                     "state": developField(developChoice(["written", "already_developed", "failed", "stopped"])),
-                    "file_name": developField(ToolSchema(["type": .string("string"), "maxLength": .integer(120)]), required: false),
+                    "file_name": developField(resultLabelSchema, required: false),
                     "reason": developField(developChoice(["could_not_start", "develop_failed", "receipt_save_failed"]), required: false),
                 ])]
             )),
-        ])
+        ]),
+        example: ToolExample(
+            arguments: ["job_id": .string(developExampleJobID)],
+            result: [
+                "job_id": .string(developExampleJobID), "state": .string("done"), "completed": .integer(1), "total": .integer(1),
+                "outcomes": .array([.object([
+                    "reference": .object([
+                        "opening_id": .string("00000000-0000-4000-8000-000000000002"),
+                        "frame_id": .string("00000000-0000-4000-8000-000000000003"),
+                    ]),
+                    "state": .string("written"), "file_name": .string("Fixture.jpg"),
+                ])]),
+            ]
+        )
     )
 
     private static let developCount = ToolSchema(["type": .string("integer"), "minimum": .integer(0)])
