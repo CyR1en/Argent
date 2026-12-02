@@ -51,3 +51,81 @@ class MonitorTests(TestCase):
         self.assertEqual(violation(cancelled, mistimed, refused), (
             "cancel_precedence", "the call reported another refusal after it was cancelled"
         ))
+
+    def test_reopen_waits_for_queued_saves(self):
+        applied = self.applied_edit()
+        self.assertFalse(any(move.name == "person reopens roll"
+                             for move, _ in successors(applied, BOUNDS, None)))
+
+        _, failed = take(applied, "recipe writer completes save",
+                         detail="opening 0, RAW generation 0, revision 1: save_failed")
+        self.assertEqual(failed.pending, applied.pending)
+        self.assertFalse(any(move.name == "person reopens roll"
+                             for move, _ in successors(failed, BOUNDS, None)))
+
+        _, saved = take(failed, "recipe writer completes save",
+                        detail="opening 0, RAW generation 0, revision 1: saved, sidecar published")
+        self.assertEqual(saved.frames[0].durable, 1)
+        self.assertFalse(saved.pending)
+        reopen, reopened = take(saved, "person reopens roll")
+        self.assertEqual(reopened.opening, 1)
+        self.assertEqual(violation(applied, reopen, reopened), (
+            "reopen_pending", "the new opening was installed with saves still queued"
+        ))
+
+    def test_applied_call_can_reply_while_its_save_is_pending(self):
+        applied = self.applied_edit()
+        reply, replied = take(applied, "agent reports save outcome", detail="saving")
+        self.assertEqual(replied.pending, applied.pending)
+        dropped = reply._replace(name="agent discards superseded acknowledgement")
+        self.assertEqual(violation(applied, dropped, replied), (
+            "applied_reply", "an applied call ended without a reply or a reason to drop it"
+        ))
+
+    def test_superseded_save_still_replies_with_the_applied_edit(self):
+        applied = self.applied_edit()
+        _, held = take(applied, "person holds gesture")
+        _, edited = take(held, "person finishes gesture and writes")
+        _, saved = take(edited, "recipe writer completes save",
+                        detail="opening 0, RAW generation 0, revision 2: saved, sidecar published")
+        _, superseded = take(saved, "recipe writer completes save",
+                             detail="opening 0, RAW generation 0, revision 1: superseded")
+
+        move, replied = take(superseded, "agent reports save outcome", detail="save_failed")
+        self.assertIsNone(violation(superseded, move, replied))
+        self.assertEqual(replied.frames[0].durable, 2)
+
+    def test_replaced_raw_still_replies_with_the_applied_edit(self):
+        applied = self.applied_edit()
+        _, replaced = take(applied, "RAW is replaced")
+        moves = (move for move, _ in successors(replaced, BOUNDS, None))
+        self.assertFalse(any("saved" in move.detail for move in moves if move.name == "recipe writer completes save"))
+        _, rejected = take(replaced, "recipe writer completes save",
+                           detail="opening 0, RAW generation 0, revision 1: source_changed")
+
+        move, replied = take(rejected, "agent reports save outcome", detail="save_failed")
+        self.assertIsNone(violation(rejected, move, replied))
+        self.assertEqual(replied.frames[0].durable, 0)
+
+    def applied_edit(self):
+        _, ready = take(initial(BOUNDS), "recipe becomes ready")
+        _, waiting = take(ready, "agent checks request and suspends")
+        _, applied = take(waiting, "agent commits and queues save")
+        return applied
+
+    def test_repeating_the_same_request_after_undo_by_hand_is_rejected(self):
+        applied = self.applied_edit()
+        self.assertEqual((applied.frames[0].value, applied.frames[0].revision), (3, 1))
+        self.assertEqual(applied.connections[0].retry.key.revision, 0)
+
+        undo, undone = take(applied, "person undoes top step")
+        self.assertEqual((undone.frames[0].value, undone.frames[0].revision), (2, 2))
+        reused_revision = replace(undone, frames=(replace(undone.frames[0], revision=1),))
+        self.assertEqual(violation(applied, undo, reused_revision), (
+            "revision_reuse", "a write, undo or RAW replacement reused the frame revision"
+        ))
+
+        _, answered = take(undone, "agent reports save outcome", detail="saving")
+        repeat, rejected = take(answered, "agent repeats request after undo by hand", detail="edit_changed")
+        self.assertIsNone(violation(answered, repeat, rejected))
+        self.assertEqual(rejected, answered)

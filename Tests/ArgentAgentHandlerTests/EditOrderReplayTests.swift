@@ -9,12 +9,38 @@ import Testing
 final class EditOrderGate {
     private let arrival = AsyncStream<Void>.makeStream()
     private var paused: CheckedContinuation<Void, Never>?
+    private var finished = false
 
     func pause() async {
         await withCheckedContinuation { continuation in
+            guard !finished else {
+                continuation.resume()
+                return
+            }
             paused = continuation
             arrival.continuation.yield(())
         }
+    }
+
+    func withPausedCall<Result: Sendable>(
+        _ call: Task<Result, any Error>,
+        perform: () async throws -> Void
+    ) async throws -> Result {
+        do {
+            try Task.checkCancellation()
+            let arrived = await waitUntilPaused()
+            try Task.checkCancellation()
+            try #require(arrived)
+            try await perform()
+            try Task.checkCancellation()
+        } catch {
+            call.cancel()
+            finish()
+            _ = await call.result
+            throw error
+        }
+        resume()
+        return try await call.value
     }
 
     func waitUntilPaused() async -> Bool {
@@ -29,7 +55,9 @@ final class EditOrderGate {
     }
 
     func finish() {
+        finished = true
         arrival.continuation.finish()
+        resume()
     }
 }
 
@@ -56,12 +84,12 @@ struct EditOrderReplayTests {
             }
         }
 
-        try #require(await gate.waitUntilPaused())
-        value = 2
-        revision += 1
-        gate.resume()
-
-        await #expect(throws: AgentCode.editChanged) { try await call.value }
+        await #expect(throws: AgentCode.editChanged) {
+            try await gate.withPausedCall(call) {
+                value = 2
+                revision += 1
+            }
+        }
         #expect(value == 2)
         #expect(revision == 1)
     }
@@ -81,16 +109,31 @@ struct EditOrderReplayTests {
             })
         }
 
-        try #require(await gate.waitUntilPaused())
-        do {
-            defer {
+        await #expect(throws: CancellationError.self) {
+            try await gate.withPausedCall(call) {
+                try await ContinuousClock().sleep(until: context.deadline)
                 call.cancel()
-                gate.resume()
             }
-            try await ContinuousClock().sleep(until: context.deadline)
+        }
+    }
+
+    @Test func cancellingBeforeArrivalJoinsTheCall() async {
+        let gate = EditOrderGate()
+        var callFinished = false
+        let runner = Task {
+            let call = Task {
+                defer { callFinished = true }
+                await gate.pause()
+                try Task.checkCancellation()
+            }
+            withUnsafeCurrentTask { $0?.cancel() }
+            try await gate.withPausedCall(call) {
+                Issue.record("A cancelled runner continued past arrival")
+            }
         }
 
-        await #expect(throws: CancellationError.self) { try await call.value }
+        await #expect(throws: CancellationError.self) { try await runner.value }
+        #expect(callFinished)
     }
 
     private func context(for fixture: AgentFixtureRoll, timeout: Duration) -> AgentToolContext {

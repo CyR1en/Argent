@@ -8,7 +8,7 @@ from model import Applied, Waiting, initial, successors, violation
 
 
 HERE = Path(__file__).resolve().parent
-VARIANTS = tuple(f"v{number}" for number in range(1, 9))
+VARIANTS = tuple(f"v{number}" for number in range(1, 11))
 
 
 def describe(move):
@@ -32,11 +32,15 @@ def path_to(state, reached):
 
 def record_coverage(state, move, after, coverage):
     coverage.add(move.name)
-    if move.name in {"agent refuses", "agent reports save outcome", "agent cancels after write"}:
+    if move.name in {"agent refuses", "agent reports save outcome", "agent cancels after write",
+                     "agent repeats request after undo by hand"}:
         coverage.add(f"{move.name}: {move.detail}")
     if move.name == "agent refuses" and move.detail == "cancelled":
         if state.connections[move.agent].call.expired:
             coverage.add("agent refuses a cancelled call after its deadline passed")
+    if move.name == "agent reports save outcome" and move.detail == "save_failed":
+        outcome = state.connections[move.agent].call.receipt.outcome
+        coverage.add(f"agent reports save failure after {outcome}")
     if move.name == "agent refuses another owner's undo":
         owner = state.history[-1][0].owner
         if owner is not None and owner != move.agent:
@@ -79,12 +83,13 @@ def explore(bounds, fault=None):
     return len(reached), coverage, None, []
 
 
-def run(name, bounds):
+def run(name, configurations):
     variant = None
     if name in VARIANTS:
         variant = json.loads((HERE / "variants" / f"{name}.json").read_text())
         print(f"{name}: {variant['description']}", flush=True)
     fault = variant["fault"] if variant else None
+    bounds = configurations[variant.get("bounds", "correct") if variant else name]
     print(
         f"{name} bounds: {bounds['frames']} frame(s), {bounds['connections']} connection(s), "
         f"{bounds['turns']} turns, revision <= {bounds['revisions']}, "
@@ -122,15 +127,15 @@ def main():
     bounds = json.loads((HERE / "bounds.json").read_text())
     if mode == "all":
         for name in ("correct", "wide"):
-            result = run(name, bounds[name])
+            result = run(name, bounds)
             if result != 0:
                 return result
         for name in VARIANTS:
-            if run(name, bounds["correct"]) != 1:
+            if run(name, bounds) != 1:
                 return 2
-        print("all: eight broken variants violated their expected invariants")
+        print(f"all: {len(VARIANTS)} broken variants violated their expected invariants")
         return 0
-    return run(mode, bounds.get(mode, bounds["correct"]))
+    return run(mode, bounds)
 
 
 if __name__ == "__main__":

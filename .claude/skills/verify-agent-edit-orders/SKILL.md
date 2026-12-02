@@ -24,7 +24,7 @@ export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 scripts/build-slot.zsh swift test --filter EditOrderReplayTests
 ```
 
-`all` runs both sets of bounds and requires each of the eight broken variants to violate its expected
+`all` runs both sets of bounds and requires each of the ten broken variants to violate its expected
 rule. Save stdout, the exit status, and the wall time. Each correct run prints its bounds and the
 number of distinct states visited. Keep both state counts at or above the floors in
 `scripts/agent-gates/edit-orders/bounds.json`. The whole `all` run has a 300-second budget.
@@ -43,9 +43,9 @@ files live in `scripts/agent-gates/edit-orders/variants/`.
 
 1. Read the moves from the start. Admission captures an opening, a frame, a RAW generation, and a
    revision. The call then waits for preparation.
-2. Find the corresponding suspension in the transaction or handler. Use `EditOrderGate` from
-   `EditOrderReplayTests.swift` to pause there, apply the intervening action, and resume. Assert the
-   outcome and examine the edit, history, or save state that the order could change.
+2. Pause preparation with `EditOrderGate` from `EditOrderReplayTests.swift`. Use `withPausedCall`
+   to apply the intervening action and resume. The helper cancels and joins the suspended call if
+   the runner exits early. Assert the outcome and examine the edit, history, or save state.
 3. When adding a new suspension or write rule, extend the model and its coverage requirements.
    Keep a deliberately broken variant for a new rule and check that the replay catches the equivalent
    behavior through the Swift entry point.
@@ -67,18 +67,22 @@ recorded commit once the model and replay match the changed path.
 The checker takes each move as one turn and explores distinct states breadth-first. The correct
 model checks up to 15 turns with one frame and one connection. The wide model checks up to
 eight turns with two frames and two connections. Both allow one reopen, one RAW replacement per
-frame per opening, and one edit request per connection. Each frame's revision is bounded separately.
+frame per opening, and one edit request per connection. A connection can repeat that request with
+its original key once the call has ended. Each frame's revision is bounded separately.
 
 - Preparation exposes one wait. Recipe restoration can make a previously unknown base value
   available during that wait. Once ready, edits and RAW replacement advance the revision.
 - The commit turn checks access, deadline, cancellation, opening, visible frame, source, revision,
   gesture, and the undo group. It reads the offset base and queues the save in that same turn.
   If the deadline passes and the call is cancelled during preparation, cancellation takes precedence.
-- Undo acts on the latest closed step and checks its owner and revision. The model starts with the
-  window's undo manager attached and abstracts grouping by event to whether a group is open.
+- Undo restores the latest closed single step. An agent must also own that step. A hand Undo
+  restores the value under a new revision, so a repeat using the original key gets `edit_changed`.
+  The model assumes an attached undo manager and represents whether a group is open.
 - Journal completions may be reordered. A save ticket includes the opening, frame, RAW generation,
-  and revision. The model distinguishes journal success, sidecar publication, and failure. A
-  superseded acknowledgement is an internal event. Cancellation after commit drops a reply and
-  keeps the edit and its queued save.
+  and revision. Reopening waits for the old queue to drain, including retries after a failed write.
+  An eligible applied call can reply with `saving` before the writer acknowledges its ticket.
+  Once the writer responds, the reply reports the exact ticket's save state and whether the
+  sidecar was published. Supersession or a replaced RAW yields `applied` with `save_failed` when
+  the requested revision never reached the journal. Cancellation drops only that call's reply.
 - The model covers a single-frame edit or undo per turn. The Swift cases cover integration with real
   gestures, native Undo and Redo, batch writes, and disk I/O as those implementations land.

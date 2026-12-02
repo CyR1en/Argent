@@ -54,10 +54,16 @@ class End(Enum):
     DONE = "done"
 
 
+class RepeatedRequest(NamedTuple):
+    key: Key
+    undone_by_person: bool = False
+
+
 @dataclass(frozen=True, slots=True)
 class Connection:
     access: str = "granted"
     call: Waiting | Applied | End | None = None
+    retry: RepeatedRequest | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -144,14 +150,27 @@ def person_moves(state, bounds):
             history += (state.open_group,)
         yield Move("person closes undo group"), replace(state, open_group=None, history=history)
 
-    if state.opening < bounds["reopens"]:
+    if state.opening < bounds["reopens"] and not state.pending:
         connections = tuple(
-            replace(connection, access="needs grant") if connection.access == "granted" else connection
+            replace(connection, access="needs grant" if connection.access == "granted" else connection.access,
+                    retry=None)
             for connection in state.connections
         )
         yield Move("person reopens roll"), State(
-            (Frame(),) * len(state.frames), connections, opening=state.opening + 1, pending=state.pending
+            (Frame(),) * len(state.frames), connections, opening=state.opening + 1
         )
+
+
+def admit(state, agent, key, fault=None):
+    assert state.connections[agent].call in (None, End.DONE)
+    if key.opening != state.opening:
+        return Move("agent refuses at admission", key.frame, agent, "roll_changed"), state
+    if key != key_for(state, key.frame):
+        return Move("agent refuses at admission", key.frame, agent, "edit_changed"), state
+    frame = state.frames[key.frame]
+    early_base = (frame.value or 0) if fault == "offset" else None
+    waiting = Waiting(key, early_base)
+    return Move("agent checks request and suspends", key.frame, agent), with_connection(state, agent, call=waiting)
 
 
 def resume(state, bounds, agent, call, fault):
@@ -186,10 +205,15 @@ def resume(state, bounds, agent, call, fault):
         else:
             changed = replace(changed, open_group=state.open_group + (step,))
         yield Move("agent commits and queues save", index, agent), with_connection(
-            changed, agent, call=Applied(key)
+            changed, agent, call=Applied(key), retry=RepeatedRequest(call.key)
         )
         return
-    yield Move("agent refuses", index, agent, reason), with_connection(state, agent, call=End.DONE)
+    refused = with_connection(state, agent, call=End.DONE)
+    if fault == "cancel_other" and reason == "cancelled":
+        for other, connection in enumerate(state.connections):
+            if other != agent and isinstance(connection.call, Waiting):
+                refused = with_connection(refused, other, call=End.DONE)
+    yield Move("agent refuses", index, agent, reason), refused
 
 
 def agent_moves(state, bounds, fault):
@@ -206,11 +230,13 @@ def agent_moves(state, bounds, fault):
             index = state.shown
             frame = state.frames[index]
             if not frame.held and state.open_group is None:
-                early_base = (frame.value or 0) if fault == "offset" else None
-                waiting = Waiting(key_for(state, index), early_base)
-                yield Move("agent checks request and suspends", index, agent), with_connection(
-                    state, agent, call=waiting
-                )
+                yield admit(state, agent, key_for(state, index), fault)
+        elif call is End.DONE and connection.access == "granted" and connection.retry is not None:
+            retry = connection.retry
+            if state.shown == retry.key.frame:
+                move, after = admit(state, agent, retry.key, fault)
+                name = "agent repeats request after undo by hand" if retry.undone_by_person else "agent repeats request"
+                yield Move(name, retry.key.frame, agent, move.detail), after
         elif isinstance(call, Waiting):
             if not call.cancelled:
                 yield Move("agent cancels during wait", call.key.frame, agent), with_connection(
@@ -229,36 +255,47 @@ def agent_moves(state, bounds, fault):
                 outcome = "unwritten" if fault == "cancel_after_write" else "dropped"
                 yield Move("agent cancels after write", call.key.frame, agent, outcome), finished
                 receipt = call.receipt
-                if receipt is not None:
-                    if receipt.outcome == "superseded":
-                        yield Move("agent discards superseded acknowledgement", call.key.frame, agent), finished
-                    else:
-                        outcome = receipt.outcome
-                        if outcome == "saved":
-                            outcome = "saved and published" if receipt.published else "saved in journal only"
-                        yield Move("agent reports save outcome", call.key.frame, agent, outcome), finished
+                if receipt is None:
+                    outcome = "saving"
+                elif receipt.outcome == "saved":
+                    outcome = "saved and published" if receipt.published else "saved in journal only"
+                else:
+                    outcome = "save_failed"
+                yield Move("agent reports save outcome", call.key.frame, agent, outcome), finished
 
-        if connection.access == "granted" and state.history and state.open_group is None:
-            top = state.history[-1]
-            if len(top) == 1:
-                step = top[0]
-                index = step.key.frame
-                frame = state.frames[index]
-                if not frame.held and step.key == key_for(state, index) and frame.revision < bounds["revisions"]:
-                    if step.owner == agent or fault == "undo_owner":
-                        changed = write(state, index, step.previous_value, held=False)
-                        yield Move("agent undoes top step", index, agent), replace(
-                            changed, history=state.history[:-1]
-                        )
-                    else:
-                        yield Move("agent refuses another owner's undo", index, agent), state
+
+def undo_moves(state, bounds, fault):
+    if not state.history or state.open_group is not None or len(state.history[-1]) != 1:
+        return
+    step, = state.history[-1]
+    index = step.key.frame
+    frame = state.frames[index]
+    if frame.held or step.key != key_for(state, index) or frame.revision == bounds["revisions"]:
+        return
+
+    restored = write(state, index, step.previous_value, held=False)
+    undone = replace(restored, history=state.history[:-1])
+    manual = undone
+    if step.owner is not None:
+        retry = state.connections[step.owner].retry
+        manual = with_connection(undone, step.owner, retry=retry._replace(undone_by_person=True))
+    yield Move("person undoes top step", index), manual
+    for agent, connection in enumerate(state.connections):
+        if connection.access == "granted":
+            if step.owner == agent or fault == "undo_owner":
+                result = replace(state, history=state.history[:-1]) if fault == "undo_restore" else undone
+                yield Move("agent undoes top step", index, agent), result
+            else:
+                yield Move("agent refuses another owner's undo", index, agent), state
 
 
 def save_moves(state, fault):
     for key in state.pending:
         frame = state.frames[key.frame]
         active = key.opening == state.opening and key.source == frame.source
-        if not active or key.revision <= frame.durable:
+        if not active:
+            completions = (("source_changed", False, state),)
+        elif key.revision <= frame.durable:
             completions = (("superseded", False, state),)
         else:
             durable = with_frame(state, key.frame, durable=key.revision)
@@ -272,7 +309,9 @@ def save_moves(state, fault):
                 matches = key == call.key or (fault == "save_revision" and key.same_source(call.key))
                 if matches:
                     updated = with_connection(updated, agent, call=replace(call, receipt=receipt))
-            remaining = tuple(item for item in state.pending if item != key)
+            remaining = state.pending
+            if outcome != "save_failed":
+                remaining = tuple(item for item in state.pending if item != key)
             result = f"opening {key.opening}, RAW generation {key.source}, revision {key.revision}: {outcome}"
             if published:
                 result += ", sidecar published"
@@ -284,10 +323,14 @@ def save_moves(state, fault):
 def successors(state, bounds, fault):
     yield from person_moves(state, bounds)
     yield from agent_moves(state, bounds, fault)
+    yield from undo_moves(state, bounds, fault)
     yield from save_moves(state, fault)
 
 
 def violation(before, move, after):
+    if before.opening != after.opening and (before.pending or after.pending):
+        return "reopen_pending", "the new opening was installed with saves still queued"
+
     if move.name == "agent commits and queues save":
         call = before.connections[move.agent].call
         frame = before.frames[move.frame]
@@ -310,9 +353,9 @@ def violation(before, move, after):
         if applied.key != key_for(after, move.frame) or applied.key not in after.pending:
             return "save_ticket", "the write did not queue a save for its new revision"
 
-    if move.name == "agent undoes top step":
+    if move.name in {"agent undoes top step", "person undoes top step"}:
         step, = before.history[-1]
-        if step.owner != move.agent:
+        if move.agent is not None and step.owner != move.agent:
             return "undo_owner", "the agent undid a step owned by someone else"
         if step.key != key_for(before, move.frame) or before.open_group is not None:
             return "undo_freshness", "the undo step is stale or the undo manager has an open group"
@@ -320,18 +363,37 @@ def violation(before, move, after):
             old.held != new.held for old, new in zip(before.frames, after.frames)
         ):
             return "undo_interaction", "undo moved the frame or disturbed a held gesture"
+        if after.frames[move.frame].value != step.previous_value:
+            return "undo_restore", "undo popped its step without restoring the edit"
+        if after.history != before.history[:-1] or key_for(after, move.frame) not in after.pending:
+            return "undo_restore", "undo did not remove its step and queue the restored edit"
+
+    if before.opening == after.opening:
+        if any(old.revision > new.revision for old, new in zip(before.frames, after.frames)):
+            return "revision_reuse", "the frame revision went backwards within an opening"
+        if move.name in {"agent commits and queues save", "person finishes gesture and writes",
+                         "agent undoes top step", "person undoes top step", "RAW is replaced"}:
+            if after.frames[move.frame].revision <= before.frames[move.frame].revision:
+                return "revision_reuse", "a write, undo or RAW replacement reused the frame revision"
 
     if move.name == "agent reports save outcome":
         applied = before.connections[move.agent].call
-        if applied.receipt.key != applied.key:
+        receipt = applied.receipt
+        if receipt is not None and receipt.key != applied.key:
             return "save_revision", (
-                f"edit revision {applied.key.revision} received the outcome for revision {applied.receipt.key.revision}"
+                f"edit revision {applied.key.revision} received the outcome for revision {receipt.key.revision}"
             )
-        if (applied.receipt.outcome, applied.receipt.published, move.detail) not in {
-            ("saved", True, "saved and published"),
-            ("saved", False, "saved in journal only"),
-            ("save_failed", False, "save_failed"),
-        }:
+        if receipt is None:
+            valid_outcome = move.detail == "saving"
+        else:
+            valid_outcome = (receipt.outcome, receipt.published, move.detail) in {
+                ("saved", True, "saved and published"),
+                ("saved", False, "saved in journal only"),
+                ("save_failed", False, "save_failed"),
+                ("superseded", False, "save_failed"),
+                ("source_changed", False, "save_failed"),
+            }
+        if not valid_outcome:
             return "save_publication", "the reply misstated the save outcome or sidecar publication"
         if applied.key.opening != before.opening or before.connections[move.agent].access != "granted":
             return "reply_access", "the reply used a grant or opening that ended"
@@ -345,6 +407,10 @@ def violation(before, move, after):
         if call.cancelled and move.detail != "cancelled":
             return "cancel_precedence", "the call reported another refusal after it was cancelled"
 
+    if move.name in {"agent repeats request", "agent repeats request after undo by hand"}:
+        if move.detail != "edit_changed" or before != after:
+            return "repeat_revision", "a repeated request with an old revision was not refused"
+
     if move.name in {"agent refuses", "agent drops reply after access ends", "agent cancels after write"}:
         work_preserved = (
             (before.frames, before.history, before.open_group, before.pending)
@@ -354,5 +420,20 @@ def violation(before, move, after):
             return "cancel_after_write", "cancellation after the write reported it unwritten or discarded its work"
         if not work_preserved:
             return "refusal_side_effect", "ending the call changed an edit, its undo history, or its save"
+
+    if move.name in {"agent cancels during wait", "agent refuses", "agent cancels after write"}:
+        for agent, connection in enumerate(before.connections):
+            if agent != move.agent and after.connections[agent] != connection:
+                return "cancel_other", "ending one call changed another connection's request"
+
+    for agent, (old, new) in enumerate(zip(before.connections, after.connections)):
+        if isinstance(old.call, Applied) and new.call is End.DONE:
+            if move.agent == agent:
+                if move.name in {"agent reports save outcome", "agent cancels after write"}:
+                    continue
+                if (move.name == "agent drops reply after access ends"
+                        and (old.access != "granted" or old.call.key.opening != before.opening)):
+                    continue
+            return "applied_reply", "an applied call ended without a reply or a reason to drop it"
 
     return None

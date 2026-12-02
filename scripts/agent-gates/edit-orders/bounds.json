@@ -6,7 +6,7 @@
     "revisions": 3,
     "reopens": 1,
     "source_replacements": 1,
-    "minimum_states": 214071,
+    "minimum_states": 85097,
     "required_moves": [
       "agent refuses: cancelled",
       "agent refuses: timed_out",
@@ -19,10 +19,14 @@
       "agent refuses: app_busy",
       "agent drops reply after access ends",
       "agent undoes top step",
+      "person undoes top step",
+      "agent repeats request after undo by hand: edit_changed",
+      "agent reports save outcome: saving",
       "agent reports save outcome: saved and published",
       "agent reports save outcome: saved in journal only",
       "agent reports save outcome: save_failed",
-      "agent discards superseded acknowledgement",
+      "agent reports save failure after superseded",
+      "agent reports save failure after source_changed",
       "agent cancels after write: dropped"
     ]
   },
@@ -33,7 +37,7 @@
     "revisions": 2,
     "reopens": 1,
     "source_replacements": 1,
-    "minimum_states": 188145,
+    "minimum_states": 174547,
     "required_moves": [
       "both connections wait on different frames",
       "both connections have applied edits on different frames",
