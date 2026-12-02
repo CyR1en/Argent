@@ -172,6 +172,53 @@ struct AgentRollViewTests {
         #expect(refused.fields["field"] == .string("arguments.stocks") && refused.fields["limit"] == .integer(4))
     }
 
+    @Test func bothViewsWaitForTheSavedRollBeforeRendering() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.remove() }
+        let model = fixture.model
+        let container = try agentTestContainer()
+        defer { try? FileManager.default.removeItem(at: container) }
+        let service = AgentService(container: container)
+        service.start(for: model)
+        do {
+            try service.setEnabled(true)
+            let connection = service.state.connect(hostName: "roll restore fixture")
+            let waiting = await service.dispatch(AgentCall(tool: "status"), from: connection, stage: .two)
+            try #require(waiting?.code == .waitingForPerson)
+            let opening = try #require(service.state.openingID)
+            try #require(service.allow(connection, opening: opening, changeEdits: false, seePreviews: true))
+            let frame = fixture.frames[1]
+            let reference = try #require(service.state.references.reference(for: frame, in: model))
+            let calls = [
+                AgentCall(tool: "view_roll", arguments: ["page_size": .integer(1)]),
+                AgentCall(tool: "compare_frames", arguments: ["mode": .string("neighbours"), "reference": reference.value]),
+            ]
+            var renders = 0
+            let render: AgentFrameLook.Render = { _, request in
+                renders += 1
+                return try fixture.render(request)
+            }
+            let handlers = [AgentRollView.handler(render: render), AgentFrameComparison.handler(render: render)]
+            model.isRestoringManual = true
+            defer { model.isRestoringManual = false }
+            for (call, handler) in zip(calls, handlers) {
+                let result = try #require(await service.dispatch(call, from: connection, stage: .two, handler: handler))
+                #expect(result.code == .notReady && result.pictures.isEmpty)
+            }
+            #expect(renders == 0)
+            model.isRestoringManual = false
+            for (call, handler) in zip(calls, handlers) {
+                let result = try #require(await service.dispatch(call, from: connection, stage: .two, handler: handler))
+                #expect(result.code == nil && result.pictures.count == 1)
+            }
+            #expect(renders == 4)
+        } catch {
+            await service.stop()
+            throw error
+        }
+        await service.stop()
+    }
+
     @Test func previewConsentAndEveryRawAreCheckedAtRelease() async throws {
         let fixture = try await Fixture()
         defer { fixture.remove() }
@@ -410,6 +457,7 @@ struct AgentRollViewTests {
 
         func run(_ name: String, _ arguments: AgentObject = [:], limits: AgentFrameView.Limits = .init(),
                  render: AgentFrameLook.Render? = nil) async throws -> AgentToolResult {
+            if let refusal = AgentCatalogue.rollViewInputError(arguments, tool: name) { return refusal }
             let opening = try #require(state.references.synchronize(with: model))
             let context = AgentToolContext(model: model, state: state, connectionID: UUID(), openingID: opening, stage: .two,
                                            deadline: ContinuousClock.now.advanced(by: .seconds(20)),

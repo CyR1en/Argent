@@ -57,10 +57,11 @@ enum AgentRollView {
 
         @MainActor init?(index: Int, in model: RollModel) {
             guard let stock = model.installedStocks[safe: index],
+                  let id = agentReadStockID(stock.id, installed: true),
                   let revision = AgentReferences.stockRevision(stock, renderDigest: model.stockDigests[safe: index])
             else { return nil }
             self.index = index
-            id = stock.id
+            self.id = id
             self.revision = revision
             name = AgentResultBuilder.label(stock.displayName)
         }

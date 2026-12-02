@@ -39,14 +39,17 @@ extension AgentCatalogue {
     ]) { _, new in new }
 
     private static let compareMode = readChoice(AgentComparisonMode.allCases.map(\.rawValue))
+    private static let compareStockID = ToolSchema([
+        "type": .string("string"), "pattern": .string("^(?!user-$)[A-Za-z0-9_-]+$"),
+    ])
     private static let compareStockReference = ToolSchema.object([
-        "id": readRequired(stockIDSchema),
+        "id": readRequired(compareStockID),
         "revision": readRequired(readRevision),
     ])
 
     private static let comparePanelFields = rollViewTileFields.merging([
         "stock": ToolField(.object([
-            "id": readRequired(stockIDSchema),
+            "id": readRequired(compareStockID),
             "revision": readRequired(readRevision),
             "name": readRequired(resultLabelSchema),
         ]), stage: .two),
