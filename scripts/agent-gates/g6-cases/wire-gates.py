@@ -23,6 +23,7 @@ import sys
 import time
 import unicodedata
 from uuid import UUID
+from xml.parsers.expat import ExpatError
 
 
 class GateFailure(Exception):
@@ -261,7 +262,7 @@ def check_tool_error(fields):
     return code
 
 
-def tool_reply(response, era):
+def decode_tool_reply(response, era):
     require(isinstance(response, dict) and set(response) == {"jsonrpc", "id", "result"}
             and response["jsonrpc"] == "2.0" and wire_id(response["id"]), "unexpected tool response envelope")
     result = response["result"]
@@ -303,8 +304,12 @@ def tool_reply(response, era):
         raise GateFailure("invalid JSON in tool result text") from error
     if is_error:
         require(not images, "tool error contains an image")
-        return fields, [], check_tool_error(fields)
-    return fields, images, None
+    return fields, images, is_error
+
+
+def tool_reply(response, era):
+    fields, images, is_error = decode_tool_reply(response, era)
+    return fields, images, check_tool_error(fields) if is_error else None
 
 
 def check_jpeg(image, forbidden, evidence):
@@ -543,6 +548,7 @@ def g6(args, executable):
         fields = check_status_probe(document(args.status_probe), cases.get("status", []))
         scan_result(fields, forbidden)
         return
+    unbuilt = set()
     for era in (LEGACY, MODERN):
         fixture_driver(args, "g6-fixture", era)
         with Bridge(executable, era, args.evidence, era) as bridge:
@@ -551,7 +557,8 @@ def g6(args, executable):
             tools = [item["name"] for item in catalogue]
             require(len(tools) == len(set(tools)) and set(tools) == set.union(*TOOLS_AT_STAGE[:args.stage]),
                     "the shipped tool list does not match the gate's stage")
-            require(all(tool in cases for tool in tools), "a shipped tool has no G6 cases")
+            missing = set(tools) - cases.keys()
+            require(args.allow_unbuilt or not missing, "a shipped tool has no G6 cases")
             fields, _, code = tool_reply(bridge.call("status"), era)
             require(code == "waiting_for_person" and "roll" not in fields, "unapproved status exposed data")
             fixture_driver(args, "allow", era)
@@ -563,6 +570,17 @@ def g6(args, executable):
                     check_jpeg(image, forbidden, log)
 
             for tool in tools:
+                if tool in missing:
+                    fields, images, is_error = decode_tool_reply(bridge.call(tool), era)
+                    if not is_error or fields.get("code") != "not_built":
+                        reported = check_tool_error(fields) if is_error else "a result"
+                        raise GateFailure(f"{era} {tool} has no G6 cases and returned {reported}")
+                    require(fields.keys() == {"code", "next"} and type(fields["next"]) is str
+                            and fields["next"].strip(), f"{era} {tool} has invalid not_built stub fields")
+                    check_content(fields, images, tool)
+                    unbuilt.add(tool)
+                    print(f"UNBUILT {era} {tool} returned not_built")
+                    continue
                 for suite, case in cases[tool]:
                     label = f"{tool}-{case['name']}"
                     prep_calls = 0
@@ -583,9 +601,12 @@ def g6(args, executable):
                         check_case_success(fields, suite, case)
                     require(len(images) == case["pictures"], f"{tool}/{case['name']} returned the wrong image count")
                     check_content(fields, images, label)
+                    if args.allow_unbuilt:
+                        print(f"PASS {era} {tool}/{case['name']}")
         for line in bridge.wire_path.read_text().splitlines():
             scan_wire_reply(json.loads(line), forbidden)
         scan_result(bridge.stderr_path.read_text(), forbidden)
+    return sorted(unbuilt)
 
 
 def main():
@@ -603,7 +624,11 @@ def main():
     parser.add_argument("--markers", type=Path, default=os.environ.get("ARGENT_AGENT_GATE_MARKERS"))
     parser.add_argument("--stage", type=int, choices=(1, 2, 3), default=1)
     parser.add_argument("--status-probe", type=Path, help="Validate an isolated status probe as partial G6 evidence")
+    parser.add_argument("--allow-unbuilt", action="store_true",
+                        help="Allow a partial signed G6 run when tools without cases return not_built in both eras")
     args = parser.parse_args()
+    if args.allow_unbuilt and (args.gate != "g6" or args.status_probe is not None):
+        parser.error("--allow-unbuilt requires a signed G6 run")
     args.evidence.mkdir(parents=True, exist_ok=True)
     (args.evidence / "fixture-driver.jsonl").write_bytes(b"")
     action = g2 if args.gate == "g2" else g6
@@ -627,17 +652,24 @@ def main():
             subprocess.run(["codesign", "--verify", "--deep", "--strict", bundle], check=True)
             signature = subprocess.run(["codesign", "-dv", "--verbose=4", bundle], check=True, capture_output=True)
             require(b"Authority=Developer ID Application:" in signature.stderr, "the app needs a Developer ID signature")
-            entitlements = subprocess.run(["codesign", "-d", "--entitlements", "-", bundle],
+            entitlements = subprocess.run(["codesign", "-d", "--entitlements", "-", "--xml", bundle],
                                           check=True, capture_output=True)
-            require(plistlib.loads(entitlements.stdout).get("com.apple.security.app-sandbox") is True,
+            try:
+                values = plistlib.loads(entitlements.stdout, fmt=plistlib.FMT_XML)
+            except (ExpatError, ValueError) as error:
+                raise GateFailure("codesign did not return XML entitlements") from error
+            require(isinstance(values, dict) and values.get("com.apple.security.app-sandbox") is True,
                     "the app needs the sandbox entitlement")
             (args.evidence / "codesign.log").write_bytes(signature.stderr)
             require(args.gate != "g2" or args.container is not None, "provide the isolated app container with --container")
             require(args.driver is not None, "provide the isolated fixture driver with --driver")
         else:
             require(args.gate == "g6", "a status probe is only partial G6 evidence")
-        action(args, executable)
+        unbuilt = action(args, executable)
         message = "PASS status probe (partial G6)" if args.status_probe else f"PASS {args.gate}"
+        if unbuilt:
+            receipt.update(partial=True, unbuilt_tools=unbuilt)
+            message = f"PARTIAL g6 (unbuilt tools: {', '.join(unbuilt)})"
         (args.evidence / f"{args.gate}.log").write_text(message + "\n")
         print(message)
         receipt["exit_status"] = 0

@@ -1,13 +1,18 @@
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import json
 from pathlib import Path
+import plistlib
+import re
 import runpy
+from subprocess import CompletedProcess
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 
 gate = runpy.run_path(Path(__file__).with_name("wire-gates.py"))
+STUB = {"code": "not_built", "next": "Use a tool available in this build of Argent."}
 
 
 def reply(fields, is_error=False, identity=None):
@@ -22,6 +27,148 @@ def reply(fields, is_error=False, identity=None):
 
 
 class WireGateTests(unittest.TestCase):
+    def run_signed_gate(self, *, allow_unbuilt=False, stub_fields=STUB, complete=False, entitlement_output="default"):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            bundle = root / "build/Argent.app"
+            executable = bundle / "Contents/MacOS/Argent"
+            executable.parent.mkdir(parents=True)
+            executable.touch()
+            markers = root / "markers.json"
+            markers.write_text(json.dumps({key: f"fixture-{key}" for key in
+                                          ("capture_time", "exif", "gps", "xmp", "path")}))
+            evidence = root / "evidence"
+            argv = ["wire-gates.py", "g6", str(evidence), "--bundle", str(bundle),
+                    "--driver", "fixture-driver", "--markers", str(markers)]
+            if allow_unbuilt:
+                argv.append("--allow-unbuilt")
+            requests = []
+            commands = []
+            identity = {"name": "Argent", "version": "1"}
+            tools = ("status", "view_frame", "adjust_frames")
+
+            class FixtureBridge:
+                def __init__(self, _executable, era, evidence, label):
+                    self.era = era
+                    self.wire_path = evidence / f"{label}.jsonl"
+                    self.stderr_path = evidence / f"{label}.stderr"
+                    self.wire_path.touch()
+                    self.stderr_path.touch()
+                    self.first_status = True
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *_):
+                    return None
+
+                def initialize(self):
+                    pass
+
+                def request(self, method, _params):
+                    requests.append((self.era, method))
+                    return {"result": {"tools": [{"name": name} for name in tools]}}
+
+                def call(self, name, arguments=None):
+                    requests.append((self.era, name))
+                    fields = {}
+                    if name == "status" and self.first_status:
+                        fields = {"code": "waiting_for_person"}
+                        self.first_status = False
+                    elif name != "status":
+                        fields = stub_fields
+                    return reply(fields, "code" in fields, identity if self.era == gate["MODERN"] else None)
+
+            def run(command, **_kwargs):
+                commands.append(command)
+                if command[0] == "fixture-driver":
+                    return CompletedProcess(command, 0, stdout=b"{}")
+                if "--entitlements" in command:
+                    output = b"[Dict]\n\t[Key] com.apple.security.app-sandbox\n\t[Value]\n\t\t[Bool] true\n"
+                    if entitlement_output == "xml" or (entitlement_output == "default" and "--xml" in command):
+                        output = plistlib.dumps({"com.apple.security.app-sandbox": True}, fmt=plistlib.FMT_XML)
+                    return CompletedProcess(command, 0, stdout=output)
+                return CompletedProcess(command, 0, stderr=b"Authority=Developer ID Application: Fixture\n")
+
+            schema = {"type": "object", "properties": {}}
+            cases = {tool: [({"tool": tool, "schema": schema}, {"name": "fixture", "pictures": 0})]
+                     for tool in (tools if complete else ("status",))}
+            stdout, stderr = StringIO(), StringIO()
+            with patch.dict(gate["main"].__globals__, ROOT=root, Bridge=FixtureBridge,
+                            cases_for_stage=lambda *_: cases), patch("sys.argv", argv), \
+                    patch("subprocess.run", side_effect=run), \
+                    patch("subprocess.check_output", return_value="fixture-head\n"), \
+                    patch("platform.platform", return_value="fixture-system"), \
+                    redirect_stdout(stdout), redirect_stderr(stderr):
+                try:
+                    status = gate["main"]()
+                except SystemExit as error:
+                    status = error.code
+            receipt = evidence / "run.json"
+            return (status, stdout.getvalue(), stderr.getvalue(),
+                    json.loads(receipt.read_text()) if receipt.exists() else {}, requests, commands)
+
+    def test_requests_xml_entitlements_after_strict_signature_check(self):
+        status, _, error, _, _, commands = self.run_signed_gate()
+        self.assertIn("a shipped tool has no G6 cases", error)
+        self.assertEqual(status, 1)
+        self.assertEqual(commands[0][:-1], ["codesign", "--verify", "--deep", "--strict"])
+        self.assertEqual(commands[1][:-1], ["codesign", "-dv", "--verbose=4"])
+        self.assertEqual(commands[2][:-1], ["codesign", "-d", "--entitlements", "-", "--xml"])
+
+    def test_refuses_human_readable_entitlements_with_clear_error(self):
+        status, _, error, _, requests, _ = self.run_signed_gate(entitlement_output="human")
+        self.assertEqual(status, 1)
+        self.assertIn("codesign did not return XML entitlements", error)
+        self.assertEqual(requests, [])
+
+    def test_names_live_stubs_in_partial_output_and_evidence(self):
+        status, output, error, receipt, requests, _ = self.run_signed_gate(allow_unbuilt=True)
+        self.assertEqual(status, 0, error)
+        self.assertEqual(output.splitlines()[-1], "PARTIAL g6 (unbuilt tools: adjust_frames, view_frame)")
+        self.assertIs(receipt["partial"], True)
+        self.assertEqual(receipt["unbuilt_tools"], ["adjust_frames", "view_frame"])
+        for era in (gate["LEGACY"], gate["MODERN"]):
+            self.assertIn((era, "view_frame"), requests)
+            self.assertIn((era, "adjust_frames"), requests)
+
+    def test_rejects_a_tool_without_cases_that_returns_a_result(self):
+        status, _, error, _, requests, _ = self.run_signed_gate(allow_unbuilt=True, stub_fields={})
+        self.assertEqual(status, 1)
+        self.assertIn("view_frame has no G6 cases and returned a result", error)
+        self.assertIn((gate["LEGACY"], "view_frame"), requests)
+
+    def test_only_full_output_matches_full_pass_patterns(self):
+        partial_status, partial, partial_error, _, _, _ = self.run_signed_gate(allow_unbuilt=True)
+        full_status, full, full_error, _, _, _ = self.run_signed_gate(complete=True, stub_fields={})
+        self.assertEqual(partial_status, 0, partial_error)
+        self.assertEqual(full_status, 0, full_error)
+        for pattern in ("^PASS g6$", "PASS g6"):
+            with self.subTest(pattern=pattern):
+                self.assertIsNone(re.search(pattern, partial, re.MULTILINE))
+                self.assertIsNotNone(re.search(pattern, full, re.MULTILINE))
+
+    def test_unbuilt_reply_requires_only_code_and_next(self):
+        for fields in [dict(STUB, job_id="11111111-2222-4333-8444-555555555555"),
+                       {"code": "not_built"}]:
+            with self.subTest(fields=fields):
+                status, _, error, _, _, _ = self.run_signed_gate(allow_unbuilt=True, stub_fields=fields)
+                self.assertEqual(status, 1)
+                self.assertIn("invalid not_built stub fields", error)
+
+    def test_shared_tool_reply_does_not_recognize_not_built(self):
+        for era in (gate["LEGACY"], gate["MODERN"]):
+            identity = {"name": "Argent", "version": "1"} if era == gate["MODERN"] else None
+            with self.subTest(era=era), self.assertRaisesRegex(gate["GateFailure"], "tool error has unknown code"):
+                gate["tool_reply"](reply(STUB, True, identity), era)
+
+    def test_default_still_rejects_a_stage_with_missing_cases(self):
+        status, _, error, receipt, requests, _ = self.run_signed_gate(entitlement_output="xml")
+        self.assertEqual(status, 1)
+        self.assertIn("a shipped tool has no G6 cases", error)
+        self.assertNotIn("partial", receipt)
+        self.assertEqual(requests, [(gate["LEGACY"], "tools/list")])
+
     def test_rejects_bad_result_types(self):
         error = {"code": "not_allowed", "message": "Permission needed", "next": "Ask the person"}
         self.assertEqual(gate["tool_reply"](reply(error, True), gate["LEGACY"])[2], "not_allowed")
