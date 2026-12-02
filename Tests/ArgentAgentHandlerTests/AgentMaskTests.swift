@@ -57,6 +57,18 @@ struct AgentMaskTests {
         #expect(reopened.masks(for: frame) == [a])
     }
 
+    @Test func batchWritesStillWaitForTheirSaveReceiptByDefault() async throws {
+        let fixture = try await MaskFixture.open()
+        defer { fixture.remove() }
+        let result = try await fixture.call(.adjustFrames, [
+            "references": .array([try fixture.reference().value]), "light": .object(["exposure": .number(0.25)]),
+        ])
+        guard case .array(let outcomes) = result.fields["outcomes"] else { throw AgentCode.internalError }
+        let receipt = try agentTestObject(outcomes.first)
+        #expect(receipt["save"] == .string("saved") && receipt["published"] == .bool(true))
+        #expect(try fixture.savedRecipe().manual?.adjustments.exposureEV == 0.25)
+    }
+
     @Test func radialPlacementUsesUprightAspectAndStaleLensReferenceIsRefused() async throws {
         let fixture = try await MaskFixture.open(portrait: true)
         defer { fixture.remove() }

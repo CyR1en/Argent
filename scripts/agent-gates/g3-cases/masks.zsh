@@ -15,6 +15,7 @@ passed = {
 }
 required = {
     "linearGradientPinsOffScreenAndMatchesTheInspectorAfterReopen",
+    "batchWritesStillWaitForTheirSaveReceiptByDefault",
     "radialPlacementUsesUprightAspectAndStaleLensReferenceIsRefused",
     "smartKindsReturnPendingAndStoreTheirFill",
     "smartFillWaitsForThePersonsGesture",
