@@ -51,28 +51,33 @@ import Testing
             let undo = UndoManager()
             model.manualUndoManager = undo
             model.openFrame()
+            #expect(model.rollLookChangeCount == 0)
 
             model.selectStock(index)
             #expect(model.frameControls(frame).stock == alternate && model.currentStock?.id == start)
             #expect(undo.undoActionName == "Stock")
+            #expect(model.rollLookChangeCount == 0)
             let controls = RollControls(ratedAt: .oneStopOver, labBalance: .cool)
             let result = try model.setRollLook(for: fixture.roll, stockID: alternate, controls: controls)
             #expect(result == .saved)
             #expect(model.frameControls(frame).stock == alternate && model.currentStock?.id == alternate)
             #expect(model.controls == controls && undo.undoCount == 2)
+            #expect(model.rollLook.controls == controls && model.rollLookChangeCount == 1)
             undo.undo()
             #expect(model.shownFrame == frame && model.frameControls(frame).stock == alternate)
             #expect(model.currentStock?.id == start && model.controls == RollControls())
+            #expect(model.rollLook.controls == RollControls() && model.rollLookChangeCount == 2)
             undo.undo()
             #expect(!model.hasOwnStock(frame) && model.stock(for: frame)?.id == start)
             undo.redo()
             undo.redo()
             #expect(model.frameControls(frame).stock == alternate && model.currentStock?.id == alternate)
             #expect(model.controls == controls && !undo.canRedo)
+            #expect(model.rollLook.controls == controls && model.rollLookChangeCount == 3)
 
             model.showRoll()
             model.selectStock(index)
-            #expect(undo.undoCount == 2)
+            #expect(undo.undoCount == 2 && model.rollLookChangeCount == 3)
             try await model.flushManualSaves()
         }
     }
@@ -337,6 +342,137 @@ import Testing
             try await AutoDecisionStateTests.open(fixture, in: reopened, through: next)
             defer { AutoDecisionStateTests.close(reopened, next) }
             #expect(reopened.controls == original)
+        }
+    }
+
+    @Test func aQueuedLightPasteKeepsTheFinishedHalationDragInItsOwnUndoStep() async throws {
+        try await AutoDecisionStateTests.withRoll { fixture in
+            let stock = fixture.stocks.appendingPathComponent("toy").appendingPathComponent(Stock.manifestName)
+            var manifest = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: stock)) as? [String: Any])
+            manifest["halation"] = ["strength": 0.015, "greenShare": 0.25, "radiusMicrometres": 180]
+            try JSONSerialization.data(withJSONObject: manifest).write(to: stock)
+
+            let model = fixture.model(), gate = MeasurementGate()
+            try await AutoDecisionStateTests.open(fixture, in: model, through: gate)
+            defer { AutoDecisionStateTests.close(model, gate) }
+            let frames = try #require(model.roll?.frames)
+            let source = try #require(frames.first)
+            let target = try #require(frames.dropFirst().first)
+            gate.openAll(frames)
+            await model.prepareManualAdjustments(for: source)
+            model.startFromOriginal(for: source)
+            model.beginLightAdjusting(for: source)
+            model.moveLight(.light(.exposure), to: 0.75, for: source)
+            model.endLightAdjusting(for: source)
+            try #require(model.manualAdjustments(for: source).exposureEV == 0.75)
+            model.copyAdjustments(from: source)
+            model.selection = target.id
+            model.openFrame()
+
+            let undo = UndoManager()
+            model.manualUndoManager = undo
+            let oldHalation = model.frameControls(target).halation
+            let halation = model.output.halation == 143 ? 144 : 143
+            let (waiting, release) = AsyncStream<Void>.makeStream()
+            defer { release.finish() }
+            model.pasteTask = Task {
+                for await _ in waiting { break }
+                return nil
+            }
+            model.pasteAdjustments(to: target, parts: .light)
+            let paste = try #require(model.pasteTask)
+            model.beginHalationAdjusting(for: target)
+            model.moveHalation(halation, for: target)
+            #expect(model.printedHalation?.value == halation && model.frameControls(target).halation == oldHalation)
+            release.finish()
+            let report = try #require(await paste.value)
+            #expect(report.pasted == [target.url])
+            #expect(model.manualAdjustments(for: target).exposureEV == 0.75)
+            #expect(model.frameControls(target).halation == halation)
+            #expect(undo.undoCount == 2 && undo.undoActionName == "Paste Adjustments")
+
+            undo.undo()
+            #expect(model.manualAdjustments(for: target).exposureEV == 0)
+            #expect(model.frameControls(target).halation == halation)
+            #expect(undo.undoActionName == "Halation")
+            undo.undo()
+            #expect(model.frameControls(target).halation == oldHalation && !undo.canUndo)
+            undo.redo()
+            #expect(model.frameControls(target).halation == halation)
+            #expect(model.manualAdjustments(for: target).exposureEV == 0)
+            undo.redo()
+            #expect(model.manualAdjustments(for: target).exposureEV == 0.75 && !undo.canRedo)
+            try await model.flushManualSaves()
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func aRollLookChangeAndAReleasedHalationDragHaveSeparateHistory(frameDrag: Bool) async throws {
+        try await AutoDecisionStateTests.withRoll { fixture in
+            let model = fixture.model(), gate = MeasurementGate()
+            try await AutoDecisionStateTests.open(fixture, in: model, through: gate)
+            defer { AutoDecisionStateTests.close(model, gate) }
+            let frame = try #require(model.roll?.frames.first)
+            let target = frameDrag ? frame : nil
+            let oldHalation = model.output.halation
+            let halation = oldHalation == 143 ? 144 : 143
+            let undo = UndoManager()
+            model.manualUndoManager = undo
+
+            model.beginHalationAdjusting(for: target)
+            model.moveHalation(halation, for: target)
+            model.controls.labBalance = .warm
+            #expect(model.printedHalation?.value == halation && undo.undoActionName == "Lab balance")
+            model.endHalationAdjusting()
+            #expect(undo.undoCount == 2 && undo.undoActionName == "Halation")
+            #expect(model.halation(for: frame) == halation)
+            undo.undo()
+            #expect(model.halation(for: frame) == oldHalation && model.controls.labBalance == .warm)
+            #expect(undo.undoActionName == "Lab balance")
+            undo.undo()
+            #expect(model.controls.labBalance == .auto && !undo.canUndo)
+            try await model.flushManualSaves()
+        }
+    }
+
+    @Test func aNewerLocalRecipeLookStaysAfterItsFrameMovesOut() async throws {
+        try await AutoDecisionStateTests.withRoll { fixture in
+            try AutoDecisionStateTests.writeToyStock("alternate", in: fixture.stocks)
+            let first = fixture.model(), firstGate = MeasurementGate()
+            try await AutoDecisionStateTests.open(fixture, in: first, through: firstGate)
+            let frame = try #require(first.roll?.frames.first)
+            let original = RollControls(ratedAt: .oneStopOver, labBalance: .warm)
+            try first.setRollLook(for: fixture.roll, stockID: "alternate", controls: original)
+            let oldRevision = first.editRevision
+            let stock = try #require(first.installedStocks.first { $0.id == "toy" })
+            AutoDecisionStateTests.close(first, firstGate)
+
+            let newer = RollControls(labBalance: .cool)
+            var recipe = Recipe(frame: frame, byteCount: RecipeStore.byteCount(of: frame.url),
+                                stock: stock, stockDigest: stock.digest, roll: newer, own: FrameControls(),
+                                editRevision: oldRevision + 1)
+            recipe.raw.sha256 = try SourceDigests.shared.digest(of: frame.url).sha256
+            try recipe.encoded().write(to: RecipeStore.besideRaw(frame.url))
+
+            let second = fixture.model(), secondGate = MeasurementGate()
+            try await AutoDecisionStateTests.open(fixture, in: second, through: secondGate)
+            try #require(second.controls == newer && second.currentStock?.id == stock.id)
+            #expect(second.rollLookChangeCount == 1)
+            AutoDecisionStateTests.close(second, secondGate)
+
+            let other = fixture.folder.appendingPathComponent("Other roll", isDirectory: true)
+            try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+            let destination = other.appendingPathComponent(frame.url.lastPathComponent)
+            try #require(FrameFiles.move([frame.url], into: other) == [.moved(destination)])
+            try #require(FileManager.default.fileExists(atPath: RecipeStore.besideRaw(destination).path))
+
+            let third = fixture.model(), thirdGate = MeasurementGate()
+            try await AutoDecisionStateTests.open(fixture, in: third, through: thirdGate)
+            defer { AutoDecisionStateTests.close(third, thirdGate) }
+            let remaining = try #require(third.roll?.frames)
+            try #require(!remaining.isEmpty && remaining.allSatisfy { RecipeStore.read(for: $0, library: fixture.library) == nil })
+            #expect(third.controls == newer && third.currentStock?.id == stock.id)
+            #expect(third.rollLookChangeCount == 0)
         }
     }
 

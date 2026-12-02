@@ -90,7 +90,7 @@ final class RollModel {
                 setRollControlsFromUI(newValue, for: folder)
                 return
             }
-            guard !isApplyingRestoredChoices || savedRollLook == nil else { return }
+            guard !isApplyingRestoredChoices || (pendingRollLook ?? savedRollLook) == nil else { return }
             rollControls = newValue
             settingsChanged()
         }
@@ -203,6 +203,8 @@ final class RollModel {
     @ObservationIgnored private var rollLookFile: URL?
     @ObservationIgnored private var savedRollLook: SavedRollLook?
     @ObservationIgnored private var pendingRollLook: SavedRollLook?
+    /// Number of changes to the roll's look in this opening, including undo, redo, and recipe adoption.
+    @ObservationIgnored private(set) var rollLookChangeCount: UInt64 = 0
     var isComparingAuto = false
     var isAutoComparisonReady = false
     /// Lightroom's clipping view over the frame view's film, while Option is held as a Light slider
@@ -771,14 +773,17 @@ final class RollModel {
         return library
     }
 
-    /// Applies `restored`'s roll stock to the model: selects it if installed, or records it as missing and
-    /// falls back to `argent-neutral` for previewing without losing the saved stock id.
+    /// Keeps a newer local recipe's roll choices with the roll even if its frame later leaves.
+    /// With no saved look, an older recipe can still supply the initial stock.
     func applyRestoredRollStock(_ restored: RestoredRoll) {
-        if let savedRollLook {
-            guard savedRollLook.isSuperseded(by: restored) else { return }
-            self.savedRollLook = nil
+        let kept = pendingRollLook ?? savedRollLook
+        if let revision = restored.localChoicesEditRevision, kept.map({ revision > $0.editRevision }) ?? true,
+           let stockID = restored.stockID, let controls = restored.controls {
+            let look = RollLook(stockID: stockID, stockDisplayName: restored.stockDisplayName, controls: controls)
+            _ = writeRollLook(look, adopting: revision)
+            return
         }
-        guard let id = restored.stockID else { return }
+        guard kept == nil, let id = restored.stockID else { return }
         applyRollStock(id, displayName: restored.stockDisplayName)
     }
 
@@ -801,9 +806,11 @@ final class RollModel {
         roll?.folder == folder && opening == nil && frameMove == nil
     }
 
-    func writeRollLook(_ look: RollLook) -> RollLookResult {
-        editRevision &+= 1
-        pendingRollLook = SavedRollLook(look: look, editRevision: editRevision)
+    func writeRollLook(_ look: RollLook, adopting recipeRevision: UInt64? = nil) -> RollLookResult {
+        let revision = recipeRevision ?? (editRevision &+ 1)
+        editRevision = max(editRevision, revision)
+        rollLookChangeCount &+= 1
+        pendingRollLook = SavedRollLook(look: look, editRevision: revision)
         let result = retryPendingRollLook()
         applyRollLook(look)
         settingsChanged()
@@ -1552,8 +1559,7 @@ final class RollModel {
             let restored = RestoredRoll(frames: frames, checked: RecipeStore.checked(for: frames, library: library, check: .knownOnly,
                                                                                      stopped: { request.isSuperseded }))
             let lookFile = SavedRollLook.file(for: rollFolder, library: library)
-            var savedLook = SavedRollLook.read(from: lookFile)
-            if savedLook?.isSuperseded(by: restored) == true { savedLook = nil }
+            let savedLook = SavedRollLook.read(from: lookFile)
             // The decision the roll settled on before, with its raws as they are now to tell whether it holds.
             let kept = decisions.record(for: rollFolder).map { record in
                 (record, Dictionary(uniqueKeysWithValues: frames.map { ($0.url, AutoDecisions.Identity($0, stamp: SourceStamp.of($0.url))) }))
@@ -1593,15 +1599,18 @@ final class RollModel {
         missingRollStockID = nil
         missingRollStockName = nil
         isMissingStockNoticeDismissed = false
+        message = nil
         rollLookFile = lookFile
         savedRollLook = savedLook
         pendingRollLook = nil
+        rollLookChangeCount = 0
         if let savedLook {
+            editRevision = max(editRevision, savedLook.editRevision)
             applyRollLook(savedLook.look)
         } else {
-            applyRestoredRollStock(restored)
             rollControls = restored.controls ?? RollControls()
         }
+        applyRestoredRollStock(restored)
         overrides = restored.overrides
         // A frame developed before is printed as it was measured then.
         for frame in roll.frames {
@@ -1631,7 +1640,6 @@ final class RollModel {
         // A roll opens fitted even when its first frame has the same selection id as the last roll's.
         frameZoom = FrameZoom()
         frameZoomRoom = nil
-        message = nil
         flagFilter = .all
         selectionAnchor = nil
         // The roll before its measurements, so its aims (`printAims`) are this roll's frames'.

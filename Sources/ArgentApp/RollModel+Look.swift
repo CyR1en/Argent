@@ -43,11 +43,6 @@ struct SavedRollLook: Codable, Sendable {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try JSONEncoder().encode(self).write(to: url, options: .atomic)
     }
-
-    func isSuperseded(by restored: RestoredRoll) -> Bool {
-        guard let revision = restored.localChoicesEditRevision, revision > editRevision else { return false }
-        return restored.stockID != look.stockID || restored.controls != look.controls
-    }
 }
 
 enum RollLookError: Error {
