@@ -23,6 +23,10 @@ struct DevelopFolder: Equatable {
     }
 }
 
+extension DevelopReport {
+    var isUnfinishedAgentDevelop: Bool { capturedOutput != nil && isUnfinished }
+}
+
 /// The one next action the button at the foot of the Develop page's panel offers, from the develop's
 /// phase and the last develop's report: Develop the frames shown, Stop while one runs, Resume a stopped
 /// one, Develop again after frames failed, and Reveal in Finder once every frame has a file. The status
@@ -33,7 +37,7 @@ enum DevelopPrimary: Equatable {
     case develop(count: Int)
     /// A develop is running: the button is its progress and stops it.
     case stop(DevelopProgress)
-    /// Go on with a stopped develop's own frames, not started or failed.
+    /// Go on with a stopped develop or an unfinished agent job.
     case resume(DevelopReport)
     /// Frames failed and none were left unstarted: develop the frames shown again; the frames
     /// already developed with these settings are skipped, so it is the failed ones that develop.
@@ -50,7 +54,9 @@ enum DevelopPrimary: Equatable {
     static func resolve(phase: DevelopPhase, report: DevelopReport?, count: Int,
                         issuesDismissed: Bool = false) -> DevelopPrimary {
         if case .developing(let progress) = phase { return .stop(progress) }
-        if let report, report.wasStopped, !issuesDismissed { return .resume(report) }
+        if let report, !issuesDismissed, report.wasStopped || report.isUnfinishedAgentDevelop {
+            return .resume(report)
+        }
         if let report, !report.failures.isEmpty, !issuesDismissed { return .developAgain(failed: report.failures.count) }
         if phase == .done { return .reveal }
         return .develop(count: count)
@@ -92,7 +98,10 @@ enum DevelopPrimary: Equatable {
         switch self {
         case .develop: return ""
         case .stop: return "Stops after the frames in progress."
-        case .resume(let report): return "Develops the \(DevelopStatusText.frames(report.total - report.developed)) the stopped develop did not finish."
+        case .resume(let report):
+            let remaining = DevelopStatusText.frames(report.total - report.developed)
+            return report.capturedOutput == nil ? "Develops the \(remaining) the stopped develop did not finish."
+                : "Develops the \(remaining) the approved job did not finish."
         case .developAgain: return "Develops the frames shown; frames already developed with these settings are skipped."
         case .reveal: return "Shows the developed files in Finder."
         }
@@ -106,6 +115,9 @@ enum DevelopPrimary: Equatable {
             return filtered ? "Develop the \(DevelopStatusText.frames(count)) shown. Command-D." : "Develop the roll. Command-D."
         case .stop: return "Stop after the frames in progress; Resume goes on with the rest. Command-Period."
         case .resume(let report):
+            if let output = report.capturedOutput {
+                return "Continue with \(DevelopStatusText.outputSummary(output, stock: nil)) in \(DevelopStatusText.folder(report.destination)). Command-D."
+            }
             return "Go on with the stopped develop's \(DevelopStatusText.frames(report.total - report.developed)); frames already developed with these settings are skipped."
         case .developAgain(let failed):
             return "Develop the frames shown again: those already developed with these settings are skipped, so the \(failed == 1 ? "frame" : "\(failed) frames") that failed develop again. Command-D."
@@ -195,7 +207,9 @@ enum DevelopStatusText {
     /// The line under the destination: what Resume does after a stop, and why frames failed.
     static func detail(_ state: DevelopStatus) -> String? {
         switch state {
-        case .stopped: return "Resume continues with the remaining frames"
+        case .stopped(let report):
+            guard let output = report.capturedOutput else { return "Resume continues with the remaining frames" }
+            return "Resume uses \(outputSummary(output, stock: nil)) · \(output.size.title) in \(folder(report.destination))."
         case .failed(let report):
             if let shared = report.sharedReason { return shared }
             if report.failures.count == 1, let reason = report.failures.first?.reason { return reason }
@@ -267,13 +281,20 @@ extension RollModel {
     var canPerformDevelopPrimary: Bool {
         switch developPrimary {
         case .develop, .developAgain: return canDevelop
-        case .resume: return canStartDevelop && developDestination != nil
+        case .resume(let report): return canResumeDevelop(report)
         case .stop, .reveal: return true
         }
     }
 
+    func canResumeDevelop(_ report: DevelopReport) -> Bool {
+        guard canStartDevelop else { return false }
+        if report.capturedOutput == nil { return developDestination != nil }
+        return stoppedAgentDevelop?.opening == manualGeneration && stoppedAgentDevelop?.state != nil
+    }
+
     /// The Develop page's button's action.
     func performDevelopPrimary() {
+        guard canPerformDevelopPrimary else { return }
         switch developPrimary {
         case .develop, .developAgain:
             isIssueDetailsShown = false

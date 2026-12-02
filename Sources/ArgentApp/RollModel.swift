@@ -332,6 +332,8 @@ final class RollModel {
     /// What the last develop of this roll did, for Reveal in Finder, the subtitle and the
     /// Develop page's status; kept until the next develop finishes or another roll opens.
     var lastDevelop: DevelopReport?
+    /// The approved choices and replacement files of an unfinished job in this opening.
+    var stoppedAgentDevelop: AgentDevelopResume?
     /// The frames this session's develops have a file for, by file, each with what it was developed from
     /// (`DevelopedFrame`): the Develop page's checks (`developMarks`), kept from one develop to the next,
     /// so a develop of the flagged frames and then of the others leaves every frame checked.
@@ -357,12 +359,15 @@ final class RollModel {
             if isUp != isAskingToDevelop { isAskingToDevelop = isUp }
         }
     }
+    /// The agent develop that owns the slot from its question through the end of its export.
+    var agentDevelopQuestion: AgentDevelopQuestion?
     /// The quick develop dialog is up: set only as it comes and goes, never at a choice made in it, so the menu bar,
     /// which disables on it what would act on the roll under the dialog, is not asked again at each (`MenuState`).
     private(set) var isAskingToDevelop = false
     /// A modal sheet is up over the workspace (Quick Develop, a model pack's licence screen, or onboarding): keys and menus leave
     /// the roll and frame under it alone.
-    var isSheetShown: Bool {
+    var isSheetShown: Bool { isLocalSheetShown || isAgentQuestionShown }
+    var isLocalSheetShown: Bool {
         isAskingToDevelop || isShowingModelPack || onboarding.isPresented || stockImportSource != nil || stockBuilder != nil
             || presetPresentation != nil
     }
@@ -1537,6 +1542,7 @@ final class RollModel {
         }
         developPhase = .idle
         lastDevelop = nil
+        stoppedAgentDevelop = nil
         developedFrames = [:]
         developOutcomes = [:]
         quickDevelop = nil
@@ -1710,7 +1716,7 @@ final class RollModel {
                          canDevelopFrame: selected.canDevelopFrame, canShowRAW: selected.isSelected,
                          canShowDevelopedFile: selected.hasDevelopedFile,
                          isSeveralSelected: selected.isSeveral, canChangeFrames: selected.canChangeFrames,
-                         moveTargets: moveTargets, isAskingToDevelop: isAskingToDevelop,
+                         moveTargets: moveTargets, isAskingToDevelop: isAskingToDevelop || isAgentQuestionShown,
                          isShowingMaskModels: isShowingModelPack,
                          isShowingOnboarding: onboarding.isPresented,
                          isShowingStockImport: stockImportSource != nil,
