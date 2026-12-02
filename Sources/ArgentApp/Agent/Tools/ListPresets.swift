@@ -1,3 +1,3 @@
 extension AgentToolHandler {
-    static let listPresets = AgentToolHandler("list_presets")
+    static let listPresets = AgentToolHandler("list_presets", requiresRestoredRoll: false)
 }

@@ -3,7 +3,7 @@ import ArgentCore
 import ArgentRoll
 
 extension AgentToolHandler {
-    static let status = AgentToolHandler("status") { call, context in
+    static let status = AgentToolHandler("status", requiresRestoredRoll: false) { call, context in
         guard call.arguments.isEmpty else { throw AgentCode.invalidArguments }
         try context.checkAccess(.details)
         let model = context.model
