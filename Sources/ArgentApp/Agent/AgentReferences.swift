@@ -151,6 +151,9 @@ final class AgentReferences {
     static func stockRevision(_ stock: Stock, renderDigest: String? = nil) -> String? {
         struct Contents: Encodable {
             let renderDigest: String
+            let negativeStopsBelowMidGray: Float
+            let negativeStopsAboveMidGray: Float
+            let negativeMidGray: Float
             let id: String
             let name: String
             let origin: Stock.Origin
@@ -161,7 +164,11 @@ final class AgentReferences {
             let characterLine: String?
             let hasSpec: Bool
         }
-        return digest(Contents(renderDigest: renderDigest ?? stock.digest, id: stock.id, name: stock.displayName,
+        let encoding = stock.negative.encoding
+        return digest(Contents(renderDigest: renderDigest ?? stock.digest,
+                               negativeStopsBelowMidGray: encoding.stopsBelowMidGray,
+                               negativeStopsAboveMidGray: encoding.stopsAboveMidGray, negativeMidGray: encoding.midGray,
+                               id: stock.id, name: stock.displayName,
                                origin: stock.origin, status: stock.status, modelledFilm: stock.modelledFilm,
                                modelledPrint: stock.modelledPrint, canisterColor: stock.canisterColor,
                                characterLine: stock.characterLine, hasSpec: stock.hasSpec))

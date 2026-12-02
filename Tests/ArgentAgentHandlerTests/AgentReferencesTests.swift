@@ -110,6 +110,17 @@ struct AgentReferencesTests {
         #expect(AgentReferences.stockRevision(renamed) != first)
         #expect(AgentReferences.stockRevision(stock, renderDigest: "another render") != first)
 
+        var negative = try #require(document["negative"] as? [String: Any])
+        var encoding = try #require(negative["logEncoding"] as? [String: Any])
+        encoding["midGray"] = 0.22
+        negative["logEncoding"] = encoding
+        document["negative"] = negative
+        try JSONSerialization.data(withJSONObject: document).write(to: manifest)
+        let reencoded = try Stock.load(from: folder)
+        #expect(reencoded.negative.encoding.midGray != renamed.negative.encoding.midGray)
+        #expect(AgentReferences.stockRevision(reencoded, renderDigest: renamed.digest)
+                != AgentReferences.stockRevision(renamed, renderDigest: renamed.digest))
+
         var preset = UserPreset(name: "fixture", baseStockID: stock.id)
         let initial = try #require(AgentReferences.presetRevision(preset))
         let id = preset.id

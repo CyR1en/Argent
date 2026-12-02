@@ -132,12 +132,29 @@ enum AgentResultBuilder {
             if schema["enum"] != nil || schema["const"] != nil || schema["pattern"] != nil { return value }
             return label(string)
         case (.string("number"), .number(let number)):
-            return number.isFinite ? value : nil
-        case (.string("integer"), .integer), (.string("number"), .integer),
-             (.string("boolean"), .bool), (.string("null"), .null):
+            return number.isFinite && withinNumericBounds(value, schema: schema) ? value : nil
+        case (.string("integer"), .integer), (.string("number"), .integer):
+            return withinNumericBounds(value, schema: schema) ? value : nil
+        case (.string("boolean"), .bool), (.string("null"), .null):
             return value
         default:
             return nil
+        }
+    }
+
+    private static func withinNumericBounds(_ value: AgentValue, schema: AgentObject) -> Bool {
+        if let minimum = schema["minimum"], numberIsLess(value, than: minimum) { return false }
+        if let maximum = schema["maximum"], numberIsLess(maximum, than: value) { return false }
+        return true
+    }
+
+    private static func numberIsLess(_ lhs: AgentValue, than rhs: AgentValue) -> Bool {
+        switch (lhs, rhs) {
+        case (.integer(let a), .integer(let b)): a < b
+        case (.number(let a), .number(let b)): a < b
+        case (.integer(let a), .number(let b)): Int64(exactly: b.rounded(.up)).map { a < $0 } ?? (b > 0)
+        case (.number(let a), .integer(let b)): Int64(exactly: a.rounded(.down)).map { $0 < b } ?? (a < 0)
+        default: false
         }
     }
 }

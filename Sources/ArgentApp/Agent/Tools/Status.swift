@@ -48,9 +48,9 @@ extension AgentToolHandler {
                 "frame_count": .integer(Int64(roll.frames.count)),
                 "look": .object([
                     "revision": .string(revision),
-                    "stock_id": AgentResultBuilder.optionalLabel(look.stockID),
+                    "stock_id": look.stockID.map(AgentValue.string) ?? .null,
                     "stock_name": AgentResultBuilder.optionalLabel(stockName),
-                    "rendered_stock_id": AgentResultBuilder.optionalLabel(look.renderedStockID),
+                    "rendered_stock_id": look.renderedStockID.map(AgentValue.string) ?? .null,
                     "rated_at_stops": .integer(Int64(look.controls.ratedAt.stops)),
                     "lab_balance": .string(look.controls.labBalance.rawValue),
                     "grain": .string(look.grain.rawValue),

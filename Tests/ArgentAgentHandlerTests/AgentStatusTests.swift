@@ -101,6 +101,61 @@ struct AgentStatusTests {
         let projected = AgentResultBuilder.build(AgentToolResult(fields: raw), for: nested, stage: .one)
         #expect(projected.fields == ["items": .array([.object(["name": .string("roll name")])])])
     }
+
+    @Test func statusKeepsDistinctImportedStockIDsWhole() async throws {
+        let fixture = try AgentFixtureRoll.make()
+        defer { try? fixture.remove() }
+        let archive = fixture.root.appendingPathComponent("Archive")
+        try FileManager.default.copyItem(at: fixture.stocks.appendingPathComponent("toy"), to: archive)
+        let manifest = archive.appendingPathComponent(Stock.manifestName)
+        let original = try JSONSerialization.jsonObject(with: Data(contentsOf: manifest))
+        var contents = try #require(original as? [String: Any])
+        let prefix = "user-" + String(repeating: "a", count: 115)
+        let expected = [prefix + "-first", prefix + "-second"]
+        let store = UserStockStore(folder: fixture.userStocks)
+        for id in expected {
+            contents["id"] = id
+            try JSONSerialization.data(withJSONObject: contents).write(to: manifest)
+            let imported = try store.importStock(from: archive)
+            #expect(imported.id == id)
+        }
+
+        let model = agentFixtureModel(fixture)
+        await model.open(fixture.roll)
+        let container = try agentTestContainer()
+        defer { try? FileManager.default.removeItem(at: container) }
+        let service = AgentService(container: container)
+        service.start(for: model)
+        try service.setEnabled(true)
+        let connection = service.state.connect(hostName: nil)
+        let call = AgentCall(tool: "status")
+        #expect(await service.dispatch(call, from: connection)?.code == .waitingForPerson)
+        let opening = try #require(service.state.openingID)
+        #expect(service.allow(connection, opening: opening, changeEdits: false, seePreviews: false))
+
+        for id in expected {
+            let index = try #require(model.installedStocks.firstIndex { $0.id == id })
+            model.selectStock(index)
+            let result = try #require(await service.dispatch(call, from: connection))
+            #expect(result.code == nil)
+            let roll = try agentTestObject(result.fields["roll"])
+            let look = try agentTestObject(roll["look"])
+            #expect(look["stock_id"] == .string(id))
+            #expect(look["rendered_stock_id"] == .string(id))
+        }
+        await service.stop()
+    }
+
+    @Test func rejectsAResultOutsideItsNumericBounds() {
+        let bounded = ToolSchema(["type": .string("integer"), "minimum": .integer(0), "maximum": .integer(200)])
+        let tool = ToolDescriptor("look", stage: .one, description: "", readOnly: true, outputSchema: .object([
+            "halation": ToolField(bounded, stage: .one, required: true),
+        ]))
+        let valid = AgentToolResult(fields: ["halation": .integer(200)])
+        let invalid = AgentToolResult(fields: ["halation": .integer(201)])
+        #expect(AgentResultBuilder.build(valid, for: tool, stage: .one).fields == valid.fields)
+        #expect(AgentResultBuilder.build(invalid, for: tool, stage: .one).code == .appUnreachable)
+    }
 }
 
 @MainActor

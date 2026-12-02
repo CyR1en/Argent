@@ -18,9 +18,9 @@
             "type": "object",
             "properties": {
               "revision": {"type": "string", "pattern": "[0-9a-f]{64}"},
-              "stock_id": {"type": ["string", "null"], "maxLength": 120},
+              "stock_id": {"$ref": "stock_id"},
               "stock_name": {"type": ["string", "null"], "maxLength": 120},
-              "rendered_stock_id": {"type": ["string", "null"], "maxLength": 120},
+              "rendered_stock_id": {"$ref": "stock_id"},
               "rated_at_stops": {"type": "integer", "minimum": -2, "maximum": 1},
               "lab_balance": {"enum": ["auto", "neutral", "warm", "cool"]},
               "grain": {"enum": ["off", "natural"]},
@@ -89,6 +89,7 @@
     }
   },
   "definitions": {
+    "stock_id": {"type": ["string", "null"], "pattern": "[A-Za-z0-9_-]+"},
     "frame": {
       "type": "object",
       "properties": {

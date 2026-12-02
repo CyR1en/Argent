@@ -17,6 +17,10 @@ extension AgentCatalogue {
         "type": .string("string"), "maxLength": .integer(Int64(resultLabelMaximum)),
     ])
 
+    public static let stockIDSchema = ToolSchema([
+        "type": .string("string"), "pattern": .string("^[A-Za-z0-9_-]+(?![\\s\\S])"),
+    ])
+
     public static let frameReferenceSchema = ToolSchema.object([
         "opening_id": required(identifier),
         "frame_id": required(identifier),
@@ -60,9 +64,9 @@ extension AgentCatalogue {
                 "frame_count": required(count),
                 "look": required(.object([
                     "revision": required(revision),
-                    "stock_id": required(nullable(resultLabelSchema)),
+                    "stock_id": required(nullable(stockIDSchema)),
                     "stock_name": required(nullable(resultLabelSchema)),
-                    "rendered_stock_id": required(nullable(resultLabelSchema)),
+                    "rendered_stock_id": required(nullable(stockIDSchema)),
                     "rated_at_stops": required(ToolSchema(["type": .string("integer"), "minimum": .integer(-2), "maximum": .integer(1)])),
                     "lab_balance": required(choice(["auto", "neutral", "warm", "cool"])),
                     "grain": required(choice(["off", "natural"])),

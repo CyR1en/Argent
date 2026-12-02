@@ -176,11 +176,7 @@ class Bridge:
             if "id" in answer:
                 require(answer["id"] == request_id, "unexpected reply id")
                 return answer
-            require(answer.get("method") == "notifications/progress", "unexpected bridge notification")
-            progress = answer.get("params", {})
-            require(set(progress) <= {"progressToken", "progress", "total"},
-                    "unexpected field in progress")
-            require(type(progress.get("progress")) in (int, float), "progress must be numeric")
+            check_progress(answer)
 
     def request(self, method, params):
         return self.reply(self.begin(method, params))
@@ -209,30 +205,85 @@ TOOL_ERRORS = {
 }
 
 
+def wire_id(value):
+    return type(value) is str or (type(value) is int and -(2**63) <= value < 2**63)
+
+
+def finite_number(value):
+    return type(value) is int or (type(value) is float and math.isfinite(value))
+
+
+def check_progress(response):
+    require(set(response) == {"jsonrpc", "method", "params"}
+            and response["jsonrpc"] == "2.0" and response["method"] == "notifications/progress",
+            "unexpected bridge notification")
+    params = response["params"]
+    require(isinstance(params, dict) and {"progressToken", "progress"} <= params.keys()
+            <= {"progressToken", "progress", "total"}, "unexpected fields in progress")
+    require(wire_id(params["progressToken"]), "invalid progress token")
+    progress = params["progress"]
+    require(finite_number(progress) and progress >= 0, "progress must be a finite nonnegative number")
+    if "total" in params:
+        total = params["total"]
+        require(finite_number(total) and total >= progress, "progress total must be finite and at least progress")
+
+
+def check_tool_error(fields):
+    code = fields.get("code")
+    text_fields = {"message", "next", "busy", "field", "reason"}
+    require(type(code) is str and code in TOOL_ERRORS, "tool error has unknown code")
+    require(fields.keys() <= text_fields | {"code", "reference", "job_id", "limit"}, "unexpected field in tool error")
+    require(all(type(fields[key]) is str for key in text_fields & fields.keys()), "tool error text must be a string")
+    if "limit" in fields:
+        require(finite_number(fields["limit"]) and fields["limit"] >= 0, "invalid tool error limit")
+    if "job_id" in fields:
+        check_schema(fields["job_id"], {"type": "string", "format": "uuid"}, {})
+    if "reference" in fields:
+        identifier = {"type": "string", "format": "uuid"}
+        reference = {"type": "object", "required": ["opening_id", "frame_id"], "properties": {
+            "opening_id": identifier, "frame_id": identifier,
+            "revision": {"type": "string", "pattern": "[0-9a-f]{64}"},
+        }}
+        check_schema(fields["reference"], reference, {})
+    return code
+
+
 def tool_reply(response, era):
-    require(set(response) == {"jsonrpc", "id", "result"}, "unexpected tool response envelope")
+    require(isinstance(response, dict) and set(response) == {"jsonrpc", "id", "result"}
+            and response["jsonrpc"] == "2.0" and wire_id(response["id"]), "unexpected tool response envelope")
     result = response["result"]
-    require(set(result) <= {"isError", "content", "structuredContent", "resultType", "_meta"},
-            "unexpected field in tool response")
+    allowed = {"isError", "content", "structuredContent"}
+    if era == MODERN:
+        allowed |= {"resultType", "_meta"}
+    require(isinstance(result, dict) and result.keys() <= allowed, "unexpected field in tool response")
+    is_error = result.get("isError", False)
+    require(type(is_error) is bool, "isError must be Boolean")
     if era == MODERN:
         require(result.get("resultType") == "complete", "modern tool result is incomplete")
-        server = result.get("_meta", {})
-        require(set(server) == {META + "serverInfo"}, "unexpected modern tool metadata")
-        require(set(server[META + "serverInfo"]) <= {"name", "version"}, "unexpected server identity field")
+        metadata = result.get("_meta")
+        require(isinstance(metadata, dict) and set(metadata) == {META + "serverInfo"}, "unexpected modern tool metadata")
+        server = metadata[META + "serverInfo"]
+        require(isinstance(server, dict) and set(server) == {"name", "version"}
+                and all(type(value) is str and value for value in server.values()), "invalid server identity")
     fields = result.get("structuredContent")
     content = result.get("content")
     require(isinstance(fields, dict) and isinstance(content, list) and content, "missing tool result data")
     text = content[-1]
-    require(set(text) == {"type", "text"} and text["type"] == "text", "tool result lacks its text copy")
-    require(json.loads(text["text"]) == fields, "tool result and text copy differ")
+    require(isinstance(text, dict) and set(text) == {"type", "text"} and text["type"] == "text"
+            and type(text["text"]) is str, "tool result lacks its text copy")
+    try:
+        copy = json.loads(text["text"])
+        require(json.dumps(copy, sort_keys=True, allow_nan=False) == json.dumps(fields, sort_keys=True, allow_nan=False),
+                "tool result and text copy differ")
+    except ValueError as error:
+        raise GateFailure("invalid JSON in tool result text") from error
     for image in content[:-1]:
-        require(set(image) == {"type", "mimeType", "data"} and image["type"] == "image"
-                and image["mimeType"] == "image/jpeg", "tool result has unexpected content")
-    if result.get("isError", False):
-        require(fields.get("code") in TOOL_ERRORS and len(content) == 1, "tool error has unknown code or content")
-        require(set(fields) <= {"code", "message", "next", "busy", "field", "reference", "job_id",
-                               "limit", "reason"}, "unexpected field in tool error")
-        return fields, [], fields["code"]
+        require(isinstance(image, dict) and set(image) == {"type", "mimeType", "data"}
+                and image["type"] == "image" and image["mimeType"] == "image/jpeg"
+                and type(image["data"]) is str, "tool result has unexpected content")
+    if is_error:
+        require(len(content) == 1, "tool error contains an image")
+        return fields, [], check_tool_error(fields)
     return fields, content[:-1], None
 
 
@@ -247,6 +298,7 @@ def check_jpeg(image, forbidden, evidence):
 
 FORBIDDEN_KEYS = {"gps", "exif", "iptc", "xmp", "path", "folder", "source_path", "capture_time",
                   "capture_date", "camera_serial", "lens_serial", "camera_name", "lens_name", "recipe"}
+ABSOLUTE_PATH = re.compile(r"""file://|(?<![\w./:-])/+[^\s/'"\\]""", re.IGNORECASE)
 
 
 def scan_result(value, forbidden):
@@ -259,8 +311,20 @@ def scan_result(value, forbidden):
             scan_result(item, forbidden)
     elif isinstance(value, str):
         require(not any(marker in value for marker in forbidden), "fixture marker in reply or log")
-        require(re.search(r"(?:file://|/(?:Users|Volumes|private|var|tmp)/)", value) is None,
-                "filesystem path in reply or log")
+        require(ABSOLUTE_PATH.search(value) is None, "filesystem path in reply or log")
+
+
+def scan_wire_reply(reply, forbidden):
+    result = reply.get("result")
+    if isinstance(result, dict) and isinstance(result.get("content"), list):
+        content = []
+        for item in result["content"]:
+            if isinstance(item, dict) and item.keys() == {"type", "mimeType", "data"} \
+                    and item["type"] == "image" and item["mimeType"] == "image/jpeg":
+                item = {"type": item["type"], "mimeType": item["mimeType"]}
+            content.append(item)
+        reply = {**reply, "result": {**result, "content": content}}
+    scan_result(reply, forbidden)
 
 
 def fixture_driver(args, action, *values):
@@ -423,7 +487,7 @@ def g6(args, executable):
                         log = args.evidence / f"{era}-{tool}-{case['name']}-{index}.segments"
                         check_jpeg(image, forbidden, log)
         for line in bridge.wire_path.read_text().splitlines():
-            scan_result(json.loads(line), forbidden)
+            scan_wire_reply(json.loads(line), forbidden)
         scan_result(bridge.stderr_path.read_text(), forbidden)
 
 
