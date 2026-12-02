@@ -123,13 +123,20 @@ private func serve(_ options: Options) async throws {
 }
 
 private func call(_ tool: String, options: Options) async throws {
-    let connection = try ChannelSocket.connect(to: options.path)
-    defer { connection.close() }
-    try await ChannelBootstrap.client(on: connection, stamp: options.stamp, hostName: options.hostName)
+    let closesConnection = tool == "revoke"
+    for _ in 0..<(closesConnection ? options.count : 1) {
+        let connection = try ChannelSocket.connect(to: options.path)
+        defer { connection.close() }
+        try await ChannelBootstrap.client(on: connection, stamp: options.stamp, hostName: options.hostName)
+        try await call(tool, arguments: options.arguments, count: closesConnection ? 1 : options.count, on: connection)
+    }
+}
+
+private func call(_ tool: String, arguments: AgentObject, count: Int, on connection: ChannelConnection) async throws {
     let clock = ContinuousClock()
-    requests: for _ in 0..<options.count {
+    requests: for _ in 0..<count {
         let control = tool == "cancel" || tool == "revoke"
-        let request = AgentCall(tool: control ? "hold" : tool, arguments: options.arguments)
+        let request = AgentCall(tool: control ? "hold" : tool, arguments: arguments)
         let start = clock.now
         try await connection.send(.call(request))
         if control {

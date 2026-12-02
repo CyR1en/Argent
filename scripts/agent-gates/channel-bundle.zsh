@@ -48,7 +48,7 @@ print "container $container"
 print "bundle id $id"
 [[ $mode != --build-only ]] || exit 0
 
-python3 -u - "$bin" "$container/Data" "$out" "$mode" "$agent_stamp" <<'PY'
+python3 -I -u - "$bin" "$container/Data" "$out" "$mode" "$agent_stamp" <<'PY'
 import json
 import math
 import pathlib
@@ -115,6 +115,18 @@ with server_log.open("w") as log:
             print(f"300 KB p95 {p95:.3f} ms, max {max(warm):.3f} ms, over 20 ms {sum(t > 20 for t in warm)}")
             print(f"exec to first reply median {median:.3f} ms, max {max(cold):.3f} ms")
             assert p95 <= 20 and median <= 50
+
+        cancel = call("call", "cancel")
+        assert f"mode=call sandbox=1 home={home} stamp={stamp}" in cancel.stderr, cancel.stderr
+        assert cancel.stdout.splitlines() == ["call cancelled"], cancel.stdout
+        revoke = call("call", "revoke", "--count", "2")
+        assert f"mode=call sandbox=1 home={home} stamp={stamp}" in revoke.stderr, revoke.stderr
+        assert revoke.stdout.splitlines() == ["access ended not_allowed"] * 2, revoke.stdout
+        deadline = time.monotonic() + 5
+        while (observed := server_log.read_text()).count("handler cancelled") < 3:
+            assert time.monotonic() < deadline, observed
+            time.sleep(0.02)
+        print("sandboxed cancellation suppressed the held reply and two revocations reported clean EOF")
     finally:
         if server.poll() is None:
             server.terminate()
