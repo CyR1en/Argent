@@ -52,6 +52,16 @@ public struct ToolSchema: Sendable {
     }
 }
 
+public struct ToolExample: Codable, Sendable {
+    public let arguments: AgentObject
+    public let result: AgentObject
+
+    public init(arguments: AgentObject = [:], result: AgentObject = [:]) {
+        self.arguments = arguments
+        self.result = result
+    }
+}
+
 public struct ToolDescriptor: Sendable {
     public let name: String
     public let stage: AgentStage
@@ -59,15 +69,20 @@ public struct ToolDescriptor: Sendable {
     public let readOnly: Bool
     public let inputSchema: ToolSchema
     public let outputSchema: ToolSchema
+    /// Synthetic arguments and a result for G1. Use made-up values for every path, name, and ID.
+    /// Only the standalone fixture uses this data. Shipped replies come from the tool handlers.
+    public let example: ToolExample?
 
     public init(_ name: String, stage: AgentStage, description: String, readOnly: Bool,
-                inputSchema: ToolSchema = .object(), outputSchema: ToolSchema = .object()) {
+                inputSchema: ToolSchema = .object(), outputSchema: ToolSchema = .object(),
+                example: ToolExample? = nil) {
         self.name = name
         self.stage = stage
         self.description = description
         self.readOnly = readOnly
         self.inputSchema = inputSchema
         self.outputSchema = outputSchema
+        self.example = example
     }
 
     public var annotations: AgentObject {
