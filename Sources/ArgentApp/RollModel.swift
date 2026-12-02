@@ -364,7 +364,8 @@ final class RollModel {
     private(set) var isAskingToDevelop = false
     /// A modal sheet is up over the workspace (Quick Develop, a model pack's licence screen, or onboarding): keys and menus leave
     /// the roll and frame under it alone.
-    var isSheetShown: Bool {
+    var isSheetShown: Bool { isLocalSheetShown || isAgentQuestionShown }
+    var isLocalSheetShown: Bool {
         isAskingToDevelop || isShowingModelPack || onboarding.isPresented || stockImportSource != nil || stockBuilder != nil
             || presetPresentation != nil
     }
@@ -1712,7 +1713,7 @@ final class RollModel {
                          canDevelopFrame: selected.canDevelopFrame, canShowRAW: selected.isSelected,
                          canShowDevelopedFile: selected.hasDevelopedFile,
                          isSeveralSelected: selected.isSeveral, canChangeFrames: selected.canChangeFrames,
-                         moveTargets: moveTargets, isAskingToDevelop: isAskingToDevelop,
+                         moveTargets: moveTargets, isAskingToDevelop: isAskingToDevelop || isAgentQuestionShown,
                          isShowingMaskModels: isShowingModelPack,
                          isShowingOnboarding: onboarding.isPresented,
                          isShowingStockImport: stockImportSource != nil,

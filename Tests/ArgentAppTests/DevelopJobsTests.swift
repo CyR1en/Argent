@@ -1,5 +1,5 @@
 import ArgentAgent
-import ArgentRoll
+@testable import ArgentRoll
 import Foundation
 import Testing
 @testable import ArgentApp
@@ -25,6 +25,7 @@ import Testing
             #expect(state.questions.first?.id == asked.id && asked.phase == .asked)
             #expect(question.snapshot.frames == [frames[1], frames[4]])
             #expect(model.workspacePage == .develop && !model.canPerformDevelopPrimary)
+            #expect(model.isSheetShown && model.menuState.isSheetShown)
             #expect(model.busyDevelopJobID(connectionID: connection, openingID: model.manualGeneration) == asked.id)
             #expect(model.busyDevelopJobID(connectionID: UUID(), openingID: model.manualGeneration) == nil)
             #expect(throws: AgentCode.busy) { try ask(model, state, [frames[1]]) }
@@ -40,6 +41,7 @@ import Testing
             question.decline()
             #expect(state.jobs[asked.id]?.phase == .declined && state.questions.isEmpty)
             #expect(model.agentDevelopQuestion == nil && !FileManager.default.fileExists(atPath: destination.path))
+            #expect(!model.isSheetShown && !model.menuState.isSheetShown)
             #expect(throws: AgentCode.jobUnknown) {
                 try state.developJob(asked.id, connectionID: UUID(), openingID: model.manualGeneration)
             }
@@ -48,6 +50,18 @@ import Testing
             }
             let stored = try state.developJob(asked.id, connectionID: connection, openingID: model.manualGeneration)
             #expect(stored.phase == .declined)
+        }
+    }
+
+    @Test func theConsentQueueAlsoBlocksWorkspaceShortcuts() async throws {
+        try await QuickDevelopStateTests.withModel { model, _, _ in
+            let service = AgentService()
+            service.start(for: model)
+            service.state.questions.append(.consent(connection: connection, opening: model.manualGeneration))
+            #expect(!model.isLocalSheetShown && model.isSheetShown && model.menuState.isSheetShown)
+            service.state.questions.removeAll()
+            #expect(!model.isSheetShown && !model.menuState.isSheetShown)
+            await service.stop()
         }
     }
 
@@ -127,6 +141,68 @@ import Testing
             #expect(job.outcomes.map(\.frame) == [frames[0].url, frames[2].url])
             #expect(job.outcomes.allSatisfy { $0.state == .stopped && $0.fileName == nil })
             #expect(model.agentDevelopQuestion == nil && model.output == before)
+        }
+    }
+
+    @Test func resumeUsesTheStoppedJobsApprovedFolderAndFormat() async throws {
+        try await QuickDevelopStateTests.withModel { model, frames, fixture in
+            let state = AgentState(), originalOutput = model.output, originalFolder = model.developFolder
+            let capture = FlagStateTests.capture(model)
+            let asked = try ask(model, state, Array(frames.prefix(2)))
+            let question = try #require(model.agentDevelopQuestion)
+            var draft = question.draft
+            draft.output.format = originalOutput.format == .tiff16 ? .jpeg : .tiff16
+            draft.folder.base = fixture.folder.appendingPathComponent("Approved")
+            question.updateDraft(draft)
+
+            await FlagStateTests.develop(model) { question.approve() }
+            #expect(state.jobs[asked.id]?.phase == .stopped)
+            #expect(model.lastDevelop?.destination == draft.folder.destination)
+            #expect(model.canPerformDevelopPrimary)
+
+            await FlagStateTests.develop(model) { model.performDevelopPrimary() }
+            #expect(capture.last == Array(frames.prefix(2).map(\.url)))
+            #expect(model.lastDevelop?.destination == draft.folder.destination)
+            #expect(model.runningDevelopSummary.hasPrefix(draft.output.format.title))
+            #expect(model.output == originalOutput && model.developFolder == originalFolder)
+        }
+    }
+
+    @Test(arguments: [1, Recipe.keptDevelops]) func onlyOrdinaryReceiptsRestoreTheRollDestination(jobCount: Int) async throws {
+        try await QuickDevelopStateTests.withModel { model, frames, fixture in
+            let capture = FlagStateTests.capture(model)
+            let frame = frames[0]
+            await FlagStateTests.develop(model) { model.developFrame(frame) }
+            var recipe = try #require(capture.runs.last?.first?.recipe)
+            let original = fixture.folder.appendingPathComponent("Original", isDirectory: true)
+            let elsewhere = fixture.folder.appendingPathComponent("Job", isDirectory: true)
+            let ordinary = Recipe.Develop(date: Date(timeIntervalSince1970: 100), software: "Argent fixture",
+                                          output: OutputSettings(), file: original.appendingPathComponent("frame.jpg").path,
+                                          width: 1200, height: 800, render: recipe.render, stockDigest: recipe.stock.digest)
+            recipe.develops = [ordinary]
+            let legacyBytes = try recipe.encoded()
+            #expect(!String(decoding: legacyBytes, as: UTF8.self).contains("remembersDestination"))
+            let legacy = try Recipe.decodeStrict(legacyBytes)
+            #expect(try legacy.encoded() == legacyBytes)
+            #expect(legacy.develops.first?.remembersDestination == nil)
+            #expect(RestoredRoll(frames: [frame], recipes: [legacy]).destination?.path == original.path)
+
+            let jobReceipts = (1...jobCount).map { index in
+                var receipt = ordinary
+                receipt.date = Date(timeIntervalSince1970: 200 + Double(index))
+                receipt.file = elsewhere.appendingPathComponent("frame.jpg").path
+                receipt.remembersDestination = false
+                return receipt
+            }
+            recipe.develops = RecipeWriter.mergedDevelops([ordinary], jobReceipts)
+            let mixed = try Recipe.decodeStrict(recipe.encoded(), readerVersion: legacy.version)
+            #expect(mixed.version == legacy.version && mixed.requiredVersion == legacy.requiredVersion)
+            #expect(mixed.develops.last?.remembersDestination == false)
+            let retainedOrdinaryFolder = jobCount == Recipe.keptDevelops ? nil : original.path
+            #expect(RestoredRoll(frames: [frame], recipes: [mixed]).destination?.path == retainedOrdinaryFolder)
+
+            recipe.develops = jobReceipts
+            #expect(RestoredRoll(frames: [frame], recipes: [recipe]).destination == nil)
         }
     }
 

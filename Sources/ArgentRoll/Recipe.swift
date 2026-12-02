@@ -330,6 +330,8 @@ public struct Recipe: Sendable, Equatable, Codable {
         /// before they were recorded.
         public var rawFile: String? = nil
         public var rawSource: SourceStamp? = nil
+        /// False when the destination was chosen for this develop alone. Absent on ordinary and older receipts.
+        public var remembersDestination: Bool? = nil
 
         /// Whether this develop's file is `frame`'s: made from its raw, or from a raw no longer where
         /// it was, as a moved roll's is, even when another file has since taken its path. A copy of the
@@ -972,7 +974,9 @@ public struct RestoredRoll: Sendable, Equatable {
         }, uniquingKeysWith: { a, _ in a })
         // A freshly adjusted, never-exported frame can own the newest choices without
         // erasing the roll's previously used output folder.
-        destination = found.compactMap { frame, recipe in recipe.develops.last { $0.belongs(to: frame) } }.max { $0.date < $1.date }
+        destination = found.compactMap { frame, recipe in
+            recipe.develops.last { $0.remembersDestination != false && $0.belongs(to: frame) }
+        }.max { $0.date < $1.date }
             .map { URL(fileURLWithPath: $0.file).deletingLastPathComponent() }
         manualEdits = Dictionary(found.compactMap { frame, recipe in
             recipe.manual.map { (frame.url, $0) }

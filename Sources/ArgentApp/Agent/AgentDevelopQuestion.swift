@@ -64,6 +64,7 @@ final class AgentDevelopQuestion {
 
     var job: AgentDevelopJob? { state?.jobs[id] }
     var isAsked: Bool { job?.phase == .asked }
+    var isPresented: Bool { presentationAvailable && isAsked && state?.questions.first?.id == id }
 
     init(jobID: UUID, model: RollModel, state: AgentState, snapshot: AgentDevelopSnapshot,
          requester: String, expiresAt: ContinuousClock.Instant,
@@ -191,13 +192,18 @@ final class AgentDevelopQuestion {
 }
 
 extension RollModel {
+    var isAgentQuestionShown: Bool {
+        if case .consent = AgentService.current(for: self)?.state.questions.first { return canPresentAgentDevelop }
+        return agentDevelopQuestion?.isPresented == true
+    }
+
     var hasDevelopGesture: Bool {
         !manualGestures.isEmpty || lightAdjusting != nil || halationAdjusting != nil
             || maskEditor.press != nil || maskEditor.isAdjusting || maskEditor.isShaping
     }
 
     var canPresentAgentDevelop: Bool {
-        guard !isSheetShown, !isImporting, !isImportSourceShown, importTask == nil, frameMove == nil,
+        guard !isLocalSheetShown, !isImporting, !isImportSourceShown, importTask == nil, frameMove == nil,
               !hasDevelopGesture else { return false }
         if case .reviewing = importSession { return false }
         if ProcessInfo.isRunningTests { return true }
@@ -213,7 +219,7 @@ struct AgentDevelopQuestionView: View {
     @State private var replacement: (check: ReplacementCheck, mayReplace: Bool)?
 
     var body: some View {
-        if question.presentationAvailable {
+        if question.isPresented {
             let draft = question.draft
             let check = ReplacementCheck(folder: draft.folder.destination, output: draft.output)
             let isChecked = replacement?.check == check

@@ -343,7 +343,8 @@ public final class RollDeveloper: @unchecked Sendable {
     public func develop(_ jobs: [Job], to destination: URL, output: OutputSettings,
                         memoryTarget: Int? = nil,
                         progress: @escaping @Sendable (Int, Outcome) -> Void = { _, _ in },
-                        receiptFailed: (@Sendable (Int, URL) -> Void)? = nil) async -> [Outcome] {
+                        receiptFailed: (@Sendable (Int, URL) -> Void)? = nil,
+                        remembersDestination: Bool = true) async -> [Outcome] {
         let target = memoryTarget ?? self.memoryTarget
         let learnedTile = learnedDecodeTile(forMemoryTarget: target)
         reportLock.withLock {
@@ -446,7 +447,7 @@ public final class RollDeveloper: @unchecked Sendable {
                 developOne(jobs[index], index: index, to: files[index], output: Self.output(output, for: jobs[index]), source: source,
                            outputSource: outputSources[index], learnedTile: learnedTile,
                            pictures: pictures, gate: gate, stopped: { operation?.isCancelled ?? true },
-                           receiptFailed: receiptFailed, finish: finish)
+                           receiptFailed: receiptFailed, remembersDestination: remembersDestination, finish: finish)
             }
             operation.completionBlock = {
                 if !started.value {
@@ -564,6 +565,7 @@ public final class RollDeveloper: @unchecked Sendable {
                             learnedTile: Int?,
                             pictures: DispatchSemaphore, gate: MemoryGate, stopped: () -> Bool,
                             receiptFailed: (@Sendable (Int, URL) -> Void)?,
+                            remembersDestination: Bool,
                             finish: @escaping @Sendable (Outcome) -> Void) {
         let observe = observeStage
         let recipe = job.recipe
@@ -785,7 +787,8 @@ public final class RollDeveloper: @unchecked Sendable {
                     width: picture.width, height: picture.height, render: recipe.render, decode: pins, readback: readback,
                     stockDigest: stockDigest, renderVersion: RenderGraph.version(for: recipe.render.settings, lens: lens),
                     fallbackFrom: decodedBy == meant ? nil : meant, outputSource: SourceStamp.of(file),
-                    autoRevision: job.autoRevision, rawFile: job.frame.url.path, rawSource: source))
+                    autoRevision: job.autoRevision, rawFile: job.frame.url.path, rawSource: source,
+                    remembersDestination: remembersDestination ? nil : false))
                 written.develops = Array(written.develops.suffix(Recipe.keptDevelops))
                 written.version = max(written.version, written.requiredVersion)
                 let receipt = written

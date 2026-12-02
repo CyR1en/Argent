@@ -267,7 +267,7 @@ extension RollModel {
     var canPerformDevelopPrimary: Bool {
         switch developPrimary {
         case .develop, .developAgain: return canDevelop
-        case .resume: return canStartDevelop && developDestination != nil
+        case .resume(let report): return canStartDevelop && (report.capturedOutput != nil || developDestination != nil)
         case .stop, .reveal: return true
         }
     }

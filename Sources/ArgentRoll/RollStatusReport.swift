@@ -59,6 +59,8 @@ public struct DevelopReport: Sendable, Equatable {
     }
 
     public let destination: URL
+    /// Export settings to retain when resuming a develop with its own choices.
+    public let capturedOutput: OutputSettings?
     /// The raws of the frames the develop was given, in roll order: what Resume goes on with.
     public let raws: [URL]
     public let total: Int
@@ -71,7 +73,7 @@ public struct DevelopReport: Sendable, Equatable {
     public let stopped: Int
 
     /// `outcomes` in the order of `frames`, one each, as `RollDeveloper.develop` returns them.
-    public init(frames: [Frame], outcomes: [RollDeveloper.Outcome], destination: URL) {
+    public init(frames: [Frame], outcomes: [RollDeveloper.Outcome], destination: URL, capturedOutput: OutputSettings? = nil) {
         var files: [URL] = [], failures: [Failure] = []
         var written = 0, stopped = 0
         for (frame, outcome) in zip(frames, outcomes) {
@@ -85,6 +87,7 @@ public struct DevelopReport: Sendable, Equatable {
             }
         }
         self.destination = destination
+        self.capturedOutput = capturedOutput
         raws = frames.map(\.url)
         total = min(frames.count, outcomes.count)
         self.files = files
