@@ -4,9 +4,11 @@
   "steps": [
     {"send": {"method": "initialize", "id": 1, "params": {"protocolVersion": "2025-03-26", "capabilities": {"roots": []}, "clientInfo": {"name": "Legacy", "version": "1"}}}},
     {"expect": {"id": 1, "result": {"protocolVersion": "2025-11-25", "capabilities": {"tools": {}}}}, "schema": "InitializeResult", "replyEra": "2025-11-25"},
+    {"send": {"method": "tools/list", "id": 2}},
+    {"expect": {"id": 2, "error": {"code": -32602}}, "replyEra": "2025-11-25"},
     {"send": {"method": "notifications/initialized"}},
-    {"send": {"method": "ping", "id": 2}},
-    {"expect": {"id": 2, "result": {}}, "schema": "EmptyResult", "replyEra": "2025-11-25"},
+    {"send": {"method": "tools/call", "id": 3, "params": {"name": "fixture"}}},
+    {"expect": {"id": 3, "result": {"structuredContent": {"admissions": 1, "client": "Legacy", "writes": 0}, "isError": false}}, "schema": "CallToolResult", "replyEra": "2025-11-25"},
     {"close": true}
   ]
 }
