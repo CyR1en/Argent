@@ -92,9 +92,10 @@ final class AgentReferences {
 
     func resolve(_ reference: AgentFrameReference, in model: RollModel, forWrite: Bool = false) throws(AgentCode) -> Frame {
         guard synchronize(with: model) == reference.openingID else { throw .rollChanged }
-        guard let slot = opening?.slots[reference.frameID], let frame = model.roll?.frames[safe: slot],
+        guard let roll = model.roll, let slot = opening?.slots[reference.frameID], let frame = roll.frames[safe: slot],
               opening?.ids[frame.url] == reference.frameID
         else { throw .unknownReference }
+        guard Self.isInsideRoll(frame, roll: roll) else { throw .sourceUnavailable }
         if forWrite {
             guard let expected = reference.revision else { throw .invalidArguments }
             guard let current = revision(of: frame, in: model) else { throw .sourceUnavailable }
@@ -104,6 +105,7 @@ final class AgentReferences {
     }
 
     func revision(of frame: Frame, in model: RollModel) -> String? {
+        guard let roll = model.roll, Self.isInsideRoll(frame, roll: roll) else { return nil }
         let verified: SourceDigests.Verified?
         let source = SourceStamp.of(frame.url)
         if let ready = model.manualReadySources[frame.url], ready.source == source {
@@ -124,6 +126,12 @@ final class AgentReferences {
     static func committedEdit(for frame: Frame, in model: RollModel) -> ManualEdit? {
         if let gesture = model.manualGestures[frame.url] { return gesture.edit }
         return model.manualEdits[frame.url]
+    }
+
+    private static func isInsideRoll(_ frame: Frame, roll: Roll) -> Bool {
+        let folder = roll.folder.canonicalPath
+        let path = frame.url.canonicalPath
+        return path == frame.url.standardizedFileURL.path && path.hasPrefix(folder == "/" ? folder : folder + "/")
     }
 
     static func frameRevision(raw: SourceDigests.Verified, edit: ManualEdit?, own: FrameControls,

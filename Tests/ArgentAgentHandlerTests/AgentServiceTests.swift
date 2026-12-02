@@ -107,7 +107,9 @@ struct AgentServiceTests {
         #expect(!model.isScanning)
         let result = await service.dispatch(AgentCall(tool: "adjust_frames"), from: connection)
         #expect(result?.code == .appBusy)
-        #expect(result?.fields == ["busy": .string("opening")])
+        #expect(result?.fields["busy"] == .string("opening"))
+        #expect(result?.fields["next"] != nil)
+        #expect(result?.fields.keys.count == 2)
         #expect(await service.dispatch(AgentCall(tool: "status"), from: connection)?.fields["busy"] == .string("opening"))
         release.continuation.yield(())
         await reopen.value

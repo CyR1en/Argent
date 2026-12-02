@@ -82,7 +82,9 @@ struct AgentStatusTests {
                                                 "field": .string("GPS"), "reference": .string("serial")],
                                       code: .appBusy, pictures: [Data([0xFF])])
         let output = AgentResultBuilder.build(refused, for: descriptor, stage: .one)
-        #expect(output.fields == ["busy": .string("opening")])
+        #expect(output.fields["busy"] == .string("opening"))
+        #expect(output.fields["next"] != nil)
+        #expect(output.fields.keys.count == 2)
         #expect(output.code == .appBusy)
         #expect(output.pictures.isEmpty)
         let nested = ToolDescriptor("look", stage: .one, description: "", readOnly: true, outputSchema: .object([

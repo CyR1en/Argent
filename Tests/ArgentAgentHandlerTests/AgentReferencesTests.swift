@@ -72,6 +72,13 @@ struct AgentReferencesTests {
         try bytes.write(to: frame.url, options: .atomic)
         model.manualReadySources[frame.url] = try SourceDigests.read(frame.url)
         #expect(references.revision(of: frame, in: model) != inherited)
+
+        let outside = fixture.root.appendingPathComponent("outside.ARW")
+        try bytes.write(to: outside)
+        try FileManager.default.removeItem(at: frame.url)
+        try FileManager.default.createSymbolicLink(at: frame.url, withDestinationURL: outside)
+        #expect(references.revision(of: frame, in: model) == nil)
+        #expect(throws: AgentCode.sourceUnavailable) { try references.resolve(readOnly, in: model) }
     }
 
     @Test func stockAndPresetRevisionsFollowTheirContents() throws {

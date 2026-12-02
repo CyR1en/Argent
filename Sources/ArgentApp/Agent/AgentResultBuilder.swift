@@ -24,14 +24,14 @@ enum AgentResultBuilder {
     static func optionalLabel(_ value: String?) -> AgentValue { value.map { label($0) } ?? .null }
 
     static func error(_ code: AgentCode, busy: AgentBusyReason? = nil) -> AgentToolResult {
-        var fields: AgentObject = [:]
+        var fields: AgentObject = ["next": .string(nextStep(for: code))]
         if let busy { fields["busy"] = .string(busy.rawValue) }
         return AgentToolResult(fields: fields, code: code)
     }
 
     static func build(_ result: AgentToolResult, for tool: ToolDescriptor, stage: AgentStage) -> AgentToolResult {
         if let code = result.code {
-            var fields: AgentObject = [:]
+            var fields = error(code).fields
             if case .string(let busy)? = result.fields["busy"], AgentBusyReason(rawValue: busy) != nil {
                 fields["busy"] = .string(busy)
             }
@@ -50,6 +50,42 @@ enum AgentResultBuilder {
               case .object(let fields) = value
         else { return error(.appUnreachable) }
         return AgentToolResult(fields: fields, pictures: result.pictures)
+    }
+
+    private static func nextStep(for code: AgentCode) -> String {
+        switch code {
+        case .notBuilt: "Use a tool available in this build of Argent."
+        case .agentsOff: "Ask the person to turn on Allow agents in Argent Settings."
+        case .waitingForPerson: "Ask the person to answer the connection question in Argent."
+        case .notAllowed: "Ask the person to reconnect Argent in the host and grant the access needed."
+        case .noRoll: "Ask the person to open a roll in Argent."
+        case .rollChanged: "Reconnect Argent in the host if access ended, then call status for the open roll."
+        case .bridgeOutdated: "Reconnect Argent in the host to use its current bridge."
+        case .appUnreachable: "Ask the person to open Argent. Read the frame again before repeating an edit."
+        case .invalidArguments: "Use the fields and types in the tool's input schema."
+        case .outOfRange: "Use a value within the range in the tool's input schema."
+        case .tooLarge: "Send fewer or smaller values."
+        case .unknownReference, .editChanged: "Call status or read the frame again before deciding on an edit."
+        case .notReady, .timedOut: "Wait for Argent to finish preparing the frame, then read it again."
+        case .sourceUnavailable: "Ask the person to check that the source is available in Argent."
+        case .frameBusy: "Wait for the person to finish their gesture, then read the frame again."
+        case .appBusy: "Wait for the work named in status to finish, then try again."
+        case .developing: "Wait for the develop to finish, then try again."
+        case .noFrameOpen, .frameNotOpen: "Ask the person to open the frame, then call status."
+        case .previewsNotAllowed: "Ask for measurements alone or ask the person to allow previews."
+        case .previewUnavailable: "Ask for measurements alone or try the preview again later."
+        case .stockMissing, .stockChanged: "Call list_stocks for the installed stocks."
+        case .presetMissing, .presetChanged: "Call list_presets for the installed presets."
+        case .removalsPresent: "Offer a reset of one part that preserves the frame's removals."
+        case .selectionWouldMove: "Leave the person's selection as it is and ask them how to proceed."
+        case .undoUnavailable: "Leave the undo step to the person."
+        case .modelsMissing: "Ask the person to check Settings › Mask models."
+        case .maskLimit: "Read the frame and ask the person before replacing an existing mask."
+        case .maskPending: "Read the frame again for the mask's state."
+        case .busy: "Wait for the work that is already underway and call status."
+        case .jobUnknown: "Call status for the connection's newest develop job."
+        case .saveFailed: "Tell the person the edit was applied and could not be saved. Do not repeat it."
+        }
     }
 
     private static func project(_ value: AgentValue, schema: AgentObject) -> AgentValue? {

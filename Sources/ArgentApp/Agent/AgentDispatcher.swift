@@ -6,6 +6,7 @@ import Foundation
 extension AgentService {
     func dispatch(_ call: AgentCall, from connection: UUID, stage: AgentStage = AgentCatalogue.activeStage,
                   handler override: AgentToolHandler? = nil,
+                  authorized: @MainActor (UUID) -> Void = { _ in },
                   progress: @escaping @MainActor (Double, Double?) -> Void = { _, _ in }) async -> AgentToolResult? {
         guard !Task.isCancelled else { return nil }
         guard isSwitchEnabled else { return AgentResultBuilder.error(.agentsOff) }
@@ -18,6 +19,7 @@ extension AgentService {
             return AgentResultBuilder.error(error)
         }
         let opening = grant.openingID
+        authorized(opening)
         guard let descriptor = AgentCatalogue.tools(at: stage).first(where: { $0.name == call.tool }),
               let handler = override ?? AgentToolHandler.all.first(where: { $0.name == call.tool })
         else { return AgentResultBuilder.error(.invalidArguments) }
