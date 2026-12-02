@@ -1,6 +1,5 @@
 import ArgentAgent
 import ArgentCore
-import ArgentRoll
 import CoreGraphics
 import CoreText
 import Foundation
@@ -51,8 +50,11 @@ actor AgentSheetComposer {
         let scale = min(1, Double(side) / Double(max(image.width, image.height)))
         let w = max(1, Int((Double(image.width) * scale).rounded()))
         let h = max(1, Int((Double(image.height) * scale).rounded()))
+        canvas.saveGState()
+        canvas.setBlendMode(.copy)
         canvas.draw(image, in: CGRect(x: Int(cell.minX) + (side - w) / 2, y: Int(cell.minY) + (side - h) / 2,
                                      width: w, height: h))
+        canvas.restoreGState()
         drawLabel(label, below: cell)
         return Sample(size: AgentFrameLook.size(image.width, image.height),
                       measurements: AgentFrameLook.measurements(measurement, region: AgentFrameLook.Crop.full))
