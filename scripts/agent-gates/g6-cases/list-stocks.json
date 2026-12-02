@@ -1,0 +1,26 @@
+{
+  "tool": "list_stocks",
+  "cases": [
+    {"name": "installed_stocks", "arguments": {}, "pictures": 0}
+  ],
+  "schema": {
+    "type": "object",
+    "properties": {
+      "stocks": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "id": {"type": "string", "minLength": 1},
+            "revision": {"type": "string", "pattern": "[0-9a-f]{64}"},
+            "name": {"type": "string", "maxLength": 120},
+            "origin": {"enum": ["bundled", "user_built", "user_imported"]},
+            "monochrome": {"type": "boolean"},
+            "box_speed": {"type": "number", "minimum": 0},
+            "has_halation": {"type": "boolean"}
+          }
+        }
+      }
+    }
+  }
+}
