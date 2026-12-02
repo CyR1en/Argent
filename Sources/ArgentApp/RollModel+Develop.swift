@@ -191,8 +191,14 @@ extension RollModel {
     static let argentDeveloped = userHome.appendingPathComponent("Argent/Developed", isDirectory: true)
 
     /// Whether a develop can start now, whatever frames it is to cover: Resume's need not be shown.
-    var canStartDevelop: Bool {
-        roll != nil && films != nil && !isDeveloping && !isScanning && !isQuitting && !isRestoringManual && frameMove == nil
+    var canStartDevelop: Bool { isDevelopEntryAvailable() && canPrepareDevelop }
+
+    var canPrepareDevelop: Bool {
+        roll != nil && films != nil && !isScanning && !isQuitting && !isRestoringManual && frameMove == nil
+    }
+
+    func isDevelopEntryAvailable(confirming id: UUID? = nil) -> Bool {
+        !isDeveloping && (quickDevelop.map { $0.id == id } ?? true)
     }
 
     /// Develop: a develop can start, and the sheet shows frames for it.
@@ -218,7 +224,7 @@ extension RollModel {
     /// under way is stopped by Stop Developing and its files are shown by Reveal, never by this key pressed
     /// once more.
     func developCommand() {
-        guard !onboarding.isPresented else { return }
+        guard !onboarding.isPresented, isDevelopEntryAvailable() else { return }
         guard workspacePage == .develop else {
             showDevelopPage()
             return
@@ -247,8 +253,8 @@ extension RollModel {
     }
 
     private func startDevelop(in folder: DevelopFolder, frames raws: [URL]?) {
-        guard let destination = folder.destination, roll != nil, let films, currentStock != nil,
-              !isScanning, !isQuitting, frameMove == nil, !isDeveloping else { return }
+        guard isDevelopEntryAvailable(), let destination = folder.destination, roll != nil, let films,
+              currentStock != nil, !isScanning, !isQuitting, frameMove == nil else { return }
         let developing = framesToDevelop(raws).map(\.url)
         guard !developing.isEmpty else { return }
         if ProcessInfo.isRunningTests, folder.base == Self.argentDeveloped {

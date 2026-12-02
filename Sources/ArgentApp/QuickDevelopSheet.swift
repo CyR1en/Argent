@@ -46,14 +46,14 @@ struct QuickDevelopSheet: View {
                     .foregroundStyle(Graphite.tertiaryText)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                Button("Cancel") { model.cancelQuickDevelop() }
+                Button("Cancel") { model.cancelQuickDevelop(id: asked.id) }
                     .buttonStyle(.graphite(.secondary))
                     .keyboardShortcut(.cancelAction)
                 // A number typed in Quality is written when its field lets go of the keys, which a click on this button
                 // does not make it do: the field lets go first, so the develop is made with what the dialog shows.
                 Button(DevelopPrimary.develop(count: frames.count).title) {
                     NSApp.keyWindow?.makeFirstResponder(nil)
-                    model.confirmQuickDevelop()
+                    model.confirmQuickDevelop(id: asked.id)
                 }
                     .buttonStyle(.graphite(.primary))
                     .keyboardShortcut(.defaultAction)
@@ -79,10 +79,8 @@ struct QuickDevelopSheet: View {
 
     private var settings: some View {
         VStack(alignment: .leading, spacing: 0) {
-            // The open panel is not modal: a folder chosen there after this dialog has gone is for this dialog's frames
-            // alone, not for another asked for since.
-            DevelopFolderField(choice: folder) { [frames = asked.frames] folder in
-                if model.quickDevelop?.frames == frames { model.quickDevelop?.folder.base = folder }
+            DevelopFolderField(choice: folder) { folder in
+                if model.quickDevelop?.id == asked.id { model.quickDevelop?.folder.base = folder }
             }
                 .padding(.vertical, 16)
             SectionDivider()
@@ -93,12 +91,18 @@ struct QuickDevelopSheet: View {
 
     /// The dialog's choices; once it is on its way out, as it last had them.
     private var folder: Binding<DevelopFolder> {
-        Binding(get: { model.quickDevelop?.folder ?? asked.folder }, set: { model.quickDevelop?.folder = $0 })
+        Binding(get: { current?.folder ?? asked.folder }, set: {
+            if model.quickDevelop?.id == asked.id { model.quickDevelop?.folder = $0 }
+        })
     }
 
     private var output: Binding<OutputSettings> {
-        Binding(get: { [asked] in model.quickDevelop?.output ?? asked.output }, set: { model.quickDevelop?.output = $0 })
+        Binding(get: { current?.output ?? asked.output }, set: {
+            if model.quickDevelop?.id == asked.id { model.quickDevelop?.output = $0 }
+        })
     }
+
+    private var current: QuickDevelop? { model.quickDevelop.flatMap { $0.id == asked.id ? $0 : nil } }
 
     /// "Develop DSC06673" for one frame, by its name; "Develop 3 frames" for several.
     static func title(_ frames: [Frame]) -> String {
@@ -123,7 +127,7 @@ struct QuickDevelopLayer: View {
             if let asked {
                 Color.black.opacity(0.3)
                     .contentShape(Rectangle())
-                    .onTapGesture { model.cancelQuickDevelop() }
+                    .onTapGesture { model.cancelQuickDevelop(id: asked.id) }
                     .transition(.opacity)
                     .accessibilityHidden(true)
                 QuickDevelopSheet(asked: asked, frames: model.quickDevelopFrames, canDevelop: model.canConfirmQuickDevelop)

@@ -274,6 +274,7 @@ extension RollModel {
 
     /// The Develop page's button's action.
     func performDevelopPrimary() {
+        guard canPerformDevelopPrimary else { return }
         switch developPrimary {
         case .develop, .developAgain:
             isIssueDetailsShown = false

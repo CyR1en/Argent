@@ -7,12 +7,17 @@ import Foundation
 /// the output choices kept for every roll (`RollModel.output`), and become those when Develop is pressed
 /// (`RollModel.confirmQuickDevelop`); Cancel leaves both as they were.
 struct QuickDevelop: Equatable {
+    let id = UUID()
     /// The frames to develop, by file, in capture order.
     let frames: [URL]
     /// Format, quality, colour space and grain.
     var output: OutputSettings
     /// The folder the files go to.
     var folder: DevelopFolder
+
+    static func == (left: Self, right: Self) -> Bool {
+        left.frames == right.frames && left.output == right.output && left.folder == right.folder
+    }
 }
 
 /// What the quick develop dialog's Grain row says of its frames' own grain (`RollModel.quickDevelopGrain`). Its Grain is the
@@ -39,7 +44,7 @@ extension RollModel {
     /// Develop page, and nothing on any other page, where neither is in sight. While a dialog is up it is that
     /// dialog's, and asking again would start its choices over: nothing happens.
     func askToDevelop(_ frames: [Frame]) {
-        guard quickDevelop == nil, workspacePage == .roll || workspacePage == .develop, canDevelop(frames) else { return }
+        guard workspacePage == .roll || workspacePage == .develop, canDevelop(frames) else { return }
         guard developAsksSettings else {
             developNow(frames)
             return
@@ -64,14 +69,17 @@ extension RollModel {
 
     /// Whether the dialog's Develop can start its develop now: Develop's own rule, which may have changed under the
     /// dialog, as when another roll starts to open.
-    var canConfirmQuickDevelop: Bool { quickDevelop?.folder.destination != nil && canDevelop(quickDevelopFrames) }
+    var canConfirmQuickDevelop: Bool {
+        guard let asked = quickDevelop else { return false }
+        return isDevelopEntryAvailable(confirming: asked.id) && canPrepareDevelop && asked.folder.destination != nil
+            && !asked.frames.isEmpty && quickDevelopFrames.count == asked.frames.count
+    }
 
     /// The dialog's Develop: its choices become the roll's folder and the output choices kept for every roll, as if
     /// made on the Develop page, and its frames develop with them.
-    func confirmQuickDevelop() {
-        guard let asked = quickDevelop else { return }
+    func confirmQuickDevelop(id: UUID? = nil) {
+        guard let asked = quickDevelop, id == nil || asked.id == id, canConfirmQuickDevelop else { return }
         let frames = quickDevelopFrames
-        guard asked.folder.destination != nil, canDevelop(frames) else { return }
         quickDevelop = nil
         if asked.output != output { output = asked.output }
         developFolder = asked.folder
@@ -79,8 +87,9 @@ extension RollModel {
     }
 
     /// The dialog's Cancel, Escape and a click beside it: nothing develops and nothing changes.
-    func cancelQuickDevelop() {
-        if quickDevelop != nil { quickDevelop = nil }
+    func cancelQuickDevelop(id: UUID? = nil) {
+        guard let asked = quickDevelop, id == nil || asked.id == id else { return }
+        quickDevelop = nil
     }
 
     /// One frame as Develop This Frame develops it, several as the frames selected.
