@@ -64,6 +64,12 @@ struct SelectionFlag: Equatable {
     var hasDevelopedFile = false
 }
 
+struct FrameFlagUpdate {
+    let frame: Frame
+    let identity: FlagRecord.Entry
+    let isOn: Bool
+}
+
 extension RollModel {
     nonisolated private static let flagLog = Logger(subsystem: "camera.argent.Argent", category: "flags")
 
@@ -129,11 +135,7 @@ extension RollModel {
         guard let current = roll?.frames.first(where: { $0.url == frame.url }), canFlag(current), isOn != isFlagged(current),
               let identity = flagIdentity(current) else { return }
         registerFlagUndo(!isOn, for: current)
-        flagged[current.url] = isOn ? identity : nil
-        // A kept entry of the same raw would flag it again on the next open.
-        otherFlags.removeAll { $0.matches(identity) }
-        if flagFilter != .all { shownFramesChanged() }
-        saveFlags()
+        writeFlags([FrameFlagUpdate(frame: current, identity: identity, isOn: isOn)])
     }
 
     /// Flags or unflags several frames at once, as one step: Frame > Flag and F with several selected, and their menu.
@@ -143,13 +145,18 @@ extension RollModel {
         guard let roll, canChangeFlags else { return }
         let wanted = Set(frames.map(\.url))
         let changing = roll.frames.filter { wanted.contains($0.url) && isOn != isFlagged($0) }
-            .compactMap { frame in flagIdentity(frame).map { (frame, $0) } }
+            .compactMap { frame in flagIdentity(frame).map { FrameFlagUpdate(frame: frame, identity: $0, isOn: isOn) } }
         guard !changing.isEmpty else { return }
-        registerFlagsUndo(!isOn, for: changing.map(\.0.url))
+        registerFlagsUndo(!isOn, for: changing.map(\.frame.url))
+        writeFlags(changing)
+    }
+
+    func writeFlags(_ updates: [FrameFlagUpdate]) {
         var flags = flagged
-        for (frame, identity) in changing {
-            flags[frame.url] = isOn ? identity : nil
-            otherFlags.removeAll { $0.matches(identity) }
+        for update in updates {
+            flags[update.frame.url] = update.isOn ? update.identity : nil
+            // A kept entry of the same raw would flag it again on the next open.
+            otherFlags.removeAll { $0.matches(update.identity) }
         }
         flagged = flags
         if flagFilter != .all { shownFramesChanged() }
