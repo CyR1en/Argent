@@ -201,6 +201,7 @@ struct AgentSetRollLookTests {
         let result = try await fixture.call(["lab_balance": .string("neutral")])
         #expect(result.code == nil && result.fields["outcome"] == .string("applied"))
         #expect(result.fields["save"] == .string("save_failed") && fixture.undo.canUndo)
+        #expect(result.fields["next"] == AgentResultBuilder.error(.saveFailed).fields["next"])
         #expect(fixture.model.controls.labBalance == .neutral)
         let wire = String(decoding: try JSONEncoder().encode(result.fields), as: UTF8.self)
         #expect(!wire.contains(fixture.files.root.path))
@@ -278,7 +279,7 @@ private struct RollLookFixture {
     }
 
     func call(_ changes: AgentObject, revision expected: String? = nil, opening target: UUID? = nil,
-              checkAccess: (AgentAccess) throws(AgentCode) -> Void = { _ in }) async throws -> AgentToolResult {
+              checkAccess: @escaping (AgentAccess) throws(AgentCode) -> Void = { _ in }) async throws -> AgentToolResult {
         var arguments = changes
         arguments["opening_id"] = .string((target ?? opening).uuidString)
         arguments["revision"] = .string(try expected ?? revision())

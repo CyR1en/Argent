@@ -61,6 +61,7 @@ extension AgentCatalogue {
         if applied {
             fields["step_id"] = rollLookField(rollLookID)
             fields["save"] = rollLookField(rollLookChoice(["saved", "save_failed"]))
+            fields["next"] = rollLookField(ToolSchema(["type": .string("string")]), required: false)
         }
         return .object(fields)
     }

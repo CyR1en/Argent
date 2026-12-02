@@ -42,6 +42,7 @@ extension AgentToolHandler {
                     fields["outcome"] = .string("applied")
                     fields["step_id"] = .string(id.uuidString)
                     fields["save"] = .string(save == .saved ? "saved" : "save_failed")
+                    if case .saveFailed = save { fields["next"] = AgentResultBuilder.error(.saveFailed).fields["next"] }
                     let change = AgentChange.RollLookChange(folder: roll.folder, before: before,
                         revisions: AgentChange.Revisions(before: request.revision, after: revision))
                     context.state.changes.append(AgentChange(id: id, connectionID: context.connectionID,
