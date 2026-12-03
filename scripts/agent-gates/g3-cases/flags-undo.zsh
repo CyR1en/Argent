@@ -32,6 +32,15 @@ required = {
     "mixedRunOfThreeBecomesOneNativeUndoStep",
     "writesRespectRestorationGrantAndHeldGestures",
     "rollLookUndoKeepsOwnershipAndStopsAtAnUnrelatedHandStep",
+    "undoRefusesOutdatedBaselineAfterReset",
+    "undoAllowsUpdatedStockWithoutADependentPin",
+    "undoRollLookRefusesAnOutdatedPinOnAFollowingFrame",
+    "popoverUndoesBothStepsAfterNativeRedo",
+    "popoverUndoesThreeStepsAfterTwoNativeRedos",
+    "nativeRedoKeepsTheHandEditBoundary",
+    "unverifiedRedoDoesNotRelinkAgentSteps",
+    "nativeUndoLeavesTheRemainingRunAvailableInThePopover",
+    "initiatingConnectionCanUndoARedoneAdjustment",
 }
 missing = required - passed
 if missing:

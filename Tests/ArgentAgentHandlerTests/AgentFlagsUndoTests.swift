@@ -447,6 +447,242 @@ struct AgentFlagsUndoTests {
         try await model.flushManualSaves()
     }
 
+    @Test(arguments: [false, true])
+    func undoRefusesOutdatedBaselineAfterReset(stockUpdatedAfterReset: Bool) async throws {
+        let fixture = try await BatchEditFixture.open()
+        defer { fixture.remove() }
+        let frame = fixture.frames[1], model = fixture.model
+        let stock = updateUndoFixtureStock(in: model, midGray: 0.18)
+        model.setStock(stock, for: frame)
+        try await model.flushManualSaves()
+        _ = try await adjustExposure(0.25, on: frame, in: fixture)
+        try #require(model.manualEdits[frame.url]?.baseline.stockID == "undo-pin-test")
+        if !stockUpdatedAfterReset {
+            _ = updateUndoFixtureStock(in: model, midGray: 0.2)
+            try #require(model.adjustmentIssue(for: frame) != nil)
+        }
+        fixture.manager.removeAllActions()
+
+        let reset = try await batchCall(.resetFrames, [
+            "mode": .string(stockUpdatedAfterReset ? "same_as_roll" : "current_auto"),
+            "references": .array([try fixture.reference(frame).value]),
+        ], in: fixture)
+        let step = try stepID(reset)
+        if stockUpdatedAfterReset { _ = updateUndoFixtureStock(in: model, midGray: 0.2) }
+        try await expectUndoRefusedWithoutWrites(step, on: frame, in: fixture)
+
+        try AgentUndoHistory.undoAgentEdits(in: model, state: fixture.state, stage: .two)
+        #expect(model.adjustmentIssue(for: frame)?.contains("stock has changed") == true)
+        try await model.flushManualSaves()
+    }
+
+    @Test func undoAllowsUpdatedStockWithoutADependentPin() async throws {
+        let fixture = try await BatchEditFixture.open()
+        defer { fixture.remove() }
+        let frame = fixture.frames[1], model = fixture.model
+        let stock = updateUndoFixtureStock(in: model, midGray: 0.18)
+        model.setStock(stock, for: frame)
+        try await model.flushManualSaves()
+        let reset = try await batchCall(.resetFrames, [
+            "mode": .string("same_as_roll"), "references": .array([try fixture.reference(frame).value]),
+        ], in: fixture)
+        let step = try stepID(reset)
+        _ = updateUndoFixtureStock(in: model, midGray: 0.2)
+        let result = try await batchCall(.undo, ["step_id": .string(step.uuidString)], in: fixture)
+        #expect(result.fields["outcome"] == .string("applied"))
+        #expect(model.frameControls(frame).stock == "undo-pin-test")
+        #expect(model.manualEdits[frame.url] == nil && model.adjustmentIssue(for: frame) == nil)
+        try await model.flushManualSaves()
+    }
+
+    @Test func undoRollLookRefusesAnOutdatedPinOnAFollowingFrame() async throws {
+        let fixture = try await BatchEditFixture.open()
+        defer { fixture.remove() }
+        let frame = fixture.frames[1], model = fixture.model
+        let original = try #require(model.currentStock)
+        let originalDigest = try #require(model.stockDigests[safe: model.stockIndex])
+        let custom = updateUndoFixtureStock(in: model, midGray: 0.18)
+        let folder = try #require(model.roll?.folder)
+        _ = try model.setRollLook(for: folder, stockID: model.installedStocks[custom].id,
+                                  controls: model.controls, actionName: "Stock", selecting: [])
+        _ = try await adjustExposure(0.25, on: frame, in: fixture)
+        try #require(model.manualEdits[frame.url]?.baseline.stockID == "undo-pin-test")
+        _ = updateUndoFixtureStock(in: model, midGray: 0.2)
+        try #require(model.adjustmentIssue(for: frame) != nil)
+        let opening = try #require(fixture.state.references.synchronize(with: model))
+        let revision = try #require(fixture.state.references.rollLook(in: model).revision)
+        let stockRevision = try #require(AgentReferences.stockRevision(original, renderDigest: originalDigest))
+        let look = try await batchCall(.setRollLook, [
+            "opening_id": .string(opening.uuidString), "revision": .string(revision),
+            "stock": .object(["id": .string(original.id), "revision": .string(stockRevision)]),
+        ], in: fixture)
+        let step = try stepID(look)
+        let afterLook = model.rollLook
+        let afterRevision = fixture.state.references.rollLook(in: model).revision
+        try await expectUndoRefusedWithoutWrites(step, on: frame, in: fixture)
+        #expect(model.rollLook == afterLook && fixture.state.references.rollLook(in: model).revision == afterRevision)
+    }
+
+    @Test func popoverUndoesBothStepsAfterNativeRedo() async throws {
+        let fixture = try await BatchEditFixture.open()
+        defer { fixture.remove() }
+        let frame = fixture.frames[1], model = fixture.model
+        _ = try await adjustExposure(0.5, on: frame, in: fixture)
+        _ = try await adjustExposure(0.75, on: frame, in: fixture)
+        fixture.manager.undo()
+        fixture.manager.redo()
+        try #require(model.manualAdjustments(for: frame).exposureEV == 0.75)
+        try AgentUndoHistory.undoAgentEdits(in: model, state: fixture.state, stage: .two)
+        #expect(model.manualAdjustments(for: frame).exposureEV == 0)
+        fixture.manager.undo()
+        #expect(model.manualAdjustments(for: frame).exposureEV == 0.75)
+        try await model.flushManualSaves()
+    }
+
+    @Test func popoverUndoesThreeStepsAfterTwoNativeRedos() async throws {
+        let fixture = try await BatchEditFixture.open()
+        defer { fixture.remove() }
+        let frame = fixture.frames[1], model = fixture.model
+        for stops in [0.25, 0.5, 0.75] { _ = try await adjustExposure(stops, on: frame, in: fixture) }
+        fixture.manager.undo()
+        fixture.manager.undo()
+        try #require(model.manualAdjustments(for: frame).exposureEV == 0.25)
+        fixture.manager.redo()
+        fixture.manager.redo()
+        try #require(model.manualAdjustments(for: frame).exposureEV == 0.75)
+        try AgentUndoHistory.undoAgentEdits(in: model, state: fixture.state, stage: .two)
+        #expect(model.manualAdjustments(for: frame).exposureEV == 0)
+        try await model.flushManualSaves()
+    }
+
+    @Test func nativeRedoKeepsTheHandEditBoundary() async throws {
+        let fixture = try await BatchEditFixture.open()
+        defer { fixture.remove() }
+        let frame = fixture.frames[1], model = fixture.model
+        _ = try await adjustExposure(0.25, on: frame, in: fixture)
+        fixture.manager.groupsByEvent = false
+        fixture.manager.beginUndoGrouping()
+        model.beginManualGesture(for: frame)
+        _ = model.setManualAdjustments(try model.manualAdjustments(for: frame).setting(.exposure, to: 0.5), for: frame)
+        model.endManualGesture(for: frame)
+        fixture.manager.endUndoGrouping()
+        _ = try await adjustExposure(0.75, on: frame, in: fixture)
+        fixture.manager.undo()
+        fixture.manager.redo()
+        try #require(model.manualAdjustments(for: frame).exposureEV == 0.75)
+        try AgentUndoHistory.undoAgentEdits(in: model, state: fixture.state, stage: .two)
+        #expect(model.manualAdjustments(for: frame).exposureEV == 0.5)
+        try await model.flushManualSaves()
+    }
+
+    @Test func unverifiedRedoDoesNotRelinkAgentSteps() async throws {
+        let fixture = try await BatchEditFixture.open()
+        defer { fixture.remove() }
+        let frame = fixture.frames[1], model = fixture.model
+        _ = try await adjustExposure(0.5, on: frame, in: fixture)
+        _ = try await adjustExposure(0.75, on: frame, in: fixture)
+        let receipts = fixture.state.changes.map { $0.revisions[frame.url]?.after }
+        fixture.manager.undo()
+        model.manualUndoManager = nil
+        model.beginManualGesture(for: frame)
+        _ = model.setManualAdjustments(try model.manualAdjustments(for: frame).setting(.exposure, to: 0.25), for: frame)
+        model.endManualGesture(for: frame)
+        model.manualUndoManager = fixture.manager
+        try #require(fixture.manager.canRedo)
+        fixture.manager.redo()
+        try #require(model.manualAdjustments(for: frame).exposureEV == 0.75)
+        #expect(throws: AgentCode.undoUnavailable) {
+            try AgentUndoHistory.undoAgentEdits(in: model, state: fixture.state, stage: .two)
+        }
+        #expect(fixture.state.changes.map { $0.revisions[frame.url]?.after } == receipts)
+        try await model.flushManualSaves()
+    }
+
+    @Test func nativeUndoLeavesTheRemainingRunAvailableInThePopover() async throws {
+        let fixture = try await BatchEditFixture.open()
+        defer { fixture.remove() }
+        let frame = fixture.frames[1], model = fixture.model
+        _ = try await adjustExposure(0.5, on: frame, in: fixture)
+        _ = try await adjustExposure(0.75, on: frame, in: fixture)
+        fixture.manager.undo()
+        try #require(model.manualAdjustments(for: frame).exposureEV == 0.5)
+        try AgentUndoHistory.undoAgentEdits(in: model, state: fixture.state, stage: .two)
+        #expect(model.manualAdjustments(for: frame).exposureEV == 0)
+        fixture.manager.undo()
+        #expect(model.manualAdjustments(for: frame).exposureEV == 0.5)
+        try await model.flushManualSaves()
+    }
+
+    @Test func initiatingConnectionCanUndoARedoneAdjustment() async throws {
+        let fixture = try await BatchEditFixture.open()
+        defer { fixture.remove() }
+        let frame = fixture.frames[1], model = fixture.model
+        _ = try await adjustExposure(0.5, on: frame, in: fixture)
+        let step = try await adjustExposure(0.75, on: frame, in: fixture)
+        fixture.manager.undo()
+        fixture.manager.redo()
+        let result = try await batchCall(.undo, ["step_id": .string(step.uuidString)], in: fixture)
+        #expect(result.fields["outcome"] == .string("applied"))
+        #expect(model.manualAdjustments(for: frame).exposureEV == 0.5)
+        try await model.flushManualSaves()
+    }
+
+    private func adjustExposure(_ stops: Double, on frame: Frame, in fixture: BatchEditFixture) async throws -> UUID {
+        try await stepID(batchCall(.adjustFrames, [
+            "references": .array([try fixture.reference(frame).value]),
+            "light": .object(["exposure": .number(stops)]),
+        ], in: fixture))
+    }
+
+    private func batchCall(_ handler: AgentToolHandler, _ arguments: AgentObject = [:],
+                           in fixture: BatchEditFixture) async throws -> AgentToolResult {
+        let state = fixture.state, model = fixture.model
+        let opening = try #require(state.references.synchronize(with: model))
+        state.openingID = opening
+        if state.connections[fixture.connection] == nil {
+            state.connect(hostName: "Undo fixture", id: fixture.connection)
+            _ = try? state.admit(fixture.connection, opening: opening)
+            try #require(state.allow(fixture.connection, opening: opening, changeEdits: true, seePreviews: false))
+        }
+        let context = AgentToolContext(model: model, state: state, connectionID: fixture.connection, openingID: opening,
+            stage: .two, deadline: .now + .seconds(4), checkAccess: { _ in }, reportProgress: { _, _ in })
+        return try await handler.run(AgentCall(tool: handler.name, arguments: arguments), context)
+    }
+
+    private func updateUndoFixtureStock(in model: RollModel, midGray: Float) -> Int {
+        let stock = Stock(id: "undo-pin-test", displayName: "Undo Pin Test", status: "synthetic", boxSpeed: 200,
+                          densityRange: 2.5, negative: LUT3D.identity(size: 2, encoding: LogEncoding(midGray: midGray)),
+                          print: LUT3D.identity(size: 2), origin: .userImported, hasSpec: true)
+        let stocks = model.installedStocks.filter { $0.id != stock.id } + [stock]
+        model.films?.reloadStocks(stocks)
+        model.stockDigests = stocks.map(\.digest)
+        model.stockVersion += 1
+        return stocks.count - 1
+    }
+
+    private func expectUndoRefusedWithoutWrites(_ step: UUID, on frame: Frame, in fixture: BatchEditFixture) async throws {
+        let model = fixture.model
+        try await model.flushManualSaves()
+        try #require(model.adjustmentIssue(for: frame) == nil)
+        let reference = try fixture.reference(frame)
+        let writes = model.editRevision
+        let action = fixture.manager.undoActionName
+        let recipe = RecipeStore.besideRaw(frame.url)
+        let saved = try Data(contentsOf: recipe)
+        let status = try await batchCall(.status, in: fixture)
+        try #require(status.fields["newest_step"] == .string(step.uuidString))
+
+        let result = try await batchCall(.undo, ["step_id": .string(step.uuidString)], in: fixture)
+        #expect(result.code == .undoUnavailable)
+        #expect(try fixture.reference(frame) == reference)
+        #expect(model.editRevision == writes)
+        #expect(try Data(contentsOf: recipe) == saved)
+        #expect(fixture.manager.undoActionName == action)
+        #expect(AgentUndoHistory.top(in: model)?.consumed == false)
+        #expect(try await batchCall(.status, in: fixture).fields["newest_step"] == .string(step.uuidString))
+        #expect(model.adjustmentIssue(for: frame) == nil)
+    }
+
     private func openFixture() async throws -> OpenFrameEditFixture {
         let fixture = try await OpenFrameEditFixture.open()
         do {

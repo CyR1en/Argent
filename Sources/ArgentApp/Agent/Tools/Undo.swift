@@ -21,6 +21,7 @@ extension AgentToolHandler {
                       step.change.openingID == context.openingID, !step.consumed else { throw AgentCode.undoUnavailable }
                 let plan = try AgentUndoHistory.plan(from: step, includeEarlier: false, in: model,
                                                     state: state, opening: context.openingID)
+                try plan.before.requireRenderableRestore(in: model)
                 let oldDevelopPhase = model.developPhase
                 let saves = AgentUndoSaves(plan.before)
                 pendingSave = saves
