@@ -158,10 +158,22 @@ struct AgentMaskTests {
         #expect(try await hasIssue() == .bool(false))
     }
 
-    @Test func nativeUndoLeavesAPersonsGradientPressInProgress() async throws {
+    @Test(arguments: [false, true])
+    func nativeUndoLeavesAPersonsGradientPressInProgress(upgradesCompiler: Bool) async throws {
         let fixture = try await MaskFixture.open()
         defer { fixture.remove() }
         let model = fixture.model, frame = fixture.frame
+        if upgradesCompiler {
+            let adjusted = try await fixture.call(.adjustFrames, [
+                "references": .array([try fixture.reference().value]), "light": .object(["exposure": .number(0.25)]),
+            ])
+            #expect(adjusted.code == nil)
+            model.manualEdits[frame.url]?.curveVersion = ManualRenderSettings.exposedBaseVersion
+            model.recordAgentFrameChange(for: frame)
+            model.saveManualFrame(frame)
+            try await model.flushManualSaves()
+            #expect(try fixture.savedRecipe().manual?.curveVersion == ManualRenderSettings.exposedBaseVersion)
+        }
         let added = try await fixture.call(.addMask, fixture.linear)
         let agentMask = try fixture.maskID(added)
         model.selection = frame.id
@@ -188,9 +200,16 @@ struct AgentMaskTests {
         #expect(editor.press?.target?.mask == draft && editor.selection?.mask == draft)
         #expect(model.manualGestures[frame.url] != nil)
         #expect(model.masks(for: frame).map(\.id) == [draft])
+        #expect(model.manualEdits[frame.url]?.curveVersion == ManualRenderSettings.currentVersion)
         await model.manualSaveTasks[frame.url]?.value
-        #expect(try fixture.savedRecipe().manual == nil)
-        #expect(AgentReferences.committedEdit(for: frame, in: model) == nil)
+        let committed = AgentReferences.committedEdit(for: frame, in: model)
+        if upgradesCompiler {
+            #expect(committed?.curveVersion == ManualRenderSettings.exposedBaseVersion)
+            #expect(try fixture.savedRecipe().manual?.adjustments.masks.isEmpty == true)
+        } else {
+            #expect(committed == nil)
+            #expect(try fixture.savedRecipe().manual == nil)
+        }
 
         fixture.manager.beginUndoGrouping()
         event(.release, at: CGPoint(x: 350, y: 200))
@@ -198,6 +217,7 @@ struct AgentMaskTests {
         try await model.flushManualSaves()
         #expect(editor.press == nil && model.manualGestures[frame.url] == nil)
         #expect(try fixture.savedRecipe().manual?.adjustments.masks.masks.map(\.id) == [draft])
+        #expect(try fixture.savedRecipe().manual?.curveVersion == ManualRenderSettings.currentVersion)
     }
 
     @Test func sharedAdmissionRefusesMaskCallsWhileRestoring() async throws {

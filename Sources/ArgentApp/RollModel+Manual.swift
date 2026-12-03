@@ -57,7 +57,8 @@ private extension ManualEdit {
             values = values.settingCurves(adjustments.curves.reapplyingGesture(from: before.curves, to: values.curves,
                                                                               heldPoint: heldCurvePoint))
         }
-        if adjustments.masks != before.masks {
+        let changedMasks = adjustments.masks != before.masks
+        if changedMasks {
             values = values.settingMasks(adjustments.masks.reapplyingGesture(from: before.masks, to: values.masks))
         }
 
@@ -68,6 +69,10 @@ private extension ManualEdit {
             edit.baseline = baseline
         }
         if curveVersion != start?.curveVersion { edit.curveVersion = curveVersion }
+        if changedMasks, !values.masks.isEmpty,
+           MaskCompilerGate.forFirstMask(curveVersion: edit.curveVersion, adjustments: values) == .movesToCurrent {
+            edit.curveVersion = curveVersion
+        }
         edit.adjustments = values
         edit.maskNotes = (restored?.maskNotes ?? .none)
             .reapplyingGesture(from: start?.maskNotes ?? .none, to: maskNotes)
