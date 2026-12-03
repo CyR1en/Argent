@@ -421,6 +421,157 @@ struct AgentMaskTests {
         #expect(try fixture.savedRecipe().manual == nil)
     }
 
+    @Test func agentUndoBeforeFillReturnsAndDiscardsTheLateResult() async throws {
+        let fixture = try await MaskFixture.open()
+        let engine = MaskFillStandIn()
+        fixture.use(engine)
+        defer { engine.release(); fixture.remove() }
+        let added = try await fixture.call(.addMask, ["kind": .string("sky")])
+        let id = try fixture.maskID(added), step = try #require(added.fields["step_id"])
+        try await fixture.waitUntil { engine.started }
+        let fill = try #require(fixture.fill(id))
+
+        let undone = try await fixture.call(.undo, ["step_id": step])
+        #expect(undone.fields["outcome"] == .string("applied"))
+        #expect(fixture.model.masks(for: fixture.frame).isEmpty)
+        engine.release()
+        await fill.value
+        #expect(fixture.model.masks(for: fixture.frame).isEmpty)
+        try await fixture.model.flushManualSaves()
+        #expect(try fixture.savedRecipe().manual == nil)
+    }
+
+    @Test func completedFillExtendsItsStepAndSurvivesNativeUndoAndRedo() async throws {
+        let fixture = try await MaskFixture.open()
+        let engine = MaskFillStandIn()
+        fixture.use(engine)
+        defer { engine.release(); fixture.remove() }
+        let added = try await fixture.call(.addMask, ["kind": .string("sky")])
+        let id = try fixture.maskID(added), stepID = try #require(added.fields["step_id"])
+        let url = fixture.frame.url
+        let pending = try #require(fixture.state.changes.last?.revisions[url])
+        try await fixture.waitUntil { engine.started }
+        let fill = try #require(fixture.fill(id))
+        engine.release()
+        await fill.value
+        let completed = try #require(fixture.state.changes.last?.revisions[url])
+        #expect(completed.before == pending.before && completed.after != pending.after)
+        #expect(try fixture.reference().revision == completed.after)
+        #expect(try await fixture.readState() == .string("ready"))
+        let raster = try #require(fixture.model.manualAdjustments(for: fixture.frame).masks.rasters.first)
+
+        fixture.manager.undo()
+        #expect(fixture.model.masks(for: fixture.frame).isEmpty)
+        fixture.manager.redo()
+        #expect(fixture.model.manualAdjustments(for: fixture.frame).masks.rasters.first == raster)
+
+        let undone = try await fixture.call(.undo, ["step_id": stepID])
+        #expect(undone.fields["outcome"] == .string("applied"))
+        #expect(fixture.model.masks(for: fixture.frame).isEmpty)
+        fixture.manager.undo()
+        #expect(fixture.model.manualAdjustments(for: fixture.frame).masks.rasters.first == raster)
+        fixture.manager.redo()
+        #expect(fixture.model.masks(for: fixture.frame).isEmpty)
+        try await fixture.model.flushManualSaves()
+    }
+
+    @Test func completedFillAfterAnAgentAdjustmentKeepsTheNativeHistory() async throws {
+        let fixture = try await MaskFixture.open()
+        let engine = MaskFillStandIn()
+        fixture.use(engine)
+        defer { engine.release(); fixture.remove() }
+        let added = try await fixture.call(.addMask, ["kind": .string("sky")])
+        let id = try fixture.maskID(added), maskStep = try #require(added.fields["step_id"])
+        try await fixture.waitUntil { engine.started }
+        let fill = try #require(fixture.fill(id))
+        let adjusted = try await fixture.call(.adjustFrames, [
+            "references": .array([try fixture.reference().value]), "light": .object(["exposure": .number(-0.5)]),
+        ])
+        let adjustment = try #require(adjusted.fields["step_id"])
+        #expect(adjustment != maskStep)
+        #expect(try await fixture.readState() == .string("pending"))
+        let beforeFill = try #require(fixture.state.changes.last?.revisions[fixture.frame.url]?.after)
+        #expect(try fixture.reference().revision == beforeFill)
+        engine.release()
+        await fill.value
+        #expect(try await fixture.readState() == .string("ready"))
+        #expect(try fixture.reference().revision != beforeFill)
+
+        for step in [maskStep, adjustment] {
+            let refused = try await fixture.call(.undo, ["step_id": step])
+            #expect(refused.code == .undoUnavailable)
+        }
+        #expect(fixture.model.manualAdjustments(for: fixture.frame).exposureEV == -0.5)
+        try await checkNativeHistoryAfterACompletedFill(in: fixture)
+    }
+
+    @Test(arguments: [false, true])
+    func nativeHistoryWithAHandEditMatchesHandPlacement(placedByAgent: Bool) async throws {
+        let fixture = try await MaskFixture.open()
+        let engine = MaskFillStandIn()
+        fixture.use(engine)
+        defer { engine.release(); fixture.remove() }
+        let model = fixture.model, frame = fixture.frame
+        model.selection = frame.id
+        model.showFrame()
+        await model.prepareManualAdjustments(for: frame)
+        let stock = model.stockIndex(for: frame)
+        model.recordVisibleAutomatic(for: frame, stock: stock, aim: model.printAim(for: frame),
+                                     settings: model.settings(for: frame, stock: stock))
+        let step: AgentValue?
+        if placedByAgent {
+            let added = try await fixture.call(.addMask, ["kind": .string("sky")])
+            step = try #require(added.fields["step_id"])
+        } else {
+            fixture.manager.beginUndoGrouping()
+            model.addSmartMask(.sky, for: frame)
+            fixture.manager.endUndoGrouping()
+            step = nil
+        }
+        let id = try #require(model.masks(for: frame).first?.id)
+        try await fixture.waitUntil { engine.started }
+        let fill = try #require(fixture.fill(id))
+        fixture.manager.beginUndoGrouping()
+        model.beginManualGesture(for: frame)
+        _ = model.setManualAdjustments(try model.manualAdjustments(for: frame).setting(.exposure, to: -0.5), for: frame)
+        model.endManualGesture(for: frame)
+        fixture.manager.endUndoGrouping()
+
+        let recorded = fixture.state.changes.last?.revisions[frame.url]?.after
+        #expect(try await fixture.readState() == .string("pending"))
+        if let step {
+            let beforeFill = try await fixture.call(.undo, ["step_id": step])
+            #expect(beforeFill.code == .undoUnavailable)
+        }
+        engine.release()
+        await fill.value
+        #expect(try await fixture.readState() == .string("ready"))
+        #expect(model.manualAdjustments(for: frame).exposureEV == -0.5)
+        if let step {
+            #expect(fixture.state.changes.last?.revisions[frame.url]?.after == recorded)
+            let afterFill = try await fixture.call(.undo, ["step_id": step])
+            #expect(afterFill.code == .undoUnavailable)
+        }
+
+        try await checkNativeHistoryAfterACompletedFill(in: fixture)
+    }
+
+    private func checkNativeHistoryAfterACompletedFill(in fixture: MaskFixture) async throws {
+        let model = fixture.model, frame = fixture.frame
+        fixture.manager.undo()
+        #expect(try await fixture.readState() == .string("ready"))
+        #expect(model.manualAdjustments(for: frame).exposureEV == 0)
+        fixture.manager.undo()
+        #expect(model.masks(for: frame).isEmpty)
+        fixture.manager.redo()
+        #expect(try await fixture.readState() == .string("ready"))
+        #expect(model.manualAdjustments(for: frame).exposureEV == 0)
+        fixture.manager.redo()
+        #expect(try await fixture.readState() == .string("ready"))
+        #expect(model.manualAdjustments(for: frame).exposureEV == -0.5)
+        try await model.flushManualSaves()
+    }
+
     @Test func rawReplacementDiscardsTheOldFill() async throws {
         let fixture = try await MaskFixture.open()
         let engine = MaskFillStandIn()

@@ -280,7 +280,12 @@ extension RollModel {
         smartMasks.fills[key] = (fillID, Task { [weak self] in
             let outcome = await asked.outcome.value
             guard let self else { return }
-            defer { if self.smartMasks.fills[key]?.id == fillID { self.smartMasks.fills[key] = nil } }
+            defer {
+                if self.smartMasks.fills[key]?.id == fillID {
+                    self.smartMasks.fills[key] = nil
+                    if agentPlaced { self.agentMaskJobs.completions[key] = nil }
+                }
+            }
             @MainActor func matchingFrame() -> Frame? {
                 guard !Task.isCancelled, self.smartMasks.run(key)?.ticket == asked.ticket else { return nil }
                 guard self.manualGeneration == generation,
@@ -326,8 +331,16 @@ extension RollModel {
             if update {
                 replaceSelection(of: key.mask, with: selection, provenance: seed.provenance, for: frame)
             } else {
-                smartMasks.arrived[key.mask, default: [:]][sourceSHA256] = SmartMasks.Arrival(kind: kind, selection: selection, provenance: seed.provenance)
-                attachArrivals(for: frame)
+                func applyArrival() {
+                    smartMasks.arrived[key.mask, default: [:]][sourceSHA256] = SmartMasks.Arrival(
+                        kind: kind, selection: selection, provenance: seed.provenance)
+                    attachArrivals(for: frame)
+                }
+                if agentPlaced, let complete = agentMaskJobs.completions.removeValue(forKey: key) {
+                    complete(applyArrival)
+                } else {
+                    applyArrival()
+                }
             }
             smartMasks.setRun(nil, for: key)
             announce(update ? "Updated \(kind.object)" : "Found \(kind.object)")
@@ -452,6 +465,7 @@ extension RollModel {
     }
 
     func stopSelection(_ key: SmartMasks.RunKey) {
+        if agentMaskJobs.placed.contains(key.mask) { agentMaskJobs.completions[key] = nil }
         if let ticket = smartMasks.run(key)?.ticket { smartMasks.queue?.cancel(ticket) }
         smartMasks.fills[key]?.task.cancel()
         smartMasks.fills[key] = nil

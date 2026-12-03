@@ -230,6 +230,7 @@ extension AgentEditTransaction {
                   prepare: (@MainActor () async throws -> Void)? = nil,
                   requiresRenderableEdit: Bool = true,
                   validateCurrentEdit: (Frame) throws(AgentCode) -> Void = { _ in },
+                  onRegistered: ((AgentUndoHistory.Step) -> Void)? = nil,
                   plan: (Frame) throws -> FrameEditWrite) async throws -> AgentToolResult {
         guard targets.count <= AgentCatalogue.adjustmentBatchLimit else {
             throw AgentFrameEditRefusal(code: .tooLarge, fields: ["field": .string("arguments.references"),
@@ -322,7 +323,8 @@ extension AgentEditTransaction {
                     let before = AgentUndoValues(paste: states, frames: frames, autoPins: autoPins)
                     let after = AgentUndoValues(paste: frames.map(model.pasteUndoState), frames: frames,
                                                 autoPins: model.agentUndoPins(for: frames))
-                    AgentUndoHistory.register(change, before: before, after: after, previous: previous, in: context)
+                    let step = AgentUndoHistory.register(change, before: before, after: after, previous: previous, in: context)
+                    onRegistered?(step)
                     return change
                 }
                 context.state.changes.append(change)

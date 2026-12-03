@@ -166,13 +166,15 @@ struct AgentUndoSaves {
 final class AgentUndoHistory {
     struct Plan {
         let before: AgentUndoValues
-        let after: AgentUndoValues
+        var after: AgentUndoValues
     }
+
+    typealias DeferredFrameCompletion = @MainActor (_ write: @MainActor () -> Void) -> Void
 
     @MainActor
     final class Step {
         var change: AgentChange
-        let values: Plan
+        var values: Plan
         // The native groups retain their payloads. A discarded group drops out of the run.
         weak var previous: Step?
         let sources: [URL: SourceStamp]
@@ -214,10 +216,39 @@ final class AgentUndoHistory {
         values.revisionFrames.compactMapValues { state.references.revision(of: $0, in: model) }
     }
 
+    @discardableResult
     static func register(_ change: AgentChange, before: AgentUndoValues, after: AgentUndoValues,
-                         previous: Step?, in context: AgentToolContext) {
+                         previous: Step?, in context: AgentToolContext) -> Step {
         let step = Step(change: change, values: .init(before: before, after: after), previous: previous)
         history(in: context.model).tag(step, in: context.model, state: context.state)
+        return step
+    }
+
+    static func deferredCompletion(for frame: Frame, step: Step, in context: AgentToolContext) -> DeferredFrameCompletion? {
+        let url = frame.url, opening = context.openingID
+        guard let revisions = step.change.revisions[url] else { return nil }
+        let model = context.model, state = context.state
+        var used = false
+        return { [weak step, weak model, weak state] write in
+            guard !used else { return }
+            used = true
+            guard let step, let model, let state, !step.consumed,
+                  step.change.openingID == opening, state.references.synchronize(with: model) == opening,
+                  step.change.revisions[url]?.after == revisions.after,
+                  state.references.revision(of: frame, in: model) == revisions.after,
+                  let recorded = step.values.after.manual[url]
+            else { write(); return }
+
+            write()
+
+            guard let after = state.references.revision(of: frame, in: model), after != revisions.after else { return }
+            step.values.after.manual[url] = .init(frame: recorded.frame, snapshot: model.undoState(for: frame),
+                                                   gestureAutoPin: recorded.gestureAutoPin)
+            step.change.revisions[url] = .init(before: revisions.before, after: after)
+            if let index = state.changes.lastIndex(where: { $0.id == step.change.id }) {
+                state.changes[index] = step.change
+            }
+        }
     }
 
     private func tag(_ step: Step, in model: RollModel, state: AgentState) {
