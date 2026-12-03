@@ -392,5 +392,18 @@ class WireGateTests(unittest.TestCase):
             gate["check_case_error"](dict(fields, maximum=1537), suite, case)
 
 
+    def test_array_counts_accept_both_bounds(self):
+        schema = {"type": "array", "minItems": 2, "maxItems": 4, "items": {"type": "integer"}}
+        for count in (2, 4):
+            with self.subTest(count=count):
+                gate["check_schema"]([0] * count, schema, {})
+
+    def test_array_counts_reject_values_outside_either_bound(self):
+        schema = {"type": "array", "minItems": 2, "maxItems": 4, "items": {"type": "integer"}}
+        for count in (1, 5):
+            with self.subTest(count=count), self.assertRaises(gate["GateFailure"]):
+                gate["check_schema"]([0] * count, schema, {})
+
+
 if __name__ == "__main__":
     unittest.main()
