@@ -225,6 +225,31 @@ final class AgentUndoHistory {
         let step: Step
         let revisions: [URL: String]
         let lookRevision: String?
+        let stockVersion: Int
+        let uncapturedFrames: [UncapturedFrame]
+    }
+
+    private struct UncapturedFrame {
+        struct LocalState: Equatable {
+            let source: SourceStamp?
+            let edit: ManualUndoState
+            let own: FrameControls?
+            let flagged: Bool
+
+            @MainActor
+            init(_ frame: Frame, in model: RollModel) {
+                let url = frame.url
+                source = SourceStamp.of(url)
+                edit = model.manualGestures[url] ?? model.undoState(for: frame)
+                own = model.overrides[url]
+                flagged = model.isFlagged(frame)
+            }
+        }
+
+        let frame: Frame
+        let local: LocalState
+        let count: UInt64
+        let recorded: String
     }
 
     private struct ReplayedRevision {
@@ -368,7 +393,21 @@ final class AgentUndoHistory {
                   recorded(lookRevision) == (redo ? pair.before : pair.after) else { return }
         }
         guard !revisions.isEmpty || lookRevision != nil else { return }
-        replay = Replay(step: step, revisions: revisions, lookRevision: lookRevision)
+        // A look invalidates every frame revision. Carry only aliases that are still exact
+        // at this verified native boundary, even for frames absent from the look's receipt.
+        var uncapturedFrames: [UncapturedFrame] = []
+        if lookRevision != nil, !replayedFrames.isEmpty {
+            for frame in model.roll?.frames ?? [] where revisions[frame.url] == nil {
+                guard let alias = replayedFrames[frame.url],
+                      state.references.revision(of: frame, in: model) == alias.current else { continue }
+                let local = UncapturedFrame.LocalState(frame, in: model)
+                guard local.source != nil else { continue }
+                let count = model.agentEdits.changeCount(for: frame.url)
+                uncapturedFrames.append(.init(frame: frame, local: local, count: count, recorded: alias.recorded))
+            }
+        }
+        replay = Replay(step: step, revisions: revisions, lookRevision: lookRevision, stockVersion: model.stockVersion,
+                        uncapturedFrames: uncapturedFrames)
     }
 
     private func finishReplay(redo: Bool, in model: RollModel, state: AgentState) {
@@ -377,7 +416,9 @@ final class AgentUndoHistory {
         let step = replay.step
         let values = redo ? step.values.after : step.values.before
         guard Self.top(in: model) === (redo ? step : step.previous), values.matches(model),
-              step.change.openingID == state.references.synchronize(with: model) else { return }
+              model.stockVersion == replay.stockVersion,
+              step.change.openingID == state.references.synchronize(with: model),
+              step.sources.allSatisfy({ SourceStamp.of($0.key) == $0.value }) else { return }
         let revisions = Self.revisions(of: values, in: model, state: state)
         let lookRevision = values.look.flatMap { _ in state.references.rollLook(in: model).revision }
         guard revisions.count == replay.revisions.count, values.look == nil || lookRevision != nil else { return }
@@ -388,6 +429,15 @@ final class AgentUndoHistory {
         }
         if let lookRevision, let pair = step.runLookRevisions {
             replayedLook = .init(current: lookRevision, recorded: redo ? pair.after : pair.before)
+        }
+        for carry in replay.uncapturedFrames {
+            let url = carry.frame.url
+            let count = model.agentEdits.changeCount(for: url)
+            // Saving the replayed look records inherited controls once, even without a recipe.
+            guard (count == carry.count || count == carry.count + 1),
+                  carry.local == UncapturedFrame.LocalState(carry.frame, in: model),
+                  let revision = state.references.revision(of: carry.frame, in: model) else { continue }
+            replayedFrames[url] = .init(current: revision, recorded: carry.recorded)
         }
         guard redo else { return }
         step.change.revisions = Self.revisionPairs(before: replay.revisions, after: revisions)
@@ -502,7 +552,10 @@ final class AgentUndoHistory {
         return Plan(before: before, after: after)
     }
 
-    static func registerNativeUndo(_ values: Plan, title: String, in model: RollModel) {
+    private typealias NativeUndoReplay = @MainActor (RollModel, _ write: @MainActor () -> Void) -> Void
+
+    private static func registerNativeUndo(_ values: Plan, title: String, in model: RollModel,
+                                           replay: NativeUndoReplay? = nil) {
         guard let manager = model.manualUndoManager else { return }
         let generation = model.manualGeneration
         manager.registerUndo(withTarget: model) { model in
@@ -512,8 +565,12 @@ final class AgentUndoHistory {
                       values.before.flags.values.allSatisfy({ update in
                           model.flagIdentity(update.frame)?.matches(update.identity) == true
                       }) else { return }
-                values.before.write(to: model)
-                registerNativeUndo(Plan(before: values.after, after: values.before), title: title, in: model)
+                if let replay {
+                    replay(model) { values.before.write(to: model) }
+                } else {
+                    values.before.write(to: model)
+                }
+                registerNativeUndo(Plan(before: values.after, after: values.before), title: title, in: model, replay: replay)
             }
         }
         if !manager.isUndoing, !manager.isRedoing { manager.setActionName(title) }
@@ -539,7 +596,60 @@ final class AgentUndoHistory {
             manager.endUndoGrouping()
             manager.groupsByEvent = groupsByEvent
         }
+        history(in: model).registerPopoverUndo(plan, in: model, state: state)
+    }
+
+    private func registerPopoverUndo(_ plan: Plan, in model: RollModel, state: AgentState) {
+        let opening = state.references.synchronize(with: model)
+        let stockVersion = model.stockVersion
+        let sources = plan.after.revisionFrames.compactMapValues { SourceStamp.of($0.url) }
+        let applied = Self.revisions(of: plan.after, in: model, state: state)
+        let appliedLook = plan.after.look.flatMap { _ in state.references.rollLook(in: model).revision }
+        let run = applied.reduce(into: [URL: String]()) { $0[$1.key] = recorded($1.value, for: $1.key) }
+        let runLook = appliedLook.map { recorded($0) }
+
         plan.before.write(to: model)
-        registerNativeUndo(Plan(before: plan.after, after: plan.before), title: "Undo Agent Edits", in: model)
+        let restored = Self.revisions(of: plan.before, in: model, state: state)
+        let restoredLook = plan.before.look.flatMap { _ in state.references.rollLook(in: model).revision }
+        var expected = restored
+        var expectedLook = restoredLook
+        var restoresRun = true
+        var verified = opening != nil && sources.count == plan.after.revisionFrames.count &&
+            applied.count == sources.count && restored.count == sources.count &&
+            (plan.after.look == nil || (appliedLook != nil && restoredLook != nil))
+        Self.registerNativeUndo(Plan(before: plan.after, after: plan.before), title: "Undo Agent Edits", in: model) {
+            [weak self, weak state] model, write in
+            guard let self, let state else { write(); return }
+            let from = restoresRun ? plan.before : plan.after
+            let to = restoresRun ? plan.after : plan.before
+            let recordedFrames = restoresRun ? run : restored
+            let recordedLook = restoresRun ? runLook : restoredLook
+            restoresRun.toggle()
+            verified = verified && state.references.synchronize(with: model) == opening &&
+                model.stockVersion == stockVersion && from.matches(model) &&
+                sources.allSatisfy { SourceStamp.of($0.key) == $0.value } &&
+                Self.revisions(of: from, in: model, state: state) == expected &&
+                from.look.flatMap { _ in state.references.rollLook(in: model).revision } == expectedLook
+            write()
+            verified = verified && state.references.synchronize(with: model) == opening &&
+                model.stockVersion == stockVersion && to.matches(model) &&
+                sources.allSatisfy { SourceStamp.of($0.key) == $0.value }
+            guard verified else { return }
+            expected = Self.revisions(of: to, in: model, state: state)
+            expectedLook = to.look.flatMap { _ in state.references.rollLook(in: model).revision }
+            guard expected.count == recordedFrames.count, to.look == nil || expectedLook != nil else {
+                verified = false
+                return
+            }
+            // This group is the person's action. Only the popover's endpoint mapping is restored.
+            for (url, revision) in expected {
+                if let recorded = recordedFrames[url] {
+                    self.replayedFrames[url] = .init(current: revision, recorded: recorded)
+                }
+            }
+            if let expectedLook, let recordedLook {
+                self.replayedLook = .init(current: expectedLook, recorded: recordedLook)
+            }
+        }
     }
 }

@@ -41,6 +41,22 @@ required = {
     "unverifiedRedoDoesNotRelinkAgentSteps",
     "nativeUndoLeavesTheRemainingRunAvailableInThePopover",
     "initiatingConnectionCanUndoARedoneAdjustment",
+    "rollLookThenUncapturedFrameAcceptsNativeRedo",
+    "rollLookThenPasteAcceptsNativeRedo",
+    "rollLookThenPendingSkyAcceptsNativeRedo",
+    "rollLookThenTwoUncapturedFramesAcceptsNativeRedo",
+    "rollLookBridgesCapturedAndUncapturedFramesOnRedo",
+    "replayingOnlyTheLookLeavesItUndoable",
+    "twoRollLooksWithAFrameStepAcceptNativeRedo",
+    "handEditAfterRollAndFlagRedoEndsTheRun",
+    "rawChangeBeforeRollAndFlagRedoCannotRefreshTheFlagReceipt",
+    "stockReloadBetweenUndoAndRollRedoDoesNotVerifyTheRun",
+    "interleavedFramesAcceptPartialAndCompleteNativeRedo",
+    "multiFrameBatchKeepsItsPlaceInARedoneRun",
+    "newAgentStepAfterNativeUndoContinuesTheRemainingRun",
+    "handStepAfterNativeUndoKeepsThePopoverUnavailable",
+    "popoverCanTakeBackTheRunAgainAfterOneNativeUndo",
+    "nativeRedoPreservesTheOwnersOfAJoinedRun",
 }
 missing = required - passed
 if missing:

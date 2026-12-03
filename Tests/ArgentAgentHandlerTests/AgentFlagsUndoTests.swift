@@ -627,6 +627,397 @@ struct AgentFlagsUndoTests {
         try await model.flushManualSaves()
     }
 
+    @Test(arguments: [false, true], [false, true])
+    func rollLookThenUncapturedFrameAcceptsNativeRedo(adjust: Bool, throughPopover: Bool) async throws {
+        let fixture = try await BatchEditFixture.open()
+        defer { fixture.remove() }
+        let model = fixture.model, frame = fixture.frames[1]
+        let initial = ReplayState(model, frames: [frame])
+        _ = try await changeUndoRollLook(in: fixture)
+        let withLook = ReplayState(model, frames: [frame])
+        let step = if adjust {
+            try await adjustExposure(0.5, on: frame, in: fixture)
+        } else {
+            try await stepID(batchCall(.setFlags, [
+                "references": .array([try fixture.reference(frame).value]), "flagged": .bool(true),
+            ], in: fixture))
+        }
+        let applied = ReplayState(model, frames: [frame])
+        fixture.manager.undo()
+        fixture.manager.undo()
+        try #require(ReplayState(model, frames: [frame]) == initial)
+        fixture.manager.redo()
+        fixture.manager.redo()
+        try #require(ReplayState(model, frames: [frame]) == applied)
+
+        try await expectRedoneRunUndo(step, throughPopover: throughPopover, frames: [frame],
+                                      restored: throughPopover ? initial : withLook, applied: applied, in: fixture)
+    }
+
+    @Test(arguments: [false, true])
+    func rollLookThenPasteAcceptsNativeRedo(throughPopover: Bool) async throws {
+        let fixture = try await BatchEditFixture.open()
+        defer { fixture.remove() }
+        let model = fixture.model, source = fixture.frames[0], target = fixture.frames[1]
+        let frames = [source, target]
+        try await changeReplayFrameByHand(source, to: 0.75, in: fixture)
+        fixture.manager.removeAllActions()
+        let initial = ReplayState(model, frames: frames)
+        _ = try await changeUndoRollLook(in: fixture)
+        let withLook = ReplayState(model, frames: frames)
+        let step = try await stepID(batchCall(.pasteAdjustments, [
+            "source": .object(["frame": try fixture.reference(source).value]),
+            "references": .array([try fixture.reference(target).value]),
+            "mode": .string("only"), "parts": .array([.string("light")]),
+        ], in: fixture))
+        try #require(model.manualAdjustments(for: target).exposureEV == 0.75)
+        try await checkNativeRoundTrip(2, step: step, throughPopover: throughPopover, frames: frames,
+                                       initial: initial, beforeNewest: withLook, in: fixture)
+    }
+
+    @Test(arguments: [false, true])
+    func rollLookThenPendingSkyAcceptsNativeRedo(throughPopover: Bool) async throws {
+        let fixture = try await BatchEditFixture.open()
+        let engine = try DeferredSkyFill()
+        defer { engine.release(); fixture.remove() }
+        let model = fixture.model, frame = fixture.frames[1]
+        let frames = [frame]
+        model.smartMasks.inference = MaskInference(engine: engine, turns: DecodeTurns())
+        let initial = ReplayState(model, frames: frames)
+        _ = try await changeUndoRollLook(in: fixture)
+        let withLook = ReplayState(model, frames: frames)
+        let step = try await stepID(batchCall(.addMask, [
+            "kind": .string("sky"), "reference": try fixture.reference(frame).value,
+        ], in: fixture, stage: .three))
+        let mask = try #require(model.masks(for: frame).first)
+        let key = SmartMasks.RunKey(frame: frame.url, mask: mask.id)
+        let first = try #require(model.smartMasks.fills[key]?.task)
+        fixture.manager.undo()
+        fixture.manager.undo()
+        try #require(ReplayState(model, frames: frames) == initial)
+        fixture.manager.redo()
+        fixture.manager.redo()
+        try #require(model.mask(mask.id, for: frame)?.pendingSmart == [.sky])
+        let restarted = try #require(model.smartMasks.fills[key]?.task)
+        engine.release()
+        await first.value
+        await restarted.value
+        try #require(model.manualAdjustments(for: frame).masks.rasters.map(\.id) == [engine.raster.identity])
+        let applied = ReplayState(model, frames: frames)
+        try await expectRedoneRunUndo(step, throughPopover: throughPopover, frames: frames,
+                                      restored: throughPopover ? initial : withLook, applied: applied, in: fixture)
+    }
+
+    @Test(arguments: [false, true])
+    func rollLookThenTwoUncapturedFramesAcceptsNativeRedo(throughPopover: Bool) async throws {
+        let fixture = try await BatchEditFixture.open()
+        defer { fixture.remove() }
+        let frames = [fixture.frames[0], fixture.frames[1]], model = fixture.model
+        let initial = ReplayState(model, frames: frames)
+        _ = try await changeUndoRollLook(in: fixture)
+        _ = try await flagForReplay(frames[0], in: fixture)
+        let withFirst = ReplayState(model, frames: frames)
+        let step = try await flagForReplay(frames[1], in: fixture)
+        try await checkNativeRoundTrip(3, step: step, throughPopover: throughPopover, frames: frames,
+                                       initial: initial, beforeNewest: withFirst, in: fixture)
+    }
+
+    @Test(arguments: [false, true])
+    func rollLookBridgesCapturedAndUncapturedFramesOnRedo(throughPopover: Bool) async throws {
+        let fixture = try await BatchEditFixture.open()
+        defer { fixture.remove() }
+        let frames = [fixture.frames[0], fixture.frames[1]], model = fixture.model
+        let initial = ReplayState(model, frames: frames)
+        _ = try await adjustExposure(0.25, on: frames[0], in: fixture)
+        _ = try await changeUndoRollLook(in: fixture)
+        _ = try await adjustExposure(0.5, on: frames[0], in: fixture)
+        let withCaptured = ReplayState(model, frames: frames)
+        let step = try await flagForReplay(frames[1], in: fixture)
+        try await checkNativeRoundTrip(4, step: step, throughPopover: throughPopover, frames: frames,
+                                       initial: initial, beforeNewest: withCaptured, in: fixture)
+    }
+
+    @Test(arguments: [false, true])
+    func replayingOnlyTheLookLeavesItUndoable(throughPopover: Bool) async throws {
+        let fixture = try await BatchEditFixture.open()
+        defer { fixture.remove() }
+        let frame = fixture.frames[1], model = fixture.model
+        let frames = [frame], initial = ReplayState(model, frames: [frame])
+        let look = try await changeUndoRollLook(in: fixture)
+        let withLook = ReplayState(model, frames: frames)
+        _ = try await flagForReplay(frame, in: fixture)
+        fixture.manager.undo()
+        fixture.manager.undo()
+        fixture.manager.redo()
+        try #require(ReplayState(model, frames: frames) == withLook)
+        try await expectRedoneRunUndo(look, throughPopover: throughPopover, frames: frames,
+                                      restored: initial, applied: withLook, in: fixture)
+    }
+
+    @Test(arguments: [false, true])
+    func twoRollLooksWithAFrameStepAcceptNativeRedo(throughPopover: Bool) async throws {
+        let fixture = try await BatchEditFixture.open()
+        defer { fixture.remove() }
+        let frame = fixture.frames[1], model = fixture.model
+        let frames = [frame], initial = ReplayState(model, frames: [frame])
+        _ = try await changeUndoRollLook(in: fixture)
+        _ = try await flagForReplay(frame, in: fixture)
+        let withFlag = ReplayState(model, frames: frames)
+        let step = try await changeUndoRollLook(to: 1, in: fixture)
+        try await checkNativeRoundTrip(3, step: step, throughPopover: throughPopover, frames: frames,
+                                       initial: initial, beforeNewest: withFlag, in: fixture)
+    }
+
+    @Test func handEditAfterRollAndFlagRedoEndsTheRun() async throws {
+        let fixture = try await BatchEditFixture.open()
+        defer { fixture.remove() }
+        let frame = fixture.frames[1], model = fixture.model
+        _ = try await changeUndoRollLook(in: fixture)
+        let flag = try await flagForReplay(frame, in: fixture)
+        replayNativeSteps(2, on: fixture.manager)
+        let applied = ReplayState(model, frames: [frame])
+        try await changeReplayFrameByHand(frame, to: 0.25, in: fixture)
+        #expect(try await batchCall(.undo, ["step_id": .string(flag.uuidString)], in: fixture).code == .undoUnavailable)
+        #expect(throws: AgentCode.undoUnavailable) {
+            try AgentUndoHistory.undoAgentEdits(in: model, state: fixture.state, stage: .two)
+        }
+        fixture.manager.undo()
+        #expect(ReplayState(model, frames: [frame]) == applied)
+        try await model.flushManualSaves()
+    }
+
+    @Test func rawChangeBeforeRollAndFlagRedoCannotRefreshTheFlagReceipt() async throws {
+        let fixture = try await BatchEditFixture.open()
+        defer { fixture.remove() }
+        let frame = fixture.frames[1], model = fixture.model
+        _ = try await changeUndoRollLook(in: fixture)
+        let flag = try await flagForReplay(frame, in: fixture)
+        let receipt = try #require(fixture.state.changes.last?.revisions[frame.url]?.after)
+        fixture.manager.undo()
+        fixture.manager.undo()
+
+        let source = SourceStamp.of(frame.url)
+        var bytes = try Data(contentsOf: frame.url)
+        // Change the toy RAW's shutter denominator while preserving its size and capture date.
+        let shutter = 8 + 2 + 12 + 4 + 2 + 5 * 12 + 4
+        bytes[shutter + 4] ^= 1
+        try bytes.write(to: frame.url)
+        try #require(SourceStamp.of(frame.url) != source)
+        try #require(model.forgetChangedSources())
+        _ = try fixture.reference(frame)
+        fixture.manager.redo()
+        fixture.manager.redo()
+        try #require(model.isFlagged(frame))
+        #expect(fixture.state.changes.last?.revisions[frame.url]?.after == receipt)
+        #expect(try await batchCall(.undo, ["step_id": .string(flag.uuidString)], in: fixture).code == .undoUnavailable)
+        #expect(throws: AgentCode.undoUnavailable) {
+            try AgentUndoHistory.undoAgentEdits(in: model, state: fixture.state, stage: .two)
+        }
+        fixture.manager.undo()
+        #expect(!model.isFlagged(frame))
+    }
+
+    @Test func stockReloadBetweenUndoAndRollRedoDoesNotVerifyTheRun() async throws {
+        let fixture = try await BatchEditFixture.open()
+        defer { fixture.remove() }
+        let frame = fixture.frames[1], model = fixture.model
+        _ = try await changeUndoRollLook(in: fixture)
+        let flag = try await flagForReplay(frame, in: fixture)
+        let receipt = try #require(fixture.state.changes.last?.revisions[frame.url]?.after)
+        fixture.manager.undo()
+        fixture.manager.undo()
+        _ = updateUndoFixtureStock(in: model, midGray: 0.2)
+        fixture.manager.redo()
+        fixture.manager.redo()
+        try #require(model.isFlagged(frame))
+        #expect(fixture.state.changes.last?.revisions[frame.url]?.after == receipt)
+        #expect(try await batchCall(.undo, ["step_id": .string(flag.uuidString)], in: fixture).code == .undoUnavailable)
+        #expect(throws: AgentCode.undoUnavailable) {
+            try AgentUndoHistory.undoAgentEdits(in: model, state: fixture.state, stage: .two)
+        }
+        fixture.manager.undo()
+        #expect(!model.isFlagged(frame))
+    }
+
+    @Test(arguments: [1, 2, 3], [false, true])
+    func interleavedFramesAcceptPartialAndCompleteNativeRedo(count: Int, throughPopover: Bool) async throws {
+        let fixture = try await BatchEditFixture.open()
+        defer { fixture.remove() }
+        let frames = [fixture.frames[0], fixture.frames[1]], model = fixture.model
+        let initial = ReplayState(model, frames: frames)
+        _ = try await adjustExposure(0.25, on: frames[0], in: fixture)
+        _ = try await adjustExposure(0.5, on: frames[1], in: fixture)
+        let beforeNewest = ReplayState(model, frames: frames)
+        let step = try await adjustExposure(0.75, on: frames[0], in: fixture)
+        let applied = ReplayState(model, frames: frames)
+        replayNativeSteps(count, on: fixture.manager)
+        try #require(ReplayState(model, frames: frames) == applied)
+        try await expectRedoneRunUndo(step, throughPopover: throughPopover, frames: frames,
+                                      restored: throughPopover ? initial : beforeNewest, applied: applied, in: fixture)
+    }
+
+    @Test(arguments: [false, true])
+    func multiFrameBatchKeepsItsPlaceInARedoneRun(throughPopover: Bool) async throws {
+        let fixture = try await BatchEditFixture.open()
+        defer { fixture.remove() }
+        let frames = [fixture.frames[0], fixture.frames[1]], model = fixture.model
+        let initial = ReplayState(model, frames: frames)
+        _ = try await changeUndoRollLook(in: fixture)
+        _ = try await stepID(batchCall(.adjustFrames, [
+            "references": .array(try frames.map { try fixture.reference($0).value }),
+            "light": .object(["exposure": .number(0.5)]),
+        ], in: fixture))
+        let withBatch = ReplayState(model, frames: frames)
+        let step = try await flagForReplay(frames[0], in: fixture)
+        try await checkNativeRoundTrip(3, step: step, throughPopover: throughPopover, frames: frames,
+                                       initial: initial, beforeNewest: withBatch, in: fixture)
+    }
+
+    @Test(arguments: [false, true])
+    func newAgentStepAfterNativeUndoContinuesTheRemainingRun(throughPopover: Bool) async throws {
+        let fixture = try await BatchEditFixture.open()
+        defer { fixture.remove() }
+        let frame = fixture.frames[1], model = fixture.model
+        let frames = [frame], initial = ReplayState(model, frames: [frame])
+        _ = try await adjustExposure(0.25, on: frame, in: fixture)
+        let withFirst = ReplayState(model, frames: frames)
+        _ = try await adjustExposure(0.5, on: frame, in: fixture)
+        fixture.manager.undo()
+        try #require(ReplayState(model, frames: frames) == withFirst)
+        let step = try await adjustExposure(0.75, on: frame, in: fixture)
+        let applied = ReplayState(model, frames: frames)
+        try await expectRedoneRunUndo(step, throughPopover: throughPopover, frames: frames,
+                                      restored: throughPopover ? initial : withFirst, applied: applied, in: fixture)
+    }
+
+    @Test func handStepAfterNativeUndoKeepsThePopoverUnavailable() async throws {
+        let fixture = try await BatchEditFixture.open()
+        defer { fixture.remove() }
+        let frame = fixture.frames[1], model = fixture.model
+        let first = try await adjustExposure(0.25, on: frame, in: fixture)
+        let withFirst = ReplayState(model, frames: [frame])
+        _ = try await adjustExposure(0.5, on: frame, in: fixture)
+        fixture.manager.undo()
+        try await changeReplayFrameByHand(frame, to: 0.75, in: fixture)
+        #expect(try await batchCall(.undo, ["step_id": .string(first.uuidString)], in: fixture).code == .undoUnavailable)
+        #expect(throws: AgentCode.undoUnavailable) {
+            try AgentUndoHistory.undoAgentEdits(in: model, state: fixture.state, stage: .two)
+        }
+        fixture.manager.undo()
+        #expect(ReplayState(model, frames: [frame]) == withFirst)
+        try await model.flushManualSaves()
+    }
+
+    @Test func popoverCanTakeBackTheRunAgainAfterOneNativeUndo() async throws {
+        let fixture = try await BatchEditFixture.open()
+        defer { fixture.remove() }
+        let frame = fixture.frames[1], model = fixture.model
+        let frames = [frame], initial = ReplayState(model, frames: [frame])
+        _ = try await changeUndoRollLook(in: fixture)
+        _ = try await adjustExposure(0.5, on: frame, in: fixture)
+        let step = try await flagForReplay(frame, in: fixture)
+        let applied = ReplayState(model, frames: frames)
+        for _ in 0..<2 {
+            try await expectRedoneRunUndo(step, throughPopover: true, frames: frames,
+                                          restored: initial, applied: applied, in: fixture)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func nativeRedoPreservesTheOwnersOfAJoinedRun(throughPopover: Bool) async throws {
+        let fixture = try await BatchEditFixture.open()
+        defer { fixture.remove() }
+        let frame = fixture.frames[1], model = fixture.model
+        let frames = [frame], initial = ReplayState(model, frames: [frame])
+        _ = try await changeUndoRollLook(in: fixture)
+        let withLook = ReplayState(model, frames: frames)
+        let second = UUID()
+        let step = try await flagForReplay(frame, in: fixture, connection: second)
+        let applied = ReplayState(model, frames: frames)
+        replayNativeSteps(2, on: fixture.manager)
+        #expect(try await batchCall(.undo, ["step_id": .string(step.uuidString)], in: fixture).code == .undoUnavailable)
+        try await expectRedoneRunUndo(step, throughPopover: throughPopover, frames: frames,
+                                      restored: throughPopover ? initial : withLook, applied: applied,
+                                      in: fixture, connection: second)
+    }
+
+    private func flagForReplay(_ frame: Frame, in fixture: BatchEditFixture, connection: UUID? = nil) async throws -> UUID {
+        try await stepID(batchCall(.setFlags, [
+            "references": .array([try fixture.reference(frame).value]), "flagged": .bool(true),
+        ], in: fixture, connection: connection))
+    }
+
+    private func changeReplayFrameByHand(_ frame: Frame, to stops: Float, in fixture: BatchEditFixture) async throws {
+        let model = fixture.model
+        try await fixture.openInspector(on: frame)
+        let adjusted = try model.manualAdjustments(for: frame).setting(.exposure, to: stops)
+        fixture.manager.groupsByEvent = false
+        fixture.manager.beginUndoGrouping()
+        model.beginManualGesture(for: frame)
+        let applied = model.setManualAdjustments(adjusted, for: frame)
+        model.endManualGesture(for: frame)
+        fixture.manager.endUndoGrouping()
+        model.closeFrame()
+        try #require(applied)
+    }
+
+    private func replayNativeSteps(_ count: Int, on manager: UndoManager) {
+        for _ in 0..<count { manager.undo() }
+        for _ in 0..<count { manager.redo() }
+    }
+
+    private func checkNativeRoundTrip(_ count: Int, step: UUID, throughPopover: Bool, frames: [Frame],
+                                       initial: ReplayState, beforeNewest: ReplayState, in fixture: BatchEditFixture) async throws {
+        let applied = ReplayState(fixture.model, frames: frames)
+        for _ in 0..<count { fixture.manager.undo() }
+        try #require(ReplayState(fixture.model, frames: frames) == initial)
+        for _ in 0..<count { fixture.manager.redo() }
+        try #require(ReplayState(fixture.model, frames: frames) == applied)
+        try await expectRedoneRunUndo(step, throughPopover: throughPopover, frames: frames,
+                                      restored: throughPopover ? initial : beforeNewest, applied: applied, in: fixture)
+    }
+
+
+    private struct ReplayState: Equatable {
+        let look: RollLook
+        let edits: [ManualUndoState]
+        let own: [FrameControls]
+        let flags: [Bool]
+
+        @MainActor
+        init(_ model: RollModel, frames: [Frame]) {
+            look = model.rollLook
+            edits = frames.map(model.undoState)
+            own = frames.map(model.frameControls)
+            flags = frames.map(model.isFlagged)
+        }
+    }
+
+    private func changeUndoRollLook(to stops: Int = -1, in fixture: BatchEditFixture) async throws -> UUID {
+        let opening = try #require(fixture.state.references.synchronize(with: fixture.model))
+        let revision = try #require(fixture.state.references.rollLook(in: fixture.model).revision)
+        return try await stepID(batchCall(.setRollLook, [
+            "opening_id": .string(opening.uuidString), "revision": .string(revision),
+            "rated_at_stops": .integer(Int64(stops)),
+        ], in: fixture))
+    }
+
+    private func expectRedoneRunUndo(_ step: UUID, throughPopover: Bool, frames: [Frame],
+                                     restored: ReplayState, applied: ReplayState, in fixture: BatchEditFixture,
+                                     connection: UUID? = nil) async throws {
+        if throughPopover {
+            try AgentUndoHistory.undoAgentEdits(in: fixture.model, state: fixture.state, stage: .two)
+        } else {
+            let result = try await batchCall(.undo, ["step_id": .string(step.uuidString)], in: fixture, connection: connection)
+            try #require(result.code == nil)
+            #expect(result.fields["undone_step_id"] == .string(step.uuidString))
+        }
+        #expect(ReplayState(fixture.model, frames: frames) == restored)
+        fixture.manager.undo()
+        #expect(ReplayState(fixture.model, frames: frames) == applied)
+        try await fixture.model.flushManualSaves()
+    }
+
     private func adjustExposure(_ stops: Double, on frame: Frame, in fixture: BatchEditFixture) async throws -> UUID {
         try await stepID(batchCall(.adjustFrames, [
             "references": .array([try fixture.reference(frame).value]),
@@ -635,17 +1026,19 @@ struct AgentFlagsUndoTests {
     }
 
     private func batchCall(_ handler: AgentToolHandler, _ arguments: AgentObject = [:],
-                           in fixture: BatchEditFixture) async throws -> AgentToolResult {
+                           in fixture: BatchEditFixture, stage: AgentStage = .two,
+                           connection: UUID? = nil) async throws -> AgentToolResult {
+        let connection = connection ?? fixture.connection
         let state = fixture.state, model = fixture.model
         let opening = try #require(state.references.synchronize(with: model))
         state.openingID = opening
-        if state.connections[fixture.connection] == nil {
-            state.connect(hostName: "Undo fixture", id: fixture.connection)
-            _ = try? state.admit(fixture.connection, opening: opening)
-            try #require(state.allow(fixture.connection, opening: opening, changeEdits: true, seePreviews: false))
+        if state.connections[connection] == nil {
+            state.connect(hostName: "Undo fixture", id: connection)
+            _ = try? state.admit(connection, opening: opening)
+            try #require(state.allow(connection, opening: opening, changeEdits: true, seePreviews: false))
         }
-        let context = AgentToolContext(model: model, state: state, connectionID: fixture.connection, openingID: opening,
-            stage: .two, deadline: .now + .seconds(4), checkAccess: { _ in }, reportProgress: { _, _ in })
+        let context = AgentToolContext(model: model, state: state, connectionID: connection, openingID: opening,
+            stage: stage, deadline: .now + .seconds(4), checkAccess: { _ in }, reportProgress: { _, _ in })
         return try await handler.run(AgentCall(tool: handler.name, arguments: arguments), context)
     }
 
