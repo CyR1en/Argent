@@ -56,11 +56,15 @@ struct AgentDevelopResume {
     let draft: QuickDevelop
     let replacementVersions: [URL: SourceStamp]
 
+    func remainingFrames(in model: RollModel) -> [Frame] {
+        guard model.manualGeneration == opening, state != nil else { return [] }
+        return model.framesToDevelop(draft.frames).filter { model.sourceStamp(for: $0) != nil }
+    }
+
     func start(in model: RollModel) {
-        guard model.manualGeneration == opening, let state else { return }
-        let frames = model.framesToDevelop(draft.frames)
-        guard frames.map(\.url) == draft.frames,
-              let snapshot = try? AgentDevelopSnapshot(model: model, frames: frames) else { return }
+        guard let state else { return }
+        let frames = remainingFrames(in: model)
+        guard !frames.isEmpty, let snapshot = try? AgentDevelopSnapshot(model: model, frames: frames) else { return }
         let question = AgentDevelopQuestion(jobID: UUID(), model: model, state: state, snapshot: snapshot,
                                             requester: "", checkAccess: {}, resuming: draft)
         question.enqueue()

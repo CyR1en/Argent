@@ -92,8 +92,14 @@ extension AgentService {
         guard let model else { throw .appUnreachable }
         refreshOpening()
         try state.checkGrant(connection, opening: opening, access: access)
+        if case .edits = access, tool == "develop" { model.agentDevelopQuestion?.expireIfNeeded() }
         if case .edits = access, let busy = model.agentBusyReason, busy != .restoring {
-            if tool == "develop", busy == .developing || (busy == .dialog && model.isAskingToDevelop) { throw .busy }
+            if tool == "develop" {
+                if busy == .developing || (busy == .dialog && (model.isAskingToDevelop || model.agentDevelopQuestion != nil)) {
+                    throw .busy
+                }
+                if busy == .dialog || busy == .settings { return }
+            }
             throw busy == .developing ? .developing : .appBusy
         }
     }

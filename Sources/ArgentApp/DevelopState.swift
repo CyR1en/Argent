@@ -266,9 +266,12 @@ enum DevelopStatusText {
 extension RollModel {
     /// The Develop page's button's action now.
     var developPrimary: DevelopPrimary {
-        DevelopPrimary.resolve(phase: developPhase, report: lastDevelop, count: framesToDevelop().count,
-                               issuesDismissed: areIssuesDismissed)
+        let report = lastDevelop.flatMap { $0.isUnfinishedAgentDevelop && !hasAgentDevelopContinuation ? nil : $0 }
+        return DevelopPrimary.resolve(phase: developPhase, report: report, count: framesToDevelop().count,
+                                      issuesDismissed: areIssuesDismissed)
     }
+
+    var hasAgentDevelopContinuation: Bool { stoppedAgentDevelop?.remainingFrames(in: self).isEmpty == false }
 
     /// The Develop page's status now, or `nil` with none to say.
     var developStatus: DevelopStatus? {
@@ -289,7 +292,7 @@ extension RollModel {
     func canResumeDevelop(_ report: DevelopReport) -> Bool {
         guard canStartDevelop else { return false }
         if report.capturedOutput == nil { return developDestination != nil }
-        return stoppedAgentDevelop?.opening == manualGeneration && stoppedAgentDevelop?.state != nil
+        return hasAgentDevelopContinuation
     }
 
     /// The Develop page's button's action.

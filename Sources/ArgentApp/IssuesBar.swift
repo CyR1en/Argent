@@ -49,7 +49,8 @@ struct IssueDetails: View {
                         .buttonStyle(.graphite(.secondary, size: .small))
                         .help("Show the developed files in Finder. Shift-Command-R.")
                 }
-                if let report = model.lastDevelop, report.isUnfinished {
+                if let report = model.lastDevelop, report.isUnfinished,
+                   !report.isUnfinishedAgentDevelop || model.hasAgentDevelopContinuation {
                     DevelopAgainButton(report: report)
                 }
             }
