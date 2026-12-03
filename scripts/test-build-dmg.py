@@ -14,6 +14,8 @@ import unittest
 
 STAPLE_ATTR = "com.argent.tests.staple"
 SUCCESS = "attach copy detach validate check"
+MODELS = Path("Contents/Resources/Models")
+MODEL_BYTES = 256 * 1024
 
 
 def make_bundle(app, sign):
@@ -41,6 +43,14 @@ def bundle_files(app):
         elif entry.is_file():
             files[entry.relative_to(app)] = (stat.S_IMODE(entry.stat().st_mode), entry.read_bytes())
     return files
+
+
+def record_verification_bytes(root, mount):
+    temporary = root / "tmp"
+    size = sum(entry.stat().st_size for entry in temporary.rglob("*")
+               if not entry.is_relative_to(mount) and entry.is_file())
+    with (root / "verification-bytes").open("a") as stream:
+        print(size, file=stream)
 
 
 def fake_tool(tool, args):
@@ -71,7 +81,11 @@ def fake_tool(tool, args):
             mount = Path(options[options.index("-mountpoint") + 1])
             assert "-readonly" in options and mount.is_relative_to(root / "tmp")
             assert not is_mounted(mount), "already mounted"
-            make_bundle(mount / "Argent.app", sign=case == "healthy")
+            app = mount / "Argent.app"
+            make_bundle(app, sign=case == "healthy")
+            staged_models = root / "build/dmg/stage/Argent.app" / MODELS
+            if staged_models.is_dir():
+                shutil.copytree(staged_models, app / MODELS)
             (root / "source-mount").write_text(str(mount))
             (mount / ".mounted").touch()
             if case == "always-lost" or (first and case == "before-validate"):
@@ -121,6 +135,8 @@ def fake_tool(tool, args):
             return 6
         subprocess.run(["/usr/bin/ditto", *args], check=True)
         assert is_mounted(source.parent) and bundle_files(source) == bundle_files(copy)
+        if case == "model-footprint":
+            record_verification_bytes(root, source.parent)
         if first and case == "copy-succeeds-after-loss":
             lose_mount(source.parent)
         return 0
@@ -134,13 +150,19 @@ def fake_tool(tool, args):
             app = Path(args[2])
         else:
             app = Path(args[0])
-            assert args[1:] == ["--fresh", "--require-developer-id"], args
+            flags = ["--fresh"]
+            if os.environ["DMG_TEST_NOTARIZE"] == "1":
+                flags.append("--require-developer-id")
+            assert args[1:] == flags, args
         record("validate" if validate else "check")
         mount = app.parent
         assert mount.is_relative_to(root / "tmp"), "read a bundle outside the private verification directory"
         if not app.is_dir():
             return 1
         source_mount = Path((root / "source-mount").read_text())
+        if case == "model-footprint":
+            assert (app / MODELS / "fixture.weights").stat().st_size == MODEL_BYTES
+            record_verification_bytes(root, source_mount)
         first = journal.read_text().splitlines().count("attach") == 1
         if first and is_mounted(source_mount):
             if validate and case in {"between-checks", "during-validate"}:
@@ -184,13 +206,17 @@ def fake_tool(tool, args):
 
 
 class DiskImageCheck(unittest.TestCase):
-    def run_case(self, case, status, events, message=""):
+    def run_case(self, case, status, events, message="", *, models=False, strip_models=False):
         with tempfile.TemporaryDirectory(prefix="argent-dmg-test-") as directory:
             root = Path(directory).resolve()
             for folder in ("bin", "tmp", "scripts/dmg", "build/Argent.app", "build/dmg/.venv/bin"):
                 (root / folder).mkdir(parents=True)
             subject = root / "scripts/build-dmg.sh"
             shutil.copyfile(SUBJECT, subject)
+            if models:
+                fixture_models = root / "build/Argent.app" / MODELS
+                fixture_models.mkdir(parents=True)
+                (fixture_models / "fixture.weights").write_bytes(bytes(range(256)) * (MODEL_BYTES // 256))
             journal = root / "events"
             journal.touch()
             venv = root / "build/dmg/.venv"
@@ -207,22 +233,48 @@ class DiskImageCheck(unittest.TestCase):
             for tool in ("dmgbuild", "python"):
                 (venv / "bin" / tool).symlink_to(tools)
 
+            notarize = not models or strip_models
             env = os.environ | {
                 "DMG_TEST_ROOT": str(root),
                 "DMG_TEST_CASE": case,
+                "DMG_TEST_NOTARIZE": str(int(notarize)),
                 "TMPDIR": str(root / "tmp"),
                 "PATH": f"{root / 'bin'}:{os.environ['PATH']}",
             }
-            result = subprocess.run(["/bin/zsh", subject, "--skip-build", "--notarize", "--fresh-agents"],
-                                    env=env, text=True, capture_output=True, timeout=30)
+            command = ["/bin/zsh", subject, "--skip-build", "--fresh-agents"]
+            if notarize:
+                command.append("--notarize")
+            if strip_models:
+                command.append("--no-models")
+            result = subprocess.run(command, env=env, text=True, capture_output=True, timeout=30)
             observed = journal.read_text().splitlines()
             leftover = list((root / "tmp").iterdir())
             evidence = f"{case}: exit={result.returncode} events={observed} leftover={leftover}\n{result.stderr}"
             self.assertEqual(result.returncode, status, evidence)
+            if case == "model-footprint":
+                peak = max(map(int, (root / "verification-bytes").read_text().splitlines()))
+                evidence += f"fixture model bytes={MODEL_BYTES}, peak verification bytes outside mount={peak}\n"
+                self.assertEqual(peak, 0, evidence)
             self.assertEqual(observed, events.split(), evidence)
             self.assertFalse(leftover, evidence)
             self.assertIn(message, result.stderr, evidence)
             print(evidence.rstrip(), flush=True)
+
+    def test_model_footprint(self):
+        self.run_case("model-footprint", 0, "attach check detach", models=True)
+
+    def test_model_mount_losses(self):
+        for case, status, events in (
+            ("before-validate", 1, "attach"),
+            ("failure-then-loss", 7, "attach check bridge-timed-out external-detach"),
+            ("success-then-loss", 1, "attach check bridge-answered external-detach"),
+        ):
+            with self.subTest(case=case):
+                self.run_case(case, status, events, "mount disappeared while verifying the app with models", models=True)
+
+    def test_models_removed_from_image(self):
+        self.run_case("copy-fails-after-loss", 0, f"attach copy {SUCCESS}", "Mount disappeared while copying",
+                      models=True, strip_models=True)
 
     def test_mount_losses(self):
         self.run_case("before-validate", 0, f"attach {SUCCESS}", "Mount disappeared before copying")
