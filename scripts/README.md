@@ -12,7 +12,7 @@ bundle's `Argent --mcp`. The bridge exits when stdin closes and discovery leaves
 An ad-hoc or legacy self-signed build runs the signature checks. Sparkle needs matching Team IDs
 for the runtime check under library validation.
 
-`scripts/build-dmg.sh` repeats the bundle checks from the mounted disk image. The release workflow
+`scripts/build-dmg.sh` checks the mounted bundle and retries a lost mount. The release workflow
 passes `--fresh-agents` on its clean runner to check that the first call returns `agents_off`
 without starting the app. A bridge has 20 seconds to find or start Argent and complete the socket
 handshake. If the build changed, reconnect Argent in the host.

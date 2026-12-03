@@ -125,21 +125,66 @@ if (( notarize )); then
 fi
 
 (
-  mount=$(mktemp -d)
-  trap 'hdiutil detach -quiet "$mount" 2>/dev/null || true; rmdir "$mount" 2>/dev/null || true' EXIT
-  hdiutil attach -nobrowse -readonly -mountpoint "$mount" -quiet "$dmg"
+  mount_root=$(mktemp -d)
+  mount=$mount_root/image
+
+  mount_is_gone() {
+    local device
+    if device=$(stat -f %d "$mount" 2>/dev/null); then
+      [[ $device == "$unmounted_device" ]]
+    else
+      [[ ! -e "$mount" ]]
+    fi
+  }
+
+  cleanup_mount() {
+    if ! mount_is_gone; then
+      hdiutil detach -force "$mount" || mount_is_gone || return 1
+    fi
+    [[ ! -d "$mount" ]] || rmdir "$mount" || return 1
+    rmdir "$mount_root"
+  }
+  trap cleanup_mount EXIT
+  unmounted_device=$(stat -f %d "$mount_root")
+
   mcp_checks=()
   if (( fresh_agents )); then mcp_checks+=(--fresh); fi
-  if (( notarize )); then
-    xcrun stapler validate "$mount/Argent.app"
-    mcp_checks+=(--require-developer-id)
-  fi
-  "$venv/bin/python" scripts/agent-gates/host-standins/check-bundle.py "$mount/Argent.app" "${mcp_checks[@]}"
+  if (( notarize )); then mcp_checks+=(--require-developer-id); fi
+
+  check_mounted_app() {
+    if (( notarize )); then
+      check_phase="before staple validation"
+      mount_is_gone && return 1
+      check_phase="during staple validation"
+      xcrun stapler validate "$mount/Argent.app" || return $?
+    fi
+    check_phase="before the MCP bundle check"
+    mount_is_gone && return 1
+    check_phase="during the MCP bundle check"
+    "$venv/bin/python" scripts/agent-gates/host-standins/check-bundle.py "$mount/Argent.app" "${mcp_checks[@]}"
+  }
+
+  for attempt in {1..3}; do
+    print "Checking mounted disk image (attempt $attempt/3)."
+    mkdir -p "$mount"
+    hdiutil attach -nobrowse -readonly -mountpoint "$mount" -quiet "$dmg"
+    check_status=0
+    check_mounted_app || check_status=$?
+    (( check_status == 0 )) && break
+    mount_is_gone || exit "$check_status"
+    if (( attempt == 3 )); then
+      print -u2 "error: Mount disappeared $check_phase. Disk image verification exhausted 3 mount attempts."
+      exit 1
+    fi
+    print -u2 "Mount disappeared $check_phase. Reattaching."
+  done
+
   # System services can still hold the image briefly after the bridge exits.
   for attempt in {1..5}; do
+    mount_is_gone && break
     detach_status=0
     hdiutil detach "$mount" || detach_status=$?
-    (( detach_status == 0 )) && break
+    if (( detach_status == 0 )) || mount_is_gone; then break; fi
     (( detach_status == 16 && attempt < 5 )) || exit "$detach_status"
     sleep 1
   done
