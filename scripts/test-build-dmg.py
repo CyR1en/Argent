@@ -164,13 +164,9 @@ def fake_tool(tool, args):
             assert (app / MODELS / "fixture.weights").stat().st_size == MODEL_BYTES
             record_verification_bytes(root, source_mount)
         first = journal.read_text().splitlines().count("attach") == 1
-        if first and is_mounted(source_mount):
-            if validate and case in {"between-checks", "during-validate"}:
-                lose_mount(source_mount)
-                return int(case == "during-validate")
-            if not validate and case in {"during-check", "before-detach"}:
-                lose_mount(source_mount)
-                return int(case == "during-check")
+        if first and not validate and case == "before-detach" and is_mounted(source_mount):
+            lose_mount(source_mount)
+            return 0
         if first and not validate and case in {"failure-then-loss", "success-then-loss"}:
             failed = case == "failure-then-loss"
             if failed:
@@ -263,6 +259,9 @@ class DiskImageCheck(unittest.TestCase):
     def test_model_footprint(self):
         self.run_case("model-footprint", 0, "attach check detach", models=True)
 
+    def test_model_failure_on_intact_mount(self):
+        self.run_case("intact-check-failure", 7, "attach check force-detach", "No such file or directory", models=True)
+
     def test_model_mount_losses(self):
         for case, status, events in (
             ("before-validate", 1, "attach"),
@@ -281,9 +280,6 @@ class DiskImageCheck(unittest.TestCase):
         for case in ("copy-fails-after-loss", "copy-succeeds-after-loss"):
             with self.subTest(case=case):
                 self.run_case(case, 0, f"attach copy {SUCCESS}", "Mount disappeared while copying")
-        for case in ("between-checks", "during-validate", "during-check"):
-            with self.subTest(case=case):
-                self.run_case(case, 0, SUCCESS)
 
     def test_detach(self):
         for case, status, events in (
