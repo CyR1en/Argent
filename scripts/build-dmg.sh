@@ -127,6 +127,7 @@ fi
 (
   mount_root=$(mktemp -d)
   mount=$mount_root/image
+  bundle_copy=$mount_root/Argent.app
 
   mount_is_gone() {
     local device
@@ -137,49 +138,41 @@ fi
     fi
   }
 
-  cleanup_mount() {
+  cleanup_verification() {
     if ! mount_is_gone; then
       hdiutil detach -force "$mount" || mount_is_gone || return 1
     fi
     [[ ! -d "$mount" ]] || rmdir "$mount" || return 1
+    rm -rf "$bundle_copy" || return 1
     rmdir "$mount_root"
   }
-  trap cleanup_mount EXIT
+  trap cleanup_verification EXIT
   unmounted_device=$(stat -f %d "$mount_root")
-
-  mcp_checks=()
-  if (( fresh_agents )); then mcp_checks+=(--fresh); fi
-  if (( notarize )); then mcp_checks+=(--require-developer-id); fi
-
-  check_mounted_app() {
-    if (( notarize )); then
-      check_phase="before staple validation"
-      mount_is_gone && return 1
-      check_phase="during staple validation"
-      xcrun stapler validate "$mount/Argent.app" || return $?
-    fi
-    check_phase="before the MCP bundle check"
-    mount_is_gone && return 1
-    check_phase="during the MCP bundle check"
-    "$venv/bin/python" scripts/agent-gates/host-standins/check-bundle.py "$mount/Argent.app" "${mcp_checks[@]}"
-  }
 
   for attempt in {1..3}; do
     print "Checking mounted disk image (attempt $attempt/3)."
     mkdir -p "$mount"
     hdiutil attach -nobrowse -readonly -mountpoint "$mount" -quiet "$dmg"
-    check_status=0
-    check_mounted_app || check_status=$?
-    (( check_status == 0 )) && break
-    mount_is_gone || exit "$check_status"
+    if mount_is_gone; then
+      copy_phase="before copying the app"
+    else
+      copy_phase="while copying the app or before the copy could be confirmed"
+      copy_status=0
+      ditto --rsrc --extattr --acl "$mount/Argent.app" "$bundle_copy" || copy_status=$?
+      if ! mount_is_gone; then
+        (( copy_status == 0 )) || exit "$copy_status"
+        break
+      fi
+    fi
     if (( attempt == 3 )); then
-      print -u2 "error: Mount disappeared $check_phase. Disk image verification exhausted 3 mount attempts."
+      print -u2 "error: Mount disappeared $copy_phase. Disk image verification exhausted 3 mount attempts."
       exit 1
     fi
-    print -u2 "Mount disappeared $check_phase. Reattaching."
+    print -u2 "Mount disappeared $copy_phase. Reattaching."
+    rm -rf "$bundle_copy"
   done
 
-  # System services can still hold the image briefly after the bridge exits.
+  # System services can still hold the image briefly after the copy.
   for attempt in {1..5}; do
     mount_is_gone && break
     detach_status=0
@@ -188,6 +181,15 @@ fi
     (( detach_status == 16 && attempt < 5 )) || exit "$detach_status"
     sleep 1
   done
+
+  # Once detached, both checks can report a failure without a mount retry masking it.
+  mcp_checks=()
+  if (( fresh_agents )); then mcp_checks+=(--fresh); fi
+  if (( notarize )); then
+    xcrun stapler validate "$bundle_copy"
+    mcp_checks+=(--require-developer-id)
+  fi
+  "$venv/bin/python" scripts/agent-gates/host-standins/check-bundle.py "$bundle_copy" "${mcp_checks[@]}"
 )
 
 rm -rf "$stage"

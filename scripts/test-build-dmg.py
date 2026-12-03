@@ -3,11 +3,44 @@
 
 import os
 from pathlib import Path
+import plistlib
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
 import unittest
+
+
+STAPLE_ATTR = "com.argent.tests.staple"
+SUCCESS = "attach copy detach validate check"
+
+
+def make_bundle(app, sign):
+    binary = app / "Contents/MacOS/Argent"
+    binary.parent.mkdir(parents=True)
+    (app / "Contents/Info.plist").write_bytes(plistlib.dumps({
+        "CFBundleIdentifier": "camera.argent.tests.dmg",
+        "CFBundleExecutable": "Argent",
+    }))
+    if sign:
+        shutil.copyfile("/usr/bin/true", binary)
+        binary.chmod(0o755)
+        (app / "Contents/Bridge").symlink_to("MacOS/Argent")
+        subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", app], check=True)
+    else:
+        binary.write_bytes(b"fixture bridge")
+    subprocess.run(["/usr/bin/xattr", "-w", STAPLE_ATTR, "fixture ticket", app], check=True)
+
+
+def bundle_files(app):
+    files = {}
+    for entry in app.rglob("*"):
+        if entry.is_symlink():
+            files[entry.relative_to(app)] = os.readlink(entry)
+        elif entry.is_file():
+            files[entry.relative_to(app)] = (stat.S_IMODE(entry.stat().st_mode), entry.read_bytes())
+    return files
 
 
 def fake_tool(tool, args):
@@ -23,6 +56,9 @@ def fake_tool(tool, args):
         shutil.rmtree(mount / "Argent.app")
         (mount / ".mounted").unlink()
 
+    def is_mounted(mount):
+        return (mount / ".mounted").exists()
+
     if tool == "hdiutil":
         action, *options = args
         if action == "verify":
@@ -34,8 +70,9 @@ def fake_tool(tool, args):
                 return 9
             mount = Path(options[options.index("-mountpoint") + 1])
             assert "-readonly" in options and mount.is_relative_to(root / "tmp")
-            assert not (mount / ".mounted").exists(), "already mounted"
-            (mount / "Argent.app").mkdir()
+            assert not is_mounted(mount), "already mounted"
+            make_bundle(mount / "Argent.app", sign=case == "healthy")
+            (root / "source-mount").write_text(str(mount))
             (mount / ".mounted").touch()
             if case == "always-lost" or (first and case == "before-validate"):
                 lose_mount(mount)
@@ -45,7 +82,7 @@ def fake_tool(tool, args):
         mount = Path(options[-1])
         forced = "-force" in options
         record("force-detach" if forced else "detach")
-        if not (mount / ".mounted").exists():
+        if not is_mounted(mount):
             return 1
         if case == "busy-detach" and not forced:
             return 16
@@ -60,7 +97,32 @@ def fake_tool(tool, args):
         path = Path(args[-1])
         if not path.is_dir():
             return 1
-        print(2 if (path / ".mounted").exists() else 1)
+        if case == "before-detach" and is_mounted(path) and "copy" in journal.read_text().splitlines():
+            copy_observed = root / "copy-observed"
+            if copy_observed.exists():
+                lose_mount(path)
+            copy_observed.touch()
+        print(2 if is_mounted(path) else 1)
+        return 0
+    if tool == "ditto":
+        assert args[:-2] == ["--rsrc", "--extattr", "--acl"], args
+        source, copy = map(Path, args[-2:])
+        assert is_mounted(source.parent), "the copy source must be the mounted app"
+        assert copy.is_relative_to(root / "tmp") and not copy.is_relative_to(source.parent)
+        assert not copy.exists(), "a retry must discard the previous copy"
+        record("copy")
+        first = journal.read_text().splitlines().count("attach") == 1
+        if case == "copy-fails-intact":
+            return 6
+        if first and case == "copy-fails-after-loss":
+            copy.mkdir()
+            (copy / "partial").touch()
+            lose_mount(source.parent)
+            return 6
+        subprocess.run(["/usr/bin/ditto", *args], check=True)
+        assert is_mounted(source.parent) and bundle_files(source) == bundle_files(copy)
+        if first and case == "copy-succeeds-after-loss":
+            lose_mount(source.parent)
         return 0
     if tool == "python":
         assert args[0] == "scripts/agent-gates/host-standins/check-bundle.py", args
@@ -75,22 +137,38 @@ def fake_tool(tool, args):
             assert args[1:] == ["--fresh", "--require-developer-id"], args
         record("validate" if validate else "check")
         mount = app.parent
-        assert mount.is_relative_to(root / "tmp"), "read a bundle outside the mounted image"
+        assert mount.is_relative_to(root / "tmp"), "read a bundle outside the private verification directory"
         if not app.is_dir():
             return 1
+        source_mount = Path((root / "source-mount").read_text())
         first = journal.read_text().splitlines().count("attach") == 1
-        if first and validate and case in {"between-checks", "during-validate"}:
-            lose_mount(mount)
-            return int(case == "during-validate")
-        if first and not validate and case in {"during-check", "before-detach"}:
-            lose_mount(mount)
-            return int(case == "during-check")
+        if first and is_mounted(source_mount):
+            if validate and case in {"between-checks", "during-validate"}:
+                lose_mount(source_mount)
+                return int(case == "during-validate")
+            if not validate and case in {"during-check", "before-detach"}:
+                lose_mount(source_mount)
+                return int(case == "during-check")
+        if first and not validate and case in {"failure-then-loss", "success-then-loss"}:
+            failed = case == "failure-then-loss"
+            if failed:
+                print("fake failure: server/discover timed out", file=sys.stderr)
+            record("bridge-timed-out" if failed else "bridge-answered")
+            if is_mounted(source_mount):
+                lose_mount(source_mount)
+                record("external-detach")
+            return 7 if failed else 0
         if case == "intact-bad-staple" and validate:
             print("fake failure: invalid staple", file=sys.stderr)
             return 8
         if case == "intact-check-failure" and not validate:
             print("fake failure: No such file or directory", file=sys.stderr)
             return 7
+        if validate:
+            ticket = subprocess.check_output(["/usr/bin/xattr", "-p", STAPLE_ATTR, app], text=True)
+            assert ticket.strip() == "fixture ticket"
+        elif case == "healthy":
+            subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", app], check=True)
         return 0
     if tool == "codesign" and args[:1] == ["-dvv"]:
         print("Authority=Developer ID Application: Fake\nTimestamp=fake", file=sys.stderr)
@@ -106,7 +184,7 @@ def fake_tool(tool, args):
 
 
 class DiskImageCheck(unittest.TestCase):
-    def run_case(self, case, status, events, message="", detach=None):
+    def run_case(self, case, status, events, message=""):
         with tempfile.TemporaryDirectory(prefix="argent-dmg-test-") as directory:
             root = Path(directory).resolve()
             for folder in ("bin", "tmp", "scripts/dmg", "build/Argent.app", "build/dmg/.venv/bin"):
@@ -121,7 +199,7 @@ class DiskImageCheck(unittest.TestCase):
             (venv / ".lock").write_bytes(subprocess.check_output(["shasum", "-a", "256", lock], cwd=root))
 
             tools = Path(__file__).resolve()
-            for tool in ("hdiutil", "stat", "mktemp", "xcrun", "check-bundle.py",
+            for tool in ("hdiutil", "stat", "mktemp", "ditto", "xcrun", "check-bundle.py",
                          "codesign", "spctl", "xattr", "sleep", "plutil"):
                 (root / "bin" / tool).symlink_to(tools)
             for tool in ("sign-identity.sh", "sign-app.sh", "notarize.sh"):
@@ -136,43 +214,51 @@ class DiskImageCheck(unittest.TestCase):
                 "PATH": f"{root / 'bin'}:{os.environ['PATH']}",
             }
             result = subprocess.run(["/bin/zsh", subject, "--skip-build", "--notarize", "--fresh-agents"],
-                                    env=env, text=True, capture_output=True, timeout=15)
+                                    env=env, text=True, capture_output=True, timeout=30)
             observed = journal.read_text().splitlines()
             leftover = list((root / "tmp").iterdir())
             evidence = f"{case}: exit={result.returncode} events={observed} leftover={leftover}\n{result.stderr}"
             self.assertEqual(result.returncode, status, evidence)
-            self.assertEqual([event for event in observed if "detach" not in event], events.split(), evidence)
-            if detach is not None:
-                self.assertEqual([event for event in observed if "detach" in event], detach.split(), evidence)
+            self.assertEqual(observed, events.split(), evidence)
             self.assertFalse(leftover, evidence)
             self.assertIn(message, result.stderr, evidence)
             print(evidence.rstrip(), flush=True)
 
     def test_mount_losses(self):
-        for case, events, phase in (
-            ("before-validate", "attach attach validate check", "before staple validation"),
-            ("between-checks", "attach validate attach validate check", "before the MCP bundle check"),
-            ("during-validate", "attach validate attach validate check", "during staple validation"),
-            ("during-check", "attach validate check attach validate check", "during the MCP bundle check"),
-        ):
+        self.run_case("before-validate", 0, f"attach {SUCCESS}", "Mount disappeared before copying")
+        for case in ("copy-fails-after-loss", "copy-succeeds-after-loss"):
             with self.subTest(case=case):
-                self.run_case(case, 0, events, f"Mount disappeared {phase}", "detach")
+                self.run_case(case, 0, f"attach copy {SUCCESS}", "Mount disappeared while copying")
+        for case in ("between-checks", "during-validate", "during-check"):
+            with self.subTest(case=case):
+                self.run_case(case, 0, SUCCESS)
 
     def test_detach(self):
-        for case, detach in (("healthy", None), ("before-detach", ""), ("during-detach", "detach")):
-            with self.subTest(case=case):
-                self.run_case(case, 0, "attach validate check", detach=detach)
-        self.run_case("busy-detach", 16, "attach validate check", detach="detach " * 5 + "force-detach")
-
-    def test_failures(self):
-        for case, status, events, message, detach in (
-            ("intact-check-failure", 7, "attach validate check", "No such file or directory", None),
-            ("intact-bad-staple", 8, "attach validate", "invalid staple", None),
-            ("attach-fails", 9, "attach", "", None),
-            ("always-lost", 1, "attach attach attach", "3 mount attempts", ""),
+        for case, status, events in (
+            ("healthy", 0, SUCCESS),
+            ("before-detach", 0, "attach copy validate check"),
+            ("during-detach", 0, SUCCESS),
+            ("busy-detach", 16, "attach copy " + "detach " * 5 + "force-detach"),
         ):
             with self.subTest(case=case):
-                self.run_case(case, status, events, message, detach)
+                self.run_case(case, status, events)
+
+    def test_verifier_sequences(self):
+        with self.subTest(case="failure-then-loss"):
+            self.run_case("failure-then-loss", 7, f"{SUCCESS} bridge-timed-out", "server/discover timed out")
+        with self.subTest(case="success-then-loss"):
+            self.run_case("success-then-loss", 0, f"{SUCCESS} bridge-answered")
+
+    def test_failures(self):
+        for case, status, events, message in (
+            ("intact-check-failure", 7, SUCCESS, "No such file or directory"),
+            ("intact-bad-staple", 8, "attach copy detach validate", "invalid staple"),
+            ("copy-fails-intact", 6, "attach copy force-detach", ""),
+            ("attach-fails", 9, "attach", ""),
+            ("always-lost", 1, "attach attach attach", "3 mount attempts"),
+        ):
+            with self.subTest(case=case):
+                self.run_case(case, status, events, message)
 
 
 if __name__ == "__main__":
