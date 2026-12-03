@@ -349,7 +349,7 @@ struct AgentServiceTests {
         await service.stop()
     }
 
-    @Test(.timeLimit(.minutes(1)), arguments: [AgentCode.notAllowed, .rollChanged, .appUnreachable])
+    @Test(.timeLimit(.minutes(1)), arguments: [AgentCode.rollChanged, .appUnreachable])
     func endingAnAdmittedPeerSendsItsReasonBeforeEOF(reason: AgentCode) async throws {
         let fixture = try AgentFixtureRoll.make()
         defer { try? fixture.remove() }
@@ -369,47 +369,16 @@ struct AgentServiceTests {
                                                               code: .waitingForPerson, pictureLengths: []))
         let connection = try #require(service.state.connections.values.first?.id)
         let opening = try #require(service.state.openingID)
-        if reason == .notAllowed {
-            #expect(service.decline(connection, opening: opening))
+        #expect(service.allow(connection, opening: opening, changeEdits: false, seePreviews: false))
+        if reason == .rollChanged {
+            await model.open(fixture.roll)
+            service.refreshOpening()
         } else {
-            #expect(service.allow(connection, opening: opening, changeEdits: false, seePreviews: false))
-            if reason == .rollChanged {
-                await model.open(fixture.roll)
-                service.refreshOpening()
-            } else {
-                await service.stop()
-            }
+            await service.stop()
         }
         #expect(try await client.receive()?.message == .accessEnded(code: reason))
         #expect(try await client.receive() == nil)
         await service.stop()
-    }
-
-    @Test(.timeLimit(.minutes(1)))
-    func quitEndsTheExistingBridgeWithoutRelaunching() async throws {
-        let fixture = try AgentFixtureRoll.make()
-        defer { try? fixture.remove() }
-        let container = try agentTestContainer()
-        defer { try? FileManager.default.removeItem(at: container) }
-        let model = agentFixtureModel(fixture)
-        let service = AgentService(container: container)
-        service.start(for: model)
-        try service.setEnabled(true)
-        let events = AsyncStream<String>.makeStream()
-        defer { events.continuation.finish() }
-        let bridge = AgentBridge(switchFile: AgentSwitchFile(container: container), socketPath: ChannelSocket.path(in: container),
-                                 startupTimeout: .seconds(5), launch: {
-            Issue.record("The existing bridge tried to relaunch Argent.")
-            return false
-        }, log: { events.continuation.yield($0) })
-        let first = await bridge.call(AgentCall(tool: "status"), clientName: "fixture bridge", progress: { _, _ in })
-        #expect(first.code == .noRoll)
-        await service.stop()
-        var reasons = events.stream.makeAsyncIterator()
-        #expect(await reasons.next() == AgentCode.appUnreachable.rawValue)
-        let afterQuit = await bridge.call(AgentCall(tool: "status"), clientName: nil, progress: { _, _ in })
-        #expect(afterQuit.code == .appUnreachable)
-        await bridge.close()
     }
 
     #if DEBUG

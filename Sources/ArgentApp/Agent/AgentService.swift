@@ -97,9 +97,7 @@ final class AgentService {
     @discardableResult
     func decline(_ connection: UUID, opening: UUID) -> Bool {
         refreshOpening()
-        guard state.decline(connection, opening: opening) else { return false }
-        endPeer(connection, because: .notAllowed)
-        return true
+        return state.decline(connection, opening: opening)
     }
 
     func disconnect(_ connection: UUID, because reason: AgentCode = .notAllowed) {
