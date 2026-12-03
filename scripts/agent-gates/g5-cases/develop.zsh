@@ -9,9 +9,10 @@ import plistlib
 import re
 import runpy
 import subprocess
+import sys
 import time
 
-parser = argparse.ArgumentParser(description="Measure three paired JPEG develops on isolated lanes with the same fixture roll.")
+parser = argparse.ArgumentParser(description="Measure alternating paired JPEG develops on isolated lanes with the same fixture roll.")
 parser.add_argument("gates", type=Path)
 parser.add_argument("evidence", type=Path)
 parser.add_argument("--drive", required=True, type=Path)
@@ -21,6 +22,8 @@ parser.add_argument("--head-output", required=True, type=Path)
 parser.add_argument("--baseline-output", required=True, type=Path)
 args, _ = parser.parse_known_args()
 args.evidence.mkdir(parents=True, exist_ok=True)
+sys.path.insert(0, str(args.gates))
+import timing_scores as timing
 
 wire = runpy.run_path(str(args.gates / "g6-cases" / "wire-gates.py"))
 Bridge, tool_reply, era = wire["Bridge"], wire["tool_reply"], wire["MODERN"]
@@ -120,7 +123,35 @@ baseline_root = args.baseline_output.resolve()
 need(head.identifier != baseline.identifier and head_root != baseline_root,
      "Give head and baseline distinct lanes and output roots.")
 
-pairs = []
+
+def measure_baseline(index):
+    baseline_folder = baseline_root / f"develop-{index}"
+    need(not baseline_folder.exists(), "Use a fresh baseline output folder for each develop.")
+    baseline.activate()
+    return measure(baseline, baseline_folder)
+
+
+def measure_head(bridge, index):
+    head_parent = head_root / f"develop-{index}"
+    need(not head_parent.exists(), "Use a fresh head output folder for each develop.")
+    head.activate()
+    head_parent.mkdir(parents=True)
+    head.command(f"develop-page folder {head_parent}")
+    page = json.loads(head.command("develop-page state"))
+    head_folder = Path(page["folder"]).resolve()
+    need(head_folder == head_parent or head_folder.is_relative_to(head_parent),
+         "The head lane chose a destination outside the fixture output folder.")
+    fields, _, code = tool_reply(bridge.call("develop", {"target": {"scope": "shown"}}), era)
+    need(code is None and fields["state"] == "asked", "The bridge did not ask for a develop.")
+    need(not any(head_folder.glob("*.jpg")), "A JPEG appeared before approval.")
+    job_id = fields["job_id"]
+    peak, rate, names = measure(head, head_folder, job_id)
+    result, _, code = tool_reply(bridge.call("develop_status", {"job_id": job_id}), era)
+    return peak, rate, names, result, code
+
+
+base_peaks, head_peaks = [], []
+base_rates, head_rates = [], []
 with baseline.listen(), head.listen(), Bridge(head.binary, era, args.evidence, "develop") as bridge:
     bridge.initialize()
     _, _, code = tool_reply(bridge.call("status"), era)
@@ -128,37 +159,24 @@ with baseline.listen(), head.listen(), Bridge(head.binary, era, args.evidence, "
     need(head.command("agent allow edits", kind="agent") == "allowed", "Grant Change edits in the head lane.")
     baseline.command("develop-page show")
     head.command("develop-page show")
-    for index in range(1, 4):
-        baseline_folder = baseline_root / f"develop-{index}"
-        need(not baseline_folder.exists(), "Use a fresh baseline output folder for each develop.")
-        baseline.activate()
-        base_peak, base_rate, base_names = measure(baseline, baseline_folder)
-
-        head_parent = head_root / f"develop-{index}"
-        need(not head_parent.exists(), "Use a fresh head output folder for each develop.")
-        head.activate()
-        head_parent.mkdir(parents=True)
-        head.command(f"develop-page folder {head_parent}")
-        page = json.loads(head.command("develop-page state"))
-        head_folder = Path(page["folder"]).resolve()
-        need(head_folder == head_parent or head_folder.is_relative_to(head_parent),
-             "The head lane chose a destination outside the fixture output folder.")
-        fields, _, code = tool_reply(bridge.call("develop", {"target": {"scope": "shown"}}), era)
-        need(code is None and fields["state"] == "asked", "The bridge did not ask for a develop.")
-        need(not any(head_folder.glob("*.jpg")), "A JPEG appeared before approval.")
-        job_id = fields["job_id"]
-        head_peak, head_rate, head_names = measure(head, head_folder, job_id)
-
-        result, _, code = tool_reply(bridge.call("develop_status", {"job_id": job_id}), era)
+    for index in range(1, timing.AGENT_DEVELOP_PAIRS + 1):
+        order = timing.arm_order(index)
+        for arm in order:
+            if arm == "baseline":
+                base_peak, base_rate, base_names = measure_baseline(index)
+            else:
+                head_peak, head_rate, head_names, result, code = measure_head(bridge, index)
         need(code is None and result["state"] == "done" and result["completed"] == result["total"] == len(base_names)
              and {row["file_name"] for row in result["outcomes"] if row["state"] == "written"} == head_names == base_names,
              "Both lanes must write the same frame names and the job must report them.")
         print(f"pair {index}: {len(base_names)} JPEGs, peak {base_peak} -> {head_peak} MiB, "
-              f"rate {base_rate:.3f} -> {head_rate:.3f} frames/s", flush=True)
-        pairs.append((base_peak, head_peak, base_rate, head_rate))
+              f"rate {base_rate:.3f} -> {head_rate:.3f} frames/s, {order[0]} first", flush=True)
+        base_peaks.append(base_peak)
+        head_peaks.append(head_peak)
+        base_rates.append(base_rate)
+        head_rates.append(head_rate)
 
-need(all(head_peak <= min(2000, base_peak * 1.05) for base_peak, head_peak, _, _ in pairs),
-     "A job exceeded the 5 percent or 2,000 MiB peak limit.")
-need(all(head_rate >= base_rate * 0.95 for _, _, base_rate, head_rate in pairs),
-     "A job's frame rate fell by more than 5 percent.")
+failures = timing.report("develop peak (MiB)", base_peaks, head_peaks, timing.peak_clauses(base_peaks, head_peaks))
+failures += timing.report("develop rate (frames/s)", base_rates, head_rates, timing.rate_clauses(base_rates, head_rates))
+need(not failures, "Failed timing clauses: " + ", ".join(failures))
 PY
