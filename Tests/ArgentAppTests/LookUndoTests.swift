@@ -472,6 +472,106 @@ import Testing
         }
     }
 
+    @Test(arguments: [false, true])
+    func earlyFrameHalationMergesWithVerifiedJournalOverrides(undoBeforeRestore: Bool) async throws {
+        try await AutoDecisionStateTests.withRoll { fixture in
+            let verified = FrameControls(labBalance: .cool, halation: 125)
+            let frames = try await seedFrameJournals(fixture, own: verified)
+            let editedURL = try #require(frames.first?.url)
+            let untouchedURL = try #require(frames.dropFirst().first?.url)
+            let editedSidecar = RecipeStore.besideRaw(editedURL)
+            try FileManager.default.removeItem(at: editedSidecar)
+            let untouchedSidecar = RecipeStore.besideRaw(untouchedURL)
+            var stale = try Recipe.decodeStrict(Data(contentsOf: untouchedSidecar))
+            stale.frame = FrameControls(labBalance: .warm)
+            stale.editRevision = try #require(stale.editRevision) - 1
+            try stale.encoded().write(to: untouchedSidecar, options: .atomic)
+
+            let model = fixture.model(), gate = MeasurementGate()
+            await startLookRestore(fixture, in: model, through: gate)
+            defer { AutoDecisionStateTests.close(model, gate) }
+            let restore = try #require(model.manualRestoreTask)
+            let frame = try #require(model.roll?.frames.first { $0.url == editedURL })
+            let other = try #require(model.roll?.frames.first { $0.url == untouchedURL })
+            try #require(model.isRestoringManual && model.frameControls(frame).isEmpty)
+            try #require(model.frameControls(other).labBalance != .cool)
+            model.setRollLabBalance(.warm)
+            let undo = UndoManager()
+            model.manualUndoManager = undo
+            let newHalation = model.output.halation == 147 ? 148 : 147
+            model.beginHalationAdjusting(for: frame)
+            model.moveHalation(newHalation, for: frame)
+            model.endHalationAdjusting()
+            #expect(model.isRestoringManual && model.frameControls(frame).halation == newHalation && undo.undoCount == 1)
+            if undoBeforeRestore { undo.undo() }
+
+            await restore.value
+            var edited = verified
+            edited.halation = newHalation
+            if !undoBeforeRestore {
+                #expect(model.frameControls(frame) == edited)
+                undo.undo()
+            }
+            #expect(model.frameControls(frame) == verified)
+            #expect(model.frameControls(other) == verified)
+            #expect(undo.canRedo)
+            undo.redo()
+            #expect(model.frameControls(frame) == edited)
+            try await model.flushManualSaves()
+            #expect(try await RecipeWriter.shared.load(for: frame, library: fixture.library)?.frame == edited)
+            #expect(try await RecipeWriter.shared.load(for: other, library: fixture.library)?.frame == verified)
+        }
+    }
+
+    @Test func switchingRollsSavesAFrameOnlyChangeMadeDuringRestore() async throws {
+        try await AutoDecisionStateTests.withRoll { fixture in
+            let verified = FrameControls(labBalance: .cool, halation: 125)
+            let frames = try await seedFrameJournals(fixture, own: verified)
+            let original = try #require(frames.first)
+            let other = fixture.folder.appendingPathComponent("Other roll", isDirectory: true)
+            try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+            try writeSequenceHeader(other.appendingPathComponent("OTHER.ARW"), captured: "2026:10:22 09:30:00",
+                                    tail: Data(UUID().uuidString.utf8))
+
+            let model = fixture.model(), gate = MeasurementGate()
+            await startLookRestore(fixture, in: model, through: gate)
+            defer { AutoDecisionStateTests.close(model, gate) }
+            let frame = try #require(model.roll?.frames.first { $0.url == original.url })
+            try #require(model.isRestoringManual)
+            let newHalation = model.output.halation == 147 ? 148 : 147
+            model.setHalation(newHalation, for: frame)
+            #expect(model.isRestoringManual && model.frameControls(frame).halation == newHalation)
+            await model.open(other)
+            #expect(model.roll?.folder.canonicalPath == other.canonicalPath)
+            await model.manualRestoreTask?.value
+            var expected = verified
+            expected.halation = newHalation
+            #expect(try await RecipeWriter.shared.load(for: frame, library: fixture.library)?.frame == expected)
+
+            let reopened = fixture.model(), next = MeasurementGate()
+            try await AutoDecisionStateTests.open(fixture, in: reopened, through: next)
+            defer { AutoDecisionStateTests.close(reopened, next) }
+            let reopenedFrame = try #require(reopened.roll?.frames.first { $0.url == original.url })
+            #expect(reopened.frameControls(reopenedFrame) == expected)
+        }
+    }
+
+    private func seedFrameJournals(_ fixture: AutoDecisionStateTests.Fixture, own: FrameControls) async throws -> [Frame] {
+        let model = fixture.model(), gate = MeasurementGate()
+        try await AutoDecisionStateTests.open(fixture, in: model, through: gate)
+        defer { AutoDecisionStateTests.close(model, gate) }
+        let frames = try #require(model.roll?.frames)
+        let stock = try #require(model.currentStock)
+        for frame in frames.prefix(2) {
+            var recipe = Recipe(frame: frame, byteCount: RecipeStore.byteCount(of: frame.url),
+                                stock: stock, stockDigest: stock.digest, roll: RollControls(),
+                                own: own, editRevision: model.editRevision + 10)
+            recipe.raw.sha256 = try SourceDigests.read(frame.url).sha256
+            _ = try await RecipeWriter.shared.commit(recipe: recipe, for: frame, library: fixture.library)
+        }
+        return frames
+    }
+
     private func seedOlderLookAndNewerRecipe(_ fixture: AutoDecisionStateTests.Fixture) async throws -> Frame {
         try AutoDecisionStateTests.writeToyStock("alternate", in: fixture.stocks)
         let model = fixture.model(), gate = MeasurementGate()

@@ -39,6 +39,55 @@ struct RollLook: Codable, Equatable, Sendable {
     }
 }
 
+struct FrameLookFields: OptionSet, Sendable {
+    let rawValue: UInt8
+    static let stock = Self(rawValue: 1 << 0)
+    static let ratedAt = Self(rawValue: 1 << 1)
+    static let labBalance = Self(rawValue: 1 << 2)
+    static let grain = Self(rawValue: 1 << 3)
+    static let halation = Self(rawValue: 1 << 4)
+    static let monochromeFilter = Self(rawValue: 1 << 5)
+    static let paperGrade = Self(rawValue: 1 << 6)
+
+    static func forField(_ field: PartialKeyPath<FrameControls>) -> Self {
+        switch field {
+        case \FrameControls.stock: .stock
+        case \FrameControls.ratedAt: .ratedAt
+        case \FrameControls.labBalance: .labBalance
+        case \FrameControls.grain: .grain
+        case \FrameControls.halation: .halation
+        case \FrameControls.monochromeFilter: .monochromeFilter
+        case \FrameControls.paperGrade: .paperGrade
+        case \FrameControls.self: [.stock, .ratedAt, .labBalance, .grain, .halation, .monochromeFilter, .paperGrade]
+        default: []
+        }
+    }
+}
+
+extension FrameControls {
+    mutating func take(_ fields: FrameLookFields, from own: Self) {
+        if fields.contains(.stock) { stock = own.stock }
+        if fields.contains(.ratedAt) { ratedAt = own.ratedAt }
+        if fields.contains(.labBalance) { labBalance = own.labBalance }
+        if fields.contains(.grain) { grain = own.grain }
+        if fields.contains(.halation) { halation = own.halation }
+        if fields.contains(.monochromeFilter) { monochromeFilter = own.monochromeFilter }
+        if fields.contains(.paperGrade) { paperGrade = own.paperGrade }
+    }
+}
+
+/// An early Undo step shares the verified starting values once the journal has been read.
+@MainActor final class RestoringFrameLook {
+    var edited: FrameLookFields = []
+    var verified: FrameControls?
+
+    func record(_ fields: FrameLookFields) -> FrameLookFields {
+        let first = fields.subtracting(edited)
+        edited.formUnion(fields)
+        return first
+    }
+}
+
 struct SavedRollLook: Codable, Sendable {
     let look: RollLook
     let editRevision: UInt64
@@ -187,16 +236,24 @@ extension RollModel {
         var own = frameControls(frame)
         let before = own[keyPath: field]
         guard before != value else { return false }
+        let opening = frameLookBeingRestored(url)
+        let openingFields = opening?.record(.forField(field)) ?? []
         own[keyPath: field] = value
         setRestoredFrameControls(own, url: url)
-        registerLookUndo(actionName, before: before, after: value) { model, value in
+        registerLookUndo(actionName, before: (value: before, undo: true), after: (value: value, undo: false)) { model, entry in
             guard model.manualGeneration == generation, model.frameMove == nil, !model.isScanning,
                   let frame = model.roll?.frames.first(where: { $0.url == url }) else { return false }
             if model.halationAdjusting == .frame(url), field == \FrameControls.halation || field == \FrameControls.self {
                 model.suspendHalationAdjusting(writing: false)
             }
             var own = model.frameControls(frame)
-            own[keyPath: field] = value
+            own[keyPath: field] = entry.value
+            if entry.undo {
+                if let verified = opening?.verified { own.take(openingFields, from: verified) }
+                opening?.edited.subtract(openingFields)
+            } else {
+                opening?.edited.formUnion(openingFields)
+            }
             model.setRestoredFrameControls(own, url: url)
             return true
         }

@@ -580,8 +580,8 @@ extension RollModel {
         manualErrors[url] = nil
     }
 
-    func saveManualChoices() {
-        guard !isScanning, manualRestoreTask == nil, let roll else { return }
+    func saveManualChoices(finishingRestore: Bool = false) {
+        guard (!isScanning || finishingRestore), manualRestoreTask == nil, let roll else { return }
         // Save roll choices through frames that already need a recipe. A first save on an
         // untouched copy of a missing raw can overwrite the missing raw's journal.
         for frame in roll.frames where savesWithChoices(frame.url) { saveManualFrame(frame) }
@@ -822,18 +822,13 @@ extension RollModel {
             // The protected journal carries the latest roll choices even if a v1 binary
             // replaced its ordinary sidecars. Do not replace choices after an intervening edit.
             let latest = RestoredRoll(frames: roll.frames, checked: restored)
+            isApplyingRestoredChoices = true
             if !manualChoicesChangedDuringRestore {
-                isApplyingRestoredChoices = true
                 applyRestoredRollStock(latest)
                 if let controls = latest.controls { self.controls = controls }
-                for (frame, recipe) in zip(roll.frames, restored) where recipe != nil {
-                    // A local journal save can clear the overrides inferred from a stale incoming sidecar.
-                    let own = latest.overrides[frame.url] ?? FrameControls()
-                    guard own != (overrides[frame.url] ?? FrameControls()) else { continue }
-                    setRestoredFrameControls(own, url: frame.url)
-                }
-                isApplyingRestoredChoices = false
             }
+            restoreFrameLooks(for: roll.frames, checked: restored)
+            isApplyingRestoredChoices = false
             // On a locked card only the journal records a develop, so the sidecars the roll opened
             // with gave neither the folder it developed to nor the measurements it printed from.
             // The recipes' measurement of a frame's raw as it is now is its measurement, in place of
@@ -849,7 +844,8 @@ extension RollModel {
             }
             manualRestoreTask = nil
             isRestoringManual = false
-            if manualChoicesChangedDuringRestore { saveManualChoices() }
+            // A switch can already be scanning the next roll while it waits for this save.
+            if manualChoicesChangedDuringRestore { saveManualChoices(finishingRestore: true) }
             // The roll's choices are restored: its decision can be taken once every frame is measured.
             balanceIfReady()
         }

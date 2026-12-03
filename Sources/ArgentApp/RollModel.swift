@@ -212,6 +212,7 @@ final class RollModel {
         let sources: [URL: SourceStamp]
         let generation: UUID
         var edited: RollLook.Fields = []
+        var frames: [URL: RestoringFrameLook] = [:]
     }
     @ObservationIgnored private var openingRollLook: OpeningRollLook?
     @ObservationIgnored private(set) var rollLookUndoBase: RollLook?
@@ -799,6 +800,32 @@ final class RollModel {
         return fields.subtracting(edited)
     }
 
+    func frameLookBeingRestored(_ url: URL) -> RestoringFrameLook? {
+        guard isRestoringManual, openingRollLook != nil else { return nil }
+        if let look = openingRollLook?.frames[url] { return look }
+        let look = RestoringFrameLook()
+        openingRollLook?.frames[url] = look
+        return look
+    }
+
+    func restoreFrameLooks(for frames: [Frame], checked: [RecipeStore.Checked?]) {
+        let sources = openingRollLook?.sources ?? [:]
+        let recipes = zip(frames, checked).map { frame, checked in
+            checked?.recipe ?? verifiedOpeningRecipe(for: frame, sources: sources)
+        }
+        let verified = RestoredRoll(frames: frames, recipes: recipes)
+        var merged = overrides
+        for (frame, recipe) in zip(frames, recipes) where recipe != nil {
+            var own = verified.overrides[frame.url] ?? FrameControls()
+            if let edit = openingRollLook?.frames[frame.url] {
+                edit.verified = own
+                own.take(edit.edited, from: frameControls(frame))
+            }
+            merged[frame.url] = own.isEmpty ? nil : own
+        }
+        if merged != overrides { overrides = merged }
+    }
+
     private func finishRollLookRestore() {
         guard let opening = openingRollLook else { return }
         openingRollLook = nil
@@ -820,18 +847,20 @@ final class RollModel {
 
     private func restoredRollLook(during opening: OpeningRollLook) -> SavedRollLook? {
         guard let roll, !manualRecipes.isEmpty else { return nil }
-        let recipes = roll.frames.map { frame -> Recipe? in
-            // A fresh RAW can lack a cached digest. The writer verified its recipe, but a RAW
-            // replaced since the opening scan cannot supply the durable choices.
-            guard let recipe = manualRecipes[frame.url], recipe.raw.sha256 != nil,
-                  let stamp = opening.sources[frame.url], SourceStamp.of(frame.url) == stamp else { return nil }
-            return recipe
-        }
+        let recipes = roll.frames.map { verifiedOpeningRecipe(for: $0, sources: opening.sources) }
         let restored = RestoredRoll(frames: roll.frames, recipes: recipes)
         guard let revision = restored.localChoicesEditRevision, opening.saved.map({ revision > $0.editRevision }) ?? true,
               let stockID = restored.stockID, let controls = restored.controls else { return nil }
         let look = RollLook(stockID: stockID, stockDisplayName: restored.stockDisplayName, controls: controls)
         return SavedRollLook(look: look, editRevision: revision)
+    }
+
+    private func verifiedOpeningRecipe(for frame: Frame, sources: [URL: SourceStamp]) -> Recipe? {
+        // A fresh RAW can lack a cached digest. The writer verified its recipe, but a RAW
+        // replaced since the opening scan cannot supply the durable choices.
+        guard let recipe = manualRecipes[frame.url], recipe.raw.sha256 != nil,
+              let stamp = sources[frame.url], SourceStamp.of(frame.url) == stamp else { return nil }
+        return recipe
     }
 
     private func applyRollStock(_ id: String, displayName: String?) {
