@@ -9,7 +9,7 @@ import ImageIO
 import Testing
 
 @MainActor
-@Suite(.serialized, .timeLimit(.minutes(1)))
+@Suite(.serialized, .timeLimit(.minutes(3)))
 struct AgentRollViewTests {
     @Test func pagesTheRollInCaptureOrderAndKeepsThePersonsView() async throws {
         let fixture = try await Fixture(count: 14)
@@ -392,24 +392,14 @@ struct AgentRollViewTests {
         try #require(try SourceDigests.read(Self.cc0).sha256 == "cbbd0930c7d8706dff84c68a2004454266e6fd0d8354f5f76a106b5d776e0223")
         let fixture = try await Fixture(count: 12, extraStocks: true, raw: Self.cc0)
         defer { fixture.remove() }
-        var coldWork: [OffWindowPreviews.Work] = []
-        let roll = try await fixture.run("view_roll", reuse: true) { films, request in
-            let picture = try await AgentFrameLook.render(films, request)
-            coldWork.append(picture.retained?.work ?? [])
-            return picture
+        let (roll, _) = try await completePictures("tiles", count: 12) {
+            try await fixture.run("view_roll", reuse: true, render: AgentFrameLook.render)
         }
-        var repeatWork: [OffWindowPreviews.Work] = []
         let repeated = try await fixture.run("view_roll", reuse: true) { films, request in
-            let picture = try await AgentFrameLook.render(films, request)
-            repeatWork.append(picture.retained?.work ?? [])
-            return picture
+            Issue.record("The completed roll asked the renderer for another tile")
+            return try await AgentFrameLook.render(films, request)
         }
-        print("Off-window work, cold/repeat: \([coldWork, repeatWork].map { $0.map(\.rawValue) })")
         #expect(repeated.fields == roll.fields && repeated.pictures == roll.pictures)
-        #expect(repeatWork.isEmpty)
-        let tiles = try photoMap(roll, key: "tiles")
-        #expect(tiles.count == 12)
-        #expect(tiles.allSatisfy { $0["picture"] == .string("edited") && $0["measurements"] != .null })
         let sheet = try jpeg(roll)
         #expect(roll.fields["pixel_size"] == AgentFrameLook.size(sheet.width, sheet.height))
 
@@ -419,12 +409,13 @@ struct AgentRollViewTests {
             let choice = try #require(AgentRollView.StockChoice(index: index, in: fixture.model))
             return AgentValue.object(["id": .string(choice.id), "revision": .string(choice.revision)])
         }
-        let comparison = try await fixture.run("compare_frames", [
+        let arguments: AgentObject = [
             "mode": .string("stocks"), "reference": try fixture.reference(frame).value, "stocks": .array(stocks),
-        ], render: AgentFrameLook.render)
-        let panels = try photoMap(comparison, key: "panels")
-        #expect(panels.count == 3)
-        #expect(panels.allSatisfy { $0["picture"] == .string("edited") && $0["pixel_size"] == panels[0]["pixel_size"] })
+        ]
+        let (comparison, panels) = try await completePictures("panels", count: 3) {
+            try await fixture.run("compare_frames", arguments, reuse: true, render: AgentFrameLook.render)
+        }
+        #expect(panels.allSatisfy { $0["pixel_size"] == panels[0]["pixel_size"] })
         #expect(panels[0]["measurements"] != panels[1]["measurements"])
         #expect(panels[1]["measurements"] != panels[2]["measurements"])
         let image = try jpeg(comparison)
@@ -440,6 +431,50 @@ struct AgentRollViewTests {
             #expect(tool.readOnly)
             #expect(AgentCatalogue.rollViewInputError(example.arguments, tool: name) == nil)
             #expect(MCPValidation.validatesToolOutput(example.result, against: tool.outputSchema.json(at: .two)))
+        }
+    }
+
+    private func completePictures(_ key: String, count: Int,
+                                  request: () async throws -> AgentToolResult) async throws -> (AgentToolResult, [AgentObject]) {
+        var previous: [AgentObject] = []
+        var previousPending = count
+        var retriedWithoutProgress = false
+        while true {
+            let result = try await request()
+            let entries = try photoMap(result, key: key)
+            try #require(entries.count == count)
+
+            var pending = 0
+            for entry in entries {
+                if entry["issue"] == .string("not_ready") {
+                    pending += 1
+                    #expect(entry["picture"] == .null && entry["measurements"] == .null)
+                } else {
+                    #expect(entry["picture"] == .string("edited"))
+                    #expect(entry["measurements"] != nil && entry["measurements"] != .null)
+                }
+            }
+            for (old, current) in zip(previous, entries) {
+                #expect(old["id"] == current["id"] && old["reference"] == current["reference"])
+                if old["picture"] == .string("edited") { #expect(old == current) }
+            }
+            try #require(pending < count)
+            try #require(result.fields["pending"] == .integer(Int64(pending)))
+            if pending == 0 {
+                #expect(result.fields["next"] == nil)
+                return (result, entries)
+            }
+
+            let next = try agentTestString(result.fields["next"])
+            try #require(next == "Repeat the same call to fill the remaining pictures.")
+            print("\(key): \(count - pending) ready, \(pending) pending. \(next)")
+            try #require(pending <= previousPending)
+            let madeProgress = pending < previousPending
+            try #require(madeProgress || !retriedWithoutProgress,
+                         "\(key) still has \(pending) pending pictures after two calls without progress")
+            retriedWithoutProgress = !madeProgress
+            previousPending = pending
+            previous = entries
         }
     }
 
