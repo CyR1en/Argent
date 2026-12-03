@@ -153,7 +153,14 @@ struct AgentMaskEdit {
                     try validateTarget(frame, in: model)
                     target = frame
                 }, prepare: captureGeometry,
-                plan: { frame in
+                onRegistered: { step in
+                    guard let frame = target, let kind = placement?.smartKind else { return }
+                    let key = SmartMasks.RunKey(frame: frame.url, mask: id)
+                    AgentUndoHistory.registerDeferredCompletion(for: frame, step: step, in: context) { model, complete in
+                        guard model.mask(key.mask, for: frame)?.pendingSmart.contains(kind) == true else { return }
+                        model.agentMaskJobs.completions[key] = complete
+                    }
+                }, plan: { frame in
                     try plan(for: frame, in: model, extent: extent, record: &record)
                 })
             return try result(from: batch, mask: record)
@@ -279,6 +286,7 @@ struct AgentMaskEdit {
 @MainActor
 final class AgentMaskJobs {
     var placed: Set<UUID> = []
+    var completions: [SmartMasks.RunKey: AgentUndoHistory.DeferredFrameCompletion] = [:]
 }
 
 extension RollModel {

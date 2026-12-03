@@ -17,25 +17,28 @@ extension AgentToolHandler {
                 guard let roll = model.roll else { throw AgentCode.rollChanged }
                 let before = model.rollLook
                 let title = "Agent: Roll Look"
-                let save = try request.write(in: transaction, folder: roll.folder, current: before.controls, actionName: title)
+                var recorded: AgentChange?
+                let save = try request.write(in: transaction, folder: roll.folder, current: before, actionName: title) { capture in
+                    guard let revision = context.state.references.rollLook(in: model).revision else { return }
+                    let look = AgentChange.RollLookChange(folder: roll.folder, before: before,
+                        revisions: .init(before: request.revision, after: revision))
+                    let change = AgentChange(id: UUID(), connectionID: context.connectionID, openingID: context.openingID,
+                                             title: title, frames: [], rollLook: look)
+                    recorded = AgentUndoHistory.registerRollLook(change, capture: capture, in: context)
+                }
                 let (look, lookRevision) = context.state.references.rollLook(in: model)
                 guard let revision = lookRevision else { throw AgentCode.internalError }
                 var fields = request.result(look, revision: revision, monochrome: model.currentStock?.monochrome != nil)
-                let changed = model.rollLook != before
                 if case .saveFailed = save {
                     fields["save"] = .string("save_failed")
                     fields["next"] = AgentResultBuilder.error(.saveFailed).fields["next"]
-                } else if changed {
+                } else if recorded != nil {
                     fields["save"] = .string("saved")
                 }
-                if changed {
-                    let id = UUID()
+                if let recorded {
                     fields["outcome"] = .string("applied")
-                    fields["step_id"] = .string(id.uuidString)
-                    let change = AgentChange.RollLookChange(folder: roll.folder, before: before,
-                        revisions: AgentChange.Revisions(before: request.revision, after: revision))
-                    context.state.changes.append(AgentChange(id: id, connectionID: context.connectionID,
-                        openingID: context.openingID, title: title, frames: [], rollLook: change))
+                    fields["step_id"] = .string(recorded.id.uuidString)
+                    context.state.changes.append(recorded)
                 }
                 return AgentToolResult(fields: fields)
             })
@@ -190,24 +193,40 @@ private struct RollLookRequest {
     }
 
     @MainActor
-    func write(in transaction: AgentEditTransaction, folder: URL, current: RollControls,
-               actionName: String) throws -> RollLookResult {
+    func write(in transaction: AgentEditTransaction, folder: URL, current: RollLook,
+               actionName: String, record: (AgentUndoHistory.LookCapture) -> Void) throws -> RollLookResult {
         guard transaction.idleUndoManager != nil else { throw AgentCode.appBusy }
         let model = transaction.context.model
-        let planned = controls(applyingTo: current)
+        let planned = controls(applyingTo: current.controls)
         try checkStockChange(in: transaction.context, controls: planned)
-        do {
-            let result = try model.setRollLook(for: folder, stockID: stock?.id,
-                controls: planned, actionName: actionName, selecting: [])
-            guard result != .pendingRestore else { throw AgentCode.internalError }
-            return result
-        } catch RollLookError.rollChanged {
-            throw AgentCode.rollChanged
-        } catch RollLookError.stockMissing {
-            throw RollLookRefusal(.stockMissing, field: "stock")
-        } catch {
-            throw AgentCode.internalError
+        func setLook() throws -> RollLookResult {
+            do {
+                let result = try model.setRollLook(for: folder, stockID: stock?.id,
+                    controls: planned, actionName: actionName, selecting: [])
+                guard result != .pendingRestore else { throw AgentCode.internalError }
+                return result
+            } catch RollLookError.rollChanged {
+                throw AgentCode.rollChanged
+            } catch RollLookError.stockMissing {
+                throw RollLookRefusal(.stockMissing, field: "stock")
+            } catch {
+                throw AgentCode.internalError
+            }
         }
+
+        let target = stock.flatMap { requested in model.installedStocks.first { $0.id == requested.id } }
+        let changesStock = target.map { $0.id != current.stockID || $0.displayName != current.stockDisplayName } ?? false
+        guard planned != current.controls || changesStock else { return try setLook() }
+
+        let capture = AgentUndoHistory.captureLook(in: transaction.context)
+        let write = try transaction.withUndoGroup {
+            Result {
+                let result = try setLook()
+                if model.rollLook != current { record(capture) }
+                return result
+            }
+        }
+        return try write.get()
     }
 
     @MainActor

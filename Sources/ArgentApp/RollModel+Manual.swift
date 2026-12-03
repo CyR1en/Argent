@@ -247,13 +247,19 @@ extension RollModel {
     /// An issue with the edit itself, which stops the frame being adjusted and a develop starting. A lost seed is not one: the mask
     /// that names it must stay removable, and it holds up only its own frame's save and develop.
     func adjustmentIssue(for frame: Frame) -> String? {
-        if let error = manualErrors[frame.url] { return error }
+        adjustmentIssue(for: frame, edit: manualEdits[frame.url], issue: manualErrors[frame.url],
+                        stockIndex: stockIndex(for: frame), controls: controls(for: frame), grain: grain(for: frame))
+    }
+
+    func adjustmentIssue(for frame: Frame, edit: ManualEdit?, issue: String?, stockIndex: Int,
+                         controls: RollControls, grain: OutputSettings.Grain) -> String? {
+        if let issue { return issue }
         if let error = manualPreparationErrors[frame.url] { return error }
-        guard let edit = manualEdits[frame.url], let stock = stock(for: frame) else { return nil }
+        guard let edit, let stock = films?.stocks[safe: stockIndex] else { return nil }
         do {
-            _ = try DevelopmentResolver.resolve(stock: stock, stockDigest: stockDigests[stockIndex(for: frame)],
-                controls: controls(for: frame), aim: printAim(for: frame), manual: edit,
-                grain: grain(for: frame).amount, grainSeed: frame.grainSeed, sharpen: true)
+            _ = try DevelopmentResolver.resolve(stock: stock, stockDigest: stockDigests[stockIndex],
+                controls: controls, aim: printAim(for: frame), manual: edit,
+                grain: grain.amount, grainSeed: frame.grainSeed, sharpen: true)
             return nil
         } catch { return error.localizedDescription }
     }

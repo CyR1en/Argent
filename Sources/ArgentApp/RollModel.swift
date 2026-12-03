@@ -873,10 +873,14 @@ final class RollModel {
             missingRollStockID = id
             missingRollStockName = displayName
             isMissingStockNoticeDismissed = false
-            stockIndex = films?.stocks.firstIndex(where: { $0.id == "argent-neutral" })
-                ?? films?.stocks.firstIndex(where: { $0.id == "kodak-portra-400" })
-                ?? 0
+            stockIndex = fallbackRollStockIndex
         }
+    }
+
+    var fallbackRollStockIndex: Int {
+        films?.stocks.firstIndex(where: { $0.id == "argent-neutral" })
+            ?? films?.stocks.firstIndex(where: { $0.id == "kodak-portra-400" })
+            ?? 0
     }
 
     func canChangeRollLook(for folder: URL) -> Bool {

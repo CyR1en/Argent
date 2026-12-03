@@ -230,6 +230,7 @@ extension AgentEditTransaction {
                   prepare: (@MainActor () async throws -> Void)? = nil,
                   requiresRenderableEdit: Bool = true,
                   validateCurrentEdit: (Frame) throws(AgentCode) -> Void = { _ in },
+                  onRegistered: ((AgentUndoHistory.Step) -> Void)? = nil,
                   plan: (Frame) throws -> FrameEditWrite) async throws -> AgentToolResult {
         guard targets.count <= AgentCatalogue.adjustmentBatchLimit else {
             throw AgentFrameEditRefusal(code: .tooLarge, fields: ["field": .string("arguments.references"),
@@ -303,21 +304,31 @@ extension AgentEditTransaction {
                 guard !writes.isEmpty else { return AgentToolResult(fields: ["outcomes": .array(outcomes)]) }
                 let id = UUID(), name = actionName(writes.count)
                 let callbacks = Dictionary(uniqueKeysWithValues: committed.map { ($0.url, saves.callback(for: $0.url)) })
-                let autoPins = model.agentUndoPins(for: writes.map(\.frame))
-                try withUndoGroup {
+                let frames = writes.map(\.frame)
+                let autoPins = model.agentUndoPins(for: frames)
+                let previous = AgentUndoHistory.top(in: model)
+                let change = try withUndoGroup {
                     let states = model.writeFrameEdits(writes, onSave: callbacks)
                     model.registerPasteUndo(states, actionName: name, reveal: false, preserveGestures: true, autoPins: autoPins)
+                    var revisions: [URL: AgentChange.Revisions] = [:]
+                    for (entry, frame) in zip(committed, frames) {
+                        guard let after = context.state.references.reference(for: frame, in: model),
+                              let beforeRevision = targets[entry.index].revision, let afterRevision = after.revision
+                        else { continue }
+                        revisions[entry.url] = .init(before: beforeRevision, after: afterRevision)
+                        outcomes[entry.index] = .object(["reference": after.value, "outcome": .string("applied")])
+                    }
+                    let change = AgentChange(id: id, connectionID: context.connectionID, openingID: context.openingID,
+                                             title: name, frames: frames.map(\.url), revisions: revisions)
+                    let before = AgentUndoValues(paste: states, frames: frames, autoPins: autoPins)
+                    let after = AgentUndoValues(paste: frames.map(model.pasteUndoState), frames: frames,
+                                                autoPins: model.agentUndoPins(for: frames))
+                    let step = AgentUndoHistory.register(change, before: before, after: after, previous: previous, in: context)
+                    onRegistered?(step)
+                    return change
                 }
-                var revisions: [URL: AgentChange.Revisions] = [:]
-                for (entry, write) in zip(committed, writes) {
-                    guard let after = context.state.references.reference(for: write.frame, in: model),
-                          let beforeRevision = targets[entry.index].revision, let afterRevision = after.revision
-                    else { throw AgentCode.internalError }
-                    revisions[entry.url] = .init(before: beforeRevision, after: afterRevision)
-                    outcomes[entry.index] = .object(["reference": after.value, "outcome": .string("applied")])
-                }
-                context.state.changes.append(.init(id: id, connectionID: context.connectionID, openingID: context.openingID,
-                    title: name, frames: writes.map(\.frame.url), revisions: revisions))
+                context.state.changes.append(change)
+                guard change.revisions.count == writes.count else { throw AgentCode.internalError }
                 return AgentToolResult(fields: ["outcomes": .array(outcomes), "step_id": .string(id.uuidString)])
             })
         } catch AgentCode.timedOut {
