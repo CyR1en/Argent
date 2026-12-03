@@ -73,6 +73,7 @@ final class RenderedImageCache: @unchecked Sendable {
     private var images: [RenderedImageKey: Entry] = [:]
     private var requests: [RenderedImageKey.Slot: Request] = [:]
     private var cover: (key: CoverKey, coverage: RegionCoverage)?
+    private var offWindowCover: (key: CoverKey, coverage: RegionCoverage)?
     private var bytes = 0
     private var clock: UInt64 = 0
     private var focusedPrefix: String?
@@ -134,7 +135,7 @@ final class RenderedImageCache: @unchecked Sendable {
         return sum.overflow ? maximumBytes : min(maximumBytes, sum.partialValue)
     }
 
-    var storedBytes: Int { lock.withLock { bytes + coverBytes } }
+    var storedBytes: Int { lock.withLock { bytes + coverBytes + offWindowCoverBytes } }
     var count: Int { lock.withLock { images.count } }
     var metadataCount: Int { lock.withLock { requests.count } }
 
@@ -147,13 +148,25 @@ final class RenderedImageCache: @unchecked Sendable {
     }
 
     func peekCover(_ key: CoverKey) -> RegionCoverage? {
-        lock.withLock { cover?.key == key ? cover?.coverage : nil }
+        lock.withLock {
+            if cover?.key == key { return cover?.coverage }
+            return offWindowCover?.key == key ? offWindowCover?.coverage : nil
+        }
     }
 
     func storeCover(_ coverage: RegionCoverage, for key: CoverKey) {
         lock.withLock {
             guard coverage.values.count <= limit - bytes else { return }
             cover = (key, coverage)
+            trimOffWindowCover()
+        }
+    }
+
+    /// An off-window cover takes only the space left by the window's pictures and cover.
+    func storeOffWindowCover(_ coverage: RegionCoverage, for key: CoverKey) {
+        lock.withLock {
+            guard coverage.values.count <= limit - bytes - coverBytes else { return }
+            offWindowCover = (key, coverage)
         }
     }
 
@@ -254,6 +267,7 @@ final class RenderedImageCache: @unchecked Sendable {
             for request in requests.values { request.operation?.cancel() }
             images.removeAll()
             cover = nil
+            offWindowCover = nil
             requests.removeAll()
             bytes = 0
         }
@@ -263,6 +277,7 @@ final class RenderedImageCache: @unchecked Sendable {
     func remove(where predicate: (RenderedImageKey) -> Bool) {
         lock.withLock {
             cover = nil
+            offWindowCover = nil
             for key in images.keys.filter(predicate) { remove(key) }
             for (slot, request) in requests where predicate(request.key) {
                 request.operation?.cancel()
@@ -288,6 +303,11 @@ final class RenderedImageCache: @unchecked Sendable {
         if let old = images.removeValue(forKey: key) { bytes -= old.bytes }
     }
     private var coverBytes: Int { cover?.coverage.values.count ?? 0 }
+    private var offWindowCoverBytes: Int { offWindowCover?.coverage.values.count ?? 0 }
+
+    private func trimOffWindowCover() {
+        if offWindowCoverBytes > limit - bytes - coverBytes { offWindowCover = nil }
+    }
 
     private func trimImages() {
         if coverBytes > limit - bytes { cover = nil }
@@ -299,6 +319,7 @@ final class RenderedImageCache: @unchecked Sendable {
             }) else { break }
             remove(victim)
         }
+        trimOffWindowCover()
     }
     private func retentionPriority(_ key: RenderedImageKey) -> Int {
         guard isFocused(key) else { return 0 }

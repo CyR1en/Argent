@@ -1674,7 +1674,7 @@ extension FilmPreviews {
                                                  fractions: cover.fractions)
             lock.withLock {
                 if decodeGeneration == plan.generation && learnedTileGeneration == tileGeneration {
-                    renderedImages.storeCover(coverage, for: key)
+                    renderedImages.storeOffWindowCover(coverage, for: key)
                 }
             }
         }

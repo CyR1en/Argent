@@ -172,6 +172,7 @@ struct OffWindowPreviewsTests {
         await #expect(throws: OffWindowPreviews.Failure.developing) { try await films.offWindowPreview(miss) }
         films.isDevelopRunning = false
 
+        let windowBytes = films.renderedCacheBytes
         let work = Mutex(0)
         films.observeWork = { if $0.hasPrefix("off-window "), $0.hasSuffix(" +") { work.withLock { $0 += 1 } } }
         let cover: RegionCoverage
@@ -181,12 +182,20 @@ struct OffWindowPreviewsTests {
             #expect(rendered.image === shown && rendered.work == [.cover])
             #expect(cover.width < rendered.image.width && cover.height < rendered.image.height)
         }
+        #expect(films.renderedCacheBytes == windowBytes + cover.values.count)
+        #expect(films.renderedCacheBytes <= films.renderedCacheLimit)
         #expect(try films.offWindowWork(for: miss).isEmpty)
         do {
             let repeated = try await films.offWindowPreview(miss)
             #expect(repeated.work.isEmpty && repeated.cover?.values == cover.values)
         }
         #expect(work.withLock { $0 } == 1)
+        #expect(try films.offWindowWork(for: hit).isEmpty)
+        films.isDevelopRunning = true
+        let stillKept = try await films.offWindowPreview(hit)
+        #expect(stillKept.work.isEmpty && stillKept.image === shown && stillKept.cover?.values == window.values)
+        films.isDevelopRunning = false
+
         let fromWindow = try #require(await films.regionCoverage(of: mask, version: masks.version, on: fixture.frame,
                                                                  lens: .default, pixels: 144, fractions: cropped))
         #expect(fromWindow.values == cover.values && fromWindow.fractions == cover.fractions)
@@ -196,6 +205,11 @@ struct OffWindowPreviewsTests {
                                        lens: .default, pixels: 144, fractions: full)
         _ = try await fixture.windowFilm(pixels: 160, settings: settings)
         #expect(!films.keepsFrameDecode(fixture.frame, lens: .default, pixels: 144))
+        let cachedCrop = try await films.offWindowPreview(miss)
+        #expect(cachedCrop.work.isEmpty && cachedCrop.cover?.values == cover.values)
+        let anotherCrop = fixture.request(settings: settings, cover: .init(maskID: mask.id,
+            fractions: CGRect(x: 0.1, y: 0.1, width: 0.4, height: 0.4)))
+        #expect(try await films.offWindowPreview(anotherCrop).work.contains(.cover))
         #expect(try films.offWindowWork(for: miss) == [.decode, .cover])
         let replay = try await films.offWindowPreview(miss)
         #expect(replay.image === shown && replay.work == [.decode, .cover])
