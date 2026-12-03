@@ -57,6 +57,7 @@ final class AgentReferences {
         let edit: ManualEdit?
         let own: FrameControls
         let look: AgentLook
+        let changeCount: UInt64
     }
 
     private struct FrameVersion: Encodable {
@@ -93,15 +94,21 @@ final class AgentReferences {
     }
 
     private var opening: Opening?
+    private weak var editState: AgentEditState?
 
-    func clear() { opening = nil }
+    func clear() {
+        editState?.clearParts()
+        editState = nil
+        opening = nil
+    }
 
     @discardableResult
     func synchronize(with model: RollModel) -> UUID? {
         guard let roll = model.roll else {
-            opening = nil
+            clear()
             return nil
         }
+        editState = model.agentEdits
         // A move only removes frames. A scan installs a new manual generation, even for the same folder.
         if opening?.generation != model.manualGeneration || opening?.folder != roll.folder || opening?.count != roll.frames.count {
             opening = Opening(roll: roll, generation: model.manualGeneration)
@@ -122,7 +129,10 @@ final class AgentReferences {
         guard Self.isInsideRoll(frame, roll: roll) else { throw .sourceUnavailable }
         if forWrite {
             guard let expected = reference.revision else { throw .invalidArguments }
-            guard let current = revision(of: frame, in: model) else { throw .sourceUnavailable }
+            guard let current = revision(of: frame, in: model) else {
+                let readable = SourceStamp.of(frame.url) != nil && FileManager.default.isReadableFile(atPath: frame.url.path)
+                throw readable ? .notReady : .sourceUnavailable
+            }
             guard expected == current else { throw .editChanged }
         }
         return frame
@@ -154,7 +164,8 @@ final class AgentReferences {
                              controls: model.controls(for: frame), grain: model.grain(for: frame),
                              halation: model.halation(for: frame))
         let inputs = FrameInputs(sha256: verified.sha256, source: verified.source,
-                                 edit: Self.committedEdit(for: frame, in: model), own: own, look: look)
+                                 edit: Self.committedEdit(for: frame, in: model), own: own, look: look,
+                                 changeCount: model.agentEdits.changeCount(for: frame.url))
         if let cached = opening?.frameRevisions[frame.url], cached.inputs == inputs { return cached.digest }
         let digest = Self.digest(FrameVersion(inputs: inputs))
         opening?.frameRevisions[frame.url] = CachedRevision(inputs: inputs, digest: digest)

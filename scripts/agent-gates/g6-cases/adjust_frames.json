@@ -1,0 +1,64 @@
+{
+  "tool": "adjust_frames",
+  "cases": [
+    {"name": "set_exposure", "arguments": {"light": {"exposure": 0.75}}, "pictures": 0},
+    {
+      "name": "contrast_out_of_range",
+      "arguments": {"light": {"contrast": 250}},
+      "error": "out_of_range",
+      "pictures": 0,
+      "error_schema": {
+        "type": "object",
+        "properties": {
+          "code": {"enum": ["out_of_range"]},
+          "field": {"enum": ["arguments.light.contrast"]},
+          "minimum": {"enum": [-100]},
+          "maximum": {"enum": [100]},
+          "next": {"type": "string", "minLength": 1}
+        }
+      }
+    }
+  ],
+  "schema": {
+    "type": "object",
+    "properties": {
+      "outcome": {"enum": ["applied"]},
+      "reference": {"$ref": "frame"},
+      "step_id": {"type": "string", "format": "uuid"},
+      "save": {"enum": ["saving", "saved", "save_failed"]},
+      "published": {"type": ["boolean", "null"]},
+      "light": {
+        "type": "object",
+        "properties": {
+          "exposure": {"type": "number", "minimum": -5, "maximum": 5},
+          "contrast": {"$ref": "slider"},
+          "highlights": {"$ref": "slider"},
+          "shadows": {"$ref": "slider"},
+          "whites": {"$ref": "slider"},
+          "blacks": {"$ref": "slider"}
+        }
+      },
+      "presence": {
+        "type": "object",
+        "properties": {
+          "texture": {"$ref": "slider"},
+          "clarity": {"$ref": "slider"},
+          "dehaze": {"$ref": "slider"},
+          "vibrance": {"$ref": "slider"},
+          "saturation": {"$ref": "slider"}
+        }
+      }
+    }
+  },
+  "definitions": {
+    "frame": {
+      "type": "object",
+      "properties": {
+        "opening_id": {"type": "string", "format": "uuid"},
+        "frame_id": {"type": "string", "format": "uuid"},
+        "revision": {"type": "string", "pattern": "[0-9a-f]{64}"}
+      }
+    },
+    "slider": {"type": "number", "minimum": -100, "maximum": 100}
+  }
+}

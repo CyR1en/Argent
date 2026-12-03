@@ -41,8 +41,13 @@ enum AgentResultBuilder {
             if case .string(let busy)? = result.fields["busy"], AgentBusyReason(rawValue: busy) != nil {
                 fields["busy"] = .string(busy)
             }
-            if case .string(let field)? = result.fields["field"], tool.inputSchema.properties?[field] != nil {
+            if case .string(let field)? = result.fields["field"],
+               let schema = inputField(field, tool: tool, stage: stage) {
                 fields["field"] = .string(field)
+                if code == .outOfRange {
+                    fields["minimum"] = schema.keywords["minimum"] ?? schema.keywords["exclusiveMinimum"]
+                    fields["maximum"] = schema.keywords["maximum"] ?? schema.keywords["exclusiveMaximum"]
+                }
             }
             if let value = result.fields["reference"], let reference = try? AgentFrameReference(value) {
                 fields["reference"] = reference.value
@@ -71,6 +76,17 @@ enum AgentResultBuilder {
             log.error("Agent tool \(tool.name, privacy: .public) rejected its output. \(error.detail, privacy: .public)")
             return Self.error(.internalError)
         }
+    }
+
+    private static func inputField(_ path: String, tool: ToolDescriptor, stage: AgentStage) -> ToolSchema? {
+        var names = path.split(separator: ".", omittingEmptySubsequences: false)[...]
+        if names.count > 1, names.first == "arguments" { names.removeFirst() }
+        var schema = tool.inputSchema
+        for name in names {
+            guard let field = schema.properties?[String(name)], field.stage <= stage else { return nil }
+            schema = field.schema
+        }
+        return schema
     }
 
     private static func nextStep(for code: AgentCode) -> String {

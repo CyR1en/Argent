@@ -41,11 +41,18 @@ struct AgentDevelopJob: Identifiable {
 }
 
 struct AgentChange: Identifiable {
+    struct Revisions {
+        /// Digests of the verified RAW, committed edit, effective film look and opening-local change count.
+        let before: String
+        let after: String
+    }
+
     let id: UUID
     let connectionID: UUID
     let openingID: UUID
     let title: String
     let frames: [URL]
+    var revisions: [URL: Revisions] = [:]
 }
 
 typealias AgentReplyRelease = @MainActor @Sendable () -> AgentCode?
@@ -112,5 +119,6 @@ struct AgentEditTransaction {
         try Task.checkCancellation()
         guard ContinuousClock.now < context.deadline else { throw AgentCode.timedOut }
         try context.checkAccess(.edits)
+        try requireRestoredRoll()
     }
 }

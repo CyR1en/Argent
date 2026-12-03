@@ -147,3 +147,96 @@ struct EditOrderReplayTests {
                                 checkAccess: { _ in }, reportProgress: { _, _ in })
     }
 }
+
+extension EditOrderReplayTests {
+    enum InterruptedPreparation: CaseIterable {
+        case gesture, departure, revocation, cancellation, opening, handEdit
+    }
+
+    @Test(arguments: InterruptedPreparation.allCases)
+    func realHandlerRechecksAWaitingOpenFrame(_ interruption: InterruptedPreparation) async throws {
+        let fixture = try await OpenFrameEditFixture.open(visible: false)
+        defer { fixture.remove() }
+        let waiting = try await waitingCall(fixture)
+
+        let refusal: AgentCode
+        switch interruption {
+        case .gesture:
+            fixture.model.beginManualGesture(for: fixture.frame)
+            refusal = .frameBusy
+        case .departure:
+            fixture.model.showRoll()
+            refusal = .frameNotOpen
+        case .revocation:
+            waiting.access.refusal = .notAllowed
+            refusal = .notAllowed
+        case .cancellation:
+            waiting.task.cancel()
+            await #expect(throws: CancellationError.self) { try await waiting.task.value }
+            expectUnwritten(fixture)
+            return
+        case .opening:
+            fixture.state.references.clear()
+            refusal = .rollChanged
+        case .handEdit:
+            fixture.showAutomatic()
+            fixture.model.beginLightAdjusting(for: fixture.frame)
+            fixture.model.moveLight(.light(.exposure), to: 2, for: fixture.frame)
+            fixture.model.endLightAdjusting(for: fixture.frame)
+            await #expect(throws: AgentCode.editChanged) { try await waiting.task.value }
+            #expect(fixture.model.manualAdjustments(for: fixture.frame).exposureEV == 2)
+            #expect(fixture.state.changes.isEmpty)
+            await fixture.model.manualSaveTasks[fixture.frame.url]?.value
+            return
+        }
+
+        fixture.showAutomatic()
+        await #expect(throws: refusal) { try await waiting.task.value }
+        expectUnwritten(fixture)
+        if interruption == .gesture {
+            #expect(fixture.model.manualGestures[fixture.frame.url] != nil)
+            fixture.model.cancelManualGesture(for: fixture.frame)
+        }
+    }
+}
+
+extension EditOrderReplayTests {
+    @Test func ratedAtRoundTripInvalidatesAnUnreadRevision() async throws {
+        let fixture = try await OpenFrameEditFixture.open()
+        defer { fixture.remove() }
+        let before = try fixture.reference()
+        let model = fixture.model
+        let original = model.controls.ratedAt
+        model.controls.ratedAt = original == .boxSpeed ? .oneStopOver : .boxSpeed
+        model.controls.ratedAt = original
+
+        let after = try fixture.reference()
+        #expect(after.openingID == before.openingID)
+        #expect(after.frameID == before.frameID)
+        #expect(after.revision != before.revision)
+        #expect(throws: AgentCode.editChanged) {
+            try fixture.state.references.resolve(before, in: model, forWrite: true)
+        }
+        #expect(try fixture.reference() == after)
+    }
+
+    @Test func undoLeavesEarlierWriteArgumentsStale() async throws {
+        let fixture = try await OpenFrameEditFixture.open()
+        defer { fixture.remove() }
+        let before = try fixture.reference()
+        #expect(try fixture.reference() == before)
+        let applied = try await fixture.adjust(reference: before, light: ["exposure": .integer(1)])
+        #expect(applied.fields["outcome"] == .string("applied"))
+        fixture.manager.undo()
+
+        let undone = try fixture.reference()
+        #expect(undone.revision != before.revision)
+        #expect(try fixture.reference() == undone)
+        await #expect(throws: AgentCode.editChanged) {
+            try await fixture.adjust(reference: before, light: ["exposure": .integer(1)])
+        }
+        #expect(fixture.model.manualEdits[fixture.frame.url] == nil)
+        #expect(fixture.state.changes.count == 1)
+        await fixture.model.manualSaveTasks[fixture.frame.url]?.value
+    }
+}
