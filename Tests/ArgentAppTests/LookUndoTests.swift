@@ -249,6 +249,31 @@ import Testing
         }
     }
 
+    @Test func aSameValueLookRequestReportsHowThePendingSaveEnded() async throws {
+        try await AutoDecisionStateTests.withRoll { fixture in
+            let model = fixture.model(), gate = MeasurementGate()
+            try await AutoDecisionStateTests.open(fixture, in: model, through: gate)
+            defer { AutoDecisionStateTests.close(model, gate) }
+            let undo = UndoManager()
+            model.manualUndoManager = undo
+            let blocked = fixture.library.appendingPathComponent("Roll Looks")
+            try FileManager.default.createDirectory(at: fixture.library, withIntermediateDirectories: true)
+            try Data().write(to: blocked)
+            let look = RollControls(labBalance: .warm)
+            let first = try model.setRollLook(for: fixture.roll, controls: look)
+            guard case .saveFailed = first else {
+                Issue.record("Expected a save failure")
+                return
+            }
+            #expect(try model.setRollLook(for: fixture.roll, controls: look) == first)
+            try FileManager.default.removeItem(at: blocked)
+            #expect(try model.setRollLook(for: fixture.roll, controls: look) == .saved)
+            #expect(try model.setRollLook(for: fixture.roll, controls: look) == .unchanged)
+            #expect(undo.undoCount == 1)
+            #expect(SavedRollLook.read(from: SavedRollLook.file(for: fixture.roll, library: fixture.library))?.look.controls == look)
+        }
+    }
+
     @Test func aSavedLookFollowsTheFolderWhenItsOldPathIsReused() async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             let model = fixture.model(), gate = MeasurementGate()

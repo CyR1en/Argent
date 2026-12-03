@@ -169,10 +169,7 @@ extension RollModel {
         if stockID != nil { requested.insert(.stock) }
         let openingFields = recordRollLookEdit(changed.union(requested))
         let fields = changed.union(openingFields)
-        guard !fields.isEmpty else {
-            _ = retryPendingRollLook()
-            return .unchanged
-        }
+        guard !fields.isEmpty else { return retryPendingRollLook() }
         let result = writeRollLook(after)
         let generation = manualGeneration
         registerLookUndo(actionName, before: (look: before, undo: true), after: (look: after, undo: false)) { model, entry in
