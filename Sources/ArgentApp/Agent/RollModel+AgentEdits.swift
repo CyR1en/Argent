@@ -265,7 +265,18 @@ extension AgentEditTransaction {
                         if let reason = preparation[frame.url] { throw reason }
                         guard try batchFrameReady(frame, needsSettledAuto: needsSettledAuto(frame)) else { throw AgentCode.timedOut }
                         let write = try plan(frame)
-                        if model.manualEdits[frame.url] == write.edit, model.frameControls(frame) == write.own {
+                        let previousOwn = model.frameControls(frame)
+                        if let edit = write.edit, write.own != previousOwn {
+                            let stockIndex = model.stockIndex(own: write.own)
+                            guard let stock = model.installedStocks[safe: stockIndex], let digest = model.stockDigests[safe: stockIndex]
+                            else { throw AgentCode.stockMissing }
+                            do {
+                                _ = try DevelopmentResolver.resolve(stock: stock, stockDigest: digest,
+                                    controls: write.own.applied(to: model.controls), aim: edit.baseline.aim, manual: edit,
+                                    grain: (write.own.grain ?? model.output.grain).amount, grainSeed: frame.grainSeed)
+                            } catch { throw AgentCode.notReady }
+                        }
+                        if model.manualEdits[frame.url] == write.edit, previousOwn == write.own {
                             outcome = ["reference": target.value, "outcome": .string("unchanged")]
                         } else {
                             committed.append((index, frame.url))

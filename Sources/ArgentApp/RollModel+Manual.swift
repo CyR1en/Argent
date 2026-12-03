@@ -166,12 +166,6 @@ extension RollModel {
         setManualAdjustments(manualAdjustments(for: frame).settingCurves(curves), for: frame)
     }
 
-    func holdCurvePoint(_ point: CurvePoint, channel: ToneCurves.Channel, for frame: Frame) {
-        let url = frame.url
-        guard manualGestures[url] != nil, agentEdits.heldCurvePoints[url] == nil else { return }
-        agentEdits.heldCurvePoints[url] = HeldCurvePoint(channel: channel, originalInput: point.input, point: point)
-    }
-
     func resetToneCurves(for frame: Frame) { setToneCurves(.identity, for: frame) }
 
     func hasManualAdjustments(_ frame: Frame) -> Bool { manualEdits[frame.url] != nil }

@@ -205,6 +205,87 @@ struct AgentBatchTests {
         #expect(!fixture.manager.canUndo)
     }
 
+    @Test(arguments: [false, true])
+    func stockBatchSkipsAFrameThatWouldKeepAnOlderPin(mixed: Bool) async throws {
+        let fixture = try await BatchEditFixture.open()
+        defer { fixture.remove() }
+        let model = fixture.model, target = fixture.frames[0], peer = fixture.frames[1]
+        let installed = model.installedStocks, index = installed.count
+        let stockID = "pin-test"
+        func install(midGray: Float) {
+            let custom = Stock(id: stockID, displayName: "Pin Test", status: "synthetic", boxSpeed: 200,
+                densityRange: 2.5, negative: LUT3D.identity(size: 2, encoding: LogEncoding(midGray: midGray)),
+                print: LUT3D.identity(size: 2), origin: .userImported, hasSpec: true)
+            let stocks = installed + [custom]
+            model.films?.reloadStocks(stocks)
+            model.stockDigests = stocks.map(\.digest)
+            model.stockVersion += 1
+        }
+        install(midGray: 0.18)
+        model.setStock(index, for: target)
+        let seed = try await fixture.adjust([fixture.reference(target)], ["light": .object(["exposure": .number(0.25)])])
+        try #require(fixture.outcomes(seed).first?["save"] == .string("saved"))
+        let edit = try #require(model.manualEdits[target.url])
+        try #require(edit.baseline.stockID == stockID)
+        model.setStock(nil, for: target)
+        install(midGray: 0.2)
+        try await model.flushManualSaves()
+        let digest = model.stockDigests[index]
+        try #require(edit.baseline.stockDigest != digest && model.adjustmentIssue(for: target) == nil)
+        let revision = try #require(AgentReferences.stockRevision(model.installedStocks[index], renderDigest: digest))
+        let before = try fixture.reference(target)
+        let own = model.frameControls(target)
+        let count = model.agentEdits.changeCount(for: target.url)
+        let recipeURL = RecipeStore.besideRaw(target.url)
+        let recipe = try Data(contentsOf: recipeURL)
+        let steps = fixture.state.changes.count
+        fixture.manager.removeAllActions()
+
+        let references = mixed ? [before, try fixture.reference(peer)] : [before]
+        let result = try await fixture.adjust(references, ["look": .object([
+            "stock": .object(["id": .string(stockID), "revision": .string(revision)]),
+        ])])
+        let outcomes = try fixture.outcomes(result)
+        #expect(outcomes.first?["code"] == .string("not_ready"))
+        #expect(model.adjustmentIssue(for: target) == nil)
+        #expect(model.manualEdits[target.url] == edit && model.frameControls(target) == own)
+        #expect(model.agentEdits.changeCount(for: target.url) == count)
+        #expect(try fixture.reference(target) == before)
+        #expect(try Data(contentsOf: recipeURL) == recipe)
+        if mixed {
+            #expect(outcomes.last?["save"] == .string("saved"))
+            #expect(model.frameControls(peer).stock == stockID)
+            #expect(model.adjustmentIssue(for: peer) == nil)
+            #expect(fixture.state.changes.count == steps + 1 && fixture.state.changes.last?.frames == [peer.url])
+            #expect(fixture.manager.undoActionName == "Agent: Look on 1 Frame")
+            fixture.manager.undo()
+            #expect(model.frameControls(peer).stock == nil)
+            #expect(try fixture.reference(target) == before)
+            try await model.flushManualSaves()
+        } else {
+            #expect(result.fields["step_id"] == nil && fixture.state.changes.count == steps)
+            #expect(!fixture.manager.canUndo)
+        }
+    }
+
+    @Test func aNonStockBatchKeepsRefusingAnAlreadyUnrenderablePin() async throws {
+        let fixture = try await BatchEditFixture.open()
+        defer { fixture.remove() }
+        let model = fixture.model, frame = fixture.frames[0]
+        let seed = try await fixture.adjust([fixture.reference(frame)], ["light": .object(["exposure": .integer(1)])])
+        try #require(fixture.outcomes(seed).first?["save"] == .string("saved"))
+        model.stockDigests[model.stockIndex(for: frame)] = String(repeating: "b", count: 64)
+        try #require(model.adjustmentIssue(for: frame) != nil)
+        fixture.manager.removeAllActions()
+        let before = try fixture.reference(frame)
+        let savedRevision = model.editRevision
+        let result = try await fixture.adjust([before], ["light": .object(["exposure": .integer(2)])])
+        #expect(try fixture.outcomes(result).first?["code"] == .string("not_ready"))
+        #expect(model.manualAdjustments(for: frame).exposureEV == 1)
+        #expect(try fixture.reference(frame) == before)
+        #expect(model.editRevision == savedRevision && !fixture.manager.canUndo)
+    }
+
     @Test func aLensBatchSavesTheFramesExistingRemoval() async throws {
         let fixture = try await BatchEditFixture.open()
         defer { fixture.remove() }
@@ -482,6 +563,162 @@ struct AgentBatchTests {
         }
         let initial = model.manualAdjustments(for: frame).curves.tone
 
+        let next = try CurvePoint(input: 153, output: 123)
+        try await withNativeCurveGraph(model, frame: frame, showing: initial) { window, graph in
+            window.events = [
+                { window.pointer(.leftMouseDragged, to: dragged, on: graph) },
+                {
+                    #expect(model.manualGestures[frame.url] != nil)
+                    if history != .plain {
+                        fixture.manager.undo()
+                        #expect(model.manualGestures[frame.url] != nil)
+                        #expect(model.manualAdjustments(for: frame).curves.tone.points == [black, dragged, white])
+                    }
+                    return window.pointer(.leftMouseDragged, to: next, on: graph)
+                },
+                {
+                    #expect(model.manualAdjustments(for: frame).curves.tone.points == [black, next, white])
+                    if history == .undoAndRedo {
+                        fixture.manager.redo()
+                        #expect(model.manualGestures[frame.url] != nil)
+                        #expect(model.manualAdjustments(for: frame).curves.tone.points == [black, added, next, white])
+                    }
+                    fixture.manager.beginUndoGrouping()
+                    return window.pointer(.leftMouseUp, to: released, on: graph)
+                },
+            ]
+            graph.mouseDown(with: window.pointer(.leftMouseDown, to: pressed, on: graph))
+            try #require(window.events.isEmpty && fixture.manager.groupingLevel == 1)
+            fixture.manager.endUndoGrouping()
+        }
+
+        let expected = history == .undoAndRedo ? [black, added, released, white] : [black, released, white]
+        #expect(model.manualGestures[frame.url] == nil)
+        #expect(model.manualAdjustments(for: frame).curves.tone.points == expected)
+        if history == .plain {
+            fixture.manager.undo()
+            #expect(model.manualAdjustments(for: frame).curves.tone == initial)
+            fixture.manager.redo()
+            #expect(model.manualAdjustments(for: frame).curves.tone.points == expected)
+        }
+        try await model.flushManualSaves()
+        let reopened = try await BatchEditFixture.openModel(fixture.fixture)
+        #expect(reopened.manualAdjustments(for: frame).curves.tone.points == expected)
+    }
+
+    enum CurvePressHistory: CaseIterable { case fullClick, shortClick, removedThenMove, shiftedThenMove, redoThenMove }
+
+    @Test(arguments: CurvePressHistory.allCases)
+    func nativeCurvePressFollowsHistoryBeforeTheFirstMove(history: CurvePressHistory) async throws {
+        let fixture = try await BatchEditFixture.open()
+        defer { fixture.remove() }
+        let frame = fixture.frames[0], model = fixture.model
+        try await fixture.openInspector(on: frame)
+        fixture.manager.groupsByEvent = false
+        let black = ChannelCurve.identity.points[0], white = ChannelCurve.identity.points[1]
+        let extra = try CurvePoint(input: 60, output: 75)
+        let pressed = try CurvePoint(input: 120, output: 180)
+        let moved = try CurvePoint(input: 140, output: 160)
+        let original: [CurvePoint] = switch history {
+        case .fullClick:
+            [black] + (try (1...30).map { try CurvePoint(input: $0, output: $0 + 10) }) + [white]
+        case .shortClick: [black, try CurvePoint(input: pressed.input, output: 90), white]
+        case .shiftedThenMove: [black, pressed, white]
+        case .removedThenMove, .redoThenMove: [black, white]
+        }
+        let before = try await fixture.adjustTonePoints(original, on: frame)
+        let beforeOutcome = original == [black, white] ? "unchanged" : "applied"
+        #expect(try fixture.outcomes(before).first?["outcome"] == .string(beforeOutcome))
+        let replacement = [black, extra, pressed, white]
+        let batch = try await fixture.adjustTonePoints(replacement, on: frame)
+        #expect(try fixture.outcomes(batch).first?["save"] == .string("saved"))
+
+        let click = history == .fullClick || history == .shortClick
+        let writes = history == .shiftedThenMove || history == .redoThenMove
+        var revisionAfterUndo: UInt64?
+        var redoAfterUndo: String?
+        try await withNativeCurveGraph(model, frame: frame, showing: model.manualAdjustments(for: frame).curves.tone) { window, graph in
+            window.events = [{
+                #expect(model.manualGestures[frame.url] != nil)
+                fixture.manager.undo()
+                #expect(model.manualGestures[frame.url] != nil)
+                #expect(model.manualAdjustments(for: frame).curves.tone.points == original)
+                #expect(fixture.manager.canRedo)
+                revisionAfterUndo = model.editRevision
+                redoAfterUndo = fixture.manager.redoActionName
+                // Closing even an empty explicit group clears Redo. Use AppKit's per-event grouping for the no-op cases.
+                if !writes { fixture.manager.groupsByEvent = true }
+                let point = click || history == .redoThenMove ? pressed : moved
+                return window.pointer(click ? .leftMouseUp : .leftMouseDragged, to: point, on: graph)
+            }]
+            if history == .redoThenMove {
+                window.events.append {
+                    fixture.manager.redo()
+                    #expect(model.manualGestures[frame.url] != nil)
+                    #expect(model.manualAdjustments(for: frame).curves.tone.points == replacement)
+                    return window.pointer(.leftMouseDragged, to: moved, on: graph)
+                }
+            }
+            if !click {
+                window.events.append {
+                    if writes { fixture.manager.beginUndoGrouping() }
+                    return window.pointer(.leftMouseUp, to: moved, on: graph)
+                }
+            }
+            graph.mouseDown(with: window.pointer(.leftMouseDown, to: pressed, on: graph))
+            try #require(window.events.isEmpty && fixture.manager.groupingLevel == (writes ? 1 : 0))
+            if writes { fixture.manager.endUndoGrouping() }
+        }
+
+        let expected: [CurvePoint] = switch history {
+        case .shiftedThenMove: [black, moved, white]
+        case .redoThenMove: [black, extra, moved, white]
+        default: original
+        }
+        if !writes {
+            #expect(model.editRevision == revisionAfterUndo)
+            #expect(fixture.manager.canRedo && fixture.manager.redoActionName == redoAfterUndo)
+        } else {
+            #expect(!fixture.manager.canRedo && fixture.manager.undoActionName == "Adjust Frame")
+        }
+        #expect(model.manualGestures[frame.url] == nil)
+        #expect(model.manualAdjustments(for: frame).curves.tone.points == expected)
+        try await model.flushManualSaves()
+        let reopened = try await BatchEditFixture.openModel(fixture.fixture)
+        #expect(reopened.manualAdjustments(for: frame).curves.tone.points == expected)
+    }
+
+    @Test func nativeCurvePressThatAddsAPointKeepsItThroughUndo() async throws {
+        let fixture = try await BatchEditFixture.open()
+        defer { fixture.remove() }
+        let frame = fixture.frames[0], model = fixture.model
+        try await fixture.openInspector(on: frame)
+        fixture.manager.groupsByEvent = false
+        let black = ChannelCurve.identity.points[0], white = ChannelCurve.identity.points[1]
+        let agentPoint = try CurvePoint(input: 60, output: 75)
+        let newPoint = try CurvePoint(input: 90, output: 40)
+        let batch = try await fixture.adjustTonePoints([black, agentPoint, white], on: frame)
+        #expect(try fixture.outcomes(batch).first?["save"] == .string("saved"))
+
+        try await withNativeCurveGraph(model, frame: frame, showing: model.manualAdjustments(for: frame).curves.tone) { window, graph in
+            window.events = [{
+                #expect(model.manualAdjustments(for: frame).curves.tone.points == [black, agentPoint, newPoint, white])
+                fixture.manager.undo()
+                #expect(model.manualAdjustments(for: frame).curves.tone.points == [black, newPoint, white])
+                fixture.manager.beginUndoGrouping()
+                return window.pointer(.leftMouseUp, to: newPoint, on: graph)
+            }]
+            graph.mouseDown(with: window.pointer(.leftMouseDown, to: newPoint, on: graph))
+            try #require(window.events.isEmpty && fixture.manager.groupingLevel == 1)
+            fixture.manager.endUndoGrouping()
+        }
+        try await model.flushManualSaves()
+        let reopened = try await BatchEditFixture.openModel(fixture.fixture)
+        #expect(reopened.manualAdjustments(for: frame).curves.tone.points == [black, newPoint, white])
+    }
+
+    private func withNativeCurveGraph(_ model: RollModel, frame: Frame, showing initial: ChannelCurve,
+                                      _ check: (BatchCurveWindow, CurveGraphView) throws -> Void) async throws {
         _ = NSApplication.shared
         let bounds = NSRect(x: 0, y: 0, width: 300, height: 710)
         let window = BatchCurveWindow(contentRect: bounds, styleMask: [.titled], backing: .buffered, defer: false)
@@ -503,48 +740,7 @@ struct AgentBatchTests {
         }
         let graph = try #require(findGraph(in: host))
         try #require(graph.curve == initial && graph.pointMode && graph.isEnabled)
-        func location(_ point: CurvePoint) -> NSPoint {
-            let plot = graph.bounds.insetBy(dx: 5, dy: 5)
-            return graph.convert(NSPoint(x: plot.minX + CGFloat(point.input) / 255 * plot.width,
-                                         y: plot.maxY - CGFloat(point.output) / 255 * plot.height), to: nil)
-        }
-        window.events = [
-            {
-                #expect(model.manualGestures[frame.url] != nil)
-                if history != .plain {
-                    fixture.manager.undo()
-                    #expect(model.manualGestures[frame.url] != nil)
-                    #expect(model.manualAdjustments(for: frame).curves.tone.points == [black, pressed, white])
-                }
-                return window.pointer(.leftMouseDragged, at: location(dragged))
-            },
-            {
-                #expect(model.manualAdjustments(for: frame).curves.tone.points == [black, dragged, white])
-                if history == .undoAndRedo {
-                    fixture.manager.redo()
-                    #expect(model.manualGestures[frame.url] != nil)
-                    #expect(model.manualAdjustments(for: frame).curves.tone.points == [black, added, dragged, white])
-                }
-                fixture.manager.beginUndoGrouping()
-                return window.pointer(.leftMouseUp, at: location(released))
-            },
-        ]
-        graph.mouseDown(with: window.pointer(.leftMouseDown, at: location(pressed)))
-        try #require(window.events.isEmpty && fixture.manager.groupingLevel == 1)
-        fixture.manager.endUndoGrouping()
-
-        let expected = history == .undoAndRedo ? [black, added, released, white] : [black, released, white]
-        #expect(model.manualGestures[frame.url] == nil)
-        #expect(model.manualAdjustments(for: frame).curves.tone.points == expected)
-        if history == .plain {
-            fixture.manager.undo()
-            #expect(model.manualAdjustments(for: frame).curves.tone == initial)
-            fixture.manager.redo()
-            #expect(model.manualAdjustments(for: frame).curves.tone.points == expected)
-        }
-        try await model.flushManualSaves()
-        let reopened = try await BatchEditFixture.openModel(fixture.fixture)
-        #expect(reopened.manualAdjustments(for: frame).curves.tone.points == expected)
+        try check(window, graph)
     }
 
     @Test func batchUndoKeepsTheFramesOwnHalationDrag() async throws {
@@ -724,6 +920,13 @@ private final class BatchCurveWindow: NSWindow {
         NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0,
                            windowNumber: windowNumber, context: nil, eventNumber: 0, clickCount: 1,
                            pressure: type == .leftMouseUp ? 0 : 1)!
+    }
+
+    func pointer(_ type: NSEvent.EventType, to point: CurvePoint, on graph: CurveGraphView) -> NSEvent {
+        let plot = graph.bounds.insetBy(dx: 5, dy: 5)
+        let location = graph.convert(NSPoint(x: plot.minX + CGFloat(point.input) / 255 * plot.width,
+                                             y: plot.maxY - CGFloat(point.output) / 255 * plot.height), to: nil)
+        return pointer(type, at: location)
     }
 
     override func nextEvent(matching mask: NSEvent.EventTypeMask, until expiration: Date?, inMode mode: RunLoop.Mode,
