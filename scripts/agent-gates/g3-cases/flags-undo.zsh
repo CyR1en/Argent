@@ -35,6 +35,8 @@ required = {
     "undoRefusesOutdatedBaselineAfterReset",
     "undoAllowsUpdatedStockWithoutADependentPin",
     "undoRollLookRefusesAnOutdatedPinOnAFollowingFrame",
+    "undoRollLookPreservesAnExistingAdjustmentIssue",
+    "undoAdjustmentStillWorksWithAnUnrelatedExistingIssue",
     "popoverUndoesBothStepsAfterNativeRedo",
     "popoverUndoesThreeStepsAfterTwoNativeRedos",
     "nativeRedoKeepsTheHandEditBoundary",

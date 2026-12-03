@@ -495,7 +495,62 @@ struct AgentFlagsUndoTests {
         try await model.flushManualSaves()
     }
 
-    @Test func undoRollLookRefusesAnOutdatedPinOnAFollowingFrame() async throws {
+    @Test(arguments: [false, true])
+    func undoRollLookPreservesAnExistingAdjustmentIssue(unreadableRAW: Bool) async throws {
+        let fixture = try await BatchEditFixture.open()
+        defer { fixture.remove() }
+        let model = fixture.model, broken = fixture.frames[1]
+        let issue = if unreadableRAW {
+            try await makeUndoFixtureRawUnavailable(broken, in: fixture)
+        } else {
+            try await makeUndoFixtureOwnPinOutdated(broken, in: fixture)
+        }
+        fixture.manager.removeAllActions()
+        let before = ReplayState(model, frames: [broken])
+        let step = try await changeUndoRollLook(to: 1, in: fixture)
+        try #require(model.rollLook != before.look)
+        let result = try await batchCall(.undo, ["step_id": .string(step.uuidString)], in: fixture)
+        #expect(result.code == nil && result.fields["roll_save"] == .string("saved"))
+        #expect(ReplayState(model, frames: [broken]) == before)
+        #expect(model.adjustmentIssue(for: broken) == issue)
+        try await model.flushManualSaves()
+    }
+
+    @Test func undoAdjustmentStillWorksWithAnUnrelatedExistingIssue() async throws {
+        let fixture = try await BatchEditFixture.open()
+        defer { fixture.remove() }
+        let model = fixture.model, edited = fixture.frames[0], broken = fixture.frames[1]
+        let issue = try await makeUndoFixtureOwnPinOutdated(broken, in: fixture)
+        let before = ReplayState(model, frames: [edited, broken])
+        let step = try await adjustExposure(0.25, on: edited, in: fixture)
+        let result = try await batchCall(.undo, ["step_id": .string(step.uuidString)], in: fixture)
+        #expect(result.code == nil && result.fields["outcome"] == .string("applied"))
+        let outcomes = try self.outcomes(result)
+        #expect(outcomes.first?["save"] == .string("saved"))
+        #expect(ReplayState(model, frames: [edited, broken]) == before)
+        #expect(model.adjustmentIssue(for: broken) == issue)
+        try await model.flushManualSaves()
+    }
+
+    private func makeUndoFixtureRawUnavailable(_ frame: Frame, in fixture: BatchEditFixture) async throws -> String {
+        try FileManager.default.moveItem(at: frame.url, to: frame.url.appendingPathExtension("absent"))
+        await fixture.model.prepareManualAdjustments(for: frame)
+        return try #require(fixture.model.adjustmentIssue(for: frame))
+    }
+
+    private func makeUndoFixtureOwnPinOutdated(_ frame: Frame, in fixture: BatchEditFixture) async throws -> String {
+        let model = fixture.model
+        let stock = updateUndoFixtureStock(in: model, midGray: 0.18)
+        model.setStock(stock, for: frame)
+        _ = try await adjustExposure(0.25, on: frame, in: fixture)
+        try await model.flushManualSaves()
+        try #require(model.adjustmentIssue(for: frame) == nil)
+        _ = updateUndoFixtureStock(in: model, midGray: 0.2)
+        return try #require(model.adjustmentIssue(for: frame))
+    }
+
+    @Test(arguments: [false, true])
+    func undoRollLookRefusesAnOutdatedPinOnAFollowingFrame(withUnrelatedIssue: Bool) async throws {
         let fixture = try await BatchEditFixture.open()
         defer { fixture.remove() }
         let frame = fixture.frames[1], model = fixture.model
@@ -509,6 +564,12 @@ struct AgentFlagsUndoTests {
         try #require(model.manualEdits[frame.url]?.baseline.stockID == "undo-pin-test")
         _ = updateUndoFixtureStock(in: model, midGray: 0.2)
         try #require(model.adjustmentIssue(for: frame) != nil)
+        let broken = fixture.frames[2]
+        let existingIssue = if withUnrelatedIssue {
+            try await makeUndoFixtureRawUnavailable(broken, in: fixture)
+        } else {
+            nil as String?
+        }
         let opening = try #require(fixture.state.references.synchronize(with: model))
         let revision = try #require(fixture.state.references.rollLook(in: model).revision)
         let stockRevision = try #require(AgentReferences.stockRevision(original, renderDigest: originalDigest))
@@ -521,6 +582,7 @@ struct AgentFlagsUndoTests {
         let afterRevision = fixture.state.references.rollLook(in: model).revision
         try await expectUndoRefusedWithoutWrites(step, on: frame, in: fixture)
         #expect(model.rollLook == afterLook && fixture.state.references.rollLook(in: model).revision == afterRevision)
+        #expect(model.adjustmentIssue(for: broken) == existingIssue)
     }
 
     @Test func popoverUndoesBothStepsAfterNativeRedo() async throws {

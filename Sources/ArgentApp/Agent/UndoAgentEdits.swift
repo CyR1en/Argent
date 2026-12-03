@@ -100,8 +100,11 @@ struct AgentUndoValues {
                 edit = restoredEdit
             }
             let issue = restored == nil ? model.manualErrors[url] : restored?.issue
-            guard model.adjustmentIssue(for: frame, edit: edit, issue: issue, stockIndex: index,
-                                        controls: controls, grain: grain) == nil else { throw .undoUnavailable }
+            if model.adjustmentIssue(for: frame, edit: edit, issue: issue, stockIndex: index,
+                                     controls: controls, grain: grain) != nil,
+               model.adjustmentIssue(for: frame) == nil {
+                throw .undoUnavailable
+            }
         }
     }
 
