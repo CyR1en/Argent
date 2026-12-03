@@ -1,5 +1,6 @@
 import AppKit
 import ArgentAgent
+import ArgentCore
 @testable import ArgentApp
 import ArgentRoll
 import Foundation
@@ -371,6 +372,81 @@ struct AgentFlagsUndoTests {
         try await model.flushManualSaves()
     }
 
+    @Test(arguments: [false, true])
+    func pendingAgentUndoUsesTheOpeningWhenAnotherFrameMoves(undoBeforeMove: Bool) async throws {
+        let fixture = try await openFixture()
+        let engine = try DeferredSkyFill()
+        defer { engine.release(); fixture.remove() }
+
+        let model = fixture.model, frame = fixture.frame
+        model.closeFrame()
+        model.smartMasks.inference = MaskInference(engine: engine, turns: DecodeTurns())
+        let reference = try #require(try references(for: [frame], in: fixture).first)
+        let opening = reference.openingID
+        fixture.state.openingID = opening
+        let addContext = AgentToolContext(model: model, state: fixture.state, connectionID: fixture.connection,
+            openingID: opening, stage: .three, deadline: .now + .seconds(5),
+            checkAccess: { _ in }, reportProgress: { _, _ in })
+        let placed = try await AgentToolHandler.addMask.run(AgentCall(tool: "add_mask", arguments: [
+            "kind": .string("sky"), "reference": reference.value,
+        ]), addContext)
+        try #require(placed.code == nil)
+        let step = try stepID(placed)
+        let mask = try #require(model.masks(for: frame).first)
+        let fill = try #require(model.smartMasks.fills[.init(frame: frame.url, mask: mask.id)]?.task)
+        #expect(mask.pendingSmart == [.sky])
+        _ = try AgentUndoHistory.agentEditsPlan(in: model, state: fixture.state, stage: .two)
+
+        if undoBeforeMove {
+            #expect(try await undo(step, in: fixture).code == nil)
+            engine.release()
+            await fill.value
+            #expect(model.mask(mask.id, for: frame) == nil)
+            return
+        }
+
+        let moving = try #require(model.roll?.frames.first { $0.url != frame.url })
+        let destination = fixture.fixture.root.appendingPathComponent("Destination", isDirectory: true)
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: false)
+        let rollID = try #require(model.bookmarks.addRoll(destination, name: "Destination", origin: .inPlace)).id
+        let generation = model.manualGeneration
+        model.moveFrames([moving], toRoll: rollID)
+        let move = try #require(model.frameMoveTask)
+        await move.value
+        try #require(FileManager.default.fileExists(atPath: destination.appendingPathComponent(moving.url.lastPathComponent).path))
+        #expect(model.manualGeneration == generation)
+        #expect(model.mask(mask.id, for: frame)?.pendingSmart == [.sky])
+
+        let undoCall = AgentCall(tool: "undo", arguments: ["step_id": .string(step.uuidString)])
+        let oldContext = AgentToolContext(model: model, state: fixture.state, connectionID: fixture.connection,
+            openingID: opening, stage: .two, deadline: .now + .seconds(30),
+            checkAccess: { _ in }, reportProgress: { _, _ in })
+        await #expect(throws: AgentCode.rollChanged) {
+            try await AgentToolHandler.undo.run(undoCall, oldContext)
+        }
+
+        let current = try context(in: fixture)
+        #expect(current.openingID != opening)
+        #expect(try await AgentToolHandler.undo.run(undoCall, current).code == .undoUnavailable)
+        #expect(throws: AgentCode.undoUnavailable) {
+            try AgentUndoHistory.agentEditsPlan(in: model, state: fixture.state, stage: .two)
+        }
+
+        engine.release()
+        await fill.value
+        let filled = try #require(model.mask(mask.id, for: frame))
+        #expect(filled.pendingSmart.isEmpty && model.manualAdjustments(for: frame).masks.rasters.map(\.id) == [engine.raster.identity])
+        await #expect(throws: AgentCode.rollChanged) {
+            try await AgentToolHandler.undo.run(undoCall, oldContext)
+        }
+        #expect(try await undo(step, in: fixture).code == .undoUnavailable)
+        #expect(throws: AgentCode.undoUnavailable) {
+            try AgentUndoHistory.agentEditsPlan(in: model, state: fixture.state, stage: .two)
+        }
+        #expect(fixture.manager.canUndo)
+        try await model.flushManualSaves()
+    }
+
     private func openFixture() async throws -> OpenFrameEditFixture {
         let fixture = try await OpenFrameEditFixture.open()
         do {
@@ -434,4 +510,34 @@ struct AgentFlagsUndoTests {
             return row
         }
     }
+}
+
+private final class DeferredSkyFill: SmartMaskEngine {
+    private let gate = AsyncStream<Void>.makeStream()
+    let raster: MaskRaster
+    var pins: SmartModelPins { SmartModelPins() }
+
+    init() throws {
+        raster = try MaskRaster(width: 16, height: 16, plane: Array(repeating: 127, count: 256))
+    }
+
+    func availability(of kind: SmartKind) -> SmartAvailability { .available }
+    func release() { gate.continuation.finish() }
+
+    func picture(of frame: Frame, lens: LensSettings, stopped: @escaping @Sendable () -> Bool) async -> SmartPictureHandle? {
+        SmartPictureHandle(frame: frame.url, content: 0)
+    }
+
+    func find(_ kind: SmartKind, on picture: SmartPictureHandle, frame: Frame, sourceSHA256: String,
+              stage: @escaping @Sendable (SmartStage) -> Void) async throws -> (SmartResult, MaskFrame) {
+        for await _ in gate.stream {}
+        let shape = try MaskFrame(orientation: 1, width: 1200, height: 600, decoder: .raw9, lensCorrection: false)
+        let provenance = RasterProvenance(engine: "test", engineRevision: "1", parameters: [:], operatingSystem: "test", app: "test",
+            input: .init(kind: "neutral-print", width: 1200, height: 600, colorSpace: "sRGB", sourceSHA256: sourceSHA256),
+            created: Date(timeIntervalSince1970: 0))
+        return (.seed(SmartSeed(kind: kind, raster: raster, provenance: provenance)), shape)
+    }
+
+    func unloadSky() async -> Bool { false }
+    func releasePictures() {}
 }
