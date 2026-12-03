@@ -31,6 +31,7 @@ required = {
     "pasteReportsPendingSkyWithTheDestinationsMaskID",
     "resetAutoOriginalAndSameAsRollKeepTheirOwnRules",
     "resetWholeSkipsRemovalsAndNamedPartsPreserveThem",
+    "wholeResetRefusesRemovalsBeforeAnObsoletePin",
     "resetPartClearsOnlyTheNamedPart",
     "resetCannotCommitWhileRestoringTheRoll",
 }

@@ -13,6 +13,7 @@ extension AgentToolHandler {
             return try await AgentEditTransaction(context: context).runBatch(
                 references, actionName: { _ in reset.actionName }, needsSettledAuto: { _ in false },
                 requiresRenderableEdit: reset.requiresRenderableEdit,
+                validateCurrentEdit: { frame throws(AgentCode) in try reset.checkRemovals(in: model.manualEdits[frame.url]) },
                 plan: { frame in try reset.write(for: frame, in: model) }
             )
         } catch let refusal as AgentFrameEditRefusal {
@@ -58,6 +59,14 @@ private enum AgentFrameReset {
         return true
     }
 
+    func checkRemovals(in edit: ManualEdit?) throws(AgentCode) {
+        switch self {
+        case .currentAuto, .original:
+            if let edit, !edit.adjustments.removals.isEmpty { throw .removalsPresent }
+        default: break
+        }
+    }
+
     @MainActor
     func write(for frame: Frame, in model: RollModel) throws -> FrameEditWrite {
         let old = model.manualEdits[frame.url], own = model.frameControls(frame)
@@ -70,10 +79,10 @@ private enum AgentFrameReset {
         case .part(let part, _):
             let values = (old?.adjustments ?? .identity).clearing(part)
             return try model.agentFrameEdit(for: frame, values: values, own: own)
-        case .currentAuto, .original:
-            if let old, !old.adjustments.removals.isEmpty { throw AgentCode.removalsPresent }
+        case .currentAuto:
+            return FrameEditWrite(frame: frame, edit: nil, own: own)
+        case .original: break
         }
-        if case .currentAuto = self { return FrameEditWrite(frame: frame, edit: nil, own: own) }
         if var edit = old, edit.baseline.origin == .original {
             edit.adjustments = .identity
             edit.curveVersion = ManualRenderSettings.currentVersion

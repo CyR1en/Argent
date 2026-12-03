@@ -402,6 +402,8 @@ struct AgentPasteResetTests {
         let adjustment = try await fixture.adjust([fixture.pasteResetReference(target)], ["light": .object(["exposure": .integer(2)])])
         #expect(try fixture.outcomes(adjustment).first?["code"] == .string("not_ready"))
         #expect(fixture.model.manualAdjustments(for: target).exposureEV == 0.75)
+        let original = try await fixture.reset([target], mode: "original")
+        #expect(try fixture.pasteResetOutcomes(original, "reset_frames").first?["code"] == .string("not_ready"))
         let reset = try await fixture.reset([target], mode: "current_auto")
         #expect(try fixture.pasteResetOutcomes(reset, "reset_frames").first?["outcome"] == .string("applied"))
         #expect(fixture.model.manualEdits[target.url] == nil)
@@ -434,6 +436,42 @@ struct AgentPasteResetTests {
         #expect(try fixture.pasteResetOutcomes(reset, "reset_frames").first?["outcome"] == .string("applied"))
         let after = fixture.model.manualAdjustments(for: target)
         #expect(after.exposureEV == 0 && after.presence.clarity == 10 && after.removals == [removal])
+    }
+
+    @Test func wholeResetRefusesRemovalsBeforeAnObsoletePin() async throws {
+        let fixture = try await BatchEditFixture.openForPasteReset()
+        defer { fixture.remove() }
+        let model = fixture.model, target = fixture.frames[0]
+        _ = try await fixture.adjust([fixture.pasteResetReference(target)], ["light": .object(["exposure": .number(0.75)])])
+        var edit = try #require(model.manualEdits[target.url])
+        let side = RemovalPatch.leastWorkingSide, pixels = side * side
+        let patch = try RemovalPatch(box: .init(x: 0, y: 0, width: side, height: side), width: side, height: side,
+                                     rgb: Array(repeating: 0.18, count: pixels * 3),
+                                     objectAlpha: Array(repeating: 255, count: pixels),
+                                     effectsAlpha: Array(repeating: 255, count: pixels))
+        let removal = Removal(patch: try PatchStore(library: model.recipeLibrary).store(patch))
+        edit.adjustments = try edit.adjustments.settingRemovals([removal])
+        model.manualEdits[target.url] = edit
+        model.recordAgentFrameChange(for: target)
+        model.saveManualFrame(target)
+        try await model.flushManualSaves()
+        let recipeURL = RecipeStore.besideRaw(target.url)
+        let recipe = try Data(contentsOf: recipeURL)
+        try #require(try Recipe.decodeStrict(recipe).manual?.adjustments.removals == [removal])
+        model.stockDigests[model.stockIndex(for: target)] = String(repeating: "b", count: 64)
+        try #require(model.adjustmentIssue(for: target) != nil)
+        let before = try fixture.pasteResetReference(target)
+        let changes = fixture.state.changes.count
+        fixture.manager.removeAllActions()
+        for mode in ["original", "current_auto"] {
+            let result = try await fixture.reset([target], mode: mode)
+            let outcome = try #require(fixture.pasteResetOutcomes(result, "reset_frames").first)
+            #expect(outcome["code"] == .string("removals_present"), "Whole reset mode: \(mode)")
+            #expect(model.manualEdits[target.url] == edit && result.fields["step_id"] == nil)
+            #expect(try fixture.pasteResetReference(target) == before)
+            #expect(try Data(contentsOf: recipeURL) == recipe)
+            #expect(!fixture.manager.canUndo && fixture.state.changes.count == changes)
+        }
     }
 
     @Test func resetPartClearsOnlyTheNamedPart() async throws {
