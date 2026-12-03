@@ -158,14 +158,20 @@ struct AgentMaskTests {
         #expect(try await hasIssue() == .bool(false))
     }
 
-    @Test(arguments: [false, true])
-    func nativeUndoLeavesAPersonsGradientPressInProgress(upgradesCompiler: Bool) async throws {
+    enum GradientUndoBase: CaseIterable, Sendable {
+        case unedited, compatibleLegacy, incompatibleAfterTwoUndos
+    }
+
+    @Test(arguments: GradientUndoBase.allCases)
+    func nativeUndoLeavesAPersonsGradientPressInProgress(base: GradientUndoBase) async throws {
         let fixture = try await MaskFixture.open()
         defer { fixture.remove() }
         let model = fixture.model, frame = fixture.frame
-        if upgradesCompiler {
+        if base != .unedited {
+            var light: AgentObject = ["exposure": .number(0.25)]
+            if base == .incompatibleAfterTwoUndos { light["highlights"] = .number(30) }
             let adjusted = try await fixture.call(.adjustFrames, [
-                "references": .array([try fixture.reference().value]), "light": .object(["exposure": .number(0.25)]),
+                "references": .array([try fixture.reference().value]), "light": .object(light),
             ])
             #expect(adjusted.code == nil)
             model.manualEdits[frame.url]?.curveVersion = ManualRenderSettings.exposedBaseVersion
@@ -173,6 +179,13 @@ struct AgentMaskTests {
             model.saveManualFrame(frame)
             try await model.flushManualSaves()
             #expect(try fixture.savedRecipe().manual?.curveVersion == ManualRenderSettings.exposedBaseVersion)
+            if base == .incompatibleAfterTwoUndos {
+                #expect(model.maskCompilerGate(for: frame) == .needsUpdate)
+                let compatible = try await fixture.call(.adjustFrames, [
+                    "references": .array([try fixture.reference().value]), "light": .object(["highlights": .number(0)]),
+                ])
+                #expect(compatible.code == nil)
+            }
         }
         let added = try await fixture.call(.addMask, fixture.linear)
         let agentMask = try fixture.maskID(added)
@@ -203,7 +216,7 @@ struct AgentMaskTests {
         #expect(model.manualEdits[frame.url]?.curveVersion == ManualRenderSettings.currentVersion)
         await model.manualSaveTasks[frame.url]?.value
         let committed = AgentReferences.committedEdit(for: frame, in: model)
-        if upgradesCompiler {
+        if base != .unedited {
             #expect(committed?.curveVersion == ManualRenderSettings.exposedBaseVersion)
             #expect(try fixture.savedRecipe().manual?.adjustments.masks.isEmpty == true)
         } else {
@@ -211,13 +224,26 @@ struct AgentMaskTests {
             #expect(try fixture.savedRecipe().manual == nil)
         }
 
+        if base == .incompatibleAfterTwoUndos {
+            fixture.manager.undo()
+            #expect(editor.press?.target?.mask == draft && model.manualGestures[frame.url] != nil)
+            #expect(model.maskCompilerGate(for: frame) == .needsUpdate)
+        }
+
         fixture.manager.beginUndoGrouping()
         event(.release, at: CGPoint(x: 350, y: 200))
         fixture.manager.endUndoGrouping()
         try await model.flushManualSaves()
         #expect(editor.press == nil && model.manualGestures[frame.url] == nil)
-        #expect(try fixture.savedRecipe().manual?.adjustments.masks.masks.map(\.id) == [draft])
-        #expect(try fixture.savedRecipe().manual?.curveVersion == ManualRenderSettings.currentVersion)
+        let saved = try #require(fixture.savedRecipe().manual)
+        if base == .incompatibleAfterTwoUndos {
+            #expect(saved.curveVersion == ManualRenderSettings.exposedBaseVersion)
+            #expect(saved.adjustments.exposureEV == 0.25 && saved.adjustments.highlights == 30)
+            #expect(saved.adjustments.masks.isEmpty && editor.tool == nil)
+        } else {
+            #expect(saved.adjustments.masks.masks.map(\.id) == [draft])
+            #expect(saved.curveVersion == ManualRenderSettings.currentVersion)
+        }
     }
 
     @Test func sharedAdmissionRefusesMaskCallsWhileRestoring() async throws {
