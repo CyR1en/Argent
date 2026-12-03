@@ -293,8 +293,10 @@ struct AgentSetRollLookTests {
         defer { fixture.remove() }
         let model = fixture.model
         let frames = try #require(model.roll?.frames)
-        let followers = frames.prefix(2)
+        let independent = try #require(frames.first)
+        let followers = frames.dropFirst().prefix(2)
         try #require(followers.count == 2)
+        let firstBlocker = try #require(followers.first)
         let stock = try #require(model.currentStock)
         let digest = model.stockDigests[model.stockIndex]
         let controls = model.controls
@@ -318,6 +320,24 @@ struct AgentSetRollLookTests {
             try #require(model.frameControls(follower).stock == nil)
             try #require(model.adjustmentIssue(for: follower) == nil)
         }
+        let independentStock = try #require(model.installedStocks.first { $0.id == alternate })
+        model.setRestoredFrameControls(FrameControls(stock: alternate), url: independent.url)
+        let independentControls = model.controls(for: independent)
+        let independentBaseline = AutomaticBaseline(sourceSHA256: try SourceDigests.shared.digest(of: independent.url).sha256,
+            stockID: alternate, stockDigest: model.stockDigests[model.stockIndex(for: independent)],
+            controls: independentControls, aim: aim, analysisVersion: ExposureAnalysis.currentVersion,
+            baseRender: Recipe.Render(settings: independentControls.settings(for: independentStock, aim: aim), grain: .off))
+        model.manualEdits[independent.url] = ManualEdit(adjustments: try ManualAdjustments(exposureEV: 1, highlights: 10),
+            baseline: independentBaseline, curveVersion: ManualRenderSettings.exposedBaseVersion)
+        await model.prepareManualAdjustments(for: independent)
+        try #require(model.canAdjust(independent))
+        #expect(model.maskCompilerGate(for: independent) == .needsUpdate)
+        model.saveManualFrame(independent)
+        try await model.flushManualSaves()
+        let beforeRecipe = try await RecipeWriter.shared.load(for: independent, library: model.recipeLibrary)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let beforeBaseline = try encoder.encode(#require(beforeRecipe?.manual?.baseline))
         fixture.undo.removeAllActions()
 
         let look = model.rollLook
@@ -336,8 +356,8 @@ struct AgentSetRollLookTests {
         try #require(result.code == .notReady)
         #expect(result.fields["field"] == .string("stock"))
         #expect(result.fields["reason"] == .string("baseline_outdated"))
-        #expect(result.fields["next"] == .string("Ask the person to make this stock change in Argent themselves, then choose Update Automatic Baseline on every frame that offers it. Any reference given is the first such frame. Then call status and send any other parts of this change again."))
-        #expect(result.fields["reference"] == references.first?.value)
+        #expect(result.fields["next"] == .string("Ask the person to make this stock change in Argent themselves. Each frame whose edit cannot use the new stock then shows a warning with a button, usually Update Automatic Baseline. Ask them to follow those warnings until those frames show none, and to leave other frames as they are. Any reference given is the first frame that blocked this change. Then call status and send any other parts of this change again."))
+        #expect(try result.fields["reference"] == fixture.reference(for: firstBlocker).value)
         #expect(model.rollLook == look)
         #expect(try fixture.revision() == revision)
         #expect(try frames.map(fixture.reference) == references)
@@ -349,8 +369,13 @@ struct AgentSetRollLookTests {
         model.selectStock(target)
         #expect(model.rollLook.stockID == stock.id)
         for follower in followers {
-            #expect(model.adjustmentIssue(for: follower) == DevelopmentResolver.Failure.stockChanged(stock.displayName).errorDescription)
+            #expect(model.manualIssue(for: follower) == DevelopmentResolver.Failure.stockChanged(stock.displayName).errorDescription)
+            #expect(model.manualPreparationErrors[follower.url] == nil)
+            #expect(!model.manualIssueRequiresReapply(for: follower) && model.hasManualAdjustments(follower))
         }
+        #expect(model.stock(for: independent)?.id == alternate)
+        #expect(model.manualIssue(for: independent) == nil)
+        #expect(model.canAdjust(independent) && model.maskCompilerGate(for: independent) == .needsUpdate)
 
         for follower in followers {
             fixture.undo.beginUndoGrouping()
@@ -397,6 +422,9 @@ struct AgentSetRollLookTests {
         #expect(fixture.undo.undoCount == undoCount + 1)
         #expect(model.rollLook.stockID == stock.id && model.rollLook.controls.labBalance == .warm)
         #expect(model.manualEdits == recoveredEdits)
+        try await model.flushManualSaves()
+        let saved = try await RecipeWriter.shared.load(for: independent, library: model.recipeLibrary)
+        #expect(try encoder.encode(#require(saved?.manual?.baseline)) == beforeBaseline)
     }
 
     @Test func restorationAndGesturesBlockTheCommit() async throws {
