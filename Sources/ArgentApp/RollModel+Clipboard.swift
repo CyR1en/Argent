@@ -498,10 +498,12 @@ extension RollModel {
     /// Where the frame's values start after the paste, and whether it pins anew there: Paste Adjustments is a new edit and pins anew
     /// (rule 2), as does a part on a frame with no edit; Paste Only keeps a pin it finds where it starts from (rule 5), so only Light
     /// from the other starting point moves it.
-    private func pinning(_ clipboard: AdjustmentsClipboard, carried: AdjustmentParts, on frame: Frame) -> (AutomaticBaseline.Origin, Bool) {
+    private func pinning(_ clipboard: AdjustmentsClipboard, carried: AdjustmentParts, isWholePaste: Bool? = nil,
+                         on frame: Frame) -> (AutomaticBaseline.Origin, Bool) {
         let edit = manualEdits[frame.url]
         let origin = carried.contains(.light) ? clipboard.origin : edit?.baseline.origin ?? .auto
-        return (origin, carried == .all || edit == nil || edit?.baseline.origin != origin)
+        let replacesWholeEdit = isWholePaste ?? (carried == .all)
+        return (origin, replacesWholeEdit || edit == nil || edit?.baseline.origin != origin)
     }
 
     /// What a paste makes of `frame`'s values before any pin is taken: the parts carried in place of its own, and where they start.
@@ -517,9 +519,9 @@ extension RollModel {
     }
 
     private func pastePlan(_ clipboard: AdjustmentsClipboard, carried: AdjustmentParts, masks: PastedMasks?,
-                           on frame: Frame) -> Result<PastePlan, PasteRefusal> {
+                           isWholePaste: Bool?, on frame: Frame) -> Result<PastePlan, PasteRefusal> {
         let edit = manualEdits[frame.url]
-        let (origin, pins) = pinning(clipboard, carried: carried, on: frame)
+        let (origin, pins) = pinning(clipboard, carried: carried, isWholePaste: isWholePaste, on: frame)
         var values = edit?.adjustments ?? .identity, notes = edit?.maskNotes ?? .none
         do {
             // Light goes with its starting point (`pinning`).
@@ -555,8 +557,9 @@ extension RollModel {
         return own
     }
 
-    func changedAutoPinControls(_ clipboard: AdjustmentsClipboard, carried: AdjustmentParts, on frame: Frame) -> FrameControls? {
-        guard pinning(clipboard, carried: carried, on: frame) == (.auto, true) else { return nil }
+    func changedAutoPinControls(_ clipboard: AdjustmentsClipboard, carried: AdjustmentParts, isWholePaste: Bool? = nil,
+                                on frame: Frame) -> FrameControls? {
+        guard pinning(clipboard, carried: carried, isWholePaste: isWholePaste, on: frame) == (.auto, true) else { return nil }
         let own = pastedControls(clipboard, carried: carried, on: frame)
         guard stockIndex(own: own) != stockIndex(for: frame) || own.applied(to: controls) != controls(for: frame) else { return nil }
         return own
@@ -566,7 +569,7 @@ extension RollModel {
     /// issue, a held edit, a raw that changed or was not verified, a recipe unread, a measurement not made, a roll not settled for an
     /// Auto pin, or masks its compiler cannot take (rule 5).
     func pasted(_ clipboard: AdjustmentsClipboard, carried: AdjustmentParts, masks: PastedMasks?, autoAims: [URL: PrintAim],
-                        on frame: Frame) -> Result<(edit: ManualEdit?, own: FrameControls), PasteRefusal> {
+                isWholePaste: Bool? = nil, on frame: Frame) -> Result<(edit: ManualEdit?, own: FrameControls), PasteRefusal> {
         let url = frame.url
         func refuse(_ why: String) -> Result<(edit: ManualEdit?, own: FrameControls), PasteRefusal> { .failure(PasteRefusal(why: why)) }
         guard manualLoaded.contains(url) else { return refuse(manualPreparationErrors[url] ?? "Its saved adjustments have not been read yet.") }
@@ -579,7 +582,7 @@ extension RollModel {
             return refuse(measurementFailures[url] != nil ? "Its RAW could not be measured." : "It has not been measured yet.")
         }
         let plan: PastePlan
-        switch pastePlan(clipboard, carried: carried, masks: masks, on: frame) {
+        switch pastePlan(clipboard, carried: carried, masks: masks, isWholePaste: isWholePaste, on: frame) {
         case .success(let made): plan = made
         case .failure(let refusal): return .failure(refusal)
         }

@@ -228,6 +228,8 @@ extension AgentEditTransaction {
                   needsMaskGeometry: Bool = false, needsAutoDescriptors: Bool = false,
                   needsSettledAuto: (Frame) -> Bool, validate: () throws -> Void = {},
                   prepare: (@MainActor () async throws -> Void)? = nil,
+                  requiresRenderableEdit: Bool = true,
+                  validateCurrentEdit: (Frame) throws(AgentCode) -> Void = { _ in },
                   plan: (Frame) throws -> FrameEditWrite) async throws -> AgentToolResult {
         guard targets.count <= AgentCatalogue.adjustmentBatchLimit else {
             throw AgentFrameEditRefusal(code: .tooLarge, fields: ["field": .string("arguments.references"),
@@ -252,7 +254,8 @@ extension AgentEditTransaction {
                 }
             }, prepare: {
                 try await prepareBatch(admitted.compactMap { try? $0.get() }, needsMaskGeometry: needsMaskGeometry,
-                    needsAutoDescriptors: needsAutoDescriptors, needsSettledAuto: needsSettledAuto, prepare: prepare)
+                    needsAutoDescriptors: needsAutoDescriptors, needsSettledAuto: needsSettledAuto,
+                    requiresRenderableEdit: requiresRenderableEdit, validateCurrentEdit: validateCurrentEdit, prepare: prepare)
             }, commit: { preparation in
                 var outcomes: [AgentValue] = []
                 var writes: [FrameEditWrite] = []
@@ -263,7 +266,10 @@ extension AgentEditTransaction {
                         _ = try admitted[index].get()
                         let frame = try batchFrame(target)
                         if let reason = preparation[frame.url] { throw reason }
-                        guard try batchFrameReady(frame, needsSettledAuto: needsSettledAuto(frame)) else { throw AgentCode.timedOut }
+                        guard try batchFrameReady(
+                            frame, needsSettledAuto: needsSettledAuto(frame),
+                            requiresRenderableEdit: requiresRenderableEdit, validateCurrentEdit: validateCurrentEdit
+                        ) else { throw AgentCode.timedOut }
                         let write = try plan(frame)
                         let previousOwn = model.frameControls(frame)
                         if let edit = write.edit, write.own != previousOwn {
@@ -360,17 +366,20 @@ extension AgentEditTransaction {
         return frame
     }
 
-    private func batchFrameReady(_ frame: Frame, needsSettledAuto: Bool) throws(AgentCode) -> Bool {
+    private func batchFrameReady(_ frame: Frame, needsSettledAuto: Bool, requiresRenderableEdit: Bool,
+                                 validateCurrentEdit: (Frame) throws(AgentCode) -> Void) throws(AgentCode) -> Bool {
         let model = context.model, url = frame.url
         if model.manualPreparationErrors[url] != nil || model.measurementFailures[url] != nil { throw .sourceUnavailable }
-        if model.adjustmentIssue(for: frame) != nil { throw .notReady }
+        try validateCurrentEdit(frame)
+        if requiresRenderableEdit, model.adjustmentIssue(for: frame) != nil { throw .notReady }
         guard let verified = model.manualReadySources[url], verified.source == SourceStamp.of(url) else { return false }
         return model.manualLoaded.contains(url) && model.analysis(for: frame) != nil
             && (!needsSettledAuto || model.isBalanced)
     }
 
     private func prepareBatch(_ frames: [Frame], needsMaskGeometry: Bool, needsAutoDescriptors: Bool,
-                              needsSettledAuto: (Frame) -> Bool,
+                              needsSettledAuto: (Frame) -> Bool, requiresRenderableEdit: Bool,
+                              validateCurrentEdit: (Frame) throws(AgentCode) -> Void,
                               prepare: (@MainActor () async throws -> Void)?) async throws -> [URL: AgentCode] {
         guard !frames.isEmpty else { return [:] }
         let model = context.model
@@ -394,7 +403,10 @@ extension AgentEditTransaction {
             try requireRestoredRoll()
             if frameWork == nil {
                 let preparing = frames.filter { frame in
-                    needsMaskGeometry || (try? batchFrameReady(frame, needsSettledAuto: false)) == false
+                    needsMaskGeometry || (try? batchFrameReady(
+                        frame, needsSettledAuto: false, requiresRenderableEdit: requiresRenderableEdit,
+                        validateCurrentEdit: validateCurrentEdit
+                    )) == false
                 }
                 let describing = needsAutoDescriptors ? frames.filter(needsSettledAuto) : []
                 frameWork = Task {
@@ -409,7 +421,8 @@ extension AgentEditTransaction {
             }
             waiting.removeAll { frame in
                 do throws(AgentCode) {
-                    return try batchFrameReady(frame, needsSettledAuto: needsSettledAuto(frame))
+                    return try batchFrameReady(frame, needsSettledAuto: needsSettledAuto(frame),
+                                               requiresRenderableEdit: requiresRenderableEdit, validateCurrentEdit: validateCurrentEdit)
                         && (!needsMaskGeometry || prepared.contains(frame.url))
                 } catch {
                     result[frame.url] = error

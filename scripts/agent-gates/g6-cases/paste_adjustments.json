@@ -1,0 +1,182 @@
+{
+  "tool": "paste_adjustments",
+  "stage": 2,
+  "cases": [
+    {
+      "name": "copy_light",
+      "stage": 2,
+      "pictures": 0
+    },
+    {
+      "name": "source_is_a_target",
+      "stage": 2,
+      "pictures": 0,
+      "error": "invalid_arguments",
+      "error_schema": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "enum": [
+              "invalid_arguments"
+            ]
+          },
+          "field": {
+            "enum": [
+              "references"
+            ]
+          },
+          "reference": {
+            "$ref": "frame"
+          },
+          "next": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    }
+  ],
+  "schema": {
+    "type": "object",
+    "properties": {
+      "step_id": {
+        "type": "string",
+        "format": "uuid"
+      },
+      "outcomes": {
+        "type": "array",
+        "items": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "reference": {
+                  "$ref": "frame"
+                },
+                "outcome": {
+                  "enum": [
+                    "applied"
+                  ]
+                },
+                "save": {
+                  "enum": [
+                    "saving",
+                    "saved",
+                    "save_failed"
+                  ]
+                },
+                "published": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "pending_masks": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string",
+                        "format": "uuid"
+                      },
+                      "kind": {
+                        "enum": [
+                          "sky",
+                          "subject",
+                          "person",
+                          "background"
+                        ]
+                      },
+                      "state": {
+                        "enum": [
+                          "pending"
+                        ]
+                      }
+                    }
+                  },
+                  "minItems": 1,
+                  "maxItems": 256
+                }
+              },
+              "required": [
+                "reference",
+                "outcome",
+                "save",
+                "published"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "reference": {
+                  "$ref": "frame"
+                },
+                "outcome": {
+                  "enum": [
+                    "unchanged"
+                  ]
+                }
+              }
+            },
+            {
+              "type": "object",
+              "properties": {
+                "reference": {
+                  "$ref": "frame"
+                },
+                "outcome": {
+                  "enum": [
+                    "skipped"
+                  ]
+                },
+                "next": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "code": {
+                  "enum": [
+                    "roll_changed",
+                    "unknown_reference",
+                    "edit_changed",
+                    "frame_busy",
+                    "not_ready",
+                    "timed_out",
+                    "source_unavailable",
+                    "stock_missing",
+                    "removals_present",
+                    "internal_error"
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        "minItems": 1,
+        "maxItems": 36
+      }
+    },
+    "required": [
+      "outcomes"
+    ]
+  },
+  "definitions": {
+    "frame": {
+      "type": "object",
+      "properties": {
+        "opening_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "frame_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "revision": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    }
+  }
+}
