@@ -212,6 +212,8 @@ struct AgentPasteResetTests {
         _ = try await fixture.adjust([fixture.pasteResetReference(source)], [
             "light": .object(["exposure": .number(0.75)]),
         ])
+        // Changing the source stock also queues saves for the other edited frames.
+        try await model.flushManualSaves()
         try #require(model.adjustmentIssue(for: target) == nil)
         let references = try destinations.map(fixture.pasteResetReference)
         let edits = destinations.map { model.manualEdits[$0.url] }
