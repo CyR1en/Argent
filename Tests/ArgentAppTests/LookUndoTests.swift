@@ -303,6 +303,41 @@ import Testing
         }
     }
 
+    @Test func aRenameWithoutVolumeIdentityReopensFromTheRecipes() async throws {
+        try await AutoDecisionStateTests.withRoll { fixture in
+            let model = fixture.model(), gate = MeasurementGate()
+            try await AutoDecisionStateTests.open(fixture, in: model, through: gate)
+            let kept = RollControls(ratedAt: .oneStopUnder, labBalance: .warm)
+            let original = try #require(model.selectedFrame)
+            let halation = model.output.halation == 125 ? 126 : 125
+            model.setHalation(halation, for: original)
+            model.controls = kept
+            try await model.flushManualSaves()
+            let written = try #require(RecipeStore.read(for: original, library: fixture.library))
+            #expect(written.roll == kept && written.frame.halation == halation)
+            AutoDecisionStateTests.close(model, gate)
+
+            let stable = SavedRollLook.file(for: fixture.roll, library: fixture.library)
+            let fallback = SavedRollLook.file(for: fixture.roll, library: fixture.library, resources: nil)
+            if stable != fallback { try FileManager.default.moveItem(at: stable, to: fallback) }
+            #expect(SavedRollLook.read(from: fallback)?.look.controls == kept)
+            let renamed = fixture.folder.appendingPathComponent("Renamed Roll", isDirectory: true)
+            try FileManager.default.moveItem(at: fixture.roll, to: renamed)
+            let renamedFallback = SavedRollLook.file(for: renamed, library: fixture.library, resources: nil)
+            #expect(fallback != renamedFallback && SavedRollLook.read(from: renamedFallback) == nil)
+            #expect(SavedRollLook.read(from: SavedRollLook.file(for: renamed, library: fixture.library)) == nil)
+
+            let reopened = fixture.model(), next = MeasurementGate()
+            reopened.measureFrame = { await next.measure($0) }
+            await reopened.open(renamed)
+            defer { AutoDecisionStateTests.close(reopened, next) }
+            await reopened.manualRestoreTask?.value
+            let frame = try #require(reopened.roll?.frames.first { $0.url.lastPathComponent == original.url.lastPathComponent })
+            #expect(reopened.controls == kept && reopened.frameControls(frame) == written.frame)
+            print("recipe fallback stock=\(reopened.currentStock?.id ?? "nil") rating=\(reopened.controls.ratedAt.rawValue) balance=\(reopened.controls.labBalance.rawValue) halation=\(reopened.frameControls(frame).halation ?? -1)")
+        }
+    }
+
     @Test(arguments: [false, true])
     func aRollReopensWithItsNewerLocalLook(recipeIsNewer: Bool) async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
@@ -367,6 +402,47 @@ import Testing
             try await AutoDecisionStateTests.open(fixture, in: reopened, through: next)
             defer { AutoDecisionStateTests.close(reopened, next) }
             #expect(reopened.controls == original)
+        }
+    }
+
+    @Test func aNewerArrivalCannotLendItsRevisionToAnOlderResidentLook() async throws {
+        try await AutoDecisionStateTests.withRoll { fixture in
+            try AutoDecisionStateTests.writeToyStock("alternate", in: fixture.stocks)
+            let model = fixture.model(), gate = MeasurementGate()
+            try await AutoDecisionStateTests.open(fixture, in: model, through: gate)
+            let frames = try #require(model.roll?.frames)
+            let resident = try #require(frames.first)
+            let arrivingStock = try #require(model.installedStocks.first { $0.id == "toy" })
+            let saved = RollControls(ratedAt: .oneStopOver, labBalance: .warm)
+            let recipeLook = RollControls(labBalance: .cool)
+            try model.setRollLook(for: fixture.roll, stockID: "alternate", controls: saved)
+            let revision = model.editRevision
+            AutoDecisionStateTests.close(model, gate)
+
+            let source = fixture.folder.appendingPathComponent("Other Roll", isDirectory: true)
+            try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+            let moved = source.appendingPathComponent("Arrival.ARW")
+            let second = try #require(frames.dropFirst().first)
+            try FileManager.default.copyItem(at: second.url, to: moved)
+            let arrival = Frame(id: second.id, url: moved, info: second.info)
+            for (frame, recipeRevision) in [(resident, revision - 1), (arrival, revision + 1)] {
+                var recipe = Recipe(frame: frame, byteCount: RecipeStore.byteCount(of: frame.url),
+                                    stock: arrivingStock, stockDigest: arrivingStock.digest, roll: recipeLook,
+                                    own: FrameControls(), editRevision: recipeRevision)
+                recipe.raw.sha256 = try SourceDigests.read(frame.url).sha256
+                try recipe.encoded().write(to: RecipeStore.besideRaw(frame.url))
+            }
+            let destination = fixture.roll.appendingPathComponent(moved.lastPathComponent)
+            try #require(FrameFiles.move([moved], into: fixture.roll) == [.moved(destination)])
+
+            let reopened = fixture.model(), next = MeasurementGate()
+            try await AutoDecisionStateTests.open(fixture, in: reopened, through: next)
+            defer { AutoDecisionStateTests.close(reopened, next) }
+            let arrived = try #require(reopened.roll?.frames.first { $0.url.canonicalPath == destination.canonicalPath })
+            #expect(reopened.currentStock?.id == "alternate" && reopened.controls == saved)
+            #expect(reopened.rollLookChangeCount == 0)
+            #expect(reopened.stock(for: arrived)?.id == "toy")
+            #expect(reopened.controls(for: arrived).labBalance == .cool)
         }
     }
 

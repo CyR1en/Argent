@@ -96,6 +96,10 @@ struct SavedRollLook: Codable, Sendable {
         let url = URL(fileURLWithPath: folder.path, isDirectory: true)
         let values = try? url.resourceValues(forKeys: [.volumeUUIDStringKey, .volumeURLForRemountingKey,
                                                         .fileIdentifierKey, .creationDateKey])
+        return file(for: folder, library: library, resources: values)
+    }
+
+    static func file(for folder: URL, library: URL, resources values: URLResourceValues?) -> URL {
         let remote = values?.volumeURLForRemounting.flatMap { url in
             var parts = URLComponents(url: url, resolvingAgainstBaseURL: false)
             parts?.user = nil
