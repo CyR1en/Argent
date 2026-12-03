@@ -40,7 +40,7 @@ required = {
     "popoverUndoesBothStepsAfterNativeRedo",
     "popoverUndoesThreeStepsAfterTwoNativeRedos",
     "nativeRedoKeepsTheHandEditBoundary",
-    "unverifiedRedoDoesNotRelinkAgentSteps",
+    "unverifiedRedoOnlyLeavesTheToolReceiptsStale",
     "nativeUndoLeavesTheRemainingRunAvailableInThePopover",
     "initiatingConnectionCanUndoARedoneAdjustment",
     "rollLookThenUncapturedFrameAcceptsNativeRedo",
@@ -52,7 +52,7 @@ required = {
     "twoRollLooksWithAFrameStepAcceptNativeRedo",
     "handEditAfterRollAndFlagRedoEndsTheRun",
     "rawChangeBeforeRollAndFlagRedoCannotRefreshTheFlagReceipt",
-    "stockReloadBetweenUndoAndRollRedoDoesNotVerifyTheRun",
+    "stockReloadBetweenUndoAndRollRedoOnlyLeavesTheToolReceiptStale",
     "interleavedFramesAcceptPartialAndCompleteNativeRedo",
     "multiFrameBatchKeepsItsPlaceInARedoneRun",
     "newAgentStepAfterNativeUndoContinuesTheRemainingRun",
@@ -61,7 +61,12 @@ required = {
     "nativeRedoPreservesTheOwnersOfAJoinedRun",
     "popoverCanTakeBackAFlagAfterBothGroupsReplay",
     "undoingAHandEditExposesTheEarlierAgentRun",
-    "unregisteredFlagChangesBackToTheSameValueInvalidateNativeRedo",
+    "unregisteredFlagChangesBackToTheSameValueLeaveTheToolReceiptStale",
+    "unrelatedStockDoesNotBreakFlagReplay",
+    "restoredRecipeValuesStayAvailableAcrossHandUndo",
+    "popoverIncludesRestoredFlagAfterUnverifiedRedoAndNewFlag",
+    "popoverStopsAtRecipeDriftUnderANewerFlag",
+    "replayedPopoverStopsAtTheHandGroupAfterAnUngroupedFlagWrite",
     "replayOrdersMatchStackOracle",
 }
 missing = required - passed
@@ -74,6 +79,7 @@ PY
 
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 export ARGENT_REMOVE_GOLDENS=/nonexistent
-export ARGENT_REPLAY_ORACLE_DEPTH=7
+export ARGENT_REPLAY_ORACLE_DEPTH=4
+export ARGENT_REPLAY_ORACLE_ALPHABET=widened
 /usr/bin/time -p scripts/build-slot.zsh swift test --skip-build \
   --filter AgentFlagsUndoTests/replayOrdersMatchStackOracle | tee "$1/replay-oracle.log"

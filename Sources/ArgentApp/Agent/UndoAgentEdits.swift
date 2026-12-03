@@ -220,7 +220,6 @@ final class AgentUndoHistory {
         var consumed = false
         var rebindDeferredCompletion: (@MainActor (Step, RollModel, AgentState) -> Void)?
         let stockVersion: Int
-        var verified = true
 
         init(change: AgentChange, values: Plan, previous: Step?, stockVersion: Int) {
             self.change = change
@@ -252,8 +251,8 @@ final class AgentUndoHistory {
 
     private static let key = UndoManager.UserInfoKey("camera.argent.agent-edit")
 
-    // Only the current position has a stamp. Native history gives the order, and
-    // successful replays replace the stamp with the actual new position.
+    // The tool refreshes a receipt only when native replay starts from a verified
+    // position. The popover walks the native stack without consulting this stamp.
     private struct Position {
         let opening: UUID
         let stockVersion: Int
@@ -401,7 +400,6 @@ final class AgentUndoHistory {
         let candidate = redo ? manager?.redoActionUserInfoValue(forKey: Self.key)
                              : manager?.undoActionUserInfoValue(forKey: Self.key)
         let step = candidate as? Step, popover = candidate as? PopoverStep
-        if redo { step?.verified = false }
         guard let position = currentPosition(in: model, state: state) else { return }
         let plan = step?.values ?? popover?.values
         let values = redo ? plan?.before : plan?.after
@@ -447,7 +445,6 @@ final class AgentUndoHistory {
         let revisions = Self.revisions(of: values, in: model, state: state)
         let lookRevision = values.look.flatMap { _ in state.references.rollLook(in: model).revision }
         guard revisions.count == replay.revisions.count, values.look == nil || lookRevision != nil else { return }
-        step.verified = true
         step.change.revisions = Self.revisionPairs(before: replay.revisions, after: revisions)
         if let record = step.change.rollLook, let before = replay.lookRevision, let after = lookRevision {
             step.change.rollLook = .init(folder: record.folder, before: record.before,
@@ -460,10 +457,10 @@ final class AgentUndoHistory {
     }
 
     private func isCurrent(_ step: Step, opening: UUID, in model: RollModel) -> Bool {
-        step.change.openingID == opening && step.stockVersion == model.stockVersion && sameSources(step)
+        step.change.openingID == opening && step.stockVersion == model.stockVersion && Self.sameSources(step)
     }
 
-    private func sameSources(_ step: Step) -> Bool {
+    private static func sameSources(_ step: Step) -> Bool {
         step.sources.count == step.values.after.revisionFrames.count &&
             step.sources.allSatisfy { SourceStamp.of($0.key) == $0.value }
     }
@@ -535,23 +532,11 @@ final class AgentUndoHistory {
                      state: AgentState, opening: UUID) throws(AgentCode) -> Plan {
         var before = AgentUndoValues(), after = AgentUndoValues()
         if includeEarlier {
-            let history = Self.history(in: model)
-            let position = history.currentPosition(in: model, state: state)
-            var inspected: Set<URL> = []
             var cursor: Step? = newest
             while let step = cursor {
                 let values = step.values.after
-                guard step.verified, step.change.openingID == opening, history.sameSources(step), values.matches(model, with: before),
-                      values.look.map({ model.canChangeRollLook(for: $0.folder) }) != false,
-                      values.revisionFrames.allSatisfy({ url, frame in
-                          inspected.contains(url) || position?.counts[url] == model.agentEdits.changeCount(for: url) ||
-                              state.references.revision(of: frame, in: model).map { $0 == step.change.revisions[url]?.after } == true
-                      }) else { break }
-                if values.look != nil, before.look == nil, position == nil {
-                    guard let expected = step.change.rollLook?.revisions.after,
-                          state.references.rollLook(in: model).revision == expected else { break }
-                }
-                inspected.formUnion(values.revisionFrames.keys)
+                guard step.change.openingID == opening, sameSources(step), values.matches(model, with: before),
+                      values.look.map({ model.canChangeRollLook(for: $0.folder) }) != false else { break }
                 before = before.preferring(step.values.before)
                 after = values.preferring(after)
                 cursor = step.previous

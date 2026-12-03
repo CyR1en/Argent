@@ -637,7 +637,7 @@ struct AgentFlagsUndoTests {
         try await model.flushManualSaves()
     }
 
-    @Test func unverifiedRedoDoesNotRelinkAgentSteps() async throws {
+    @Test func unverifiedRedoOnlyLeavesTheToolReceiptsStale() async throws {
         let fixture = try await BatchEditFixture.open()
         defer { fixture.remove() }
         let frame = fixture.frames[1], model = fixture.model
@@ -653,9 +653,10 @@ struct AgentFlagsUndoTests {
         try #require(fixture.manager.canRedo)
         fixture.manager.redo()
         try #require(model.manualAdjustments(for: frame).exposureEV == 0.75)
-        #expect(throws: AgentCode.undoUnavailable) {
-            try AgentUndoHistory.undoAgentEdits(in: model, state: fixture.state, stage: .two)
-        }
+        try AgentUndoHistory.undoAgentEdits(in: model, state: fixture.state, stage: .two)
+        #expect(model.manualAdjustments(for: frame).exposureEV == 0)
+        fixture.manager.undo()
+        #expect(model.manualAdjustments(for: frame).exposureEV == 0.75)
         #expect(fixture.state.changes.map { $0.revisions[frame.url]?.after } == receipts)
         try await model.flushManualSaves()
     }
@@ -879,7 +880,7 @@ struct AgentFlagsUndoTests {
         #expect(!model.isFlagged(frame))
     }
 
-    @Test func stockReloadBetweenUndoAndRollRedoDoesNotVerifyTheRun() async throws {
+    @Test func stockReloadBetweenUndoAndRollRedoOnlyLeavesTheToolReceiptStale() async throws {
         let fixture = try await BatchEditFixture.open()
         defer { fixture.remove() }
         let frame = fixture.frames[1], model = fixture.model
@@ -894,9 +895,10 @@ struct AgentFlagsUndoTests {
         try #require(model.isFlagged(frame))
         #expect(fixture.state.changes.last?.revisions[frame.url]?.after == receipt)
         #expect(try await batchCall(.undo, ["step_id": .string(flag.uuidString)], in: fixture).code == .undoUnavailable)
-        #expect(throws: AgentCode.undoUnavailable) {
-            try AgentUndoHistory.undoAgentEdits(in: model, state: fixture.state, stage: .two)
-        }
+        try AgentUndoHistory.undoAgentEdits(in: model, state: fixture.state, stage: .two)
+        #expect(!model.isFlagged(frame))
+        fixture.manager.undo()
+        #expect(model.isFlagged(frame))
         fixture.manager.undo()
         #expect(!model.isFlagged(frame))
     }
@@ -989,7 +991,7 @@ struct AgentFlagsUndoTests {
         try await model.flushManualSaves()
     }
 
-    @Test func unregisteredFlagChangesBackToTheSameValueInvalidateNativeRedo() async throws {
+    @Test func unregisteredFlagChangesBackToTheSameValueLeaveTheToolReceiptStale() async throws {
         let fixture = try await BatchEditFixture.open()
         defer { fixture.remove() }
         let model = fixture.model, frame = fixture.frames[1]
@@ -1004,9 +1006,10 @@ struct AgentFlagsUndoTests {
         try #require(model.isFlagged(frame))
         #expect(fixture.state.changes.last?.revisions[frame.url]?.after == receipt)
         #expect(try await batchCall(.undo, ["step_id": .string(step.uuidString)], in: fixture).code == .undoUnavailable)
-        #expect(throws: AgentCode.undoUnavailable) {
-            try AgentUndoHistory.undoAgentEdits(in: model, state: fixture.state, stage: .two)
-        }
+        try AgentUndoHistory.undoAgentEdits(in: model, state: fixture.state, stage: .two)
+        #expect(!model.isFlagged(frame))
+        fixture.manager.undo()
+        #expect(model.isFlagged(frame))
         await model.flagSave?.value
     }
 
@@ -1099,214 +1102,382 @@ struct AgentFlagsUndoTests {
     }
 
 
-    private enum ReplayOperation: String, CaseIterable, Sendable {
-        case adjust, flag, look, hand, undo, redo, popover
+    @Test(arguments: [false, true])
+    func unrelatedStockDoesNotBreakFlagReplay(reloadBeforeUndo: Bool) async throws {
+        let fixture = try await BatchEditFixture.open()
+        defer { fixture.remove() }
+        let model = fixture.model, frame = fixture.frames[1]
+        let stock = updateUndoFixtureStock(in: model, midGray: 0.18)
+        let digest = model.stockDigests[stock]
+        let step = try await flagForReplay(frame, in: fixture)
+        if !reloadBeforeUndo { fixture.manager.undo() }
+        let reference = try fixture.reference(frame)
+        _ = updateUndoFixtureStock(in: model, midGray: 0.2)
+        #expect(model.stockDigests[stock] != digest)
+        #expect(try fixture.reference(frame) == reference)
+        if reloadBeforeUndo { fixture.manager.undo() }
+        try #require(!model.isFlagged(frame))
+        fixture.manager.redo()
+        try #require(model.isFlagged(frame))
+        #expect(try await batchCall(.undo, ["step_id": .string(step.uuidString)], in: fixture).code == .undoUnavailable)
+        try AgentUndoHistory.undoAgentEdits(in: model, state: fixture.state, stage: .two)
+        #expect(!model.isFlagged(frame))
+        fixture.manager.undo()
+        #expect(model.isFlagged(frame))
+        await model.flagSave?.value
     }
 
-    private struct StackOracle<Value> {
-        enum Owner {
-            case agent(author: UUID?, receipt: UUID?)
-            case hand, popover
+    @Test func restoredRecipeValuesStayAvailableAcrossHandUndo() async throws {
+        let fixture = try await BatchEditFixture.open()
+        defer { fixture.remove() }
+        let model = fixture.model, frame = fixture.frames[0]
+        let step = try await adjustExposure(0.75, on: frame, in: fixture)
+        let reference = try fixture.reference(frame)
+        let before = model.undoState(for: frame)
+        let groups = fixture.manager.undoCount
+        let changed = try recipeSnapshot(0.5, from: before)
+        saveUngroupedRecipe(changed, for: frame, in: model)
+        #expect(throws: AgentCode.undoUnavailable) {
+            try AgentUndoHistory.agentEditsPlan(in: model, state: fixture.state, stage: .two)
         }
+        saveUngroupedRecipe(before, for: frame, in: model)
+        try await model.flushManualSaves()
+        #expect(fixture.manager.undoCount == groups && model.undoState(for: frame) == before)
+        #expect(try fixture.reference(frame) != reference)
+        _ = try AgentUndoHistory.agentEditsPlan(in: model, state: fixture.state, stage: .two)
+        try await changeReplayFrameByHand(frame, to: -0.5, in: fixture)
+        fixture.manager.undo()
+        #expect(model.undoState(for: frame) == before)
+        #expect(try await batchCall(.undo, ["step_id": .string(step.uuidString)], in: fixture).code == .undoUnavailable)
+        try AgentUndoHistory.undoAgentEdits(in: model, state: fixture.state, stage: .two)
+        #expect(model.manualAdjustments(for: frame).exposureEV == 0)
+        fixture.manager.undo()
+        #expect(model.undoState(for: frame) == before)
+        try await model.flushManualSaves()
+    }
 
-        struct Group {
-            let owner: Owner
-            let before: Value
-            let after: Value
+    @Test func popoverIncludesRestoredFlagAfterUnverifiedRedoAndNewFlag() async throws {
+        let fixture = try await BatchEditFixture.open()
+        defer { fixture.remove() }
+        let model = fixture.model, a = fixture.frames[0], b = fixture.frames[1]
+        let step = try await flagForReplay(b, in: fixture)
+        fixture.manager.undo()
+        try writeUngroupedFlag(true, for: b, in: model)
+        try writeUngroupedFlag(false, for: b, in: model)
+        fixture.manager.redo()
+        #expect(model.isFlagged(b))
+        #expect(try await batchCall(.undo, ["step_id": .string(step.uuidString)], in: fixture).code == .undoUnavailable)
+        _ = try await flagForReplay(a, in: fixture)
+        try AgentUndoHistory.undoAgentEdits(in: model, state: fixture.state, stage: .two)
+        #expect(!model.isFlagged(a) && !model.isFlagged(b))
+        fixture.manager.undo()
+        #expect(model.isFlagged(a) && model.isFlagged(b))
+        await model.flagSave?.value
+    }
+
+    @Test func popoverStopsAtRecipeDriftUnderANewerFlag() async throws {
+        let fixture = try await BatchEditFixture.open()
+        defer { fixture.remove() }
+        let model = fixture.model, a = fixture.frames[0], b = fixture.frames[1]
+        _ = try await adjustExposure(0.25, on: a, in: fixture)
+        let changed = try recipeSnapshot(0.5, from: model.undoState(for: a))
+        saveUngroupedRecipe(changed, for: a, in: model)
+        _ = try await flagForReplay(b, in: fixture)
+        try AgentUndoHistory.undoAgentEdits(in: model, state: fixture.state, stage: .two)
+        #expect(model.undoState(for: a) == changed && !model.isFlagged(b))
+        fixture.manager.undo()
+        #expect(model.undoState(for: a) == changed && model.isFlagged(b))
+        try await model.flushManualSaves()
+    }
+
+    @Test(arguments: [false, true])
+    func replayedPopoverStopsAtTheHandGroupAfterAnUngroupedFlagWrite(throughTool: Bool) async throws {
+        let fixture = try await BatchEditFixture.open()
+        defer { fixture.remove() }
+        let model = fixture.model, a = fixture.frames[0], b = fixture.frames[1], c = fixture.frames[2]
+        _ = try await flagForReplay(b, in: fixture)
+        fixture.manager.groupsByEvent = false
+        fixture.manager.beginUndoGrouping()
+        model.setFlag(true, for: c)
+        fixture.manager.endUndoGrouping()
+        let step = try await flagForReplay(a, in: fixture)
+        try AgentUndoHistory.undoAgentEdits(in: model, state: fixture.state, stage: .two)
+        fixture.manager.undo()
+        fixture.manager.undo()
+        fixture.manager.redo()
+        try writeUngroupedFlag(false, for: b, in: model)
+        try writeUngroupedFlag(true, for: b, in: model)
+        fixture.manager.redo()
+        #expect(!model.isFlagged(a))
+        fixture.manager.undo()
+        try #require(model.isFlagged(a) && model.isFlagged(b) && model.isFlagged(c))
+        if throughTool {
+            // Replaying the person's group must preserve verification for the next agent Redo.
+            fixture.manager.undo()
+            fixture.manager.redo()
+            let result = try await batchCall(.undo, ["step_id": .string(step.uuidString)], in: fixture)
+            try #require(result.code == nil)
+        } else {
+            try AgentUndoHistory.undoAgentEdits(in: model, state: fixture.state, stage: .two)
         }
+        #expect(!model.isFlagged(a) && model.isFlagged(b) && model.isFlagged(c))
+        fixture.manager.undo()
+        #expect(model.isFlagged(a) && model.isFlagged(b) && model.isFlagged(c))
+        await model.flagSave?.value
+    }
 
-        var values: Value
-        var undo: [Group] = []
-        var redo: [Group] = []
+    private func recipeSnapshot(_ exposure: Float, from before: ManualUndoState) throws -> ManualUndoState {
+        var edit = try #require(before.edit)
+        edit.adjustments = try edit.adjustments.setting(.exposure, to: exposure)
+        return ManualUndoState(edit: edit, held: before.held, issue: before.issue)
+    }
 
-        var popoverBefore: Value? {
-            var before: Value?
-            for group in undo.reversed() {
-                guard case .agent = group.owner else { break }
-                before = group.before
-            }
-            return before
-        }
+    private func saveUngroupedRecipe(_ snapshot: ManualUndoState, for frame: Frame, in model: RollModel) {
+        _ = model.putBack(snapshot, for: frame)
+        model.saveManualFrame(frame)
+    }
 
-        mutating func push(_ owner: Owner, _ after: Value) {
-            undo.append(Group(owner: owner, before: values, after: after))
-            values = after
-            redo.removeAll()
-        }
+    private func writeUngroupedFlag(_ flagged: Bool, for frame: Frame, in model: RollModel) throws {
+        let identity = try #require(model.flagIdentity(frame))
+        model.writeFlags([FrameFlagUpdate(frame: frame, identity: identity, isOn: flagged)])
+    }
 
-        mutating func step(_ operation: ReplayOperation) -> Bool {
+    private enum ReplayOperation: String, CaseIterable, Sendable {
+        case adjust, flag, look, hand, undo, redo, popover
+        case outsideAdjust, outsideFlag, outsideStock
+
+        static let native: [Self] = [.adjust, .flag, .look, .hand, .undo, .redo, .popover]
+    }
+
+    // Used only to enumerate the seven-operation corpus, which has no ungrouped drift.
+    private struct ReplayShape {
+        var undo: [Bool] = []
+        var redo: [Bool] = []
+
+        mutating func advance(_ operation: ReplayOperation) -> Bool {
             switch operation {
-            case .adjust, .flag, .look: push(.agent(author: nil, receipt: nil), values)
-            case .hand: push(.hand, values)
             case .undo:
                 guard let group = undo.popLast() else { return false }
-                values = group.before
                 redo.append(group)
             case .redo:
                 guard let group = redo.popLast() else { return false }
-                values = group.after
                 undo.append(group)
-            case .popover:
-                guard let before = popoverBefore else { return false }
-                push(.popover, before)
+            default:
+                if operation == .popover, undo.last != true { return false }
+                undo.append([.adjust, .flag, .look].contains(operation))
+                redo.removeAll()
             }
             return true
         }
     }
 
-    @Test func replayOrdersMatchStackOracle() async throws {
-        let depth = ProcessInfo.processInfo.environment["ARGENT_REPLAY_ORACLE_DEPTH"].flatMap(Int.init) ?? 3
-        try #require((1...7).contains(depth))
-        let clock = ContinuousClock()
-        let start = clock.now
-        var orders: [[ReplayOperation]] = []
-        func collect(_ path: [ReplayOperation], _ oracle: StackOracle<Bool>) {
-            orders.append(path)
-            guard path.count < depth else { return }
-            for action in ReplayOperation.allCases {
-                var next = oracle
-                if next.step(action) { collect(path + [action], next) }
+    private enum ReplayValues: Equatable {
+        case adjustment(ManualUndoState), flag(Bool), look(RollLook)
+
+        func matches(_ state: ReplayState) -> Bool {
+            switch self {
+            case .adjustment(let edit): state.edits[0] == edit
+            case .flag(let flag): state.flags[1] == flag
+            case .look(let look): state.look == look
             }
         }
-        collect([], StackOracle(values: false))
-        let counts = [1, 5, 28, 155, 896, 5_142, 29_922, 173_472]
+
+        func restore(in state: inout ReplayState) {
+            switch self {
+            case .adjustment(let edit): state.edits[0] = edit
+            case .flag(let flag): state.flags[1] = flag
+            case .look(let look): state.look = look
+            }
+        }
+    }
+
+    private struct StackOracle {
+        struct Edit {
+            let receipt: UUID
+            let author: UUID
+            let opening: UUID
+            let sources: [URL: SourceStamp]
+            let before: ReplayValues
+            let after: ReplayValues
+
+            func matches(_ state: ReplayState, opening: UUID, sources: [URL: SourceStamp]) -> Bool {
+                self.opening == opening && self.sources.allSatisfy { sources[$0.key] == $0.value } && after.matches(state)
+            }
+        }
+
+        enum Group { case agent(Edit), person }
+
+        var undo: [Group] = []
+        var redo: [Group] = []
+
+        var newest: Edit? {
+            if case .agent(let edit)? = undo.last { return edit }
+            return nil
+        }
+
+        mutating func push(_ group: Group) {
+            undo.append(group)
+            redo.removeAll()
+        }
+
+        mutating func move(redo isRedo: Bool) {
+            if isRedo {
+                if let group = redo.popLast() { undo.append(group) }
+            } else if let group = undo.popLast() {
+                redo.append(group)
+            }
+        }
+
+        func takeback(from current: ReplayState, opening: UUID, sources: [URL: SourceStamp]) -> ReplayState? {
+            var projected = current
+            var matched = false
+            for group in undo.reversed() {
+                guard case .agent(let edit) = group, edit.matches(projected, opening: opening, sources: sources) else { break }
+                edit.before.restore(in: &projected)
+                matched = true
+            }
+            return matched ? projected : nil
+        }
+
+        func lookSources() -> [URL: SourceStamp] {
+            var sources: [URL: SourceStamp] = [:]
+            for group in undo.reversed() {
+                guard case .agent(let edit) = group else { break }
+                sources.merge(edit.sources) { current, _ in current }
+            }
+            return sources
+        }
+    }
+
+    @Test func replayOrdersMatchStackOracle() async throws {
+        let env = ProcessInfo.processInfo.environment
+        let depth = env["ARGENT_REPLAY_ORACLE_DEPTH"].flatMap(Int.init) ?? 2
+        let widened = env["ARGENT_REPLAY_ORACLE_ALPHABET"] != "native"
+        try #require((1...(widened ? 5 : 7)).contains(depth))
+        let clock = ContinuousClock()
+        let start = clock.now
+        try await checkOracleDomainBoundaries()
+        let alphabet = widened ? ReplayOperation.allCases : ReplayOperation.native
+        var orders: [[ReplayOperation]] = []
+        func collect(_ path: [ReplayOperation], _ shape: ReplayShape) {
+            orders.append(path)
+            guard path.count < depth else { return }
+            for operation in alphabet {
+                var next = shape
+                // Ungrouped writes can change whether the popover would push a group.
+                // In that corpus run every word, including disabled actions.
+                if widened || next.advance(operation) { collect(path + [operation], next) }
+            }
+        }
+        collect([], ReplayShape())
+        let counts = widened ? [1, 11, 111, 1_111, 11_111, 111_111]
+                             : [1, 5, 28, 155, 896, 5_142, 29_922, 173_472]
         try #require(orders.count == counts[depth])
 
-        let workers = depth >= 5 ? 12 : 1
+        let workers = depth >= 4 ? 12 : 1
         let shards = (0..<workers).map { index in stride(from: index, to: orders.count, by: workers).map { orders[$0] } }
-        let checkAuthor = depth <= 3
         let completed = try await withThrowingTaskGroup(of: Int.self) { group in
             for (index, shard) in shards.enumerated() {
-                group.addTask { @Sendable in
-                    try await Self.runOracleShard(shard, index: index, checkAuthor: checkAuthor)
-                }
+                group.addTask { @Sendable in try await Self.runOracleShard(shard, index: index) }
             }
             var completed = 0
             for try await count in group { completed += count }
             return completed
         }
         try #require(completed == orders.count)
-        print("Undo stack oracle checked \(completed) orders through depth \(depth) in \(start.duration(to: clock.now))")
+        print("Undo stack oracle checked \(completed) orders through depth \(depth) with the \(widened ? "widened" : "native") alphabet in \(start.duration(to: clock.now))")
     }
 
-    private static func runOracleShard(_ orders: [[ReplayOperation]], index: Int, checkAuthor: Bool) async throws -> Int {
-        try await Self().searchOracleOrders(orders, shard: index, checkAuthor: checkAuthor)
+    private static func runOracleShard(_ orders: [[ReplayOperation]], index: Int) async throws -> Int {
+        try await Self().searchOracleOrders(orders, shard: index)
     }
 
-    private func searchOracleOrders(_ orders: [[ReplayOperation]], shard: Int, checkAuthor: Bool) async throws -> Int {
+    private func searchOracleOrders(_ orders: [[ReplayOperation]], shard: Int) async throws -> Int {
         let fixture = try await BatchEditFixture.open()
         defer { fixture.remove() }
-        let model = fixture.model, frames = fixture.frames
+        let model = fixture.model, frames = fixture.frames, manager = fixture.manager
         let a = frames[0], b = frames[1]
         let other = UUID()
-        fixture.manager.groupsByEvent = false
+        manager.groupsByEvent = false
         _ = try fixture.reference(a)
         _ = try fixture.reference(b)
+        let opening = try #require(fixture.state.references.synchronize(with: model))
+        let aSource = try #require(SourceStamp.of(a.url)), bSource = try #require(SourceStamp.of(b.url))
+        let sources = [a.url: aSource, b.url: bSource]
+        fixture.state.openingID = opening
         model.selection = a.id
         model.openFrame()
         let initial = ReplayState(model, frames: frames)
         for (index, order) in orders.enumerated() {
             try Task.checkCancellation()
-            var oracle = StackOracle(values: initial)
+            var oracle = StackOracle()
             var receipts: [UUID] = []
+            var current = initial
+            var outside: (before: ManualUndoState, sentinel: ManualUndoState)?
             var path: [ReplayOperation] = []
             func label() -> String { path.map(\.rawValue).joined(separator: " ") }
             for operation in order {
-                let before = oracle.values
+                let before = current
                 path.append(operation)
                 switch operation {
                 case .adjust, .flag, .look, .hand:
                     let receipt = try await writeOracleStep(operation, before: before, frames: frames, in: fixture)
-                    let after = ReplayState(model, frames: frames)
-                    switch operation {
-                    case .adjust, .hand:
-                        let wanted = try (before.edits[0].edit?.adjustments ?? .identity)
-                            .setting(.exposure, to: oracleExposure(operation, before: before))
-                        try #require(after.edits[0].edit?.adjustments == wanted, Comment(rawValue: label()))
-                        try #require(after.edits.dropFirst().elementsEqual(before.edits.dropFirst()),
-                                     Comment(rawValue: label()))
-                        try #require(after.look == before.look && after.flags == before.flags, Comment(rawValue: label()))
-                    case .flag:
-                        var flags = before.flags
-                        flags[1].toggle()
-                        try #require(after.flags == flags && after.edits == before.edits && after.look == before.look,
-                                     Comment(rawValue: label()))
-                    case .look:
-                        var look = before.look
-                        look.controls.ratedAt = oracleRating(before)
-                        try #require(after.look == look && after.flags == before.flags && after.edits == before.edits,
-                                     Comment(rawValue: label()))
-                    default: preconditionFailure("Expected a writer")
-                    }
-                    try #require(after.own == before.own, Comment(rawValue: label()))
                     if let receipt {
+                        let after = ReplayState(model, frames: frames)
+                        let values: (ReplayValues, ReplayValues, [URL: SourceStamp])
+                        switch operation {
+                        case .adjust: values = (.adjustment(before.edits[0]), .adjustment(after.edits[0]), [a.url: aSource])
+                        case .flag: values = (.flag(before.flags[1]), .flag(after.flags[1]), [b.url: bSource])
+                        case .look: values = (.look(before.look), .look(after.look), oracle.lookSources())
+                        default: preconditionFailure("Expected an agent writer")
+                        }
                         receipts.append(receipt)
-                        oracle.push(.agent(author: fixture.connection, receipt: receipt), after)
+                        oracle.push(.agent(.init(receipt: receipt, author: fixture.connection, opening: opening,
+                                                sources: values.2, before: values.0, after: values.1)))
                     } else {
-                        oracle.push(.hand, after)
+                        oracle.push(.person)
                     }
-                case .undo, .redo, .popover:
-                    let advanced = oracle.step(operation)
-                    try #require(advanced)
-                    if operation == .undo { fixture.manager.undo() }
-                    if operation == .redo { fixture.manager.redo() }
-                    if operation == .popover {
-                        try AgentUndoHistory.undoAgentEdits(in: model, state: fixture.state, stage: .two)
+                case .undo, .redo:
+                    oracle.move(redo: operation == .redo)
+                    if operation == .undo { manager.undo() } else { manager.redo() }
+                case .popover:
+                    let target = oracle.takeback(from: before, opening: opening, sources: sources)
+                    try checkOracleTakeback(target, path: label(), in: fixture)
+                    if target != nil { oracle.push(.person) }
+                case .outsideAdjust:
+                    if let toggle = outside, toggle.sentinel == before.edits[0] {
+                        saveUngroupedRecipe(toggle.before, for: a, in: model)
+                        outside = nil
+                    } else {
+                        let sentinel: Float = before.edits[0].edit?.adjustments.exposureEV == 0.875 ? 0.9375 : 0.875
+                        if before.edits[0].edit != nil {
+                            saveUngroupedRecipe(try recipeSnapshot(sentinel, from: before.edits[0]), for: a, in: model)
+                        } else {
+                            try await prepareOracleLight(on: a, in: model)
+                            model.manualUndoManager = nil
+                            defer { model.manualUndoManager = manager }
+                            try writeOracleHand(sentinel, on: a, in: model)
+                        }
+                        outside = (before.edits[0], model.undoState(for: a))
                     }
+                case .outsideFlag:
+                    try writeUngroupedFlag(!before.flags[1], for: b, in: model)
+                case .outsideStock:
+                    _ = updateUndoFixtureStock(in: model, midGray: model.stockVersion.isMultiple(of: 2) ? 0.18 : 0.2)
                 }
-                try checkOraclePosition(oracle, path: label(), in: fixture)
+                current = ReplayState(model, frames: frames)
+                try checkOraclePosition(oracle, current: current, opening: opening, sources: sources, path: label(), in: fixture)
             }
 
-            // Each prefix is an order in its own right. Probe the branch at its endpoint,
-            // so clearing Redo here cannot change the order that continues from that prefix.
-            let final = oracle.values
-            if oracle.undo.isEmpty { fixture.manager.undo() }
-            if oracle.redo.isEmpty { fixture.manager.redo() }
-            try #require(ReplayState(model, frames: frames) == final, Comment(rawValue: label()))
-            let topReceipt: UUID?
-            if case .agent(let author, let receipt)? = oracle.undo.last?.owner {
-                try #require(author == fixture.connection)
-                topReceipt = receipt
-            } else {
-                topReceipt = nil
-            }
-            if let wrong = topReceipt ?? receipts.last {
-                let result = try await batchCall(.undo, ["step_id": .string(wrong.uuidString)], in: fixture, connection: other)
-                try #require(result.code == .undoUnavailable, Comment(rawValue: label()))
-            }
-            if let old = receipts.last(where: { $0 != topReceipt }) {
-                let result = try await batchCall(.undo, ["step_id": .string(old.uuidString)], in: fixture)
-                try #require(result.code == .undoUnavailable, Comment(rawValue: label()))
-            }
-            if let before = oracle.popoverBefore {
-                try AgentUndoHistory.undoAgentEdits(in: model, state: fixture.state, stage: .two)
-                try #require(ReplayState(model, frames: frames) == before, Comment(rawValue: label()))
-                fixture.manager.undo()
-                try #require(ReplayState(model, frames: frames) == final, Comment(rawValue: label()))
-            } else {
-                #expect(throws: AgentCode.undoUnavailable, Comment(rawValue: label())) {
-                    try AgentUndoHistory.undoAgentEdits(in: model, state: fixture.state, stage: .two)
-                }
-            }
-            // A fresh exact-revision receipt is also exercised on a separate terminal branch below.
-            if checkAuthor, topReceipt != nil, order.last.map({ [.adjust, .flag, .look].contains($0) }) == true {
-                try await resetOracleFixture(initial, in: fixture)
-                var receipt: UUID?
-                for operation in order {
-                    let before = ReplayState(model, frames: frames)
-                    switch operation {
-                    case .undo: fixture.manager.undo()
-                    case .redo: fixture.manager.redo()
-                    case .popover: try AgentUndoHistory.undoAgentEdits(in: model, state: fixture.state, stage: .two)
-                    default: receipt = try await writeOracleStep(operation, before: before, frames: frames, in: fixture)
-                    }
-                }
-                let current = try #require(receipt)
-                let result = try await batchCall(.undo, ["step_id": .string(current.uuidString)], in: fixture)
-                try #require(result.code == nil, Comment(rawValue: label()))
-                try #require(result.fields["undone_step_id"] == .string(current.uuidString))
-                try #require(ReplayState(model, frames: frames) == oracle.undo.last?.before,
-                             Comment(rawValue: label()))
+            // Each prefix is visited independently. The tool and popover probes can clear Redo
+            // here without changing any longer order that starts with the same prefix.
+            try await checkOracleTool(oracle, receipts: receipts, other: other, current: current, opening: opening,
+                                      sources: sources, path: label(), in: fixture)
+            let target = oracle.takeback(from: current, opening: opening, sources: sources)
+            try checkOracleTakeback(target, path: label(), in: fixture)
+            if target != nil {
+                manager.undo()
+                try #require(ReplayState(model, frames: frames) == current, Comment(rawValue: label()))
             }
 
             try await resetOracleFixture(initial, in: fixture)
@@ -1318,13 +1489,86 @@ struct AgentFlagsUndoTests {
         return orders.count
     }
 
-    private func checkOraclePosition(_ oracle: StackOracle<ReplayState>, path: String,
-                                     in fixture: BatchEditFixture) throws {
-        try #require(ReplayState(fixture.model, frames: fixture.frames) == oracle.values, Comment(rawValue: path))
+    private func checkOraclePosition(_ oracle: StackOracle, current: ReplayState, opening: UUID,
+                                     sources: [URL: SourceStamp], path: String, in fixture: BatchEditFixture) throws {
         try #require(fixture.manager.canUndo == !oracle.undo.isEmpty, Comment(rawValue: path))
         try #require(fixture.manager.canRedo == !oracle.redo.isEmpty, Comment(rawValue: path))
         let available = (try? AgentUndoHistory.agentEditsPlan(in: fixture.model, state: fixture.state, stage: .two)) != nil
-        try #require(available == (oracle.popoverBefore != nil), Comment(rawValue: path))
+        try #require(available == (oracle.takeback(from: current, opening: opening, sources: sources) != nil),
+                     Comment(rawValue: path))
+    }
+
+    private func checkOracleTakeback(_ target: ReplayState?, path: String, in fixture: BatchEditFixture) throws {
+        if let target {
+            try AgentUndoHistory.undoAgentEdits(in: fixture.model, state: fixture.state, stage: .two)
+            try #require(ReplayState(fixture.model, frames: fixture.frames) == target, Comment(rawValue: path))
+        } else {
+            let before = ReplayState(fixture.model, frames: fixture.frames)
+            #expect(throws: AgentCode.undoUnavailable, Comment(rawValue: path)) {
+                try AgentUndoHistory.undoAgentEdits(in: fixture.model, state: fixture.state, stage: .two)
+            }
+            try #require(ReplayState(fixture.model, frames: fixture.frames) == before, Comment(rawValue: path))
+        }
+    }
+
+    private func checkOracleTool(_ oracle: StackOracle, receipts: [UUID], other: UUID, current: ReplayState,
+                                 opening: UUID, sources: [URL: SourceStamp], path: String,
+                                 in fixture: BatchEditFixture) async throws {
+        let newest = oracle.newest
+        if let wrong = newest?.receipt ?? receipts.last {
+            let result = try await batchCall(.undo, ["step_id": .string(wrong.uuidString)], in: fixture, connection: other)
+            try #require(result.code == .undoUnavailable, Comment(rawValue: path))
+        }
+        if let older = receipts.last(where: { $0 != newest?.receipt }) {
+            let result = try await batchCall(.undo, ["step_id": .string(older.uuidString)], in: fixture)
+            try #require(result.code == .undoUnavailable, Comment(rawValue: path))
+        }
+        if let newest {
+            let result = try await batchCall(.undo, ["step_id": .string(newest.receipt.uuidString)],
+                                             in: fixture, connection: newest.author)
+            if result.code == nil {
+                try #require(newest.matches(current, opening: opening, sources: sources), Comment(rawValue: path))
+                try #require(result.fields["undone_step_id"] == .string(newest.receipt.uuidString), Comment(rawValue: path))
+                var restored = current
+                newest.before.restore(in: &restored)
+                try #require(ReplayState(fixture.model, frames: fixture.frames) == restored, Comment(rawValue: path))
+                fixture.manager.undo()
+            } else {
+                try #require(result.code == .undoUnavailable, Comment(rawValue: path))
+            }
+        }
+        try #require(ReplayState(fixture.model, frames: fixture.frames) == current, Comment(rawValue: path))
+    }
+
+    private func checkOracleDomainBoundaries() async throws {
+        for changeOpening in [false, true] {
+            let fixture = try await BatchEditFixture.open()
+            defer { fixture.remove() }
+            let model = fixture.model, b = fixture.frames[1]
+            let receipt = try await flagForReplay(b, in: fixture)
+            let opening = try #require(fixture.state.openingID)
+            let source = try #require(SourceStamp.of(b.url))
+            let before = ReplayState(model, frames: fixture.frames)
+            var oracle = StackOracle()
+            oracle.push(.agent(.init(receipt: receipt, author: fixture.connection, opening: opening,
+                                     sources: [b.url: source], before: .flag(false), after: .flag(true))))
+            if changeOpening {
+                // Keep the native group attached while replacing the agent opening.
+                fixture.state.references.clear()
+                fixture.state.openingID = fixture.state.references.synchronize(with: model)
+                try #require(fixture.state.openingID != opening)
+            } else {
+                let bytes = try Data(contentsOf: b.url)
+                try (bytes + Data([0])).write(to: b.url)
+                try #require(SourceStamp.of(b.url) != source)
+            }
+            try #require(ReplayState(model, frames: fixture.frames) == before)
+            let current = try #require(fixture.state.openingID)
+            let sources = [b.url: try #require(SourceStamp.of(b.url))]
+            try checkOraclePosition(oracle, current: before, opening: current, sources: sources,
+                                    path: changeOpening ? "flag new-opening" : "flag replace-raw", in: fixture)
+            await model.flagSave?.value
+        }
     }
 
     private func oracleExposure(_ operation: ReplayOperation, before: ReplayState) -> Float {
@@ -1343,12 +1587,7 @@ struct AgentFlagsUndoTests {
             try #require(fixture.state.references.reference(for: frame, in: model)).value
         }
         let frame = frames[0]
-        if [.adjust, .hand].contains(operation), !model.hasManualAdjustments(frame) {
-            _ = try #require(await model.settledDecision())
-            let index = model.stockIndex(for: frame)
-            model.recordVisibleAutomatic(for: frame, stock: index, aim: model.printAim(for: frame),
-                                         settings: model.settings(for: frame, stock: index))
-        }
+        if [.adjust, .hand].contains(operation) { try await prepareOracleLight(on: frame, in: model) }
         switch operation {
         case .adjust:
             return try await stepID(batchCall(.adjustFrames, [
@@ -1362,16 +1601,28 @@ struct AgentFlagsUndoTests {
         case .look:
             return try await changeUndoRollLook(to: oracleRating(before).stops, in: fixture)
         case .hand:
-            let adjustment = try model.manualAdjustments(for: frame).setting(.exposure, to: oracleExposure(operation, before: before))
             fixture.manager.beginUndoGrouping()
-            model.beginManualGesture(for: frame)
-            let applied = model.setManualAdjustments(adjustment, for: frame)
-            model.endManualGesture(for: frame)
-            fixture.manager.endUndoGrouping()
-            try #require(applied)
+            defer { fixture.manager.endUndoGrouping() }
+            try writeOracleHand(oracleExposure(operation, before: before), on: frame, in: model)
             return nil
         default: preconditionFailure("Expected a writer")
         }
+    }
+
+    private func prepareOracleLight(on frame: Frame, in model: RollModel) async throws {
+        guard !model.hasManualAdjustments(frame) else { return }
+        _ = try #require(await model.settledDecision())
+        let index = model.stockIndex(for: frame)
+        model.recordVisibleAutomatic(for: frame, stock: index, aim: model.printAim(for: frame),
+                                     settings: model.settings(for: frame, stock: index))
+    }
+
+    private func writeOracleHand(_ exposure: Float, on frame: Frame, in model: RollModel) throws {
+        let adjustment = try model.manualAdjustments(for: frame).setting(.exposure, to: exposure)
+        model.beginManualGesture(for: frame)
+        defer { model.endManualGesture(for: frame) }
+        let applied = model.setManualAdjustments(adjustment, for: frame)
+        try #require(applied)
     }
 
     private func resetOracleFixture(_ initial: ReplayState, in fixture: BatchEditFixture) async throws {
@@ -1395,10 +1646,10 @@ struct AgentFlagsUndoTests {
     }
 
     private struct ReplayState: Equatable {
-        let look: RollLook
-        let edits: [ManualUndoState]
+        var look: RollLook
+        var edits: [ManualUndoState]
         let own: [FrameControls]
-        let flags: [Bool]
+        var flags: [Bool]
 
         @MainActor
         init(_ model: RollModel, frames: [Frame]) {
