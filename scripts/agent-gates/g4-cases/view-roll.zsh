@@ -25,8 +25,9 @@ parser.add_argument("--head-output", type=Path)
 parser.add_argument("--baseline-output", type=Path)
 args, _ = parser.parse_known_args()
 args.evidence.mkdir(parents=True, exist_ok=True)
-sys.path.insert(0, str(args.gates))
-import timing_scores as timing
+if args.gate == "g4":
+    sys.path.insert(0, str(args.gates))
+    import timing_scores as timing
 
 wire = runpy.run_path(str(args.gates / "g6-cases" / "wire-gates.py"))
 
@@ -174,32 +175,35 @@ with head.listen(), base.listen(), wire["Bridge"](head.binary, wire["MODERN"], a
         calls = [call for index in range(4, len(references) - 1, 3)
                  for call in (("view_roll", sheet),
                               ("compare_frames", {"reference": references[index], "mode": "neighbours"}))]
-    pairs = timing.SLIDER_PAIRS if args.gate == "g4" else timing.LOADED_DEVELOP_PAIRS
-    for index in range(pairs):
-        order = timing.arm_order(index + 1)
-        for arm in order:
-            if arm == "baseline":
-                baseline, base_count = probe(base, args.baseline_output, index)
-                quiet.append(baseline)
-            else:
-                with load(bridge, calls, index) as intervals:
-                    begin = time.monotonic()
-                    value, head_count = probe(head, args.head_output, index)
-                    end = time.monotonic()
-                loaded.append(value)
+    for index in range(timing.SLIDER_PAIRS if args.gate == "g4" else 3):
+        baseline_first = args.gate == "g5" or timing.arm_order(index + 1)[0] == "baseline"
+        if baseline_first:
+            baseline, base_count = probe(base, args.baseline_output, index)
+            quiet.append(baseline)
+        with load(bridge, calls, index) as intervals:
+            begin = time.monotonic()
+            value, head_count = probe(head, args.head_output, index)
+            end = time.monotonic()
+        loaded.append(value)
+        if not baseline_first:
+            baseline, base_count = probe(base, args.baseline_output, index)
+            quiet.append(baseline)
         matched = [(name, start - begin, finish - begin, code) for name, start, finish, code in intervals
                    if start < end and finish > begin]
         require(matched and base_count == head_count, "The paired probes need overlapping calls and the same fixture.")
         overlaps.update(name for name, _, _, _ in matched)
         if args.gate == "g5":
             require(any(code == "developing" for _, _, _, code in matched), "No uncached view was refused during Develop.")
-        print(f"pair {index + 1} baseline={baseline} loaded={value} probe_seconds={end - begin:.3f} "
-              f"calls={matched}, {order[0]} first", flush=True)
+        report = f"pair {index + 1} baseline={baseline} loaded={value} probe_seconds={end - begin:.3f} calls={matched}"
+        if args.gate == "g4":
+            report += ", baseline first" if baseline_first else ", head first"
+        print(report, flush=True)
 
 require(overlaps == {"view_roll", "compare_frames"}, "The loaded runs must overlap both tools.")
 if args.gate == "g4":
-    failures = timing.report("slider p95 (ms)", quiet, loaded, timing.slider_clauses(quiet, loaded))
+    failures = timing.report_slider(quiet, loaded)
+    require(not failures, "Failed timing clauses: " + ", ".join(failures))
 else:
-    failures = timing.report("develop peak (MiB)", quiet, loaded, timing.peak_clauses(quiet, loaded))
-require(not failures, "Failed timing clauses: " + ", ".join(failures))
+    require(all(value <= min(2000, baseline * 1.05) for baseline, value in zip(quiet, loaded)),
+            "Loaded develop peak rose more than 5 percent or exceeded 2,000 MiB.")
 PY
