@@ -318,11 +318,13 @@ private struct BatchFrameAdjustment {
         }
         if let value = own["monochrome_filter"] {
             let filter = try value.editOptional(MonochromeFilter.init(rawValue:))
-            result.monochromeFilter = filter == model.controls.monochromeFilter ? nil : filter
+            let roll = model.controls.monochromeFilter ?? MonochromeFilter.none
+            result.monochromeFilter = filter == roll ? nil : filter
         }
         if let value = own["paper_grade"] {
             let grade = try value.editOptional(PaperGrade.init(rawValue:))
-            result.paperGrade = grade == model.controls.paperGrade ? nil : grade
+            let roll = model.controls.paperGrade ?? .normal
+            result.paperGrade = grade == roll ? nil : grade
         }
         let have = model.stockIndex(own: result)
         if (result.monochromeFilter != nil && own["monochrome_filter"] != nil)
@@ -338,9 +340,12 @@ private struct BatchFrameAdjustment {
         guard let delta = offset[key]?.editNumber else { return nil }
         let value = Float(Double(current) + delta)
         guard range.contains(value) else {
+            let minimum = Double(range.lowerBound) - Double(current)
+            let maximum = Double(range.upperBound) - Double(current)
             throw AgentFrameEditRefusal(code: .outOfRange, fields: [
                 "field": .string("arguments.\(group)_offset.\(key)"),
-                "minimum": .number(Double(range.lowerBound)), "maximum": .number(Double(range.upperBound)),
+                "minimum": .number(minimum), "maximum": .number(maximum),
+                "next": .string("Use an offset from \(minimum) to \(maximum) for this frame."),
             ])
         }
         return value

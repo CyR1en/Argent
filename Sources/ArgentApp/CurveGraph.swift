@@ -58,6 +58,7 @@ struct CurveGraph: NSViewRepresentable {
     /// Takes the pending keyboard focus request if it still belongs to this graph.
     var takeFocusRequest: (() -> Bool)?
     var onEditingChanged: (Bool) -> Void
+    var onHoldingPoint: ((CurvePoint) -> Void)? = nil
     /// The Curve tab's part of the graph's context menu, the presets and Reset Curves (`InspectorMenus.curveShape`), made as it opens.
     var shapeMenu: (@MainActor () -> [MenuEntry])? = nil
     @Environment(\.isEnabled) private var isEnabled
@@ -71,6 +72,7 @@ struct CurveGraph: NSViewRepresentable {
         view.readCurve = { curve }
         view.onChange = { curve = $0 }; view.onSelection = { selectedPoint = $0 }; view.onChannel = { channel = $0 }
         view.onEditingChanged = onEditingChanged
+        view.onHoldingPoint = onHoldingPoint
         view.shapeEntries = shapeMenu
         view.refresh()
         // Waits while the frame is not ready to adjust; the update that enables the graph takes
@@ -86,6 +88,7 @@ struct CurveGraph: NSViewRepresentable {
     static func dismantleNSView(_ view: CurveGraphView, coordinator: ()) {
         view.readCurve = nil
         view.onChange = nil; view.onSelection = nil; view.onChannel = nil; view.onEditingChanged = nil; view.shapeEntries = nil
+        view.onHoldingPoint = nil
     }
 }
 
@@ -115,6 +118,7 @@ final class CurveGraphView: NSView {
     var onSelection: ((Int) -> Void)?
     var onChannel: ((ToneCurves.Channel) -> Void)?
     var onEditingChanged: ((Bool) -> Void)?
+    var onHoldingPoint: ((CurvePoint) -> Void)?
     /// The Curve tab's part of the context menu, past Delete Point.
     var shapeEntries: (@MainActor () -> [MenuEntry])?
     private var accessibilityPoints: [CurvePointAccessibility] = []
@@ -344,13 +348,23 @@ final class CurveGraphView: NSView {
                 setCurve(updated); select(index)
             } else { NSSound.beep(); return }
         }
-        let center = position(curve.points[selectedPoint])
+        let held = curve.points[selectedPoint]
+        onHoldingPoint?(held)
+        var heldInput = held.input
+        let center = position(held)
         let offset = NSPoint(x: initial.x - center.x, y: initial.y - center.y)
         while let next = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp], until: .distantFuture,
                                           inMode: .eventTracking, dequeue: true) {
+            if let updated = readCurve?(), updated != curve {
+                curve = updated
+                refresh()
+            }
+            guard let heldIndex = curve.points.firstIndex(where: { $0.input == heldInput }) else { break }
+            if selectedPoint != heldIndex { select(heldIndex) }
             let p = convert(next.locationInWindow, from: nil)
             let value = coordinates(NSPoint(x: p.x - offset.x, y: p.y - offset.y))
             moveSelected(input: value.input, output: value.output)
+            heldInput = curve.points[heldIndex].input
             if next.type == .leftMouseUp { break }
         }
     }

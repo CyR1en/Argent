@@ -27,6 +27,7 @@ final class AgentEditState {
     private var frames: [URL: FrameRevision] = [:]
     private var parts: [ObjectIdentifier: AnyObject] = [:]
     private var gestureBaselines: [URL: AutomaticBaseline] = [:]
+    var heldCurvePoints: [URL: HeldCurvePoint] = [:]
 
     func part<Part: AnyObject>(_ type: Part.Type, make: () -> Part) -> Part {
         let key = ObjectIdentifier(type)
@@ -54,11 +55,14 @@ final class AgentEditState {
         return baseline
     }
 
-    func clearGestureBaseline(for url: URL) { gestureBaselines.removeValue(forKey: url) }
+    func clearGesture(for url: URL) {
+        gestureBaselines.removeValue(forKey: url)
+        heldCurvePoints.removeValue(forKey: url)
+    }
 
     func frameLeftOpening(_ url: URL) {
         frames.removeValue(forKey: url)
-        clearGestureBaseline(for: url)
+        clearGesture(for: url)
         clearParts()
     }
 
@@ -67,6 +71,7 @@ final class AgentEditState {
     func reset() {
         frames.removeAll()
         gestureBaselines.removeAll()
+        heldCurvePoints.removeAll()
         clearParts()
     }
 }

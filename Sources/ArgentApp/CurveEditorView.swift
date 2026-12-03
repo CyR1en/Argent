@@ -125,6 +125,7 @@ struct CurveEditorView: View {
                         if editing { commitNumber(); numberFocus = nil; model.beginManualGesture(for: frame) }
                         else { model.endManualGesture(for: frame) }
                     },
+                    onHoldingPoint: { model.holdCurvePoint($0, channel: channel, for: frame) },
                     shapeMenu: { InspectorMenus.curveShape(presets: presetEntries(), frame: frame, model: model) })
                     .aspectRatio(1, contentMode: .fit)
             }

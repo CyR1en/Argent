@@ -17,9 +17,28 @@ struct ManualUndoState: Equatable {
     var issue: String?
 }
 
+struct HeldCurvePoint {
+    let channel: ToneCurves.Channel
+    let originalInput: Int?
+    var point: CurvePoint
+
+    func restoring(_ points: [CurvePoint]) -> [CurvePoint] {
+        var merged = points.filter { $0.input != originalInput && $0.input != point.input }
+        // A full curve gives up the nearest interior point so the drag can keep both endpoints.
+        if merged.count == ChannelCurve.maximumPoints,
+           let nearest = merged.indices.dropFirst().dropLast().min(by: {
+               abs(merged[$0].input - point.input) < abs(merged[$1].input - point.input)
+           }) {
+            merged.remove(at: nearest)
+        }
+        merged.append(point)
+        return merged.sorted { $0.input < $1.input }
+    }
+}
+
 private extension ManualEdit {
     func reapplyingGesture(from start: ManualEdit?, to restored: ManualEdit?,
-                           gestureBaseline: AutomaticBaseline) -> ManualEdit? {
+                           gestureBaseline: AutomaticBaseline, heldCurvePoint: HeldCurvePoint?) -> ManualEdit? {
         let before = start?.adjustments ?? .identity
         var values = restored?.adjustments ?? .identity
         for slider in ManualAdjustments.Slider.allCases where adjustments.value(for: slider) != before.value(for: slider) {
@@ -34,8 +53,9 @@ private extension ManualEdit {
         if adjustments.removals != before.removals {
             values = (try? values.settingRemovals(adjustments.removals)) ?? values
         }
-        if adjustments.curves != before.curves {
-            values = values.settingCurves(adjustments.curves.reapplyingGesture(from: before.curves, to: values.curves))
+        if adjustments.curves != before.curves || heldCurvePoint != nil {
+            values = values.settingCurves(adjustments.curves.reapplyingGesture(from: before.curves, to: values.curves,
+                                                                              heldPoint: heldCurvePoint))
         }
         if adjustments.masks != before.masks {
             values = values.settingMasks(adjustments.masks.reapplyingGesture(from: before.masks, to: values.masks))
@@ -57,17 +77,18 @@ private extension ManualEdit {
 }
 
 private extension ToneCurves {
-    func reapplyingGesture(from start: ToneCurves, to restored: ToneCurves) -> ToneCurves {
+    func reapplyingGesture(from start: ToneCurves, to restored: ToneCurves, heldPoint: HeldCurvePoint?) -> ToneCurves {
         var result = restored
         for channel in Channel.allCases {
             let before = start.curve(for: channel), live = curve(for: channel)
-            guard before != live else { continue }
+            let held = heldPoint?.channel == channel ? heldPoint : nil
+            guard before != live || held != nil else { continue }
             let base = result.curve(for: channel)
             var regions = base.regions
             for region in CurveRegion.allCases where before.regions.value(for: region) != live.regions.value(for: region) {
                 regions = (try? regions.setting(region, to: live.regions.value(for: region))) ?? regions
             }
-            let points = before.points == live.points ? base.points : live.points
+            let points = held?.restoring(base.points) ?? base.points
             if let merged = try? ChannelCurve(points: points, regions: regions) {
                 result = (try? result.setting(channel, to: merged)) ?? result
             }
@@ -143,6 +164,12 @@ extension RollModel {
 
     func setToneCurves(_ curves: ToneCurves, for frame: Frame) {
         setManualAdjustments(manualAdjustments(for: frame).settingCurves(curves), for: frame)
+    }
+
+    func holdCurvePoint(_ point: CurvePoint, channel: ToneCurves.Channel, for frame: Frame) {
+        let url = frame.url
+        guard manualGestures[url] != nil, agentEdits.heldCurvePoints[url] == nil else { return }
+        agentEdits.heldCurvePoints[url] = HeldCurvePoint(channel: channel, originalInput: point.input, point: point)
     }
 
     func resetToneCurves(for frame: Frame) { setToneCurves(.identity, for: frame) }
@@ -310,9 +337,26 @@ extension RollModel {
         }
         if values == current { return true }
         if standalone { beginManualGesture(for: frame) }
+        if !standalone, values.curves != current.curves {
+            trackCurvePoint(from: current.curves, to: values.curves, at: frame.url)
+        }
         writeManualAdjustments(values, for: frame)
         if standalone { endManualGesture(for: frame) }
         return true
+    }
+
+    private func trackCurvePoint(from before: ToneCurves, to after: ToneCurves, at url: URL) {
+        let held = agentEdits.heldCurvePoints[url]
+        for channel in ToneCurves.Channel.allCases where held == nil || held?.channel == channel {
+            let previous = before.curve(for: channel).points, current = after.curve(for: channel).points
+            guard previous != current else { continue }
+            let added = current.filter { !previous.contains($0) }
+            let removed = previous.filter { !current.contains($0) }
+            guard added.count == 1, removed.count <= 1 else { continue }
+            let originalInput = held == nil ? removed.first?.input : held?.originalInput
+            agentEdits.heldCurvePoints[url] = HeldCurvePoint(channel: channel, originalInput: originalInput, point: added[0])
+            return
+        }
     }
 
     private func writeManualAdjustments(_ values: ManualAdjustments, for frame: Frame) {
@@ -336,7 +380,7 @@ extension RollModel {
         // A Light row's steps the print took reach the edit first, inside the gesture, so they are this step (`moveLight`).
         if manualGestures[frame.url] != nil { takePrintedLight(for: frame, writing: true) }
         guard let before = manualGestures.removeValue(forKey: frame.url) else { return }
-        agentEdits.clearGestureBaseline(for: frame.url)
+        agentEdits.clearGesture(for: frame.url)
         // A removal whose patch arrived during the gesture enters the edit after it, as a step of its own.
         defer { removalRuns.gestureEnded(on: frame.url) }
         finishManualEdit(for: frame)
@@ -369,7 +413,7 @@ extension RollModel {
     func cancelManualGesture(for frame: Frame) {
         takePrintedLight(for: frame, writing: false)
         guard let before = manualGestures.removeValue(forKey: frame.url) else { return }
-        agentEdits.clearGestureBaseline(for: frame.url)
+        agentEdits.clearGesture(for: frame.url)
         defer { removalRuns.gestureEnded(on: frame.url) }
         manualEdits[frame.url] = before.edit
         heldManualEdits[frame.url] = before.held
@@ -625,7 +669,7 @@ extension RollModel {
         let masksBefore = masks(for: frame)
         let gesture = manualGestures[url]
         let lightHeld = gesture != nil && lightAdjusting == url
-        let live = lightHeld ? printedEdit(for: frame) : manualEdits[url]
+        var live = lightHeld ? printedEdit(for: frame) : manualEdits[url]
         if lightHeld { takePrintedLight(for: frame, writing: false) }
         manualEdits[url] = state.edit
         heldManualEdits[url] = state.held
@@ -639,14 +683,18 @@ extension RollModel {
         }
         if let gesture {
             manualGestures[url] = undoState(for: frame)
+            let heldCurvePoint = agentEdits.heldCurvePoints[url]
+            if live == nil, heldCurvePoint != nil {
+                live = manualEdits[url]
+                live?.adjustments = .identity
+            }
             if let live, let verified = manualReadySources[url],
                verified.sha256 == live.baseline.sourceSHA256, verified.source == SourceStamp.of(url) {
-                let pin = if let gestureAutoPin, gestureAutoPin.sourceSHA256 == verified.sha256 {
+                let baseline = if let gestureAutoPin, gestureAutoPin.sourceSHA256 == verified.sha256 {
                     gestureAutoPin
-                } else { live.baseline }
-                let baseline = agentEdits.originalGestureBaseline(pin, for: url)
+                } else { agentEdits.originalGestureBaseline(live.baseline, for: url) }
                 manualEdits[url] = live.reapplyingGesture(from: gesture.edit, to: manualEdits[url],
-                                                         gestureBaseline: baseline)
+                                                         gestureBaseline: baseline, heldCurvePoint: heldCurvePoint)
             }
             if lightHeld { beginLightAdjusting(for: frame) }
         }
