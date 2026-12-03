@@ -24,11 +24,11 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def request(process, ident, method, **params):
+def request(process, ident, method, timeout=5, **params):
     line = {"jsonrpc": "2.0", "id": ident, "method": method, "params": dict(params, _meta=META)}
     process.stdin.write(json.dumps(line).encode() + b"\n")
     process.stdin.flush()
-    deadline = time.monotonic() + 5
+    deadline = time.monotonic() + timeout
     data = bytearray()
     while b"\n" not in data:
         ready, _, _ = select.select([process.stdout], [], [], max(0, deadline - time.monotonic()))
@@ -58,7 +58,8 @@ def smoke(binary, fresh):
     with subprocess.Popen([binary, "--mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, cwd="/", env=environment) as process:
         try:
-            discover = request(process, 1, "server/discover")
+            # First exec of a freshly signed bundle with bundled models can pause in syspolicyd.
+            discover = request(process, 1, "server/discover", timeout=30)
             require(discover.get("supportedVersions") == VERSIONS, "unexpected MCP revisions")
             require(discover.get("capabilities") == {"tools": {}}, "unexpected MCP capabilities")
             listed = request(process, 2, "tools/list")

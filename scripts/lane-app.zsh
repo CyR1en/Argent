@@ -56,7 +56,8 @@ rm -rf $app/Contents/Resources/*.bundle
 for bundle in $bin/*.bundle; do
   cp -R $bundle $app/Contents/Resources/
 done
-scripts/sign-app.sh $app -
+identity=$(scripts/sign-identity.sh)
+scripts/sign-app.sh $app "$identity"
 
 drive=build/lanes/argent-drive
 if [[ ! -x $drive || scripts/measure/develop-memory/drive.swift -nt $drive ]]; then
