@@ -1,0 +1,67 @@
+{
+  "tool": "delete_mask",
+  "cases": [
+    {
+      "name": "delete", "stage": 3,
+      "pictures": 0
+    },
+    {
+      "name": "unknown_mask", "stage": 3,
+      "pictures": 0,
+      "error": "unknown_reference"
+    }
+  ],
+  "schema": {
+    "type": "object",
+    "properties": {
+      "outcome": {
+        "enum": [
+          "applied"
+        ]
+      },
+      "reference": {
+        "$ref": "frame"
+      },
+      "mask_id": {
+        "$ref": "id"
+      },
+      "step_id": {
+        "$ref": "id"
+      },
+      "save": {
+        "enum": [
+          "saving",
+          "saved",
+          "save_failed"
+        ]
+      },
+      "published": {
+        "type": [
+          "boolean",
+          "null"
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "frame": {
+      "type": "object",
+      "properties": {
+        "opening_id": {
+          "$ref": "id"
+        },
+        "frame_id": {
+          "$ref": "id"
+        },
+        "revision": {
+          "type": "string",
+          "pattern": "[0-9a-f]{64}"
+        }
+      }
+    }
+  }
+}

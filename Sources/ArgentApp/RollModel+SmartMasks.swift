@@ -228,19 +228,11 @@ extension RollModel {
         }
         let clicked = CACurrentMediaTime()
         beginManualGesture(for: frame)
-        if maskCompilerGate(for: frame) == .movesToCurrent { manualEdits[frame.url]?.curveVersion = ManualRenderSettings.currentVersion }
         let mask = Mask(components: [MaskComponent(shape: .smart(SmartSelection(kind: kind)))])
-        let name = nextMaskName(kind.title, for: frame)
-        guard let set = try? manualAdjustments(for: frame).masks.appending(mask) else {
+        guard placeMask(mask, name: nextMaskName(kind.title, for: frame), for: frame) else {
             cancelManualGesture(for: frame)
             return
         }
-        setManualAdjustments(manualAdjustments(for: frame).settingMasks(set), for: frame)
-        guard self.mask(mask.id, for: frame) != nil else {
-            cancelManualGesture(for: frame)
-            return
-        }
-        manualEdits[frame.url]?.maskNotes.names[mask.id.uuidString] = name
         // The run's row says what it waits for from the first frame the row is drawn in.
         smartMasks.timings[mask.id] = SmartMasks.Timing(clicked: clicked)
         askSelection(kind, mask: mask.id, for: frame)
@@ -266,42 +258,70 @@ extension RollModel {
         if let old = smartMasks.run(key)?.ticket { queue.cancel(old) }
         if update { queue.forget(frame.url) }
         let source = SourceStamp.of(frame.url)
+        let agentPlaced = !update && agentMaskJobs.placed.contains(key.mask)
+        if agentPlaced, manualReadySources[frame.url].map({ $0.sha256 == sha && $0.source == source }) != true {
+            smartMasks.setRun(.init(kind: kind, state: .failed("The RAW changed before it could be looked at.", update: false),
+                                        ticket: nil, source: source), for: key)
+            return
+        }
         smartMasks.setRun(.init(kind: kind, state: .working(.queued, update: update), ticket: nil, source: source), for: key)
-        let smart = smartMasks
+        let smart = smartMasks, fillID = UUID()
         let asked = queue.ask(kind, on: frame, sourceSHA256: sha, lens: lensSettings(for: frame)) { stage in
-            Task { @MainActor in smart.setStage(stage, for: key) }
+            Task { @MainActor in
+                guard smart.fills[key]?.id == fillID else { return }
+                smart.setStage(stage, for: key)
+            }
         }
         var run = smartMasks.run(key)
         run?.ticket = asked.ticket
         smartMasks.setRun(run, for: key)
         smartMasks.fills[key]?.task.cancel()
-        let generation = manualGeneration, id = UUID()
-        smartMasks.fills[key] = (id, Task { [weak self] in
+        let generation = manualGeneration
+        smartMasks.fills[key] = (fillID, Task { [weak self] in
             let outcome = await asked.outcome.value
-            guard let self, generation == self.manualGeneration else { return }
-            await self.receive(outcome, kind: kind, key: key, ticket: asked.ticket, source: source, sourceSHA256: sha, update: update)
-            if self.smartMasks.fills[key]?.id == id { self.smartMasks.fills[key] = nil }
+            guard let self else { return }
+            defer { if self.smartMasks.fills[key]?.id == fillID { self.smartMasks.fills[key] = nil } }
+            @MainActor func matchingFrame() -> Frame? {
+                guard !Task.isCancelled, self.smartMasks.run(key)?.ticket == asked.ticket else { return nil }
+                guard self.manualGeneration == generation,
+                      let frame = self.roll?.frames.first(where: { $0.url == key.frame }),
+                      let mask = self.mask(key.mask, for: frame), update || mask.pendingSmart.contains(kind)
+                else {
+                    self.smartMasks.setRun(nil, for: key)
+                    return nil
+                }
+                guard source != nil, source == SourceStamp.of(frame.url), self.manualEdits[frame.url]?.baseline.sourceSHA256 == sha else {
+                    self.smartMasks.setRun(.init(kind: kind, state: .failed("The RAW changed while it was being looked at.", update: update),
+                                                ticket: nil, source: source), for: key)
+                    return nil
+                }
+                return frame
+            }
+            await self.receive(outcome, kind: kind, key: key, source: source, sourceSHA256: sha,
+                               update: update, agentPlaced: agentPlaced, matchingFrame: matchingFrame)
         })
     }
 
     /// What a selection came to, into the mask that asked if it still waits for it: stored first, flushed, then named in the mask
     /// with its frame and provenance and saved, with no undo step (C: the store before the record that names it).
-    private func receive(_ outcome: SmartOutcome, kind: SmartKind, key: SmartMasks.RunKey, ticket: MaskInference.Ticket,
-                         source: SourceStamp?, sourceSHA256: String, update: Bool) async {
-        // Another ask for the same mask took over (Try Again, Update), or the mask went.
-        guard smartMasks.run(key)?.ticket == ticket, let frame = roll?.frames.first(where: { $0.url == key.frame }) else { return }
-        guard source == SourceStamp.of(frame.url) else {
-            smartMasks.setRun(.init(kind: kind, state: .failed("The RAW changed while it was being looked at.", update: update), ticket: nil, source: source), for: key)
-            return
-        }
+    private func receive(_ outcome: SmartOutcome, kind: SmartKind, key: SmartMasks.RunKey,
+                         source: SourceStamp?, sourceSHA256: String, update: Bool, agentPlaced: Bool,
+                         matchingFrame: @MainActor () -> Frame?) async {
+        guard matchingFrame() != nil else { return }
         switch outcome {
         case .found(let seed, let maskFrame):
             let ref: RasterRef
             do { ref = try await storeMaskSeed(seed.raster) } catch {
+                guard matchingFrame() != nil else { return }
                 smartMasks.setRun(.init(kind: kind, state: .failed(error.localizedDescription, update: update), ticket: nil, source: source), for: key)
                 return
             }
-            guard smartMasks.run(key)?.ticket == ticket else { return }
+            if agentPlaced {
+                while let frame = matchingFrame(), agentFrameHasGesture(frame) {
+                    do { try await Task.sleep(for: .milliseconds(25)) } catch { return }
+                }
+            }
+            guard let frame = matchingFrame() else { return }
             let selection = SmartSelection(kind: kind, raster: ref, frame: maskFrame, edge: seed.edge)
             if update {
                 replaceSelection(of: key.mask, with: selection, provenance: seed.provenance, for: frame)

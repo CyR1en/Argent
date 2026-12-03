@@ -41,7 +41,7 @@ extension AgentToolHandler {
                                "completed": .integer(Int64($0.completed)), "total": .integer(Int64($0.total))])
         }
         let step = state.newestStep(for: context.connectionID, opening: context.openingID)
-        return AgentToolResult(fields: [
+        var fields: AgentObject = [
             "build": .string(state.build),
             "roll": .object([
                 "opening_id": .string(context.openingID.uuidString),
@@ -67,6 +67,8 @@ extension AgentToolHandler {
             "busy": busy.map { .string($0.rawValue) } ?? .null,
             "newest_step": step.map { .string($0.id.uuidString) } ?? .null,
             "newest_job": job ?? .null,
-        ])
+        ]
+        if context.stage >= .three { fields["smart_masks"] = model.agentSmartMaskAvailability() }
+        return AgentToolResult(fields: fields)
     }
 }

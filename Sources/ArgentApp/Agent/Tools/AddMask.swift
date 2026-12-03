@@ -1,3 +1,3 @@
 extension AgentToolHandler {
-    static let addMask = AgentToolHandler("add_mask")
+    static let addMask = maskHandler("add_mask", operation: .add)
 }

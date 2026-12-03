@@ -225,7 +225,7 @@ private final class AgentBatchSaves {
 
 extension AgentEditTransaction {
     func runBatch(_ targets: [AgentFrameReference], actionName: (Int) -> String,
-                  needsMaskGeometry: Bool = false, needsAutoDescriptors: Bool = false,
+                  needsMaskGeometry: Bool = false, needsAutoDescriptors: Bool = false, waitForSave: Bool = true,
                   needsSettledAuto: (Frame) -> Bool, validate: () throws -> Void = {},
                   prepare: (@MainActor () async throws -> Void)? = nil,
                   requiresRenderableEdit: Bool = true,
@@ -331,7 +331,7 @@ extension AgentEditTransaction {
         }
         guard let step = reply.fields["step_id"], case .array(var outcomes) = reply.fields["outcomes"] else { return reply }
         let clock = ContinuousClock()
-        while saves.outcomes.count < committed.count, clock.now < context.deadline {
+        while waitForSave, saves.outcomes.count < committed.count, clock.now < context.deadline {
             try context.checkAccess(.details)
             try await clock.sleep(until: min(context.deadline, clock.now + .milliseconds(10)))
         }

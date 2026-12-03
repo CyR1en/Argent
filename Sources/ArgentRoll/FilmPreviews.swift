@@ -1609,6 +1609,7 @@ extension FilmPreviews {
 
     public func offWindowPreview(_ request: OffWindowPreviews.Request) async throws -> OffWindowPreviews.Preview {
         try Task.checkCancellation()
+        let tileGeneration = lock.withLock { learnedTileGeneration }
         let plan = try offWindowPlan(for: request), work = plan.work
         let (lease, turn) = try offWindowLane.reserve(work)
         let preview: OffWindowPreviews.Preview
@@ -1667,6 +1668,16 @@ extension FilmPreviews {
         try Task.checkCancellation()
         guard SourceStamp.of(request.frame.url) == plan.source else { throw OffWindowPreviews.Failure.sourceChanged }
         guard isCurrentDecode(plan.generation) else { throw OffWindowPreviews.Failure.unavailable }
+        if work.contains(.cover), let coverage = preview.cover, let scene = plan.coverScene,
+           let mask = plan.mask, mask.isEnabled, let cover = request.cover, case .film(_, let settings) = request.picture {
+            let key = OffWindowPreviews.coverKey(scene: scene.id, mask: mask, version: settings.manual.adjustments.masks.version,
+                                                 fractions: cover.fractions)
+            lock.withLock {
+                if decodeGeneration == plan.generation && learnedTileGeneration == tileGeneration {
+                    renderedImages.storeOffWindowCover(coverage, for: key)
+                }
+            }
+        }
         return preview
     }
 

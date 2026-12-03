@@ -57,17 +57,21 @@ private extension ManualEdit {
             values = values.settingCurves(adjustments.curves.reapplyingGesture(from: before.curves, to: values.curves,
                                                                               heldPoint: heldCurvePoint))
         }
-        if adjustments.masks != before.masks {
-            values = values.settingMasks(adjustments.masks.reapplyingGesture(from: before.masks, to: values.masks))
-        }
-
         var edit = restored ?? self
         if restored == nil {
             edit.baseline = gestureBaseline
         } else if let start, baseline != start.baseline {
             edit.baseline = baseline
         }
-        if curveVersion != start?.curveVersion { edit.curveVersion = curveVersion }
+        if adjustments.masks != before.masks {
+            let gate = MaskCompilerGate.forFirstMask(curveVersion: edit.curveVersion, adjustments: values)
+            if gate != .needsUpdate {
+                values = values.settingMasks(adjustments.masks.reapplyingGesture(from: before.masks, to: values.masks))
+                if gate == .movesToCurrent, !values.masks.isEmpty { edit.curveVersion = curveVersion }
+            }
+        } else if curveVersion != start?.curveVersion {
+            edit.curveVersion = curveVersion
+        }
         edit.adjustments = values
         edit.maskNotes = (restored?.maskNotes ?? .none)
             .reapplyingGesture(from: start?.maskNotes ?? .none, to: maskNotes)
@@ -1190,6 +1194,16 @@ extension RollModel {
         return .forFirstMask(curveVersion: edit?.curveVersion, adjustments: edit?.adjustments ?? .identity)
     }
 
+    func adjustmentsAddingMask(_ mask: Mask, for frame: Frame) throws -> ManualAdjustments {
+        let values = manualAdjustments(for: frame)
+        return try values.settingMasks(values.masks.appending(mask))
+    }
+
+    func curveVersionAddingMask(for frame: Frame) -> String {
+        if maskCompilerGate(for: frame) == .movesToCurrent { return ManualRenderSettings.currentVersion }
+        return manualEdits[frame.url]?.curveVersion ?? ManualRenderSettings.currentVersion
+    }
+
     /// Whether a tile can start a mask: a mask is a first edit, so it waits for what a slider does, and its
     /// compiler has a say, and a frame holds so many.
     func canAddMask(_ frame: Frame) -> Bool {
@@ -1348,19 +1362,21 @@ extension RollModel {
         }
         guard canAddMask(frame) else { return nil }
         beginManualGesture(for: frame)
-        if maskCompilerGate(for: frame) == .movesToCurrent { manualEdits[frame.url]?.curveVersion = ManualRenderSettings.currentVersion }
         let mask = Mask(components: [MaskComponent(shape: shape)]), name = nextMaskName(tool.title, for: frame)
-        guard let set = try? manualAdjustments(for: frame).masks.appending(mask) else {
+        guard placeMask(mask, name: name, for: frame) else {
             cancelManualGesture(for: frame)
             return nil
         }
-        setManualAdjustments(manualAdjustments(for: frame).settingMasks(set), for: frame)
-        guard self.mask(mask.id, for: frame) != nil else {
-            cancelManualGesture(for: frame)
-            return nil
-        }
-        manualEdits[frame.url]?.maskNotes.names[mask.id.uuidString] = name
         return MaskEditor.Selection(mask: mask.id, component: nil)
+    }
+
+    func placeMask(_ mask: Mask, name: String, for frame: Frame) -> Bool {
+        guard let values = try? adjustmentsAddingMask(mask, for: frame) else { return false }
+        let version = curveVersionAddingMask(for: frame)
+        guard setManualAdjustments(values, for: frame), self.mask(mask.id, for: frame) != nil else { return false }
+        manualEdits[frame.url]?.curveVersion = version
+        manualEdits[frame.url]?.maskNotes.names[mask.id.uuidString] = name
+        return true
     }
 
     /// Return with a gradient tool in hand: one in the usual place, as one step, selected and showing, so a

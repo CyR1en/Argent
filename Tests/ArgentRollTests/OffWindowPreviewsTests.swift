@@ -2,6 +2,7 @@ import ArgentCore
 import CoreGraphics
 import Foundation
 import QuartzCore
+import Synchronization
 import Testing
 @testable import ArgentRoll
 
@@ -12,7 +13,7 @@ struct OffWindowPreviewsTests {
         let films: FilmPreviews
         let frame: Frame
 
-        init() throws {
+        init(renderedBudget: Int = RenderedImageCache.maximumBytes) throws {
             directory = try temporaryFolder()
             let raw = directory.appendingPathComponent("Fixture.dng")
             do {
@@ -20,6 +21,7 @@ struct OffWindowPreviewsTests {
                 frame = try Frame(id: 0, url: raw, info: ARWFrameInfo.read(from: raw))
                 try writeToyStock(id: "toy", in: directory)
                 films = try FilmPreviews(stocks: StockLibrary.load(from: directory).stocks,
+                                         filmCacheBytes: renderedBudget, frameImageBytes: 0,
                                          decoderChoices: DecoderChoices(route: .apple))
             } catch {
                 try? FileManager.default.removeItem(at: directory)
@@ -28,6 +30,12 @@ struct OffWindowPreviewsTests {
         }
 
         func remove() { try? FileManager.default.removeItem(at: directory) }
+
+        func replaceRaw() throws {
+            var data = Self.raw()
+            data[data.index(before: data.endIndex)] ^= 1
+            try data.write(to: frame.url, options: .atomic)
+        }
 
         func request(pixels: Int = 144, space: OutputSpace = .displayP3,
                      settings: DevelopSettings = DevelopSettings(), printLimits: Bool = false,
@@ -164,19 +172,104 @@ struct OffWindowPreviewsTests {
         await #expect(throws: OffWindowPreviews.Failure.developing) { try await films.offWindowPreview(miss) }
         films.isDevelopRunning = false
 
-        let rendered = try await films.offWindowPreview(miss)
-        let cover = try #require(rendered.cover)
-        #expect(rendered.image === shown && rendered.work == [.cover])
-        #expect(cover.width < rendered.image.width && cover.height < rendered.image.height)
+        let windowBytes = films.renderedCacheBytes
+        let work = Mutex(0)
+        films.observeWork = { if $0.hasPrefix("off-window "), $0.hasSuffix(" +") { work.withLock { $0 += 1 } } }
+        let cover: RegionCoverage
+        do {
+            let rendered = try await films.offWindowPreview(miss)
+            cover = try #require(rendered.cover)
+            #expect(rendered.image === shown && rendered.work == [.cover])
+            #expect(cover.width < rendered.image.width && cover.height < rendered.image.height)
+        }
+        #expect(films.renderedCacheBytes == windowBytes + cover.values.count)
+        #expect(films.renderedCacheBytes <= films.renderedCacheLimit)
+        #expect(try films.offWindowWork(for: miss).isEmpty)
+        do {
+            let repeated = try await films.offWindowPreview(miss)
+            #expect(repeated.work.isEmpty && repeated.cover?.values == cover.values)
+        }
+        #expect(work.withLock { $0 } == 1)
+        #expect(try films.offWindowWork(for: hit).isEmpty)
+        films.isDevelopRunning = true
+        let stillKept = try await films.offWindowPreview(hit)
+        #expect(stillKept.work.isEmpty && stillKept.image === shown && stillKept.cover?.values == window.values)
+        films.isDevelopRunning = false
+
+        let fromWindow = try #require(await films.regionCoverage(of: mask, version: masks.version, on: fixture.frame,
+                                                                 lens: .default, pixels: 144, fractions: cropped))
+        #expect(fromWindow.values == cover.values && fromWindow.fractions == cover.fractions)
         #expect(cover.values.count == cover.width * cover.height)
         #expect(cover.fractions.minX <= cropped.minX && cover.fractions.maxX >= cropped.maxX)
+        _ = await films.regionCoverage(of: mask, version: masks.version, on: fixture.frame,
+                                       lens: .default, pixels: 144, fractions: full)
         _ = try await fixture.windowFilm(pixels: 160, settings: settings)
         #expect(!films.keepsFrameDecode(fixture.frame, lens: .default, pixels: 144))
+        let cachedCrop = try await films.offWindowPreview(miss)
+        #expect(cachedCrop.work.isEmpty && cachedCrop.cover?.values == cover.values)
+        let anotherCrop = fixture.request(settings: settings, cover: .init(maskID: mask.id,
+            fractions: CGRect(x: 0.1, y: 0.1, width: 0.4, height: 0.4)))
+        #expect(try await films.offWindowPreview(anotherCrop).work.contains(.cover))
         #expect(try films.offWindowWork(for: miss) == [.decode, .cover])
         let replay = try await films.offWindowPreview(miss)
         #expect(replay.image === shown && replay.work == [.decode, .cover])
         #expect(replay.cover?.values == cover.values && replay.cover?.fractions == cover.fractions)
         #expect(try await fixture.windowFilm(settings: settings) === shown)
+    }
+
+    enum CoverChange: CaseIterable, Sendable { case mask, frameEdit, raw }
+
+    @Test(arguments: CoverChange.allCases)
+    func coveredPictureStartsNewWorkWhenInputsChange(_ changed: CoverChange) async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let films = fixture.films
+        var mask = Mask(components: [MaskComponent(shape: .linear(.init(full: .init(x: 0.5, y: 0), zero: .init(x: 0.5, y: 0.5))))])
+        var settings = DevelopSettings(manual: try ManualRenderSettings(
+            adjustments: .identity.settingMasks(MaskSet(masks: [mask])), referenceStops: 0))
+        _ = try await fixture.windowFilm(settings: settings)
+        let cover = OffWindowPreviews.Cover(maskID: mask.id, fractions: CGRect(x: 0.2, y: 0, width: 0.5, height: 0.6))
+        let work = Mutex(0)
+        films.observeWork = { if $0.hasPrefix("off-window "), $0.hasSuffix(" +") { work.withLock { $0 += 1 } } }
+        do {
+            let first = try await films.offWindowPreview(fixture.request(settings: settings, cover: cover))
+            #expect(first.cover != nil)
+        }
+        switch changed {
+        case .mask:
+            mask.components[0].invert = true
+            settings.manual = try ManualRenderSettings(adjustments: .identity.settingMasks(MaskSet(masks: [mask])), referenceStops: 0)
+        case .frameEdit:
+            let values = try settings.manual.adjustments.setting(.exposure, to: 1)
+            settings.manual = try ManualRenderSettings(adjustments: values, referenceStops: 0)
+        case .raw:
+            try fixture.replaceRaw()
+        }
+        let changedPreview = try await films.offWindowPreview(fixture.request(settings: settings, cover: cover))
+        #expect(changedPreview.cover != nil && !changedPreview.work.isEmpty)
+        #expect(work.withLock { $0 } == 2)
+    }
+
+    @Test func offWindowCoverCannotDisplaceTheWindowCoverWhenOverBudget() async throws {
+        let sizing = try Fixture()
+        defer { sizing.remove() }
+        let shown = try await sizing.windowFilm()
+        let fixture = try Fixture(renderedBudget: shown.bytesPerRow * shown.height + 512)
+        defer { fixture.remove() }
+        let films = fixture.films
+        let mask = Mask(components: [MaskComponent(shape: .linear(.init(full: .init(x: 0.5, y: 0), zero: .init(x: 0.5, y: 0.5))))])
+        let masks = try MaskSet(masks: [mask])
+        let settings = DevelopSettings(manual: try ManualRenderSettings(adjustments: .identity.settingMasks(masks), referenceStops: 0))
+        _ = try await fixture.windowFilm(settings: settings)
+        let small = CGRect(x: 0.2, y: 0.2, width: 0.02, height: 0.02)
+        let full = CGRect(x: 0, y: 0, width: 1, height: 1)
+        let window = try #require(await films.regionCoverage(of: mask, version: masks.version, on: fixture.frame,
+                                                             lens: .default, pixels: 144, fractions: small))
+        let large = try await films.offWindowPreview(fixture.request(settings: settings, cover: .init(maskID: mask.id, fractions: full)))
+        #expect((large.cover?.values.count ?? 0) > 512)
+        let repeatWindow = try await films.offWindowPreview(fixture.request(settings: settings, cover: .init(maskID: mask.id, fractions: small)))
+        #expect(repeatWindow.work.isEmpty && repeatWindow.cover?.values == window.values)
+        #expect(films.renderedCacheBytes <= films.renderedCacheLimit)
     }
 
     @Test func onlyTwoRequestsWaitBehindTheActiveRender() async throws {

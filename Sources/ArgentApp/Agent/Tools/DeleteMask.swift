@@ -1,3 +1,3 @@
 extension AgentToolHandler {
-    static let deleteMask = AgentToolHandler("delete_mask")
+    static let deleteMask = maskHandler("delete_mask", operation: .delete)
 }
