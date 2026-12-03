@@ -125,24 +125,104 @@ if (( notarize )); then
 fi
 
 (
-  mount=$(mktemp -d)
-  trap 'hdiutil detach -quiet "$mount" 2>/dev/null || true; rmdir "$mount" 2>/dev/null || true' EXIT
-  hdiutil attach -nobrowse -readonly -mountpoint "$mount" -quiet "$dmg"
-  mcp_checks=()
-  if (( fresh_agents )); then mcp_checks+=(--fresh); fi
-  if (( notarize )); then
-    xcrun stapler validate "$mount/Argent.app"
-    mcp_checks+=(--require-developer-id)
+  mount_root=$(mktemp -d)
+  mount=$mount_root/image
+  bundle_copy=$mount_root/Argent.app
+
+  mount_is_gone() {
+    local device
+    if device=$(stat -f %d "$mount" 2>/dev/null); then
+      [[ $device == "$unmounted_device" ]]
+    else
+      [[ ! -e "$mount" ]]
+    fi
+  }
+
+  cleanup_verification() {
+    if ! mount_is_gone; then
+      hdiutil detach -force "$mount" || mount_is_gone || return 1
+    fi
+    [[ ! -d "$mount" ]] || rmdir "$mount" || return 1
+    rm -rf "$bundle_copy" || return 1
+    rmdir "$mount_root"
+  }
+  trap cleanup_verification EXIT
+  unmounted_device=$(stat -f %d "$mount_root")
+
+  attach_image() {
+    mkdir -p "$mount" || return $?
+    hdiutil attach -nobrowse -readonly -mountpoint "$mount" -quiet "$dmg"
+  }
+
+  copy_mounted_app() {
+    local attempt copy_phase copy_status
+    for attempt in {1..3}; do
+      print "Checking mounted disk image (attempt $attempt/3)."
+      attach_image || return $?
+      if mount_is_gone; then
+        copy_phase="before copying the app"
+      else
+        copy_phase="while copying the app or before the copy could be confirmed"
+        copy_status=0
+        ditto --rsrc --extattr --acl "$mount/Argent.app" "$bundle_copy" || copy_status=$?
+        if ! mount_is_gone; then
+          return "$copy_status"
+        fi
+      fi
+      if (( attempt == 3 )); then
+        print -u2 "error: Mount disappeared $copy_phase. Disk image verification exhausted 3 mount attempts."
+        return 1
+      fi
+      print -u2 "Mount disappeared $copy_phase. Reattaching."
+      rm -rf "$bundle_copy" || return $?
+    done
+  }
+
+  check_app() {
+    local bundle=$1
+    local -a mcp_checks
+    mcp_checks=()
+    if (( fresh_agents )); then mcp_checks+=(--fresh); fi
+    if (( notarize )); then
+      xcrun stapler validate "$bundle" || return $?
+      mcp_checks+=(--require-developer-id)
+    fi
+    "$venv/bin/python" scripts/agent-gates/host-standins/check-bundle.py "$bundle" "${mcp_checks[@]}"
+  }
+
+  # Exit explicitly on a failed helper so zsh runs the subshell's cleanup trap.
+  contains_models=0
+  if [[ -d $staged/Contents/Resources/Models ]]; then
+    contains_models=1
+    print "Checking mounted disk image (one attempt with models)."
+    attach_image || exit $?
+    check_status=0
+    if ! mount_is_gone; then
+      check_app "$mount/Argent.app" || check_status=$?
+    fi
+    if mount_is_gone; then
+      print -u2 "error: Disk image mount disappeared while verifying the app with models."
+      (( check_status != 0 )) || check_status=1
+    fi
+    (( check_status == 0 )) || exit "$check_status"
+  else
+    copy_mounted_app || exit $?
   fi
-  "$venv/bin/python" scripts/agent-gates/host-standins/check-bundle.py "$mount/Argent.app" "${mcp_checks[@]}"
-  # System services can still hold the image briefly after the bridge exits.
+
+  # System services can still hold the image briefly after reading it.
   for attempt in {1..5}; do
+    mount_is_gone && break
     detach_status=0
     hdiutil detach "$mount" || detach_status=$?
-    (( detach_status == 0 )) && break
+    if (( detach_status == 0 )) || mount_is_gone; then break; fi
     (( detach_status == 16 && attempt < 5 )) || exit "$detach_status"
     sleep 1
   done
+
+  # Check the model-free copy after detach so a lost mount cannot mask a check failure.
+  if (( ! contains_models )); then
+    check_app "$bundle_copy" || exit $?
+  fi
 )
 
 rm -rf "$stage"
