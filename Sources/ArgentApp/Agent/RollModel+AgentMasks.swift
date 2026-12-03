@@ -161,7 +161,10 @@ struct AgentMaskEdit {
             return AgentFrameEditRefusal(code: refusal.code,
                 fields: refusal.fields.merging(["reference": reference.value]) { original, _ in original }).result
         } catch let code as AgentCode {
-            return AgentFrameEditRefusal(code: code, fields: ["reference": reference.value]).result
+            let busy = code == .appBusy || code == .developing ? model.agentBusyReason : nil
+            var fields = AgentResultBuilder.error(code, busy: busy).fields
+            fields["reference"] = reference.value
+            return AgentToolResult(fields: fields, code: code)
         }
     }
 

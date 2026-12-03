@@ -19,6 +19,8 @@ required = {
     "radialPlacementUsesUprightAspectAndStaleLensReferenceIsRefused",
     "smartKindsReturnPendingAndStoreTheirFill",
     "smartFillWaitsForThePersonsGesture",
+    "pendingSkyFillFollowsItsFrameWhenAnotherFrameMoves",
+    "maskRefusalNamesSettingsWhenItOpensDuringPreparation",
     "savedUnfinishedMaskIsTheOnlyDevelopIssue",
     "nativeUndoLeavesAPersonsGradientPressInProgress",
     "sharedAdmissionRefusesMaskCallsWhileRestoring",

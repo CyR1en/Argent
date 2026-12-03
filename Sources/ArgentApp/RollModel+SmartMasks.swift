@@ -276,14 +276,14 @@ extension RollModel {
         run?.ticket = asked.ticket
         smartMasks.setRun(run, for: key)
         smartMasks.fills[key]?.task.cancel()
-        let generation = manualGeneration, frameCount = roll?.frames.count
+        let generation = manualGeneration
         smartMasks.fills[key] = (fillID, Task { [weak self] in
             let outcome = await asked.outcome.value
             guard let self else { return }
             defer { if self.smartMasks.fills[key]?.id == fillID { self.smartMasks.fills[key] = nil } }
             @MainActor func matchingFrame() -> Frame? {
                 guard !Task.isCancelled, self.smartMasks.run(key)?.ticket == asked.ticket else { return nil }
-                guard self.manualGeneration == generation, self.roll?.frames.count == frameCount,
+                guard self.manualGeneration == generation,
                       let frame = self.roll?.frames.first(where: { $0.url == key.frame }),
                       let mask = self.mask(key.mask, for: frame), update || mask.pendingSmart.contains(kind)
                 else {
