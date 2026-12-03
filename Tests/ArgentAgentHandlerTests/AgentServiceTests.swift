@@ -348,6 +348,148 @@ struct AgentServiceTests {
         #expect(try await shutdownPeer.receive() == nil)
         await service.stop()
     }
+
+    @Test(.timeLimit(.minutes(1)), arguments: [AgentCode.notAllowed, .rollChanged, .appUnreachable])
+    func endingAnAdmittedPeerSendsItsReasonBeforeEOF(reason: AgentCode) async throws {
+        let fixture = try AgentFixtureRoll.make()
+        defer { try? fixture.remove() }
+        let container = try agentTestContainer()
+        defer { try? FileManager.default.removeItem(at: container) }
+        let model = agentFixtureModel(fixture)
+        await model.open(fixture.roll)
+        let service = AgentService(container: container)
+        service.start(for: model)
+        try service.setEnabled(true)
+        let client = try ChannelSocket.connect(to: ChannelSocket.path(in: container))
+        defer { client.close() }
+        try await ChannelBootstrap.client(on: client, hostName: "fixture granted peer")
+        let call = AgentCall(tool: "status")
+        try await client.send(.call(call))
+        #expect(try await client.receive()?.message == .reply(id: call.id, fields: AgentResultBuilder.error(.waitingForPerson).fields,
+                                                              code: .waitingForPerson, pictureLengths: []))
+        let connection = try #require(service.state.connections.values.first?.id)
+        let opening = try #require(service.state.openingID)
+        if reason == .notAllowed {
+            #expect(service.decline(connection, opening: opening))
+        } else {
+            #expect(service.allow(connection, opening: opening, changeEdits: false, seePreviews: false))
+            if reason == .rollChanged {
+                await model.open(fixture.roll)
+                service.refreshOpening()
+            } else {
+                await service.stop()
+            }
+        }
+        #expect(try await client.receive()?.message == .accessEnded(code: reason))
+        #expect(try await client.receive() == nil)
+        await service.stop()
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func quitEndsTheExistingBridgeWithoutRelaunching() async throws {
+        let fixture = try AgentFixtureRoll.make()
+        defer { try? fixture.remove() }
+        let container = try agentTestContainer()
+        defer { try? FileManager.default.removeItem(at: container) }
+        let model = agentFixtureModel(fixture)
+        let service = AgentService(container: container)
+        service.start(for: model)
+        try service.setEnabled(true)
+        let events = AsyncStream<String>.makeStream()
+        defer { events.continuation.finish() }
+        let bridge = AgentBridge(switchFile: AgentSwitchFile(container: container), socketPath: ChannelSocket.path(in: container),
+                                 startupTimeout: .seconds(5), launch: {
+            Issue.record("The existing bridge tried to relaunch Argent.")
+            return false
+        }, log: { events.continuation.yield($0) })
+        let first = await bridge.call(AgentCall(tool: "status"), clientName: "fixture bridge", progress: { _, _ in })
+        #expect(first.code == .noRoll)
+        await service.stop()
+        var reasons = events.stream.makeAsyncIterator()
+        #expect(await reasons.next() == AgentCode.appUnreachable.rawValue)
+        let afterQuit = await bridge.call(AgentCall(tool: "status"), clientName: nil, progress: { _, _ in })
+        #expect(afterQuit.code == .appUnreachable)
+        await bridge.close()
+    }
+
+    #if DEBUG
+    @Test(.timeLimit(.minutes(1)))
+    func theDeadlineClosesAPeerWhenTheTerminalWriterCannotProceed() async throws {
+        let fixture = try AgentFixtureRoll.make()
+        defer { try? fixture.remove() }
+        let container = try agentTestContainer()
+        defer { try? FileManager.default.removeItem(at: container) }
+        let model = agentFixtureModel(fixture)
+        let service = AgentService(container: container)
+        service.start(for: model)
+        try service.setEnabled(true)
+        let hold = AsyncStream<Void>.makeStream()
+        defer { hold.continuation.finish() }
+        service.debugBeforePeerEnd = {
+            for await _ in hold.stream {}
+        }
+
+        let client = try ChannelSocket.connect(to: ChannelSocket.path(in: container))
+        defer { client.close() }
+        try await ChannelBootstrap.client(on: client, hostName: "fixture blocked writer")
+        try await client.send(.call(AgentCall(tool: "status")))
+        try #require(try await client.receive() != nil)
+        try service.setEnabled(false)
+        // Keep the peer from reading until the service has closed it and drained its tasks.
+        await service.stop()
+        #expect(try await client.receive() == nil)
+        #expect(service.state.connections.isEmpty)
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: [AgentCode.agentsOff, .notAllowed])
+    func terminalReasonSurvivesTheReaderLeavingAfterReady(reason: AgentCode) async throws {
+        let fixture = try AgentFixtureRoll.make()
+        defer { try? fixture.remove() }
+        let container = try agentTestContainer()
+        defer { try? FileManager.default.removeItem(at: container) }
+        let model = agentFixtureModel(fixture)
+        let service = AgentService(container: container)
+        service.start(for: model)
+        try service.setEnabled(true)
+
+        let ready = AsyncStream<(UUID, Task<Void, Never>)>.makeStream()
+        let resumeReader = AsyncStream<Void>.makeStream()
+        let resumeSender = AsyncStream<Void>.makeStream()
+        defer {
+            ready.continuation.finish()
+            resumeReader.continuation.finish()
+            resumeSender.continuation.finish()
+        }
+        service.debugAfterPeerReady = { id, reader in
+            ready.continuation.yield((id, reader))
+            for await _ in resumeReader.stream {}
+        }
+        service.debugBeforePeerEnd = {
+            for await _ in resumeSender.stream {}
+        }
+
+        let client = try ChannelSocket.connect(to: ChannelSocket.path(in: container))
+        defer { client.close() }
+        try await ChannelBootstrap.client(on: client, hostName: "fixture shutdown")
+        var readyEvents = ready.stream.makeAsyncIterator()
+        let (id, reader) = try #require(await readyEvents.next())
+        #expect(service.state.connections[id] == nil)
+        if reason == .agentsOff {
+            try service.setEnabled(false)
+        } else {
+            service.disconnect(id)
+        }
+        // Force the reader through its post-bootstrap cleanup before the terminal write runs.
+        resumeReader.continuation.finish()
+        await reader.value
+        resumeSender.continuation.finish()
+
+        let terminal = try await client.receive()?.message
+        #expect(terminal == .accessEnded(code: reason))
+        #expect(try await client.receive() == nil)
+        await service.stop()
+    }
+    #endif
 }
 
 func agentTestContainer() throws -> URL {

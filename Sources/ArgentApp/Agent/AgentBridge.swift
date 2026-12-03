@@ -166,8 +166,8 @@ actor AgentBridge: AgentBackend {
                     let reply = AgentToolResult(fields: fields, code: code, pictures: packet.pictures)
                     pending.removeValue(forKey: id)?.result.resume(returning: reply)
                 case .accessEnded(let code):
-                    reason = code
-                    break readPackets
+                    endConnection(because: code, terminal: true)
+                    return
                 default:
                     break readPackets
                 }
