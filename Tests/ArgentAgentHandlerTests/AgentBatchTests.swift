@@ -247,6 +247,8 @@ struct AgentBatchTests {
         ])])
         let outcomes = try fixture.outcomes(result)
         #expect(outcomes.first?["code"] == .string("not_ready"))
+        #expect(outcomes.first?["reason"] == .string("baseline_outdated"))
+        #expect(outcomes.first?["reference"] == before.value)
         #expect(model.adjustmentIssue(for: target) == nil)
         #expect(model.manualEdits[target.url] == edit && model.frameControls(target) == own)
         #expect(model.agentEdits.changeCount(for: target.url) == count)
@@ -280,7 +282,9 @@ struct AgentBatchTests {
         let before = try fixture.reference(frame)
         let savedRevision = model.editRevision
         let result = try await fixture.adjust([before], ["light": .object(["exposure": .integer(2)])])
-        #expect(try fixture.outcomes(result).first?["code"] == .string("not_ready"))
+        let skipped = try #require(fixture.outcomes(result).first)
+        #expect(skipped["code"] == .string("not_ready") && skipped["reason"] == .string("baseline_outdated"))
+        #expect(skipped["reference"] == before.value)
         #expect(model.manualAdjustments(for: frame).exposureEV == 1)
         #expect(try fixture.reference(frame) == before)
         #expect(model.editRevision == savedRevision && !fixture.manager.canUndo)
@@ -340,6 +344,7 @@ struct AgentBatchTests {
         #expect(pressure.entered)
         #expect(outcomes[0]["outcome"] == .string("applied"))
         #expect(outcomes[1]["code"] == .string("timed_out"))
+        #expect(outcomes[1]["next"] == .string("Wait for Argent to prepare this frame's RAW, then read this frame again."))
         pressure.release()
         await Task.yield()
         #expect(fixture.model.manualEdits[waiting.url] == nil)
@@ -801,7 +806,9 @@ struct AgentBatchTests {
         #expect(FileManager.default.isReadableFile(atPath: frame.url.path))
 
         let result = try await fixture.adjust([before], ["light": .object(["exposure": .integer(1)])])
-        #expect(try fixture.outcomes(result).first?["code"] == .string("not_ready"))
+        let skipped = try #require(fixture.outcomes(result).first)
+        #expect(skipped["code"] == .string("not_ready"))
+        #expect(skipped["next"] == .string("Wait for this frame's RAW to finish changing, then read this frame again."))
         #expect(fixture.model.manualEdits[frame.url] == nil)
         #expect(fixture.state.changes.isEmpty)
     }

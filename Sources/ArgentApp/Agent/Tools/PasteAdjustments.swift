@@ -198,17 +198,23 @@ private struct AgentPasteRequest {
     @MainActor
     private func resolveSource(_ reference: AgentFrameReference, in context: AgentToolContext) throws -> Frame {
         let model = context.model
+        let frame: Frame
         do throws(AgentCode) {
             guard reference.openingID == context.openingID else { throw .rollChanged }
-            let frame = try context.state.references.resolve(reference, in: model, forWrite: true)
+            frame = try context.state.references.resolve(reference, in: model, forWrite: true)
             guard !model.agentFrameHasGesture(frame) else { throw .frameBusy }
             guard model.manualPreparationErrors[frame.url] == nil else { throw .sourceUnavailable }
-            guard model.manualLoaded.contains(frame.url),
-                  model.adjustmentIssue(for: frame) == nil else { throw .notReady }
-            return frame
+            guard model.manualLoaded.contains(frame.url) else { throw .notReady }
         } catch {
             throw sourceRefusal(error)
         }
+        if model.adjustmentIssue(for: frame) != nil {
+            var refusal = model.agentAdjustmentReadiness(for: frame).refusal
+            refusal.fields["field"] = .string("source")
+            refusal.fields["reference"] = reference.value
+            throw refusal
+        }
+        return frame
     }
 
     @MainActor

@@ -38,6 +38,10 @@ extension AgentToolHandler {
 
         do {
             return try await applyOpenFrameAdjustment(request, context: context)
+        } catch let refusal as AgentFrameEditRefusal {
+            var fields = refusal.result.fields
+            fields["reference"] = request.reference.value
+            return AgentToolResult(fields: fields, code: refusal.code)
         } catch let code as AgentCode {
             switch code {
             case .rollChanged, .unknownReference, .editChanged, .notReady, .timedOut,

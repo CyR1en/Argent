@@ -27,6 +27,25 @@ def reply(fields, is_error=False, identity=None):
 
 
 class WireGateTests(unittest.TestCase):
+    def test_roll_look_refusal_requires_multiple_frame_fields(self):
+        fixture = Path(__file__).with_name("fixtures") / "set-roll-look-baseline-refusal.json"
+        new = json.loads(fixture.read_bytes())
+        check = gate["check_tool_error"]
+        failure = gate["GateFailure"]
+        self.assertEqual(check(new, "set_roll_look"), "not_ready")
+        old = {key: value for key, value in new.items() if key not in {"frame_count", "references"}}
+        old["reference"] = new["references"][0]
+        for invalid in (old, {**new, "extra": True}, {**new, "frame_count": 1},
+                        {**new, "frame_count": True}, {**new, "references": []},
+                        {**new, "frame_count": 4, "references": new["references"] * 2},
+                        {**new, "references": [new["references"][0]] * 2},
+                        {**new, "references": [{"frame_id": "invalid"}]}):
+            with self.subTest(invalid=invalid), self.assertRaises(failure):
+                check(invalid, "set_roll_look")
+        self.assertEqual(check(old, "adjust_frames"), "not_ready")
+        with self.assertRaises(failure):
+            check(new, "adjust_frames")
+
     def run_signed_gate(self, *, allow_unbuilt=False, stub_fields=STUB, complete=False, entitlement_output="default"):
         with TemporaryDirectory() as folder:
             root = Path(folder)

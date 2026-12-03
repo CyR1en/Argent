@@ -40,13 +40,11 @@ extension AgentService {
                 progress(completed, total)
             },
             setReplyRelease: setReplyRelease)
-        let result: AgentToolResult
+        var result: AgentToolResult
         do {
             if handler.isImplemented, handler.requiresRestoredRoll, model.isRestoringManual {
                 try state.checkGrant(connection, opening: opening, access: descriptor.readOnly ? .details : .edits)
-                return AgentToolResult(fields: [
-                    "next": .string("The roll is still opening. Call status until busy clears, then send the same call again."),
-                ], code: .notReady)
+                return AgentResultBuilder.RefusalAdvice.restoringRoll.result
             }
             if !descriptor.readOnly {
                 try context.checkAccess(.edits)
@@ -62,6 +60,10 @@ extension AgentService {
             #if DEBUG
             if descriptor.readOnly, result.code == nil { await waitForDebugHold(call.tool, context: context) }
             #endif
+        } catch let refusal as AgentFrameEditRefusal {
+            result = refusal.result
+        } catch AgentCode.notReady where call.tool == "view_frame" && model.isRestoringManual {
+            result = AgentResultBuilder.RefusalAdvice.restoringRoll.result
         } catch let code as AgentCode {
             let busy = code == .appBusy || code == .developing ? model.agentBusyReason : nil
             var fields = AgentResultBuilder.error(code, busy: busy).fields
@@ -83,8 +85,29 @@ extension AgentService {
                 return AgentResultBuilder.error(.appUnreachable)
             }
         }
+        if result.code == .appBusy, result.fields["busy"] == nil {
+            let advice: AgentResultBuilder.RefusalAdvice?
+            if case .string(let next)? = result.fields["next"] { advice = .init(rawValue: next) }
+            else { advice = nil }
+            if advice == nil {
+                var fields = result.fields
+                let context = busyError(for: call.tool, in: model)
+                fields.merge(context.fields) { _, contextual in contextual }
+                result = AgentToolResult(fields: fields, code: .appBusy)
+            }
+        }
         if result.code == nil, call.tool != "status" { state.connections[connection]?.lastAction = call.tool }
         return AgentResultBuilder.build(result, for: descriptor, stage: stage)
+    }
+
+    private func busyError(for tool: String, in model: RollModel) -> AgentToolResult {
+        if let busy = model.agentBusyReason { return AgentResultBuilder.error(.appBusy, busy: busy) }
+        switch tool {
+        case "view_frame", "view_roll", "compare_frames": return AgentResultBuilder.RefusalAdvice.renderingPreviews.result
+        case "set_roll_look": return AgentEditTransaction.nativeBusyAdvice(in: model).result
+        case "develop": return AgentResultBuilder.RefusalAdvice.preparingDevelop.result
+        default: return AgentResultBuilder.error(.appBusy)
+        }
     }
 
     func checkAccess(_ connection: UUID, opening: UUID, access: AgentAccess, tool: String? = nil) throws(AgentCode) {

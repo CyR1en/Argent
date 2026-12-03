@@ -1,0 +1,69 @@
+@testable import ArgentAgent
+import Foundation
+import Testing
+
+struct RefusalSchemaTests {
+    @Test func validationNamesTheSameFirstAllowedPropertyFiftyTimes() {
+        let schema: AgentObject = ["type": .string("object"), "properties": .object([
+            "alpha": .object(["type": .string("boolean")]), "beta": .object(["type": .string("integer")]),
+        ])]
+        let inputs = (0..<50).map { trial in
+            var input = AgentObject(minimumCapacity: 2 + trial)
+            for name in trial.isMultiple(of: 2) ? ["beta", "alpha"] : ["alpha", "beta"] {
+                input[name] = .string("invalid")
+            }
+            return input
+        }
+        let fields = inputs.map { MCPValidation.validate(.object($0), against: schema)?.field }
+        #expect(Set(fields) == ["arguments.alpha"])
+    }
+
+    @Test func rollLookOutputRequiresFailureAdviceOnlyWithFailedSave() throws {
+        let descriptor = AgentCatalogue.setRollLook
+        let schema = descriptor.outputSchema.json(at: .two)
+        let saved = try #require(descriptor.example?.result)
+        var failed = saved
+        failed["save"] = .string("save_failed")
+        var savedWithAdvice = saved
+        savedWithAdvice["next"] = .string("Tell the person the roll look could not be saved.")
+        #expect(MCPValidation.validatesToolOutput(saved, against: schema))
+        #expect(!MCPValidation.validatesToolOutput(failed, against: schema))
+        #expect(!MCPValidation.validatesToolOutput(savedWithAdvice, against: schema))
+        failed["next"] = savedWithAdvice["next"]
+        #expect(MCPValidation.validatesToolOutput(failed, against: schema))
+    }
+
+    @Test func rollLookRefusalCatalogueMatchesTheG6Schema() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let suite = root.appendingPathComponent("scripts/agent-gates/g6-cases/set_roll_look.json")
+        let data = try Data(contentsOf: suite)
+        let gate = try JSONDecoder().decode(AgentObject.self, from: data)["baseline_refusal_schema"]
+        let catalogue = AgentCatalogue.rollLookBaselineRefusal.json(at: .two)
+        #expect(gate == .object(catalogue))
+        if let evidence = ProcessInfo.processInfo.environment["ARGENT_G1_EVIDENCE"] {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            let output = URL(fileURLWithPath: evidence).appendingPathComponent("set-roll-look-refusal-schema.json")
+            try encoder.encode(catalogue).write(to: output)
+        }
+    }
+
+    @Test(arguments: ["adjust_frames", "paste_adjustments", "reset_frames"])
+    func batchNotReadyRowsRequireTheReason(_ name: String) throws {
+        let tool = try #require(AgentCatalogue.tools(at: .two).first { $0.name == name })
+        let schema = tool.outputSchema.json(at: .two)
+        let reference: AgentObject = [
+            "opening_id": .string("11111111-1111-4111-8111-111111111111"),
+            "frame_id": .string("22222222-2222-4222-8222-222222222222"),
+            "revision": .string(String(repeating: "a", count: 64)),
+        ]
+        var row: AgentObject = [
+            "reference": .object(reference), "outcome": .string("skipped"),
+            "code": .string("not_ready"), "next": .string("Read this frame again."),
+        ]
+        #expect(!MCPValidation.validatesToolOutput(["outcomes": .array([.object(row)])], against: schema))
+        row["reason"] = .string("baseline_outdated")
+        #expect(MCPValidation.validatesToolOutput(["outcomes": .array([.object(row)])], against: schema))
+    }
+}

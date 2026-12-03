@@ -5,7 +5,9 @@
     {"send": {"method": "tools/call", "id": 2, "params": {"_meta": "$modern", "name": "fixture", "arguments": {"mode": "read"}}}},
     {"expect": {"id": 2, "result": {"structuredContent": {"writes": 0, "admissions": 2}, "isError": false}}, "schema": "CallToolResult", "imageCount": 0},
     {"send": {"method": "tools/call", "id": 3, "params": {"_meta": "$modern", "name": "fixture", "arguments": {"mode": "large"}}}},
-    {"expect": {"id": 3, "result": {"structuredContent": {"code": "too_large", "field": "content"}, "isError": true}}, "schema": "CallToolResult", "imageCount": 0},
+    {"expect": {"id": 3, "result": {"structuredContent": {"code": "too_large", "field": "picture_bytes", "limit": 2097152}, "isError": true}}, "schema": "CallToolResult", "imageCount": 0},
+    {"send": {"method": "tools/call", "id": 4, "params": {"_meta": "$modern", "name": "fixture", "arguments": {"mode": "large_text"}}}},
+    {"expect": {"id": 4, "result": {"structuredContent": {"code": "too_large", "field": "text_bytes", "limit": 262144}, "isError": true}}, "schema": "CallToolResult", "imageCount": 0},
     {"close": true}
   ]
 }

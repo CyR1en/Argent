@@ -193,7 +193,9 @@ struct AgentMaskEdit {
     private func validateTarget(_ frame: Frame, in model: RollModel) throws {
         if let placement {
             guard model.masks(for: frame).count < MaskSet.maximumMasks else { throw AgentCode.maskLimit }
-            guard model.maskCompilerGate(for: frame) != .needsUpdate else { throw AgentCode.notReady }
+            guard model.maskCompilerGate(for: frame) != .needsUpdate else {
+                throw model.agentAdjustmentReadiness(for: frame).refusal
+            }
             if let smart = placement.smartKind {
                 switch model.smartAvailability(smart) {
                 case .available: break
@@ -277,7 +279,7 @@ struct AgentMaskEdit {
         fields["mask"] = mask
         fields["step_id"] = batch.fields["step_id"]
         if placement?.smartKind != nil, mask?.maskObject?["state"] == .string("pending") {
-            fields["next"] = .string("Argent is still making the mask. Call get_frame to see when it is ready. Wait before changing this frame if you want to undo the change. Once the fill arrives, undo cannot take back a later change made while it was pending.")
+            fields["next"] = .string("Argent is still making the mask. Call get_frame to see when it is ready. Edit › Undo removes it now. If this is still the latest edit, the undo tool can take it back once it is filled.")
         }
         return AgentToolResult(fields: fields)
     }

@@ -120,10 +120,8 @@ struct AgentDevelopTests {
             defer { model.isRestoringManual = false }
             let refused = try #require(await service.dispatch(call, from: connection, stage: .three, handler: handler))
             #expect(refused.code == .notReady)
-            if !startsDuringPreparation {
-                let advice = "The roll is still opening. Call status until busy clears, then send the same call again."
-                #expect(refused.fields["next"] == .string(advice))
-            }
+            let advice = "Argent is restoring the roll's recipes. Call status until busy clears, then try again."
+            #expect(refused.fields["next"] == .string(advice))
             #expect(preparations == (startsDuringPreparation ? 1 : 0))
             #expect(model.agentDevelopQuestion == nil && model.developTask == nil)
             #expect(service.state.jobs.isEmpty && service.state.questions.isEmpty)

@@ -39,6 +39,23 @@ struct AgentPasteResetTests {
         #expect(reopened.manualAdjustments(for: only) == partial)
     }
 
+    @Test func pasteNamesTheSourceFramesOutdatedBaseline() async throws {
+        let fixture = try await BatchEditFixture.openForPasteReset()
+        defer { fixture.remove() }
+        let model = fixture.model, source = fixture.frames[0], target = fixture.frames[1]
+        _ = try await fixture.adjust([fixture.pasteResetReference(source)], ["light": .object(["exposure": .integer(1)])])
+        model.stockDigests[model.stockIndex(for: source)] = String(repeating: "b", count: 64)
+        try #require(model.adjustmentIssue(for: source) != nil)
+        let reference = try fixture.pasteResetReference(source)
+        let raw = try await fixture.paste(self.source(source, in: fixture), to: [target])
+        let descriptor = try #require(AgentCatalogue.tools(at: .two).first { $0.name == "paste_adjustments" })
+        let result = AgentResultBuilder.build(raw, for: descriptor, stage: .two)
+        #expect(result.code == .notReady)
+        #expect(result.fields["reason"] == .string("baseline_outdated"))
+        #expect(result.fields["reference"] == reference.value)
+        #expect(model.manualEdits[target.url] == nil)
+    }
+
     @Test func pasteKeepsCompareToAutoOnTheShownFrame() async throws {
         let fixture = try await BatchEditFixture.openForPasteReset()
         defer { fixture.remove() }

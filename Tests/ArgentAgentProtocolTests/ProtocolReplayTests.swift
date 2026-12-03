@@ -283,7 +283,7 @@ private actor ReplayBackend: AgentBackend {
         return ToolDescriptor("fixture", stage: .one, description: "Exercise an MCP call.", readOnly: false,
                                      inputSchema: .object([
                                          "mode": ToolField(ToolSchema(["enum": .array([
-                                             "read", "before", "after", "progress", "picture", "bulk", "large", "outdated",
+                                             "read", "before", "after", "progress", "picture", "bulk", "large", "large_text", "outdated",
                                          ].map(AgentValue.string))]), stage: .one),
                                          "items": ToolField(ToolSchema([
                                              "type": .string("array"), "minItems": .integer(1), "maxItems": .integer(2),
@@ -329,6 +329,8 @@ private actor ReplayBackend: AgentBackend {
             pictures = [Data(count: 600_000)]
         case "large":
             pictures = [Data(count: 2 * 1024 * 1024 + 1)]
+        case "large_text":
+            return AgentToolResult(fields: ["client": .string(String(repeating: "a", count: 256 * 1024))])
         case "outdated":
             return AgentToolResult(fields: ["next": .string("Reconnect Argent.")], code: .bridgeOutdated)
         default:

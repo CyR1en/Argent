@@ -296,7 +296,6 @@ struct AgentSetRollLookTests {
         let independent = try #require(frames.first)
         let followers = frames.dropFirst().prefix(2)
         try #require(followers.count == 2)
-        let firstBlocker = try #require(followers.first)
         let stock = try #require(model.currentStock)
         let digest = model.stockDigests[model.stockIndex]
         let controls = model.controls
@@ -356,8 +355,20 @@ struct AgentSetRollLookTests {
         try #require(result.code == .notReady)
         #expect(result.fields["field"] == .string("stock"))
         #expect(result.fields["reason"] == .string("baseline_outdated"))
-        #expect(result.fields["next"] == .string("Ask the person to make this stock change in Argent themselves. Each frame whose edit cannot use the new stock then shows a warning with a button, usually Update Automatic Baseline. Ask them to follow those warnings until those frames show none, and to leave other frames as they are. Any reference given is the first frame that blocked this change. Then call status and send any other parts of this change again."))
-        #expect(try result.fields["reference"] == fixture.reference(for: firstBlocker).value)
+        #expect(result.fields["next"] == .string("Ask the person to make this stock change in Argent themselves. Each frame whose edit cannot use the new stock then shows a warning with a button, usually Update Automatic Baseline. Ask them to follow those warnings until those frames show none, and to leave other frames as they are. references lists the first frames that block this change, and frame_count says how many there are. Then call status and send any other parts of this change again."))
+        #expect(result.fields["reference"] == nil)
+        #expect(result.fields["frame_count"] == .integer(2))
+        #expect(try result.fields["references"] == .array(followers.map { try fixture.reference(for: $0).value }))
+        var refusalFields = result.fields
+        refusalFields["code"] = .string("not_ready")
+        let schema = AgentCatalogue.rollLookBaselineRefusal.json(at: .two)
+        #expect(MCPValidation.validatesToolOutput(refusalFields, against: schema))
+        var oldFields = refusalFields
+        oldFields["frame_count"] = nil
+        oldFields["references"] = nil
+        oldFields["reference"] = try fixture.reference(for: #require(followers.first)).value
+        #expect(!MCPValidation.validatesToolOutput(oldFields, against: schema))
+        print("P01D_BASELINE_REFUSAL " + String(decoding: try encoder.encode(refusalFields), as: UTF8.self))
         #expect(model.rollLook == look)
         #expect(try fixture.revision() == revision)
         #expect(try frames.map(fixture.reference) == references)

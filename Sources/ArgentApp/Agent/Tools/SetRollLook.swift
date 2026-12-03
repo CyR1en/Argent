@@ -55,22 +55,27 @@ private struct RollLookRefusal: Error {
     let field: String
     let range: ClosedRange<Int64>?
     let reason: String?
-    let reference: AgentFrameReference?
+    let frameCount: Int?
+    let references: [AgentFrameReference]
 
     init(_ code: AgentCode, field: String, range: ClosedRange<Int64>? = nil,
-         reason: String? = nil, reference: AgentFrameReference? = nil) {
+         reason: String? = nil, frameCount: Int? = nil, references: [AgentFrameReference] = []) {
         self.code = code
         self.field = field
         self.range = range
         self.reason = reason
-        self.reference = reference
+        self.frameCount = frameCount
+        self.references = references
     }
 
     var result: AgentToolResult {
         var fields = AgentResultBuilder.error(code).fields
         fields["field"] = .string(field)
         fields["reason"] = reason.map(AgentValue.string)
-        fields["reference"] = reference?.value
+        if let frameCount {
+            fields["frame_count"] = .integer(Int64(frameCount))
+            fields["references"] = .array(references.map(\.value))
+        }
         if let range {
             fields["minimum"] = .integer(range.lowerBound)
             fields["maximum"] = .integer(range.upperBound)
@@ -238,6 +243,8 @@ private struct RollLookRequest {
         else { throw AgentCode.internalError }
         let target = installed[index]
         let installedIDs = Set(installed.map(\.id))
+        var frameCount = 0
+        var references: [AgentFrameReference] = []
         for frame in roll.frames {
             guard let edit = model.manualEdits[frame.url] else { continue }
             let own = model.frameControls(frame)
@@ -247,9 +254,17 @@ private struct RollLookRequest {
                     controls: own.applied(to: controls), aim: edit.baseline.aim, manual: edit,
                     grain: (own.grain ?? model.output.grain).amount, grainSeed: frame.grainSeed)
             } catch {
-                let reference = context.state.references.reference(for: frame, in: model)
-                throw RollLookRefusal(.notReady, field: "stock", reason: "baseline_outdated", reference: reference)
+                // All resolver failures here leave the frame needing an Automatic baseline update.
+                frameCount += 1
+                if references.count < AgentCatalogue.rollLookBlockingReferenceLimit,
+                   let reference = context.state.references.reference(for: frame, in: model) {
+                    references.append(reference)
+                }
             }
+        }
+        if frameCount > 0 {
+            throw RollLookRefusal(.notReady, field: "stock", reason: "baseline_outdated",
+                                  frameCount: frameCount, references: references)
         }
     }
 
