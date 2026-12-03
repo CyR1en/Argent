@@ -101,7 +101,7 @@ struct AgentMaskTests {
         defer { engine.release(); fixture.remove() }
         let added = try await fixture.call(.addMask, ["kind": .string(kind.rawValue)])
         #expect(added.fields["save"] == .string("saving") && added.fields["published"] == .null)
-        let next = try #require(added.fields["next"]?.string)
+        let next = try agentTestString(added.fields["next"])
         #expect(next.contains("still making the mask") && next.contains("Call get_frame"))
         #expect(next.contains("undo cannot take back a later change made while it was pending"))
         let id = try fixture.maskID(added)
