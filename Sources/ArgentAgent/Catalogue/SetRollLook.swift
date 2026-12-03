@@ -77,12 +77,12 @@ extension AgentCatalogue {
                 "paper_grade": rollLookField(rollLookNullable(rollLookGrade)),
             ])),
         ]
-        if let save {
-            fields["save"] = rollLookField(rollLookChoice([save]))
-            if save == "save_failed" {
-                fields["next"] = rollLookField(ToolSchema(["type": .string("string"), "minLength": .integer(1)]))
-            }
-        }
+        // Keep the branches distinct when the result builder drops unknown fields.
+        let forbidden = rollLookField(ToolSchema(["not": .object([:])]), required: false)
+        fields["save"] = save.map { rollLookField(rollLookChoice([$0])) } ?? forbidden
+        fields["next"] = save == "save_failed"
+            ? rollLookField(ToolSchema(["type": .string("string"), "minLength": .integer(1)]))
+            : forbidden
         if applied {
             fields["step_id"] = rollLookField(rollLookID)
         }

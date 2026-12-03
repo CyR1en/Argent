@@ -31,6 +31,16 @@ struct RefusalSchemaTests {
         #expect(!MCPValidation.validatesToolOutput(savedWithAdvice, against: schema))
         failed["next"] = savedWithAdvice["next"]
         #expect(MCPValidation.validatesToolOutput(failed, against: schema))
+
+        var unchanged = saved
+        unchanged["outcome"] = .string("unchanged")
+        unchanged["save"] = nil
+        unchanged["step_id"] = nil
+        #expect(MCPValidation.validatesToolOutput(unchanged, against: schema))
+        unchanged["save"] = .string("save_failed")
+        #expect(!MCPValidation.validatesToolOutput(unchanged, against: schema))
+        unchanged["next"] = savedWithAdvice["next"]
+        #expect(MCPValidation.validatesToolOutput(unchanged, against: schema))
     }
 
     @Test func rollLookRefusalCatalogueMatchesTheG6Schema() throws {

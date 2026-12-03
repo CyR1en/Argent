@@ -62,8 +62,6 @@ extension AgentService {
             #endif
         } catch let refusal as AgentFrameEditRefusal {
             result = refusal.result
-        } catch AgentCode.notReady where call.tool == "view_frame" && model.isRestoringManual {
-            result = AgentResultBuilder.RefusalAdvice.restoringRoll.result
         } catch let code as AgentCode {
             let busy = code == .appBusy || code == .developing ? model.agentBusyReason : nil
             var fields = AgentResultBuilder.error(code, busy: busy).fields
@@ -84,6 +82,12 @@ extension AgentService {
             guard ["view_frame", "view_roll", "compare_frames"].contains(call.tool) else {
                 return AgentResultBuilder.error(.appUnreachable)
             }
+        }
+        if result.code == .notReady, handler.requiresRestoredRoll,
+           model.isRestoringManual, result.fields["reason"] == nil {
+            var fields = result.fields
+            fields.merge(AgentResultBuilder.RefusalAdvice.restoringRoll.fields) { _, advice in advice }
+            result = AgentToolResult(fields: fields, code: .notReady)
         }
         if result.code == .appBusy, result.fields["busy"] == nil {
             let advice: AgentResultBuilder.RefusalAdvice?

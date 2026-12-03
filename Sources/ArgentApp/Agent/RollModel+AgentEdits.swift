@@ -128,11 +128,8 @@ extension AgentEditTransaction {
         return frame
     }
 
-    func requireRestoredRoll() throws {
-        guard !context.model.isRestoringManual else {
-            let advice = AgentResultBuilder.RefusalAdvice.restoringRoll
-            throw AgentFrameEditRefusal(code: advice.code, fields: advice.fields)
-        }
+    func requireRestoredRoll() throws(AgentCode) {
+        guard !context.model.isRestoringManual else { throw .notReady }
     }
 
     func waitForOpenFrame(_ reference: AgentFrameReference) async throws -> Frame {
