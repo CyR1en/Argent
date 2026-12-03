@@ -163,14 +163,31 @@ struct AgentPasteResetTests {
     }
 
     @Test func pasteOnlyRefusesToReturnAPinToItsUpdatedStock() async throws {
+        try await checkPasteWithUpdatedStock(.filmOnly)
+    }
+
+    @Test func presetPasteRefusesToReturnAPinToItsUpdatedStock() async throws {
+        try await checkPasteWithUpdatedStock(.preset)
+    }
+
+    @Test func pasteAllRepinsToTheUpdatedStock() async throws {
+        try await checkPasteWithUpdatedStock(.all)
+    }
+
+    private enum StockPaste {
+        case filmOnly, preset, all
+    }
+
+    private func checkPasteWithUpdatedStock(_ route: StockPaste) async throws {
         let fixture = try await BatchEditFixture.openForPasteReset()
         defer { fixture.remove() }
         let model = fixture.model
         let source = fixture.frames[0], target = fixture.frames[1]
+        let destinations = [fixture.frames[2], target, fixture.frames[3]]
         let base = model.installedStocks
-        let stock = base.count
+        let stockIndex = base.count, stockID = "pin-test"
         func installStock(midGray: Float) {
-            let updated = Stock(id: "pin-test", displayName: "Pin Test", status: "synthetic", boxSpeed: 200,
+            let updated = Stock(id: stockID, displayName: "Pin Test", status: "synthetic", boxSpeed: 200,
                                 densityRange: 2.5, negative: LUT3D.identity(size: 2, encoding: LogEncoding(midGray: midGray)),
                                 print: LUT3D.identity(size: 2), origin: .userImported, hasSpec: true)
             let stocks = base + [updated]
@@ -179,23 +196,74 @@ struct AgentPasteResetTests {
             model.stockVersion += 1
         }
         installStock(midGray: 0.18)
-        model.setStock(stock, for: target)
-        _ = try await fixture.adjust([fixture.pasteResetReference(target)], ["light": .object(["exposure": .number(0.25)])])
-        let edit = try #require(model.manualEdits[target.url])
-        try #require(edit.baseline.stockID == model.installedStocks[stock].id)
+        model.setStock(stockIndex, for: target)
+        _ = try await fixture.adjust(destinations.map(fixture.pasteResetReference), [
+            "light": .object(["exposure": .number(0.25)]),
+        ])
+        let obsoleteEdit = try #require(model.manualEdits[target.url])
+        try #require(obsoleteEdit.baseline.stockID == stockID)
         model.setStock(nil, for: target)
+        model.saveManualFrame(target)
+        try await model.flushManualSaves()
         installStock(midGray: 0.2)
-        try #require(model.stockDigests[stock] != edit.baseline.stockDigest)
-        model.setStock(stock, for: source)
+        let stockDigest = model.stockDigests[stockIndex]
+        try #require(stockDigest != obsoleteEdit.baseline.stockDigest)
+        model.setStock(stockIndex, for: source)
+        _ = try await fixture.adjust([fixture.pasteResetReference(source)], [
+            "light": .object(["exposure": .number(0.75)]),
+        ])
         try #require(model.adjustmentIssue(for: target) == nil)
-        let before = try fixture.pasteResetReference(target)
-        let own = model.frameControls(target)
+        let references = try destinations.map(fixture.pasteResetReference)
+        let edits = destinations.map { model.manualEdits[$0.url] }
+        let controls = destinations.map { model.frameControls($0) }
+        let recipeURL = RecipeStore.besideRaw(target.url)
+        let recipe = try Data(contentsOf: recipeURL)
+        try #require(try Recipe.decodeStrict(recipe).manual == obsoleteEdit)
         fixture.manager.removeAllActions()
-        let result = try await fixture.paste(self.source(source, in: fixture), to: [target], only: ["film"])
-        #expect(try fixture.pasteResetOutcomes(result, "paste_adjustments").first?["code"] == .string("not_ready"))
-        #expect(model.manualEdits[target.url] == edit && model.frameControls(target) == own)
-        #expect(try fixture.pasteResetReference(target) == before)
+
+        let result: AgentToolResult
+        switch route {
+        case .filmOnly:
+            result = try await fixture.paste(self.source(source, in: fixture), references: references, only: ["film"])
+        case .preset:
+            let preset = UserPreset(name: "Updated stock preset", includedParts: [.light, .stock], baseStockID: stockID,
+                                    adjustments: try ManualAdjustments(exposureEV: 0.75))
+            try model.presetStore.save(preset)
+            model.reloadLookPresets()
+            result = try await fixture.paste(presetSource(preset), references: references)
+        case .all:
+            result = try await fixture.paste(self.source(source, in: fixture), references: references)
+        }
+        let outcomes = try fixture.pasteResetOutcomes(result, "paste_adjustments")
+        try #require(outcomes.count == destinations.count)
+        let appliedFrames = route == .all ? destinations : destinations.filter { $0 != target }
+        for (index, frame) in destinations.enumerated() {
+            let outcome = outcomes[index]
+            if frame == target && route != .all {
+                #expect(outcome["outcome"] == .string("skipped") && outcome["code"] == .string("not_ready"))
+                #expect(try fixture.pasteResetReference(frame) == references[index])
+                #expect(model.manualEdits[frame.url] == edits[index] && model.frameControls(frame) == controls[index])
+                #expect(try Data(contentsOf: recipeURL) == recipe)
+            } else {
+                #expect(outcome["outcome"] == .string("applied") && outcome["save"] == .string("saved"))
+                #expect(try fixture.pasteResetReference(frame) != references[index])
+                let edit = try #require(model.manualEdits[frame.url])
+                #expect(edit.adjustments.exposureEV == (route == .filmOnly ? 0.25 : 0.75))
+                #expect(edit.baseline.stockDigest == (route == .all ? stockDigest : edits[index]?.baseline.stockDigest))
+                #expect(model.frameControls(frame).stock == stockID && model.adjustmentIssue(for: frame) == nil)
+                let saved = try Recipe.decodeStrict(Data(contentsOf: RecipeStore.besideRaw(frame.url)))
+                #expect(saved.manual == edit && saved.frame.stock == stockID)
+            }
+        }
+        let change = try #require(fixture.state.changes.last)
+        #expect(result.fields["step_id"] == .string(change.id.uuidString))
+        #expect(change.frames == appliedFrames.map(\.url))
+        #expect(fixture.manager.undoActionName == "Agent: Paste Adjustments to \(appliedFrames.count) Frames")
+        fixture.manager.undo()
+        try await model.flushManualSaves()
         #expect(!fixture.manager.canUndo)
+        #expect(destinations.map { model.manualEdits[$0.url] } == edits)
+        #expect(destinations.map { model.frameControls($0) } == controls)
     }
 
     @Test func undoOfAnOriginalPasteResumesTheHeldSliderOnAuto() async throws {

@@ -18,6 +18,8 @@ required = {
     "currentAutoDiscardsTheUnrenderablePinThatOtherBatchEditsRefuse",
     "pasteOnlyAllSevenPartsKeepsTheMatchingPin",
     "pasteOnlyRefusesToReturnAPinToItsUpdatedStock",
+    "presetPasteRefusesToReturnAPinToItsUpdatedStock",
+    "pasteAllRepinsToTheUpdatedStock",
     "presetOnlyUsesTheStocksItsChosenPartsNeed",
     "undoOfAnOriginalPasteResumesTheHeldSliderOnAuto",
     "pasteAllClearsAbsentPartsAndOnlyLeavesThem",
