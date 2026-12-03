@@ -57,6 +57,10 @@ required = {
     "handStepAfterNativeUndoKeepsThePopoverUnavailable",
     "popoverCanTakeBackTheRunAgainAfterOneNativeUndo",
     "nativeRedoPreservesTheOwnersOfAJoinedRun",
+    "popoverCanTakeBackAFlagAfterBothGroupsReplay",
+    "undoingAHandEditExposesTheEarlierAgentRun",
+    "unregisteredFlagChangesBackToTheSameValueInvalidateNativeRedo",
+    "replayOrdersMatchStackOracle",
 }
 missing = required - passed
 if missing:
@@ -64,3 +68,10 @@ if missing:
 for name in sorted(required):
     print(f"Passed {name}")
 PY
+
+
+export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+export ARGENT_REMOVE_GOLDENS=/nonexistent
+export ARGENT_REPLAY_ORACLE_DEPTH=7
+/usr/bin/time -p scripts/build-slot.zsh swift test --skip-build \
+  --filter AgentFlagsUndoTests/replayOrdersMatchStackOracle | tee "$1/replay-oracle.log"
