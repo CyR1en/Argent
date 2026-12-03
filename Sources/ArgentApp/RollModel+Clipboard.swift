@@ -617,8 +617,11 @@ extension RollModel {
     /// undo step, their saves, and their smart selections asked for again. Then the notice, and VoiceOver, say what it came to.
     private func writePaste(_ clipboard: AdjustmentsClipboard, carried: AdjustmentParts, masks: PastedMasks?, to frames: [Frame],
                             batch: Bool) -> PasteReport {
-        // One step, whatever the event that ends this wait opened: a press or a gesture begun on these frames while they were made
-        // ready ends first (rule 8), inside it, as a press ends inside a mask's step (`maskStep`).
+        // A Halation drag begun while these frames were made ready takes its own step before the paste opens its group.
+        if case .frame(let url) = halationAdjusting, frames.contains(where: { $0.url == url }) {
+            suspendHalationAdjusting(writing: true)
+        }
+        // A press or another gesture ends inside the paste's group, as a press ends inside a mask's step (`maskStep`).
         let manager = manualUndoManager, opens = manager?.groupingLevel == 0
         if opens { manager?.beginUndoGrouping() }
         let light = endGestures(on: frames, resumingLight: false)

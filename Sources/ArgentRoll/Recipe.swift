@@ -909,6 +909,7 @@ public enum RecipeStore {
 /// left: the stock and the roll's controls from the most recently developed recipe, each
 /// frame's own controls from its recipe, and the folder the roll last developed to.
 public struct RestoredRoll: Sendable, Equatable {
+    public let localChoicesEditRevision: UInt64?
     public var stockID: String?
     /// The display name recorded in the roll's recipe for `stockID`, so a missing stock can still be named cleanly.
     public var stockDisplayName: String? = nil
@@ -958,6 +959,7 @@ public struct RestoredRoll: Sendable, Equatable {
             }
             return (a.1.develops.last?.date ?? .distantPast) < (b.1.develops.last?.date ?? .distantPast)
         }?.1
+        localChoicesEditRevision = local.isEmpty ? nil : newest?.editRevision
         // A frame with its own stock records the roll's beside it.
         stockID = newest.map { $0.frame.stock == nil ? $0.stock.id : $0.rollStock ?? $0.stock.id }
         if let stockID {
