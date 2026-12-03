@@ -1412,6 +1412,7 @@ struct AgentFlagsUndoTests {
             try Task.checkCancellation()
             var oracle = StackOracle()
             var receipts: [UUID] = []
+            var freshReceipt: UUID?
             var current = initial
             var outside: (before: ManualUndoState, sentinel: ManualUndoState)?
             var path: [ReplayOperation] = []
@@ -1419,6 +1420,8 @@ struct AgentFlagsUndoTests {
             for operation in order {
                 let before = current
                 path.append(operation)
+                // An empty Redo cannot replay a group, so the last write is still fresh.
+                if operation != .redo || !oracle.redo.isEmpty { freshReceipt = nil }
                 switch operation {
                 case .adjust, .flag, .look, .hand:
                     let receipt = try await writeOracleStep(operation, before: before, frames: frames, in: fixture)
@@ -1432,6 +1435,7 @@ struct AgentFlagsUndoTests {
                         default: preconditionFailure("Expected an agent writer")
                         }
                         receipts.append(receipt)
+                        freshReceipt = receipt
                         oracle.push(.agent(.init(receipt: receipt, author: fixture.connection, opening: opening,
                                                 sources: values.2, before: values.0, after: values.1)))
                     } else {
@@ -1471,8 +1475,8 @@ struct AgentFlagsUndoTests {
 
             // Each prefix is visited independently. The tool and popover probes can clear Redo
             // here without changing any longer order that starts with the same prefix.
-            try await checkOracleTool(oracle, receipts: receipts, other: other, current: current, opening: opening,
-                                      sources: sources, path: label(), in: fixture)
+            try await checkOracleTool(oracle, receipts: receipts, freshReceipt: freshReceipt, other: other,
+                                      current: current, opening: opening, sources: sources, path: label(), in: fixture)
             let target = oracle.takeback(from: current, opening: opening, sources: sources)
             try checkOracleTakeback(target, path: label(), in: fixture)
             if target != nil {
@@ -1511,8 +1515,8 @@ struct AgentFlagsUndoTests {
         }
     }
 
-    private func checkOracleTool(_ oracle: StackOracle, receipts: [UUID], other: UUID, current: ReplayState,
-                                 opening: UUID, sources: [URL: SourceStamp], path: String,
+    private func checkOracleTool(_ oracle: StackOracle, receipts: [UUID], freshReceipt: UUID?, other: UUID,
+                                 current: ReplayState, opening: UUID, sources: [URL: SourceStamp], path: String,
                                  in fixture: BatchEditFixture) async throws {
         let newest = oracle.newest
         if let wrong = newest?.receipt ?? receipts.last {
@@ -1524,10 +1528,15 @@ struct AgentFlagsUndoTests {
             try #require(result.code == .undoUnavailable, Comment(rawValue: path))
         }
         if let newest {
+            let matches = newest.matches(current, opening: opening, sources: sources)
             let result = try await batchCall(.undo, ["step_id": .string(newest.receipt.uuidString)],
                                              in: fixture, connection: newest.author)
+            if newest.receipt == freshReceipt && matches {
+                try #require(result.code == nil, Comment(rawValue: "Fresh author undo: \(path)"))
+                try #require(result.fields["outcome"] == .string("applied"), Comment(rawValue: path))
+            }
             if result.code == nil {
-                try #require(newest.matches(current, opening: opening, sources: sources), Comment(rawValue: path))
+                try #require(matches, Comment(rawValue: path))
                 try #require(result.fields["undone_step_id"] == .string(newest.receipt.uuidString), Comment(rawValue: path))
                 var restored = current
                 newest.before.restore(in: &restored)
