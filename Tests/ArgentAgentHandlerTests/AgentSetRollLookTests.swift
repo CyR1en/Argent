@@ -289,7 +289,7 @@ struct AgentSetRollLookTests {
     }
 
     @Test func stockSwitchRefusesAFollowingFramesStaleAutomaticBaseline() async throws {
-        let fixture = try await RollLookFixture.open(settledSources: true)
+        let fixture = try await RollLookFixture.open(settledSources: true, measureFrames: true)
         defer { fixture.remove() }
         let model = fixture.model
         let frames = try #require(model.roll?.frames)
@@ -330,7 +330,7 @@ struct AgentSetRollLookTests {
         #expect(result.code == .notReady)
         #expect(result.fields["field"] == .string("stock"))
         #expect(result.fields["reason"] == .string("baseline_outdated"))
-        #expect(result.fields["next"] == .string("Ask the person to choose Update Automatic Baseline for the frame in Argent, then read it again."))
+        #expect(result.fields["next"] == .string("Ask the person to make this stock change in Argent themselves, then choose Update Automatic Baseline for the frame. Do not repeat the call."))
         #expect(result.fields["reference"] == references.first?.value)
         #expect(model.rollLook == look)
         #expect(try fixture.revision() == revision)
@@ -340,11 +340,33 @@ struct AgentSetRollLookTests {
 
         if model.rollLook != look { fixture.undo.undo() }
         try #require(model.shownFrame == nil)
+        fixture.undo.groupsByEvent = false
         model.selectStock(target)
         let nativeIssue = model.adjustmentIssue(for: follower)
         print("Native stock switch frame issue: \(nativeIssue ?? "none")")
         #expect(model.rollLook.stockID == stock.id)
         #expect(nativeIssue == DevelopmentResolver.Failure.stockChanged(stock.displayName).errorDescription)
+
+        do {
+            fixture.undo.beginUndoGrouping()
+            defer { fixture.undo.endUndoGrouping() }
+            model.updateAutomaticBaseline(for: follower)
+            let replacement = try #require(model.baselineReplacementTasks[follower.url])
+            await replacement.value
+        }
+        try await model.flushManualSaves()
+        let updated = try #require(model.manualEdits[follower.url])
+        #expect(updated.baseline.stockDigest == model.stockDigests[target])
+        #expect(updated.adjustments == edits[follower.url]?.adjustments)
+        #expect(model.manualIssue(for: follower) == nil && model.canAdjust(follower))
+
+        let recoveredRevision = try fixture.revision()
+        let undoCount = fixture.undo.undoCount
+        let sameStock = try await fixture.call(["stock": fixture.stock(stock.id)], revision: recoveredRevision)
+        #expect(sameStock.code == nil && sameStock.fields["outcome"] == .string("unchanged"))
+        #expect(sameStock.fields["step_id"] == nil && fixture.state.changes.isEmpty)
+        #expect(fixture.undo.undoCount == undoCount)
+        #expect(try fixture.revision() == recoveredRevision)
     }
 
     @Test func restorationAndGesturesBlockTheCommit() async throws {
@@ -387,11 +409,18 @@ private struct RollLookFixture {
     let connection: UUID
     let opening: UUID
 
-    static func open(settledSources: Bool = false) async throws -> Self {
+    static func open(settledSources: Bool = false, measureFrames: Bool = false) async throws -> Self {
         let files = try AgentFixtureRoll.make()
         do {
             if settledSources { try await Task.sleep(for: .milliseconds(2100)) }
             let model = agentFixtureModel(files)
+            if measureFrames {
+                model.measureFrame = { frame in
+                    guard let source = SourceStamp.of(frame.url) else { return .stopped }
+                    let analysis = ExposureAnalysis(meanStops: -1, validWeight: 1, grayEstimate: [0, 0, 0])
+                    return .measured(FrameMeasurement(analysis: analysis, source: source), nil)
+                }
+            }
             await model.open(files.roll)
             await model.manualRestoreTask?.value
             let state = AgentState()
