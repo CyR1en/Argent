@@ -174,7 +174,10 @@
                     "raw_settling",
                     "frame_preparation",
                     "baseline_outdated",
-                    "baseline_update_needed"
+                    "baseline_update_needed",
+                    "adjustment_unavailable",
+                    "saved_adjustments_unreadable",
+                    "adjustments_held"
                   ]
                 }
               }

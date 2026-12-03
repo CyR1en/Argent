@@ -75,5 +75,11 @@ struct RefusalSchemaTests {
         #expect(!MCPValidation.validatesToolOutput(["outcomes": .array([.object(row)])], against: schema))
         row["reason"] = .string("baseline_outdated")
         #expect(MCPValidation.validatesToolOutput(["outcomes": .array([.object(row)])], against: schema))
+        for reason in ["adjustment_unavailable", "saved_adjustments_unreadable", "adjustments_held"] {
+            row["reason"] = .string(reason)
+            #expect(MCPValidation.validatesToolOutput(["outcomes": .array([.object(row)])], against: schema))
+        }
+        row["reason"] = .string("unrecognized_reason")
+        #expect(!MCPValidation.validatesToolOutput(["outcomes": .array([.object(row)])], against: schema))
     }
 }

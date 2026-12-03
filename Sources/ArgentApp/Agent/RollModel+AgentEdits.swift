@@ -27,6 +27,7 @@ final class AgentEditState {
     private var frames: [URL: FrameRevision] = [:]
     private var parts: [ObjectIdentifier: AnyObject] = [:]
     private var gestureBaselines: [URL: AutomaticBaseline] = [:]
+    var unreadableSavedAdjustments: [URL: String] = [:]
     var heldCurvePoints: [URL: HeldCurvePoint] = [:]
 
     func part<Part: AnyObject>(_ type: Part.Type, make: () -> Part) -> Part {
@@ -62,6 +63,7 @@ final class AgentEditState {
 
     func frameLeftOpening(_ url: URL) {
         frames.removeValue(forKey: url)
+        unreadableSavedAdjustments.removeValue(forKey: url)
         clearGesture(for: url)
         clearParts()
     }
@@ -70,6 +72,7 @@ final class AgentEditState {
 
     func reset() {
         frames.removeAll()
+        unreadableSavedAdjustments.removeAll()
         gestureBaselines.removeAll()
         heldCurvePoints.removeAll()
         clearParts()
@@ -86,19 +89,44 @@ extension RollModel {
         agentEdits.recordChange(to: agentFrameContents(for: frame), at: frame.url)
     }
 
-    /// Classifies a frame already refused by adjustmentIssue without using its localized text.
-    func agentAdjustmentReadiness(for frame: Frame) -> AgentResultBuilder.FrameReadiness {
-        guard manualErrors[frame.url] == nil, manualPreparationErrors[frame.url] == nil,
-              let edit = manualEdits[frame.url], let stock = stock(for: frame)
-        else { return .baselineUpdateNeeded }
+    /// Adds recovery advice to an existing refusal, without interpreting native error text.
+    func agentAdjustmentRefusal(for frame: Frame) -> AgentFrameEditRefusal {
+        typealias Readiness = AgentResultBuilder.FrameReadiness
+        let url = frame.url
+        if manualPreparationErrors[url] != nil {
+            let advice = AgentResultBuilder.RefusalAdvice.retryAdjustmentPreparation
+            return AgentFrameEditRefusal(code: advice.code, fields: advice.fields)
+        }
+        if let issue = manualErrors[url] {
+            if manualIssueRequiresReapply(for: frame), stock(for: frame) != nil {
+                return Readiness.adjustmentsHeld.refusal
+            }
+            // The original load error may have been cleared or replaced by a native edit.
+            if let unreadable = agentEdits.unreadableSavedAdjustments[url], unreadable.utf8.elementsEqual(issue.utf8) {
+                return Readiness.savedAdjustmentsUnreadable.refusal
+            }
+            return Readiness.adjustmentUnavailable.refusal
+        }
+        guard let edit = manualEdits[url], let stock = stock(for: frame),
+              let digest = stockDigests[safe: stockIndex(for: frame)]
+        else { return Readiness.adjustmentUnavailable.refusal }
         do {
-            _ = try DevelopmentResolver.resolve(stock: stock, stockDigest: stockDigests[stockIndex(for: frame)],
+            _ = try DevelopmentResolver.resolve(stock: stock, stockDigest: digest,
                 controls: controls(for: frame), aim: printAim(for: frame), manual: edit,
                 grain: grain(for: frame).amount, grainSeed: frame.grainSeed, sharpen: true)
         } catch DevelopmentResolver.Failure.stockChanged {
-            return .baselineOutdated
-        } catch {}
-        return .baselineUpdateNeeded
+            return (edit.isEmpty ? Readiness.adjustmentUnavailable : .baselineOutdated).refusal
+        } catch DevelopmentResolver.Failure.unsupportedResolver, DevelopmentResolver.Failure.invalidBaseline,
+                ManualDevelopmentError.invalidReference, ManualDevelopmentError.unsupportedVersion,
+                MaskError.lightCompiler, MaskError.unsupportedVersion {
+            return (edit.isEmpty ? Readiness.adjustmentUnavailable : .baselineUpdateNeeded).refusal
+        } catch {
+            return Readiness.adjustmentUnavailable.refusal
+        }
+        if !edit.isEmpty, maskCompilerGate(for: frame) == .needsUpdate, canAdjust(frame) {
+            return Readiness.baselineUpdateNeeded.refusal
+        }
+        return Readiness.adjustmentUnavailable.refusal
     }
 
     private func agentFrameContents(for frame: Frame) -> AgentEditState.FrameContents {
@@ -141,9 +169,8 @@ extension AgentEditTransaction {
             let frame = try openFrame(reference)
             let model = context.model
             if idleUndoManager != nil, model.canAdjust(frame) { return frame }
-            if model.manualPreparationErrors[frame.url] != nil { throw AgentCode.sourceUnavailable }
             if model.adjustmentIssue(for: frame) != nil {
-                throw model.agentAdjustmentReadiness(for: frame).refusal
+                throw model.agentAdjustmentRefusal(for: frame)
             }
             try await clock.sleep(until: min(context.deadline, clock.now + .milliseconds(25)))
         }
@@ -321,7 +348,7 @@ extension AgentEditTransaction {
                             } catch DevelopmentResolver.Failure.stockChanged {
                                 throw AgentResultBuilder.FrameReadiness.proposedBaseline.refusal
                             } catch {
-                                throw AgentResultBuilder.FrameReadiness.baselineUpdateNeeded.refusal
+                                throw AgentResultBuilder.FrameReadiness.adjustmentUnavailable.refusal
                             }
                         }
                         if model.manualEdits[frame.url] == write.edit, previousOwn == write.own {
@@ -423,12 +450,13 @@ extension AgentEditTransaction {
     private func batchFrameReady(_ frame: Frame, needsSettledAuto: Bool, requiresRenderableEdit: Bool,
                                  validateCurrentEdit: (Frame) throws(AgentCode) -> Void) throws(AgentFrameEditRefusal) -> Bool {
         let model = context.model, url = frame.url
-        if model.manualPreparationErrors[url] != nil || model.measurementFailures[url] != nil {
+        if model.manualPreparationErrors[url] != nil { throw model.agentAdjustmentRefusal(for: frame) }
+        if model.measurementFailures[url] != nil {
             throw AgentFrameEditRefusal(code: .sourceUnavailable)
         }
         do { try validateCurrentEdit(frame) } catch { throw AgentFrameEditRefusal(code: error) }
         if requiresRenderableEdit, model.adjustmentIssue(for: frame) != nil {
-            throw model.agentAdjustmentReadiness(for: frame).refusal
+            throw model.agentAdjustmentRefusal(for: frame)
         }
         guard let verified = model.manualReadySources[url], verified.source == SourceStamp.of(url) else { return false }
         return model.manualLoaded.contains(url) && model.analysis(for: frame) != nil

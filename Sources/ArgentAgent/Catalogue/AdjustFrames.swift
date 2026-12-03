@@ -218,6 +218,7 @@ extension AgentCatalogue {
 
     static let frameReadinessReason = adjustmentChoice([
         "raw_settling", "frame_preparation", "baseline_outdated", "baseline_update_needed",
+        "adjustment_unavailable", "saved_adjustments_unreadable", "adjustments_held",
     ])
 
     private static func adjustmentPatch(_ fields: [String: ToolSchema]) -> ToolSchema {

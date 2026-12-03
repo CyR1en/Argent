@@ -10,6 +10,202 @@ import Testing
 
 @MainActor @Suite(.serialized)
 struct AgentBatchTests {
+    @Test func damagedSavedAdjustmentsAreNamedInBatchAndOpenFrameRefusals() async throws {
+        let marker = "fixture malformed saved adjustments"
+        let bytes = Data("{ \(marker)".utf8)
+        let fixture = try await BatchEditFixture.openWithDamagedRecipe(bytes)
+        defer { fixture.remove() }
+        let model = fixture.model
+        let frame = try #require(fixture.frames.first { $0.url.lastPathComponent == "DSC00001.ARW" })
+        let reference = try fixture.reference(frame)
+        #expect(model.adjustmentIssue(for: frame) != nil)
+        #expect(model.manualPreparationErrors[frame.url] == nil)
+        #expect(!model.hasManualAdjustments(frame) && !model.manualIssueRequiresReapply(for: frame))
+        #expect(!model.canAdjust(frame))
+
+        let light: AgentValue = .object(["exposure": .number(0.25)])
+        let batch = try await fixture.adjust([reference], ["light": light])
+        let row = try #require(fixture.outcomes(batch).first)
+        #expect(row["outcome"] == .string("skipped"))
+        #expect(row["code"] == .string("not_ready"))
+
+        model.selection = frame.id
+        model.showFrame()
+        try #require(model.shownFrame == frame)
+        let context = try AgentToolContext(model: model, state: fixture.state, connectionID: fixture.connection,
+            openingID: #require(fixture.state.references.synchronize(with: model)), stage: .one,
+            deadline: .now + .seconds(4), checkAccess: { _ in }, reportProgress: { _, _ in })
+        let call = AgentCall(tool: "adjust_frames", arguments: ["reference": reference.value, "light": light])
+        let raw = try await AgentToolHandler.adjustFrames.run(call, context)
+        let descriptor = try #require(AgentCatalogue.tools(at: .one).first { $0.name == call.tool })
+        let reply = AgentResultBuilder.build(raw, for: descriptor, stage: .one)
+        #expect(reply.code == .notReady)
+
+        for fields in [row, reply.fields] {
+            #expect(fields["reference"] == reference.value)
+            #expect(fields["reason"] == .string("saved_adjustments_unreadable"))
+            #expect(fields["next"] == .string("This frame’s saved adjustments could not be read. An agent cannot repair them. Leave this frame out and tell the person which frame it is."))
+            #expect(!String(describing: fields).contains(marker))
+        }
+        #expect(fixture.state.changes.isEmpty)
+        #expect(try Data(contentsOf: RecipeStore.besideRaw(frame.url)) == bytes)
+    }
+
+    @Test func clearedNativeIssueDoesNotReuseUnreadableEvidence() async throws {
+        let fixture = try await BatchEditFixture.openWithDamagedRecipe()
+        defer { fixture.remove() }
+        let model = fixture.model
+        let frame = try #require(fixture.frames.first { $0.url.lastPathComponent == "DSC00001.ARW" })
+        try #require(model.agentAdjustmentRefusal(for: frame).fields["reason"] == .string("saved_adjustments_unreadable"))
+        _ = model.putBack(.init(edit: nil, held: nil, issue: nil), for: frame)
+        #expect(model.adjustmentIssue(for: frame) == nil)
+        #expect(model.agentAdjustmentRefusal(for: frame).fields["reason"] == .string("adjustment_unavailable"))
+    }
+
+    @Test func overwrittenNativeIssueDoesNotReuseUnreadableEvidence() async throws {
+        let fixture = try await BatchEditFixture.openWithDamagedRecipe()
+        defer { fixture.remove() }
+        let model = fixture.model
+        let frame = try #require(fixture.frames.first { $0.url.lastPathComponent == "DSC00001.ARW" })
+        try #require(model.agentAdjustmentRefusal(for: frame).fields["reason"] == .string("saved_adjustments_unreadable"))
+        let digest = try SourceDigests.shared.digest(of: frame.url).sha256
+        model.manualEdits[frame.url] = try agentTestEdit(digest, exposure: 0.25)
+        model.holdManualForChangedSource(frame.url)
+        #expect(model.manualIssueRequiresReapply(for: frame))
+        #expect(model.agentAdjustmentRefusal(for: frame).fields["reason"] == .string("adjustments_held"))
+        model.heldManualEdits[frame.url] = nil
+        #expect(model.agentAdjustmentRefusal(for: frame).fields["reason"] == .string("adjustment_unavailable"))
+    }
+
+    @Test func adjustmentRefusalsNameOnlyTheRecoveryTheAppOffers() async throws {
+        let fixture = try await BatchEditFixture.open()
+        defer { fixture.remove() }
+        let model = fixture.model, frame = fixture.frames[0], url = frame.url
+        try await fixture.openInspector(on: frame)
+        let values = try ManualAdjustments(exposureEV: 0.25, highlights: 10)
+        let edit = try #require(model.agentFrameEdit(for: frame, values: values, own: model.frameControls(frame)).edit)
+        let unknown = "Argent could not use this frame’s adjustments. Leave the frame out and tell the person which frame it is."
+        let update = "Ask the person to follow the warning in Light or Masks for this frame, then read this frame again."
+        let reapply = "Argent is holding this frame’s saved adjustments aside. Ask the person to review Reapply Adjustments in the Adjust inspector. Read the frame again if they reapply them."
+        let retry = "Ask the person to use Retry in this frame’s Adjust inspector. Read the frame again if preparation succeeds."
+        let stale = "Ask the person to update this frame's Automatic baseline in Argent, then read this frame again."
+        let mask = Mask(components: [MaskComponent(shape: .linear(
+            .init(full: .init(x: 0, y: 0), zero: .init(x: 1, y: 1))))])
+        let masks = try MaskSet(masks: [mask])
+
+        enum Action { case none, retry, reapply, update, masksUpdate }
+        typealias Case = (name: String, reason: String?, next: String, action: Action,
+                          change: (inout ManualEdit?) -> Void)
+        let cases: [Case] = [
+            ("no edit", "adjustment_unavailable", unknown, .none, { $0 = nil }),
+            ("RAW could not be verified", nil, retry, .retry, { _ in model.manualPreparationErrors[url] = "RAW digest failed" }),
+            ("read could be retried", nil, retry, .retry, { _ in model.manualPreparationErrors[url] = "read failed" }),
+            ("RAW replaced while open", "adjustments_held", reapply, .reapply, { value in
+                model.heldManualEdits[url] = value
+                model.manualErrors[url] = "RAW changed in this opening"
+                value = nil
+            }),
+            ("recipe belongs to an earlier RAW", "adjustments_held", reapply, .reapply, { value in
+                model.heldManualEdits[url] = value
+                model.manualErrors[url] = "recipe belongs to an earlier RAW"
+                value = nil
+            }),
+            ("native Reapply failed and edit stays held", "adjustments_held", reapply, .reapply, { value in
+                model.heldManualEdits[url] = value
+                model.manualErrors[url] = "conversion failed"
+                value = nil
+            }),
+            ("native baseline rebuild threw an unknown error", "adjustment_unavailable", unknown, .update, { _ in
+                model.manualErrors[url] = "baseline rebuild failed"
+            }),
+            ("history restored an unknown issue", "adjustment_unavailable", unknown, .none, { value in
+                model.manualErrors[url] = "restored issue"
+                value = nil
+            }),
+            ("stock changed, but another issue stands", "adjustment_unavailable", unknown, .update, { value in
+                model.manualErrors[url] = "unclassified issue"
+                value?.baseline.stockDigest = "older-digest"
+            }),
+            ("stock changed", "baseline_outdated", stale, .update, { $0?.baseline.stockDigest = "older-digest" }),
+            ("resolver unavailable", "baseline_update_needed", update, .update, {
+                $0?.baseline.resolverVersion = "fixture-resolver"
+                $0?.baseline.controls.ratedAt = .oneStopOver
+            }),
+            ("invalid baseline", "baseline_update_needed", update, .update, { $0?.baseline.baseRender.labBalance = [] }),
+            ("invalid Light reference", "baseline_update_needed", update, .update, { $0?.baseline.aim.level = 33 }),
+            ("unsupported Light compiler", "baseline_update_needed", update, .update, { $0?.curveVersion = "fixture-compiler" }),
+            ("older Light cannot add first mask", "baseline_update_needed", update, .masksUpdate, {
+                $0?.curveVersion = ManualRenderSettings.exposedBaseVersion
+            }),
+            ("older Light cannot render saved masks", "baseline_update_needed", update, .update, {
+                $0?.curveVersion = ManualRenderSettings.exposedBaseVersion
+                $0?.adjustments = values.settingMasks(masks)
+            }),
+            ("only a rendered mask digest remains", "adjustment_unavailable", unknown, .update, {
+                $0?.adjustments = values.settingMasks(masks.digestOnly)
+            }),
+            ("empty edit cannot be updated", "adjustment_unavailable", unknown, .update, {
+                $0?.adjustments = .identity
+                $0?.baseline.baseRender.labBalance = []
+            }),
+        ]
+        let noRecovery = [
+            "changed RAW without saved manual values", "conflicting working recipe", "unsafe edit lineage",
+            "unverified identity while persisting", "undecodable binding", "recipe encoding failed", "unclassified load failure",
+        ]
+        for row in cases + noRecovery.map({ name -> Case in
+            (name, "adjustment_unavailable", unknown, .none, { value in
+                model.manualErrors[url] = name
+                value = nil
+            })
+        }) {
+            model.manualErrors[url] = nil
+            model.manualPreparationErrors[url] = nil
+            model.heldManualEdits[url] = nil
+            var candidate: ManualEdit? = edit
+            row.change(&candidate)
+            model.manualEdits[url] = candidate
+            let reply = model.agentAdjustmentRefusal(for: frame)
+            let action: Action
+            if model.manualPreparationErrors[url] != nil { action = .retry }
+            else if model.manualIssueRequiresReapply(for: frame) { action = .reapply }
+            else if model.manualIssue(for: frame) != nil && model.hasManualAdjustments(frame) { action = .update }
+            else if model.canAdjust(frame) && model.maskCompilerGate(for: frame) == .needsUpdate { action = .masksUpdate }
+            else { action = .none }
+            let name = Comment(rawValue: row.name)
+            #expect(action == row.action, name)
+            #expect(reply.code == (action == .retry ? .sourceUnavailable : .notReady), name)
+            #expect(reply.fields["reason"] == row.reason.map(AgentValue.string), name)
+            #expect(reply.fields["next"] == .string(row.next), name)
+        }
+
+        model.manualErrors[url] = nil
+        model.manualEdits[url] = edit
+        model.films?.reloadStocks([])
+        #expect(model.stock(for: frame) == nil && model.adjustmentIssue(for: frame) == nil)
+        let missingStock = model.agentAdjustmentRefusal(for: frame)
+        #expect(missingStock.fields["reason"] == .string("adjustment_unavailable"))
+        #expect(missingStock.fields["next"] == .string(unknown))
+
+        for warning in [
+            #"{"format":"another format","version":1}"#,
+            """
+            {"format":"\(Recipe.formatName)","version":\(Recipe.currentVersion + 1)}
+            """,
+        ] {
+            let unreadable = try await BatchEditFixture.openWithDamagedRecipe(Data(warning.utf8))
+            defer { unreadable.remove() }
+            let frame = try #require(unreadable.frames.first { $0.url.lastPathComponent == "DSC00001.ARW" })
+            let result = unreadable.model.agentAdjustmentRefusal(for: frame)
+            #expect(result.code == .notReady)
+            #expect(result.fields["reason"] == .string("saved_adjustments_unreadable"))
+            #expect(result.fields["next"] == .string("This frame’s saved adjustments could not be read. An agent cannot repair them. Leave this frame out and tell the person which frame it is."))
+            #expect(!unreadable.model.canAdjust(frame) && !unreadable.model.hasManualAdjustments(frame))
+            #expect(!unreadable.model.manualIssueRequiresReapply(for: frame))
+            #expect(unreadable.model.manualPreparationErrors[frame.url] == nil)
+        }
+    }
+
     @Test func fiveFramesShareOneUndoStep() async throws {
         let fixture = try await BatchEditFixture.open()
         defer { fixture.remove() }
@@ -961,9 +1157,17 @@ final class BatchEditFixture {
         model.manualUndoManager = manager
     }
 
-    static func open(count: Int = 8) async throws -> BatchEditFixture {
+    static func openWithDamagedRecipe(_ bytes: Data = Data("{ broken".utf8)) async throws -> BatchEditFixture {
+        try await open { fixture in
+            let raw = fixture.roll.appendingPathComponent("DSC00001.ARW").resolvingSymlinksInPath()
+            try bytes.write(to: RecipeStore.besideRaw(raw))
+        }
+    }
+
+    static func open(count: Int = 8, beforeOpening: (AgentFixtureRoll) throws -> Void = { _ in }) async throws -> BatchEditFixture {
         let fixture = try AgentFixtureRoll.make()
         do {
+            try beforeOpening(fixture)
             if count > 8 {
                 let bytes = try Data(contentsOf: fixture.roll.appendingPathComponent("DSC00001.ARW"))
                 for index in 8..<count {

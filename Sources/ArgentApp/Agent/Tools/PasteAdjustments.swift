@@ -211,17 +211,17 @@ private struct AgentPasteRequest {
             guard reference.openingID == context.openingID else { throw .rollChanged }
             frame = try context.state.references.resolve(reference, in: model, forWrite: true)
             guard !model.agentFrameHasGesture(frame) else { throw .frameBusy }
-            guard model.manualPreparationErrors[frame.url] == nil else { throw .sourceUnavailable }
-            guard model.manualLoaded.contains(frame.url) else { throw .notReady }
         } catch {
             throw sourceRefusal(error)
         }
-        if model.adjustmentIssue(for: frame) != nil {
-            var refusal = model.agentAdjustmentReadiness(for: frame).refusal
+        if model.manualPreparationErrors[frame.url] != nil
+            || (model.manualLoaded.contains(frame.url) && model.adjustmentIssue(for: frame) != nil) {
+            var refusal = model.agentAdjustmentRefusal(for: frame)
             refusal.fields["field"] = .string("source")
             refusal.fields["reference"] = reference.value
             throw refusal
         }
+        guard model.manualLoaded.contains(frame.url) else { throw sourceRefusal(.notReady) }
         return frame
     }
 

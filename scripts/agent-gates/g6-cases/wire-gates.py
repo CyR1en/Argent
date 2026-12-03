@@ -242,11 +242,16 @@ def check_progress(response):
 
 def check_tool_error(fields, tool=None):
     code = fields.get("code")
-    if tool == "set_roll_look" and code == "not_ready" and fields.get("reason") == "baseline_outdated":
+    if tool == "set_roll_look" and code == "not_ready" and fields.get("reason") in ("baseline_outdated", "adjustment_unavailable"):
         suite = document(Path(__file__).with_name("set_roll_look.json"))
-        check_schema(fields, suite["baseline_refusal_schema"], {})
+        schema = suite["baseline_refusal_schema"]
+        check_schema(fields, schema, {})
         refs = fields["references"]
-        require(fields["frame_count"] >= len(refs), "frame_count is smaller than references")
+        cap = schema["properties"]["references"]["maxItems"]
+        require(len(refs) == min(fields["frame_count"], cap), "blocking reference count does not match frame_count")
+        identifier = r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
+        require(all(re.fullmatch(identifier, ref[key]) for ref in refs for key in ("opening_id", "frame_id")),
+                "invalid blocking frame reference UUID")
         pairs = {(UUID(ref["opening_id"]), UUID(ref["frame_id"])) for ref in refs}
         require(len(pairs) == len(refs), "duplicate blocking frame reference")
         return code

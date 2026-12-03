@@ -33,8 +33,15 @@ enum AgentResultBuilder {
         case composingPreviews = "Argent is composing another contact sheet or comparison. Wait for it to finish, then send the call again."
         case renderingPreviews = "Argent is preparing other previews. Wait for them to finish, then try again."
         case preparingDevelop = "Argent is preparing the roll for develop. Wait a moment, then try again."
+        case retryAdjustmentPreparation = "Ask the person to use Retry in this frame’s Adjust inspector. Read the frame again if preparation succeeds."
 
-        var code: AgentCode { self == .restoringRoll ? .notReady : .appBusy }
+        var code: AgentCode {
+            switch self {
+            case .restoringRoll: .notReady
+            case .retryAdjustmentPreparation: .sourceUnavailable
+            default: .appBusy
+            }
+        }
         var fields: AgentObject { ["next": .string(rawValue)] }
         var result: AgentToolResult { AgentToolResult(fields: fields, code: code) }
     }
@@ -45,6 +52,9 @@ enum AgentResultBuilder {
         case baselineOutdated = "baseline_outdated"
         case proposedBaseline = "proposed_baseline"
         case baselineUpdateNeeded = "baseline_update_needed"
+        case adjustmentUnavailable = "adjustment_unavailable"
+        case savedAdjustmentsUnreadable = "saved_adjustments_unreadable"
+        case adjustmentsHeld = "adjustments_held"
 
         var reason: String { self == .proposedBaseline ? Self.baselineOutdated.rawValue : rawValue }
         var next: String {
@@ -54,6 +64,9 @@ enum AgentResultBuilder {
             case .baselineOutdated: "Ask the person to update this frame's Automatic baseline in Argent, then read this frame again."
             case .proposedBaseline: "Ask the person to make this frame's stock change in Argent. Ask them to follow the warning in Light to update its Automatic baseline, then read this frame again."
             case .baselineUpdateNeeded: "Ask the person to follow the warning in Light or Masks for this frame, then read this frame again."
+            case .adjustmentUnavailable: "Argent could not use this frame’s adjustments. Leave the frame out and tell the person which frame it is."
+            case .savedAdjustmentsUnreadable: "This frame’s saved adjustments could not be read. An agent cannot repair them. Leave this frame out and tell the person which frame it is."
+            case .adjustmentsHeld: "Argent is holding this frame’s saved adjustments aside. Ask the person to review Reapply Adjustments in the Adjust inspector. Read the frame again if they reapply them."
             }
         }
 
@@ -111,11 +124,16 @@ enum AgentResultBuilder {
                 fields["field"] = .string(field)
                 fields["limit"] = .integer(limit)
             }
-            if code == .notReady, tool.name == "set_roll_look", result.fields["reason"] == .string("baseline_outdated") {
-                fields["reason"] = .string("baseline_outdated")
+            if code == .notReady, tool.name == "set_roll_look", case .string(let reason)? = result.fields["reason"],
+               let readiness = FrameReadiness(rawValue: reason), readiness == .baselineOutdated || readiness == .adjustmentUnavailable {
+                fields["reason"] = .string(reason)
                 fields["frame_count"] = result.fields["frame_count"]
                 fields["references"] = result.fields["references"]
-                fields["next"] = .string("Ask the person to make this stock change in Argent themselves. Each frame whose edit cannot use the new stock then shows a warning with a button, usually Update Automatic Baseline. Ask them to follow those warnings until those frames show none, and to leave other frames as they are. references lists the first frames that block this change, and frame_count says how many there are. Then call status and send any other parts of this change again.")
+                if readiness == .baselineOutdated {
+                    fields["next"] = .string("Ask the person to make this stock change in Argent themselves. Each frame whose edit cannot use the new stock then shows a warning with a button, usually Update Automatic Baseline. Ask them to follow those warnings until those frames show none, and to leave other frames as they are. references lists the first frames that block this change, and frame_count says how many there are. Then call status and send any other parts of this change again.")
+                } else {
+                    fields["next"] = .string("Argent could not use the proposed stock with these frames’ adjustments. Tell the person which frames blocked the roll change. references lists the first frames that block the change, and frame_count says how many there are.")
+                }
             } else if code == .notReady, case .string(let reason)? = result.fields["reason"],
                       let readiness = FrameReadiness(rawValue: reason), readiness != .proposedBaseline {
                 fields["reason"] = .string(reason)

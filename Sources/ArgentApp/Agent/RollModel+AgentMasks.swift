@@ -194,7 +194,7 @@ struct AgentMaskEdit {
         if let placement {
             guard model.masks(for: frame).count < MaskSet.maximumMasks else { throw AgentCode.maskLimit }
             guard model.maskCompilerGate(for: frame) != .needsUpdate else {
-                throw model.agentAdjustmentReadiness(for: frame).refusal
+                throw model.agentAdjustmentRefusal(for: frame)
             }
             if let smart = placement.smartKind {
                 switch model.smartAvailability(smart) {

@@ -46,6 +46,28 @@ class WireGateTests(unittest.TestCase):
         with self.assertRaises(failure):
             check(new, "adjust_frames")
 
+    def test_roll_look_refusal_rejects_truncated_or_unusable_references_in_both_eras(self):
+        fixtures = Path(__file__).with_name("fixtures")
+        for name in ("baseline", "neutral"):
+            fields = json.loads((fixtures / f"set-roll-look-{name}-refusal.json").read_bytes())
+            first, *remaining = fields["references"]
+            for era in (gate["MODERN"], gate["LEGACY"]):
+                identity = {"name": "Argent", "version": "1"} if era == gate["MODERN"] else None
+                with self.subTest(era=era, fixture=name):
+                    self.assertEqual(gate["tool_reply"](reply(fields, True, identity), era, "set_roll_look"),
+                                     (fields, [], "not_ready"))
+                invalid_cases = [
+                    ("set_roll_look", "truncated", {**fields, "references": remaining}),
+                    ("set_roll_look", "third reason", {**fields, "reason": "saved_adjustments_unreadable"}),
+                    ("adjust_frames", "wrong tool", fields),
+                ]
+                for key in ("opening_id", "frame_id"):
+                    invalid = {**first, key: first[key].replace("-", "")}
+                    invalid_cases.append(("set_roll_look", key, {**fields, "references": [invalid, *remaining]}))
+                for tool, label, invalid in invalid_cases:
+                    with self.subTest(era=era, fixture=name, control=label), self.assertRaises(gate["GateFailure"]):
+                        gate["tool_reply"](reply(invalid, True, identity), era, tool)
+
     def run_signed_gate(self, *, allow_unbuilt=False, stub_fields=STUB, complete=False, entitlement_output="default"):
         with TemporaryDirectory() as folder:
             root = Path(folder)

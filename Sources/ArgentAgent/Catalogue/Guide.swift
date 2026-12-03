@@ -7,7 +7,7 @@ extension AgentCatalogue {
 
         Ask for access or a reconnect on agents_off, waiting_for_person or not_allowed. For no_roll, ask to open the roll, then call status. For roll_changed, call status for the new opening. Reconnect and repeat status if access ended. If status shows no roll, ask the person to open it. Read fresh references. For no_frame_open or frame_not_open, ask to open a frame or call status. After unknown_reference or edit_changed, reread (status in stage 1) and decide again. Ask to reconnect for bridge_outdated or open Argent for app_unreachable. Read before retrying any write. Report internal_error and read after a write. For save_failed, report the applied, unsaved edit. Repeat neither call.
 
-        Fix the named field or size for invalid_arguments, out_of_range or too_large. For not_ready or timed_out, wait as directed and reread. Writes return not_ready during recipe restore. For frame_busy, app_busy or developing, wait as directed, then retry. Ask the person to check the raw for source_unavailable. Use measurements for preview_unavailable. For previews_not_allowed, use measurements or ask for access.
+        Fix named fields or sizes for invalid_arguments, out_of_range or too_large. Follow next for not_ready, timed_out or source_unavailable. Report skips for saved_adjustments_unreadable or adjustment_unavailable. Leave Reapply Adjustments to the person. Writes wait for recipe restore. Wait on frame_busy, app_busy or developing. For preview_unavailable or previews_not_allowed, use measurements or ask for access.
         """
         if stage >= .two {
             guide += "\n\n" + """

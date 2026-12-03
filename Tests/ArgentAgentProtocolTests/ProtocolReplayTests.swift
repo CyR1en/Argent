@@ -284,6 +284,7 @@ private actor ReplayBackend: AgentBackend {
                                      inputSchema: .object([
                                          "mode": ToolField(ToolSchema(["enum": .array([
                                              "read", "before", "after", "progress", "picture", "bulk", "large", "large_text", "outdated",
+                                             "saved_adjustments_unreadable", "adjustment_unavailable",
                                          ].map(AgentValue.string))]), stage: .one),
                                          "items": ToolField(ToolSchema([
                                              "type": .string("array"), "minItems": .integer(1), "maxItems": .integer(2),
@@ -333,6 +334,23 @@ private actor ReplayBackend: AgentBackend {
             return AgentToolResult(fields: ["client": .string(String(repeating: "a", count: 256 * 1024))])
         case "outdated":
             return AgentToolResult(fields: ["next": .string("Reconnect Argent.")], code: .bridgeOutdated)
+        case "saved_adjustments_unreadable":
+            return AgentToolResult(fields: [
+                "reason": .string("saved_adjustments_unreadable"),
+                "next": .string("This frame’s saved adjustments could not be read. An agent cannot repair them. Leave this frame out and tell the person which frame it is."),
+                "reference": .object([
+                    "opening_id": .string("11111111-1111-4111-8111-111111111111"),
+                    "frame_id": .string("22222222-2222-4222-8222-222222222222"),
+                ]),
+            ], code: .notReady)
+        case "adjustment_unavailable":
+            let url = replayDirectory.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+                .appending(path: "scripts/agent-gates/g6-cases/fixtures/set-roll-look-neutral-refusal.json")
+            guard let data = try? Data(contentsOf: url),
+                  var fields = try? JSONDecoder().decode(AgentObject.self, from: data)
+            else { return AgentToolResult(fields: [:], code: .internalError) }
+            fields.removeValue(forKey: "code")
+            return AgentToolResult(fields: fields, code: .notReady)
         default:
             break
         }

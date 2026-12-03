@@ -51,7 +51,7 @@ extension AgentCatalogue {
     package static let rollLookBaselineRefusal = ToolSchema.object([
         "code": rollLookField(rollLookChoice(["not_ready"])),
         "field": rollLookField(rollLookChoice(["stock"])),
-        "reason": rollLookField(rollLookChoice(["baseline_outdated"])),
+        "reason": rollLookField(rollLookChoice(["baseline_outdated", "adjustment_unavailable"])),
         "next": rollLookField(ToolSchema(["type": .string("string"), "minLength": .integer(1)])),
         "frame_count": rollLookField(ToolSchema(["type": .string("integer"), "minimum": .integer(1)])),
         "references": rollLookField(ToolSchema([

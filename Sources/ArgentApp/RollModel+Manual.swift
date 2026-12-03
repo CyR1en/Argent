@@ -1127,6 +1127,7 @@ extension RollModel {
                 restored = try await Task.detached(priority: .userInitiated) { try SourceDigests.shared.digest(of: frame.url) }.value
             }
             guard generation == manualGeneration else { return .superseded }
+            agentEdits.unreadableSavedAdjustments[frame.url] = nil
             manualPreparationErrors[frame.url] = nil
             manualLoaded.insert(frame.url)
             guard let recipe else { return .loaded(nil) }
@@ -1160,6 +1161,7 @@ extension RollModel {
                 manualLineages[frame.url] = old.editLineage
             }
             manualErrors[frame.url] = error.localizedDescription
+            agentEdits.unreadableSavedAdjustments[frame.url] = error is Recipe.ReadFailure ? manualErrors[frame.url] : nil
             manualLoaded.insert(frame.url)
             return .loaded(nil)
         }

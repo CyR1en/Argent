@@ -1,0 +1,9 @@
+{
+  "steps": [
+    {"send": {"method": "tools/call", "id": 1, "params": {"_meta": "$modern", "name": "fixture", "arguments": {"mode": "saved_adjustments_unreadable"}}}},
+    {"expect": {"id": 1, "result": {"isError": true, "structuredContent": {"code": "not_ready", "reason": "saved_adjustments_unreadable", "next": "This frame’s saved adjustments could not be read. An agent cannot repair them. Leave this frame out and tell the person which frame it is.", "reference": {"opening_id": "11111111-1111-4111-8111-111111111111", "frame_id": "22222222-2222-4222-8222-222222222222"}}}}, "schema": "CallToolResult", "imageCount": 0},
+    {"send": {"method": "tools/call", "id": 2, "params": {"_meta": "$modern", "name": "fixture", "arguments": {"mode": "adjustment_unavailable"}}}},
+    {"expect": {"id": 2, "result": {"isError": true, "structuredContent": {"code": "not_ready", "field": "stock", "reason": "adjustment_unavailable", "frame_count": 4, "next": "Argent could not use the proposed stock with these frames’ adjustments. Tell the person which frames blocked the roll change. references lists the first frames that block the change, and frame_count says how many there are."}}}, "schema": "CallToolResult", "imageCount": 0},
+    {"close": true}
+  ]
+}

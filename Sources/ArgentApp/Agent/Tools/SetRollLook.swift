@@ -245,6 +245,7 @@ private struct RollLookRequest {
         let installedIDs = Set(installed.map(\.id))
         var frameCount = 0
         var references: [AgentFrameReference] = []
+        var allBaselinesOutdated = true
         for frame in roll.frames {
             guard let edit = model.manualEdits[frame.url] else { continue }
             let own = model.frameControls(frame)
@@ -254,7 +255,10 @@ private struct RollLookRequest {
                     controls: own.applied(to: controls), aim: edit.baseline.aim, manual: edit,
                     grain: (own.grain ?? model.output.grain).amount, grainSeed: frame.grainSeed)
             } catch {
-                // All resolver failures here leave the frame needing an Automatic baseline update.
+                switch error {
+                case DevelopmentResolver.Failure.stockChanged: break
+                default: allBaselinesOutdated = false
+                }
                 frameCount += 1
                 if references.count < AgentCatalogue.rollLookBlockingReferenceLimit,
                    let reference = context.state.references.reference(for: frame, in: model) {
@@ -263,7 +267,8 @@ private struct RollLookRequest {
             }
         }
         if frameCount > 0 {
-            throw RollLookRefusal(.notReady, field: "stock", reason: "baseline_outdated",
+            let reason: AgentResultBuilder.FrameReadiness = allBaselinesOutdated ? .baselineOutdated : .adjustmentUnavailable
+            throw RollLookRefusal(.notReady, field: "stock", reason: reason.rawValue,
                                   frameCount: frameCount, references: references)
         }
     }
