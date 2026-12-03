@@ -52,6 +52,34 @@
       }
     }
   ],
+  "baseline_refusal_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["code", "field", "frame_count", "next", "reason", "references"],
+    "properties": {
+      "code": {"type": "string", "enum": ["not_ready"]},
+      "field": {"type": "string", "enum": ["stock"]},
+      "frame_count": {"type": "integer", "minimum": 1},
+      "next": {"type": "string", "minLength": 1},
+      "reason": {"type": "string", "enum": ["baseline_outdated", "adjustment_unavailable"]},
+      "references": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 3,
+        "uniqueItems": true,
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["frame_id", "opening_id"],
+          "properties": {
+            "opening_id": {"type": "string", "format": "uuid"},
+            "frame_id": {"type": "string", "format": "uuid"},
+            "revision": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+          }
+        }
+      }
+    }
+  },
   "schema": {
     "type": "object",
     "properties": {

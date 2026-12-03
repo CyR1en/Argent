@@ -120,7 +120,7 @@ struct AgentServiceTests {
             model.isRestoringManual = true
             let refused = try #require(await service.dispatch(call, from: connection, stage: stage, handler: implemented))
             #expect(refused.code == .notReady, Comment(rawValue: tool.name))
-            #expect(refused.fields == ["next": .string("The roll is still opening. Call status until busy clears, then send the same call again.")])
+            #expect(refused.fields == ["next": .string("Argent is restoring the roll's recipes. Call status until busy clears, then try again.")])
             #expect(refused.pictures.isEmpty)
             #expect(runs == 0)
             let stub = AgentToolHandler(tool.name)

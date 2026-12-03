@@ -101,19 +101,20 @@ private extension MCPServer {
             var offset = 0
         }
 
-        private enum ToolEncodingError: String, Error {
-            case pictures = "content"
-            case structured = "structuredContent"
-            case frame = "result"
+        private enum ToolEncodingError: Error {
+            case pictures, text, frame
 
-            var next: String {
+            var fields: AgentObject {
                 switch self {
                 case .pictures:
-                    "Request fewer or smaller images. The image data limit is \(Session.maximumPictureBytes) bytes."
-                case .structured:
-                    "Request fewer items. The structured content limit is \(Session.maximumStructuredBytes) bytes."
+                    ["field": .string("picture_bytes"), "limit": .integer(Int64(Session.maximumPictureBytes)),
+                     "next": .string("Request fewer or smaller images.")]
+                case .text:
+                    ["field": .string("text_bytes"), "limit": .integer(Int64(Session.maximumStructuredBytes)),
+                     "next": .string("Request fewer items or a smaller result.")]
                 case .frame:
-                    "Request a smaller result. The encoded reply limit is \(Session.maximumFrame) bytes."
+                    ["field": .string("text_bytes"), "limit": .integer(Int64(Session.maximumFrame)),
+                     "next": .string("Request fewer items or smaller images to fit the encoded reply limit.")]
                 }
             }
         }
@@ -321,8 +322,7 @@ private extension MCPServer {
                 queue(bytes, callID: callID, finalID: id)
                 return
             } catch let limit as ToolEncodingError {
-                let fallback = AgentToolResult(fields: ["field": .string(limit.rawValue), "next": .string(limit.next)],
-                                               code: .tooLarge)
+                let fallback = AgentToolResult(fields: limit.fields, code: .tooLarge)
                 if let fields = try? toolFields(fallback) {
                     reply(fields, to: id, era: era, callID: callID)
                     return
@@ -342,7 +342,7 @@ private extension MCPServer {
                 pictureBytes += picture.count
             }
             let text = try encoder.encode(fields)
-            guard text.count <= Self.maximumStructuredBytes else { throw ToolEncodingError.structured }
+            guard text.count <= Self.maximumStructuredBytes else { throw ToolEncodingError.text }
             let pictures: [AgentValue] = result.pictures.map {
                 .object(["type": .string("image"), "mimeType": .string("image/jpeg"),
                          "data": .string($0.base64EncodedString())])

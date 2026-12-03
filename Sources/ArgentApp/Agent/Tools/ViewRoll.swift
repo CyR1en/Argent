@@ -221,7 +221,7 @@ enum AgentRollView {
     static func reply(_ targets: [Target], kind: Kind, fields initialFields: AgentObject, context: AgentToolContext,
                       limits: AgentFrameView.Limits, cache: TileCache?,
                       render: @escaping AgentFrameLook.Render) async throws -> AgentToolResult {
-        guard !composing else { return refusal(.appBusy) }
+        guard !composing else { return AgentResultBuilder.RefusalAdvice.composingPreviews.result }
         composing = true
         defer { composing = false }
 

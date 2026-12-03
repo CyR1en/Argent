@@ -60,7 +60,7 @@ extension AgentToolHandler {
             }
             return AgentToolResult(fields: ["job_id": .string(job.id.uuidString), "state": .string(job.phase.rawValue)])
         } catch AgentCode.notReady {
-            return AgentToolResult(code: .notReady)
+            return AgentResultBuilder.RefusalAdvice.restoringRoll.result
         }
     }
 }

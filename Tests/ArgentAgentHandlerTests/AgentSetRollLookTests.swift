@@ -9,6 +9,65 @@ import Testing
 
 @MainActor
 struct AgentSetRollLookTests {
+    @Test(arguments: [false, true])
+    func proposedStockWithUnclassifiedBlockersGivesNeutralAdvice(_ mixed: Bool) async throws {
+        let fixture = try await RollLookFixture.open(settledSources: true, measureFrames: true)
+        defer { fixture.remove() }
+        let model = fixture.model
+        let frames = try #require(model.roll?.frames)
+        let target = try #require(model.currentStock)
+        let targetDigest = model.stockDigests[model.stockIndex]
+        let alternate = try fixture.installAlternateStock()
+        try model.setRollLook(for: fixture.files.roll, stockID: alternate)
+        let installedAlternate = try #require(model.currentStock)
+        let alternateDigest = model.stockDigests[model.stockIndex]
+        let blocked = mixed ? [frames[0], frames[2], frames[4], frames[6]] : [frames[2]]
+        let unsupported = blocked[0]
+        let controls = model.controls
+        let aim = PrintAim()
+        for frame in blocked {
+            let otherCause = frame == unsupported
+            let stock = otherCause ? installedAlternate : target
+            let digest = otherCause ? alternateDigest : "previous-\(targetDigest)"
+            let baseline = AutomaticBaseline(sourceSHA256: try SourceDigests.shared.digest(of: frame.url).sha256,
+                stockID: stock.id, stockDigest: digest, controls: controls, aim: aim,
+                analysisVersion: ExposureAnalysis.currentVersion,
+                resolverVersion: otherCause ? "fixture-unavailable-resolver" : DevelopmentResolver.currentVersion,
+                baseRender: Recipe.Render(settings: controls.settings(for: stock, aim: aim), grain: .off))
+            model.manualEdits[frame.url] = ManualEdit(adjustments: try ManualAdjustments(exposureEV: 1), baseline: baseline)
+            try #require(model.manualIssue(for: frame) == nil)
+        }
+
+        let look = model.rollLook, edits = model.manualEdits
+        let references = try blocked.prefix(3).map { try fixture.reference(for: $0).value }
+        let refusal = try await fixture.call(["stock": fixture.stock(target.id)])
+        let reply = AgentResultBuilder.build(refusal, for: AgentCatalogue.setRollLook, stage: .two)
+        #expect(reply.code == .notReady)
+        #expect(reply.fields["field"] == .string("stock"))
+        #expect(reply.fields["reason"] == .string("adjustment_unavailable"))
+        #expect(reply.fields["next"] == .string("Argent could not use the proposed stock with these frames’ adjustments. Tell the person which frames blocked the roll change. references lists the first frames that block the change, and frame_count says how many there are."))
+        #expect(reply.fields["frame_count"] == .integer(Int64(blocked.count)))
+        #expect(reply.fields["references"] == .array(references))
+        #expect(model.rollLook == look && model.manualEdits == edits && fixture.state.changes.isEmpty)
+        #expect(model.manualIssue(for: unsupported) == nil)
+
+        var fields = reply.fields
+        fields["code"] = .string("not_ready")
+        #expect(MCPValidation.validatesToolOutput(fields, against: AgentCatalogue.rollLookBaselineRefusal.json(at: .two)))
+        if mixed {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            print("P01D_NEUTRAL_ROLL_LOOK_REFUSAL " + String(decoding: try encoder.encode(fields), as: UTF8.self))
+        }
+
+        let index = try #require(model.installedStocks.firstIndex { $0.id == target.id })
+        model.selectStock(index)
+        let warning = DevelopmentResolver.Failure.unsupportedResolver("fixture-unavailable-resolver").errorDescription
+        #expect(model.manualIssue(for: unsupported) == warning)
+        #expect(model.hasManualAdjustments(unsupported) && model.manualPreparationErrors[unsupported.url] == nil)
+        #expect(!model.manualIssueRequiresReapply(for: unsupported))
+    }
+
     @Test func undoAndRedoNeverReviveRollOrFrameReferences() async throws {
         let fixture = try await RollLookFixture.open(settledSources: true)
         defer { fixture.remove() }
@@ -296,7 +355,6 @@ struct AgentSetRollLookTests {
         let independent = try #require(frames.first)
         let followers = frames.dropFirst().prefix(2)
         try #require(followers.count == 2)
-        let firstBlocker = try #require(followers.first)
         let stock = try #require(model.currentStock)
         let digest = model.stockDigests[model.stockIndex]
         let controls = model.controls
@@ -356,8 +414,20 @@ struct AgentSetRollLookTests {
         try #require(result.code == .notReady)
         #expect(result.fields["field"] == .string("stock"))
         #expect(result.fields["reason"] == .string("baseline_outdated"))
-        #expect(result.fields["next"] == .string("Ask the person to make this stock change in Argent themselves. Each frame whose edit cannot use the new stock then shows a warning with a button, usually Update Automatic Baseline. Ask them to follow those warnings until those frames show none, and to leave other frames as they are. Any reference given is the first frame that blocked this change. Then call status and send any other parts of this change again."))
-        #expect(try result.fields["reference"] == fixture.reference(for: firstBlocker).value)
+        #expect(result.fields["next"] == .string("Ask the person to make this stock change in Argent themselves. Each frame whose edit cannot use the new stock then shows a warning with a button, usually Update Automatic Baseline. Ask them to follow those warnings until those frames show none, and to leave other frames as they are. references lists the first frames that block this change, and frame_count says how many there are. Then call status and send any other parts of this change again."))
+        #expect(result.fields["reference"] == nil)
+        #expect(result.fields["frame_count"] == .integer(2))
+        #expect(try result.fields["references"] == .array(followers.map { try fixture.reference(for: $0).value }))
+        var refusalFields = result.fields
+        refusalFields["code"] = .string("not_ready")
+        let schema = AgentCatalogue.rollLookBaselineRefusal.json(at: .two)
+        #expect(MCPValidation.validatesToolOutput(refusalFields, against: schema))
+        var oldFields = refusalFields
+        oldFields["frame_count"] = nil
+        oldFields["references"] = nil
+        oldFields["reference"] = try fixture.reference(for: #require(followers.first)).value
+        #expect(!MCPValidation.validatesToolOutput(oldFields, against: schema))
+        print("P01D_BASELINE_REFUSAL " + String(decoding: try encoder.encode(refusalFields), as: UTF8.self))
         #expect(model.rollLook == look)
         #expect(try fixture.revision() == revision)
         #expect(try frames.map(fixture.reference) == references)

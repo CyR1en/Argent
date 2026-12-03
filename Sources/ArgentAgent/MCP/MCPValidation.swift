@@ -200,7 +200,8 @@ package struct MCPValidation {
         }
         let properties = schema["properties"]?.object ?? [:]
         let additionalProperties = schema["additionalProperties"]
-        for (name, value) in object {
+        for name in object.keys.sorted() {
+            guard let value = object[name] else { continue }
             if let rule = properties[name] {
                 try check(value, rule, field: field + "." + name, depth: depth)
             } else if let rule = additionalProperties, rule != .bool(false) {

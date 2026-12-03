@@ -415,7 +415,7 @@ struct AgentViewFrameTests {
     }
 
     @Test(.enabled(if: FileManager.default.fileExists(atPath: cc0.path), "Stage the verified CC0 samples"),
-          arguments: ["raw", "previews", "disconnect", "opening"])
+          arguments: ["raw", "previews", "disconnect", "opening", "quitting"])
     func aHeldPictureCannotCrossTheSocketAfterItsAuthorityChanges(_ change: String) async throws {
         try #require(try SourceDigests.read(Self.cc0).sha256 == "cbbd0930c7d8706dff84c68a2004454266e6fd0d8354f5f76a106b5d776e0223")
         let fixture = try await Fixture(raw: Self.cc0)
@@ -457,6 +457,16 @@ struct AgentViewFrameTests {
             let error = AgentResultBuilder.error(.previewsNotAllowed)
             #expect(reply.message == .reply(id: held.id, fields: error.fields, code: .previewsNotAllowed, pictureLengths: []))
             #expect(reply.pictures.isEmpty)
+        case "quitting":
+            service.debugPictureReleaseCheck = { fixture.model.isQuitting ? .appBusy : nil }
+            fixture.model.isQuitting = true
+            service.releaseDebugHold()
+            let reply = try #require(await peer.receive())
+            let next = "Argent is quitting. Wait for it to finish, then try again."
+            #expect(reply.message == .reply(id: held.id, fields: ["busy": .string("quitting"), "next": .string(next)],
+                                              code: .appBusy, pictureLengths: []))
+            #expect(reply.pictures.isEmpty)
+            fixture.model.isQuitting = false
         case "disconnect":
             service.disconnect(client.id)
             #expect(try await peer.receive()?.message == .accessEnded(code: .notAllowed))

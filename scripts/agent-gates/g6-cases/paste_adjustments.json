@@ -140,12 +140,44 @@
                     "unknown_reference",
                     "edit_changed",
                     "frame_busy",
-                    "not_ready",
                     "timed_out",
                     "source_unavailable",
                     "stock_missing",
                     "removals_present",
                     "internal_error"
+                  ]
+                }
+              }
+            },
+            {
+              "type": "object",
+              "properties": {
+                "reference": {
+                  "$ref": "frame"
+                },
+                "outcome": {
+                  "enum": [
+                    "skipped"
+                  ]
+                },
+                "next": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "code": {
+                  "enum": [
+                    "not_ready"
+                  ]
+                },
+                "reason": {
+                  "enum": [
+                    "raw_settling",
+                    "frame_preparation",
+                    "baseline_outdated",
+                    "baseline_update_needed",
+                    "adjustment_unavailable",
+                    "saved_adjustments_unreadable",
+                    "adjustments_held"
                   ]
                 }
               }

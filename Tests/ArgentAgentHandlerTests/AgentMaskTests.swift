@@ -58,6 +58,29 @@ struct AgentMaskTests {
         #expect(reopened.masks(for: frame) == [a])
     }
 
+    @Test func maskWritesNameAnOutdatedBaseline() async throws {
+        let fixture = try await MaskFixture.open()
+        defer { fixture.remove() }
+        let model = fixture.model, frame = fixture.frame
+        let made = try await fixture.call(.addMask, fixture.linear)
+        let id = try fixture.maskID(made)
+        model.stockDigests[model.stockIndex(for: frame)] = String(repeating: "b", count: 64)
+        try #require(model.adjustmentIssue(for: frame) != nil)
+        let reference = try fixture.reference()
+        let before = model.manualEdits[frame.url]
+        for (handler, arguments) in [
+            (AgentToolHandler.addMask, fixture.linear),
+            (.updateMask, ["mask_id": .string(id.uuidString), "name": .string("Fixture")]),
+            (.deleteMask, ["mask_id": .string(id.uuidString)]),
+        ] {
+            let result = try await fixture.call(handler, arguments, reference: reference)
+            #expect(result.code == .notReady)
+            #expect(result.fields["reason"] == .string("baseline_outdated"))
+            #expect(result.fields["reference"] == reference.value)
+        }
+        #expect(model.manualEdits[frame.url] == before)
+    }
+
     @Test func batchWritesStillWaitForTheirSaveReceiptByDefault() async throws {
         let fixture = try await MaskFixture.open()
         defer { fixture.remove() }
@@ -103,7 +126,7 @@ struct AgentMaskTests {
         #expect(added.fields["save"] == .string("saving") && added.fields["published"] == .null)
         let next = try agentTestString(added.fields["next"])
         #expect(next.contains("still making the mask") && next.contains("Call get_frame"))
-        #expect(next.contains("undo cannot take back a later change made while it was pending"))
+        #expect(next.contains("Edit › Undo removes it now") && next.contains("the undo tool can take it back once it is filled"))
         let id = try fixture.maskID(added)
         #expect(try fixture.record(from: added)["state"] == .string("pending"))
         #expect(fixture.model.maskEditor.selection == nil)
@@ -397,6 +420,7 @@ struct AgentMaskTests {
         let result = await service.dispatch(request, from: connection, stage: .three, handler: observed)
         #expect(checks == 2 && model.workspacePage == .settings)
         #expect(result?.code == .appBusy && result?.fields["busy"] == .string("settings"))
+        #expect(result?.fields["next"] == .string("Argent is showing Settings. Wait for the person to return to the roll, then try again."))
         #expect(result?.fields["reference"] == reference.value)
         #expect(model.masks(for: fixture.frame).isEmpty && !fixture.manager.canUndo)
         await service.stop()

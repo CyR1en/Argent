@@ -27,6 +27,7 @@ final class AgentEditState {
     private var frames: [URL: FrameRevision] = [:]
     private var parts: [ObjectIdentifier: AnyObject] = [:]
     private var gestureBaselines: [URL: AutomaticBaseline] = [:]
+    var unreadableSavedAdjustments: [URL: String] = [:]
     var heldCurvePoints: [URL: HeldCurvePoint] = [:]
 
     func part<Part: AnyObject>(_ type: Part.Type, make: () -> Part) -> Part {
@@ -62,6 +63,7 @@ final class AgentEditState {
 
     func frameLeftOpening(_ url: URL) {
         frames.removeValue(forKey: url)
+        unreadableSavedAdjustments.removeValue(forKey: url)
         clearGesture(for: url)
         clearParts()
     }
@@ -70,6 +72,7 @@ final class AgentEditState {
 
     func reset() {
         frames.removeAll()
+        unreadableSavedAdjustments.removeAll()
         gestureBaselines.removeAll()
         heldCurvePoints.removeAll()
         clearParts()
@@ -84,6 +87,46 @@ extension RollModel {
     /// Call after committing a change to the frame. Repeated notifications for the same values share one revision.
     func recordAgentFrameChange(for frame: Frame) {
         agentEdits.recordChange(to: agentFrameContents(for: frame), at: frame.url)
+    }
+
+    /// Adds recovery advice to an existing refusal, without interpreting native error text.
+    func agentAdjustmentRefusal(for frame: Frame) -> AgentFrameEditRefusal {
+        typealias Readiness = AgentResultBuilder.FrameReadiness
+        let url = frame.url
+        if manualPreparationErrors[url] != nil {
+            let advice = AgentResultBuilder.RefusalAdvice.retryAdjustmentPreparation
+            return AgentFrameEditRefusal(code: advice.code, fields: advice.fields)
+        }
+        if let issue = manualErrors[url] {
+            if manualIssueRequiresReapply(for: frame), stock(for: frame) != nil {
+                return Readiness.adjustmentsHeld.refusal
+            }
+            // The original load error may have been cleared or replaced by a native edit.
+            if let unreadable = agentEdits.unreadableSavedAdjustments[url], unreadable.utf8.elementsEqual(issue.utf8) {
+                return Readiness.savedAdjustmentsUnreadable.refusal
+            }
+            return Readiness.adjustmentUnavailable.refusal
+        }
+        guard let edit = manualEdits[url], let stock = stock(for: frame),
+              let digest = stockDigests[safe: stockIndex(for: frame)]
+        else { return Readiness.adjustmentUnavailable.refusal }
+        do {
+            _ = try DevelopmentResolver.resolve(stock: stock, stockDigest: digest,
+                controls: controls(for: frame), aim: printAim(for: frame), manual: edit,
+                grain: grain(for: frame).amount, grainSeed: frame.grainSeed, sharpen: true)
+        } catch DevelopmentResolver.Failure.stockChanged {
+            return (edit.isEmpty ? Readiness.adjustmentUnavailable : .baselineOutdated).refusal
+        } catch DevelopmentResolver.Failure.unsupportedResolver, DevelopmentResolver.Failure.invalidBaseline,
+                ManualDevelopmentError.invalidReference, ManualDevelopmentError.unsupportedVersion,
+                MaskError.lightCompiler, MaskError.unsupportedVersion {
+            return (edit.isEmpty ? Readiness.adjustmentUnavailable : .baselineUpdateNeeded).refusal
+        } catch {
+            return Readiness.adjustmentUnavailable.refusal
+        }
+        if !edit.isEmpty, maskCompilerGate(for: frame) == .needsUpdate, canAdjust(frame) {
+            return Readiness.baselineUpdateNeeded.refusal
+        }
+        return Readiness.adjustmentUnavailable.refusal
     }
 
     private func agentFrameContents(for frame: Frame) -> AgentEditState.FrameContents {
@@ -126,8 +169,9 @@ extension AgentEditTransaction {
             let frame = try openFrame(reference)
             let model = context.model
             if idleUndoManager != nil, model.canAdjust(frame) { return frame }
-            if model.manualPreparationErrors[frame.url] != nil { throw AgentCode.sourceUnavailable }
-            if model.adjustmentIssue(for: frame) != nil { throw AgentCode.notReady }
+            if model.adjustmentIssue(for: frame) != nil {
+                throw model.agentAdjustmentRefusal(for: frame)
+            }
             try await clock.sleep(until: min(context.deadline, clock.now + .milliseconds(25)))
         }
         throw AgentCode.timedOut
@@ -140,11 +184,21 @@ extension AgentEditTransaction {
         return manager
     }
 
+    static func nativeBusyAdvice(in model: RollModel) -> AgentResultBuilder.RefusalAdvice {
+        if let manager = model.manualUndoManager, manager.groupingLevel > 0 || manager.isUndoing || manager.isRedoing {
+            return .nativeEdit
+        }
+        return .undoUnavailable
+    }
+
     func withUndoGroup<Output>(_ write: () -> Output) throws -> Output {
         try Task.checkCancellation()
         guard ContinuousClock.now < context.deadline else { throw AgentCode.timedOut }
         try requireRestoredRoll()
-        guard let manager = idleUndoManager else { throw AgentCode.appBusy }
+        guard let manager = idleUndoManager else {
+            let advice = Self.nativeBusyAdvice(in: context.model)
+            throw AgentFrameEditRefusal(code: advice.code, fields: advice.fields)
+        }
         let groupsByEvent = manager.groupsByEvent
         manager.groupsByEvent = false
         manager.beginUndoGrouping()
@@ -264,13 +318,23 @@ extension AgentEditTransaction {
                 for (index, target) in targets.enumerated() {
                     let outcome: AgentObject
                     do {
-                        _ = try admitted[index].get()
-                        let frame = try batchFrame(target)
+                        let frame: Frame
+                        do throws(AgentCode) {
+                            _ = try admitted[index].get()
+                            frame = try batchFrame(target)
+                        } catch {
+                            if error == .notReady { throw AgentResultBuilder.FrameReadiness.rawSettling.refusal }
+                            throw error
+                        }
                         if let reason = preparation[frame.url] { throw reason }
                         guard try batchFrameReady(
                             frame, needsSettledAuto: needsSettledAuto(frame),
                             requiresRenderableEdit: requiresRenderableEdit, validateCurrentEdit: validateCurrentEdit
-                        ) else { throw AgentCode.timedOut }
+                        ) else {
+                            throw Self.batchTimeout(needsSettledAuto(frame) && !model.isBalanced
+                                ? "Wait for Argent to settle this frame's Automatic baseline, then read this frame again."
+                                : AgentResultBuilder.FrameReadiness.framePreparation.next)
+                        }
                         let write = try plan(frame)
                         let previousOwn = model.frameControls(frame)
                         if let edit = write.edit, write.own != previousOwn {
@@ -281,7 +345,11 @@ extension AgentEditTransaction {
                                 _ = try DevelopmentResolver.resolve(stock: stock, stockDigest: digest,
                                     controls: write.own.applied(to: model.controls), aim: edit.baseline.aim, manual: edit,
                                     grain: (write.own.grain ?? model.output.grain).amount, grainSeed: frame.grainSeed)
-                            } catch { throw AgentCode.notReady }
+                            } catch DevelopmentResolver.Failure.stockChanged {
+                                throw AgentResultBuilder.FrameReadiness.proposedBaseline.refusal
+                            } catch {
+                                throw AgentResultBuilder.FrameReadiness.adjustmentUnavailable.refusal
+                            }
                         }
                         if model.manualEdits[frame.url] == write.edit, previousOwn == write.own {
                             outcome = ["reference": target.value, "outcome": .string("unchanged")]
@@ -293,9 +361,11 @@ extension AgentEditTransaction {
                     } catch let refusal as AgentFrameEditRefusal {
                         outcome = Self.skipped(target, refusal.result)
                     } catch let code as AgentCode {
-                        outcome = Self.skipped(target, AgentResultBuilder.error(code))
+                        let refusal = code == .notReady ? AgentResultBuilder.FrameReadiness.framePreparation.refusal.result
+                            : AgentResultBuilder.error(code)
+                        outcome = Self.skipped(target, refusal)
                     } catch is ToneCurveError {
-                        outcome = Self.skipped(target, AgentResultBuilder.error(.notReady))
+                        outcome = Self.skipped(target, AgentResultBuilder.FrameReadiness.framePreparation.refusal.result)
                     } catch {
                         outcome = Self.skipped(target, AgentResultBuilder.error(.internalError))
                     }
@@ -378,11 +448,16 @@ extension AgentEditTransaction {
     }
 
     private func batchFrameReady(_ frame: Frame, needsSettledAuto: Bool, requiresRenderableEdit: Bool,
-                                 validateCurrentEdit: (Frame) throws(AgentCode) -> Void) throws(AgentCode) -> Bool {
+                                 validateCurrentEdit: (Frame) throws(AgentCode) -> Void) throws(AgentFrameEditRefusal) -> Bool {
         let model = context.model, url = frame.url
-        if model.manualPreparationErrors[url] != nil || model.measurementFailures[url] != nil { throw .sourceUnavailable }
-        try validateCurrentEdit(frame)
-        if requiresRenderableEdit, model.adjustmentIssue(for: frame) != nil { throw .notReady }
+        if model.manualPreparationErrors[url] != nil { throw model.agentAdjustmentRefusal(for: frame) }
+        if model.measurementFailures[url] != nil {
+            throw AgentFrameEditRefusal(code: .sourceUnavailable)
+        }
+        do { try validateCurrentEdit(frame) } catch { throw AgentFrameEditRefusal(code: error) }
+        if requiresRenderableEdit, model.adjustmentIssue(for: frame) != nil {
+            throw model.agentAdjustmentRefusal(for: frame)
+        }
         guard let verified = model.manualReadySources[url], verified.source == SourceStamp.of(url) else { return false }
         return model.manualLoaded.contains(url) && model.analysis(for: frame) != nil
             && (!needsSettledAuto || model.isBalanced)
@@ -391,14 +466,14 @@ extension AgentEditTransaction {
     private func prepareBatch(_ frames: [Frame], needsMaskGeometry: Bool, needsAutoDescriptors: Bool,
                               needsSettledAuto: (Frame) -> Bool, requiresRenderableEdit: Bool,
                               validateCurrentEdit: (Frame) throws(AgentCode) -> Void,
-                              prepare: (@MainActor () async throws -> Void)?) async throws -> [URL: AgentCode] {
+                              prepare: (@MainActor () async throws -> Void)?) async throws -> [URL: AgentFrameEditRefusal] {
         guard !frames.isEmpty else { return [:] }
         let model = context.model
         let clock = ContinuousClock()
         let deadline = context.deadline - min(.milliseconds(150), max(.zero, clock.now.duration(to: context.deadline) / 4))
         var frameWork: Task<Void, Never>?, balance: Task<Void, Never>?, extraWork: Task<Void, Never>?
         var prepared: Set<URL> = [], descriptorsReady = !needsAutoDescriptors, extra: Result<Void, Error>?
-        var waiting = frames, result: [URL: AgentCode] = [:]
+        var waiting = frames, result: [URL: AgentFrameEditRefusal] = [:]
         // Shared reads may still be clearing a decoder or a restore. The call's deadline never waits for that cleanup.
         defer { frameWork?.cancel(); balance?.cancel(); extraWork?.cancel() }
         if let prepare {
@@ -431,7 +506,7 @@ extension AgentEditTransaction {
                 }
             }
             waiting.removeAll { frame in
-                do throws(AgentCode) {
+                do throws(AgentFrameEditRefusal) {
                     return try batchFrameReady(frame, needsSettledAuto: needsSettledAuto(frame),
                                                requiresRenderableEdit: requiresRenderableEdit, validateCurrentEdit: validateCurrentEdit)
                         && (!needsMaskGeometry || prepared.contains(frame.url))
@@ -451,12 +526,36 @@ extension AgentEditTransaction {
         try Task.checkCancellation()
         try extra?.get()
         if !descriptorsReady || extra == nil { waiting = frames.filter { result[$0.url] == nil } }
-        for frame in waiting { result[frame.url] = .timedOut }
+        for frame in waiting {
+            let next: String
+            if !model.manualLoaded.contains(frame.url) || model.analysis(for: frame) == nil {
+                next = AgentResultBuilder.FrameReadiness.framePreparation.next
+            } else if needsMaskGeometry && !prepared.contains(frame.url) {
+                next = "Wait for Argent to prepare the mask geometry on this frame, then read this frame again."
+            } else if needsSettledAuto(frame) && (!model.isBalanced || !descriptorsReady) {
+                next = "Wait for Argent to settle this frame's Automatic baseline, then read this frame again."
+            } else if extra == nil {
+                next = "Wait for Argent to prepare the source adjustments, then read this frame again."
+            } else {
+                next = "The batch deadline passed while preparing this frame. Read this frame again, then try it separately."
+            }
+            result[frame.url] = Self.batchTimeout(next)
+        }
         return result
     }
 
+    private static func batchTimeout(_ next: String) -> AgentFrameEditRefusal {
+        AgentFrameEditRefusal(code: .timedOut, fields: ["next": .string(next)])
+    }
+
     private static func skipped(_ reference: AgentFrameReference, _ refusal: AgentToolResult) -> AgentObject {
-        refusal.fields.merging([
+        var fields = refusal.fields
+        if refusal.code == .notReady, fields["reason"] == nil {
+            fields = AgentResultBuilder.FrameReadiness.rawSettling.refusal.fields.merging(fields) { suggested, _ in suggested }
+        } else if refusal.code == .timedOut, fields["next"] == AgentResultBuilder.error(.timedOut).fields["next"] {
+            fields["next"] = .string("The batch deadline passed before this frame could be edited. Read this frame again, then try it separately.")
+        }
+        return fields.merging([
             "reference": reference.value, "outcome": .string("skipped"),
             "code": .string((refusal.code ?? .internalError).rawValue),
         ]) { _, new in new }

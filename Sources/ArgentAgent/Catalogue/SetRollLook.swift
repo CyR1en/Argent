@@ -18,7 +18,10 @@ extension AgentCatalogue {
                 "paper_grade": rollLookField(rollLookGrade, required: false),
             ]
         ),
-        outputSchema: ToolSchema(alternatives: ["oneOf": [rollLookResult(applied: false), rollLookResult(applied: true)]]),
+        outputSchema: ToolSchema(alternatives: ["oneOf": [
+            rollLookResult(applied: false, save: nil), rollLookResult(applied: false, save: "save_failed"),
+            rollLookResult(applied: true, save: "saved"), rollLookResult(applied: true, save: "save_failed"),
+        ]]),
         example: rollLookExample
     )
 
@@ -44,7 +47,23 @@ extension AgentCatalogue {
         )
     }()
 
-    private static func rollLookResult(applied: Bool) -> ToolSchema {
+    package static let rollLookBlockingReferenceLimit = 3
+    package static let rollLookBaselineRefusal = ToolSchema.object([
+        "code": rollLookField(rollLookChoice(["not_ready"])),
+        "field": rollLookField(rollLookChoice(["stock"])),
+        "reason": rollLookField(rollLookChoice(["baseline_outdated", "adjustment_unavailable"])),
+        "next": rollLookField(ToolSchema(["type": .string("string"), "minLength": .integer(1)])),
+        "frame_count": rollLookField(ToolSchema(["type": .string("integer"), "minimum": .integer(1)])),
+        "references": rollLookField(ToolSchema([
+            "type": .string("array"), "minItems": .integer(1),
+            "maxItems": .integer(Int64(rollLookBlockingReferenceLimit)), "uniqueItems": .bool(true),
+        ], subschemas: ["items": .object([
+            "opening_id": rollLookField(rollLookID), "frame_id": rollLookField(rollLookID),
+            "revision": rollLookField(rollLookRevision, required: false),
+        ])])),
+    ])
+
+    private static func rollLookResult(applied: Bool, save: String?) -> ToolSchema {
         var fields: [String: ToolField] = [
             "outcome": rollLookField(rollLookChoice([applied ? "applied" : "unchanged"])),
             "opening_id": rollLookField(rollLookID),
@@ -57,9 +76,13 @@ extension AgentCatalogue {
                 "monochrome_filter": rollLookField(rollLookNullable(rollLookFilter)),
                 "paper_grade": rollLookField(rollLookNullable(rollLookGrade)),
             ])),
-            "save": rollLookField(rollLookChoice(applied ? ["saved", "save_failed"] : ["save_failed"]), required: applied),
-            "next": rollLookField(ToolSchema(["type": .string("string")]), required: false),
         ]
+        // Keep the branches distinct when the result builder drops unknown fields.
+        let forbidden = rollLookField(ToolSchema(["not": .object([:])]), required: false)
+        fields["save"] = save.map { rollLookField(rollLookChoice([$0])) } ?? forbidden
+        fields["next"] = save == "save_failed"
+            ? rollLookField(ToolSchema(["type": .string("string"), "minLength": .integer(1)]))
+            : forbidden
         if applied {
             fields["step_id"] = rollLookField(rollLookID)
         }

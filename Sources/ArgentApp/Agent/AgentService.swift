@@ -21,6 +21,7 @@ final class AgentService {
     private var terminalWriters: [UUID: Task<Void, Never>] = [:]
     #if DEBUG
     private var debugHold: DebugHold?
+    var debugPictureReleaseCheck: AgentReplyRelease?
     var debugAfterPeerReady: (@MainActor (UUID, Task<Void, Never>, ChannelConnection) async -> Void)?
     var debugBeforePeerEnd: (@MainActor () async -> Void)?
     #endif
@@ -308,6 +309,11 @@ final class AgentService {
                 }
             })
             if let result {
+                #if DEBUG
+                if !result.pictures.isEmpty, let check = self.debugPictureReleaseCheck {
+                    request.checkRelease = check
+                }
+                #endif
                 let packet = ChannelPacket(replyTo: call.id, result: result)
                 let check = result.code == nil ? request.checkRelease : nil
                 await self.write(packet, from: id, call: call.id, request: request, on: peer.channel, checking: check)
@@ -333,7 +339,7 @@ final class AgentService {
             try await channel.send(packet) { mayRelease(check) }
         } catch ChannelSocketError.releaseRefused {
             if check != nil, let failure = request.releaseFailure {
-                let refused = ChannelPacket(replyTo: call, result: AgentResultBuilder.error(failure))
+                let refused = ChannelPacket(replyTo: call, result: AgentResultBuilder.error(failure, busy: failure == .appBusy ? model?.agentBusyReason : nil))
                 try? await channel.send(refused) { mayRelease(nil) }
             }
         } catch is CancellationError {

@@ -73,14 +73,18 @@ enum PasteResetSchema {
                 ]),
             ]), stage: .two)
         }
-        let skipped = object([
+        let skippedFields = [
             "reference": reference, "outcome": choice(["skipped"]),
-            "code": choice(["roll_changed", "unknown_reference", "edit_changed", "frame_busy", "not_ready", "timed_out",
+            "code": choice(["roll_changed", "unknown_reference", "edit_changed", "frame_busy", "timed_out",
                             "source_unavailable", "stock_missing", "removals_present", "internal_error"]),
             "next": ToolSchema(["type": .string("string")]),
-        ])
+        ]
+        let skipped = object(skippedFields)
+        let notReady = object(skippedFields.merging([
+            "code": choice(["not_ready"]), "reason": AgentCatalogue.frameReadinessReason,
+        ]) { _, new in new })
         let unchanged = object(["reference": reference, "outcome": choice(["unchanged"])])
-        let outcome = ToolSchema(alternatives: ["oneOf": [.object(applied), unchanged, skipped]])
+        let outcome = ToolSchema(alternatives: ["oneOf": [.object(applied), unchanged, skipped, notReady]])
         return .object([
             "step_id": .init(uuid, stage: .two),
             "outcomes": .init(ToolSchema([

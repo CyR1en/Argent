@@ -39,6 +39,23 @@ struct AgentPasteResetTests {
         #expect(reopened.manualAdjustments(for: only) == partial)
     }
 
+    @Test func pasteNamesTheSourceFramesOutdatedBaseline() async throws {
+        let fixture = try await BatchEditFixture.openForPasteReset()
+        defer { fixture.remove() }
+        let model = fixture.model, source = fixture.frames[0], target = fixture.frames[1]
+        _ = try await fixture.adjust([fixture.pasteResetReference(source)], ["light": .object(["exposure": .integer(1)])])
+        model.stockDigests[model.stockIndex(for: source)] = String(repeating: "b", count: 64)
+        try #require(model.adjustmentIssue(for: source) != nil)
+        let reference = try fixture.pasteResetReference(source)
+        let raw = try await fixture.paste(self.source(source, in: fixture), to: [target])
+        let descriptor = try #require(AgentCatalogue.tools(at: .two).first { $0.name == "paste_adjustments" })
+        let result = AgentResultBuilder.build(raw, for: descriptor, stage: .two)
+        #expect(result.code == .notReady)
+        #expect(result.fields["reason"] == .string("baseline_outdated"))
+        #expect(result.fields["reference"] == reference.value)
+        #expect(model.manualEdits[target.url] == nil)
+    }
+
     @Test func pasteKeepsCompareToAutoOnTheShownFrame() async throws {
         let fixture = try await BatchEditFixture.openForPasteReset()
         defer { fixture.remove() }
@@ -160,6 +177,43 @@ struct AgentPasteResetTests {
         let all = try await fixture.paste(sourceArgument, to: [whole])
         #expect(try fixture.pasteResetOutcomes(all, "paste_adjustments").first?["outcome"] == .string("applied"))
         #expect(fixture.model.manualEdits[whole.url]?.baseline.controls.ratedAt == .oneStopOver)
+    }
+
+    @Test func maskOnlyPasteNamesTheDestinationCompilerUpdate() async throws {
+        let fixture = try await BatchEditFixture.openForPasteReset()
+        defer { fixture.remove() }
+        let model = fixture.model, source = fixture.frames[0], target = fixture.frames[1]
+        _ = try await fixture.adjust([fixture.pasteResetReference(source), fixture.pasteResetReference(target)], [
+            "light": .object(["exposure": .number(0.5), "highlights": .integer(20)]),
+        ])
+        var sourceEdit = try #require(model.manualEdits[source.url])
+        let shape = MaskComponent(shape: .linear(.init(full: .init(x: 0, y: 0), zero: .init(x: 1, y: 1))))
+        sourceEdit.adjustments = sourceEdit.adjustments.settingMasks(try MaskSet(masks: [Mask(components: [shape])]))
+        model.manualEdits[source.url] = sourceEdit
+        model.recordAgentFrameChange(for: source)
+        var older = try #require(model.manualEdits[target.url])
+        older.curveVersion = ManualRenderSettings.exposedBaseVersion
+        model.manualEdits[target.url] = older
+        model.recordAgentFrameChange(for: target)
+        try #require(model.adjustmentIssue(for: target) == nil && model.maskCompilerGate(for: target) == .needsUpdate)
+        let reference = try fixture.pasteResetReference(target)
+        let steps = fixture.state.changes.count
+        let clipboard = model.clipboard(of: source)
+        let masks = try await model.pastedMasks(of: clipboard)
+        let native = model.pasted(clipboard, carried: .masks, masks: masks, autoAims: [:], isWholePaste: false, on: target)
+        guard case .failure(let refusal) = native else {
+            Issue.record("An older Light compiler unexpectedly accepted Masks Only")
+            return
+        }
+        #expect(refusal.why == "Its adjustments were made with an earlier version of Argent. Update Automatic Baseline to add masks to it.")
+
+        let reply = try await fixture.paste(self.source(source, in: fixture), to: [target], only: ["masks"])
+        let row = try #require(fixture.pasteResetOutcomes(reply, "paste_adjustments").first)
+        #expect(row["code"] == .string("not_ready"))
+        #expect(row["reason"] == .string("baseline_update_needed"))
+        #expect(row["reference"] == reference.value)
+        #expect(row["next"] == .string("Ask the person to follow the warning in Light or Masks for this frame, then read this frame again."))
+        #expect(model.manualEdits[target.url] == older && fixture.state.changes.count == steps)
     }
 
     @Test func pasteOnlyRefusesToReturnAPinToItsUpdatedStock() async throws {

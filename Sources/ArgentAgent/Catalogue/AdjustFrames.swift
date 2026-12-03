@@ -182,15 +182,20 @@ extension AgentCatalogue {
         let number = adjustmentField(ToolSchema(["type": .string("number")]), required: false)
         let string = ToolSchema(["type": .string("string")])
         let common: [String: ToolField] = ["reference": adjustmentField(adjustmentReference)]
-        let skipped = ToolSchema.object(common.merging([
+        let skippedFields = common.merging([
             "outcome": adjustmentField(adjustmentChoice(["skipped"])),
             "code": adjustmentField(adjustmentChoice([
-                "roll_changed", "unknown_reference", "edit_changed", "frame_busy", "not_ready", "timed_out",
+                "roll_changed", "unknown_reference", "edit_changed", "frame_busy", "timed_out",
                 "source_unavailable", "invalid_arguments", "out_of_range", "stock_missing", "stock_changed",
                 "removals_present", "mask_limit", "models_missing", "internal_error",
             ])),
             "next": adjustmentField(string),
             "field": adjustmentField(string, required: false), "minimum": number, "maximum": number,
+        ]) { _, new in new }
+        let skipped = ToolSchema.object(skippedFields)
+        let notReady = ToolSchema.object(skippedFields.merging([
+            "code": adjustmentField(adjustmentChoice(["not_ready"])),
+            "reason": adjustmentField(frameReadinessReason),
         ]) { _, new in new })
         let unchanged = ToolSchema.object(common.merging([
             "outcome": adjustmentField(adjustmentChoice(["unchanged"])),
@@ -206,10 +211,15 @@ extension AgentCatalogue {
             "step_id": adjustmentField(adjustmentID, required: false),
             "outcomes": adjustmentField(ToolSchema(["type": .string("array"), "minItems": .integer(1),
                 "maxItems": .integer(Int64(adjustmentBatchLimit))], subschemas: [
-                    "items": ToolSchema(alternatives: ["oneOf": [applied, unchanged, skipped]]),
+                    "items": ToolSchema(alternatives: ["oneOf": [applied, unchanged, skipped, notReady]]),
                 ])),
         ])
     }()
+
+    static let frameReadinessReason = adjustmentChoice([
+        "raw_settling", "frame_preparation", "baseline_outdated", "baseline_update_needed",
+        "adjustment_unavailable", "saved_adjustments_unreadable", "adjustments_held",
+    ])
 
     private static func adjustmentPatch(_ fields: [String: ToolSchema]) -> ToolSchema {
         ToolSchema(["type": .string("object"), "additionalProperties": .bool(false), "minProperties": .integer(1)],

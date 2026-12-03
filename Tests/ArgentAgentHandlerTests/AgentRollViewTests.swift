@@ -232,6 +232,33 @@ struct AgentRollViewTests {
         await service.stop()
     }
 
+    @Test func aSecondSheetNamesTheCompositionInProgress() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.remove() }
+        let entered = AsyncStream<Void>.makeStream()
+        let release = AsyncStream<Void>.makeStream()
+        let first = Task {
+            try await fixture.run("view_roll", ["page_size": .integer(1)]) { _, request in
+                entered.continuation.yield(())
+                var hold = release.stream.makeAsyncIterator()
+                _ = await hold.next()
+                return try fixture.render(request)
+            }
+        }
+        defer {
+            entered.continuation.finish()
+            release.continuation.finish()
+            first.cancel()
+        }
+        var admission = entered.stream.makeAsyncIterator()
+        try #require(await admission.next() != nil)
+        let blocked = try await fixture.run("view_roll", ["page_size": .integer(1)])
+        #expect(blocked.code == .appBusy && blocked.pictures.isEmpty)
+        #expect(blocked.fields["next"] == .string("Argent is composing another contact sheet or comparison. Wait for it to finish, then send the call again."))
+        release.continuation.finish()
+        #expect(try await first.value.pictures.count == 1)
+    }
+
     @Test func previewConsentAndEveryRawAreCheckedAtRelease() async throws {
         let fixture = try await Fixture()
         defer { fixture.remove() }

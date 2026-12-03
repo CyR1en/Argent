@@ -164,9 +164,17 @@ private struct AgentPasteRequest {
                 }
                 aims = model.autoAims(applying: Dictionary(uniqueKeysWithValues: changed))
             }
-            guard case .success(let pasted) = model.pasted(
+            let pasted: (edit: ManualEdit?, own: FrameControls)
+            switch model.pasted(
                 clipboard, carried: carried, masks: masks, autoAims: aims ?? [:], isWholePaste: isWholePaste, on: frame
-            ) else { throw AgentCode.notReady }
+            ) {
+            case .success(let plan): pasted = plan
+            case .failure(let refusal):
+                if case .maskCompilerNeedsBaselineUpdate? = refusal.cause {
+                    throw AgentResultBuilder.FrameReadiness.baselineUpdateNeeded.refusal
+                }
+                throw AgentCode.notReady
+            }
             if copiesMasks, let reference = context.state.references.reference(for: frame, in: model),
                let edit = pasted.edit {
                 pendingByFrame[reference.frameID] = edit.adjustments.masks.masks
@@ -198,17 +206,23 @@ private struct AgentPasteRequest {
     @MainActor
     private func resolveSource(_ reference: AgentFrameReference, in context: AgentToolContext) throws -> Frame {
         let model = context.model
+        let frame: Frame
         do throws(AgentCode) {
             guard reference.openingID == context.openingID else { throw .rollChanged }
-            let frame = try context.state.references.resolve(reference, in: model, forWrite: true)
+            frame = try context.state.references.resolve(reference, in: model, forWrite: true)
             guard !model.agentFrameHasGesture(frame) else { throw .frameBusy }
-            guard model.manualPreparationErrors[frame.url] == nil else { throw .sourceUnavailable }
-            guard model.manualLoaded.contains(frame.url),
-                  model.adjustmentIssue(for: frame) == nil else { throw .notReady }
-            return frame
         } catch {
             throw sourceRefusal(error)
         }
+        if model.manualPreparationErrors[frame.url] != nil
+            || (model.manualLoaded.contains(frame.url) && model.adjustmentIssue(for: frame) != nil) {
+            var refusal = model.agentAdjustmentRefusal(for: frame)
+            refusal.fields["field"] = .string("source")
+            refusal.fields["reference"] = reference.value
+            throw refusal
+        }
+        guard model.manualLoaded.contains(frame.url) else { throw sourceRefusal(.notReady) }
+        return frame
     }
 
     @MainActor

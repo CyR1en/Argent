@@ -240,8 +240,21 @@ def check_progress(response):
     return params["progressToken"]
 
 
-def check_tool_error(fields):
+def check_tool_error(fields, tool=None):
     code = fields.get("code")
+    if tool == "set_roll_look" and code == "not_ready" and fields.get("reason") in ("baseline_outdated", "adjustment_unavailable"):
+        suite = document(Path(__file__).with_name("set_roll_look.json"))
+        schema = suite["baseline_refusal_schema"]
+        check_schema(fields, schema, {})
+        refs = fields["references"]
+        cap = schema["properties"]["references"]["maxItems"]
+        require(len(refs) == min(fields["frame_count"], cap), "blocking reference count does not match frame_count")
+        identifier = r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
+        require(all(re.fullmatch(identifier, ref[key]) for ref in refs for key in ("opening_id", "frame_id")),
+                "invalid blocking frame reference UUID")
+        pairs = {(UUID(ref["opening_id"]), UUID(ref["frame_id"])) for ref in refs}
+        require(len(pairs) == len(refs), "duplicate blocking frame reference")
+        return code
     text_fields = {"message", "next", "busy", "field", "reason"}
     require(type(code) is str and code in TOOL_ERRORS, "tool error has unknown code")
     bounds = {"minimum", "maximum"} if code == "out_of_range" else set()
@@ -314,9 +327,9 @@ def decode_tool_reply(response, era):
     return fields, images, is_error
 
 
-def tool_reply(response, era):
+def tool_reply(response, era, tool=None):
     fields, images, is_error = decode_tool_reply(response, era)
-    return fields, images, check_tool_error(fields) if is_error else None
+    return fields, images, check_tool_error(fields, tool) if is_error else None
 
 
 def check_jpeg(image, forbidden, evidence):
@@ -612,12 +625,12 @@ def g6(args, executable):
                         require(name in tools and (arguments is None or isinstance(arguments, dict)),
                                 "preparation must call a listed tool with object arguments")
                         prep_calls += 1
-                        fields, images, code = tool_reply(bridge.call(name, arguments), era)
+                        fields, images, code = tool_reply(bridge.call(name, arguments), era, name)
                         check_content(fields, images, f"{label}-prepare-{prep_calls}")
                         return fields, code
 
                     arguments = prepare_case(args, case_directory, tool, case, call_tool)
-                    fields, images, code = tool_reply(bridge.call(tool, arguments), era)
+                    fields, images, code = tool_reply(bridge.call(tool, arguments), era, tool)
                     require(code == case.get("error"), f"{tool}/{case['name']} returned an unexpected code")
                     if code is None:
                         check_case_success(fields, suite, case)
