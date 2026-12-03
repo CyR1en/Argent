@@ -3,6 +3,7 @@ import ArgentAgent
 import ArgentRoll
 import ArgentTestSupport
 import Foundation
+import Synchronization
 import Testing
 
 @MainActor
@@ -348,6 +349,172 @@ struct AgentServiceTests {
         #expect(try await shutdownPeer.receive() == nil)
         await service.stop()
     }
+
+    @Test(.timeLimit(.minutes(1)), arguments: [AgentCode.rollChanged, .appUnreachable])
+    func endingAnAdmittedPeerSendsItsReasonBeforeEOF(reason: AgentCode) async throws {
+        let fixture = try AgentFixtureRoll.make()
+        defer { try? fixture.remove() }
+        let container = try agentTestContainer()
+        defer { try? FileManager.default.removeItem(at: container) }
+        let model = agentFixtureModel(fixture)
+        await model.open(fixture.roll)
+        let service = AgentService(container: container)
+        service.start(for: model)
+        try service.setEnabled(true)
+        let client = try ChannelSocket.connect(to: ChannelSocket.path(in: container))
+        defer { client.close() }
+        try await ChannelBootstrap.client(on: client, hostName: "fixture granted peer")
+        let call = AgentCall(tool: "status")
+        try await client.send(.call(call))
+        #expect(try await client.receive()?.message == .reply(id: call.id, fields: AgentResultBuilder.error(.waitingForPerson).fields,
+                                                              code: .waitingForPerson, pictureLengths: []))
+        let connection = try #require(service.state.connections.values.first?.id)
+        let opening = try #require(service.state.openingID)
+        #expect(service.allow(connection, opening: opening, changeEdits: false, seePreviews: false))
+        if reason == .rollChanged {
+            await model.open(fixture.roll)
+            service.refreshOpening()
+        } else {
+            await service.stop()
+        }
+        #expect(try await client.receive()?.message == .accessEnded(code: reason))
+        #expect(try await client.receive() == nil)
+        await service.stop()
+    }
+
+    #if DEBUG
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func stoppingClosesABlockedWriterWithinTheQuitDeadline(alreadyEnding: Bool) async throws {
+        let fixture = try AgentFixtureRoll.make()
+        defer { try? fixture.remove() }
+        let container = try agentTestContainer()
+        defer { try? FileManager.default.removeItem(at: container) }
+        let model = agentFixtureModel(fixture)
+        let service = AgentService(container: container)
+        service.start(for: model)
+        try service.setEnabled(true)
+
+        let accepted = AsyncStream<ChannelConnection>.makeStream()
+        let released = AsyncStream<Void>.makeStream()
+        defer {
+            accepted.continuation.finish()
+            released.continuation.finish()
+        }
+        service.debugAfterPeerReady = { _, _, channel in
+            accepted.continuation.yield(channel)
+        }
+        let client = try ChannelSocket.connect(to: ChannelSocket.path(in: container))
+        defer { client.close() }
+        try await ChannelBootstrap.client(on: client, hostName: "quit backpressure fixture")
+        var channels = accepted.stream.makeAsyncIterator()
+        let server = try #require(await channels.next())
+
+        let completed = Mutex(false)
+        let picture = Data(repeating: 0x51, count: ChannelFraming.maxPictureBytes)
+        let packet = ChannelPacket(replyTo: UUID(),
+                                   result: AgentToolResult(pictures: [picture, picture, picture]))
+        let write = Task {
+            defer { completed.withLock { $0 = true } }
+            try await server.send(packet) {
+                released.continuation.yield(())
+                return true
+            }
+        }
+        var release = released.stream.makeAsyncIterator()
+        try #require(await release.next() != nil)
+        try await Task.sleep(for: .milliseconds(100))
+        try #require(!completed.withLock { $0 })
+        if alreadyEnding { try service.setEnabled(false) }
+
+        let started = ContinuousClock.now
+        await service.stop()
+        let elapsed = started.duration(to: .now)
+        #expect(elapsed < .milliseconds(1500))
+        await #expect(throws: ChannelSocketError.self) { try await write.value }
+        // The client drains the bytes already in its socket and sees EOF inside the unfinished frame.
+        await #expect(throws: ChannelFramingError.truncated) { try await client.receive() }
+        #expect(try await client.receive() == nil)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func theDeadlineClosesAPeerWhenTheTerminalWriterCannotProceed() async throws {
+        let fixture = try AgentFixtureRoll.make()
+        defer { try? fixture.remove() }
+        let container = try agentTestContainer()
+        defer { try? FileManager.default.removeItem(at: container) }
+        let model = agentFixtureModel(fixture)
+        let service = AgentService(container: container)
+        service.start(for: model)
+        try service.setEnabled(true)
+        let hold = AsyncStream<Void>.makeStream()
+        defer { hold.continuation.finish() }
+        service.debugBeforePeerEnd = {
+            for await _ in hold.stream {}
+        }
+
+        let client = try ChannelSocket.connect(to: ChannelSocket.path(in: container))
+        defer { client.close() }
+        try await ChannelBootstrap.client(on: client, hostName: "fixture blocked writer")
+        try await client.send(.call(AgentCall(tool: "status")))
+        try #require(try await client.receive() != nil)
+        let started = ContinuousClock.now
+        try service.setEnabled(false)
+        // The ordinary ending still has its full deadline outside quit.
+        #expect(try await client.receive() == nil)
+        #expect(started.duration(to: .now) >= .seconds(4))
+        await service.stop()
+        #expect(service.state.connections.isEmpty)
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: [AgentCode.agentsOff, .notAllowed])
+    func terminalReasonSurvivesTheReaderLeavingAfterReady(reason: AgentCode) async throws {
+        let fixture = try AgentFixtureRoll.make()
+        defer { try? fixture.remove() }
+        let container = try agentTestContainer()
+        defer { try? FileManager.default.removeItem(at: container) }
+        let model = agentFixtureModel(fixture)
+        let service = AgentService(container: container)
+        service.start(for: model)
+        try service.setEnabled(true)
+
+        let ready = AsyncStream<(UUID, Task<Void, Never>)>.makeStream()
+        let resumeReader = AsyncStream<Void>.makeStream()
+        let resumeSender = AsyncStream<Void>.makeStream()
+        defer {
+            ready.continuation.finish()
+            resumeReader.continuation.finish()
+            resumeSender.continuation.finish()
+        }
+        service.debugAfterPeerReady = { id, reader, _ in
+            ready.continuation.yield((id, reader))
+            for await _ in resumeReader.stream {}
+        }
+        service.debugBeforePeerEnd = {
+            for await _ in resumeSender.stream {}
+        }
+
+        let client = try ChannelSocket.connect(to: ChannelSocket.path(in: container))
+        defer { client.close() }
+        try await ChannelBootstrap.client(on: client, hostName: "fixture shutdown")
+        var readyEvents = ready.stream.makeAsyncIterator()
+        let (id, reader) = try #require(await readyEvents.next())
+        #expect(service.state.connections[id] == nil)
+        if reason == .agentsOff {
+            try service.setEnabled(false)
+        } else {
+            service.disconnect(id)
+        }
+        // Force the reader through its post-bootstrap cleanup before the terminal write runs.
+        resumeReader.continuation.finish()
+        await reader.value
+        resumeSender.continuation.finish()
+
+        let terminal = try await client.receive()?.message
+        #expect(terminal == .accessEnded(code: reason))
+        #expect(try await client.receive() == nil)
+        await service.stop()
+    }
+    #endif
 }
 
 func agentTestContainer() throws -> URL {

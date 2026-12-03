@@ -416,6 +416,7 @@ def g2(args, executable):
     def status_code(bridge, expected):
         fields, pictures, code = tool_reply(bridge.call("status"), LEGACY)
         require(code == expected and not pictures and "roll" not in fields, f"expected {expected}")
+        return fields
 
     fixture_driver(args, "off-stopped")
     no_socket()
@@ -451,15 +452,24 @@ def g2(args, executable):
 
     for event, code in [
         ("disconnect", "not_allowed"), ("off-running", "agents_off"),
-        ("reopen-fixture", "roll_changed"), ("stop", "app_unreachable"),
+        ("reopen-fixture", "roll_changed"), ("stop", "no_roll"),
     ]:
         fixture_driver(args, "on-fixture")
         with Bridge(executable, LEGACY, args.evidence, f"end-{event}") as bridge:
             initial = allowed(bridge, args, LEGACY)
             fixture_driver(args, event)
-            status_code(bridge, code)
-            if event in {"off-running", "stop"}:
+            if event == "stop":
+                require(fixture_driver(args, "process") == {"running": False}, "Argent did not quit")
+            fields = status_code(bridge, code)
+            if event == "off-running":
                 no_socket()
+            elif event == "stop":
+                require(fields.keys() == {"code", "next"}
+                        and initial["roll"]["opening_id"].casefold() not in fields["next"].casefold(),
+                        "post-quit status disclosed the old opening or returned other data")
+                require(fixture_driver(args, "process") == {"running": True}, "the call did not restart Argent")
+                require(socket.is_socket(), "restarted Argent has no socket")
+                require(fixture_driver(args, "questions") == {"count": 0}, "empty restart asked for consent")
         fixture_driver(args, "on-fixture")
         with Bridge(executable, LEGACY, args.evidence, f"reconnect-{event}") as bridge:
             renewed = allowed(bridge, args, LEGACY)

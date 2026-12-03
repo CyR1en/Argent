@@ -18,8 +18,11 @@ final class AgentService {
     private var switchWatch: DispatchSourceFileSystemObject?
     private var observedSwitch: Bool?
     private var peers: [UUID: Peer] = [:]
+    private var terminalWriters: [UUID: Task<Void, Never>] = [:]
     #if DEBUG
     private var debugHold: DebugHold?
+    var debugAfterPeerReady: (@MainActor (UUID, Task<Void, Never>, ChannelConnection) async -> Void)?
+    var debugBeforePeerEnd: (@MainActor () async -> Void)?
     #endif
 
     var isSwitchEnabled: Bool {
@@ -51,14 +54,27 @@ final class AgentService {
     }
 
     func stop() async {
+        let deadline = ContinuousClock.now + .seconds(1)
         if Self.running === self { Self.running = nil }
         let readers = peers.values.compactMap(\.reader)
+        let alreadyEnding = Array(terminalWriters.values)
         switchWatch?.cancel()
         switchWatch = nil
         observedSwitch = nil
-        stopListening(because: .appUnreachable)
+        stopListening(because: .appUnreachable, deadline: deadline)
+        let writers = Array(terminalWriters.values)
+        // Apply the quit deadline to peers that were already ending.
+        let limitExistingWriters = Task {
+            guard !alreadyEnding.isEmpty else { return }
+            do { try await ContinuousClock().sleep(until: deadline) }
+            catch { return }
+            for writer in alreadyEnding { writer.cancel() }
+        }
         model = nil
         state.openingID = nil
+        for writer in writers { await writer.value }
+        limitExistingWriters.cancel()
+        await limitExistingWriters.value
         for reader in readers { await reader.value }
     }
 
@@ -95,14 +111,44 @@ final class AgentService {
         return state.decline(connection, opening: opening)
     }
 
-    func disconnect(_ connection: UUID, because reason: AgentCode = .notAllowed) {
+    func disconnect(_ connection: UUID, because reason: AgentCode = .notAllowed,
+                    deadline: ContinuousClock.Instant = .now + .seconds(5)) {
         state.end(connection, because: reason)
+        endPeer(connection, because: reason, deadline: deadline)
+    }
+
+    private func endPeer(_ connection: UUID, because reason: AgentCode, deadline: ContinuousClock.Instant) {
         guard let peer = peers[connection], !peer.ending else { return }
         peer.ending = true
         peer.cancelAll()
-        Task {
-            do { try await peer.channel.endAccess(reason) }
-            catch { peer.channel.close() }
+        let channel = peer.channel
+        #if DEBUG
+        let beforeEnd = debugBeforePeerEnd
+        #endif
+        terminalWriters[connection] = Task { [weak self] in
+            defer { self?.terminalWriters[connection] = nil }
+            await withTaskCancellationHandler {
+                await withTaskGroup(of: Void.self) { group in
+                    group.addTask {
+                        #if DEBUG
+                        await beforeEnd?()
+                        #endif
+                        guard !Task.isCancelled else { return }
+                        do { try await channel.endAccess(reason) }
+                        catch { channel.close() }
+                    }
+                    group.addTask {
+                        // Shut down a blocked writer even if it has not reached the terminal frame yet.
+                        do { try await ContinuousClock().sleep(until: deadline) }
+                        catch { return }
+                        channel.close()
+                    }
+                    _ = await group.next()
+                    group.cancelAll()
+                }
+            } onCancel: {
+                channel.close()
+            }
         }
     }
 
@@ -186,7 +232,7 @@ final class AgentService {
         }
     }
 
-    private func stopListening(because reason: AgentCode) {
+    private func stopListening(because reason: AgentCode, deadline: ContinuousClock.Instant = .now + .seconds(5)) {
         state.isEnabled = false
         state.openingID = nil
         state.references.clear()
@@ -195,7 +241,7 @@ final class AgentService {
         acceptTask?.cancel()
         acceptTask = nil
         for connection in Set(peers.keys).union(state.connections.keys) {
-            disconnect(connection, because: reason)
+            disconnect(connection, because: reason, deadline: deadline)
         }
         #if DEBUG
         releaseDebugHold()
@@ -210,13 +256,16 @@ final class AgentService {
         peer.reader = Task { [weak self] in
             defer {
                 peer.cancelAll()
-                peer.channel.close()
+                if !peer.ending { peer.channel.close() }
                 self?.state.end(id, because: .appUnreachable)
                 self?.state.connections[id] = nil
                 self?.peers[id] = nil
             }
             do {
                 let host = try await ChannelBootstrap.server(on: channel)
+                #if DEBUG
+                if let reader = peer.reader { await self?.debugAfterPeerReady?(id, reader, channel) }
+                #endif
                 guard !peer.ending, let self, self.isSwitchEnabled else { return }
                 self.state.connect(hostName: host, id: id)
                 while let packet = try await channel.receive() {
@@ -293,7 +342,7 @@ final class AgentService {
             let refused = ChannelPacket(replyTo: call, result: AgentResultBuilder.error(.tooLarge))
             try? await channel.send(refused) { mayRelease(nil) }
         } catch {
-            channel.close()
+            if peers[id]?.ending == false { channel.close() }
         }
     }
 
