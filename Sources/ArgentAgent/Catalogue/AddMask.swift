@@ -4,7 +4,7 @@ extension AgentCatalogue {
         description: "Add one mask to a frame using the current reference from get_frame. Points are fractions of the upright picture after Lens, measured from the top left. Smart masks return pending; read get_frame for the fill. For model availability, call status. The limit is 16 masks per frame.",
         readOnly: false,
         inputSchema: maskAddInput,
-        outputSchema: maskEditResult(includesMask: true, changed: true),
+        outputSchema: maskEditResult(includesMask: true, changed: true, pendingAdvice: true),
         example: ToolExample(arguments: [
             "reference": maskExampleReference, "kind": .string("linear"),
             "full": .object(["x": .number(0.5), "y": .number(0.2)]),
@@ -86,10 +86,11 @@ extension AgentCatalogue {
         ])])),
     ])
 
-    static func maskEditResult(includesMask: Bool, changed: Bool) -> ToolSchema {
+    static func maskEditResult(includesMask: Bool, changed: Bool, pendingAdvice: Bool = false) -> ToolSchema {
         var fields = ["reference": maskField(maskReference), "mask_id": maskField(maskID),
                       "outcome": maskField(maskChoice([changed ? "applied" : "unchanged"]))]
         if includesMask { fields["mask"] = maskField(maskRecord) }
+        if pendingAdvice { fields["next"] = maskField(ToolSchema(["type": .string("string")]), required: false) }
         if changed {
             fields["step_id"] = maskField(maskID)
             fields["save"] = maskField(maskChoice(["saving", "saved", "save_failed"]))

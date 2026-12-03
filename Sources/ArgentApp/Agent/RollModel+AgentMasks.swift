@@ -266,6 +266,9 @@ struct AgentMaskEdit {
         fields["mask_id"] = .string(id.uuidString)
         fields["mask"] = mask
         fields["step_id"] = batch.fields["step_id"]
+        if placement?.smartKind != nil, mask?.maskObject?["state"] == .string("pending") {
+            fields["next"] = .string("Argent is still making the mask. Call get_frame to see when it is ready. Wait before changing this frame if you want to undo the change. Once the fill arrives, undo cannot take back a later change made while it was pending.")
+        }
         return AgentToolResult(fields: fields)
     }
 }

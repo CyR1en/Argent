@@ -21,6 +21,7 @@ struct AgentMaskTests {
             "light": .object(["exposure": .number(0.75)]),
             "amount": .integer(150), "balance": .object(["warmth": .integer(20)]),
         ]) { _, new in new }, reference: before)
+        #expect(added.fields["next"] == nil)
         #expect(added.fields["save"] == .string("saved"))
         #expect(added.fields["published"] == .bool(true))
         #expect(try agent.record(from: added)["state"] == .string("ready"))
@@ -100,6 +101,9 @@ struct AgentMaskTests {
         defer { engine.release(); fixture.remove() }
         let added = try await fixture.call(.addMask, ["kind": .string(kind.rawValue)])
         #expect(added.fields["save"] == .string("saving") && added.fields["published"] == .null)
+        let next = try #require(added.fields["next"]?.string)
+        #expect(next.contains("still making the mask") && next.contains("Call get_frame"))
+        #expect(next.contains("undo cannot take back a later change made while it was pending"))
         let id = try fixture.maskID(added)
         #expect(try fixture.record(from: added)["state"] == .string("pending"))
         #expect(fixture.model.maskEditor.selection == nil)
