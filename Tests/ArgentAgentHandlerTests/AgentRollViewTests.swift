@@ -305,7 +305,7 @@ struct AgentRollViewTests {
     @Test(arguments: ["view_roll", "compare_frames"])
     func returnsCompletedPicturesBeforeTheDeadlineAndFinishesOnRetry(_ tool: String) async throws {
         let count = tool == "view_roll" ? 48 : 3
-        let fixture = try await Fixture(count: count)
+        let fixture = try await Fixture(count: max(count, 8))
         defer { fixture.remove() }
         let arguments: AgentObject = tool == "view_roll" ? ["page_size": .integer(Int64(count))] : [
             "reference": try fixture.reference(fixture.frames[1]).value, "mode": .string("neighbours"),
@@ -317,13 +317,11 @@ struct AgentRollViewTests {
         }
         #expect(unready.code == .timedOut && unready.pictures.isEmpty)
 
-        var slow = true
-        let render: AgentFrameLook.Render = { _, request in
-            if slow && request.frame != fixture.frames[0] { try await Task.sleep(for: .seconds(3)) }
-            return try fixture.render(request, shade: slow ? 0.25 : 0.75)
-        }
         let began = ContinuousClock.now
-        let first = try await fixture.run(tool, arguments, budget: .seconds(2), reuse: true, render: render)
+        let first = try await fixture.run(tool, arguments, budget: .seconds(2), reuse: true) { _, request in
+            if request.frame != fixture.frames[0] { try await Task.sleep(for: .seconds(3)) }
+            return try fixture.render(request, shade: 0.25)
+        }
         #expect(ContinuousClock.now - began < .seconds(2))
         let parts = try photoMap(first, key: mapKey)
         #expect(parts.count == count && first.fields["pending"] == .integer(Int64(count - 1)))
@@ -333,8 +331,9 @@ struct AgentRollViewTests {
             $0["picture"] == .null && $0["measurements"] == .null && $0["issue"] == .string("not_ready")
         })
 
-        slow = false
-        let repeatReply = try await fixture.run(tool, arguments, reuse: true, render: render)
+        let repeatReply = try await fixture.run(tool, arguments, reuse: true) { _, request in
+            try fixture.render(request, shade: 0.75)
+        }
         let finished = try photoMap(repeatReply, key: mapKey)
         #expect(repeatReply.fields["pending"] == .integer(0) && repeatReply.fields["next"] == nil)
         #expect(finished.allSatisfy { $0["picture"] == .string("edited") })
@@ -352,7 +351,7 @@ struct AgentRollViewTests {
         #expect(updated[1]["measurements"] == finished[1]["measurements"])
 
         fixture.previews = false
-        let refused = try await fixture.run(tool, arguments, reuse: true, render: render)
+        let refused = try await fixture.run(tool, arguments, reuse: true)
         #expect(refused.code == .previewsNotAllowed && refused.pictures.isEmpty)
     }
 
@@ -393,19 +392,21 @@ struct AgentRollViewTests {
         try #require(try SourceDigests.read(Self.cc0).sha256 == "cbbd0930c7d8706dff84c68a2004454266e6fd0d8354f5f76a106b5d776e0223")
         let fixture = try await Fixture(count: 12, extraStocks: true, raw: Self.cc0)
         defer { fixture.remove() }
-        var work: [[OffWindowPreviews.Work]] = [[], []]
-        var pass = 0
-        let watch: AgentFrameLook.Render = { films, request in
+        var coldWork: [OffWindowPreviews.Work] = []
+        let roll = try await fixture.run("view_roll", reuse: true) { films, request in
             let picture = try await AgentFrameLook.render(films, request)
-            work[pass].append(picture.retained?.work ?? [])
+            coldWork.append(picture.retained?.work ?? [])
             return picture
         }
-        let roll = try await fixture.run("view_roll", reuse: true, render: watch)
-        pass = 1
-        let repeated = try await fixture.run("view_roll", reuse: true, render: watch)
-        print("Off-window work, cold/repeat: \(work.map { $0.map(\.rawValue) })")
+        var repeatWork: [OffWindowPreviews.Work] = []
+        let repeated = try await fixture.run("view_roll", reuse: true) { films, request in
+            let picture = try await AgentFrameLook.render(films, request)
+            repeatWork.append(picture.retained?.work ?? [])
+            return picture
+        }
+        print("Off-window work, cold/repeat: \([coldWork, repeatWork].map { $0.map(\.rawValue) })")
         #expect(repeated.fields == roll.fields && repeated.pictures == roll.pictures)
-        #expect(work[1].isEmpty)
+        #expect(repeatWork.isEmpty)
         let tiles = try photoMap(roll, key: "tiles")
         #expect(tiles.count == 12)
         #expect(tiles.allSatisfy { $0["picture"] == .string("edited") && $0["measurements"] != .null })
