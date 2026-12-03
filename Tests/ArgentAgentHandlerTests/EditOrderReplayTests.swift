@@ -240,3 +240,52 @@ extension EditOrderReplayTests {
         await fixture.model.manualSaveTasks[fixture.frame.url]?.value
     }
 }
+
+extension EditOrderReplayTests {
+    @Test @MainActor func batchOffsetsRemainStaleAfterUndo() async throws {
+        let fixture = try await BatchEditFixture.open()
+        defer { fixture.remove() }
+        let frames = Array(fixture.frames.prefix(2))
+        let references = try frames.map(fixture.reference)
+        let patch: AgentObject = ["light_offset": .object(["exposure": .number(0.5)])]
+        let applied = try await fixture.adjust(references, patch)
+        #expect(try fixture.outcomes(applied).allSatisfy { $0["outcome"] == .string("applied") })
+        let repeated = try await fixture.adjust(references, patch)
+        #expect(try fixture.outcomes(repeated).allSatisfy { $0["code"] == .string("edit_changed") })
+        #expect(frames.allSatisfy { fixture.model.manualAdjustments(for: $0).exposureEV == 0.5 })
+        fixture.manager.undo()
+        let stale = try await fixture.adjust(references, patch)
+        #expect(try fixture.outcomes(stale).allSatisfy { $0["code"] == .string("edit_changed") })
+        #expect(frames.allSatisfy { fixture.model.manualEdits[$0.url] == nil })
+        #expect(stale.fields["step_id"] == nil)
+        #expect(fixture.state.changes.count == 1)
+        try await fixture.model.flushManualSaves()
+    }
+
+    @Test @MainActor func batchRechecksForAGestureBeforeWriting() async throws {
+        let fixture = try await BatchEditFixture.open()
+        defer { fixture.remove() }
+        let held = fixture.frames[0], waiting = fixture.frames[1]
+        try await fixture.openInspector(on: held)
+        try fixture.replaceRaw(on: waiting)
+        let pressure = BatchMeasurementHold()
+        fixture.model.measureFrame = { await pressure.measure($0) }
+        defer { pressure.release() }
+        let references = try [held, waiting].map(fixture.reference)
+        let call = Task {
+            try await fixture.adjust(references, ["light_offset": .object(["exposure": .number(0.5)])])
+        }
+        let deadline = ContinuousClock.now + .seconds(2)
+        while !pressure.entered && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(pressure.frames == [waiting.url])
+        fixture.model.beginLightAdjusting(for: held)
+        pressure.release()
+        let result = try await call.value
+        let outcomes = try fixture.outcomes(result)
+        #expect(outcomes[0]["code"] == .string("frame_busy"))
+        #expect(outcomes[1]["outcome"] == .string("applied"))
+        #expect(fixture.model.lightAdjusting == held.url)
+        #expect(fixture.model.manualEdits[held.url] == nil)
+        fixture.model.endLightAdjusting(for: held)
+    }
+}

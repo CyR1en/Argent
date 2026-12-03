@@ -348,8 +348,14 @@ struct PastedMasks: Equatable {
 }
 
 /// Why a frame was left out of a paste, in the words its Details give.
-private struct PasteRefusal: Error {
+struct PasteRefusal: Error {
     let why: String
+}
+
+struct FrameEditWrite {
+    let frame: Frame
+    let edit: ManualEdit?
+    let own: FrameControls
 }
 
 extension RollModel {
@@ -427,20 +433,10 @@ extension RollModel {
                 return PasteReport(asked: frames.count)
             }
         }
-        // Each frame made ready as Update Automatic Baseline makes one: its recipe read, its raw verified as it is now, its
-        // measurement made. Side by side, since each mostly waits for its raw to be read.
         var done = 0
-        await withTaskGroup(of: Void.self) { group in
-            for frame in frames {
-                group.addTask {
-                    await self.prepareManualAdjustments(for: frame)
-                    if carried.contains(.masks) { _ = await self.films?.lensFile(for: frame) }
-                }
-            }
-            for await _ in group {
-                done += 1
-                if isCurrentPaste(generation) { showClipboardNotice(Self.pastingNotice(done: done, of: frames.count)) }
-            }
+        await preparePasteFrames(frames, needsMaskGeometry: carried.contains(.masks)) { _ in
+            done += 1
+            if isCurrentPaste(generation) { showClipboardNotice(Self.pastingNotice(done: done, of: frames.count)) }
         }
         // An Auto pin is the roll's settled aim, never one it is about to leave (rule 2); an Original reads no decision.
         if frames.contains(where: { pinning(clipboard, carried: carried, on: $0) == (.auto, true) }) {
@@ -464,12 +460,25 @@ extension RollModel {
         return writePaste(clipboard, carried: carried, masks: masks, to: frames, batch: batch)
     }
 
+    func preparePasteFrames(_ frames: [Frame], needsMaskGeometry: Bool, framePrepared: (Frame) -> Void = { _ in }) async {
+        await withTaskGroup(of: Frame.self) { group in
+            for frame in frames {
+                group.addTask {
+                    await self.prepareManualAdjustments(for: frame)
+                    if needsMaskGeometry { _ = await self.films?.lensFile(for: frame) }
+                    return frame
+                }
+            }
+            for await frame in group { framePrepared(frame) }
+        }
+    }
+
     private func isCurrentPaste(_ generation: UUID) -> Bool { !Task.isCancelled && generation == manualGeneration }
 
     /// The clipboard's masks, their Follow edges strokes checked against the library (`PastedMasks`). The library is the app's, so
     /// another roll's shapes are in reach there; where it has lost one, the pack beside the source's raw gives it back when that raw
     /// is in the roll open now, as its save would. Read off the main actor, since each shape is loaded and its pixels checked.
-    private func pastedMasks(of clipboard: AdjustmentsClipboard) async throws -> PastedMasks {
+    func pastedMasks(of clipboard: AdjustmentsClipboard) async throws -> PastedMasks {
         let set = clipboard.adjustments.masks
         let refs = set.masks.flatMap(\.components).flatMap { component -> [RasterRef] in
             guard case .brush(let paint) = component.shape else { return [] }
@@ -546,7 +555,7 @@ extension RollModel {
         return own
     }
 
-    private func changedAutoPinControls(_ clipboard: AdjustmentsClipboard, carried: AdjustmentParts, on frame: Frame) -> FrameControls? {
+    func changedAutoPinControls(_ clipboard: AdjustmentsClipboard, carried: AdjustmentParts, on frame: Frame) -> FrameControls? {
         guard pinning(clipboard, carried: carried, on: frame) == (.auto, true) else { return nil }
         let own = pastedControls(clipboard, carried: carried, on: frame)
         guard stockIndex(own: own) != stockIndex(for: frame) || own.applied(to: controls) != controls(for: frame) else { return nil }
@@ -556,7 +565,7 @@ extension RollModel {
     /// `frame` as the paste leaves it, its edit and its own Rated at and Lab balance, or why it cannot take the paste (rule 7): an
     /// issue, a held edit, a raw that changed or was not verified, a recipe unread, a measurement not made, a roll not settled for an
     /// Auto pin, or masks its compiler cannot take (rule 5).
-    private func pasted(_ clipboard: AdjustmentsClipboard, carried: AdjustmentParts, masks: PastedMasks?, autoAims: [URL: PrintAim],
+    func pasted(_ clipboard: AdjustmentsClipboard, carried: AdjustmentParts, masks: PastedMasks?, autoAims: [URL: PrintAim],
                         on frame: Frame) -> Result<(edit: ManualEdit?, own: FrameControls), PasteRefusal> {
         let url = frame.url
         func refuse(_ why: String) -> Result<(edit: ManualEdit?, own: FrameControls), PasteRefusal> { .failure(PasteRefusal(why: why)) }
@@ -599,18 +608,25 @@ extension RollModel {
             guard let stock = films?.stocks[safe: index] else { return refuse("No stock is loaded.") }
             if plan.origin == .auto, !isBalanced { return refuse("The roll has not settled on its Auto yet.") }
             let aim = plan.origin == .original ? PrintAim() : autoAims[url] ?? printAim(for: frame)
-            let controls = plan.own.applied(to: self.controls)
-            let base = try DevelopmentResolver.resolve(stock: stock, stockDigest: stockDigests[index], controls: controls, aim: aim,
-                                                       manual: nil, grain: grain.amount, grainSeed: frame.grainSeed, sharpen: true,
-                                                       origin: plan.origin)
-            let baseline = AutomaticBaseline(sourceSHA256: verified.sha256, stockID: stock.id, stockDigest: stockDigests[index],
-                                             controls: controls, aim: aim, analysisVersion: ExposureAnalysis.currentVersion,
-                                             resolverVersion: DevelopmentResolver.currentVersion,
-                                             baseRender: Recipe.Render(settings: base, grain: grain), origin: plan.origin)
+            let baseline = try freshManualBaseline(for: frame, verified: verified, stock: stock,
+                                                    stockDigest: stockDigests[index], controls: plan.own.applied(to: controls),
+                                                    aim: aim, grain: grain, origin: plan.origin)
             let values = try plan.values.updatingVersions()
             return .success((ManualEdit(adjustments: values, baseline: baseline, curveVersion: ManualRenderSettings.currentVersion,
                                         maskNotes: plan.notes), plan.own))
         } catch { return refuse(error.localizedDescription) }
+    }
+
+    func freshManualBaseline(for frame: Frame, verified: SourceDigests.Verified, stock: Stock, stockDigest: String,
+                             controls: RollControls, aim: PrintAim, grain: OutputSettings.Grain, halation: Float = 1,
+                             origin: AutomaticBaseline.Origin) throws -> AutomaticBaseline {
+        let base = try DevelopmentResolver.resolve(stock: stock, stockDigest: stockDigest, controls: controls, aim: aim,
+                                                     manual: nil, grain: grain.amount, halation: halation, grainSeed: frame.grainSeed,
+                                                     sharpen: true, origin: origin)
+        return AutomaticBaseline(sourceSHA256: verified.sha256, stockID: stock.id, stockDigest: stockDigest,
+                                 controls: controls, aim: aim, analysisVersion: ExposureAnalysis.currentVersion,
+                                 resolverVersion: DevelopmentResolver.currentVersion,
+                                 baseRender: Recipe.Render(settings: base, grain: grain), origin: origin)
     }
 
     /// Writes the paste on every frame that can take it, in one turn: their edits, their own Rated at and Lab balance at once, one
@@ -626,7 +642,7 @@ extension RollModel {
         if opens { manager?.beginUndoGrouping() }
         let light = endGestures(on: frames, resumingLight: false)
         var report = PasteReport(asked: frames.count)
-        var states: [PasteUndoState] = [], written: [Frame] = [], masksBefore: [URL: [Mask]] = [:], own = overrides
+        var writes: [FrameEditWrite] = []
         // The roll's frames are indexed by raw once because looking up each pasted frame would otherwise compare every pair in a large batch.
         let current = Dictionary((roll?.frames ?? []).map { ($0.url, $0) }, uniquingKeysWith: { first, _ in first })
         var changed: [URL: FrameControls] = [:]
@@ -645,30 +661,15 @@ extension RollModel {
             case .failure(let refusal):
                 report.skipped.append(.init(frame: frame.url, name: frame.name, why: refusal.why))
             case .success(let result):
-                states.append(pasteUndoState(for: frame))
-                masksBefore[frame.url] = self.masks(for: frame)
-                manualEdits[frame.url] = result.edit
-                manualErrors[frame.url] = nil
-                own[frame.url] = result.own.isEmpty ? nil : result.own
-                written.append(frame)
+                writes.append(FrameEditWrite(frame: frame, edit: result.edit, own: result.own))
             }
         }
-        report.pasted = written.map(\.url)
-        let choicesSaved = writeOverrides(own)
-        // A selection running for a mask the paste took away stops; each smart selection the paste brought is asked for again.
-        holdingSkyModel(for: written) {
-            for frame in written { smartMasksRestored(for: frame, before: masksBefore[frame.url] ?? []) }
-        }
-        for frame in written { savePasted(frame, choicesSaved: choicesSaved) }
-        if let shown = shownFrame, written.contains(where: { $0.url == shown.url }) {
-            isComparingAuto = false
-            let kept = MaskEditor.kept(maskEditor.selection, in: self.masks(for: shown))
-            if kept != maskEditor.selection { maskEditor.selection = kept }
-        }
-        if !written.isEmpty, developPhase == .done { developPhase = .idle }
-        report.isUndoable = zip(states, written).contains { $0 != pasteUndoState(for: $1) }
+        let states = writeFrameEdits(writes)
+        report.pasted = writes.map(\.frame.url)
+        if let shown = shownFrame, report.pasted.contains(shown.url) { isComparingAuto = false }
+        report.isUndoable = zip(states, writes).contains { $0 != pasteUndoState(for: $1.frame) }
         if report.isUndoable {
-            let name = batch ? "Paste Adjustments to \(written.count) \(written.count == 1 ? "Frame" : "Frames")" : "Paste Adjustments"
+            let name = batch ? "Paste Adjustments to \(writes.count) \(writes.count == 1 ? "Frame" : "Frames")" : "Paste Adjustments"
             registerPasteUndo(states, actionName: name, reveal: !batch)
         }
         if opens { manager?.endUndoGrouping() }
@@ -677,6 +678,33 @@ extension RollModel {
         showClipboardNotice(notice(for: report, batch: batch))
         if report.isUndoable { watchPasteUndo() }
         return report
+    }
+
+    @discardableResult
+    func writeFrameEdits(_ writes: [FrameEditWrite], onSave: [URL: (ManualSaveOutcome) -> Void]? = nil) -> [PasteUndoState] {
+        var states: [PasteUndoState] = [], masksBefore: [URL: [Mask]] = [:], own = overrides
+        for write in writes {
+            let frame = write.frame
+            states.append(pasteUndoState(for: frame))
+            masksBefore[frame.url] = masks(for: frame)
+            manualEdits[frame.url] = write.edit
+            manualErrors[frame.url] = nil
+            own[frame.url] = write.own.isEmpty ? nil : write.own
+        }
+        let written = writes.map(\.frame)
+        let scope = onSave.map { AgentChoiceSaves.Scope(frames: Set(written.map(\.url)), callbacks: $0) }
+        let choicesSaved = writeOverrides(own, agentSaveScope: scope)
+        holdingSkyModel(for: written) {
+            for frame in written { smartMasksRestored(for: frame, before: masksBefore[frame.url] ?? []) }
+        }
+        for frame in written { savePasted(frame, choicesSaved: choicesSaved, onSave: onSave?[frame.url]) }
+        if let shown = shownFrame, written.contains(where: { $0.url == shown.url }) {
+            if !hasManualAdjustments(shown) { isComparingAuto = false }
+            let kept = MaskEditor.kept(maskEditor.selection, in: masks(for: shown))
+            if kept != maskEditor.selection { maskEditor.selection = kept }
+        }
+        if !written.isEmpty, developPhase == .done { developPhase = .idle }
+        return states
     }
 
     /// The line a paste leaves: "Pasted adjustments to DSC00412", "Pasted adjustments to 12 frames", "Pasted to 10 of 12 frames"

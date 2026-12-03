@@ -15,6 +15,80 @@ struct CatalogueOrderTests {
         #expect(AgentCatalogue.all.map(\.name) == stageOne + stageTwo + stageThree)
     }
 
+    @Test func stageOneListKeepsItsOriginalWireBytes() throws {
+        func entry(_ tool: ToolDescriptor) -> AgentObject {
+            ["name": .string(tool.name), "description": .string(tool.description),
+             "inputSchema": .object(tool.inputSchema.json(at: .one)), "annotations": .object(tool.annotations)]
+        }
+        let shipped = AgentCatalogue.tools(at: .one).map(entry)
+        var baseline = AgentCatalogue.all.filter { $0.stage == .one }.map(entry)
+        let index = try #require(baseline.firstIndex { $0["name"] == .string("adjust_frames") })
+        let schema = #"""
+        {"type":"object","additionalProperties":false,"minProperties":2,"required":["reference"],"properties":{
+          "reference":{"type":"object","additionalProperties":false,"required":["frame_id","opening_id","revision"],"properties":{
+            "opening_id":{"type":"string","format":"uuid"},"frame_id":{"type":"string","format":"uuid"},
+            "revision":{"type":"string","pattern":"^[0-9a-f]{64}$"}}},
+          "light":{"type":"object","additionalProperties":false,"minProperties":1,"properties":{
+            "exposure":{"type":"number","minimum":-5,"maximum":5},"contrast":{"type":"number","minimum":-100,"maximum":100},
+            "highlights":{"type":"number","minimum":-100,"maximum":100},"shadows":{"type":"number","minimum":-100,"maximum":100},
+            "whites":{"type":"number","minimum":-100,"maximum":100},"blacks":{"type":"number","minimum":-100,"maximum":100}}},
+          "presence":{"type":"object","additionalProperties":false,"minProperties":1,"properties":{
+            "texture":{"type":"number","minimum":-100,"maximum":100},"clarity":{"type":"number","minimum":-100,"maximum":100},
+            "dehaze":{"type":"number","minimum":-100,"maximum":100},"vibrance":{"type":"number","minimum":-100,"maximum":100},
+            "saturation":{"type":"number","minimum":-100,"maximum":100}}}}}
+        """#
+        baseline[index] = [
+            "name": .string("adjust_frames"), "inputSchema": try JSONDecoder().decode(AgentValue.self, from: Data(schema.utf8)),
+            "description": .string("Set Light and Presence on the frame open on the roll page. Take its reference and revision from status. Send only the values to change. Exposure is in EV. Other values use the inspector's scale. Changes form one Undo step in Argent."),
+            "annotations": .object(["readOnlyHint": .bool(false), "openWorldHint": .bool(false)]),
+        ]
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        #expect(try encoder.encode(shipped) == encoder.encode(baseline))
+    }
+
+    @Test func stageTwoAdjustmentTargetsAreExclusive() throws {
+        let tool = try #require(AgentCatalogue.tools(at: .two).first { $0.name == "adjust_frames" })
+        let schema = tool.inputSchema.json(at: .two)
+        let reference: AgentValue = .object([
+            "opening_id": .string("11111111-1111-4111-8111-111111111111"),
+            "frame_id": .string("22222222-2222-4222-8222-222222222222"),
+            "revision": .string(String(repeating: "a", count: 64)),
+        ])
+        let light: AgentValue = .object(["exposure": .integer(1)])
+        let presence: AgentValue = .object(["clarity": .integer(5)])
+        let references: AgentValue = .array([reference])
+        for invalid in [
+            ["light": light, "presence": presence],
+            ["reference": reference, "references": references, "light": light],
+            ["reference": reference, "light_offset": light],
+        ] {
+            #expect(MCPValidation.validate(.object(invalid), against: schema)?.code == .invalidArguments)
+        }
+        #expect(MCPValidation.validate(.object(["reference": reference, "light": light]), against: schema) == nil)
+        #expect(MCPValidation.validate(.object(["references": references, "light_offset": light]), against: schema) == nil)
+        let later = try #require(AgentCatalogue.tools(at: .three).first { $0.name == "adjust_frames" })
+        #expect(later.inputSchema.json(at: .three) == schema)
+        let example = try MCPValidation.fixtureExample(for: tool, at: .two)
+        #expect(example.arguments["references"] != nil && example.result["outcomes"] != nil)
+    }
+
+    @Test func fixtureExamplesFollowTheSelectedStageForm() throws {
+        let text = ToolSchema(["type": .string("string")])
+        let later = ToolDescriptor("staged_fixture", stage: .three, description: "Third stage.", readOnly: true,
+            outputSchema: .object(["third": ToolField(text, stage: .three, required: true)]),
+            example: ToolExample(result: ["third": .string("stage three")]))
+        let initial = ToolDescriptor("staged_fixture", stage: .one, description: "First stage.", readOnly: true,
+            outputSchema: .object(["first": ToolField(text, stage: .one, required: true)]),
+            example: ToolExample(result: ["first": .string("stage one")]), laterForms: [later])
+        let first = try MCPValidation.fixtureExample(for: initial, at: .one)
+        let second = try MCPValidation.fixtureExample(for: initial, at: .two)
+        let third = try MCPValidation.fixtureExample(for: initial, at: .three)
+        #expect(first.result == ["first": .string("stage one")])
+        #expect(second.result == first.result)
+        #expect(third.result == ["third": .string("stage three")])
+    }
+
     @Test func onlyDebugCanRaiseTheShippedStage() {
         #expect(AgentCatalogue.stage(environment: [:]) == .one)
         for invalid in ["", "0", "4", "next"] {

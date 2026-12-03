@@ -72,10 +72,11 @@ public struct ToolDescriptor: Sendable {
     /// Synthetic arguments and a result for G1. Use made-up values for every path, name, and ID.
     /// Only the standalone fixture uses this data. Shipped replies come from the tool handlers.
     public let example: ToolExample?
+    public let laterForms: [ToolDescriptor]
 
     public init(_ name: String, stage: AgentStage, description: String, readOnly: Bool,
                 inputSchema: ToolSchema = .object(), outputSchema: ToolSchema = .object(),
-                example: ToolExample? = nil) {
+                example: ToolExample? = nil, laterForms: [ToolDescriptor] = []) {
         self.name = name
         self.stage = stage
         self.description = description
@@ -83,6 +84,12 @@ public struct ToolDescriptor: Sendable {
         self.inputSchema = inputSchema
         self.outputSchema = outputSchema
         self.example = example
+        self.laterForms = laterForms
+    }
+
+    package func form(at stage: AgentStage) -> ToolDescriptor {
+        guard let later = laterForms.filter({ $0.stage <= stage }).max(by: { $0.stage < $1.stage }) else { return self }
+        return later.form(at: stage)
     }
 
     public var annotations: AgentObject {
@@ -111,7 +118,7 @@ public enum AgentCatalogue {
     ].map { addingMaskFields(to: $0) }
 
     public static func tools(at stage: AgentStage = activeStage) -> [ToolDescriptor] {
-        all.filter { $0.stage <= stage }
+        all.filter { $0.stage <= stage }.map { $0.form(at: stage) }
     }
 
     // The guide's own file supplies the overload without the fallback parameter.

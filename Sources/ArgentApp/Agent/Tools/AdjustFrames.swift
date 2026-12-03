@@ -4,7 +4,27 @@ import ArgentRoll
 import Foundation
 
 extension AgentToolHandler {
-    static let adjustFrames = AgentToolHandler("adjust_frames", run: adjustOpenFrame)
+    static let adjustFrames = AgentToolHandler("adjust_frames") { call, context in
+        guard context.stage >= .two, call.arguments["references"] != nil else {
+            return try await adjustOpenFrame(call, context)
+        }
+        if let issue = AgentCatalogue.batchAdjustmentInputError(call.arguments, stage: context.stage) { return issue }
+        do {
+            let request = try BatchFrameAdjustment(call.arguments)
+            let model = context.model
+            return try await AgentEditTransaction(context: context).runBatch(request.references, actionName: request.actionName,
+                needsAutoDescriptors: request.editsAdjustments && request.changesAutomaticControls,
+                needsSettledAuto: { request.editsAdjustments && model.manualEdits[$0.url] == nil },
+                validate: { try request.checkStock(in: model) },
+                plan: { frame in
+                    let values = try request.applying(to: model.manualAdjustments(for: frame))
+                    let own = try request.look(for: frame, in: model)
+                    return try model.agentFrameEdit(for: frame, values: values, own: own)
+                })
+        } catch let refusal as AgentFrameEditRefusal {
+            return refusal.result
+        }
+    }
 
     private static func adjustOpenFrame(_ call: AgentCall, _ context: AgentToolContext) async throws -> AgentToolResult {
         let request: OpenFrameAdjustment
@@ -176,5 +196,256 @@ private struct OpenFrameAdjustment {
         ]
         fields["step_id"] = step.map { .string($0.uuidString) }
         return AgentToolResult(fields: fields)
+    }
+}
+
+private struct BatchFrameAdjustment {
+    let references: [AgentFrameReference]
+    private let light: AgentObject
+    private let presence: AgentObject
+    private let lightOffset: AgentObject
+    private let presenceOffset: AgentObject
+    private let curves: [ToneCurves.Channel: CurvePatch]
+    private let lens: LensPatch
+    private let own: AgentObject
+
+    init(_ arguments: AgentObject) throws {
+        guard arguments["reference"] == nil, case .array(let targets) = arguments["references"] else {
+            throw AgentCode.invalidArguments
+        }
+        references = try targets.map { try AgentFrameReference($0) }
+        light = arguments["light"]?.editObject ?? [:]
+        presence = arguments["presence"]?.editObject ?? [:]
+        lightOffset = arguments["light_offset"]?.editObject ?? [:]
+        presenceOffset = arguments["presence_offset"]?.editObject ?? [:]
+        let curveValues = arguments["curves"]?.editObject ?? [:]
+        curves = try Dictionary(uniqueKeysWithValues: ToneCurves.Channel.allCases.compactMap { channel in
+            guard let patch = curveValues[channel.rawValue]?.editObject else { return nil }
+            return (channel, try CurvePatch(patch, path: "arguments.curves.\(channel.rawValue).points"))
+        })
+        lens = try LensPatch(arguments["lens"]?.editObject ?? [:])
+        own = arguments["look"]?.editObject ?? [:]
+        guard Set(light.keys).isDisjoint(with: lightOffset.keys), Set(presence.keys).isDisjoint(with: presenceOffset.keys) else {
+            throw AgentCode.invalidArguments
+        }
+    }
+
+    var editsAdjustments: Bool {
+        !light.isEmpty || !lightOffset.isEmpty || !presence.isEmpty || !presenceOffset.isEmpty || !curves.isEmpty || !lens.isEmpty
+    }
+
+    var changesAutomaticControls: Bool {
+        own["stock"] != nil || own["rated_at"] != nil || own["lab_balance"] != nil
+            || own["monochrome_filter"] != nil || own["paper_grade"] != nil
+    }
+
+    func actionName(_ count: Int) -> String {
+        let lightKeys = Set(light.keys).union(lightOffset.keys)
+        let presenceKeys = Set(presence.keys).union(presenceOffset.keys)
+        var groups: [String] = []
+        if !lightKeys.isEmpty {
+            let single = ManualAdjustments.Control.allCases.first { lightKeys.contains($0.rawValue) }
+            groups.append(lightKeys.count == 1 ? single?.title ?? "Light" : "Light")
+        }
+        if !presenceKeys.isEmpty {
+            let single = Presence.Control.allCases.first { presenceKeys.contains($0.rawValue) }
+            groups.append(presenceKeys.count == 1 ? single?.title ?? "Presence" : "Presence")
+        }
+        if !curves.isEmpty { groups.append("Curve") }
+        if !lens.isEmpty { groups.append("Lens") }
+        if !own.isEmpty { groups.append("Look") }
+        let label = groups.count == 1 ? groups[0] : "Adjustments"
+        return "Agent: \(label) on \(count) \(count == 1 ? "Frame" : "Frames")"
+    }
+
+    func applying(to current: ManualAdjustments) throws -> ManualAdjustments {
+        var values = current
+        for control in ManualAdjustments.Control.allCases {
+            if let move = try Self.value(control.rawValue, absolute: light, offset: lightOffset,
+                                         current: current.value(for: control), range: control.range, group: "light") {
+                values = try values.setting(control, to: move)
+            }
+        }
+        for control in Presence.Control.allCases {
+            if let move = try Self.value(control.rawValue, absolute: presence, offset: presenceOffset,
+                                         current: current.presence.value(for: control), range: control.range, group: "presence") {
+                values = values.settingPresence(try values.presence.setting(control, to: move))
+            }
+        }
+        if !curves.isEmpty {
+            var next = current.curves
+            for channel in ToneCurves.Channel.allCases {
+                if let patch = curves[channel] { next = try next.setting(channel, to: patch.applying(to: next.curve(for: channel))) }
+            }
+            values = values.settingCurves(next)
+        }
+        if !lens.isEmpty { values = values.settingLens(try lens.applying(to: current.lens)) }
+        return values
+    }
+
+    @MainActor
+    func checkStock(in model: RollModel) throws {
+        guard let stock = own["stock"]?.editObject, case .string(let id) = stock["id"],
+              case .string(let expected) = stock["revision"] else { return }
+        let field = ["field": AgentValue.string("arguments.look.stock")]
+        guard let index = model.installedStocks.firstIndex(where: { $0.id == id }), let digest = model.stockDigests[safe: index] else {
+            throw AgentFrameEditRefusal(code: .stockMissing, fields: field)
+        }
+        guard AgentReferences.stockRevision(model.installedStocks[index], renderDigest: digest) == expected else {
+            throw AgentFrameEditRefusal(code: .stockChanged, fields: field)
+        }
+    }
+
+    @MainActor
+    func look(for frame: Frame, in model: RollModel) throws -> FrameControls {
+        var result = model.frameControls(frame)
+        if let stock = own["stock"] {
+            let id: String?
+            if case .string(let value) = stock.editObject?["id"] { id = value } else { id = nil }
+            result.setStock(id, roll: model.missingRollStockID ?? model.currentStock?.id)
+        }
+        if let value = own["rated_at"] {
+            result.setRatedAt(try value.editOptional(RollControls.RatedAt.init(rawValue:)), roll: model.controls)
+        }
+        if let value = own["lab_balance"] {
+            result.setLabBalance(try value.editOptional(RollControls.LabBalance.init(rawValue:)), roll: model.controls)
+        }
+        if let value = own["grain"] {
+            result.setGrain(try value.editOptional(OutputSettings.Grain.init(rawValue:)), roll: model.output.grain)
+        }
+        if let value = own["halation"] {
+            result.setHalation(try value.editOptional { (value: Int) in value }, roll: model.output.halation)
+        }
+        if let value = own["monochrome_filter"] {
+            let filter = try value.editOptional(MonochromeFilter.init(rawValue:))
+            let roll = model.controls.monochromeFilter ?? MonochromeFilter.none
+            result.monochromeFilter = filter == roll ? nil : filter
+        }
+        if let value = own["paper_grade"] {
+            let grade = try value.editOptional(PaperGrade.init(rawValue:))
+            let roll = model.controls.paperGrade ?? .normal
+            result.paperGrade = grade == roll ? nil : grade
+        }
+        let have = model.stockIndex(own: result)
+        if (result.monochromeFilter != nil && own["monochrome_filter"] != nil)
+            || (result.paperGrade != nil && own["paper_grade"] != nil) {
+            guard model.installedStocks[safe: have]?.monochrome != nil else { throw AgentCode.invalidArguments }
+        }
+        return result
+    }
+
+    private static func value(_ key: String, absolute: AgentObject, offset: AgentObject, current: Float,
+                              range: ClosedRange<Float>, group: String) throws -> Float? {
+        if let value = absolute[key]?.editNumber { return Float(value) }
+        guard let delta = offset[key]?.editNumber else { return nil }
+        let value = Float(Double(current) + delta)
+        guard range.contains(value) else {
+            let minimum = Double(range.lowerBound) - Double(current)
+            let maximum = Double(range.upperBound) - Double(current)
+            throw AgentFrameEditRefusal(code: .outOfRange, fields: [
+                "field": .string("arguments.\(group)_offset.\(key)"),
+                "minimum": .number(minimum), "maximum": .number(maximum),
+                "next": .string("Use an offset from \(minimum) to \(maximum) for this frame."),
+            ])
+        }
+        return value
+    }
+}
+
+private struct CurvePatch {
+    let points: [CurvePoint]?
+    let regions: AgentObject
+
+    init(_ fields: AgentObject, path: String) throws {
+        if case .array(let raw) = fields["points"] {
+            do {
+                let decoded = try raw.map { point in
+                    guard let fields = point.editObject, let input = fields["input"]?.editInteger,
+                          let output = fields["output"]?.editInteger else { throw AgentCode.invalidArguments }
+                    return try CurvePoint(input: input, output: output)
+                }
+                points = try ChannelCurve(points: decoded).points
+            } catch {
+                throw AgentFrameEditRefusal(code: .invalidArguments, fields: ["field": .string(path)])
+            }
+        } else { points = nil }
+        regions = fields["regions"]?.editObject ?? [:]
+    }
+
+    func applying(to channel: ChannelCurve) throws -> ChannelCurve {
+        var next = try points.map { try channel.setting(points: $0) } ?? channel
+        for region in CurveRegion.allCases {
+            if let value = regions[region.rawValue]?.editNumber { next = try next.setting(region, to: Float(value)) }
+        }
+        return next
+    }
+}
+
+private struct LensPatch {
+    let distortion: AgentObject
+    let defringe: AgentObject
+    let vignetting: AgentObject
+    let purple: ClosedRange<Float>?
+    let green: ClosedRange<Float>?
+
+    init(_ fields: AgentObject) throws {
+        distortion = fields["distortion"]?.editObject ?? [:]
+        defringe = fields["defringe"]?.editObject ?? [:]
+        vignetting = fields["vignetting"]?.editObject ?? [:]
+        purple = try Self.hue("purple_hue", in: defringe)
+        green = try Self.hue("green_hue", in: defringe)
+    }
+
+    var isEmpty: Bool { distortion.isEmpty && defringe.isEmpty && vignetting.isEmpty }
+
+    func applying(to lens: LensSettings) throws -> LensSettings {
+        let on: Bool
+        if case .bool(let value) = distortion["on"] { on = value } else { on = lens.distortion.isOn }
+        return LensSettings(
+            distortion: try .init(isOn: on, amount: distortion["amount"]?.editNumber.map(Float.init) ?? lens.distortion.amount),
+            defringe: try .init(purpleAmount: defringe["purple_amount"]?.editNumber.map(Float.init) ?? lens.defringe.purpleAmount,
+                                purpleHue: purple ?? lens.defringe.purpleHue,
+                                greenAmount: defringe["green_amount"]?.editNumber.map(Float.init) ?? lens.defringe.greenAmount,
+                                greenHue: green ?? lens.defringe.greenHue),
+            vignetting: try .init(amount: vignetting["amount"]?.editNumber.map(Float.init) ?? lens.vignetting.amount,
+                                 midpoint: vignetting["midpoint"]?.editNumber.map(Float.init) ?? lens.vignetting.midpoint))
+    }
+
+    private static func hue(_ key: String, in defringe: AgentObject) throws -> ClosedRange<Float>? {
+        guard let pair = defringe[key]?.editObject, let low = pair["low"]?.editNumber, let high = pair["high"]?.editNumber else { return nil }
+        let minimum = LensSettings.Defringe.minimumHueWidth
+        guard high - low >= Double(minimum), Float(high) - Float(low) >= minimum else {
+            throw AgentFrameEditRefusal(code: .outOfRange, fields: ["field": .string("arguments.lens.defringe.\(key)"),
+                "minimum": .number(Double(minimum)), "maximum": .integer(100)])
+        }
+        return Float(low)...Float(high)
+    }
+}
+
+private extension AgentValue {
+    var editObject: AgentObject? {
+        if case .object(let fields) = self { return fields }
+        return nil
+    }
+
+    var editNumber: Double? {
+        switch self {
+        case .integer(let value): Double(value)
+        case .number(let value): value
+        default: nil
+        }
+    }
+
+    var editInteger: Int? { editNumber.flatMap(Int.init(exactly:)) }
+
+    func editOptional<Raw, Value>(_ make: (Raw) -> Value?) throws -> Value? {
+        if self == .null { return nil }
+        let raw: Raw?
+        switch self {
+        case .string(let value): raw = value as? Raw
+        default: raw = editInteger as? Raw
+        }
+        guard let raw, let value = make(raw) else { throw AgentCode.invalidArguments }
+        return value
     }
 }
