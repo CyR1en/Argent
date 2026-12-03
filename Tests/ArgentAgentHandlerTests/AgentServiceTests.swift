@@ -3,6 +3,7 @@ import ArgentAgent
 import ArgentRoll
 import ArgentTestSupport
 import Foundation
+import Synchronization
 import Testing
 
 @MainActor
@@ -382,6 +383,59 @@ struct AgentServiceTests {
     }
 
     #if DEBUG
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func stoppingClosesABlockedWriterWithinTheQuitDeadline(alreadyEnding: Bool) async throws {
+        let fixture = try AgentFixtureRoll.make()
+        defer { try? fixture.remove() }
+        let container = try agentTestContainer()
+        defer { try? FileManager.default.removeItem(at: container) }
+        let model = agentFixtureModel(fixture)
+        let service = AgentService(container: container)
+        service.start(for: model)
+        try service.setEnabled(true)
+
+        let accepted = AsyncStream<ChannelConnection>.makeStream()
+        let released = AsyncStream<Void>.makeStream()
+        defer {
+            accepted.continuation.finish()
+            released.continuation.finish()
+        }
+        service.debugAfterPeerReady = { _, _, channel in
+            accepted.continuation.yield(channel)
+        }
+        let client = try ChannelSocket.connect(to: ChannelSocket.path(in: container))
+        defer { client.close() }
+        try await ChannelBootstrap.client(on: client, hostName: "quit backpressure fixture")
+        var channels = accepted.stream.makeAsyncIterator()
+        let server = try #require(await channels.next())
+
+        let completed = Mutex(false)
+        let picture = Data(repeating: 0x51, count: ChannelFraming.maxPictureBytes)
+        let packet = ChannelPacket(replyTo: UUID(),
+                                   result: AgentToolResult(pictures: [picture, picture, picture]))
+        let write = Task {
+            defer { completed.withLock { $0 = true } }
+            try await server.send(packet) {
+                released.continuation.yield(())
+                return true
+            }
+        }
+        var release = released.stream.makeAsyncIterator()
+        try #require(await release.next() != nil)
+        try await Task.sleep(for: .milliseconds(100))
+        try #require(!completed.withLock { $0 })
+        if alreadyEnding { try service.setEnabled(false) }
+
+        let started = ContinuousClock.now
+        await service.stop()
+        let elapsed = started.duration(to: .now)
+        #expect(elapsed < .milliseconds(1500))
+        await #expect(throws: ChannelSocketError.self) { try await write.value }
+        // The client drains the bytes already in its socket and sees EOF inside the unfinished frame.
+        await #expect(throws: ChannelFramingError.truncated) { try await client.receive() }
+        #expect(try await client.receive() == nil)
+    }
+
     @Test(.timeLimit(.minutes(1)))
     func theDeadlineClosesAPeerWhenTheTerminalWriterCannotProceed() async throws {
         let fixture = try AgentFixtureRoll.make()
@@ -403,10 +457,12 @@ struct AgentServiceTests {
         try await ChannelBootstrap.client(on: client, hostName: "fixture blocked writer")
         try await client.send(.call(AgentCall(tool: "status")))
         try #require(try await client.receive() != nil)
+        let started = ContinuousClock.now
         try service.setEnabled(false)
-        // Keep the peer from reading until the service has closed it and drained its tasks.
-        await service.stop()
+        // The ordinary ending still has its full deadline outside quit.
         #expect(try await client.receive() == nil)
+        #expect(started.duration(to: .now) >= .seconds(4))
+        await service.stop()
         #expect(service.state.connections.isEmpty)
     }
 
@@ -429,7 +485,7 @@ struct AgentServiceTests {
             resumeReader.continuation.finish()
             resumeSender.continuation.finish()
         }
-        service.debugAfterPeerReady = { id, reader in
+        service.debugAfterPeerReady = { id, reader, _ in
             ready.continuation.yield((id, reader))
             for await _ in resumeReader.stream {}
         }
