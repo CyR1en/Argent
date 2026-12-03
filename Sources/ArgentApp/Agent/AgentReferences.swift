@@ -58,11 +58,18 @@ final class AgentReferences {
         let own: FrameControls
         let look: AgentLook
         let changeCount: UInt64
+        let rollLookChangeCount: UInt64
     }
 
     private struct FrameVersion: Encodable {
         let inputs: FrameInputs
         let nonce = UUID()
+    }
+
+    private struct RollInputs: Encodable, Equatable {
+        let look: AgentLook
+        let changeCount: UInt64
+        let stockVersion: Int
     }
 
     private struct Opening {
@@ -75,7 +82,7 @@ final class AgentReferences {
         var stockVersion: Int?
         var stockRevisions: [Int: String] = [:]
         var frameRevisions: [URL: CachedRevision<FrameInputs>] = [:]
-        var rollRevision: CachedRevision<AgentLook>?
+        var rollRevision: CachedRevision<RollInputs>?
 
         init(roll: Roll, generation: UUID) {
             self.generation = generation
@@ -165,7 +172,8 @@ final class AgentReferences {
                              halation: model.halation(for: frame))
         let inputs = FrameInputs(sha256: verified.sha256, source: verified.source,
                                  edit: Self.committedEdit(for: frame, in: model), own: own, look: look,
-                                 changeCount: model.agentEdits.changeCount(for: frame.url))
+                                 changeCount: model.agentEdits.changeCount(for: frame.url),
+                                 rollLookChangeCount: model.rollLookChangeCount)
         if let cached = opening?.frameRevisions[frame.url], cached.inputs == inputs { return cached.digest }
         let digest = Self.digest(FrameVersion(inputs: inputs))
         opening?.frameRevisions[frame.url] = CachedRevision(inputs: inputs, digest: digest)
@@ -177,9 +185,10 @@ final class AgentReferences {
         let look = AgentLook(stockID: model.missingRollStockID ?? stock?.id, renderedStockID: stock?.id,
                              stockRevision: stockRevision(stock, at: model.stockIndex, in: model),
                              controls: model.controls, grain: model.output.grain, halation: model.output.halation)
-        if let cached = opening?.rollRevision, cached.inputs == look { return (look, cached.digest) }
-        let digest = Self.digest(look)
-        opening?.rollRevision = CachedRevision(inputs: look, digest: digest)
+        let inputs = RollInputs(look: look, changeCount: model.rollLookChangeCount, stockVersion: model.stockVersion)
+        if let cached = opening?.rollRevision, cached.inputs == inputs { return (look, cached.digest) }
+        let digest = Self.digest(inputs)
+        opening?.rollRevision = CachedRevision(inputs: inputs, digest: digest)
         return (look, digest)
     }
 

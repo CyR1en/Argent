@@ -47,12 +47,19 @@ struct AgentChange: Identifiable {
         let after: String
     }
 
+    struct RollLookChange {
+        let folder: URL
+        let before: RollLook
+        let revisions: Revisions
+    }
+
     let id: UUID
     let connectionID: UUID
     let openingID: UUID
     let title: String
     let frames: [URL]
     var revisions: [URL: Revisions] = [:]
+    var rollLook: RollLookChange? = nil
 }
 
 typealias AgentReplyRelease = @MainActor @Sendable () -> AgentCode?
