@@ -63,7 +63,8 @@ struct AgentPasteResetTests {
         let frames = Array(fixture.frames.prefix(6))
         let preset = UserPreset(name: "Fixture preset", includedParts: [.light, .curves],
                                 adjustments: try ManualAdjustments(exposureEV: 0.5))
-        fixture.model.lookPresets = [preset]
+        try fixture.model.presetStore.save(preset)
+        fixture.model.reloadLookPresets()
         _ = try await fixture.adjust(frames.map(fixture.pasteResetReference), [
             "presence": .object(["clarity": .integer(22)]),
             "curves": .object(["tone": .object(["regions": .object(["darks": .integer(12)])])]),
@@ -171,10 +172,11 @@ struct AgentPasteResetTests {
         func installStock(midGray: Float) {
             let updated = Stock(id: "pin-test", displayName: "Pin Test", status: "synthetic", boxSpeed: 200,
                                 densityRange: 2.5, negative: LUT3D.identity(size: 2, encoding: LogEncoding(midGray: midGray)),
-                                print: LUT3D.identity(size: 2), origin: .userImported)
+                                print: LUT3D.identity(size: 2), origin: .userImported, hasSpec: true)
             let stocks = base + [updated]
             model.films?.reloadStocks(stocks)
             model.stockDigests = stocks.map(\.digest)
+            model.stockVersion += 1
         }
         installStock(midGray: 0.18)
         model.setStock(stock, for: target)
@@ -183,6 +185,7 @@ struct AgentPasteResetTests {
         try #require(edit.baseline.stockID == model.installedStocks[stock].id)
         model.setStock(nil, for: target)
         installStock(midGray: 0.2)
+        try #require(model.stockDigests[stock] != edit.baseline.stockDigest)
         model.setStock(stock, for: source)
         try #require(model.adjustmentIssue(for: target) == nil)
         let before = try fixture.pasteResetReference(target)
