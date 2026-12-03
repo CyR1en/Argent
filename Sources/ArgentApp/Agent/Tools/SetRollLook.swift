@@ -21,7 +21,7 @@ extension AgentToolHandler {
                 let (look, lookRevision) = context.state.references.rollLook(in: model)
                 guard let revision = lookRevision else { throw AgentCode.internalError }
                 var fields = request.result(look, revision: revision, monochrome: model.currentStock?.monochrome != nil)
-                if save != .unchanged {
+                if model.rollLook != before {
                     let id = UUID()
                     fields["outcome"] = .string("applied")
                     fields["step_id"] = .string(id.uuidString)
@@ -46,16 +46,19 @@ private struct RollLookRefusal: Error {
     let code: AgentCode
     let field: String
     let range: ClosedRange<Int64>?
+    let next: String?
 
-    init(_ code: AgentCode, field: String, range: ClosedRange<Int64>? = nil) {
+    init(_ code: AgentCode, field: String, range: ClosedRange<Int64>? = nil, next: String? = nil) {
         self.code = code
         self.field = field
         self.range = range
+        self.next = next
     }
 
     var result: AgentToolResult {
         var fields = AgentResultBuilder.error(code).fields
         fields["field"] = .string(field)
+        if let next { fields["next"] = .string(next) }
         if let range {
             fields["minimum"] = .integer(range.lowerBound)
             fields["maximum"] = .integer(range.upperBound)
@@ -181,9 +184,12 @@ private struct RollLookRequest {
     func write(in transaction: AgentEditTransaction, folder: URL, current: RollControls,
                actionName: String) throws -> RollLookResult {
         guard transaction.idleUndoManager != nil else { throw AgentCode.appBusy }
+        let model = transaction.context.model
+        let planned = controls(applyingTo: current)
+        try checkStockChange(in: model, controls: planned)
         do {
-            let result = try transaction.context.model.setRollLook(for: folder, stockID: stock?.id,
-                controls: controls(applyingTo: current), actionName: actionName, selecting: [])
+            let result = try model.setRollLook(for: folder, stockID: stock?.id,
+                controls: planned, actionName: actionName, selecting: [])
             guard result != .pendingRestore else { throw AgentCode.internalError }
             return result
         } catch RollLookError.rollChanged {
@@ -192,6 +198,29 @@ private struct RollLookRequest {
             throw RollLookRefusal(.stockMissing, field: "stock")
         } catch {
             throw AgentCode.internalError
+        }
+    }
+
+    @MainActor
+    private func checkStockChange(in model: RollModel, controls: RollControls) throws {
+        guard let id = stock?.id, id != model.currentStock?.id, let roll = model.roll else { return }
+        let installed = model.installedStocks
+        guard let index = installed.firstIndex(where: { $0.id == id }), let digest = model.stockDigests[safe: index]
+        else { throw AgentCode.internalError }
+        let target = installed[index]
+        let installedIDs = Set(installed.map(\.id))
+        for frame in roll.frames {
+            guard let edit = model.manualEdits[frame.url] else { continue }
+            let own = model.frameControls(frame)
+            if let ownStock = own.stock, installedIDs.contains(ownStock) { continue }
+            do {
+                _ = try DevelopmentResolver.resolve(stock: target, stockDigest: digest,
+                    controls: own.applied(to: controls), aim: edit.baseline.aim, manual: edit,
+                    grain: (own.grain ?? model.output.grain).amount, grainSeed: frame.grainSeed)
+            } catch {
+                throw RollLookRefusal(.notReady, field: "stock",
+                    next: "Update Automatic Baseline for the affected frame, then retry the stock change.")
+            }
         }
     }
 

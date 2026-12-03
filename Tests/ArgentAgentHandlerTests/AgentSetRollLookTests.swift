@@ -194,15 +194,7 @@ struct AgentSetRollLookTests {
     @Test func aPristineRollKeepsItsLookAfterReopen() async throws {
         let fixture = try await RollLookFixture.open()
         defer { fixture.remove() }
-        let id = "fixture-alternate"
-        let destination = fixture.files.stocks.appendingPathComponent(id)
-        try FileManager.default.copyItem(at: fixture.files.stocks.appendingPathComponent("toy"), to: destination)
-        let manifest = destination.appendingPathComponent(Stock.manifestName)
-        var stock = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: manifest)) as? [String: Any])
-        stock["id"] = id
-        stock["displayName"] = "Fixture Alternate"
-        try JSONSerialization.data(withJSONObject: stock).write(to: manifest)
-        fixture.model.reloadUserStocks()
+        let id = try fixture.installAlternateStock()
         let result = try await fixture.call([
             "stock": fixture.stock(id), "rated_at_stops": .integer(-2), "lab_balance": .string("warm"),
         ])
@@ -230,6 +222,116 @@ struct AgentSetRollLookTests {
         #expect(fixture.model.controls.labBalance == .neutral)
         let wire = String(decoding: try JSONEncoder().encode(result.fields), as: UTF8.self)
         #expect(!wire.contains(fixture.files.root.path))
+    }
+
+    @Test(arguments: ["stock", "rated_at_stops", "lab_balance"])
+    func retryingTheSameLookSaveLeavesOneStep(_ field: String) async throws {
+        let fixture = try await RollLookFixture.open()
+        defer { fixture.remove() }
+        let model = fixture.model
+        let value: AgentValue
+        switch field {
+        case "stock": value = try fixture.stock(fixture.installAlternateStock())
+        case "rated_at_stops": value = .integer(1)
+        default: value = .string("neutral")
+        }
+        let request = [field: value]
+        let before = model.rollLook
+        let beforeRevision = try fixture.revision()
+
+        model.isRestoringManual = true
+        let duringRestore = try await fixture.call(request)
+        model.isRestoringManual = false
+        #expect(duringRestore.code == .notReady)
+        #expect(model.rollLook == before)
+        #expect(try fixture.revision() == beforeRevision)
+        #expect(fixture.state.changes.isEmpty && !fixture.undo.canUndo)
+
+        let blocked = fixture.files.library.appendingPathComponent("Roll Looks")
+        try FileManager.default.createDirectory(at: fixture.files.library, withIntermediateDirectories: true)
+        try Data().write(to: blocked)
+        let applied = try await fixture.call(request)
+        #expect(applied.fields["outcome"] == .string("applied"))
+        #expect(applied.fields["save"] == .string("save_failed"))
+        let step = try #require(applied.fields["step_id"])
+        let revision = try fixture.revision()
+        let changed = model.rollLook
+        #expect(changed != before && revision != beforeRevision)
+        #expect(fixture.undo.undoCount == 1)
+
+        try FileManager.default.removeItem(at: blocked)
+        let retry = try await fixture.call(request, revision: revision)
+        #expect(retry.fields["outcome"] == .string("unchanged"))
+        #expect(retry.fields["step_id"] == nil)
+        #expect(fixture.state.changes.map { AgentValue.string($0.id.uuidString) } == [step])
+        #expect(fixture.undo.undoCount == 1)
+        #expect(try fixture.revision() == revision)
+        let receipt = SavedRollLook.file(for: fixture.files.roll, library: fixture.files.library)
+        #expect(SavedRollLook.read(from: receipt)?.look == changed)
+
+        let unchanged = try await fixture.call(request, revision: revision)
+        #expect(unchanged.fields["outcome"] == .string("unchanged"))
+        #expect(unchanged.fields["step_id"] == nil && unchanged.fields["save"] == nil)
+        #expect(fixture.undo.undoCount == 1)
+
+        fixture.undo.undo()
+        #expect(model.rollLook == before && !fixture.undo.canUndo)
+    }
+
+    @Test func stockSwitchRefusesAFollowingFramesStaleAutomaticBaseline() async throws {
+        let fixture = try await RollLookFixture.open(settledSources: true)
+        defer { fixture.remove() }
+        let model = fixture.model
+        let frames = try #require(model.roll?.frames)
+        let follower = try #require(frames.first)
+        let stock = try #require(model.currentStock)
+        let digest = model.stockDigests[model.stockIndex]
+        let controls = model.controls
+        let alternate = try fixture.installAlternateStock()
+        try model.setRollLook(for: fixture.files.roll, stockID: alternate)
+
+        var negative = LUT3D.identity(size: 2)
+        negative.values[0] = 0.125
+        try negative.binaryData().write(to: fixture.files.stocks.appendingPathComponent("toy/negative.lut3d"))
+        model.reloadUserStocks()
+        let target = try #require(model.installedStocks.firstIndex { $0.id == stock.id })
+        try #require(model.stockDigests[target] != digest)
+        let sha = try SourceDigests.shared.digest(of: follower.url).sha256
+        let aim = PrintAim()
+        let baseline = AutomaticBaseline(sourceSHA256: sha, stockID: stock.id, stockDigest: digest,
+            controls: controls, aim: aim, analysisVersion: ExposureAnalysis.currentVersion,
+            baseRender: Recipe.Render(settings: controls.settings(for: stock, aim: aim), grain: .off))
+        model.manualEdits[follower.url] = ManualEdit(adjustments: try ManualAdjustments(exposureEV: 1),
+            baseline: baseline)
+        fixture.undo.removeAllActions()
+
+        let look = model.rollLook
+        let revision = try fixture.revision()
+        let references = try frames.map(fixture.reference)
+        let edits = model.manualEdits
+        let frameControls = frames.map(model.frameControls)
+        #expect(model.frameControls(follower).stock == nil)
+        try #require(model.adjustmentIssue(for: follower) == nil)
+
+        let result = try await fixture.call(["stock": fixture.stock(stock.id)])
+        let issue = model.adjustmentIssue(for: follower)
+        print("Agent stock switch: \(result.code?.rawValue ?? "applied"); frame issue: \(issue ?? "none")")
+        #expect(result.code == .notReady)
+        #expect(result.fields["field"] == .string("stock"))
+        #expect(result.fields["next"] == .string("Update Automatic Baseline for the affected frame, then retry the stock change."))
+        #expect(model.rollLook == look)
+        #expect(try fixture.revision() == revision)
+        #expect(try frames.map(fixture.reference) == references)
+        #expect(model.manualEdits == edits && frames.map(model.frameControls) == frameControls)
+        #expect(fixture.state.changes.isEmpty && !fixture.undo.canUndo)
+
+        if model.rollLook != look { fixture.undo.undo() }
+        try #require(model.shownFrame == nil)
+        model.selectStock(target)
+        let nativeIssue = model.adjustmentIssue(for: follower)
+        print("Native stock switch frame issue: \(nativeIssue ?? "none")")
+        #expect(model.rollLook.stockID == stock.id)
+        #expect(nativeIssue == DevelopmentResolver.Failure.stockChanged(stock.displayName).errorDescription)
     }
 
     @Test func restorationAndGesturesBlockTheCommit() async throws {
@@ -292,6 +394,19 @@ private struct RollLookFixture {
     }
 
     func remove() { try? files.remove() }
+
+    func installAlternateStock() throws -> String {
+        let id = "fixture-alternate"
+        let destination = files.stocks.appendingPathComponent(id)
+        try FileManager.default.copyItem(at: files.stocks.appendingPathComponent("toy"), to: destination)
+        let manifest = destination.appendingPathComponent(Stock.manifestName)
+        var stock = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: manifest)) as? [String: Any])
+        stock["id"] = id
+        stock["displayName"] = "Fixture Alternate"
+        try JSONSerialization.data(withJSONObject: stock).write(to: manifest)
+        model.reloadUserStocks()
+        return id
+    }
 
     func stock(_ id: String) throws -> AgentValue {
         let index = try #require(model.installedStocks.firstIndex { $0.id == id })
