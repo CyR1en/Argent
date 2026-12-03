@@ -167,17 +167,6 @@ private struct AgentPasteRequest {
             guard case .success(let pasted) = model.pasted(
                 clipboard, carried: carried, masks: masks, autoAims: aims ?? [:], isWholePaste: isWholePaste, on: frame
             ) else { throw AgentCode.notReady }
-            if let edit = pasted.edit, pasted.own != model.frameControls(frame) {
-                let index = model.stockIndex(own: pasted.own)
-                guard let stock = model.installedStocks[safe: index], let digest = model.stockDigests[safe: index]
-                else { throw AgentCode.stockMissing }
-                let grain = pasted.own.grain ?? model.output.grain
-                do {
-                    _ = try DevelopmentResolver.resolve(stock: stock, stockDigest: digest,
-                        controls: pasted.own.applied(to: model.controls), aim: edit.baseline.aim,
-                        manual: edit, grain: grain.amount, grainSeed: frame.grainSeed)
-                } catch { throw AgentCode.notReady }
-            }
             if copiesMasks, let reference = context.state.references.reference(for: frame, in: model),
                let edit = pasted.edit {
                 pendingByFrame[reference.frameID] = edit.adjustments.masks.masks
