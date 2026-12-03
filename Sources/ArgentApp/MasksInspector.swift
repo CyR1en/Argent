@@ -174,15 +174,18 @@ private struct MaskList: View, Equatable {
         let editor = model.maskEditor
         let heights = statuses.map(MaskRow.height(for:)) + (pending == nil ? [] : [MaskRow.height])
         let hasKeyboard = listFocused && !focusedByPointer
+        let rows = zip(masks, zip(names, statuses)).map { mask, presentation in
+            (mask: mask, name: presentation.0, status: presentation.1)
+        }
         ScrollViewReader { reader in
             ScrollView(.vertical) {
                 VStack(spacing: MasksInspector.rowSpacing) {
                     // What each row shows, given as values, so a write of one mask's slider runs only that mask's row (T9).
-                    ForEach(Array(masks.enumerated()), id: \.element.id) { index, mask in
-                        MaskRow(frame: frame, mask: mask, name: names[index], canAdjust: canAdjust, canDuplicate: canDuplicate,
-                                status: statuses[index], listHasKeyboard: hasKeyboard, onMenu: takeKeyboardFromPointer)
+                    ForEach(rows, id: \.mask.id) { row in
+                        MaskRow(frame: frame, mask: row.mask, name: row.name, canAdjust: canAdjust, canDuplicate: canDuplicate,
+                                status: row.status, listHasKeyboard: hasKeyboard, onMenu: takeKeyboardFromPointer)
                             .equatable()
-                            .id(mask.id)
+                            .id(row.mask.id)
                             .simultaneousGesture(TapGesture().onEnded(takeKeyboardFromPointer))
                     }
                     if let pending { MaskBrushPendingRow(kind: pending).id("pending brush") }
@@ -265,8 +268,8 @@ private struct MaskPanel: View, Equatable {
             MaskPanelHeading(frame: frame, name: name, invert: mask.components[component].invert, canAdjust: canAdjust)
                 .equatable()
             VStack(spacing: Graphite.Metric.xs) {
-                ForEach(mask.components.indices, id: \.self) { index in
-                    MaskComponentRow(frame: frame, maskID: mask.id, component: mask.components[index], index: index, canAdjust: canAdjust)
+                ForEach(Array(mask.components.enumerated()), id: \.offset) { index, component in
+                    MaskComponentRow(frame: frame, maskID: mask.id, component: component, index: index, canAdjust: canAdjust)
                         .equatable()
                 }
                 if let pending = model.brushPendingRow(on: frame), case .component = pending { MaskBrushPendingRow(kind: pending) }
@@ -507,8 +510,8 @@ private struct MaskShapeRows: View, Equatable {
             InspectorGroup(title: MaskShapeField.heading(of: shape), summary: summary(of: fields, in: shape), isOpen: isOpen,
                            toggle: { model.maskEditor.toggle(.shape) }) {
                 VStack(alignment: .leading, spacing: AdjustRowMetric.rowSpacing) {
-                    ForEach(fields.indices, id: \.self) { order in
-                        row(fields[order], order: order, shape: shape)
+                    ForEach(Array(fields.enumerated()), id: \.offset) { order, field in
+                        row(field, order: order, shape: shape)
                     }
                 }
             }

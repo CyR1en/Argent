@@ -937,8 +937,7 @@ struct GraphiteSegmented<Value: Hashable>: View {
         // Where the thumb is: on the choice, or during a scrub on the segment under the pointer.
         let thumbed = scrubbed ?? selected
         HStack(spacing: 2) {
-            ForEach(segments.indices, id: \.self) { index in
-                let segment = segments[index]
+            ForEach(Array(segments.enumerated()), id: \.offset) { index, segment in
                 // Until its place is known a chosen segment draws the thumb itself, so the control never shows without one.
                 SegmentButton(title: segment.title, badge: segment.badge, symbol: segment.symbol, showsTitleWithSymbol: segment.showsTitleWithSymbol, isSelected: index == thumbed, drawsThumb: frames[index] == nil,
                               height: height, fillsWidth: fillsWidth) { choose(segment) }

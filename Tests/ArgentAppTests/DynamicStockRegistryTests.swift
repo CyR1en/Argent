@@ -460,6 +460,8 @@ import Testing
             #expect(model.stockNames.count == initialCount + 1)
             #expect(model.stockVersion == initialVersion + 1)
             let amberIndex = try #require(model.films?.stocks.firstIndex(where: { $0.id == "user-amber" }))
+            let amberItem = try #require(model.installedStocks.first { $0.id == "user-amber" })
+            #expect(model.installedStockIndex(for: amberItem.id) == amberIndex)
             model.selectStock(amberIndex)
             #expect(model.currentStock?.id == "user-amber")
             #expect(StockCharacter.line(for: model.currentStock) == "warm amber tones")
@@ -471,6 +473,7 @@ import Testing
             model.developPhase = .done
             model.reloadUserStocks()
             #expect(model.stockIndex == amberIndex + 1)
+            #expect(model.installedStockIndex(for: amberItem.id) == amberIndex + 1)
             #expect(model.currentStock?.id == "user-amber")
             #expect(model.developPhase == .done)
 
@@ -495,12 +498,15 @@ import Testing
             #expect(model.missingRollStockName == "Amber 800")
             #expect(model.missingRollStockReason != nil)
             #expect(model.missingStockNotice != nil)
+            #expect(model.installedStockIndex(for: amberItem.id) == nil)
+            #expect(amberItem.displayName == "Amber 400")
 
             // Reinstalling the deleted stock restores it automatically and clears the warning.
             try store.save(v2, specData: Data("{}".utf8))
             model.reloadUserStocks()
 
             #expect(model.currentStock?.id == "user-amber")
+            #expect(model.installedStockIndex(for: amberItem.id) == model.stockIndex)
             #expect(model.missingRollStockID == nil)
             #expect(model.missingStockNotice == nil)
         }
