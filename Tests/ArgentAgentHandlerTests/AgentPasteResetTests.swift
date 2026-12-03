@@ -161,6 +161,40 @@ struct AgentPasteResetTests {
         #expect(fixture.model.manualEdits[whole.url]?.baseline.controls.ratedAt == .oneStopOver)
     }
 
+    @Test func pasteOnlyRefusesToReturnAPinToItsUpdatedStock() async throws {
+        let fixture = try await BatchEditFixture.openForPasteReset()
+        defer { fixture.remove() }
+        let model = fixture.model
+        let source = fixture.frames[0], target = fixture.frames[1]
+        let base = model.installedStocks
+        let stock = base.count
+        func installStock(midGray: Float) {
+            let updated = Stock(id: "pin-test", displayName: "Pin Test", status: "synthetic", boxSpeed: 200,
+                                densityRange: 2.5, negative: LUT3D.identity(size: 2, encoding: LogEncoding(midGray: midGray)),
+                                print: LUT3D.identity(size: 2), origin: .userImported)
+            let stocks = base + [updated]
+            model.films?.reloadStocks(stocks)
+            model.stockDigests = stocks.map(\.digest)
+        }
+        installStock(midGray: 0.18)
+        model.setStock(stock, for: target)
+        _ = try await fixture.adjust([fixture.pasteResetReference(target)], ["light": .object(["exposure": .number(0.25)])])
+        let edit = try #require(model.manualEdits[target.url])
+        try #require(edit.baseline.stockID == model.installedStocks[stock].id)
+        model.setStock(nil, for: target)
+        installStock(midGray: 0.2)
+        model.setStock(stock, for: source)
+        try #require(model.adjustmentIssue(for: target) == nil)
+        let before = try fixture.pasteResetReference(target)
+        let own = model.frameControls(target)
+        fixture.manager.removeAllActions()
+        let result = try await fixture.paste(self.source(source, in: fixture), to: [target], only: ["film"])
+        #expect(try fixture.pasteResetOutcomes(result, "paste_adjustments").first?["code"] == .string("not_ready"))
+        #expect(model.manualEdits[target.url] == edit && model.frameControls(target) == own)
+        #expect(try fixture.pasteResetReference(target) == before)
+        #expect(!fixture.manager.canUndo)
+    }
+
     @Test func undoOfAnOriginalPasteResumesTheHeldSliderOnAuto() async throws {
         let fixture = try await BatchEditFixture.openForPasteReset()
         defer { fixture.remove() }

@@ -17,6 +17,7 @@ required = {
     "cancellingPasteDuringPreparationLeavesTheTargetUntouched",
     "currentAutoDiscardsTheUnrenderablePinThatOtherBatchEditsRefuse",
     "pasteOnlyAllSevenPartsKeepsTheMatchingPin",
+    "pasteOnlyRefusesToReturnAPinToItsUpdatedStock",
     "presetOnlyUsesTheStocksItsChosenPartsNeed",
     "undoOfAnOriginalPasteResumesTheHeldSliderOnAuto",
     "pasteAllClearsAbsentPartsAndOnlyLeavesThem",
