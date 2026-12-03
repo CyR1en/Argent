@@ -64,6 +64,10 @@ enum AgentResultBuilder {
             if code == .notReady, result.fields["reason"] == .string("raw_settling") {
                 fields["reason"] = .string("raw_settling")
             }
+            if code == .notReady, result.fields["reason"] == .string("baseline_outdated") {
+                fields["reason"] = .string("baseline_outdated")
+                fields["next"] = .string("Ask the person to choose Update Automatic Baseline for the frame in Argent, then read it again.")
+            }
             return AgentToolResult(fields: fields, code: code)
         }
         do throws(ProjectionFailure) {
