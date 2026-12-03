@@ -179,6 +179,7 @@ final class AgentUndoHistory {
         weak var previous: Step?
         let sources: [URL: SourceStamp]
         var consumed = false
+        var rebindDeferredCompletion: (@MainActor (Step, RollModel, AgentState) -> Void)?
 
         init(change: AgentChange, values: Plan, previous: Step?) {
             self.change = change
@@ -191,6 +192,7 @@ final class AgentUndoHistory {
     private static let key = UndoManager.UserInfoKey("camera.argent.agent-edit")
     private var observers: [NSObjectProtocol] = []
     private weak var watchedManager: UndoManager?
+    private weak var redoStep: Step?
     private var redoBefore: [URL: String] = [:]
     private var redoLookBefore: String?
 
@@ -224,10 +226,20 @@ final class AgentUndoHistory {
         return step
     }
 
-    static func deferredCompletion(for frame: Frame, step: Step, in context: AgentToolContext) -> DeferredFrameCompletion? {
-        let url = frame.url, opening = context.openingID
+    static func registerDeferredCompletion(for frame: Frame, step: Step, in context: AgentToolContext,
+                                           install: @escaping @MainActor (RollModel, @escaping DeferredFrameCompletion) -> Void) {
+        step.rebindDeferredCompletion = { step, model, state in
+            if let complete = Self.deferredCompletion(for: frame, step: step, in: model, state: state) {
+                install(model, complete)
+            }
+        }
+        step.rebindDeferredCompletion?(step, context.model, context.state)
+    }
+
+    private static func deferredCompletion(for frame: Frame, step: Step, in model: RollModel,
+                                           state: AgentState) -> DeferredFrameCompletion? {
+        let url = frame.url, opening = step.change.openingID
         guard let revisions = step.change.revisions[url] else { return nil }
-        let model = context.model, state = context.state
         var used = false
         return { [weak step, weak model, weak state] write in
             guard !used else { return }
@@ -280,6 +292,7 @@ final class AgentUndoHistory {
     }
 
     private func prepareRedo(in model: RollModel, state: AgentState) {
+        redoStep = nil
         redoBefore.removeAll()
         redoLookBefore = nil
         guard let step = model.manualUndoManager?.redoActionUserInfoValue(forKey: Self.key) as? Step,
@@ -287,16 +300,18 @@ final class AgentUndoHistory {
               step.values.before.matches(model),
               step.sources.count == step.values.before.revisionFrames.count,
               step.sources.allSatisfy({ SourceStamp.of($0.key) == $0.value }) else { return }
+        redoStep = step
         redoBefore = Self.revisions(of: step.values.before, in: model, state: state)
         if step.change.rollLook != nil { redoLookBefore = state.references.rollLook(in: model).revision }
     }
 
     private func finishRedo(in model: RollModel, state: AgentState) {
         defer {
+            redoStep = nil
             redoBefore.removeAll()
             redoLookBefore = nil
         }
-        guard let step = Self.top(in: model), !redoBefore.isEmpty || redoLookBefore != nil,
+        guard let step = redoStep, Self.top(in: model) === step, !redoBefore.isEmpty || redoLookBefore != nil,
               step.values.after.matches(model),
               step.change.openingID == state.references.synchronize(with: model) else { return }
         let after = Self.revisions(of: step.values.after, in: model, state: state)
@@ -309,6 +324,7 @@ final class AgentUndoHistory {
         if let index = state.changes.lastIndex(where: { $0.id == step.change.id }) {
             state.changes[index] = step.change
         }
+        step.rebindDeferredCompletion?(step, model, state)
     }
 
     static func revisionPairs(before: [URL: String], after: [URL: String]) -> [URL: AgentChange.Revisions] {

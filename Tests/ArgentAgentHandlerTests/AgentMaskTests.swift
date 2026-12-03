@@ -475,6 +475,137 @@ struct AgentMaskTests {
         try await fixture.model.flushManualSaves()
     }
 
+    @Test func restartedSkyFillAfterNativeRedoKeepsAgentUndoAvailable() async throws {
+        let fixture = try await MaskFixture.open()
+        let restarted = MaskFillStandIn()
+        defer { restarted.release(); fixture.remove() }
+        let (id, step) = try await fixture.redoPendingSky(using: restarted)
+        #expect(try await fixture.readState() == .string("pending"))
+        #expect((try? AgentUndoHistory.agentEditsPlan(in: fixture.model, state: fixture.state, stage: .three)) != nil)
+
+        let fill = try #require(fixture.fill(id))
+        restarted.release()
+        await fill.value
+        try #require(try await fixture.readState() == .string("ready"))
+        #expect((try? AgentUndoHistory.agentEditsPlan(in: fixture.model, state: fixture.state, stage: .three)) != nil)
+        let undone = try await fixture.call(.undo, ["step_id": step])
+        #expect(undone.code == nil)
+        #expect(undone.fields["outcome"] == .string("applied"))
+        #expect(fixture.model.masks(for: fixture.frame).isEmpty)
+        try await fixture.model.flushManualSaves()
+    }
+
+    @Test func retriedSkyFillKeepsAgentUndoAvailable() async throws {
+        let fixture = try await MaskFixture.open()
+        let retried = MaskFillStandIn()
+        let failed = MaskFillStandIn(state: "failed", next: retried)
+        fixture.use(failed)
+        defer { failed.release(); retried.release(); fixture.remove() }
+        _ = try await fixture.call(.status, [:])
+        let added = try await fixture.call(.addMask, ["kind": .string("sky")])
+        let id = try fixture.maskID(added), step = try #require(added.fields["step_id"])
+        try await fixture.waitUntil { failed.started }
+        let first = try #require(fixture.fill(id))
+        failed.release()
+        await first.value
+        try #require(try await fixture.readState() == .string("failed"))
+        #expect((try? AgentUndoHistory.agentEditsPlan(in: fixture.model, state: fixture.state, stage: .three)) != nil)
+
+        fixture.model.retrySelection(id, for: fixture.frame)
+        try await fixture.waitUntil { retried.started }
+        let fill = try #require(fixture.fill(id))
+        retried.release()
+        await fill.value
+        try #require(try await fixture.readState() == .string("ready"))
+        #expect((try? AgentUndoHistory.agentEditsPlan(in: fixture.model, state: fixture.state, stage: .three)) != nil)
+        let undone = try await fixture.call(.undo, ["step_id": step])
+        #expect(undone.code == nil)
+        #expect(undone.fields["outcome"] == .string("applied"))
+        #expect(fixture.model.masks(for: fixture.frame).isEmpty)
+        try await fixture.model.flushManualSaves()
+    }
+
+    @Test func restartedSkyFillAfterAHandEditLeavesAgentUndoStale() async throws {
+        let fixture = try await MaskFixture.open()
+        let restarted = MaskFillStandIn()
+        defer { restarted.release(); fixture.remove() }
+        let (id, step) = try await fixture.redoPendingSky(using: restarted)
+        let model = fixture.model, frame = fixture.frame
+        let redone = try #require(fixture.state.changes.last?.revisions[frame.url]?.after)
+        #expect(try fixture.reference().revision == redone)
+
+        let fill = try #require(fixture.fill(id))
+        fixture.manager.beginUndoGrouping()
+        model.beginManualGesture(for: frame)
+        _ = model.setManualAdjustments(try model.manualAdjustments(for: frame).setting(.exposure, to: -0.5), for: frame)
+        model.endManualGesture(for: frame)
+        fixture.manager.endUndoGrouping()
+        let handRevision = try #require(fixture.reference().revision)
+        #expect(handRevision != redone)
+        restarted.release()
+        await fill.value
+
+        #expect(try await fixture.readState() == .string("ready"))
+        #expect(try fixture.reference().revision != handRevision)
+        #expect(model.manualAdjustments(for: frame).exposureEV == -0.5)
+        #expect(fixture.state.changes.last?.revisions[frame.url]?.after == redone)
+        #expect(try await fixture.call(.undo, ["step_id": step]).code == .undoUnavailable)
+        try await model.flushManualSaves()
+    }
+
+    @Test func restartedSkyFillAfterAnAgentEditLeavesBothStepsStale() async throws {
+        let fixture = try await MaskFixture.open()
+        let restarted = MaskFillStandIn()
+        defer { restarted.release(); fixture.remove() }
+        let (id, step) = try await fixture.redoPendingSky(using: restarted)
+        let url = fixture.frame.url
+        let placement = try #require(fixture.state.changes.last?.revisions[url]?.after)
+        let fill = try #require(fixture.fill(id))
+        let adjusted = try await fixture.call(.adjustFrames, [
+            "references": .array([try fixture.reference().value]), "light": .object(["exposure": .number(-0.5)]),
+        ])
+        let adjustment = try #require(adjusted.fields["step_id"])
+        let beforeFill = try #require(fixture.state.changes.last?.revisions[url]?.after)
+        #expect(beforeFill != placement)
+        #expect(try fixture.reference().revision == beforeFill)
+
+        restarted.release()
+        await fill.value
+        #expect(try await fixture.readState() == .string("ready"))
+        #expect(try fixture.reference().revision != beforeFill)
+        #expect(fixture.state.changes.map { $0.revisions[url]?.after } == [placement, beforeFill])
+        for id in [step, adjustment] {
+            #expect(try await fixture.call(.undo, ["step_id": id]).code == .undoUnavailable)
+        }
+        try await checkNativeHistoryAfterACompletedFill(in: fixture)
+    }
+
+    @Test func nativeUndoWithoutRedoDropsTheLateSkyFillAndKeepsTheOldReceipt() async throws {
+        let fixture = try await MaskFixture.open()
+        let engine = MaskFillStandIn()
+        fixture.use(engine)
+        defer { engine.release(); fixture.remove() }
+        let added = try await fixture.call(.addMask, ["kind": .string("sky")])
+        let id = try fixture.maskID(added), step = try #require(added.fields["step_id"])
+        try await fixture.waitUntil { engine.started }
+        let fill = try #require(fixture.fill(id))
+        let url = fixture.frame.url
+        let pending = try #require(fixture.state.changes.last?.revisions[url]?.after)
+
+        fixture.manager.undo()
+        let undone = try #require(fixture.reference().revision)
+        engine.release()
+        await fill.value
+
+        #expect(fixture.model.masks(for: fixture.frame).isEmpty)
+        #expect(fixture.model.smartMasks.arrived[id] == nil)
+        #expect(try fixture.reference().revision == undone && undone != pending)
+        #expect(fixture.state.changes.last?.revisions[url]?.after == pending)
+        #expect(try await fixture.call(.undo, ["step_id": step]).code == .undoUnavailable)
+        try await fixture.model.flushManualSaves()
+        #expect(try fixture.savedRecipe().manual == nil)
+    }
+
     @Test func completedFillAfterAnAgentAdjustmentKeepsTheNativeHistory() async throws {
         let fixture = try await MaskFixture.open()
         let engine = MaskFillStandIn()
@@ -818,6 +949,25 @@ private final class MaskFixture {
         model.smartMasks.inference = MaskInference(engine: engine, turns: DecodeTurns())
     }
 
+    func redoPendingSky(using restarted: MaskFillStandIn) async throws -> (UUID, AgentValue) {
+        let initial = MaskFillStandIn(next: restarted)
+        use(initial)
+        defer { initial.release() }
+        _ = try await call(.status, [:])
+        let added = try await call(.addMask, ["kind": .string("sky")])
+        let id = try maskID(added), step = try #require(added.fields["step_id"])
+        try await waitUntil { initial.started }
+        let first = try #require(fill(id))
+
+        manager.undo()
+        try #require(model.masks(for: frame).isEmpty)
+        initial.release()
+        await first.value
+        manager.redo()
+        try await waitUntil { restarted.started }
+        return (id, step)
+    }
+
     func fill(_ id: UUID) -> Task<Void, Never>? { model.smartMasks.fills[.init(frame: frame.url, mask: id)]?.task }
 
     func waitUntil(_ condition: () -> Bool) async throws {
@@ -844,13 +994,15 @@ private final class MaskFillStandIn: SmartMaskEngine {
     private let began = OSAllocatedUnfairLock(initialState: false)
     private let available: [SmartKind: SmartAvailability]
     private let state: String
+    private let next: MaskFillStandIn?
     let raster = try! MaskRaster(width: 16, height: 16, plane: Array(repeating: 127, count: 256))
     var pins: SmartModelPins { SmartModelPins() }
     var started: Bool { began.withLock { $0 } }
 
-    init(state: String = "ready", availability: [SmartKind: SmartAvailability] = [:]) {
+    init(state: String = "ready", availability: [SmartKind: SmartAvailability] = [:], next: MaskFillStandIn? = nil) {
         self.state = state
         available = availability
+        self.next = next
     }
 
     func availability(of kind: SmartKind) -> SmartAvailability { available[kind] ?? .available }
@@ -862,7 +1014,14 @@ private final class MaskFillStandIn: SmartMaskEngine {
 
     func find(_ kind: SmartKind, on picture: SmartPictureHandle, frame: Frame, sourceSHA256: String,
               stage: @escaping @Sendable (SmartStage) -> Void) async throws -> (SmartResult, MaskFrame) {
-        began.withLock { $0 = true }
+        let first = began.withLock { started in
+            let first = !started
+            started = true
+            return first
+        }
+        if !first, let next {
+            return try await next.find(kind, on: picture, frame: frame, sourceSHA256: sourceSHA256, stage: stage)
+        }
         for await _ in gate.stream {}
         if state == "failed" { throw CocoaError(.fileReadCorruptFile) }
         let shape = try MaskFrame(orientation: 1, width: 1200, height: 600, decoder: .raw9, lensCorrection: false)

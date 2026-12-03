@@ -283,7 +283,6 @@ extension RollModel {
             defer {
                 if self.smartMasks.fills[key]?.id == fillID {
                     self.smartMasks.fills[key] = nil
-                    if agentPlaced { self.agentMaskJobs.completions[key] = nil }
                 }
             }
             @MainActor func matchingFrame() -> Frame? {
