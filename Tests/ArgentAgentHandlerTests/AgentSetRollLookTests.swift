@@ -288,12 +288,13 @@ struct AgentSetRollLookTests {
         #expect(model.rollLook == before && !fixture.undo.canUndo)
     }
 
-    @Test func stockSwitchRefusesAFollowingFramesStaleAutomaticBaseline() async throws {
+    @Test func stockSwitchRefusesStaleBaselinesAndPreservesTheRestOfTheRequestForRecovery() async throws {
         let fixture = try await RollLookFixture.open(settledSources: true, measureFrames: true)
         defer { fixture.remove() }
         let model = fixture.model
         let frames = try #require(model.roll?.frames)
-        let follower = try #require(frames.first)
+        let followers = frames.prefix(2)
+        try #require(followers.count == 2)
         let stock = try #require(model.currentStock)
         let digest = model.stockDigests[model.stockIndex]
         let controls = model.controls
@@ -306,13 +307,17 @@ struct AgentSetRollLookTests {
         model.reloadUserStocks()
         let target = try #require(model.installedStocks.firstIndex { $0.id == stock.id })
         try #require(model.stockDigests[target] != digest)
-        let sha = try SourceDigests.shared.digest(of: follower.url).sha256
         let aim = PrintAim()
-        let baseline = AutomaticBaseline(sourceSHA256: sha, stockID: stock.id, stockDigest: digest,
-            controls: controls, aim: aim, analysisVersion: ExposureAnalysis.currentVersion,
-            baseRender: Recipe.Render(settings: controls.settings(for: stock, aim: aim), grain: .off))
-        model.manualEdits[follower.url] = ManualEdit(adjustments: try ManualAdjustments(exposureEV: 1),
-            baseline: baseline)
+        for follower in followers {
+            let sha = try SourceDigests.shared.digest(of: follower.url).sha256
+            let baseline = AutomaticBaseline(sourceSHA256: sha, stockID: stock.id, stockDigest: digest,
+                controls: controls, aim: aim, analysisVersion: ExposureAnalysis.currentVersion,
+                baseRender: Recipe.Render(settings: controls.settings(for: stock, aim: aim), grain: .off))
+            model.manualEdits[follower.url] = ManualEdit(adjustments: try ManualAdjustments(exposureEV: 1),
+                baseline: baseline)
+            try #require(model.frameControls(follower).stock == nil)
+            try #require(model.adjustmentIssue(for: follower) == nil)
+        }
         fixture.undo.removeAllActions()
 
         let look = model.rollLook
@@ -320,17 +325,18 @@ struct AgentSetRollLookTests {
         let references = try frames.map(fixture.reference)
         let edits = model.manualEdits
         let frameControls = frames.map(model.frameControls)
-        #expect(model.frameControls(follower).stock == nil)
-        try #require(model.adjustmentIssue(for: follower) == nil)
+        try #require(look.controls.labBalance != .warm)
+        let request = [
+            "stock": try fixture.stock(stock.id),
+            "lab_balance": AgentValue.string("warm"),
+        ]
 
-        let refusal = try await fixture.call(["stock": fixture.stock(stock.id)])
+        let refusal = try await fixture.call(request, revision: revision)
         let result = AgentResultBuilder.build(refusal, for: AgentCatalogue.setRollLook, stage: .two)
-        let issue = model.adjustmentIssue(for: follower)
-        print("Agent stock switch: \(result.code?.rawValue ?? "applied"); frame issue: \(issue ?? "none")")
-        #expect(result.code == .notReady)
+        try #require(result.code == .notReady)
         #expect(result.fields["field"] == .string("stock"))
         #expect(result.fields["reason"] == .string("baseline_outdated"))
-        #expect(result.fields["next"] == .string("Ask the person to make this stock change in Argent themselves, then choose Update Automatic Baseline for the frame. Do not repeat the call."))
+        #expect(result.fields["next"] == .string("Ask the person to make this stock change in Argent themselves, then choose Update Automatic Baseline on every frame that offers it. Any reference given is the first such frame. Then call status and send any other parts of this change again."))
         #expect(result.fields["reference"] == references.first?.value)
         #expect(model.rollLook == look)
         #expect(try fixture.revision() == revision)
@@ -338,16 +344,15 @@ struct AgentSetRollLookTests {
         #expect(model.manualEdits == edits && frames.map(model.frameControls) == frameControls)
         #expect(fixture.state.changes.isEmpty && !fixture.undo.canUndo)
 
-        if model.rollLook != look { fixture.undo.undo() }
         try #require(model.shownFrame == nil)
         fixture.undo.groupsByEvent = false
         model.selectStock(target)
-        let nativeIssue = model.adjustmentIssue(for: follower)
-        print("Native stock switch frame issue: \(nativeIssue ?? "none")")
         #expect(model.rollLook.stockID == stock.id)
-        #expect(nativeIssue == DevelopmentResolver.Failure.stockChanged(stock.displayName).errorDescription)
+        for follower in followers {
+            #expect(model.adjustmentIssue(for: follower) == DevelopmentResolver.Failure.stockChanged(stock.displayName).errorDescription)
+        }
 
-        do {
+        for follower in followers {
             fixture.undo.beginUndoGrouping()
             defer { fixture.undo.endUndoGrouping() }
             model.updateAutomaticBaseline(for: follower)
@@ -355,18 +360,43 @@ struct AgentSetRollLookTests {
             await replacement.value
         }
         try await model.flushManualSaves()
-        let updated = try #require(model.manualEdits[follower.url])
-        #expect(updated.baseline.stockDigest == model.stockDigests[target])
-        #expect(updated.adjustments == edits[follower.url]?.adjustments)
-        #expect(model.manualIssue(for: follower) == nil && model.canAdjust(follower))
+        for follower in followers {
+            let updated = try #require(model.manualEdits[follower.url])
+            #expect(updated.baseline.stockDigest == model.stockDigests[target])
+            #expect(updated.adjustments == edits[follower.url]?.adjustments)
+            #expect(model.manualIssue(for: follower) == nil && model.canAdjust(follower))
+        }
 
-        let recoveredRevision = try fixture.revision()
+        let recovered = model.rollLook
+        let recoveredEdits = model.manualEdits
+        let recoveredReferences = try frames.map(fixture.reference)
+        let status = try await fixture.statusLook()
+        let recoveredRevision = try agentTestString(status["revision"])
+        #expect(status["stock_id"] == .string(stock.id))
+        #expect(status["lab_balance"] == .string(look.controls.labBalance.rawValue))
         let undoCount = fixture.undo.undoCount
+        let stale = try await fixture.call(request, revision: revision)
+        #expect(stale.code == .editChanged && stale.fields["step_id"] == nil)
+        #expect(model.rollLook == recovered && model.manualEdits == recoveredEdits)
+        #expect(try frames.map(fixture.reference) == recoveredReferences)
+        #expect(try fixture.revision() == recoveredRevision)
+
         let sameStock = try await fixture.call(["stock": fixture.stock(stock.id)], revision: recoveredRevision)
         #expect(sameStock.code == nil && sameStock.fields["outcome"] == .string("unchanged"))
         #expect(sameStock.fields["step_id"] == nil && fixture.state.changes.isEmpty)
         #expect(fixture.undo.undoCount == undoCount)
         #expect(try fixture.revision() == recoveredRevision)
+
+        let balance = try await fixture.call(["lab_balance": .string("warm")], revision: recoveredRevision)
+        #expect(balance.code == nil && balance.fields["outcome"] == .string("applied"))
+        #expect(balance.fields["save"] == .string("saved"))
+        #expect(try balance.lookFields()["lab_balance"] == .string("warm"))
+        try #require(fixture.state.changes.count == 1)
+        let step = try #require(fixture.state.changes.first)
+        #expect(balance.fields["step_id"] == .string(step.id.uuidString))
+        #expect(fixture.undo.undoCount == undoCount + 1)
+        #expect(model.rollLook.stockID == stock.id && model.rollLook.controls.labBalance == .warm)
+        #expect(model.manualEdits == recoveredEdits)
     }
 
     @Test func restorationAndGesturesBlockTheCommit() async throws {
@@ -425,10 +455,12 @@ private struct RollLookFixture {
             await model.manualRestoreTask?.value
             let state = AgentState()
             let opening = try #require(state.references.synchronize(with: model))
+            let connection = state.connect(hostName: "Roll Look Test")
+            state.connections[connection]?.grant = .allowed(.init(openingID: opening, changeEdits: true, seePreviews: false))
             let undo = UndoManager()
             model.manualUndoManager = undo
             return Self(files: files, model: model, state: state, undo: undo,
-                        connection: UUID(), opening: opening)
+                        connection: connection, opening: opening)
         } catch {
             try? files.remove()
             throw error
@@ -469,17 +501,29 @@ private struct RollLookFixture {
         return reference
     }
 
+    private func context(checkAccess: @escaping (AgentAccess) throws(AgentCode) -> Void) -> AgentToolContext {
+        AgentToolContext(model: model, state: state, connectionID: connection, openingID: opening,
+            stage: .two, deadline: ContinuousClock.now + .seconds(2), checkAccess: checkAccess, reportProgress: { _, _ in })
+    }
+
+    func statusLook() async throws -> AgentObject {
+        let result = try await AgentToolHandler.status.run(AgentCall(tool: "status"), context(checkAccess: { _ in }))
+        let descriptor = try #require(AgentCatalogue.tools(at: .two).first { $0.name == "status" })
+        let status = AgentResultBuilder.build(result, for: descriptor, stage: .two)
+        try #require(status.code == nil)
+        let roll = try agentTestObject(status.fields["roll"])
+        return try agentTestObject(roll["look"])
+    }
+
     func call(_ changes: AgentObject, revision expected: String? = nil, opening target: UUID? = nil,
               checkAccess: @escaping (AgentAccess) throws(AgentCode) -> Void = { _ in }) async throws -> AgentToolResult {
         var arguments = changes
         arguments["opening_id"] = .string((target ?? opening).uuidString)
         arguments["revision"] = .string(try expected ?? revision())
-        let context = AgentToolContext(model: model, state: state, connectionID: connection, openingID: opening,
-            stage: .two, deadline: ContinuousClock.now + .seconds(2), checkAccess: checkAccess, reportProgress: { _, _ in })
         let call = AgentCall(tool: "set_roll_look", arguments: arguments)
         let result: AgentToolResult
         do {
-            result = try await AgentToolHandler.setRollLook.run(call, context)
+            result = try await AgentToolHandler.setRollLook.run(call, context(checkAccess: checkAccess))
         } catch let code as AgentCode {
             return AgentResultBuilder.error(code, busy: model.agentBusyReason)
         }

@@ -66,7 +66,7 @@ enum AgentResultBuilder {
             }
             if code == .notReady, result.fields["reason"] == .string("baseline_outdated") {
                 fields["reason"] = .string("baseline_outdated")
-                fields["next"] = .string("Ask the person to make this stock change in Argent themselves, then choose Update Automatic Baseline for the frame. Do not repeat the call.")
+                fields["next"] = .string("Ask the person to make this stock change in Argent themselves, then choose Update Automatic Baseline on every frame that offers it. Any reference given is the first such frame. Then call status and send any other parts of this change again.")
             }
             return AgentToolResult(fields: fields, code: code)
         }
