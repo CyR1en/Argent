@@ -57,11 +57,11 @@ extension AgentCatalogue {
                 "monochrome_filter": rollLookField(rollLookNullable(rollLookFilter)),
                 "paper_grade": rollLookField(rollLookNullable(rollLookGrade)),
             ])),
+            "save": rollLookField(rollLookChoice(applied ? ["saved", "save_failed"] : ["save_failed"]), required: applied),
+            "next": rollLookField(ToolSchema(["type": .string("string")]), required: false),
         ]
         if applied {
             fields["step_id"] = rollLookField(rollLookID)
-            fields["save"] = rollLookField(rollLookChoice(["saved", "save_failed"]))
-            fields["next"] = rollLookField(ToolSchema(["type": .string("string")]), required: false)
         }
         return .object(fields)
     }

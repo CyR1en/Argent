@@ -21,12 +21,17 @@ extension AgentToolHandler {
                 let (look, lookRevision) = context.state.references.rollLook(in: model)
                 guard let revision = lookRevision else { throw AgentCode.internalError }
                 var fields = request.result(look, revision: revision, monochrome: model.currentStock?.monochrome != nil)
-                if model.rollLook != before {
+                let changed = model.rollLook != before
+                if case .saveFailed = save {
+                    fields["save"] = .string("save_failed")
+                    fields["next"] = AgentResultBuilder.error(.saveFailed).fields["next"]
+                } else if changed {
+                    fields["save"] = .string("saved")
+                }
+                if changed {
                     let id = UUID()
                     fields["outcome"] = .string("applied")
                     fields["step_id"] = .string(id.uuidString)
-                    fields["save"] = .string(save == .saved ? "saved" : "save_failed")
-                    if case .saveFailed = save { fields["next"] = AgentResultBuilder.error(.saveFailed).fields["next"] }
                     let change = AgentChange.RollLookChange(folder: roll.folder, before: before,
                         revisions: AgentChange.Revisions(before: request.revision, after: revision))
                     context.state.changes.append(AgentChange(id: id, connectionID: context.connectionID,
