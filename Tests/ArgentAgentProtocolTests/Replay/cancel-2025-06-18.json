@@ -1,0 +1,21 @@
+{
+  "eras": ["2025-06-18"],
+  "steps": [
+    {"send": {"method": "tools/call", "id": 7, "params": {"_meta": {"progressToken": 4}, "name": "fixture", "arguments": {"mode": "before"}}}},
+    {"expect": {"method": "notifications/progress", "params": {"progressToken": 4, "progress": 1, "total": 2}}},
+    {"send": {"method": "notifications/cancelled", "params": {"requestId": 7}}},
+    {"send": {"method": "tools/call", "id": "7", "params": {"_meta": "$modern", "name": "fixture", "arguments": {"mode": "read"}}}},
+    {"expect": {"id": "7", "result": {"structuredContent": {"writes": 0, "admissions": 2}, "isError": false}}, "schema": "CallToolResult"},
+    {"quietMs": 60},
+    {"send": {"method": "tools/call", "id": 8, "params": {"_meta": {"progressToken": "token"}, "name": "fixture", "arguments": {"mode": "after"}}}},
+    {"expect": {"method": "notifications/progress", "params": {"progressToken": "token", "progress": 1, "total": 2}}},
+    {"send": {"method": "notifications/cancelled", "params": {"requestId": 8}}},
+    {"send": {"method": "tools/call", "id": 9, "params": {"_meta": "$modern", "name": "fixture", "arguments": {"mode": "read"}}}},
+    {"expect": {"id": 9, "result": {"structuredContent": {"writes": 1, "admissions": 4}, "isError": false}}, "schema": "CallToolResult"},
+    {"quietMs": 60},
+    {"send": {"method": "notifications/cancelled", "params": {"requestId": 9}}},
+    {"send": {"method": "tools/call", "id": 10, "params": {"_meta": {"progressToken": 4}, "name": "fixture", "arguments": {"mode": "before"}}}},
+    {"expect": {"method": "notifications/progress", "params": {"progressToken": 4, "progress": 1, "total": 2}}},
+    {"close": true}
+  ]
+}

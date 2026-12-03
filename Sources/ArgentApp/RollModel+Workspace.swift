@@ -13,6 +13,7 @@ enum SettingsSection: Hashable, Sendable {
     case appearance
     case maskModels
     case removeModel
+    case agents
 }
 
 /// What fills the workspace beside the rail.

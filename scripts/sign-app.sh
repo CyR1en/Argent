@@ -71,3 +71,5 @@ fi
 # 3. The app bundle itself, sealing the nested helper, frameworks and resources.
 codesign "${sign_args[@]}" --entitlements "$entitlements" "$app"
 codesign --verify --deep --strict "$app"
+
+python3 "$root/scripts/agent-gates/host-standins/check-bundle.py" "$app" --verify-entitlements "$entitlements"

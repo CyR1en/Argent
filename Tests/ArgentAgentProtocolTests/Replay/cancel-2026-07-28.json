@@ -1,0 +1,21 @@
+{
+  "eras": ["2026-07-28"],
+  "steps": [
+    {"send": {"id": 7, "method": "tools/call", "params": {"name": "fixture", "arguments": {"mode": "before"}, "_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}, "progressToken": 4}}}},
+    {"expect": {"method": "notifications/progress", "params": {"progressToken": 4, "progress": 1, "total": 2}}},
+    {"send": {"method": "notifications/cancelled", "params": {"requestId": 7}}},
+    {"send": {"method": "tools/call", "id": "7", "params": {"_meta": "$modern", "name": "fixture", "arguments": {"mode": "read"}}}},
+    {"expect": {"id": "7", "result": {"structuredContent": {"writes": 0, "admissions": 2}, "isError": false}}, "schema": "CallToolResult"},
+    {"quietMs": 60},
+    {"send": {"id": 8, "method": "tools/call", "params": {"name": "fixture", "arguments": {"mode": "after"}, "_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}, "progressToken": "token"}}}},
+    {"expect": {"method": "notifications/progress", "params": {"progressToken": "token", "progress": 1, "total": 2}}},
+    {"send": {"method": "notifications/cancelled", "params": {"requestId": 8}}},
+    {"send": {"method": "tools/call", "id": 9, "params": {"_meta": "$modern", "name": "fixture", "arguments": {"mode": "read"}}}},
+    {"expect": {"id": 9, "result": {"structuredContent": {"writes": 1, "admissions": 4}, "isError": false}}, "schema": "CallToolResult"},
+    {"quietMs": 60},
+    {"send": {"method": "notifications/cancelled", "params": {"requestId": 9}}},
+    {"send": {"id": 10, "method": "tools/call", "params": {"name": "fixture", "arguments": {"mode": "before"}, "_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}, "progressToken": 4}}}},
+    {"expect": {"method": "notifications/progress", "params": {"progressToken": 4, "progress": 1, "total": 2}}},
+    {"close": true}
+  ]
+}

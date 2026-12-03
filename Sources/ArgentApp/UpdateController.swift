@@ -204,12 +204,14 @@ final class UpdateController: NSObject, SPUUpdaterDelegate {
         isDeveloping: Bool,
         isImporting: Bool,
         isDownloadingModels: Bool,
-        isMovingFrames: Bool
+        isMovingFrames: Bool,
+        hasActiveAgentCalls: Bool = false
     ) -> String? {
         if isDeveloping { return "developing frames" }
         if isImporting { return "importing a roll" }
         if isDownloadingModels { return "downloading models" }
         if isMovingFrames { return "moving frames" }
+        if hasActiveAgentCalls { return "handling an agent call" }
         return nil
     }
 
@@ -219,7 +221,8 @@ final class UpdateController: NSObject, SPUUpdaterDelegate {
             isDeveloping: model.isDeveloping,
             isImporting: model.importSession.isCopying,
             isDownloadingModels: model.maskModels.isRunning || model.removeModel.isRunning,
-            isMovingFrames: model.frameMove != nil
+            isMovingFrames: model.frameMove != nil,
+            hasActiveAgentCalls: AgentService.current(for: model)?.hasActiveCalls == true
         )
     }
 

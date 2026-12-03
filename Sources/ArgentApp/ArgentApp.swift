@@ -2,7 +2,6 @@ import AppKit
 import ArgentRoll
 import SwiftUI
 
-@main
 struct ArgentApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @State private var model = RollModel()
@@ -27,6 +26,7 @@ struct ArgentApp: App {
         Window("Argent", id: "main") {
             ContentView()
                 .environment(model)
+                .environment(delegate.agents.state)
                 // Wide enough for the rail, the title strip's actions and the docks' controls; tall
                 // enough for the strip, a row of the sheet and the dock.
                 .frame(minWidth: 800, minHeight: 560)
@@ -36,7 +36,10 @@ struct ArgentApp: App {
         // The title strip runs under a transparent title bar, the window's buttons on its line
         // (`WindowChrome`).
         .windowStyle(.hiddenTitleBar)
-        .commands { ArgentCommands(model: model, state: menus) }
+        .commands {
+            ArgentCommands(model: model, state: menus)
+            AgentMenuCommands(model: model, state: delegate.agents.state)
+        }
 
         // The About window: the app, its version and what the stocks are built from.
         Window("About Argent", id: AboutView.windowID) {
@@ -52,6 +55,7 @@ struct ArgentApp: App {
 /// Folders and documents handed over by Finder or the Dock (Open With, a drop on the Dock icon, `open -a`).
 /// Launch Services passes them with a sandbox extension, as a drop on the window does.
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    @MainActor private(set) lazy var agents = AgentService()
     private var model: RollModel?
     private var pending: [URL] = []
 
@@ -59,6 +63,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard self.model == nil else { return }
         self.model = model
         model.watchCards()
+        agents.start(for: model)
         model.updates.start(for: model)
         // Once, at launch, before any undo history or download exists: any unfinished mask models' staging folder
         // (`MaskModelPack.sweepStaging`) and what a download of Remove's model left (`RemoveModelPack.sweepStaging`), the
@@ -70,7 +75,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             await model.sweepPatches()
         }
         #if DEBUG
-        Automation.start(model: model)
+        Automation.start(model: model, agents: agents)
         #endif
         let hadPending = !pending.isEmpty
         if hadPending {
@@ -89,6 +94,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // The model Remove holds goes with the app: a helper left to itself would outlive the app that started it. Nothing is
             // made here: a session that removed nothing has no queue. Cancel any download of models so its staging folder cleans up.
             if quits {
+                await agents.stop()
                 await model.maskModels.cancelForQuit()
                 await model.maskModelRemovalTask?.value
                 await model.removeModel.cancelForQuit()
@@ -385,28 +391,28 @@ struct ArgentCommands: Commands {
             Divider()
             // The number keys switch built-in stocks, in library order. With the brush in hand they are
             // Flow's (Mask > Flow), and these stand aside; a key that beats the menu's refresh still does what the live tool says.
-            ForEach(model.stockNames.indices, id: \.self) { index in
-                let digit = model.stockDigit(for: index)
-                Toggle(model.stockNames[index], isOn: Binding(get: { model.shownStockIndex == index }, set: { isOn in
+            ForEach(model.installedStocks, id: \.id) { stock in
+                let digit = model.installedStockIndex(for: stock.id).flatMap { model.stockDigit(for: $0) }
+                Toggle(stock.displayName, isOn: Binding(get: { model.shownStock?.id == stock.id }, set: { isOn in
                     guard !model.isSheetShown else { return }
                     if model.maskEditor.tool == .brush {
                         if let digit { model.digitPressed(digit) }
-                    } else if isOn {
+                    } else if isOn, let index = model.installedStockIndex(for: stock.id) {
                         model.selectStock(index)
                     }
                 }))
                     .keyboardShortcut(digit.flatMap { StockChooserButton.key(for: $0 - 1) })
                     .disabled(!state.actsOnRoll || state.armedMaskTool == .brush)
                     // The film it models, as on the stock panel's tile.
-                    .help(model.stockAfterLines[index] ?? "")
+                    .help(stock.afterLine ?? "")
             }
         }
         CommandMenu("Roll") {
-            Picker("Rated At", selection: Binding(get: { model.controls.ratedAt }, set: { model.controls.ratedAt = $0 })) {
+            Picker("Rated At", selection: Binding(get: { model.controls.ratedAt }, set: { model.setRollRatedAt($0) })) {
                 ratedAtItems(frame: false)
             }
             .disabled(!state.actsOnRoll)
-            Picker("Lab Balance", selection: Binding(get: { model.controls.labBalance }, set: { model.controls.labBalance = $0 })) {
+            Picker("Lab Balance", selection: Binding(get: { model.controls.labBalance }, set: { model.setRollLabBalance($0) })) {
                 labBalanceItems
             }
             .disabled(!state.canSetRollLabBalance)
@@ -424,7 +430,8 @@ struct ArgentCommands: Commands {
             // The Develop page from anywhere, and on it its button (`developCommand`).
             Button(state.page == .develop ? "Develop" : "Develop…") { model.developCommand() }
                 .keyboardShortcut("d")
-                .disabled(!state.hasRoll || state.page == .importReview || state.page == .develop && !state.canDevelop || state.isShowingOnboarding)
+                .disabled(!state.hasRoll || state.page == .importReview || state.page == .develop && !state.canDevelop
+                          || state.isShowingOnboarding || !state.isDeveloping && !model.isDevelopEntryAvailable())
             Button("Stop Developing") { model.stopDevelop() }
                 .keyboardShortcut(".")
                 .disabled(!state.isDeveloping)
@@ -586,5 +593,11 @@ struct ArgentCommands: Commands {
                 .disabled(state.isShowingOnboarding)
             Divider()
         }
+    }
+}
+
+extension RollModel {
+    func installedStockIndex(for id: String) -> Int? {
+        installedStocks.firstIndex { $0.id == id }
     }
 }

@@ -12,6 +12,7 @@
 
 <p align="center">
   <a href="#the-workflow">The workflow</a> ·
+  <a href="#agents">Agents</a> ·
   <a href="#install-argent">Install Argent</a> ·
   <a href="#build-locally">Build locally</a> ·
   <a href="#documentation">Documentation</a>
@@ -57,12 +58,27 @@ a rendering choice rather than a measured film. [Inside the film model →](bake
 Argent decodes with macOS's own RAW support. A roll shows the `.ARW` files in its folder
 whichever camera made them, but Argent can develop only those macOS can open.
 
-Edits leave the source RAW data untouched, and image processing stays on the Mac. Auto is a
-starting point, not a guarantee of identical brightness across reframings.
+Edits leave the source RAW data untouched, and Argent develops photographs on your Mac.
+[Agents](#agents) describes what a connected host can receive. Auto is a starting point, not a
+guarantee of identical brightness across reframings.
 
 Settings (⌘,) saves changes automatically, including appearance (the window shell, frame
 surround and Rolls backdrop) and the memory limit while developing. Develop output settings are
 kept per roll.
+
+## Agents
+
+Argent includes a local stdio Model Context Protocol (MCP) server, off by default. Open
+**Settings › Agents**, turn on **Allow agents**, and use **Copy** under **Connect an app** (when
+Argent is installed in Applications) to copy the `Argent --mcp` command into your MCP host.
+
+Each connection asks for permission in Argent for the open roll, with separate **Change edits** and
+**See previews** checkboxes. Stage 1 exposes `status`, `view_frame` and `adjust_frames` on the open
+frame. Argent develops your photographs on this Mac; when you allow a connection, Argent gives the
+host details of the open roll and its edits, and if you allow **See previews**, the preview pictures
+it asks for. The host or its model provider may keep or send on what it receives. Use **Disconnect**
+in Argent (or turn off **Allow agents**) to end a connection, and Command-Z to undo an agent's
+edits. [Install Argent](#install-argent).
 
 ## Install Argent
 

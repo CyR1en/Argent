@@ -13,9 +13,9 @@ struct StockShelf: View {
 
     var body: some View {
         GeometryReader { room in
-            let stocks = model.installedStocks
-            let builtIn = model.builtInStockIndices
-            let custom = stocks.indices.filter { stocks[$0].isUserStock }
+            let stocks = Array(model.installedStocks.enumerated())
+            let builtIn = stocks.filter { !$0.element.isUserStock }
+            let custom = stocks.filter { $0.element.isUserStock }
             let presets = model.lookPresets
             let layout = StockShelfLayout(width: room.size.width, count: stocks.count + presets.count)
             HStack(spacing: StockShelfLayout.pagingGap) {
@@ -24,15 +24,15 @@ struct StockShelf: View {
                     HStack(alignment: .top, spacing: StockShelfLayout.gap) {
                         if !builtIn.isEmpty {
                             section("Built-In") {
-                                ForEach(builtIn, id: \.self) { index in
-                                    stockSample(index, stock: stocks[index], width: layout.sampleWidth)
+                                ForEach(builtIn, id: \.element.id) { index, stock in
+                                    stockSample(index, stock: stock, width: layout.sampleWidth)
                                 }
                             }
                         }
                         if !custom.isEmpty {
                             section("Custom") {
-                                ForEach(custom, id: \.self) { index in
-                                    stockSample(index, stock: stocks[index], width: layout.sampleWidth)
+                                ForEach(custom, id: \.element.id) { index, stock in
+                                    stockSample(index, stock: stock, width: layout.sampleWidth)
                                 }
                             }
                         }
@@ -262,7 +262,7 @@ private struct StockSample: View {
         let key = model.stockDigit(for: index).map { String($0) }
         let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
         Button {
-            model.selectStock(index)
+            if let index = model.installedStockIndex(for: stock.id) { model.selectStock(index) }
         } label: {
             VStack(alignment: .leading, spacing: 4) {
                 picture

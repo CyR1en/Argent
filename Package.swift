@@ -8,6 +8,8 @@ let package = Package(
         .executable(name: "argent-spike", targets: ["ArgentSpike"]),
         .executable(name: "Argent", targets: ["ArgentApp"]),
         .executable(name: "argent-remove", targets: ["ArgentRemoveHelper"]),
+        .executable(name: "argent-agent-fixture", targets: ["ArgentAgentFixture"]),
+        .executable(name: "argent-channel-probe", targets: ["ArgentChannelProbe"]),
     ],
     dependencies: [
         .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.10.1"),
@@ -27,12 +29,16 @@ let package = Package(
             name: "ArgentRoll",
             dependencies: ["ArgentCore"]
         ),
+        .target(name: "ArgentAgent"),
+        .executableTarget(name: "ArgentAgentFixture", dependencies: ["ArgentAgent"]),
+        .executableTarget(name: "ArgentChannelProbe", dependencies: ["ArgentAgent"]),
         // The Mac app. scripts/build-app.sh wraps the binary into a signed, sandboxed Argent.app.
         .executableTarget(
             name: "ArgentApp",
             dependencies: [
                 "ArgentCore",
                 "ArgentRoll",
+                "ArgentAgent",
                 .product(name: "Sparkle", package: "Sparkle"),
             ],
             // The display face.
@@ -61,7 +67,13 @@ let package = Package(
         ),
         .testTarget(
             name: "ArgentAppTests",
-            dependencies: ["ArgentApp"]
+            dependencies: ["ArgentApp", "ArgentTestSupport"]
+        ),
+        .target(name: "ArgentTestSupport", dependencies: ["ArgentCore"], path: "Tests/ArgentTestSupport"),
+        .testTarget(name: "ArgentAgentProtocolTests", dependencies: ["ArgentAgent"], exclude: ["Replay"]),
+        .testTarget(
+            name: "ArgentAgentHandlerTests",
+            dependencies: ["ArgentApp", "ArgentAgent", "ArgentCore", "ArgentRoll", "ArgentTestSupport"]
         ),
         // The Remove tab's suites, in a bundle of their own: every app suite runs on the main actor, and these, which host the
         // inspector and trace selections, moved the moments the older suites wait on a clock for (the clipboard's notice, Option

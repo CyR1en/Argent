@@ -69,10 +69,10 @@ private struct RollDockLine: View {
     private var ratedAtFace: String { RollControlsView.ratedAtFace(model.controls.ratedAt, boxSpeed: boxSpeed) }
     private var ratedAtDescription: String { RollControlsView.ratedAtItem(model.controls.ratedAt, boxSpeed: boxSpeed) }
     private var ratedAt: Binding<RollControls.RatedAt> {
-        Binding(get: { model.controls.ratedAt }, set: { model.controls.ratedAt = $0 })
+        Binding(get: { model.controls.ratedAt }, set: { model.setRollRatedAt($0) })
     }
     private var labBalance: Binding<RollControls.LabBalance> {
-        Binding(get: { model.controls.labBalance }, set: { model.controls.labBalance = $0 })
+        Binding(get: { model.controls.labBalance }, set: { model.setRollLabBalance($0) })
     }
     private var grain: Binding<OutputSettings.Grain> {
         Binding(get: { model.output.grain }, set: { model.output.grain = $0 })
