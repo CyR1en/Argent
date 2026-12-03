@@ -349,7 +349,15 @@ struct PastedMasks: Equatable {
 
 /// Why a frame was left out of a paste, in the words its Details give.
 struct PasteRefusal: Error {
+    enum Cause { case maskCompilerNeedsBaselineUpdate }
+
     let why: String
+    let cause: Cause?
+
+    init(why: String, cause: Cause? = nil) {
+        self.why = why
+        self.cause = cause
+    }
 }
 
 struct FrameEditWrite {
@@ -597,7 +605,9 @@ extension RollModel {
                     case .open: break
                     case .movesToCurrent: edit.curveVersion = ManualRenderSettings.currentVersion
                     case .needsUpdate:
-                        return refuse("Its adjustments were made with an earlier version of Argent. Update Automatic Baseline to add masks to it.")
+                        return .failure(PasteRefusal(
+                            why: "Its adjustments were made with an earlier version of Argent. Update Automatic Baseline to add masks to it.",
+                            cause: .maskCompilerNeedsBaselineUpdate))
                     }
                 }
                 edit.adjustments = values

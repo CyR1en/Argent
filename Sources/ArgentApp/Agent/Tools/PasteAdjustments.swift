@@ -164,9 +164,17 @@ private struct AgentPasteRequest {
                 }
                 aims = model.autoAims(applying: Dictionary(uniqueKeysWithValues: changed))
             }
-            guard case .success(let pasted) = model.pasted(
+            let pasted: (edit: ManualEdit?, own: FrameControls)
+            switch model.pasted(
                 clipboard, carried: carried, masks: masks, autoAims: aims ?? [:], isWholePaste: isWholePaste, on: frame
-            ) else { throw AgentCode.notReady }
+            ) {
+            case .success(let plan): pasted = plan
+            case .failure(let refusal):
+                if case .maskCompilerNeedsBaselineUpdate? = refusal.cause {
+                    throw AgentResultBuilder.FrameReadiness.baselineUpdateNeeded.refusal
+                }
+                throw AgentCode.notReady
+            }
             if copiesMasks, let reference = context.state.references.reference(for: frame, in: model),
                let edit = pasted.edit {
                 pendingByFrame[reference.frameID] = edit.adjustments.masks.masks
