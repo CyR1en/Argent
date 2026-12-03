@@ -606,7 +606,7 @@ struct AgentBatchTests {
         #expect(reopened.manualAdjustments(for: frame).curves.tone.points == expected)
     }
 
-    enum CurvePressHistory: CaseIterable { case fullClick, shortClick, removedThenMove, shiftedThenMove, redoThenMove }
+    enum CurvePressHistory: CaseIterable { case fullClick, shortClick, removedThenMove, shiftedThenMove, restoredOutputThenMove, redoThenMove }
 
     @Test(arguments: CurvePressHistory.allCases)
     func nativeCurvePressFollowsHistoryBeforeTheFirstMove(history: CurvePressHistory) async throws {
@@ -618,11 +618,12 @@ struct AgentBatchTests {
         let black = ChannelCurve.identity.points[0], white = ChannelCurve.identity.points[1]
         let extra = try CurvePoint(input: 60, output: 75)
         let pressed = try CurvePoint(input: 120, output: 180)
-        let moved = try CurvePoint(input: 140, output: 160)
+        let restored = try CurvePoint(input: pressed.input, output: 90)
+        let moved = try CurvePoint(input: 140, output: history == .restoredOutputThenMove ? pressed.output : 160)
         let original: [CurvePoint] = switch history {
         case .fullClick:
             [black] + (try (1...30).map { try CurvePoint(input: $0, output: $0 + 10) }) + [white]
-        case .shortClick: [black, try CurvePoint(input: pressed.input, output: 90), white]
+        case .shortClick, .restoredOutputThenMove: [black, restored, white]
         case .shiftedThenMove: [black, pressed, white]
         case .removedThenMove, .redoThenMove: [black, white]
         }
@@ -634,7 +635,7 @@ struct AgentBatchTests {
         #expect(try fixture.outcomes(batch).first?["save"] == .string("saved"))
 
         let click = history == .fullClick || history == .shortClick
-        let writes = history == .shiftedThenMove || history == .redoThenMove
+        let writes = history == .shiftedThenMove || history == .restoredOutputThenMove || history == .redoThenMove
         var revisionAfterUndo: UInt64?
         var redoAfterUndo: String?
         try await withNativeCurveGraph(model, frame: frame, showing: model.manualAdjustments(for: frame).curves.tone) { window, graph in
@@ -672,6 +673,7 @@ struct AgentBatchTests {
 
         let expected: [CurvePoint] = switch history {
         case .shiftedThenMove: [black, moved, white]
+        case .restoredOutputThenMove: [black, try CurvePoint(input: moved.input, output: restored.output), white]
         case .redoThenMove: [black, extra, moved, white]
         default: original
         }

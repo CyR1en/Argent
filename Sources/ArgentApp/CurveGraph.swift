@@ -344,11 +344,10 @@ final class CurveGraphView: NSView {
                 setCurve(updated); select(index)
             } else { NSSound.beep(); return }
         }
-        let pressed = curve.points[selectedPoint]
-        var trackedInput = pressed.input
+        var trackedPoint = curve.points[selectedPoint]
         var lastLocation = event.locationInWindow
-        let center = position(pressed)
-        let offset = NSPoint(x: initial.x - center.x, y: initial.y - center.y)
+        let center = position(trackedPoint)
+        var offset = NSPoint(x: initial.x - center.x, y: initial.y - center.y)
         while let next = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp], until: .distantFuture,
                                           inMode: .eventTracking, dequeue: true) {
             if let updated = readCurve?(), updated != curve {
@@ -356,14 +355,22 @@ final class CurveGraphView: NSView {
                 refresh()
             }
             let location = next.locationInWindow
-            if let index = curve.points.firstIndex(where: { $0.input == trackedInput }) {
+            if let index = curve.points.firstIndex(where: { $0.input == trackedPoint.input }) {
+                let point = curve.points[index]
+                if point != trackedPoint {
+                    // History moved the point. Apply the next pointer delta from its restored position.
+                    let previous = convert(lastLocation, from: nil)
+                    let restored = position(point)
+                    offset = NSPoint(x: previous.x - restored.x, y: previous.y - restored.y)
+                    trackedPoint = point
+                }
                 if selectedPoint != index { select(index) }
                 // A stationary release selects the current point without writing its pre-Undo value.
                 if location != lastLocation {
                     let p = convert(location, from: nil)
                     let value = coordinates(NSPoint(x: p.x - offset.x, y: p.y - offset.y))
                     moveSelected(input: value.input, output: value.output)
-                    trackedInput = curve.points[index].input
+                    trackedPoint = curve.points[index]
                 }
             } else if selectedPoint != -1 {
                 deselect()
