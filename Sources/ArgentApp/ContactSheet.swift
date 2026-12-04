@@ -426,8 +426,15 @@ struct FlagBadge: View {
             size(model: model),
             [.action("sheet.pasteToShown", model.pasteToShownTitle, chord: ClipboardKeys.pasteToShown,
                      isEnabled: model.canPasteToShownFrames) { model.pasteAdjustmentsToShownFrames() }],
+            [mergeBrackets(model: model)],
             files(model: model),
         ])
+    }
+
+    /// Roll > Merge Brackets…, as the roll's notice offers it (RollModel+Merge).
+    static func mergeBrackets(model: RollModel) -> MenuEntry {
+        let refusal = model.mergeBracketsRefusal
+        return .action("sheet.mergeBrackets", "Merge Brackets…", isEnabled: refusal == nil, help: refusal) { model.beginMergeBrackets() }
     }
 
     /// View > Show's three, the one in force checked.

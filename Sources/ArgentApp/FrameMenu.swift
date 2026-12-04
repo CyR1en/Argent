@@ -24,6 +24,7 @@ import SwiftUI
             lead(for: frame, on: surface, model: model),
             adjustments(for: frame, on: surface, model: model),
             model.canClearSceneColorMatch([frame]) ? sceneColor(for: [frame], model: model) : [],
+            merged(frame, model: model),
             [reset(for: frame, model: model)],
             files(for: frame, model: model),
             surface == .sheet ? roll(for: [frame], model: model) : [],
@@ -53,11 +54,32 @@ import SwiftUI
         if frames.count > 1 {
             entries.append(.action("frames.matchSceneColor", "Match Scene Color",
                                    isEnabled: model.canMatchSceneColor(frames)) { model.matchSceneColor(frames) })
+            entries.append(merge(frames, model: model))
         }
         if model.canClearSceneColorMatch(frames) {
             entries.append(.action("frames.clearSceneColorMatch", "Clear Scene Color Match") { model.clearSceneColorMatch(frames) })
         }
         return entries
+    }
+
+    /// "Merge 3 Frames…": the merge dialog on them (RollModel+Merge), with Match Scene Color, the other row that reads several
+    /// frames. Disabled with why as its help when they cannot be merged.
+    static func merge(_ frames: [Frame], model: RollModel) -> MenuEntry {
+        let refusal = model.mergeRefusal(frames)
+        return .action("frames.merge", "Merge \(RollModel.framesTitle(frames.count))…", chord: MergeKeys.merge, isEnabled: refusal == nil,
+                       help: refusal) { model.beginMerge(frames) }
+    }
+
+    // MARK: A merged frame
+
+    /// Edit Merge… and Separate Frames, on a merged frame alone (RollModel+Merge); nothing on another frame.
+    static func merged(_ frame: Frame, model: RollModel) -> [MenuEntry] {
+        guard frame.isMerged else { return [] }
+        let edit = model.editMergeRefusal(frame), separate = model.separateRefusal(frame)
+        return [
+            .action("frame.editMerge", "Edit Merge…", isEnabled: edit == nil, help: edit) { model.beginEditMerge(frame) },
+            .action("frame.separate", "Separate Frames", isEnabled: separate == nil, help: separate) { model.separateFrames(frame) },
+        ]
     }
 
     /// "Flag 3 Frames", or "Unflag 3 Frames" once every one of them is flagged.
@@ -190,7 +212,8 @@ import SwiftUI
             .action("frame.develop", model.developTitle("Develop This Frame"), isEnabled: model.canDevelopFrame(frame)) {
                 model.askToDevelop([frame])
             },
-            .action("frame.showRAW", "Show RAW in Finder") { model.showInFinder(frame) },
+            // A merged frame's RAW files are its members, each of them.
+            .action("frame.showRAW", frame.isMerged ? "Show RAW Files in Finder" : "Show RAW in Finder") { model.showInFinder(frame) },
             .action("frame.showDeveloped", "Show Developed File in Finder", isEnabled: model.developedFile(for: frame) != nil) {
                 model.showDevelopedInFinder(frame)
             },
