@@ -138,7 +138,7 @@ extension RollModel {
         let own = frameControls(frame), controls = controls(for: frame)
         return UserPreset(name: name, canisterColor: canisterColor, includedParts: includedParts,
                           baseStockID: own.stock ?? missingRollStockID ?? stock(for: frame)?.id,
-                          ratedAt: controls.ratedAt, labBalance: controls.labBalance.base, grain: grain(for: frame),
+                          ratedAt: controls.ratedAt, labBalance: controls.labBalance, grain: grain(for: frame),
                           halation: halation(for: frame), monochromeFilter: controls.monochromeFilter ?? MonochromeFilter.none,
                           paperGrade: controls.paperGrade ?? .normal,
                           origin: startingPoint(for: frame), adjustments: manualAdjustments(for: frame))
@@ -177,7 +177,7 @@ extension RollModel {
         if included.contains(.filmControls) { parts.formUnion([.frameControls, .filmSettings]) }
         let clipboard = AdjustmentsClipboard(source: URL(fileURLWithPath: "/"), sourceName: preset.name,
                                              origin: preset.origin ?? .auto, adjustments: preset.adjustments, maskNotes: .none,
-                                             frameControls: FrameControls(ratedAt: preset.ratedAt, labBalance: preset.labBalance?.base,
+                                             frameControls: FrameControls(ratedAt: preset.ratedAt, labBalance: preset.labBalance,
                                                                           stock: preset.baseStockID, grain: preset.grain,
                                                                           halation: preset.halation, monochromeFilter: preset.monochromeFilter,
                                                                           paperGrade: preset.paperGrade))

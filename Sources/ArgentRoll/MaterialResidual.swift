@@ -131,8 +131,8 @@ enum MaterialResidual {
         audit.rawP85Stops = percentile(lighting.map { abs($0.x - expected) }, 0.85)
         let explained = abs(rawMedian.x - expected) <= 0.24 || camera.map { abs(rawMedian.x - $0) <= 0.18 } == true
         guard explained, simd_length(SIMD2(rawMedian.y, rawMedian.z)) < 0.15,
-              (audit.rawP85Stops ?? 1) <= 0.56,
-              percentile(lighting.map { simd_length(SIMD2($0.y, $0.z)) }, 0.85) <= 0.20 else {
+              (audit.rawP85Stops ?? .infinity) <= 0.56,
+              (percentile(lighting.map { simd_length(SIMD2($0.y, $0.z)) }, 0.85) ?? .infinity) <= 0.20 else {
             audit.status = "illumination-conflict"
             return (nil, audit)
         }
@@ -251,7 +251,7 @@ enum MaterialResidual {
     }
 
     private static func median(_ values: [Float]) -> Float { RollSmoothing.median(values) }
-    private static func percentile(_ values: [Float], _ p: Float) -> Float { SceneColorRegistration.percentile(values, at: p) }
+    private static func percentile(_ values: [Float], _ p: Float) -> Float? { SceneColorRegistration.percentile(values, at: p) }
     private static func center(_ values: [SIMD3<Float>]) -> SIMD3<Float> {
         SIMD3(median(values.map(\.x)), median(values.map(\.y)), median(values.map(\.z)))
     }

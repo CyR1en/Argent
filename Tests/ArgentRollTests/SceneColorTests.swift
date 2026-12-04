@@ -324,7 +324,7 @@ import Testing
         recipe.version = 15
         #expect(throws: Recipe.ReadFailure.self) { try recipe.validate() }
 
-        #expect(SceneColorRegistration.percentile([], at: 0.75) == 0)
+        #expect(SceneColorRegistration.percentile([], at: 0.75) == nil)
 
         var settings = DevelopSettings()
         settings.localPrintCast = LocalPrintCast(paperStops: SIMD3(0.04, 0, -0.04))

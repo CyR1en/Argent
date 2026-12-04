@@ -49,7 +49,7 @@ public struct UserPreset: Identifiable, Sendable, Equatable, Codable {
         self.baseStockID = includedParts.contains(.stock) ? baseStockID : nil
         let includesFilm = includedParts.contains(.filmControls)
         self.ratedAt = includesFilm ? ratedAt : nil
-        self.labBalance = includesFilm ? labBalance : nil
+        self.labBalance = includesFilm ? labBalance?.base : nil
         self.grain = includesFilm ? grain : nil
         self.halation = includesFilm ? halation : nil
         self.monochromeFilter = includesFilm ? monochromeFilter : nil

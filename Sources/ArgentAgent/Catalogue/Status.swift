@@ -19,6 +19,7 @@ public enum AgentLabBalance: String, CaseIterable, Sendable {
     case warm
     case cool
 
+    public static let rollInputCases: [Self] = [.auto, .autoSceneColor, .autoMaterialPrint, .neutral, .warm, .cool]
     public static let frameCases: [Self] = [.auto, .neutral, .warm, .cool]
 }
 

@@ -100,7 +100,7 @@ private struct AgentPasteRequest {
                 source: URL(fileURLWithPath: "/"), sourceName: preset.name, origin: preset.origin ?? .auto,
                 adjustments: preset.adjustments, maskNotes: .none,
                 frameControls: FrameControls(
-                    ratedAt: preset.ratedAt, labBalance: preset.labBalance?.base, stock: preset.baseStockID, grain: preset.grain,
+                    ratedAt: preset.ratedAt, labBalance: preset.labBalance, stock: preset.baseStockID, grain: preset.grain,
                     halation: preset.halation, monochromeFilter: preset.monochromeFilter, paperGrade: preset.paperGrade
                 )
             )

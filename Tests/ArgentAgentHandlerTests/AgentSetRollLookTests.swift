@@ -534,21 +534,45 @@ struct AgentSetRollLookTests {
         let frame = try #require(model.roll?.frames.first)
         _ = try #require(await model.settledDecision())
 
-        let cases: [(RollControls.LabBalance, String)] = [
-            (.autoSceneColor, "auto_scene_color"),
-            (.autoCommonPrint, "auto_common_print"),
-            (.autoMaterialPrint, "auto_material_print"),
-        ]
-        for (expected, wire) in cases {
-            let applied = try await fixture.call(["lab_balance": .string(wire)])
-            #expect(applied.code == nil && applied.fields["outcome"] == .string("applied"))
-            #expect(try applied.lookFields()["lab_balance"] == .string(wire))
-            #expect(model.controls.labBalance == expected)
-            #expect(try await fixture.statusLook()["lab_balance"] == .string(wire))
-            #expect(try await fixture.frameLabBalance(for: frame) == .object([
-                "source": .string("roll"), "value": .string(wire),
-            ]))
+        // Without Info.plist opt-in flags, Common Print and Material Print cannot be newly selected.
+        model.offersCommonPrint = false
+        model.offersMaterialPrint = false
+        for hidden in ["auto_common_print", "auto_material_print"] {
+            let refused = try await fixture.call(["lab_balance": .string(hidden)])
+            #expect(refused.code == .invalidArguments && refused.fields["field"] == .string("lab_balance"))
+        }
 
+        // Existing legacy auto_common_print rolls remain readable and preserve their balance across other edits.
+        model.setRollLabBalance(.autoCommonPrint)
+        #expect(try await fixture.statusLook()["lab_balance"] == .string("auto_common_print"))
+        #expect(try await fixture.frameLabBalance(for: frame) == .object([
+            "source": .string("roll"), "value": .string("auto_common_print"),
+        ]))
+        let keptLegacy = try await fixture.call(["rated_at_stops": .integer(1)])
+        #expect(keptLegacy.code == nil && keptLegacy.fields["outcome"] == .string("applied"))
+        #expect(try keptLegacy.lookFields()["lab_balance"] == .string("auto_common_print"))
+        #expect(model.controls.labBalance == .autoCommonPrint)
+
+        // Enabling Material Print (as App/Info.plist does) allows auto_material_print while keeping auto_common_print off.
+        model.offersMaterialPrint = true
+        let sceneColor = try await fixture.call(["lab_balance": .string("auto_scene_color")])
+        #expect(sceneColor.code == nil && sceneColor.fields["outcome"] == .string("applied"))
+        #expect(try sceneColor.lookFields()["lab_balance"] == .string("auto_scene_color"))
+        #expect(model.controls.labBalance == .autoSceneColor)
+
+        let stillHidden = try await fixture.call(["lab_balance": .string("auto_common_print")])
+        #expect(stillHidden.code == .invalidArguments && stillHidden.fields["field"] == .string("lab_balance"))
+
+        let material = try await fixture.call(["lab_balance": .string("auto_material_print")])
+        #expect(material.code == nil && material.fields["outcome"] == .string("applied"))
+        #expect(try material.lookFields()["lab_balance"] == .string("auto_material_print"))
+        #expect(model.controls.labBalance == .autoMaterialPrint)
+        #expect(try await fixture.statusLook()["lab_balance"] == .string("auto_material_print"))
+        #expect(try await fixture.frameLabBalance(for: frame) == .object([
+            "source": .string("roll"), "value": .string("auto_material_print"),
+        ]))
+
+        for wire in ["auto_scene_color", "auto_common_print", "auto_material_print"] {
             let reference = try fixture.reference(for: frame)
             let batchArgs: AgentObject = [
                 "references": .array([reference.value]),

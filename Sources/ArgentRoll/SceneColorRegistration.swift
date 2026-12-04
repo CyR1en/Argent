@@ -176,9 +176,9 @@ enum SceneColorRegistration {
             }
         }
         let metrics = LightMetrics(
-            chromaShift: simd_length(chroma), chromaSpread: percentile(changes.map { simd_distance($0, chroma) }, at: 0.8),
+            chromaShift: simd_length(chroma), chromaSpread: percentile(changes.map { simd_distance($0, chroma) }, at: 0.8) ?? .infinity,
             regionalChromaShift: regionalChroma, exposureResidual: light - exposure,
-            exposureSpread: percentile(surfaces.map { abs($0.exposure - light) }, at: 0.8), regionalExposureShift: regionalLight)
+            exposureSpread: percentile(surfaces.map { abs($0.exposure - light) }, at: 0.8) ?? .infinity, regionalExposureShift: regionalLight)
         guard metrics.chromaShift <= 8, metrics.chromaSpread <= 5, metrics.regionalChromaShift <= 5 else {
             return result("inconsistent-scene-color", metrics)
         }
@@ -540,7 +540,7 @@ enum SceneColorRegistration {
                 samples.append(model.vector(offset))
             }
         }
-        guard percentile(reference, at: 0.90) - percentile(reference, at: 0.10) >= 0.12 else { return nil }
+        guard let hi = percentile(reference, at: 0.90), let lo = percentile(reference, at: 0.10), hi - lo >= 0.12 else { return nil }
         var scores: [(offset: SIMD2<Float>, luma: Float, gradients: Float)] = []
         for y in -3...3 {
             for x in -3...3 {
@@ -599,10 +599,12 @@ enum SceneColorRegistration {
         let ca = chroma(ra, atY: 0.184), cb = chroma(rb, atY: 0.184)
         let deviationsA = pa.map { simd_distance(chroma($0, atY: 0.184), ca) }
         let deviationsB = pb.map { simd_distance(chroma($0, atY: 0.184), cb) }
-        guard max(percentile(deviationsA, at: 0.85), percentile(deviationsB, at: 0.85)) <= 7 else { return nil }
+        guard let devA = percentile(deviationsA, at: 0.85), let devB = percentile(deviationsB, at: 0.85),
+              max(devA, devB) <= 7 else { return nil }
         for pixels in [pa, pb] {
             let stops = pixels.map { log2(simd_dot($0, Rec2020.luma)) }
-            if percentile(stops, at: 0.75) - percentile(stops, at: 0.25) > 0.78 { return nil }
+            guard let q75 = percentile(stops, at: 0.75), let q25 = percentile(stops, at: 0.25),
+                  q75 - q25 <= 0.78 else { return nil }
         }
         return (ra, rb, ca, cb, log2(yb / ya))
     }
@@ -645,8 +647,8 @@ enum SceneColorRegistration {
 
     static func median(_ values: [Float]) -> Float { RollSmoothing.median(values) }
 
-    static func percentile(_ values: [Float], at fraction: Float) -> Float {
-        guard !values.isEmpty else { return 0 }
+    static func percentile(_ values: [Float], at fraction: Float) -> Float? {
+        guard !values.isEmpty else { return nil }
         let sorted = values.sorted()
         let clamped = min(max(fraction, 0), 1)
         return sorted[Int(Float(sorted.count - 1) * clamped)]

@@ -182,7 +182,7 @@ enum SceneRepeat {
             let displacement = surfaces.map {
                 simd_distance($0.a / SIMD2(Float(a.width), Float(a.height)), $0.b / SIMD2(Float(b.width), Float(b.height)))
             }
-            check.reframed = !displacement.isEmpty && SceneColorRegistration.percentile(displacement, at: 0.75) >= 0.08
+            check.reframed = SceneColorRegistration.percentile(displacement, at: 0.75).map { $0 >= 0.08 } ?? false
         } else {
             check.reason = "unconfirmed-portrait-overlap"
             guard headsA.count == 1, headsB.count == 1, let p = headsA.first, let q = headsB.first,

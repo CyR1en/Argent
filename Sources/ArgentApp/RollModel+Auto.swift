@@ -47,6 +47,12 @@ extension RollModel {
     static let offersMaterialPrint = Bundle.main.object(forInfoDictionaryKey: "ArgentMaterialPrint") as? Bool == true
     static let offersCommonPrint = Bundle.main.object(forInfoDictionaryKey: "ArgentCommonPrint") as? Bool == true
 
+    func canSelectRollLabBalance(_ balance: RollControls.LabBalance) -> Bool {
+        RollControls.LabBalance.choices(roll: true, current: controls.labBalance,
+                                        commonPrint: offersCommonPrint,
+                                        materialPrint: offersMaterialPrint).contains(balance)
+    }
+
     /// Whether the frame has its measurement, or has failed to be measured for good: either way it
     /// takes its part in the roll's decision.
     func isMeasured(_ frame: Frame) -> Bool {

@@ -74,7 +74,8 @@ struct CatalogueOrderTests {
     }
 
     @Test func labBalanceSchemasDistinguishRollAndFrameModes() throws {
-        let rollSchema = AgentCatalogue.setRollLook.inputSchema.json(at: .two)
+        let rollInputSchema = AgentCatalogue.setRollLook.inputSchema.json(at: .two)
+        let rollOutputSchema = AgentCatalogue.setRollLook.outputSchema.json(at: .two)
         let adjustSchema = try #require(AgentCatalogue.tools(at: .two).first { $0.name == "adjust_frames" }).inputSchema.json(at: .two)
         let opening = AgentValue.string("11111111-1111-4111-8111-111111111111")
         let revision = AgentValue.string(String(repeating: "a", count: 64))
@@ -84,7 +85,19 @@ struct CatalogueOrderTests {
 
         for mode in AgentLabBalance.allCases {
             let rollArgs: AgentObject = ["opening_id": opening, "revision": revision, "lab_balance": .string(mode.rawValue)]
-            #expect(MCPValidation.validate(.object(rollArgs), against: rollSchema) == nil, "\(mode.rawValue)")
+            let validForRollInput = AgentLabBalance.rollInputCases.contains(mode)
+            #expect((MCPValidation.validate(.object(rollArgs), against: rollInputSchema) == nil) == validForRollInput, "\(mode.rawValue)")
+
+            let rollReply: AgentObject = [
+                "outcome": .string("unchanged"),
+                "opening_id": opening,
+                "look": .object([
+                    "revision": revision, "stock_id": .string("fixture-colour"), "rendered_stock_id": .string("fixture-colour"),
+                    "rated_at_stops": .integer(0), "lab_balance": .string(mode.rawValue),
+                    "monochrome_filter": .null, "paper_grade": .null,
+                ]),
+            ]
+            #expect(MCPValidation.validate(.object(rollReply), against: rollOutputSchema) == nil, "\(mode.rawValue)")
 
             let frameArgs: AgentObject = [
                 "references": .array([reference]), "look": .object(["lab_balance": .string(mode.rawValue)]),

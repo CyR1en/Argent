@@ -13,7 +13,7 @@ extension AgentCatalogue {
                     "revision": rollLookField(rollLookRevision),
                 ]), required: false),
                 "rated_at_stops": rollLookField(rollLookRating, required: false),
-                "lab_balance": rollLookField(rollLookBalance, required: false),
+                "lab_balance": rollLookField(rollLookInputBalance, required: false),
                 "monochrome_filter": rollLookField(rollLookFilter, required: false),
                 "paper_grade": rollLookField(rollLookGrade, required: false),
             ]
@@ -93,6 +93,7 @@ extension AgentCatalogue {
     private static let rollLookRevision = ToolSchema(["type": .string("string"), "pattern": .string("^[0-9a-f]{64}$")])
     private static let rollLookStockID = ToolSchema(["type": .string("string"), "minLength": .integer(1)])
     private static let rollLookRating = rollLookInteger(-2, 1)
+    private static let rollLookInputBalance = rollLookChoice(AgentLabBalance.rollInputCases.map(\.rawValue))
     private static let rollLookBalance = rollLookChoice(AgentLabBalance.allCases.map(\.rawValue))
     private static let rollLookFilter = rollLookChoice(["none", "yellow", "orange", "red"])
     private static let rollLookGrade = rollLookInteger(0, 5)

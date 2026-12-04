@@ -65,7 +65,7 @@ enum SceneColorPrint {
             return FrameProbe(newLow: low / count, newHigh: high / count, newNearLow: nearLow / count, newNearHigh: nearHigh / count,
                               peakTileClipping: peakClipping(newlyClipped),
                               medianLightness: SceneColorRegistration.median(luma),
-                              p95Lightness: SceneColorRegistration.percentile(luma.map(abs), at: 0.95),
+                              p95Lightness: SceneColorRegistration.percentile(luma.map(abs), at: 0.95) ?? .infinity,
                               anchorLightness: anchors?.x, anchorChroma: anchors?.y)
         }
 
@@ -161,6 +161,6 @@ enum SceneColorPrint {
         }
         guard old.count >= 6 else { return nil }
         return PairProbe(before: SceneColorRegistration.median(old), after: SceneColorRegistration.median(new),
-                         worstRegionChange: SceneColorRegistration.percentile(changes, at: 0.90))
+                         worstRegionChange: SceneColorRegistration.percentile(changes, at: 0.90) ?? .infinity)
     }
 }

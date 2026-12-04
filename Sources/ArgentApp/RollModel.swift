@@ -105,6 +105,8 @@ final class RollModel {
     /// Each measured frame's sequence descriptor, from the same sheet decode as its measurement, for
     /// a method that matches frames by them; not observed, and not kept past the roll.
     @ObservationIgnored var sceneColorAudit: FilmPreviews.SceneColorAudit?
+    @ObservationIgnored var offersMaterialPrint = RollModel.offersMaterialPrint
+    @ObservationIgnored var offersCommonPrint = RollModel.offersCommonPrint
     @ObservationIgnored var descriptors: [URL: SequenceDescriptor] = [:]
     /// Each measured frame's print aim, what its settings follow: the roll's settled decision, and
     /// until the roll settles each frame's own (RollModel+Auto).
