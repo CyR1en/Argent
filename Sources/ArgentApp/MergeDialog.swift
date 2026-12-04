@@ -98,20 +98,8 @@ private struct MergeCard: View {
         return Dictionary(uniqueKeysWithValues: zip(row.frames.map(\.url), exposures.map { $0 - exposures[base] }))
     }
 
-    /// The base by headers while the planner has not said: the exposure compensation nearest 0, the middle exposure of a tie,
-    /// as `MergePlanner` picks it.
-    static func headerBase(_ frames: [Frame]) -> Int {
-        guard !frames.isEmpty else { return 0 }
-        var candidates = Array(frames.indices)
-        let biases = frames.compactMap(\.info.exposureBias)
-        if biases.count == frames.count, let closest = biases.map(abs).min() {
-            candidates = frames.indices.filter { abs(frames[$0].info.exposureBias!) == closest }
-        }
-        let ordered = candidates.sorted {
-            ((BracketFinder.exposure(frames[$0].info) ?? 0), $0) < ((BracketFinder.exposure(frames[$1].info) ?? 0), $1)
-        }
-        return ordered[(ordered.count - 1) / 2]
-    }
+    /// The base by headers while the planner has not said (`MergeRow.headerBase`).
+    static func headerBase(_ frames: [Frame]) -> Int { MergeRow.headerBase(frames) }
 
     /// The included frames' stops, for "4 stops apart".
     static func includedStops(of row: MergeRow) -> [Double] {
@@ -424,7 +412,7 @@ private struct MergeMemberTile: View {
         let isBase = row.base == frame.url, leftOut = row.leftOut(frame.url), isIncluded = row.isIncluded(frame.url)
         let canTick = row.plan?.holdsDecodes == true && leftOut == nil && !isBase && row.phase != .planning
         VStack(alignment: .leading, spacing: 3) {
-            FrameCell(frame: sheetFrame, width: width, stock: model.stockIndex(for: sheetFrame), priority: .high, showsBed: false)
+            thumbnail
                 .opacity(isIncluded || isBase ? 1 : 0.45)
                 .overlay(alignment: .topTrailing) { tick(isIncluded: isIncluded || isBase, leftOut: leftOut, isBase: isBase, canTick: canTick) }
                 .onLongPressGesture(minimumDuration: 0.25, maximumDistance: 12) {
@@ -467,8 +455,28 @@ private struct MergeMemberTile: View {
         .accessibilityAction(named: "Use as Base") { model.useMergeBase(frame.url) }
     }
 
-    /// The frame as the sheet has it, for its thumbnail; Edit Merge's members are no frames of the roll, and show as made.
-    private var sheetFrame: Frame { model.roll?.frames.first { $0.url == frame.url } ?? frame }
+    /// The member at its own exposure through the base's look, from the plan's decode (`MergeRow.held`), so a darker
+    /// frame shows darker, as the mockups draw them; until it is made, the sheet's thumbnail of a frame of the roll, and for
+    /// Edit Merge's members, which are no frames of the roll, the bed.
+    @ViewBuilder private var thumbnail: some View {
+        let shape = RoundedRectangle(cornerRadius: Graphite.Metric.thumbnailRadius, style: .continuous)
+        if let picture = row.held[frame.url] {
+            ZStack {
+                shape.fill(Graphite.placeholder)
+                Image(decorative: picture, scale: 1)
+                    .resizable()
+                    .interpolation(.high)
+                    .aspectRatio(contentMode: .fit)
+            }
+            .frame(width: width, height: width * 2 / 3)
+            .clipShape(shape)
+        } else if let sheetFrame = model.roll?.frames.first(where: { $0.url == frame.url }) {
+            FrameCell(frame: sheetFrame, width: width, stock: model.stockIndex(for: sheetFrame), priority: .high, showsBed: false)
+        } else {
+            shape.fill(Graphite.placeholder)
+                .frame(width: width, height: width * 2 / 3)
+        }
+    }
 
     private var caption: String { MergeWords.memberCaption(frame, stops: stops, leftOut: false) }
 
@@ -487,7 +495,7 @@ private struct MergeMemberTile: View {
 
     @ViewBuilder private func tick(isIncluded: Bool, leftOut: MergePlanner.LeftOut?, isBase: Bool, canTick: Bool) -> some View {
         Button {
-            model.toggleMergeMember(frame.url)
+            if canTick { model.toggleMergeMember(frame.url) }
         } label: {
             ZStack {
                 if leftOut != nil {
@@ -511,7 +519,8 @@ private struct MergeMemberTile: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(!canTick)
+        // The base's tick is drawn as the others are, as the mockups draw it, and does nothing.
+        .disabled(!canTick && !isBase)
         .help(leftOut?.line ?? (isBase ? "The base is always in the merge" : isIncluded ? "Leave \(frame.name) out" : "Take \(frame.name) in"))
         .accessibilityHidden(true)
     }

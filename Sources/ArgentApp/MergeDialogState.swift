@@ -99,8 +99,10 @@ struct MergeRow: Identifiable {
     var pictureLook: String?
     /// The moved mask as an alpha-only picture, for Show.
     var moved: CGImage?
-    /// Each member alone, through the base's look, made as it is first pressed and held.
+    /// Each member alone at its own exposure, through the base's look: its tile, and the picture while it is pressed and
+    /// held. Made once the plan's merged picture is up, and again for another look.
     var held: [URL: CGImage] = [:]
+    var heldLook: String?
     /// Reading and decoding: frames done of all of them.
     var progress: MergePlanner.Progress?
 
@@ -126,10 +128,26 @@ struct MergeRow: Identifiable {
 
     func isLeftOut(_ url: URL) -> Bool { leftOut(url) != nil }
 
-    /// The base: the plan's, or as asked while it plans again and once one is refused.
+    /// The base: the plan's, or as asked while it plans again and once one is refused; by headers before the planner has
+    /// said, as it will pick it.
     var base: URL? {
         if refusal != nil || phase == .replanning, let askedBase { return askedBase }
-        return plan?.frame.baseURL ?? askedBase
+        return plan?.frame.baseURL ?? askedBase ?? frames[safe: Self.headerBase(frames)]?.url
+    }
+
+    /// The base by headers, as `MergePlanner` picks it when none is asked for: the exposure compensation nearest 0, the
+    /// middle exposure of a tie, the darker of two middles.
+    static func headerBase(_ frames: [Frame]) -> Int {
+        guard !frames.isEmpty else { return 0 }
+        var candidates = Array(frames.indices)
+        let biases = frames.compactMap(\.info.exposureBias)
+        if biases.count == frames.count, let closest = biases.map(abs).min() {
+            candidates = frames.indices.filter { abs(frames[$0].info.exposureBias!) == closest }
+        }
+        let ordered = candidates.sorted {
+            ((BracketFinder.exposure(frames[$0].info) ?? 0), $0) < ((BracketFinder.exposure(frames[$1].info) ?? 0), $1)
+        }
+        return ordered[(ordered.count - 1) / 2]
     }
 
     /// The frames the merge takes in now.
@@ -345,7 +363,7 @@ extension RollModel {
 
     /// The base's picture from the sheet's decode, put up while the planner works.
     private func showBasePicture(of index: Int, in dialog: MergeDialog) {
-        guard let films, let url = dialog.rows[index].askedBase ?? dialog.rows[index].frames.first?.url,
+        guard let films, let url = dialog.rows[index].base,
               let base = dialog.rows[index].frames.first(where: { $0.url == url }) ?? dialog.rows[index].frames.first,
               dialog.rows[index].picture == nil else { return }
         // The sheet's members are frames of the roll; Edit Merge's are not, and its merged frame's own film stands for them.
@@ -377,11 +395,39 @@ extension RollModel {
             dialog.rows[index].picture = picture
             dialog.rows[index].pictureLook = look.key
             dialog.rows[index].moved = moved
-            dialog.rows[index].held = [:]
         } catch {
             if case MergePlanner.Refusal.stopped = error { return }
             Self.dialogLog.error("merged picture not made: \(error.localizedDescription, privacy: .public)")
+            return
         }
+        await renderMemberPictures(of: index, in: dialog, look: look)
+    }
+
+    /// Each member alone, at its own exposure through `look`, from the plan's decodes: the tiles, and what press and hold
+    /// shows. Kept while the look is the same, as the decodes are the plan's whatever is ticked.
+    private func renderMemberPictures(of index: Int, in dialog: MergeDialog, look: MergeLook) async {
+        guard dialog.rows.indices.contains(index), let plan = dialog.rows[index].plan, plan.holdsDecodes else { return }
+        if dialog.rows[index].heldLook != look.key {
+            dialog.rows[index].held = [:]
+            dialog.rows[index].heldLook = look.key
+        }
+        let wanted = dialog.rows[index].frames.map(\.url).filter { dialog.rows[index].held[$0] == nil }
+        guard !wanted.isEmpty else { return }
+        let stop = dialog.stop, started = ContinuousClock.now
+        let pictures = try? await dialog.lane.run { planner -> [URL: CGImage] in
+            var made: [URL: CGImage] = [:]
+            for url in wanted {
+                guard !stop.isStopped else { throw MergePlanner.Refusal.stopped }
+                guard let member = plan.decode(of: url) else { continue }
+                made[url] = try FilmPreviews.film(of: member, stock: look.stock, settings: look.settings, space: look.space,
+                                                  maxPixelSize: MergeDialog.pictureSide, gpu: planner.gpu)
+            }
+            return made
+        }
+        guard let pictures, merging.dialog === dialog, dialog.rows.indices.contains(index),
+              dialog.rows[index].heldLook == look.key, dialog.kind != .brackets || dialog.openRow == index else { return }
+        Self.dialogLog.info("\(pictures.count) frames alone made in \(ContinuousClock.now - started, privacy: .public)")
+        dialog.rows[index].held.merge(pictures) { _, new in new }
     }
 
     // MARK: Ticks, the base and press and hold
@@ -446,7 +492,8 @@ extension RollModel {
         dialog.held = url
         guard let url, let index = dialog.openRow, dialog.rows.indices.contains(index), dialog.rows[index].held[url] == nil,
               let plan = dialog.rows[index].plan, plan.decode(of: url) != nil,
-              let look = mergeLook(base: plan.frame.baseURL) else { return }
+              let look = mergeLook(base: plan.frame.baseURL), dialog.rows[index].heldLook == nil || dialog.rows[index].heldLook == look.key
+        else { return }
         let stop = dialog.stop
         Task { [weak self] in
             let image = try? await dialog.lane.run { planner in
@@ -455,6 +502,7 @@ extension RollModel {
                                              maxPixelSize: MergeDialog.pictureSide, gpu: planner.gpu)
             }
             guard let self, merging.dialog === dialog, dialog.rows.indices.contains(index), let image else { return }
+            dialog.rows[index].heldLook = look.key
             dialog.rows[index].held[url] = image
         }
     }
@@ -506,6 +554,7 @@ extension RollModel {
         dialog.rows[index].basePicture = nil
         dialog.rows[index].moved = nil
         dialog.rows[index].held = [:]
+        dialog.rows[index].heldLook = nil
         if let plan = dialog.rows[index].plan {
             // Ticks that cannot merge, or a plan asked for and not yet made, go back to the last plan that held.
             dialog.rows[index].refusal = nil
