@@ -396,7 +396,7 @@ enum Automation {
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                 let rolls = model.library.map { roll in
-                    "\(roll.name) \(roll.origin.rawValue) \(roll.frameCount.map(String.init) ?? "?") frames, "
+                    "\(roll.name) \(roll.origin.rawValue) \(roll.framesShown.map(String.init) ?? "?") frames, "
                         + "\(model.rollCovers[roll.id]?.count ?? 0) covers\(model.unavailableRolls.contains(roll.id) ? ", not reached" : "")"
                 }
                 reply("rolls", "page \(model.workspacePage), sheet \(model.isImportSourceShown): " + rolls.joined(separator: " | "))

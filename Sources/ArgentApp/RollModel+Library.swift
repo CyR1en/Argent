@@ -81,7 +81,7 @@ extension RollModel {
     }
 
     /// Frames across the library, as each roll last counted them.
-    var libraryFrameCount: Int { library.reduce(0) { $0 + ($1.frameCount ?? 0) } }
+    var libraryFrameCount: Int { library.reduce(0) { $0 + ($1.framesShown ?? 0) } }
 
     // MARK: Opening
 
@@ -128,7 +128,8 @@ extension RollModel {
         let first = roll.frames.compactMap(\.info.captureDate).min()
         bookmarks.updateRoll(id: entry.id) {
             $0.opened = Date()
-            $0.frameCount = roll.frames.count
+            // Raws for the import record, a merged frame's members each; frames for the page.
+            $0.count(raws: roll.rawCount, shown: roll.frames.count)
             $0.firstCapture = first ?? $0.firstCapture
         }
         unavailableRolls.remove(entry.id)
@@ -150,7 +151,7 @@ extension RollModel {
             readCovers(for: id) {
                 picked.compactMap { frame in
                     frame.info.preview.flatMap {
-                        try? EmbeddedJPEG.image(at: $0, in: frame.url, maxPixelSize: RollCoverStore.pixelSize, orientation: frame.info.orientation)
+                        try? EmbeddedJPEG.image(at: $0, in: frame.baseURL, maxPixelSize: RollCoverStore.pixelSize, orientation: frame.info.orientation)
                     }
                 }
             }
@@ -242,7 +243,7 @@ extension RollModel {
             guard let read else { return }
             rollCovers[id] = read.covers
             bookmarks.updateRoll(id: id) {
-                $0.frameCount = read.frameCount
+                $0.count(raws: read.frameCount, shown: read.shownFrameCount)
                 $0.firstCapture = $0.firstCapture ?? read.firstCapture
             }
             library = bookmarks.rolls

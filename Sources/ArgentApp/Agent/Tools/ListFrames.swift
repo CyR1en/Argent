@@ -94,7 +94,8 @@ private func frameReadHeaders(_ frames: ArraySlice<Frame>, inside folder: URL,
         let path = frame.url.canonicalPath
         guard path.hasPrefix(prefix), path == frame.url.standardizedFileURL.path,
               let source = SourceStamp.of(frame.url) else { return FrameReadHeader(available: false, size: nil) }
-        let size = (try? ARWLayout.read(from: frame.url))?.cropSize
+        // A merged frame has its base's size.
+        let size = (try? ARWLayout.read(from: frame.baseURL))?.cropSize
         guard SourceStamp.of(frame.url) == source, frame.url.canonicalPath == path else {
             return FrameReadHeader(available: false, size: nil)
         }

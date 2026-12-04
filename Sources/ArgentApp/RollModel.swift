@@ -1382,8 +1382,8 @@ final class RollModel {
             guard let header = FrameHeaders.shared.current(frame, matching: measured.source) else { return }
             holdManualForChangedSource(frame.url)
             var frames = roll.frames
-            frames[index] = Frame(id: frames[index].id, url: frame.url, info: header.frame.info)
-            self.roll = Roll(folder: roll.folder, frames: frames, unreadable: roll.unreadable)
+            frames[index] = header.frame.renumbered(frames[index].id)
+            self.roll = roll.replacing(frames: frames)
             sourceVersions[frame.url] = header.source
             seenSources[frame.url] = header.source
             refreshFlags([frame.url])
@@ -1423,10 +1423,12 @@ final class RollModel {
         var frames = roll.frames, versions = sourceVersions, seen = seenSources
         var changed = Set<URL>()
         for (index, frame) in frames.enumerated() {
-            let source = SourceStamp.of(frame.url)
-            guard source != seen[frame.url] else { continue }
+            // A merged frame changes with its document or any of its members (`Frame.sourceURLs`).
+            let sources = frame.sourceURLs.map { ($0, SourceStamp.of($0)) }
+            guard sources.contains(where: { $0.1 != seen[$0.0] }) else { continue }
+            let source = sources[0].1
             changed.insert(frame.url)
-            seen[frame.url] = source
+            for (url, stamp) in sources { seen[url] = stamp }
             if let header = FrameHeaders.shared.current(frame, matching: source) {
                 frames[index] = header.frame
                 versions[frame.url] = header.source
@@ -1448,7 +1450,7 @@ final class RollModel {
             measuredFrom[url] = nil
             forgetDecision(for: url)
         }
-        self.roll = Roll(folder: roll.folder, frames: frames, unreadable: roll.unreadable)
+        self.roll = roll.replacing(frames: frames)
         sourceVersions = versions
         seenSources = seen
         clearMissingSourceSaveFailures()
@@ -1477,7 +1479,7 @@ final class RollModel {
         let next = lead.flatMap { lead in
             urls.contains(lead.url) ? shown.first { $0.id > lead.id } ?? shown.last { $0.id < lead.id } : lead
         }
-        let frames = roll.frames.filter { !urls.contains($0.url) }.enumerated().map { Frame(id: $0.offset, url: $0.element.url, info: $0.element.info) }
+        let frames = roll.frames.filter { !urls.contains($0.url) }.enumerated().map { $0.element.renumbered($0.offset) }
         let numbers = Dictionary(uniqueKeysWithValues: frames.map { ($0.url, $0.id) })
         // The decision as it stands for the frames left, asked while the roll still holds them all.
         let kept = preserveDecisionAfterRemoving(urls, dropping: true)
@@ -1493,8 +1495,12 @@ final class RollModel {
             developedFrames[url] = nil
             developOutcomes[url] = nil
         }
+        // A merged frame's members were watched with it.
+        for frame in roll.frames where urls.contains(frame.url) {
+            for member in frame.sourceURLs.dropFirst() { seenSources[member] = nil }
+        }
         selectionAnchor = selectionAnchor.flatMap { anchor in roll.frames.indices.contains(anchor) ? numbers[roll.frames[anchor].url] : nil }
-        self.roll = Roll(folder: roll.folder, frames: frames, unreadable: roll.unreadable)
+        self.roll = roll.replacing(frames: frames)
         sourceVersions = versions
         if flags != flagged {
             flagged = flags
@@ -1520,7 +1526,8 @@ final class RollModel {
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(2)) } catch { return }
                 guard let self, let roll = self.roll else { return }
-                let urls = roll.frames.map(\.url), seen = self.seenSources
+                // A merged frame's members too: one that changes or goes changes the frame.
+                let urls = roll.frames.flatMap(\.sourceURLs), seen = self.seenSources
                 let changed = await Task.detached(priority: .utility) {
                     urls.contains { SourceStamp.of($0) != seen[$0] }
                 }.value
@@ -1579,13 +1586,13 @@ final class RollModel {
             var sources: [URL: SourceStamp] = [:]
             var seen: [URL: SourceStamp] = [:]
             let frames = scanned.frames.map { frame in
-                seen[frame.url] = SourceStamp.of(frame.url)
+                for url in frame.sourceURLs { seen[url] = SourceStamp.of(url) }
                 guard let header = FrameHeaders.shared.current(frame) else { return frame }
                 sources[frame.url] = header.source
                 seen[frame.url] = header.source
                 return header.frame
             }
-            return (roll: Roll(folder: scanned.folder, frames: frames, unreadable: scanned.unreadable), sources: sources, seen: seen)
+            return (roll: scanned.replacing(frames: frames), sources: sources, seen: seen)
         }.value
         let roll = opened.roll
         guard isCurrent() else { return }

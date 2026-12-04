@@ -876,7 +876,7 @@ extension RollModel {
             return (read, copies)
         }.value
         guard !copies.isEmpty else {
-            if let existing, bookmarks.updateRoll(id: existing, { $0.frameCount = nil }) != nil {
+            if let existing, bookmarks.updateRoll(id: existing, { $0.count(raws: nil, shown: nil) }) != nil {
                 library = bookmarks.rolls
             }
             return (nil, 0)
@@ -887,7 +887,7 @@ extension RollModel {
         let id = entry.id
         importHistory.record(copies.map { ImportHistoryStore.Record(fingerprint: $0.0, sha256: $0.1, rollID: id) })
         let updated = bookmarks.updateRoll(id: id) {
-            $0.frameCount = read?.frameCount ?? copies.count
+            $0.count(raws: read?.frameCount ?? copies.count, shown: read?.shownFrameCount)
             $0.firstCapture = read?.firstCapture ?? $0.firstCapture
         }
         invalidateLibraryCovers(id)
