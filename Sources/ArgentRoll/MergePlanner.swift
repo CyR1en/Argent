@@ -212,8 +212,8 @@ public final class MergePlanner: @unchecked Sendable {
         guard span >= Self.minimumSpan else { throw Refusal.tooClose }
         let baseURL: URL
         if let base {
-            guard members.contains(where: { $0.url == base }) else { throw Refusal.baseNotMember(base.deletingPathExtension().lastPathComponent) }
-            baseURL = base
+            guard let member = Self.member(base, in: members) else { throw Refusal.baseNotMember(base.deletingPathExtension().lastPathComponent) }
+            baseURL = member.url
         } else {
             baseURL = Self.defaultBase(members, exposures: exposures)
         }
@@ -264,11 +264,12 @@ public final class MergePlanner: @unchecked Sendable {
     public func replan(_ plan: Plan, base: URL? = nil, included: Set<URL>? = nil,
                        stopped: () -> Bool = { false }) throws -> Plan {
         let session = plan.session
-        let baseURL = base ?? plan.frame.baseURL
-        guard session.members.contains(where: { $0.url == baseURL }) else {
-            throw Refusal.baseNotMember(baseURL.deletingPathExtension().lastPathComponent)
+        let asked = base ?? plan.frame.baseURL
+        guard let baseURL = Self.member(asked, in: session.members)?.url else {
+            throw Refusal.baseNotMember(asked.deletingPathExtension().lastPathComponent)
         }
-        let chosen = included ?? Set(zip(plan.document.members, session.members).filter { $0.0.isIncluded }.map(\.1.url))
+        let chosen = included.map { Set($0.compactMap { Self.member($0, in: session.members)?.url }) }
+            ?? Set(zip(plan.document.members, session.members).filter { $0.0.isIncluded }.map(\.1.url))
         return try compose(session, base: baseURL, included: chosen.union([baseURL]), stopped: stopped)
     }
 
@@ -388,6 +389,12 @@ public final class MergePlanner: @unchecked Sendable {
     }
 
     // MARK: Section 3.1 and 3.2
+
+    /// The member `url` names: by its file's name, since the members share one folder, which a caller may name by another
+    /// path (a scan's, through a symbolic link).
+    static func member(_ url: URL, in members: [Frame]) -> Frame? {
+        members.first { $0.url == url } ?? members.first { $0.url.lastPathComponent == url.lastPathComponent }
+    }
 
     /// In capture order, then by name.
     static func captureOrder(_ frames: [Frame]) -> [Frame] {
