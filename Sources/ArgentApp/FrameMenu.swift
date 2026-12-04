@@ -233,9 +233,9 @@ extension RollModel {
         develop(frames: [frame.url])
     }
 
-    /// The frame's raw, selected in Finder.
+    /// The frame's raw, selected in Finder; a merged frame's members, all of them.
     func showInFinder(_ frame: Frame) {
-        NSWorkspace.shared.activateFileViewerSelecting([frame.url])
+        FinderReveal.show(frame.rawURLs)
     }
 
     /// The file the frame's last develop wrote, while it is still there: the last develop's own, when it reached

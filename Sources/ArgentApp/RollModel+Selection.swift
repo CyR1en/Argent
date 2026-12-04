@@ -137,10 +137,10 @@ extension RollModel {
         if frames.count > 1 { showDevelopedInFinder(frames) } else { frames.first.map { showDevelopedInFinder($0) } }
     }
 
-    /// The frames' raws, selected in Finder.
+    /// The frames' raws, selected in Finder; a merged frame's members, all of them.
     func showInFinder(_ frames: [Frame]) {
         guard !frames.isEmpty else { return }
-        FinderReveal.show(frames.map(\.url))
+        FinderReveal.show(frames.flatMap(\.rawURLs))
     }
 
     /// The files the frames' last develops wrote, those still there, selected in Finder.

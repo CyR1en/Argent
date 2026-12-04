@@ -8,11 +8,21 @@ import UniformTypeIdentifiers
 /// embedded previews, kept as small JPEGs in a folder of the roll's id so the page shows them without reaching the
 /// roll's folder, even with its drive away.
 public final class RollCoverStore: @unchecked Sendable {
-    /// What reading a roll's folder found: its raws, the first frame's capture time, and the covers.
+    /// What reading a roll's folder found: its raws, the frames they make, the first frame's capture time, and the covers.
     public struct Read: @unchecked Sendable {
         public var frameCount: Int
         public var firstCapture: Date?
         public var covers: [CGImage]
+        /// The frames the raws make, a merged frame one (`RollScanner.mergeFrames`), and each raw whose header cannot be
+        /// read one, as `frameCount` counts it.
+        public var shownFrameCount: Int
+
+        public init(frameCount: Int, firstCapture: Date?, covers: [CGImage], shownFrameCount: Int? = nil) {
+            self.frameCount = frameCount
+            self.firstCapture = firstCapture
+            self.covers = covers
+            self.shownFrameCount = shownFrameCount ?? frameCount
+        }
     }
 
     /// Frames on a roll's strip: more than the widest window shows.
@@ -82,10 +92,15 @@ public final class RollCoverStore: @unchecked Sendable {
     /// taken, and `count` covers spread across it. Reads every raw's header, a few small reads each, so the covers
     /// follow capture order, as the roll's frames do, and the first capture is the earliest of them all; it reads the
     /// small embedded previews of the frames it shows only, never a raw whole. `nil` when the folder holds no raws.
+    ///
+    /// A roll with merge documents has its covers spread across its frames as it shows them, a merged frame's from its base,
+    /// and counts those frames too; its members are found as a roll opening finds them, without reading a raw whole.
     public static func read(_ rollFolder: URL, count: Int = RollCoverStore.count) -> Read? {
         let files = RollScanner.rawFiles(in: rollFolder)
         guard !files.isEmpty else { return nil }
         let headers = files.map { ($0, try? ARWFrameInfo.read(from: $0)) }
+        let documents = RollScanner.mergeDocuments(in: rollFolder)
+        guard documents.isEmpty else { return read(headers, documents: documents, count: count) }
         let ordered = headers.sorted {
             RollScanner.capturedBefore($0.0, at: $0.1?.captureDate, $1.0, at: $1.1?.captureDate)
         }
@@ -100,6 +115,20 @@ public final class RollCoverStore: @unchecked Sendable {
             }
         }
         return Read(frameCount: files.count, firstCapture: firstCapture, covers: covers)
+    }
+
+    private static func read(_ headers: [(URL, ARWFrameInfo?)], documents: [URL], count: Int) -> Read {
+        let readable = headers.compactMap { url, info in info.map { (url, $0) } }
+        let frames = RollScanner.mergeFrames(readable, documents: documents, digests: .shared).frames
+            .sorted { RollScanner.capturedBefore($0.baseURL, at: $0.info.captureDate, $1.baseURL, at: $1.info.captureDate) }
+        let covers = spread(frames.count, count).compactMap { index -> CGImage? in
+            let frame = frames[index]
+            return frame.info.preview.flatMap {
+                try? EmbeddedJPEG.image(at: $0, in: frame.baseURL, maxPixelSize: pixelSize, orientation: frame.info.orientation)
+            }
+        }
+        return Read(frameCount: headers.count, firstCapture: readable.compactMap { $0.1.captureDate }.min(), covers: covers,
+                    shownFrameCount: frames.count + (headers.count - readable.count))
     }
 
     /// `count` indices from 0 to `total - 1`, spread evenly and in order, the first and the last among them; all of

@@ -142,6 +142,7 @@ public final class AppleRawDecoder: RawDecoder {
     }
 
     private func prepare(_ url: URL, options: DecodeOptions) throws -> Prepared {
+        try MergedFrameNeedsMerge.refuse(url)
         guard let filter = CIRAWFilter(imageURL: url) else { throw DecodeError.unsupportedFile(url) }
         // RAW 9 only where Apple offers it: not lossless M or S, nor a macOS or camera without it.
         if options.appleDecoder != .classic, !Self.offers(options.appleDecoder, filter) {

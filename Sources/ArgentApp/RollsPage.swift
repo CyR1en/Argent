@@ -269,7 +269,7 @@ private struct LibraryRollRow: View {
                         isWarning: isUnavailable, pill: isOpen ? "Open" : nil, isMarked: isOpen) { isHovered in
                 FilmStrip(covers: model.rollCovers[roll.id] ?? [], slots: slots, developed: nil,
                           edge: "ARGENT  \u{25C2} \(RollDates.edge(roll)) \u{25B8}  \(roll.name.uppercased())"
-                              + (roll.frameCount.map { "  ·  \($0) EXP" } ?? ""),
+                              + (roll.framesShown.map { "  ·  \($0) EXP" } ?? ""),
                           shift: isHovered ? -56 : 0)
                     .saturation(isUnavailable ? 0 : 1)
                     .opacity(isUnavailable ? 0.5 : 1)
@@ -291,13 +291,13 @@ private struct LibraryRollRow: View {
     private var slots: Int {
         let covers = model.rollCovers[roll.id]?.count ?? 0
         if covers > 0 { return covers }
-        return min(roll.frameCount ?? RollCoverStore.count, RollCoverStore.count)
+        return min(roll.framesShown ?? RollCoverStore.count, RollCoverStore.count)
     }
 
     /// "36 frames · Imported from SONY A7 IV".
     private var info: String {
         var parts: [String] = []
-        if let count = roll.frameCount { parts.append(RollModel.framesText(count)) }
+        if let count = roll.framesShown { parts.append(RollModel.framesText(count)) }
         if roll.origin == .imported, let source = roll.source { parts.append("Imported from \(source)") }
         return parts.isEmpty ? "Not read yet" : parts.joined(separator: " · ")
     }

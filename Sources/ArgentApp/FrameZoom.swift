@@ -1,5 +1,6 @@
 import AppKit
 import ArgentCore
+import ArgentRoll
 import SwiftUI
 
 /// How far the frame view is zoomed into its frame, and where: the picture `scale` times its fitted
@@ -59,9 +60,9 @@ struct FrameZoom: Equatable {
 
     /// The longer side of the raw at `url` as a full-size decode gives it: its header's crop, less
     /// the trim of a mode Apple's decoder runs past its valid data (`RawMode.filled`), or a full-frame
-    /// a7 IV's when the header cannot be read.
+    /// a7 IV's when the header cannot be read. A merged frame's is its base's, whose geometry it takes.
     static func fullPixels(of url: URL) -> Int {
-        guard let layout = try? ARWLayout.read(from: url) else { return 7008 }
+        guard let layout = try? ARWLayout.read(from: MergeDocument.baseURL(of: url)) else { return 7008 }
         if let picture = BodyProfile.named(layout.model)?.mode(for: layout)?.filled(for: layout, longSide: .max) {
             return max(picture.width, picture.height)
         }
