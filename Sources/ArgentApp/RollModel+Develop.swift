@@ -14,6 +14,10 @@ enum DevelopPhase: Equatable {
     case done
 }
 
+@MainActor private final class DevelopProgressDelivery {
+    var isOpen = true
+}
+
 /// The choices and raw versions captured by a develop, compared with the roll when it finishes,
 /// and the settled Auto decision it printed at, so Reveal in Finder gives way once the aims move.
 /// Frames' own choices and raws are those of the frames developed (`frames`), the frames shown or
@@ -30,12 +34,12 @@ struct DevelopInputs: Equatable {
     var autoRevision: String?
     var autoAims: [URL: PrintAim]?
 
-    @MainActor init(_ model: RollModel, frames: [URL]? = nil) {
+    @MainActor init(_ model: RollModel, frames: [URL]? = nil, output: OutputSettings? = nil) {
         let developed = Set(frames ?? model.shownFrames.map(\.url))
         stockIndex = model.stockIndex
         controls = model.controls
         overrides = model.overrides.filter { developed.contains($0.key) }
-        output = model.output
+        self.output = output ?? model.output
         manualEdits = model.manualEdits.filter { developed.contains($0.key) }
         sources = model.sourceVersions.filter { developed.contains($0.key) }
         if AutoDecisions.method(for: controls).usesDetailPrior {
@@ -191,8 +195,15 @@ extension RollModel {
     static let argentDeveloped = userHome.appendingPathComponent("Argent/Developed", isDirectory: true)
 
     /// Whether a develop can start now, whatever frames it is to cover: Resume's need not be shown.
-    var canStartDevelop: Bool {
-        roll != nil && films != nil && !isDeveloping && !isScanning && !isQuitting && !isRestoringManual && frameMove == nil
+    var canStartDevelop: Bool { isDevelopEntryAvailable() && canPrepareDevelop }
+
+    var canPrepareDevelop: Bool {
+        roll != nil && films != nil && !isScanning && !isQuitting && !isRestoringManual && frameMove == nil
+    }
+
+    func isDevelopEntryAvailable(confirming id: UUID? = nil) -> Bool {
+        !isDeveloping && (!isAskingToDevelop || (id != nil && quickDevelop?.id == id))
+            && (agentDevelopQuestion.map { $0.id == id } ?? true)
     }
 
     /// Develop: a develop can start, and the sheet shows frames for it.
@@ -218,7 +229,7 @@ extension RollModel {
     /// under way is stopped by Stop Developing and its files are shown by Reveal, never by this key pressed
     /// once more.
     func developCommand() {
-        guard !onboarding.isPresented else { return }
+        guard !onboarding.isPresented, isDeveloping || isDevelopEntryAvailable() else { return }
         guard workspacePage == .develop else {
             showDevelopPage()
             return
@@ -230,9 +241,21 @@ extension RollModel {
         }
     }
 
-    /// The Develop page's button: the frames the page shows, into `developDestination`. Resume (`resuming`)
-    /// goes on with the frames the stopped develop had, whatever the page shows now.
-    func develop(resuming report: DevelopReport? = nil) { develop(frames: report?.raws) }
+    /// A new develop with the page's frames and settings.
+    func develop() {
+        develop(frames: nil)
+    }
+
+    /// Continue an unfinished develop. Failure-only retries from Details or automation may omit the report.
+    func develop(resuming report: DevelopReport?) {
+        let report = report ?? (lastDevelop?.isUnfinishedAgentDevelop == true ? lastDevelop : nil)
+        if let report, report.capturedOutput != nil {
+            guard report.isUnfinished, report == lastDevelop, canResumeDevelop(report) else { return }
+            stoppedAgentDevelop?.start(in: self)
+        } else {
+            develop(frames: report?.raws)
+        }
+    }
 
     /// Develops the roll's frames among `raws` (Resume's, or Develop This Frame's one), else the frames shown,
     /// into `developDestination`. A folder that cannot be made or written fails every frame with that reason,
@@ -246,16 +269,30 @@ extension RollModel {
         startDevelop(in: DevelopFolder(base: destination, usesSubfolder: false, rollName: developRollName), frames: nil)
     }
 
-    private func startDevelop(in folder: DevelopFolder, frames raws: [URL]?) {
-        guard let destination = folder.destination, roll != nil, let films, currentStock != nil,
-              !isScanning, !isQuitting, frameMove == nil, !isDeveloping else { return }
+    func startDevelop(_ approved: ApprovedAgentDevelop) {
+        guard approved.resume.opening == manualGeneration, agentDevelopQuestion === approved.question else { return }
+        let draft = approved.resume.draft
+        startDevelop(in: draft.folder, frames: draft.frames, approved: approved)
+    }
+
+    private func startDevelop(in folder: DevelopFolder, frames raws: [URL]?, approved: ApprovedAgentDevelop? = nil) {
+        let agent = approved?.question
+        guard isDevelopEntryAvailable(confirming: agent?.id), let destination = folder.destination, roll != nil, let films,
+              currentStock != nil, !isScanning, !isQuitting, frameMove == nil else {
+            agent?.abandon(.failed)
+            return
+        }
         let developing = framesToDevelop(raws).map(\.url)
-        guard !developing.isEmpty else { return }
+        guard !developing.isEmpty else {
+            agent?.abandon(.failed)
+            return
+        }
         if ProcessInfo.isRunningTests, folder.base == Self.argentDeveloped {
             fatalError("A test developed into ~/Argent/Developed: choose the roll a destination of its own first")
         }
         message = nil
-        chosenDevelopFolder = folder
+        let jobOutput = approved?.resume.draft.output
+        if jobOutput == nil { chosenDevelopFolder = folder }
         // Resolved as the develop starts, Resume included; a change made while it runs applies to the next one.
         let memoryTarget = developMemory.resolvedTarget()
         if developer == nil {
@@ -268,12 +305,18 @@ extension RollModel {
             } catch {
                 Self.developLog.error("develop unavailable: \(String(describing: error), privacy: .public)")
                 message = "Develop could not start: \(String(describing: error))"
+                agent?.abandon(.failed)
                 return
             }
         }
-        guard let developer else { return }
-        runningDevelopSummary = DevelopStatusText.outputSummary(output, stock: nil)
+        guard let developer else {
+            agent?.abandon(.failed)
+            return
+        }
+        runningDevelopSummary = DevelopStatusText.outputSummary(jobOutput ?? output, stock: nil)
         developPhase = .developing(DevelopProgress(total: developing.count))
+        let chosenBefore = chosenDevelop
+        if agent != nil { chosenDevelop = Set(developing) }
         // The last develop's failures are what this one is retrying; its report replaces them.
         isIssueDetailsShown = false
         // The page's marks on these frames are this develop's from here: each starts with none and takes
@@ -283,11 +326,13 @@ extension RollModel {
         developOutcomes = [:]
         for raw in developing { developedFrames[raw] = nil }
         /// The develop could not start: the window is as it was before it.
-        func abandon() {
+        func abandon(_ phase: AgentDevelopJob.Phase = .failed) {
             developOutcomes = outcomesBefore
             developedFrames = developedBefore
             developPhase = .idle
             developTask = nil
+            if agent != nil { chosenDevelop = chosenBefore }
+            agent?.abandon(phase)
         }
         // Work the user waits on: without an activity, App Nap throttles a develop once the app is
         // hidden; the mixed roll took 2.5 times as long (docs/manual-development-validation.md,
@@ -300,23 +345,39 @@ extension RollModel {
             defer { ProcessInfo.processInfo.endActivity(activity) }
             // A selection under way on a frame it develops lands, and is saved, first: a develop never runs a model.
             await waitForSelections(on: developing)
-            do { try await flushManualSaves() } catch {
+            do {
+                if let agent {
+                    try await flushManualSaves {
+                        try Task.checkCancellation()
+                        guard agent.canPrepare(in: self) else { throw AgentDevelopPreparation.expired }
+                    }
+                } else {
+                    try await flushManualSaves()
+                }
+            } catch AgentDevelopPreparation.expired {
+                abandon(.expired)
+                return
+            } catch {
                 if !Task.isCancelled {
                     message = "Develop could not start because adjustments have not saved: \(error.localizedDescription)"
                 }
-                abandon()
+                abandon(Task.isCancelled ? .stopped : .failed)
                 return
             }
             // Only the frames developed: a frame outside the develop does not hold it up.
             let wanted = Set(developing)
             await retryUnreadManualRecipes(self.roll?.frames.filter { wanted.contains($0.url) } ?? [])
             guard !Task.isCancelled, let roll = self.roll, let rollStock = currentStock else {
-                abandon()
+                abandon(Task.isCancelled ? .stopped : .failed)
                 return
             }
             // Capture one acknowledged revision after flushing. Later edits remain live in
             // the inspector and are saved separately from this immutable export snapshot.
             forgetChangedSources()
+            guard agent?.matchesBeforeExport(in: self) != false else {
+                abandon(.expired)
+                return
+            }
             let rollFrames = self.roll?.frames ?? roll.frames
             let autoFilm = autoFilmSettings(for: rollFrames, stock: rollStock)
             let frames = rollFrames.filter { wanted.contains($0.url) }
@@ -337,7 +398,7 @@ extension RollModel {
             let frameSources = Dictionary(frames.compactMap { frame in
                 sourceStamp(for: frame).map { (frame.url, $0) }
             }, uniquingKeysWith: { first, _ in first })
-            var inputs = DevelopInputs(self, frames: frames.map(\.url))
+            var inputs = DevelopInputs(self, frames: frames.map(\.url), output: jobOutput)
             let controls = inputs.controls, overrides = inputs.overrides, output = inputs.output
             let stockName = DevelopStatusText.stockName(stocks.values.map { $0.0 })
             runningDevelopSummary = DevelopStatusText.outputSummary(output, stock: stockName)
@@ -363,7 +424,8 @@ extension RollModel {
             let settled = Task.isCancelled ? nil : await settledDecision(for: autoFilm)
             isDevelopBalancing = false
             guard !Task.isCancelled else {
-                self.finishDevelop(frames, frames.map { _ in .stopped }, folder: folder, destination: destination, inputs: inputs, before: developedBefore)
+                self.finishDevelop(frames, frames.map { _ in .stopped }, folder: folder, destination: destination,
+                                   inputs: inputs, before: developedBefore, approved: approved)
                 return
             }
             guard let settled else {
@@ -404,24 +466,51 @@ extension RollModel {
                                                  sceneRepeats: repeats[frame.url.lastPathComponent] ?? [])
                     }
                 }.value
-                observeDevelopJobs?(jobs)
             } catch {
                 message = "Develop could not resolve adjustments: \(error.localizedDescription)"
-                abandon()
+                abandon(Task.isCancelled ? .stopped : .failed)
                 return
             }
-            let developed = jobs.map(\.frame.url)
-            for frame in frames { if let reason = unavailable[frame.url] { frameDeveloped(frame.url, .failed(reason)) } }
-            let made = await developer.develop(jobs, to: destination, output: output, memoryTarget: memoryTarget) { index, outcome in
-                Task { @MainActor in self.frameDeveloped(developed.indices.contains(index) ? developed[index] : nil, outcome) }
+            if let agent {
+                guard !Task.isCancelled else { abandon(.stopped); return }
+                guard agent.matchesBeforeExport(in: self) else { abandon(.expired); return }
+                agent.didStart()
             }
+            observeDevelopJobs?(jobs)
+            let developed = jobs.map(\.frame.url)
+            for frame in frames {
+                if let reason = unavailable[frame.url] {
+                    frameDeveloped(frame.url, .failed(reason))
+                    agent?.record(.init(frame: frame.url, outcome: .failed(reason)))
+                }
+            }
+            let failedReceipts = agent.map { _ in OSAllocatedUnfairLock(initialState: [Int: URL]()) }
+            let receiptFailed: (@Sendable (Int, URL) -> Void)? = failedReceipts.map { receipts in
+                { @Sendable index, file in receipts.withLock { $0[index] = file } }
+            }
+            let delivery = DevelopProgressDelivery()
+            let made = await developer.develop(jobs, to: destination, output: output, memoryTarget: memoryTarget,
+                                               progress: { index, outcome in
+                let failedReceipt = failedReceipts?.withLock { $0[index] }
+                Task { @MainActor in
+                    guard delivery.isOpen, let raw = developed[safe: index] else { return }
+                    self.frameDeveloped(raw, outcome)
+                    agent?.record(.init(frame: raw, outcome: outcome, fileWithFailedReceipt: failedReceipt))
+                }
+            }, receiptFailed: receiptFailed, remembersDestination: jobOutput == nil,
+               approvedReplacements: approved?.resume.replacementVersions)
+            delivery.isOpen = false
             let byFrame = Dictionary(zip(developed, made), uniquingKeysWith: { first, _ in first })
             let outcomes = frames.map { frame in unavailable[frame.url].map(RollDeveloper.Outcome.failed) ?? byFrame[frame.url] ?? .stopped }
+            let failedByFrame = failedReceipts?.withLock { receipts in
+                Dictionary(uniqueKeysWithValues: receipts.map { (developed[$0.key], $0.value) })
+            } ?? [:]
             developer.trim()
             // The sheet's film passes, let go for the develop, ready again for a stock switch.
             Task.detached(priority: .utility) { try? films.prepareStocks() }
             await self.adoptDevelopedRecipes(frames, outcomes)
-            self.finishDevelop(frames, outcomes, folder: folder, destination: destination, inputs: inputs, before: developedBefore)
+            self.finishDevelop(frames, outcomes, folder: folder, destination: destination, inputs: inputs,
+                               before: developedBefore, approved: approved, failedReceipts: failedByFrame)
         }
     }
 
@@ -454,16 +543,24 @@ extension RollModel {
     }
 
     private func finishDevelop(_ frames: [Frame], _ outcomes: [RollDeveloper.Outcome], folder: DevelopFolder, destination: URL, inputs: DevelopInputs,
-                               before: [URL: DevelopedFrame]) {
-        let report = DevelopReport(frames: frames, outcomes: outcomes, destination: destination)
+                               before: [URL: DevelopedFrame], approved: ApprovedAgentDevelop?,
+                               failedReceipts: [URL: URL] = [:]) {
+        let report = DevelopReport(frames: frames, outcomes: outcomes, destination: destination,
+                                   capturedOutput: approved?.resume.draft.output)
         for failure in report.failures {
             Self.developLog.error("\(failure.fileName, privacy: .public): \(failure.reason, privacy: .public)")
         }
         noteDeveloped(frames, outcomes, destination: destination, inputs: inputs, before: before)
-        recordDevelop(report, inputs: inputs)
-        // A folder the sandbox reaches only through the panel's grant stays the roll's after a relaunch.
-        if folder.usesSubfolder { rememberDestination(folder.base) }
-        rememberDestination(destination, forRoll: roll?.folder, usesSubfolder: folder.usesSubfolder)
+        recordDevelop(report, inputs: inputs, approval: approved?.resume)
+        if let approved {
+            approved.question.finish(zip(frames, outcomes).map { frame, outcome in
+                .init(frame: frame.url, outcome: outcome, fileWithFailedReceipt: failedReceipts[frame.url])
+            })
+        } else {
+            // A folder the sandbox reaches only through the panel's grant stays the roll's after a relaunch.
+            if folder.usesSubfolder { rememberDestination(folder.base) }
+            rememberDestination(destination, forRoll: roll?.folder, usesSubfolder: folder.usesSubfolder)
+        }
         if !report.wasStopped, !ProcessInfo.isRunningTests, !NSApp.isActive { notifyDeveloped(report) }
     }
 
@@ -485,21 +582,23 @@ extension RollModel {
         }
     }
 
-    /// Applies the result to the window. Only a result whose settings and raws still match the
-    /// roll offers Reveal in Finder in place of Develop.
-    func recordDevelop(_ report: DevelopReport, inputs: DevelopInputs) {
+    /// Applies the result to the window. A develop made with the page's settings can offer
+    /// Reveal in Finder while those settings and raws match.
+    func recordDevelop(_ report: DevelopReport, inputs: DevelopInputs, approval: AgentDevelopResume? = nil) {
         // A raw already written can change while the rest of the roll is developing, including
         // between the source watcher's last poll and this completion.
         forgetChangedSources()
         // The Develop page names the frames that failed, and marks each frame with what came of it.
+        stoppedAgentDevelop = report.isUnfinished ? approval : nil
         lastDevelop = report
         areIssuesDismissed = false
         // A stopped develop is resumed with Resume, and one that wrote nothing is tried again with
         // Develop; changed choices or raws of its own frames still need their own develop. Its own:
         // a Resume's frames need not be those shown, nor need a develop's once the filter changed.
         // A develop of one frame leaves other frames shown undeveloped, so the button stays Develop.
-        developPhase = report.wasStopped || report.files.isEmpty || DevelopInputs(self, frames: report.raws) != inputs || isOneFrameOfSeveralShown(report)
-            || isChosenOfSeveralShown(report) ? .idle : .done
+        let current = DevelopInputs(self, frames: report.raws)
+        developPhase = report.capturedOutput != nil || report.wasStopped || report.files.isEmpty
+            || current != inputs || isOneFrameOfSeveralShown(report) || isChosenOfSeveralShown(report) ? .idle : .done
         // A stopped develop of them is theirs still when Resume goes on with it.
         if !report.wasStopped { chosenDevelop = nil }
         developTask = nil

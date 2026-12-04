@@ -13,6 +13,7 @@ struct TitleStrip: View {
     /// The stock being made, while the Stock Builder has the workspace: the strip then says so, and holds no action.
     var stockBuilder: StockBuilderSession?
     @Environment(RollModel.self) private var model
+    @Environment(AgentState.self) private var agents: AgentState?
 
     var body: some View {
         Group {
@@ -23,13 +24,28 @@ struct TitleStrip: View {
                     Wordmark()
                     ContextTitle(title: "Stock Builder",
                                  subtitle: [stockBuilder.shownName, stockBuilder.frame?.name].compactMap { $0 }.joined(separator: " · "))
+                    if AgentTitleButton.isVisible(in: agents) { AgentTitleButton(compact: false) }
                 }
             } else if model.workspacePage == .roll || model.workspacePage == .develop, model.roll != nil {
                 WorkspaceTopBar(dockShowsAuto: dockShowsAuto)
             } else if model.workspacePage == .importReview {
-                ImportTopBar()
+                if AgentTitleButton.isVisible(in: agents) {
+                    HStack(spacing: 0) {
+                        ImportTopBar()
+                        AgentTitleButton(compact: true)
+                            .padding(.trailing, Graphite.Metric.workspaceInset + Graphite.Metric.edge)
+                    }
+                } else {
+                    ImportTopBar()
+                }
             } else {
-                TitleStripLayout { Wordmark() }
+                TitleStripLayout {
+                    Wordmark()
+                    if AgentTitleButton.isVisible(in: agents) {
+                        Color.clear.frame(width: 0, height: 0).accessibilityHidden(true)
+                        AgentTitleButton(compact: false)
+                    }
+                }
             }
         }
         .frame(maxWidth: .infinity)
@@ -103,6 +119,7 @@ struct WorkspaceTopBar: View {
     var dockShowsAuto = false
     @Environment(RollModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(AgentState.self) private var agents: AgentState?
 
     var body: some View {
         // The secondary action gives up its title for its symbol before the title moves off the
@@ -121,7 +138,13 @@ struct WorkspaceTopBar: View {
             Wordmark()
             ContextTitle(title: context.title, subtitle: context.subtitle, shortSubtitle: context.shortSubtitle,
                          detail: context.detail, badge: context.badge)
-            if model.workspacePage == .roll {
+            if AgentTitleButton.isVisible(in: agents) {
+                HStack(spacing: Graphite.Metric.xs) {
+                    AgentTitleButton(compact: compact)
+                    if model.workspacePage == .roll { RollActionButton(compact: compact) }
+                }
+                .fixedSize()
+            } else if model.workspacePage == .roll {
                 RollActionButton(compact: compact)
                     .fixedSize()
             }

@@ -1,0 +1,48 @@
+{
+  "tool": "set_flags",
+  "cases": [
+    {"name": "set", "stage": 2, "pictures": 0},
+    {"name": "clear", "stage": 2, "pictures": 0},
+    {
+      "name": "above_limit", "stage": 2, "pictures": 0, "error": "too_large",
+      "error_schema": {
+        "type": "object",
+        "properties": {
+          "code": {"enum": ["too_large"]},
+          "field": {"enum": ["arguments.references"]},
+          "limit": {"enum": [48]},
+          "next": {"type": "string", "minLength": 1}
+        }
+      }
+    }
+  ],
+  "schema": {
+    "type": "object",
+    "properties": {
+      "frames": {
+        "type": "array", "minItems": 1, "maxItems": 1,
+        "items": {
+          "type": "object",
+          "properties": {
+            "reference": {"$ref": "frame"},
+            "outcome": {"enum": ["applied"]},
+            "flagged": {"type": "boolean"},
+            "save": {"enum": ["saved"]}
+          }
+        }
+      },
+      "step_id": {"type": "string", "format": "uuid"},
+      "develop_mark_cleared": {"type": "boolean"}
+    }
+  },
+  "definitions": {
+    "frame": {
+      "type": "object",
+      "properties": {
+        "opening_id": {"type": "string", "format": "uuid"},
+        "frame_id": {"type": "string", "format": "uuid"},
+        "revision": {"type": "string", "pattern": "[0-9a-f]{64}"}
+      }
+    }
+  }
+}

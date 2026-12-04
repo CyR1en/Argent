@@ -51,8 +51,13 @@ if [[ ! -f build/stocks/.stamp || $(<build/stocks/.stamp) != "$stamp" ]]; then
   echo "$stamp" > build/stocks/.stamp
 fi
 
-swift build -c "$configuration" --product Argent
+agent_stamp_file=$(mktemp "$PWD/build/agent-stamp.XXXXXX")
+trap 'rm -f "$agent_stamp_file"' EXIT
+agent_stamp=$(uuidgen)
+print -rn -- "$agent_stamp" > "$agent_stamp_file"
 swift build -c "$configuration" --product argent-remove
+swift build -c "$configuration" --product Argent \
+  -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __argent_stamp -Xlinker "$agent_stamp_file"
 bin=$(swift build -c "$configuration" --show-bin-path)
 
 app=build/Argent.app
@@ -187,6 +192,7 @@ fi
 # Sign inside-out (helper, any embedded frameworks, then the app bundle) with the resolved identity.
 identity=$(scripts/sign-identity.sh)
 scripts/sign-app.sh "$app" "$identity"
+"$python" scripts/agent-gates/host-standins/check-bundle.py "$app"
 [[ $identity == - ]] && signed_by="ad-hoc" || signed_by="signed by $identity"
 echo "built $app ($configuration, $version $channel, build $build_number, $commit, $signed_by)"
 

@@ -262,12 +262,34 @@ public final class RollDeveloper: @unchecked Sendable {
     /// replaced since its receipt is unrelated too. A new name already taken by another frame
     /// or an unrelated file gets a number, "DSC00601 2.jpg".
     public static func files(for jobs: [Job], in destination: URL, output: OutputSettings) -> [URL] {
+        files(for: jobs.map { ($0.frame, $0.recipe.develops) }, in: destination, output: output)
+    }
+
+    /// The existing files the selected output names may replace, with the version of each at review.
+    public static func existingOutputs(for frames: [Frame], recipes: [URL: Recipe], in destination: URL,
+                                       output: OutputSettings, library: URL) -> [URL: SourceStamp] {
+        let jobs = frames.map { frame in
+            let saved = RecipeStore.checked(for: frame, library: library, check: .knownOnly)?.recipe
+            guard let recipe = recipes[frame.url], !recipe.develops.isEmpty else {
+                return (frame, saved?.develops ?? [])
+            }
+            guard let saved, recipe.raw.sha256 == saved.raw.sha256 else { return (frame, recipe.develops) }
+            return (frame, RecipeWriter.mergedDevelops(recipe.develops, saved.develops))
+        }
+        return Dictionary(uniqueKeysWithValues: files(for: jobs, in: destination, output: output).compactMap { file in
+            SourceStamp.of(file).map { (file, $0) }
+        })
+    }
+
+    private static func files(for jobs: [(frame: Frame, develops: [Recipe.Develop])], in destination: URL,
+                              output: OutputSettings) -> [URL] {
         let ext = output.encoding.fileExtension
         let suffix = output.size.fileSuffix
         var taken = Set<String>()
         let folder = destination.canonicalPath
         let recorded: [URL?] = jobs.map { job in
-            for develop in latestOutputs(of: job) where develop.output.format == output.format && develop.output.size.fileSuffix == suffix {
+            for develop in latestOutputs(of: job.frame, in: job.develops)
+            where develop.output.format == output.format && develop.output.size.fileSuffix == suffix {
                 let file = URL(fileURLWithPath: develop.file)
                 guard file.deletingLastPathComponent().canonicalPath == folder,
                       file.pathExtension.lowercased() == ext, isNamed(file, after: job.frame, suffix: suffix),
@@ -279,7 +301,8 @@ public final class RollDeveloper: @unchecked Sendable {
         }
         return zip(jobs, recorded).map { job, recorded in
             if let recorded { return recorded }
-            let own = Set(latestOutputs(of: job).filter { $0.output.size.fileSuffix == suffix && canReuseOutput($0) }.map(\.file.canonicalPath))
+            let own = Set(latestOutputs(of: job.frame, in: job.develops)
+                .filter { $0.output.size.fileSuffix == suffix && canReuseOutput($0) }.map(\.file.canonicalPath))
             let baseName = job.frame.name + suffix
             var number = 1
             while true {
@@ -304,9 +327,9 @@ public final class RollDeveloper: @unchecked Sendable {
         return !FileManager.default.fileExists(atPath: raw.path)
     }
 
-    private static func latestOutputs(of job: Job) -> [Recipe.Develop] {
+    private static func latestOutputs(of frame: Frame, in develops: [Recipe.Develop]) -> [Recipe.Develop] {
         var seen = Set<String>()
-        return job.recipe.develops.reversed().filter { $0.belongs(to: job.frame) && seen.insert($0.file.canonicalPath).inserted }
+        return develops.reversed().filter { $0.belongs(to: frame) && seen.insert($0.file.canonicalPath).inserted }
     }
 
     private static func canReuseOutput(_ develop: Recipe.Develop) -> Bool {
@@ -341,10 +364,13 @@ public final class RollDeveloper: @unchecked Sendable {
     /// Develops `jobs` into `destination` in order and returns what came of each, calling
     /// `progress` as each frame finishes. `memoryTarget`, when given, sets the budget for this
     /// develop in place of the developer's default. Cancelling the task stops the develop at frame
-    /// boundaries.
+    /// boundaries. When given, `approvedReplacements` limits replacement to the listed file versions.
     public func develop(_ jobs: [Job], to destination: URL, output: OutputSettings,
                         memoryTarget: Int? = nil,
-                        progress: @escaping @Sendable (Int, Outcome) -> Void = { _, _ in }) async -> [Outcome] {
+                        progress: @escaping @Sendable (Int, Outcome) -> Void = { _, _ in },
+                        receiptFailed: (@Sendable (Int, URL) -> Void)? = nil,
+                        remembersDestination: Bool = true,
+                        approvedReplacements: [URL: SourceStamp]? = nil) async -> [Outcome] {
         let target = memoryTarget ?? self.memoryTarget
         let learnedTile = learnedDecodeTile(forMemoryTarget: target)
         reportLock.withLock {
@@ -444,9 +470,11 @@ public final class RollDeveloper: @unchecked Sendable {
                     if outcome != .stopped { progress(index, outcome) }
                     group.leave()
                 }
-                developOne(jobs[index], index: index, to: files[index], output: Self.output(output, for: jobs[index]), source: source,
-                           outputSource: outputSources[index], learnedTile: learnedTile,
-                           pictures: pictures, gate: gate, stopped: { operation?.isCancelled ?? true }, finish: finish)
+                let file = files[index], outputSource = outputSources[index]
+                developOne(jobs[index], index: index, to: file, output: Self.output(output, for: jobs[index]), source: source,
+                           outputSource: outputSource, approvedReplacements: approvedReplacements, learnedTile: learnedTile,
+                           pictures: pictures, gate: gate, stopped: { operation?.isCancelled ?? true },
+                           receiptFailed: receiptFailed, remembersDestination: remembersDestination, finish: finish)
             }
             operation.completionBlock = {
                 if !started.value {
@@ -564,8 +592,11 @@ public final class RollDeveloper: @unchecked Sendable {
     /// waiting to be let in when `stopped` says so is stopped. `source` is the raw's version its
     /// check read; a raw changed by the end of its decode fails.
     private func developOne(_ job: Job, index: Int, to file: URL, output: OutputSettings, source: SourceStamp, outputSource: SourceStamp?,
+                            approvedReplacements: [URL: SourceStamp]?,
                             learnedTile: Int?,
                             pictures: DispatchSemaphore, gate: MemoryGate, stopped: () -> Bool,
+                            receiptFailed: (@Sendable (Int, URL) -> Void)?,
+                            remembersDestination: Bool,
                             finish: @escaping @Sendable (Outcome) -> Void) {
         let observe = observeStage
         let recipe = job.recipe
@@ -592,7 +623,27 @@ public final class RollDeveloper: @unchecked Sendable {
         let meant = decoderChoices.decoderVersion(for: job.frame.url)
         if recipe.lastDevelopMatches(file: file, output: output, decoderVersion: meant, autoRevision: job.autoRevision, lens: lens),
            FileManager.default.fileExists(atPath: file.path) {
-            finish(.alreadyDeveloped(file))
+            if remembersDestination, var receipt = recipe.develops.last, receipt.remembersDestination == false {
+                receipt.date = Date()
+                receipt.remembersDestination = nil
+                var updated = recipe
+                updated.develops = Array((recipe.develops + [receipt]).suffix(Recipe.keptDevelops))
+                let snapshot = updated
+                Task { [recipeWriter, library] in
+                    do {
+                        _ = try await recipeWriter.mergeExport(recipe: snapshot, for: job.frame, library: library)
+                    } catch {
+                        Self.log.error("could not remember the develop destination: \(error.localizedDescription, privacy: .public)")
+                    }
+                    finish(.alreadyDeveloped(file))
+                }
+            } else {
+                finish(.alreadyDeveloped(file))
+            }
+            return
+        }
+        if let approvedReplacements, let outputSource, approvedReplacements[file] != outputSource {
+            finish(.failed("\(job.frame.name): the output changed and needs another approval"))
             return
         }
         // Every seed the frame's masks read is in the library before its decode, so a lost one fails the frame in milliseconds, not
@@ -792,7 +843,8 @@ public final class RollDeveloper: @unchecked Sendable {
                     stockDigest: stockDigest, renderVersion: RenderGraph.version(for: recipe.render.settings, lens: lens),
                     fallbackFrom: decodedBy == meant ? nil : meant, outputSource: SourceStamp.of(file),
                     autoRevision: job.autoRevision, sceneRepeats: job.sceneRepeats.isEmpty ? nil : job.sceneRepeats,
-                    rawFile: job.frame.url.path, rawSource: source))
+                    rawFile: job.frame.url.path, rawSource: source,
+                    remembersDestination: remembersDestination ? nil : false))
                 written.develops = Array(written.develops.suffix(Recipe.keptDevelops))
                 written.version = max(written.version, written.requiredVersion)
                 let receipt = written
@@ -801,6 +853,7 @@ public final class RollDeveloper: @unchecked Sendable {
                         _ = try await recipeWriter.mergeExport(recipe: receipt, for: job.frame, library: library)
                         finish(.developed(file))
                     } catch {
+                        receiptFailed?(index, file)
                         finish(.failed("\(job.frame.name): the image was written to \(file.path), but its recipe could not be saved: \(error.localizedDescription)"))
                     }
                 }

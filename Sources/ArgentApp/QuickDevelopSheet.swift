@@ -15,18 +15,25 @@ struct QuickDevelopSheet: View {
     let asked: QuickDevelop
     let frames: [Frame]
     let canDevelop: Bool
+    var question: AgentDevelopQuestion?
+    var replacementReview: AgentDevelopQuestion.ReplacementReview?
     @Environment(RollModel.self) private var model
     /// The dialog has the keys while it is up, so none reaches the sheet or the frame under it.
     @FocusState private var focused: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(verbatim: Self.title(frames))
+            Text(verbatim: question?.title ?? Self.title(frames))
                 .font(Graphite.Typeface.panelTitle)
                 .foregroundStyle(Graphite.text)
                 .lineLimit(1)
-                .truncationMode(.middle)
+                .truncationMode(question == nil ? .middle : .tail)
                 .accessibilityAddTraits(.isHeader)
+            if let question, !question.isResume {
+                Text("Name supplied by the host")
+                    .font(Graphite.Typeface.small)
+                    .foregroundStyle(Graphite.tertiaryText)
+            }
             Text(verbatim: DevelopStatusText.summary(model, frames: frames))
                 .font(Graphite.Typeface.body)
                 .foregroundStyle(Graphite.secondaryText)
@@ -41,19 +48,25 @@ struct QuickDevelopSheet: View {
             }
             SectionDivider()
             HStack(spacing: Graphite.Metric.s) {
-                Text("The Develop page keeps these settings.")
+                Text(question == nil ? "The Develop page keeps these settings." : "These settings apply to this develop.")
                     .font(Graphite.Typeface.small)
                     .foregroundStyle(Graphite.tertiaryText)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                Button("Cancel") { model.cancelQuickDevelop() }
+                Button(question == nil ? "Cancel" : "Not Now") {
+                    if let question { question.decline() } else { model.cancelQuickDevelop(id: asked.id) }
+                }
                     .buttonStyle(.graphite(.secondary))
                     .keyboardShortcut(.cancelAction)
                 // A number typed in Quality is written when its field lets go of the keys, which a click on this button
                 // does not make it do: the field lets go first, so the develop is made with what the dialog shows.
-                Button(DevelopPrimary.develop(count: frames.count).title) {
+                Button(question == nil ? DevelopPrimary.develop(count: frames.count).title : "Develop") {
                     NSApp.keyWindow?.makeFirstResponder(nil)
-                    model.confirmQuickDevelop()
+                    if let question {
+                        if let replacementReview { question.approve(reviewing: replacementReview.files) }
+                    } else {
+                        model.confirmQuickDevelop(id: asked.id)
+                    }
                 }
                     .buttonStyle(.graphite(.primary))
                     .keyboardShortcut(.defaultAction)
@@ -79,10 +92,35 @@ struct QuickDevelopSheet: View {
 
     private var settings: some View {
         VStack(alignment: .leading, spacing: 0) {
-            // The open panel is not modal: a folder chosen there after this dialog has gone is for this dialog's frames
-            // alone, not for another asked for since.
-            DevelopFolderField(choice: folder) { [frames = asked.frames] folder in
-                if model.quickDevelop?.frames == frames { model.quickDevelop?.folder.base = folder }
+            if question != nil {
+                VStack(alignment: .leading, spacing: Graphite.Metric.s) {
+                    Text(verbatim: agentFrameNames)
+                        .foregroundStyle(Graphite.secondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if replacementReview?.changed == true {
+                        Text("The list of files to replace has changed. Review the destination and choose Develop again.")
+                            .foregroundStyle(Graphite.text)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if let replacementReview, !replacementReview.files.isEmpty {
+                        Text("This develop may replace existing files for these frames.")
+                            .foregroundStyle(Graphite.text)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text(verbatim: replacementReview.names.joined(separator: ", "))
+                            .foregroundStyle(Graphite.secondaryText)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .font(Graphite.Typeface.body)
+                .padding(.vertical, 16)
+                SectionDivider()
+            }
+            DevelopFolderField(choice: folder) { folder in
+                if let question {
+                    question.chooseFolder(folder)
+                } else if model.quickDevelop?.id == asked.id {
+                    model.quickDevelop?.folder.base = folder
+                }
             }
                 .padding(.vertical, 16)
             SectionDivider()
@@ -93,11 +131,31 @@ struct QuickDevelopSheet: View {
 
     /// The dialog's choices; once it is on its way out, as it last had them.
     private var folder: Binding<DevelopFolder> {
-        Binding(get: { model.quickDevelop?.folder ?? asked.folder }, set: { model.quickDevelop?.folder = $0 })
+        choices.folder
     }
 
     private var output: Binding<OutputSettings> {
-        Binding(get: { [asked] in model.quickDevelop?.output ?? asked.output }, set: { model.quickDevelop?.output = $0 })
+        choices.output
+    }
+
+    private var agentFrameNames: String {
+        let names = Dictionary(grouping: frames, by: \.name)
+        return frames.map { frame in
+            names[frame.name]?.count == 1 ? frame.name : "\(frame.name) (frame \(frame.id + 1))"
+        }.joined(separator: ", ")
+    }
+
+    private var choices: Binding<QuickDevelop> {
+        Binding(get: {
+            if let question { return question.draft }
+            return model.quickDevelop.flatMap { $0.id == asked.id ? $0 : nil } ?? asked
+        }, set: { value in
+            if let question {
+                question.updateDraft(value)
+            } else if model.quickDevelop?.id == asked.id {
+                model.quickDevelop = value
+            }
+        })
     }
 
     /// "Develop DSC06673" for one frame, by its name; "Develop 3 frames" for several.
@@ -123,7 +181,7 @@ struct QuickDevelopLayer: View {
             if let asked {
                 Color.black.opacity(0.3)
                     .contentShape(Rectangle())
-                    .onTapGesture { model.cancelQuickDevelop() }
+                    .onTapGesture { model.cancelQuickDevelop(id: asked.id) }
                     .transition(.opacity)
                     .accessibilityHidden(true)
                 QuickDevelopSheet(asked: asked, frames: model.quickDevelopFrames, canDevelop: model.canConfirmQuickDevelop)

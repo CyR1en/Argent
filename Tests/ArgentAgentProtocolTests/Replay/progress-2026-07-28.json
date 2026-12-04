@@ -1,0 +1,11 @@
+{
+  "eras": ["2026-07-28"],
+  "steps": [
+    {"send": {"id": 1, "method": "tools/call", "params": {"name": "fixture", "arguments": {"mode": "progress"}, "_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}, "progressToken": "token"}}}},
+    {"expect": {"method": "notifications/progress", "params": {"progressToken": "token", "progress": 1, "total": 2}}},
+    {"expect": {"method": "notifications/progress", "params": {"progressToken": "token", "progress": 2, "total": 2}}},
+    {"expect": {"id": 1, "result": {"structuredContent": {"admissions": 1}, "isError": false}}, "schema": "CallToolResult"},
+    {"quietMs": 60},
+    {"close": true}
+  ]
+}

@@ -1,0 +1,18 @@
+{
+  "eras": ["2026-07-28"],
+  "socket": true,
+  "steps": [
+    {"send": {"method": "server/discover", "id": 1, "params": {"_meta": "$modern"}}},
+    {"expect": {"id": 1, "result": {"supportedVersions": ["2026-07-28", "2025-11-25", "2025-06-18"], "capabilities": {"tools": {}}, "ttlMs": 0, "cacheScope": "private", "resultType": "complete", "instructions": "A fixture guide."}}, "schema": "DiscoverResult"},
+    {"send": {"method": "initialize", "id": 2, "params": {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "Legacy", "version": "1.0"}}}},
+    {"expect": {"id": 2, "result": {"protocolVersion": "2025-11-25"}}, "schema": "InitializeResult", "replyEra": "2025-11-25"},
+    {"send": {"method": "notifications/initialized"}},
+    {"send": {"method": "tools/call", "id": 3, "params": {"name": "fixture"}}},
+    {"expect": {"id": 3, "result": {"structuredContent": {"client": "Legacy"}, "isError": false}}, "schema": "CallToolResult", "replyEra": "2025-11-25"},
+    {"send": {"method": "tools/call", "id": 4, "params": {"name": "fixture", "_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}, "io.modelcontextprotocol/clientInfo": {"name": "Modern", "version": "1"}}}}},
+    {"expect": {"id": 4, "result": {"structuredContent": {"client": "Modern"}, "isError": false}}, "schema": "CallToolResult"},
+    {"send": {"method": "tools/call", "id": 5, "params": {"_meta": "$modern", "name": "fixture", "arguments": {"mode": "read"}}}},
+    {"expect": {"id": 5, "result": {"structuredContent": {"client": null}, "isError": false}}, "schema": "CallToolResult"},
+    {"close": true}
+  ]
+}

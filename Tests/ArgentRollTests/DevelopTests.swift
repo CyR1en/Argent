@@ -3,6 +3,7 @@ import CoreGraphics
 import Foundation
 import ImageIO
 import Metal
+import os
 import Testing
 @testable import ArgentRoll
 
@@ -1040,8 +1041,12 @@ extension DevelopSampleTests {
             }
         }
         let output = OutputSettings(size: .longEdge2048)
-        let outcomes = await developer.develop([job], to: destination, output: output)
+        let failedReceipts = OSAllocatedUnfairLock(initialState: [Int: String]())
+        let outcomes = await developer.develop([job], to: destination, output: output, receiptFailed: { index, file in
+            failedReceipts.withLock { $0[index] = file.lastPathComponent }
+        })
         let file = destination.appendingPathComponent(frame.name).appendingPathExtension("jpg")
+        #expect(failedReceipts.withLock { $0 } == [0: file.lastPathComponent])
         guard case .failed(let reason) = outcomes[0] else {
             Issue.record("A failed recipe write must not claim a complete export")
             return

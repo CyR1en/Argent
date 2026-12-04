@@ -86,6 +86,11 @@ final class RollModel {
         set {
             // The roll on screen is still being saved before the switch. Its restoration can finish.
             guard opening == nil || roll == nil || isApplyingRestoredChoices else { return }
+            if let folder = roll?.folder, !isApplyingRestoredChoices {
+                setRollControlsFromUI(newValue, for: folder)
+                return
+            }
+            guard !isApplyingRestoredChoices || (pendingRollLook ?? savedRollLook) == nil else { return }
             rollControls = newValue
             settingsChanged()
         }
@@ -173,7 +178,11 @@ final class RollModel {
     var manualLineages: [URL: String] = [:]
     var manualLoaded: Set<URL> = []
     var editRevision: UInt64 = UInt64(Date().timeIntervalSince1970 * 1_000_000)
-    var isRestoringManual = false
+    var isRestoringManual = false {
+        didSet {
+            if oldValue && !isRestoringManual { finishRollLookRestore() }
+        }
+    }
     var isQuitting = false
     var presetPresentation: PresetPresentation? {
         didSet { syncStockBuilderSession() }
@@ -196,6 +205,20 @@ final class RollModel {
     var manualSaveFailed = false
     var manualSaveFailures: [URL: ManualSaveFailure] = [:]
     private var rollControls = RollControls()
+    @ObservationIgnored private var rollLookFile: URL?
+    @ObservationIgnored private var savedRollLook: SavedRollLook?
+    @ObservationIgnored private var pendingRollLook: SavedRollLook?
+    private struct OpeningRollLook {
+        let saved: SavedRollLook?
+        let sources: [URL: SourceStamp]
+        let generation: UUID
+        var edited: RollLook.Fields = []
+        var frames: [URL: RestoringFrameLook] = [:]
+    }
+    @ObservationIgnored private var openingRollLook: OpeningRollLook?
+    @ObservationIgnored private(set) var rollLookUndoBase: RollLook?
+    /// Number of changes to the roll's look in this opening, including undo, redo, and recipe adoption.
+    @ObservationIgnored private(set) var rollLookChangeCount: UInt64 = 0
     var isComparingAuto = false
     var isAutoComparisonReady = false
     /// Lightroom's clipping view over the frame view's film, while Option is held as a Light slider
@@ -316,6 +339,7 @@ final class RollModel {
     @ObservationIgnored var manualUndoManager: UndoManager?
     @ObservationIgnored var manualGestures: [URL: ManualUndoState] = [:]
     @ObservationIgnored var manualSaveTasks: [URL: Task<Void, Never>] = [:]
+    @ObservationIgnored let agentEdits = AgentEditState()
     @ObservationIgnored var manualRestoreTask: Task<Void, Never>?
     @ObservationIgnored var manualGeneration = UUID()
     /// A native Light slider's pending write belongs to the frame and gesture that queued it.
@@ -333,6 +357,8 @@ final class RollModel {
     /// What the last develop of this roll did, for Reveal in Finder, the subtitle and the
     /// Develop page's status; kept until the next develop finishes or another roll opens.
     var lastDevelop: DevelopReport?
+    /// The approved choices and replacement files of an unfinished job in this opening.
+    var stoppedAgentDevelop: AgentDevelopResume?
     /// The frames this session's develops have a file for, by file, each with what it was developed from
     /// (`DevelopedFrame`): the Develop page's checks (`developMarks`), kept from one develop to the next,
     /// so a develop of the flagged frames and then of the others leaves every frame checked.
@@ -358,12 +384,15 @@ final class RollModel {
             if isUp != isAskingToDevelop { isAskingToDevelop = isUp }
         }
     }
+    /// The agent develop that owns the slot from its question through the end of its export.
+    var agentDevelopQuestion: AgentDevelopQuestion?
     /// The quick develop dialog is up: set only as it comes and goes, never at a choice made in it, so the menu bar,
     /// which disables on it what would act on the roll under the dialog, is not asked again at each (`MenuState`).
     private(set) var isAskingToDevelop = false
     /// A modal sheet is up over the workspace (Quick Develop, a model pack's licence screen, or onboarding): keys and menus leave
     /// the roll and frame under it alone.
-    var isSheetShown: Bool {
+    var isSheetShown: Bool { isLocalSheetShown || isAgentQuestionShown }
+    var isLocalSheetShown: Bool {
         isAskingToDevelop || isShowingModelPack || onboarding.isPresented || stockImportSource != nil || stockBuilder != nil
             || presetPresentation != nil
     }
@@ -524,6 +553,7 @@ final class RollModel {
     @ObservationIgnored private var accessedFolder: URL?
     /// The newest open under way, until it installs its roll or finds none.
     @ObservationIgnored private var opening: OpenRequest?
+    var isOpeningRoll: Bool { opening != nil }
 
     /// Cards on offer, oldest first; see RollModel+Places.
     var cards: [Card] = []
@@ -686,13 +716,12 @@ final class RollModel {
     /// The dock's stock picker, the stock panel and the Stock menu: in the frame view the open frame's own stock, which
     /// choosing the roll's makes follow the roll again; on the sheet the whole roll's.
     func selectStock(_ index: Int) {
-        guard stockNames.indices.contains(index) else { return }
+        guard let stock = installedStocks[safe: index] else { return }
         if let frame = shownFrame {
-            setStock(index, for: frame)
+            setFrameLook(for: frame, stockID: stock.id)
+        } else if let folder = roll?.folder {
+            _ = try? setRollLook(for: folder, stockID: stock.id, actionName: "Stock")
         } else {
-            guard opening == nil || roll == nil else { return }
-            missingRollStockID = nil
-            missingRollStockName = nil
             stockIndex = index
         }
     }
@@ -759,22 +788,147 @@ final class RollModel {
         return library
     }
 
-    /// Applies `restored`'s roll stock to the model: selects it if installed, or records it as missing and
-    /// falls back to `argent-neutral` for previewing without losing the saved stock id.
+    /// With no saved look, an unrevisioned recipe can still supply the initial stock.
     func applyRestoredRollStock(_ restored: RestoredRoll) {
-        guard let id = restored.stockID else { return }
+        let kept = pendingRollLook ?? savedRollLook
+        guard kept == nil, let id = restored.stockID else { return }
+        applyRollStock(id, displayName: restored.stockDisplayName)
+    }
+
+    /// Returns the fields whose first edit still undoes to the opening's look.
+    func recordRollLookEdit(_ fields: RollLook.Fields, undoing: Bool = false) -> RollLook.Fields {
+        guard isRestoringManual, let edited = openingRollLook?.edited else { return [] }
+        openingRollLook?.edited = undoing ? edited.subtracting(fields) : edited.union(fields)
+        return fields.subtracting(edited)
+    }
+
+    func frameLookBeingRestored(_ url: URL) -> RestoringFrameLook? {
+        guard isRestoringManual, openingRollLook != nil else { return nil }
+        if let look = openingRollLook?.frames[url] { return look }
+        let look = RestoringFrameLook()
+        openingRollLook?.frames[url] = look
+        return look
+    }
+
+    func restoreFrameLooks(for frames: [Frame], checked: [RecipeStore.Checked?]) {
+        let sources = openingRollLook?.sources ?? [:]
+        let recipes = zip(frames, checked).map { frame, checked in
+            checked?.recipe ?? verifiedOpeningRecipe(for: frame, sources: sources)
+        }
+        let verified = RestoredRoll(frames: frames, recipes: recipes)
+        var merged = overrides
+        for (frame, recipe) in zip(frames, recipes) where recipe != nil {
+            var own = verified.overrides[frame.url] ?? FrameControls()
+            if let edit = openingRollLook?.frames[frame.url] {
+                edit.verified = own
+                own.take(edit.edited, from: frameControls(frame))
+            }
+            merged[frame.url] = own.isEmpty ? nil : own
+        }
+        if merged != overrides { overrides = merged }
+    }
+
+    private func finishRollLookRestore() {
+        guard let opening = openingRollLook else { return }
+        openingRollLook = nil
+        guard opening.generation == manualGeneration else {
+            pendingRollLook = nil
+            return
+        }
+        if let winner = restoredRollLook(during: opening) {
+            var look = winner.look
+            rollLookUndoBase = look
+            look.take(opening.edited, from: rollLook)
+            _ = writeRollLook(look, adopting: opening.edited.isEmpty ? winner.editRevision : max(editRevision, winner.editRevision))
+        } else if opening.edited.isEmpty {
+            pendingRollLook = nil
+        } else {
+            _ = retryPendingRollLook()
+        }
+    }
+
+    private func restoredRollLook(during opening: OpeningRollLook) -> SavedRollLook? {
+        guard let roll, !manualRecipes.isEmpty else { return nil }
+        let recipes = roll.frames.map { verifiedOpeningRecipe(for: $0, sources: opening.sources) }
+        let restored = RestoredRoll(frames: roll.frames, recipes: recipes)
+        guard let revision = restored.localChoicesEditRevision, opening.saved.map({ revision > $0.editRevision }) ?? true,
+              let stockID = restored.stockID, let controls = restored.controls else { return nil }
+        let look = RollLook(stockID: stockID, stockDisplayName: restored.stockDisplayName, controls: controls)
+        return SavedRollLook(look: look, editRevision: revision)
+    }
+
+    private func verifiedOpeningRecipe(for frame: Frame, sources: [URL: SourceStamp]) -> Recipe? {
+        // A fresh RAW can lack a cached digest. The writer verified its recipe, but a RAW
+        // replaced since the opening scan cannot supply the durable choices.
+        guard let recipe = manualRecipes[frame.url], recipe.raw.sha256 != nil,
+              let stamp = sources[frame.url], SourceStamp.of(frame.url) == stamp else { return nil }
+        return recipe
+    }
+
+    private func applyRollStock(_ id: String, displayName: String?) {
         if let index = films?.stocks.firstIndex(where: { $0.id == id }) {
             missingRollStockID = nil
             missingRollStockName = nil
             stockIndex = index
         } else {
             missingRollStockID = id
-            missingRollStockName = restored.stockDisplayName
+            missingRollStockName = displayName
             isMissingStockNoticeDismissed = false
-            if let neutral = films?.stocks.firstIndex(where: { $0.id == "argent-neutral" }) {
-                stockIndex = neutral
-            }
+            stockIndex = fallbackRollStockIndex
         }
+    }
+
+    var fallbackRollStockIndex: Int {
+        films?.stocks.firstIndex(where: { $0.id == "argent-neutral" })
+            ?? films?.stocks.firstIndex(where: { $0.id == "kodak-portra-400" })
+            ?? 0
+    }
+
+    func canChangeRollLook(for folder: URL) -> Bool {
+        roll?.folder == folder && opening == nil && frameMove == nil
+    }
+
+    func writeRollLook(_ look: RollLook, adopting recipeRevision: UInt64? = nil) -> RollLookResult {
+        let revision = recipeRevision ?? (editRevision &+ 1)
+        editRevision = max(editRevision, revision)
+        rollLookChangeCount &+= 1
+        pendingRollLook = SavedRollLook(look: look, editRevision: revision)
+        let result = retryPendingRollLook()
+        applyRollLook(look)
+        if recipeRevision == nil { settingsChanged() } else { autoControlsChanged() }
+        return result
+    }
+
+    func retryPendingRollLook() -> RollLookResult {
+        guard pendingRollLook != nil else { return .unchanged }
+        guard !isRestoringManual else { return .pendingRestore }
+        do {
+            try flushPendingRollLook()
+            return .saved
+        } catch {
+            message = error.localizedDescription
+            return .saveFailed(error.localizedDescription)
+        }
+    }
+
+    private func flushPendingRollLook() throws {
+        guard !isRestoringManual, let look = pendingRollLook else { return }
+        do {
+            guard let rollLookFile else { throw CocoaError(.fileWriteUnknown) }
+            try look.save(to: rollLookFile)
+        } catch {
+            throw RollLookSaveError(reason: error.localizedDescription)
+        }
+        savedRollLook = look
+        pendingRollLook = nil
+        if message?.hasPrefix("Could not save the roll's look: ") == true { message = nil }
+    }
+
+    private func applyRollLook(_ look: RollLook) {
+        isReindexingStocks = true
+        if let id = look.stockID { applyRollStock(id, displayName: look.stockDisplayName) }
+        isReindexingStocks = false
+        rollControls = look.controls
     }
 
     /// Why the open roll's own stock is unavailable, when it was saved with a stock that is not currently installed.
@@ -876,16 +1030,14 @@ final class RollModel {
 
     /// Gives `frame` its own stock, by index in library order; `nil` or the roll's makes it follow the roll.
     func setStock(_ index: Int?, for frame: Frame) {
-        var own = frameControls(frame)
-        own.setStock(index.flatMap { films?.stocks[safe: $0]?.id }, roll: missingRollStockID ?? currentStock?.id)
-        overrides[frame.url] = own.isEmpty ? nil : own
+        setFrameLook(for: frame, stockID: index.flatMap { films?.stocks[safe: $0]?.id })
     }
 
     /// Gives `frame` its own grain; `nil` or the roll's makes it follow the roll.
     func setGrain(_ grain: OutputSettings.Grain?, for frame: Frame) {
         var own = frameControls(frame)
         own.setGrain(grain, roll: output.grain)
-        overrides[frame.url] = own.isEmpty ? nil : own
+        setFrameLook(own.grain, for: frame, at: \.grain, actionName: "Grain")
     }
 
     /// The Halation `frame` develops with, 0 to 200: its own, or the roll's (`OutputSettings.halation`).
@@ -895,7 +1047,7 @@ final class RollModel {
     func setHalation(_ halation: Int?, for frame: Frame) {
         var own = frameControls(frame)
         own.setHalation(halation, roll: output.halation)
-        overrides[frame.url] = own.isEmpty ? nil : own
+        setFrameLook(own.halation, for: frame, at: \.halation, actionName: "Halation")
     }
 
     // MARK: The Halation row's gesture
@@ -958,12 +1110,10 @@ final class RollModel {
     private func writeHalation(_ value: Int, to target: HalationTarget) {
         switch target {
         case .roll:
-            if output.halation != value { output.halation = value }
+            setRollHalation(value)
         case .frame(let url):
             guard let frame = roll?.frames.first(where: { $0.url == url }) else { return }
-            var own = frameControls(frame)
-            own.setHalation(value, roll: output.halation)
-            if own != frameControls(frame) { overrides[url] = own.isEmpty ? nil : own }
+            setHalation(value, for: frame)
         }
     }
 
@@ -981,14 +1131,14 @@ final class RollModel {
     func setRatedAt(_ ratedAt: RollControls.RatedAt?, for frame: Frame) {
         var own = frameControls(frame)
         own.setRatedAt(ratedAt, roll: controls)
-        overrides[frame.url] = own.isEmpty ? nil : own
+        setFrameLook(own.ratedAt, for: frame, at: \.ratedAt, actionName: "Rated at", clearsSceneColorMatch: true)
     }
 
     /// Gives `frame` its own Lab balance; `nil` or the roll's value makes it follow the roll.
     func setLabBalance(_ labBalance: RollControls.LabBalance?, for frame: Frame) {
         var own = frameControls(frame)
         own.setLabBalance(labBalance, roll: controls)
-        overrides[frame.url] = own.isEmpty ? nil : own
+        setFrameLook(own.labBalance, for: frame, at: \.labBalance, actionName: "Lab balance", clearsSceneColorMatch: true)
     }
 
     func setRestoredFrameControls(_ own: FrameControls, url: URL) { overrides[url] = own.isEmpty ? nil : own }
@@ -997,7 +1147,7 @@ final class RollModel {
     func clearOverrides(for frame: Frame) {
         // A Halation gesture open on the frame is let go, so its end does not give the frame its own again.
         if halationAdjusting == .frame(frame.url) { suspendHalationAdjusting(writing: false) }
-        overrides[frame.url] = nil
+        setFrameLook(FrameControls(), for: frame, at: \.self, actionName: "Same as Roll")
     }
 
     /// What the render graph gets for `frame` through `stock`.
@@ -1462,6 +1612,7 @@ final class RollModel {
         saving: while true {
             do {
                 try await flushManualSaves()
+                try flushPendingRollLook()
                 break saving
             } catch {
                 guard isCurrent() else { return }
@@ -1500,14 +1651,16 @@ final class RollModel {
         // its flags.
         await decisionSave?.value
         await flagSave?.value
-        let (restored, kept, flags) = await Task.detached(priority: .userInitiated) {
+        let (restored, lookFile, savedLook, kept, flags) = await Task.detached(priority: .userInitiated) {
             let restored = RestoredRoll(frames: frames, checked: RecipeStore.checked(for: frames, library: library, check: .knownOnly,
                                                                                      stopped: { request.isSuperseded }))
+            let lookFile = SavedRollLook.file(for: rollFolder, library: library)
+            let savedLook = SavedRollLook.read(from: lookFile)
             // The decision the roll settled on before, with its raws as they are now to tell whether it holds.
             let kept = decisions.record(for: rollFolder).map { record in
                 (record, Dictionary(uniqueKeysWithValues: frames.map { ($0.url, AutoDecisions.Identity($0, stamp: SourceStamp.of($0.url))) }))
             }
-            return (restored, kept, flagStore.stored(for: rollFolder))
+            return (restored, lookFile, savedLook, kept, flagStore.stored(for: rollFolder))
         }.value
         guard isCurrent() else { return }
         // Each frame's raw as a flag names it, its size the version its header was read from; a frame
@@ -1515,7 +1668,8 @@ final class RollModel {
         let identities = Dictionary(uniqueKeysWithValues: frames.compactMap { frame in
             sources[frame.url].map { (frame.url, FlagRecord.Entry(frame, byteCount: Int($0.size))) }
         })
-        install(roll, restored: restored, kept: kept, flags: (flags, identities), sources: opened.sources, seen: opened.seen,
+        install(roll, restored: restored, lookFile: lookFile, savedLook: savedLook, kept: kept,
+                flags: (flags, identities), sources: opened.sources, seen: opened.seen,
                 accessed: accessing ? folder : nil)
     }
 
@@ -1524,10 +1678,13 @@ final class RollModel {
     /// A decision `kept` for the roll, its raws as their identities are now, settles it at once if
     /// it still holds. The roll's `flags`, as stored, are matched to its raws as they are now, and it
     /// opens showing every frame.
-    private func install(_ roll: Roll, restored: RestoredRoll, kept: (AutoDecisions.Record, [URL: AutoDecisions.Identity])?,
+    private func install(_ roll: Roll, restored: RestoredRoll, lookFile: URL, savedLook: SavedRollLook?,
+                         kept: (AutoDecisions.Record, [URL: AutoDecisions.Identity])?,
                          flags: (FlagStore.Stored, [URL: FlagRecord.Entry]), sources: [URL: SourceStamp], seen: [URL: SourceStamp],
                          accessed: URL?) {
         opening = nil
+        openingRollLook = nil
+        rollLookUndoBase = nil
         clearManualSession()
         // Each start is matched by one stop, also when the same folder opens again.
         accessedFolder?.stopAccessingSecurityScopedResource()
@@ -1540,8 +1697,18 @@ final class RollModel {
         missingRollStockID = nil
         missingRollStockName = nil
         isMissingStockNoticeDismissed = false
-        applyRestoredRollStock(restored)
-        controls = restored.controls ?? RollControls()
+        rollLookFile = lookFile
+        savedRollLook = savedLook
+        openingRollLook = OpeningRollLook(saved: savedLook, sources: seen, generation: manualGeneration)
+        pendingRollLook = nil
+        rollLookChangeCount = 0
+        if let savedLook {
+            editRevision = max(editRevision, savedLook.editRevision)
+            applyRollLook(savedLook.look)
+        } else {
+            if let id = restored.stockID { applyRollStock(id, displayName: restored.stockDisplayName) }
+            rollControls = restored.controls ?? RollControls()
+        }
         overrides = restored.overrides
         // A frame developed before is printed as it was measured then.
         for frame in roll.frames {
@@ -1551,6 +1718,7 @@ final class RollModel {
         }
         developPhase = .idle
         lastDevelop = nil
+        stoppedAgentDevelop = nil
         developedFrames = [:]
         developOutcomes = [:]
         quickDevelop = nil
@@ -1728,7 +1896,7 @@ final class RollModel {
                          canDevelopFrame: selected.canDevelopFrame, canShowRAW: selected.isSelected,
                          canShowDevelopedFile: selected.hasDevelopedFile,
                          isSeveralSelected: selected.isSeveral, canChangeFrames: selected.canChangeFrames,
-                         moveTargets: moveTargets, isAskingToDevelop: isAskingToDevelop,
+                         moveTargets: moveTargets, isAskingToDevelop: isAskingToDevelop || isAgentQuestionShown,
                          isShowingMaskModels: isShowingModelPack,
                          isShowingOnboarding: onboarding.isPresented,
                          isShowingStockImport: stockImportSource != nil,
@@ -1777,6 +1945,7 @@ final class RollModel {
                 let revision = editRevision
                 let hasUnsaved = await RecipeWriter.shared.hasUnsavedAdjustments(library: recipeLibrary)
                 guard revision == editRevision, manualGestures.isEmpty else { continue }
+                try flushPendingRollLook()
                 if hasUnsaved {
                     error = ManualSaveError.missingSource
                 } else {
@@ -1791,8 +1960,10 @@ final class RollModel {
                 }
             } catch let failure {
                 error = failure
-                manualSaveMessage = "Could not save adjustments: \(failure.localizedDescription)"
-                manualSaveFailed = true
+                if !(failure is RollLookSaveError) {
+                    manualSaveMessage = "Could not save adjustments: \(failure.localizedDescription)"
+                    manualSaveFailed = true
+                }
             }
             switch askAboutUnsavedAdjustments(UnsavedAdjustments(error: error, keep: "Keep Open",
                                                                  discard: "Quit Without Saving")) {

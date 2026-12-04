@@ -45,12 +45,12 @@ struct RollControlsView: View {
                     setting("Lens filter") {
                         let titles: [MonochromeFilter: String] = [.none: "None", .yellow: "Yellow", .orange: "Orange", .red: "Red"]
                         filmChoice("Lens filter", values: MonochromeFilter.allCases, defaultValue: .none,
-                                   roll: \.monochromeFilter, own: \.monochromeFilter) { titles[$0] ?? "" }
+                                   roll: \.monochromeFilter, own: \.monochromeFilter, field: .monochromeFilter) { titles[$0] ?? "" }
                     }
                     setting("Paper grade") {
                         let titles = ["0 · Soft", "1 · Medium soft", "2 · Normal", "3 · Medium hard", "4 · Hard", "5 · Extra hard"]
                         filmChoice("Paper grade", values: PaperGrade.allCases, defaultValue: .normal,
-                                   roll: \.paperGrade, own: \.paperGrade) { titles[$0.rawValue] }
+                                   roll: \.paperGrade, own: \.paperGrade, field: .paperGrade) { titles[$0.rawValue] }
                     }
                 }
                 if frame.map({ model.stock(for: $0)?.monochrome == nil }) ?? !model.rollUsesOnlyMonochrome {
@@ -91,19 +91,19 @@ struct RollControlsView: View {
         }
     }
 
-    private func filmChoice<Value: Hashable>(_ label: String, values: [Value], defaultValue: Value,
+    private func filmChoice<Value: Hashable & Sendable>(_ label: String, values: [Value], defaultValue: Value,
                                              roll: WritableKeyPath<RollControls, Value?>,
-                                             own: WritableKeyPath<FrameControls, Value?>,
+                                             own: WritableKeyPath<FrameControls, Value?> & Sendable,
+                                             field: RollLook.Fields,
                                              title: @escaping (Value) -> String) -> some View {
         let rollValue = model.controls[keyPath: roll] ?? defaultValue
         let override = frame.flatMap { model.frameControls($0)[keyPath: own] }
         let selection = Binding(get: { override ?? rollValue }, set: { value in
             if let frame {
-                var controls = model.frameControls(frame)
-                controls[keyPath: own] = value == rollValue ? nil : value
-                model.setRestoredFrameControls(controls, url: frame.url)
+                let rollValue = model.controls[keyPath: roll] ?? defaultValue
+                model.setFrameLook(value == rollValue ? nil : value, for: frame, at: own, actionName: label)
             } else {
-                model.controls[keyPath: roll] = value == defaultValue ? nil : value
+                model.setRollControl(value == defaultValue ? nil : value, at: roll, field: field, actionName: label)
             }
         })
         return Menu {
@@ -115,9 +115,7 @@ struct RollControlsView: View {
             if let frame {
                 Divider()
                 Button(Self.sameAsRollItem(title(rollValue))) {
-                    var controls = model.frameControls(frame)
-                    controls[keyPath: own] = nil
-                    model.setRestoredFrameControls(controls, url: frame.url)
+                    model.setFrameLook(nil, for: frame, at: own, actionName: label)
                 }
                 .disabled(override == nil)
             }
@@ -239,7 +237,7 @@ struct RatedAtControl: View {
     private var ratedAt: Binding<RollControls.RatedAt> {
         Binding(get: { frame.map { model.controls(for: $0).ratedAt } ?? model.controls.ratedAt },
                 set: { value in
-                    if let frame { model.setRatedAt(value, for: frame) } else { model.controls.ratedAt = value }
+                    if let frame { model.setRatedAt(value, for: frame) } else { model.setRollRatedAt(value) }
                 })
     }
 }
@@ -300,7 +298,7 @@ struct LabBalanceControl: View {
     private var labBalance: Binding<RollControls.LabBalance> {
         Binding(get: { frame.map { model.controls(for: $0).labBalance } ?? model.controls.labBalance },
                 set: { value in
-                    if let frame { model.setLabBalance(value, for: frame) } else { model.controls.labBalance = value }
+                    if let frame { model.setLabBalance(value, for: frame) } else { model.setRollLabBalance(value) }
                 })
     }
 }

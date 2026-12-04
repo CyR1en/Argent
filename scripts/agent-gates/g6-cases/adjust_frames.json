@@ -1,0 +1,142 @@
+{
+  "tool": "adjust_frames",
+  "cases": [
+    {"name": "set_exposure", "arguments": {"light": {"exposure": 0.75}}, "pictures": 0},
+    {
+      "name": "contrast_out_of_range",
+      "arguments": {"light": {"contrast": 250}},
+      "error": "out_of_range",
+      "pictures": 0,
+      "error_schema": {
+        "type": "object",
+        "properties": {
+          "code": {"enum": ["out_of_range"]},
+          "field": {"enum": ["arguments.light.contrast"]},
+          "minimum": {"enum": [-100]},
+          "maximum": {"enum": [100]},
+          "next": {"type": "string", "minLength": 1}
+        }
+      }
+    },
+    {
+      "name": "defringe_pair_too_narrow",
+      "stage": 2,
+      "arguments": {
+        "references": [{
+          "opening_id": "11111111-1111-4111-8111-111111111111",
+          "frame_id": "22222222-2222-4222-8222-222222222222",
+          "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }],
+        "lens": {"defringe": {"purple_hue": {"low": 20, "high": 25}}}
+      },
+      "error": "out_of_range",
+      "pictures": 0,
+      "error_schema": {
+        "type": "object",
+        "properties": {
+          "code": {"enum": ["out_of_range"]},
+          "field": {"enum": ["arguments.lens.defringe.purple_hue"]},
+          "minimum": {"type": "number", "minimum": 10, "maximum": 10},
+          "maximum": {"enum": [100]},
+          "next": {"type": "string", "minLength": 1}
+        }
+      }
+    },
+    {
+      "name": "batch_above_limit",
+      "stage": 2,
+      "arguments": {"references": [
+        {"opening_id": "11111111-1111-4111-8111-111111111111", "frame_id": "22222222-2222-4222-8222-000000000001", "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+        {"opening_id": "11111111-1111-4111-8111-111111111111", "frame_id": "22222222-2222-4222-8222-000000000002", "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+        {"opening_id": "11111111-1111-4111-8111-111111111111", "frame_id": "22222222-2222-4222-8222-000000000003", "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+        {"opening_id": "11111111-1111-4111-8111-111111111111", "frame_id": "22222222-2222-4222-8222-000000000004", "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+        {"opening_id": "11111111-1111-4111-8111-111111111111", "frame_id": "22222222-2222-4222-8222-000000000005", "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+        {"opening_id": "11111111-1111-4111-8111-111111111111", "frame_id": "22222222-2222-4222-8222-000000000006", "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+        {"opening_id": "11111111-1111-4111-8111-111111111111", "frame_id": "22222222-2222-4222-8222-000000000007", "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+        {"opening_id": "11111111-1111-4111-8111-111111111111", "frame_id": "22222222-2222-4222-8222-000000000008", "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+        {"opening_id": "11111111-1111-4111-8111-111111111111", "frame_id": "22222222-2222-4222-8222-000000000009", "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+        {"opening_id": "11111111-1111-4111-8111-111111111111", "frame_id": "22222222-2222-4222-8222-000000000010", "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+        {"opening_id": "11111111-1111-4111-8111-111111111111", "frame_id": "22222222-2222-4222-8222-000000000011", "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+        {"opening_id": "11111111-1111-4111-8111-111111111111", "frame_id": "22222222-2222-4222-8222-000000000012", "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+        {"opening_id": "11111111-1111-4111-8111-111111111111", "frame_id": "22222222-2222-4222-8222-000000000013", "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+        {"opening_id": "11111111-1111-4111-8111-111111111111", "frame_id": "22222222-2222-4222-8222-000000000014", "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+        {"opening_id": "11111111-1111-4111-8111-111111111111", "frame_id": "22222222-2222-4222-8222-000000000015", "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+        {"opening_id": "11111111-1111-4111-8111-111111111111", "frame_id": "22222222-2222-4222-8222-000000000016", "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+        {"opening_id": "11111111-1111-4111-8111-111111111111", "frame_id": "22222222-2222-4222-8222-000000000017", "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+        {"opening_id": "11111111-1111-4111-8111-111111111111", "frame_id": "22222222-2222-4222-8222-000000000018", "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+        {"opening_id": "11111111-1111-4111-8111-111111111111", "frame_id": "22222222-2222-4222-8222-000000000019", "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+        {"opening_id": "11111111-1111-4111-8111-111111111111", "frame_id": "22222222-2222-4222-8222-000000000020", "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+        {"opening_id": "11111111-1111-4111-8111-111111111111", "frame_id": "22222222-2222-4222-8222-000000000021", "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+        {"opening_id": "11111111-1111-4111-8111-111111111111", "frame_id": "22222222-2222-4222-8222-000000000022", "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+        {"opening_id": "11111111-1111-4111-8111-111111111111", "frame_id": "22222222-2222-4222-8222-000000000023", "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+        {"opening_id": "11111111-1111-4111-8111-111111111111", "frame_id": "22222222-2222-4222-8222-000000000024", "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+        {"opening_id": "11111111-1111-4111-8111-111111111111", "frame_id": "22222222-2222-4222-8222-000000000025", "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+        {"opening_id": "11111111-1111-4111-8111-111111111111", "frame_id": "22222222-2222-4222-8222-000000000026", "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+        {"opening_id": "11111111-1111-4111-8111-111111111111", "frame_id": "22222222-2222-4222-8222-000000000027", "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+        {"opening_id": "11111111-1111-4111-8111-111111111111", "frame_id": "22222222-2222-4222-8222-000000000028", "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+        {"opening_id": "11111111-1111-4111-8111-111111111111", "frame_id": "22222222-2222-4222-8222-000000000029", "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+        {"opening_id": "11111111-1111-4111-8111-111111111111", "frame_id": "22222222-2222-4222-8222-000000000030", "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+        {"opening_id": "11111111-1111-4111-8111-111111111111", "frame_id": "22222222-2222-4222-8222-000000000031", "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+        {"opening_id": "11111111-1111-4111-8111-111111111111", "frame_id": "22222222-2222-4222-8222-000000000032", "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+        {"opening_id": "11111111-1111-4111-8111-111111111111", "frame_id": "22222222-2222-4222-8222-000000000033", "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+        {"opening_id": "11111111-1111-4111-8111-111111111111", "frame_id": "22222222-2222-4222-8222-000000000034", "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+        {"opening_id": "11111111-1111-4111-8111-111111111111", "frame_id": "22222222-2222-4222-8222-000000000035", "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+        {"opening_id": "11111111-1111-4111-8111-111111111111", "frame_id": "22222222-2222-4222-8222-000000000036", "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+        {"opening_id": "11111111-1111-4111-8111-111111111111", "frame_id": "22222222-2222-4222-8222-000000000037", "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+      ], "light_offset": {"exposure": 0.5}},
+      "error": "too_large",
+      "pictures": 0,
+      "error_schema": {
+        "type": "object",
+        "properties": {
+          "code": {"enum": ["too_large"]},
+          "field": {"enum": ["arguments.references"]},
+          "limit": {"enum": [36]},
+          "next": {"type": "string", "minLength": 1}
+        }
+      }
+    }
+  ],
+  "schema": {
+    "type": "object",
+    "properties": {
+      "outcome": {"enum": ["applied"]},
+      "reference": {"$ref": "frame"},
+      "step_id": {"type": "string", "format": "uuid"},
+      "save": {"enum": ["saving", "saved", "save_failed"]},
+      "published": {"type": ["boolean", "null"]},
+      "light": {
+        "type": "object",
+        "properties": {
+          "exposure": {"type": "number", "minimum": -5, "maximum": 5},
+          "contrast": {"$ref": "slider"},
+          "highlights": {"$ref": "slider"},
+          "shadows": {"$ref": "slider"},
+          "whites": {"$ref": "slider"},
+          "blacks": {"$ref": "slider"}
+        }
+      },
+      "presence": {
+        "type": "object",
+        "properties": {
+          "texture": {"$ref": "slider"},
+          "clarity": {"$ref": "slider"},
+          "dehaze": {"$ref": "slider"},
+          "vibrance": {"$ref": "slider"},
+          "saturation": {"$ref": "slider"}
+        }
+      }
+    }
+  },
+  "definitions": {
+    "frame": {
+      "type": "object",
+      "properties": {
+        "opening_id": {"type": "string", "format": "uuid"},
+        "frame_id": {"type": "string", "format": "uuid"},
+        "revision": {"type": "string", "pattern": "[0-9a-f]{64}"}
+      }
+    },
+    "slider": {"type": "number", "minimum": -100, "maximum": 100}
+  }
+}

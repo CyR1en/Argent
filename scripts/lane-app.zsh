@@ -33,8 +33,13 @@ fi
 
 # The -DDEBUG build has its own scratch folder, so SwiftPM rebuilds it only when the sources change.
 scratch=.build/lane-app
-swift build -c release -Xswiftc -DDEBUG --scratch-path $scratch --product Argent
+agent_stamp_file=$(mktemp "$PWD/build/agent-stamp.XXXXXX")
+trap 'rm -f "$agent_stamp_file"' EXIT
+agent_stamp=$(uuidgen)
+print -rn -- "$agent_stamp" > "$agent_stamp_file"
 swift build -c release -Xswiftc -DDEBUG --scratch-path $scratch --product argent-remove
+swift build -c release -Xswiftc -DDEBUG --scratch-path $scratch --product Argent \
+  -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __argent_stamp -Xlinker "$agent_stamp_file"
 bin=$(swift build -c release -Xswiftc -DDEBUG --scratch-path $scratch --show-bin-path)
 
 app=build/lanes/$lane/Argent.app
@@ -51,7 +56,8 @@ rm -rf $app/Contents/Resources/*.bundle
 for bundle in $bin/*.bundle; do
   cp -R $bundle $app/Contents/Resources/
 done
-scripts/sign-app.sh $app -
+identity=$(scripts/sign-identity.sh)
+scripts/sign-app.sh $app "$identity"
 
 drive=build/lanes/argent-drive
 if [[ ! -x $drive || scripts/measure/develop-memory/drive.swift -nt $drive ]]; then

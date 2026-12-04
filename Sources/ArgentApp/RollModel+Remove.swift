@@ -549,13 +549,13 @@ extension RollModel {
     private func setRemovals(_ removals: [Removal], for frame: Frame, actionName: String) -> Bool {
         guard let values = try? manualAdjustments(for: frame).settingRemovals(removals), canAdjust(frame) else { return false }
         // One step, whatever opened the turn this runs in: a patch arrives outside any event.
-        let manager = manualUndoManager, opens = manager?.groupingLevel == 0
-        if opens { manager?.beginUndoGrouping() }
-        let light = manualGestures[frame.url] != nil ? endGestures(on: [frame], resumingLight: false) : nil
-        beginManualGesture(for: frame)
-        setManualAdjustments(values, for: frame)
-        endManualGesture(for: frame, actionName: actionName)
-        if opens { manager?.endUndoGrouping() }
+        let light = withClosedManualUndoGroup {
+            let light = manualGestures[frame.url] != nil ? endGestures(on: [frame], resumingLight: false) : nil
+            beginManualGesture(for: frame)
+            setManualAdjustments(values, for: frame)
+            endManualGesture(for: frame, actionName: actionName)
+            return light
+        }
         resumeLightAdjusting(on: light)
         if manualEdits[frame.url] == nil { isComparingAuto = false }
         return manualAdjustments(for: frame).removals == removals

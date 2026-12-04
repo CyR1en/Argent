@@ -1,0 +1,15 @@
+{
+  "tool": "develop",
+  "cases": [
+    {"name": "unknown_named_frame", "stage": 3, "error": "unknown_reference", "pictures": 0},
+    {"name": "asked_shown", "stage": 3, "arguments": {"target": {"scope": "shown"}}, "pictures": 0},
+    {"name": "asked_before_failure", "stage": 3, "arguments": {"target": {"scope": "shown"}}, "pictures": 0}
+  ],
+  "schema": {
+    "type": "object",
+    "properties": {
+      "job_id": {"type": "string", "format": "uuid"},
+      "state": {"enum": ["asked"]}
+    }
+  }
+}

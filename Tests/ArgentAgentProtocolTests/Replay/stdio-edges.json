@@ -1,0 +1,13 @@
+{
+  "steps": [
+    {"raw": "not JSON"},
+    {"expect": {"id": null, "error": {"code": -32700}}},
+    {"raw": "{\"jsonrpc\":\"2.0\",\"method\":\"tools/list\",\"id\":true}"},
+    {"expect": {"id": null, "error": {"code": -32600}}},
+    {"oversized": 262145},
+    {"expect": {"id": null, "error": {"code": -32600}}},
+    {"send": {"method": "tools/list", "id": 4, "params": {"_meta": "$modern"}}},
+    {"expect": {"id": 4, "result": {}}, "schema": "ListToolsResult"},
+    {"close": true}
+  ]
+}

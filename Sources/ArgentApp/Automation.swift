@@ -126,7 +126,7 @@ import UserNotifications
 ///                                mask's CONTROL (exposure, or contrast..., amount, warmth, magenta) instead, or mask 0's with none selected
 ///     compare-latency [N]        Compare to Auto turned on N times in a display frame, counting those
 ///                                the next refresh carries
-///     develop-measure FOLDER [jpeg|heic|tiff16] [quality:N] [p3] [grain-off] [refining:N] [boosted] [timeline]  develops the
+///     develop-measure FOLDER [jpeg|heic|tiff16] [quality:N] [p3] [grain-off] [refining:N] [boosted] [timeline] [agent:JOB_ID]  develops the
 ///                                roll into FOLDER at full size, sRGB unless p3, timed, with the kernel's peak footprint
 ///                                against the memory target, the refinements started meanwhile, and the window's occlusion
 ///                                and the app's nap state as it starts and ends; with refining:N, posted once frame N,
@@ -271,14 +271,14 @@ enum Automation {
         Notification.Name((Bundle.main.bundleIdentifier ?? "camera.argent.Argent") + ".drive")
     }
 
-    static func start(model: RollModel) {
+    static func start(model: RollModel, agents: AgentService) {
         guard observer == nil else { return }
         observer = DistributedNotificationCenter.default().addObserver(
-            forName: notificationName, object: nil, queue: .main) { [weak model] note in
+            forName: notificationName, object: nil, queue: .main) { [weak model, weak agents] note in
             let command = note.object as? String ?? ""
             MainActor.assumeIsolated {
-                guard let model else { return }
-                run(command, model: model)
+                guard let model, let agents else { return }
+                run(command, model: model, agents: agents)
             }
         }
         log.notice("drive: listening")
@@ -303,10 +303,11 @@ enum Automation {
         }
     }
 
-    private static func run(_ command: String, model: RollModel) {
+    private static func run(_ command: String, model: RollModel, agents: AgentService) {
         let parts = command.split(separator: " ", maxSplits: 1).map(String.init)
         let argument = parts.count > 1 ? parts[1] : ""
         switch parts.first ?? "" {
+        case "agent": AgentAutomation.run(argument, model: model, service: agents, reply: reply)
         case "state": reply("state", state(model))
         case "quit":
             // From the run loop rather than this main-queue callback: Quit waits for the app's saves,
@@ -834,7 +835,7 @@ enum Automation {
         case "develop-measure":
             let values = argument.split(separator: " ").map(String.init)
             guard let folder = values.first.map({ URL(fileURLWithPath: $0, isDirectory: true) }), let roll = model.roll else {
-                reply("error", "develop-measure FOLDER [jpeg|heic|tiff16] [quality:N] [p3] [grain-off] [refining:N] [boosted] [timeline]"); return
+                reply("error", "develop-measure FOLDER [jpeg|heic|tiff16] [quality:N] [p3] [grain-off] [refining:N] [boosted] [timeline] [agent:JOB_ID]"); return
             }
             let options = Set(values.dropFirst())
             let measure: @MainActor @Sendable () -> Void = {
@@ -2940,8 +2941,22 @@ enum Automation {
             guard await refinementStarted(films, after: before) else { return "no refinement started within 5 s" }
         }
         let refinements = model.films?.refinementCounts
+        let option = options.first { $0.hasPrefix("agent:") }
+        let approval: (question: AgentDevelopQuestion, review: AgentDevelopQuestion.ReplacementReview)?
+        if let option {
+            guard let id = UUID(uuidString: String(option.dropFirst("agent:".count))),
+                  let question = model.agentDevelopQuestion, question.id == id, question.isPresented,
+                  let review = question.replacementReview,
+                  question.draft.folder.destination?.standardizedFileURL == folder.standardizedFileURL else {
+                return "no reviewed agent develop for that job and folder"
+            }
+            approval = (question, review)
+        } else {
+            approval = nil
+        }
+
         let saved = model.output
-        defer { model.output = saved }
+        defer { if approval == nil { model.output = saved } }
         var output = saved
         output.size = .full
         output.format = options.contains("tiff16") ? .tiff16 : options.contains("heic") ? .heic : .jpeg
@@ -2950,8 +2965,14 @@ enum Automation {
         if let quality = options.first(where: { $0.hasPrefix("quality:") }).flatMap({ Int($0.dropFirst("quality:".count)) }) {
             output.quality = quality
         }
-        model.output = output
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        if let approval {
+            guard approval.question.draft.output.makesTheSameFile(as: output) else {
+                return "agent develop choices differ from the measurement settings"
+            }
+        } else {
+            model.output = output
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
         let window = hidden?.window ?? mainWindow()
         let before = napState(window)
         let timeline = options.contains("timeline") ? MemoryTimeline() : nil
@@ -2961,11 +2982,16 @@ enum Automation {
         let wall = Date().timeIntervalSince1970
         let began = CACurrentMediaTime()
         timeline?.note("posted")
-        model.startDevelop(to: folder)
+        if let approval {
+            approval.question.approve(reviewing: approval.review.files)
+        } else {
+            model.startDevelop(to: folder)
+        }
+        let running = model.developTask
         if let timeline {
             model.developer?.observeStage = { index, stage, begins in timeline.note("develop \(index) \(stage.rawValue) \(begins ? "+" : "-")") }
         }
-        if let running = model.developTask { await running.value }
+        if let running { await running.value }
         let seconds = CACurrentMediaTime() - began
         let peak = max(footprintPeakSinceReset(), DevelopBudget.footprint())
         timeline?.note("ended")
@@ -2974,6 +3000,7 @@ enum Automation {
             model.films?.observeWork = nil
             return " | " + timeline.finish(name: "timeline-\(Int(wall))")
         } ?? ""
+        if approval != nil, running == nil { return "agent develop did not start" }
         let after = model.films?.refinementCounts
         let refined = refinements.flatMap { r in after.map { "refinements during it: started \($0.started - r.started), installed \($0.installed - r.installed), dropped \($0.dropped - r.dropped)" } } ?? ""
 
@@ -2982,13 +3009,15 @@ enum Automation {
         let mb = { (bytes: Int) in "\(bytes >> 20) MB" }
         let target = model.developer?.lastMemoryTarget ?? model.developMemory.resolvedTarget()
         let tileNote = model.developer.map { " | tile \($0.lastLearnedDecodeTile.map(String.init) ?? "whole")" } ?? ""
-        return "\(written) of \(roll.frames.count) written \(output.format.rawValue) \(output.space.rawValue) grain \(output.grain.rawValue), "
+        let frameCount = approval?.question.snapshot.frames.count ?? roll.frames.count
+        let agentJob = approval.map { " | approved job \($0.question.id.uuidString)" } ?? ""
+        return "\(written) of \(frameCount) written \(output.format.rawValue) \(output.space.rawValue) grain \(output.grain.rawValue), "
             + "\(edited) with Light/Curve, "
             + String(format: "%.2f s, %.2f frames/s", seconds, Double(written) / max(seconds, 0.001))
             + ", peak \(mb(peak)) from \(mb(start)), target \(mb(target)), failures \(failures)"
             + (report?.failures.first.map { " (\($0.fileName): \($0.reason))" } ?? "")
             + String(format: " | started %.3f", wall) + " | before: \(before) | after: \(napState(window))"
-            + (refined.isEmpty ? "" : " | " + refined) + (model.developer?.lastGateReport.map { " | " + $0 } ?? "") + tileNote + traced
+            + (refined.isEmpty ? "" : " | " + refined) + (model.developer?.lastGateReport.map { " | " + $0 } ?? "") + tileNote + traced + agentJob
     }
 
     /// The frame view's zoom: its scale, offset and rendered scale, the pixels that asks for against the
