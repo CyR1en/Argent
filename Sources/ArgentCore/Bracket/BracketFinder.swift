@@ -10,22 +10,26 @@ import Foundation
 /// bracket by this measure, as the a7 IV makes one in M with Auto ISO, and the merge weighs each member by the noise
 /// of its own ISO. An aperture bracket is not a bracket: it changes depth of field as well as light (plan, section 9).
 public enum BracketFinder {
-    /// The header rule's thresholds. Every default is the plan's proposed value (`docs/bracket-merge-plan.md`, 4.1 and
-    /// section 10), taken as written and not yet measured on real brackets; the owner's brackets may move them.
+    /// The header rule's thresholds (`docs/bracket-merge-plan.md`, 4.1 and section 10). None is measured on real
+    /// brackets yet; the owner's brackets may move them. The two exposure thresholds sit under the plan's round
+    /// numbers because a header holds the shutter's nominal time, not its true one: on the a7 IV's third-stop scale a
+    /// nominal third runs from 0.206 stop (1/13 to 1/15 s) to 0.415, and a nominal whole stop from 0.848 to 1.115.
     public struct Settings: Sendable, Equatable {
         /// The longest wait, in seconds, from the moment a member finished (its capture time plus its exposure time)
         /// to the moment the next one starts. Chosen by the plan: 2 s.
         public var maxGap: TimeInterval
         /// The least distance, in stops, between any two members' exposures. A frame closer than this to a member
-        /// already in the run repeats it, and starts a new run. Chosen by the plan: 0.3 stop.
+        /// already in the run repeats it, and starts a new run. The plan's third of a stop, as headers write it:
+        /// 0.2 stop, just under the shortest nominal third.
         public var minStep: Double
-        /// The least distance, in stops, between the brightest and the darkest member. Chosen by the plan: 1 stop.
+        /// The least distance, in stops, between the brightest and the darkest member. The plan's one stop, as
+        /// headers write it: 0.8 stop, just under the shortest nominal stop.
         public var minSpan: Double
         /// How many members a bracket may have. Chosen by the plan: two to nine, nine being the most the a7 IV's
         /// bracket drive takes.
         public var sizes: ClosedRange<Int>
 
-        public init(maxGap: TimeInterval = 2.0, minStep: Double = 0.3, minSpan: Double = 1.0, sizes: ClosedRange<Int> = 2...9) {
+        public init(maxGap: TimeInterval = 2.0, minStep: Double = 0.2, minSpan: Double = 0.8, sizes: ClosedRange<Int> = 2...9) {
             self.maxGap = maxGap
             self.minStep = minStep
             self.minSpan = minSpan

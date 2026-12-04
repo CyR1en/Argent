@@ -82,9 +82,9 @@ import Testing
                  brackets: [0..<2, 3..<5]),
             Case(name: "no ISO", frames: [header(at: 0, shutter: 1.0 / 250, iso: nil), header(at: 0.1, shutter: 1.0 / 60, iso: nil)],
                  brackets: []),
-            Case(name: "steps under the least step", frames: run([0, 0.25, 0.5, 0.75]), brackets: []),
-            Case(name: "a span under a stop", frames: run([-0.4, 0, 0.4]), brackets: []),
-            Case(name: "a repeat a step away starts again", frames: run([0, 0.2, 1.5]), brackets: [1..<3]),
+            Case(name: "steps under the least step", frames: run([0, 0.15, 0.3, 0.45, 0.6, 0.75, 0.9]), brackets: []),
+            Case(name: "a span under a stop", frames: run([-0.3, 0, 0.3]), brackets: []),
+            Case(name: "a repeat a step away starts again", frames: run([0, 0.1, 1.5]), brackets: [1..<3]),
             Case(name: "a focal length change", frames: lensChange, brackets: [0..<2]),
             Case(name: "a body change", frames: bodyChange, brackets: [0..<2]),
             Case(name: "a lens change", frames: lensSwap, brackets: [0..<2]),
@@ -168,12 +168,29 @@ import Testing
         #expect(found.base == 1)
     }
 
+    /// Headers hold nominal shutter times, so a third of a stop reads as little as 0.206 and a whole stop as little
+    /// as 0.848. Both are still a bracket's.
+    @Test func nominalShutterTimesStillMakeABracket() {
+        func frames(_ shutters: [Double]) -> [ARWFrameInfo] {
+            var seconds = 0.0
+            return shutters.map { shutter in
+                defer { seconds += shutter + 0.1 }
+                return Self.header(at: seconds, shutter: shutter)
+            }
+        }
+        // 1/15 to 1/8 s is one nominal stop and 0.907 measured.
+        #expect(BracketFinder.brackets(in: frames([1.0 / 15, 1.0 / 8])).map(\.members) == [0..<2])
+        // A third-stop five across 1/13 to 1/15 s, the shortest nominal third.
+        #expect(BracketFinder.brackets(in: frames([1.0 / 25, 1.0 / 20, 1.0 / 15, 1.0 / 13, 1.0 / 10])).map(\.members) == [0..<5])
+    }
+
     @Test func settingsMoveTheRule() {
         let five = Self.run([-2, -1, 0, 1, 2])
         #expect(BracketFinder.brackets(in: five, settings: .init(sizes: 2...3)).isEmpty)
         #expect(BracketFinder.brackets(in: five, settings: .init(minSpan: 5)).isEmpty)
         #expect(BracketFinder.brackets(in: Self.run([-1, 1], wait: 2.5), settings: .init(maxGap: 3)).map(\.members) == [0..<2])
-        #expect(BracketFinder.brackets(in: Self.run([0, 0.25, 0.5, 0.75, 1.1]), settings: .init(minStep: 0.2)).map(\.members) == [0..<5])
-        #expect(BracketFinder.Settings() == .init(maxGap: 2, minStep: 0.3, minSpan: 1, sizes: 2...9))
+        #expect(BracketFinder.brackets(in: Self.run([0, 0.25, 0.5, 0.75, 1.1])).map(\.members) == [0..<5])
+        #expect(BracketFinder.brackets(in: Self.run([0, 0.25, 0.5, 0.75, 1.1]), settings: .init(minStep: 0.3)).isEmpty)
+        #expect(BracketFinder.Settings() == .init(maxGap: 2, minStep: 0.2, minSpan: 0.8, sizes: 2...9))
     }
 }
