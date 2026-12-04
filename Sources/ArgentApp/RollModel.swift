@@ -591,6 +591,8 @@ final class RollModel {
     var importNotice: ImportNotice?
     /// The covers of the frames an import is copying, read from its source as the copy begins.
     var importCovers: [CGImage] = []
+    /// The roll(s) an import is currently copying into, one per destination folder.
+    var importPendingRolls: [PendingImportRoll] = []
     /// The library roll being renamed on the Rolls page.
     var renamingRoll: UUID?
     /// Where the recipe writer keeps the working recipes: Application Support's, or a test's own.

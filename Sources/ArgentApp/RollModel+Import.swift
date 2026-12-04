@@ -9,11 +9,25 @@ enum ImportDestination: Hashable, Codable {
     case folder(URL)
 }
 
-/// How the last import was made, kept for the next: whether it culled and how, and where it made its roll. Changed
-/// on the import's own panel (`ImportPanel`), never in Settings.
+/// How Import groups the frames to import into roll folders: all into one roll, or one roll per capture day.
+enum ImportOrganization: String, CaseIterable, Hashable, Codable {
+    case oneRoll
+    case byDay
+
+    var title: String {
+        switch self {
+        case .oneRoll: "One roll"
+        case .byDay: "By day"
+        }
+    }
+}
+
+/// How the last import was made, kept for the next: whether it culled and how, how it organized rolls, and where it
+/// made them. Changed on the import's own panel (`ImportPanel`), never in Settings.
 struct ImportSettings: Equatable, Codable {
     var cull = CullSettings()
     var destination = ImportDestination.pictures
+    var organization = ImportOrganization.oneRoll
     /// Whether Import judges which frames to leave at the source.
     var isCulling = true
 
@@ -151,6 +165,29 @@ extension RollModel {
 struct ImportedFrames: Equatable {
     let count: Int
     let folder: URL
+    var folderCount: Int = 1
+
+    /// Where the copied frames are: one folder's name, or the count of rolls when several days landed.
+    var placeName: String {
+        folderCount > 1 ? "\(folderCount) rolls" : folder.lastPathComponent
+    }
+}
+
+/// One dated roll an import makes when organizing by day, or the single roll when organizing into one roll.
+struct ImportBatch: Equatable {
+    let folderName: String
+    let frames: [ImportFrame]
+}
+
+/// One roll an import is currently copying into, shown on the Rolls page while copying is under way.
+struct PendingImportRoll: Identifiable, Equatable {
+    let folder: URL
+    let name: String
+    var done: Int
+    let total: Int
+    var covers: [CGImage] = []
+
+    var id: URL { folder }
 }
 
 struct ImportStop: Equatable {
@@ -159,7 +196,7 @@ struct ImportStop: Equatable {
 
     @MainActor var text: String {
         let kept = imported.map { imported in
-            "\(RollModel.framesText(imported.count)) \(imported.count == 1 ? "is" : "are") in \(imported.folder.lastPathComponent) already, "
+            "\(RollModel.framesText(imported.count)) \(imported.count == 1 ? "is" : "are") in \(imported.placeName) already, "
                 + "and Import copies only the rest"
         }
         return [failure, kept].compactMap { $0 }.joined(separator: ". ")
@@ -330,8 +367,13 @@ struct ImportReview: Equatable {
 
     /// The first frame's day on the camera's clock, "2026-11-14"; today's without one.
     static func defaultName(firstCapture: Date?) -> String {
+        dayName(for: firstCapture)
+    }
+
+    /// A frame's day on the camera's clock, "2026-11-14"; today's on the Mac's clock without one.
+    static func dayName(for captureDate: Date?) -> String {
         // The camera's clock is recorded as if it were UTC.
-        firstCapture.map { $0.formatted(Date.ISO8601FormatStyle(timeZone: TimeZone(secondsFromGMT: 0)!).year().month().day()) }
+        captureDate.map { $0.formatted(Date.ISO8601FormatStyle(timeZone: TimeZone(secondsFromGMT: 0)!).year().month().day()) }
             ?? Date().formatted(Date.ISO8601FormatStyle(timeZone: .current).year().month().day())
     }
 
@@ -443,14 +485,48 @@ struct ImportReview: Equatable {
         inputs.lazy.filter { isKept($0.path) }.compactMap(\.captureDate).min()
     }
 
-    var clash: String? {
-        var names = Set<String>()
-        return keepers.first { !names.insert($0.name.lowercased()).inserted }?.name
+    /// The kept frames grouped into destination roll folders according to `organization`.
+    /// Under `.byDay`, batches are ordered chronologically by their ISO-8601 day name (`YYYY-MM-DD`).
+    func batches(organization: ImportOrganization) -> [ImportBatch] {
+        switch organization {
+        case .oneRoll:
+            let kept = keepers
+            return kept.isEmpty ? [] : [ImportBatch(folderName: folderName, frames: kept)]
+        case .byDay:
+            var byDay: [String: [ImportFrame]] = [:]
+            var fallbackDay: String?
+            for (frame, input) in zip(frames, inputs) where isKept(frame.id) {
+                let day: String
+                if let date = input.captureDate {
+                    day = Self.dayName(for: date)
+                } else {
+                    let today = fallbackDay ?? Self.dayName(for: nil)
+                    fallbackDay = today
+                    day = today
+                }
+                byDay[day, default: []].append(frame)
+            }
+            return byDay.keys.sorted().map { ImportBatch(folderName: $0, frames: byDay[$0] ?? []) }
+        }
+    }
+
+    var clash: String? { clash(organization: .oneRoll) }
+
+    func clash(organization: ImportOrganization) -> String? {
+        for batch in batches(organization: organization) {
+            var names = Set<String>()
+            if let found = batch.frames.first(where: { !names.insert($0.name.lowercased()).inserted }) {
+                return found.name
+            }
+        }
+        return nil
     }
 
     static func clashText(_ name: String) -> String { "Two frames to import are named \(name): leave one out" }
 
-    var canCopy: Bool { importCount > 0 && clash == nil }
+    var canCopy: Bool { canCopy(organization: .oneRoll) }
+
+    func canCopy(organization: ImportOrganization) -> Bool { importCount > 0 && clash(organization: organization) == nil }
 
     mutating func toggle(_ id: ImportFrame.ID) {
         overrides[id] = !isKept(id)
@@ -718,50 +794,87 @@ extension RollModel {
         importTask?.cancel()
     }
 
-    /// Import N frames: the frames to import are copied into the roll's folder behind the Rolls page, where the new
-    /// roll shows them arriving; the review comes back if the copy stops.
+    /// Import N frames: the frames to import are copied into their roll folder(s) behind the Rolls page, where the new
+    /// roll(s) show them arriving; the review comes back if the copy stops.
     func startCopy() {
-        guard !isQuitting, case .reviewing(let review) = importSession, review.canCopy else { return }
-        let card = review.card, parent = importParent(), folder = parent.appendingPathComponent(review.folderName, isDirectory: true)
-        guard folder.canonicalPath != card.volume.canonicalPath else {
-            reviewImport { $0.stop = ImportStop(failure: "\(review.folderName) is the folder the frames are in: name the roll otherwise", imported: nil) }
+        guard !isQuitting, case .reviewing(let review) = importSession, review.canCopy(organization: importSettings.organization) else { return }
+        let card = review.card, parent = importParent()
+        let targets = review.batches(organization: importSettings.organization).map { batch in
+            ImportCopyTarget(folderName: batch.folderName,
+                             folder: parent.appendingPathComponent(batch.folderName, isDirectory: true),
+                             raws: batch.frames.map { card.volume.appendingPathComponent($0.id) })
+        }
+        guard !targets.isEmpty else { return }
+        if let same = targets.first(where: { $0.folder.canonicalPath == card.volume.canonicalPath }) {
+            let hint = importSettings.organization == .byDay
+                ? "\(same.folderName) is the folder the frames are in: choose another folder in Copy to"
+                : "\(same.folderName) is the folder the frames are in: name the roll otherwise"
+            reviewImport { $0.stop = ImportStop(failure: hint, imported: nil) }
             return
         }
-        let raws = review.keepers.map { card.volume.appendingPathComponent($0.id) }
+        let totalRaws = targets.reduce(0) { $0 + $1.raws.count }
         importRun += 1
         let run = importRun, copy = importsFolder && !Self.isOnCard(card.volume) ? folderKeeperCopy : keeperCopy
         let cardRoot = FolderIdentity(card.volume)
-        importSession = .copying(review, folder: folder, done: 0, of: raws.count)
+        importPendingRolls = targets.map { PendingImportRoll(folder: $0.folder, name: $0.folderName, done: 0, total: $0.raws.count) }
+        importSession = .copying(review, folder: targets[0].folder, done: 0, of: totalRaws)
         requestedPage = .rolls
         importThumbnails.removeAll()
-        readImportCovers(RollCoverStore.spread(raws.count, RollCoverStore.count).map { raws[$0] }, run: run)
-        let (outcomes, reporter) = AsyncStream.makeStream(of: (URL, KeeperCopy.Outcome).self)
+        readImportCovers(for: targets, run: run)
         importTask = Task { [weak self] in
             // The scope is the chosen folder's, through its bookmark; a folder named inside it carries none of its own.
             let accessing = parent.startAccessingSecurityScopedResource()
             defer { if accessing { parent.stopAccessingSecurityScopedResource() } }
-            let counted = Task {
-                var landed: [(URL, KeeperCopy.Outcome)] = []
-                for await (raw, outcome) in outcomes where outcome.isInFolder {
-                    landed.append((raw, outcome))
-                    self?.importCopied(landed.count, run: run)
+            var completedTargets: [(ImportCopyTarget, [(URL, KeeperCopy.Outcome)])] = []
+            var failedTarget: (ImportCopyTarget, [(URL, KeeperCopy.Outcome)], Error)?
+            var totalDone = 0
+
+            for (targetIndex, target) in targets.enumerated() {
+                if Task.isCancelled {
+                    failedTarget = (target, [], CancellationError())
+                    break
                 }
-                return landed
+                if targetIndex > 0 {
+                    self?.importCopyingFolder(target.folder, done: totalDone, run: run)
+                }
+                let (outcomes, reporter) = AsyncStream.makeStream(of: (URL, KeeperCopy.Outcome).self)
+                let startTotal = totalDone
+                let counted = Task {
+                    var landed: [(URL, KeeperCopy.Outcome)] = []
+                    for await (raw, outcome) in outcomes where outcome.isInFolder {
+                        landed.append((raw, outcome))
+                        self?.importCopied(startTotal + landed.count, targetIndex: targetIndex, targetDone: landed.count, run: run)
+                    }
+                    return landed
+                }
+                let result: Result<[KeeperCopy.Outcome], Error>
+                do {
+                    result = .success(try await copy(target.raws, target.folder) { raw, outcome in reporter.yield((raw, outcome)) })
+                } catch {
+                    result = .failure(error)
+                }
+                reporter.finish()
+                let landed = await counted.value
+                switch result {
+                case .success(let targetOutcomes):
+                    completedTargets.append((target, Array(zip(target.raws, targetOutcomes))))
+                    totalDone = startTotal + targetOutcomes.count { $0.isInFolder }
+                case .failure(let error):
+                    failedTarget = (target, landed, error)
+                }
+                if failedTarget != nil { break }
             }
-            let result: Result<[KeeperCopy.Outcome], Error>
-            do {
-                result = .success(try await copy(raws, folder) { raw, outcome in reporter.yield((raw, outcome)) })
-            } catch {
-                result = .failure(error)
-            }
-            reporter.finish()
-            let landed = await counted.value
+
             guard let self, run == importRun, case .copying(let review, _, _, let total) = importSession else { return }
-            switch result {
-            case .success(let outcomes):
-                await importCopyFinished(review, to: folder, outcomes: Array(zip(raws, outcomes)), of: total, run: run)
-            case .failure(let error):
-                await importCopyStopped(review, by: error, landed: landed, folder: folder, cardRoot: cardRoot)
+            if let (stoppedTarget, stoppedLanded, error) = failedTarget {
+                var landedTargets = completedTargets
+                if !stoppedLanded.isEmpty {
+                    landedTargets.append((stoppedTarget, stoppedLanded))
+                }
+                await importCopyStopped(review, by: error, landed: landedTargets, failedFolder: stoppedTarget.folder,
+                                        parent: parent, cardRoot: cardRoot)
+            } else {
+                await importCopyFinished(review, completed: completedTargets, parent: parent, of: total, run: run)
             }
         }
     }
@@ -797,42 +910,67 @@ extension RollModel {
         argentPictures.appendingPathComponent(review.folderName, isDirectory: true)
     }
 
-    /// The covers of the frames being copied, from their sources' previews, for the new roll's strip on the Rolls page.
-    private func readImportCovers(_ raws: [URL], run: Int) {
+    /// The covers of the frames being copied, from their sources' previews, for the new roll strip(s) on the Rolls page.
+    private func readImportCovers(for targets: [ImportCopyTarget], run: Int) {
         importCovers = []
+        let picks = targets.map { target in
+            RollCoverStore.spread(target.raws.count, RollCoverStore.count).map { target.raws[$0] }
+        }
         Task {
-            let covers = await Task.detached(priority: .utility) {
-                raws.compactMap { raw -> CGImage? in
-                    guard let info = try? ARWFrameInfo.read(from: raw), let preview = info.preview else { return nil }
-                    return try? EmbeddedJPEG.image(at: preview, in: raw, maxPixelSize: RollCoverStore.pixelSize, orientation: info.orientation)
+            let coversByTarget = await Task.detached(priority: .utility) {
+                picks.map { raws in
+                    raws.compactMap { raw -> CGImage? in
+                        guard let info = try? ARWFrameInfo.read(from: raw), let preview = info.preview else { return nil }
+                        return try? EmbeddedJPEG.image(at: preview, in: raw, maxPixelSize: RollCoverStore.pixelSize, orientation: info.orientation)
+                    }
                 }
             }.value
             guard run == importRun, case .copying = importSession else { return }
-            importCovers = covers
+            importCovers = coversByTarget.first ?? []
+            for (index, covers) in coversByTarget.enumerated() where importPendingRolls.indices.contains(index) {
+                importPendingRolls[index].covers = covers
+            }
         }
     }
 
-    private func importCopied(_ done: Int, run: Int) {
-        guard run == importRun, case .copying(let review, let folder, _, let total) = importSession else { return }
+    private func importCopyingFolder(_ folder: URL, done: Int, run: Int) {
+        guard run == importRun, case .copying(let review, _, _, let total) = importSession else { return }
         importSession = .copying(review, folder: folder, done: done, of: total)
     }
 
-    /// The copy is done, while the roll's folder is still reached: it joins the library as imported, with the covers
-    /// read as it began, and the Rolls page says what came of it, offering to open it and to eject the source.
-    private func importCopyFinished(_ review: ImportReview, to folder: URL, outcomes: [(URL, KeeperCopy.Outcome)],
-                                    of total: Int, run: Int) async {
+    private func importCopied(_ done: Int, targetIndex: Int, targetDone: Int, run: Int) {
+        guard run == importRun, case .copying(let review, let folder, _, let total) = importSession else { return }
+        if importPendingRolls.indices.contains(targetIndex) {
+            importPendingRolls[targetIndex].done = targetDone
+        }
+        importSession = .copying(review, folder: folder, done: done, of: total)
+    }
+
+    /// The copy is done, while the roll folder(s) are still reached: each joins the library as imported, with its covers,
+    /// and the Rolls page says what came of it, offering to open a single roll and to eject the source.
+    private func importCopyFinished(_ review: ImportReview, completed: [(ImportCopyTarget, [(URL, KeeperCopy.Outcome)])],
+                                    parent: URL, of total: Int, run: Int) async {
         let card = review.card
-        let new = outcomes.count { $0.1.isCopied }
-        importSession = .finished(card: card, folder: folder, new: new, of: total)
+        let new = completed.reduce(0) { $0 + $1.1.count { $0.1.isCopied } }
+        let singleFolder = completed.count == 1 ? completed[0].0.folder : parent
+        importSession = .finished(card: card, folder: singleFolder, new: new, of: total)
         importThumbnails.removeAll()
-        let (entry, _) = await recordImportedFrames(outcomes, in: folder, review: review)
+        var entries: [BookmarkStore.LibraryRoll] = []
+        for (target, outcomes) in completed {
+            let (entry, _) = await recordImportedFrames(outcomes, in: target.folder, folderName: target.folderName, review: review)
+            if let entry { entries.append(entry) }
+        }
         guard run == importRun else { return }
-        importNotice = ImportNotice(roll: entry?.id, folder: folder, copied: total, left: review.count(.left),
+        let rollCount = max(entries.count, completed.count)
+        let noticeFolder = rollCount == 1 ? (completed.first?.0.folder ?? parent) : parent
+        importNotice = ImportNotice(roll: entries.count == 1 ? entries[0].id : nil, folder: noticeFolder,
+                                    rollCount: rollCount, copied: total, left: review.count(.left),
                                     alreadyInRoll: review.count(.alreadyInRoll), source: card.name,
                                     isFolder: importsFolder, ejectable: importEjectTarget)
         importEjectTarget = nil
         importSession = .idle
         importCovers = []
+        importPendingRolls = []
         if !importsFolder {
             importedCards.insert(card.volume.canonicalPath)
             if FileManager.default.fileExists(atPath: card.volume.path) { offer(card, announce: false) }
@@ -840,24 +978,41 @@ extension RollModel {
         importsFolder = false
     }
 
-    private func importCopyStopped(_ review: ImportReview, by error: Error, landed: [(URL, KeeperCopy.Outcome)],
-                                   folder: URL, cardRoot: FolderIdentity?) async {
-        let (_, count) = await recordImportedFrames(landed, in: folder, review: review)
+    private func importCopyStopped(_ review: ImportReview, by error: Error,
+                                   landed: [(ImportCopyTarget, [(URL, KeeperCopy.Outcome)])],
+                                   failedFolder: URL, parent: URL, cardRoot: FolderIdentity?) async {
+        var totalRecorded = 0
+        var recordedFolders: [URL] = []
+        for (target, outcomes) in landed {
+            let (_, count) = await recordImportedFrames(outcomes, in: target.folder, folderName: target.folderName, review: review)
+            if count > 0 {
+                totalRecorded += count
+                recordedFolders.append(target.folder)
+            }
+        }
         importCovers = []
-        let card = review.card, imported = count == 0 ? nil : ImportedFrames(count: count, folder: folder)
+        importPendingRolls = []
+        let card = review.card
+        let imported: ImportedFrames? = if totalRecorded == 0 {
+            nil
+        } else if recordedFolders.count == 1 {
+            ImportedFrames(count: totalRecorded, folder: recordedFolders[0], folderCount: 1)
+        } else {
+            ImportedFrames(count: totalRecorded, folder: parent, folderCount: recordedFolders.count)
+        }
         let root = FolderIdentity(card.volume)
         guard root != nil, root == cardRoot else {
             importSession = .failed(card: card, message: Self.removedText(card, isFolder: importsFolder), imported: imported)
             return
         }
-        let failure = error is CancellationError ? nil : Self.copyStopText(error, card: card, folder: folder)
+        let failure = error is CancellationError ? nil : Self.copyStopText(error, card: card, folder: failedFolder)
         var review = review
         review.stop = failure == nil && imported == nil ? nil : ImportStop(failure: failure, imported: imported)
         importSession = .reviewing(review)
     }
 
     /// The folder's actual frames give the import its records, count and covers, even when its source has gone.
-    private func recordImportedFrames(_ outcomes: [(URL, KeeperCopy.Outcome)], in folder: URL,
+    private func recordImportedFrames(_ outcomes: [(URL, KeeperCopy.Outcome)], in folder: URL, folderName: String,
                                       review: ImportReview) async -> (BookmarkStore.LibraryRoll?, Int) {
         guard outcomes.contains(where: { $0.1.isInFolder }) else { return (nil, 0) }
         isRecordingImport = true
@@ -882,7 +1037,7 @@ extension RollModel {
             return (nil, 0)
         }
         guard existing.map({ bookmarks.roll(id: $0) != nil }) ?? true,
-              let entry = bookmarks.addRoll(folder, name: review.folderName, origin: .imported, source: review.card.name)
+              let entry = bookmarks.addRoll(folder, name: folderName, origin: .imported, source: review.card.name)
         else { return (nil, copies.count) }
         let id = entry.id
         importHistory.record(copies.map { ImportHistoryStore.Record(fingerprint: $0.0, sha256: $0.1, rollID: id) })
@@ -927,6 +1082,7 @@ extension RollModel {
     private func endImportScan() {
         importRun += 1
         importEjectTarget = nil
+        importPendingRolls = []
         importTask?.cancel()
         // A replacement import and Quit still wait for a lookup that Close cancelled.
     }
@@ -945,6 +1101,12 @@ extension RollModel {
         guard importSettings.cull != old.cull || importSettings.isCulling != old.isCulling else { return }
         reviewImport { $0.judge(with: importSettings.cull, culling: importSettings.isCulling) }
     }
+}
+
+private struct ImportCopyTarget: Sendable {
+    let folderName: String
+    let folder: URL
+    let raws: [URL]
 }
 
 /// A folder as `stat` finds it. A card pulled from its reader leaves its mount point another folder, or none, as its reads
