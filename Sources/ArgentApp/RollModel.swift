@@ -344,6 +344,9 @@ final class RollModel {
     @ObservationIgnored let agentEdits = AgentEditState()
     @ObservationIgnored var manualRestoreTask: Task<Void, Never>?
     @ObservationIgnored var manualGeneration = UUID()
+    /// How many times frames have left and arrived in the roll on screen without a rescan (`replaceFrames`): a merge, an
+    /// Edit Merge, a Separate. An agent's references are made again after each (`AgentReferences.synchronize`).
+    @ObservationIgnored private(set) var frameArrivals = 0
     /// A native Light slider's pending write belongs to the frame and gesture that queued it.
     @ObservationIgnored var queuedLightSliderWrite: (frame: URL, generation: Int, write: () -> Void)?
     /// A new baseline request for a frame cancels that frame's pending replacement.
@@ -1550,6 +1553,9 @@ final class RollModel {
         // An arrival already in the roll, and staying, is not a second frame of one file.
         let arriving = arrivals.frames.filter { !present.contains($0.url) || leaving.contains($0.url) }
         guard !leaving.isEmpty || !arriving.isEmpty else { return [] }
+        // An agent's references are made again: a merge and a Separate can leave the roll's count as it was with other
+        // frames in it, which its count alone would not show (`AgentReferences.synchronize`).
+        frameArrivals &+= 1
         // The dialog's frames may be among those going.
         quickDevelop = nil
         if isFrameOpen { closeFrame() }
