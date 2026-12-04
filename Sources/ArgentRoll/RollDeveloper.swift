@@ -70,6 +70,9 @@ public final class RollDeveloper: @unchecked Sendable {
         /// receipt and compared by the next develop (`Recipe.lastDevelopMatches`).
         public var autoRevision: String?
         package var sceneRepeats: [SceneRepeatReceipt]
+        /// A merged frame's included members at the versions its check read them whole (`checkingSource`), by their files;
+        /// its decode merges only these.
+        var verifiedMembers: [URL: SourceStamp] = [:]
 
         public init(frame: Frame, recipe: Recipe, measuredFrom: SourceStamp? = nil, frameSource: SourceStamp? = nil,
                     autoRevision: String? = nil, sceneRepeats: [SceneRepeatReceipt] = []) {
@@ -113,6 +116,8 @@ public final class RollDeveloper: @unchecked Sendable {
     public let recipeWriter: RecipeWriter
     private let gpu: GPU
     private let decoder: ChosenDecoder
+    /// Every frame's decode: a raw's as `decoder` gives it, a merged frame's members each so decoded and merged.
+    private let frames: FrameDecoder
     /// Which decoder each file goes to, shared with the sheet's previews.
     public let decoderChoices: DecoderChoices
     private let encoder: ImageEncoder
@@ -193,6 +198,7 @@ public final class RollDeveloper: @unchecked Sendable {
         gpu.presenceAnalyses.maximumBytes = 0
         self.gpu = gpu
         decoder = ChosenDecoder(gpu: gpu, choices: decoderChoices, contextPerDecode: true, inHouseAtOnce: inHouseDecodesAtOnce)
+        frames = FrameDecoder(gpu: gpu, digests: digests)
         encoder = try ImageEncoder(gpu: gpu)
         // Compiled here, on one thread: the shader library compiles lazily and is not thread-safe.
         _ = try gpu.shaderLibrary()
@@ -223,7 +229,7 @@ public final class RollDeveloper: @unchecked Sendable {
     }
 
     /// The pixels of the raw at `url` as its header gives them, or a full-frame a7 IV's when it
-    /// cannot be read, the largest the app opens.
+    /// cannot be read, the largest the app opens. A merged frame's are its base's (`Frame.baseURL`).
     static func pixelSize(of url: URL) -> (width: Int, height: Int) {
         guard let layout = try? ARWLayout.read(from: url), layout.cropSize.width > 0, layout.cropSize.height > 0
         else { return (7008, 4672) }
@@ -448,7 +454,7 @@ public final class RollDeveloper: @unchecked Sendable {
         let pictures = DispatchSemaphore(value: slots)
         // Frames in flight as the format's plan allows and the app's footprint has room for.
         let plan = DevelopBudget.plan(for: output.format, lanes: laneCount, pictures: slots,
-                                      allInHouse: jobs.allSatisfy { decoderChoices.choice(for: $0.frame.url) == .inHouse })
+                                      allInHouse: jobs.allSatisfy { decoderChoices.choice(for: $0.frame) == .inHouse })
         decoder.keepsInHouseBuffers = plan.keepsInHouseBuffers
         let gate = MemoryGate(ceiling: target - DevelopBudget.margin, maxInFlight: plan.framesInFlight, turns: decodeTurns)
         reportLock.withLock { _lastGateCeiling = gate.ceiling }
@@ -551,6 +557,10 @@ public final class RollDeveloper: @unchecked Sendable {
     /// were made from, and the raw's SHA-256 is recorded for the develop to write. A recipe whose
     /// measurement was made from another raw fails: the one it records, when the raw is no longer
     /// it, or the version `measuredFrom` names. So does a raw that cannot be read whole.
+    ///
+    /// A merged frame's file is its merge document, checked so; its document must still be the one its frame was read with,
+    /// and each included member is read whole unless `digests` knows its version, and must be the raw the document names
+    /// (`MergeDocument.Member.isSame`). The versions read are kept with the job for its decode (`Job.verifiedMembers`).
     static func checkingSource(_ job: Job, digests: SourceDigests = .shared, stopped: () -> Bool = { false }) -> SourceCheck {
         var job = job
         let now: SourceDigests.Verified
@@ -563,6 +573,18 @@ public final class RollDeveloper: @unchecked Sendable {
         }
         if let frameSource = job.frameSource, frameSource != now.source {
             return .failed("\(job.frame.name): the raw changed after its header was read; develop again to read it again")
+        }
+        if let merge = job.frame.merge {
+            guard let read = try? MergeDocument.read(job.frame.url), read == merge.document, SourceStamp.of(job.frame.url) == now.source else {
+                return .failed("\(job.frame.name): the merge changed after it was read; develop again to read it again")
+            }
+            do {
+                job.verifiedMembers = try FrameDecoder.verify(job.frame, reading: true, digests: digests, stopped: stopped)
+            } catch FrameDecoder.Failure.stopped {
+                return .stopped
+            } catch {
+                return .failed(error.localizedDescription)
+            }
         }
         do { try job.recipe.validate() }
         catch { return .failed("\(job.frame.name): \(error.localizedDescription)") }
@@ -618,10 +640,14 @@ public final class RollDeveloper: @unchecked Sendable {
             return
         }
         // Skipped only if the decoder the frame goes to now made it, or failed on it last time.
-        let lens = LensResolver.correction(for: job.frame.url, settings: recipe.render.settings.lens)
+        let lens = LensResolver.correction(for: job.frame.baseURL, settings: recipe.render.settings.lens)
         Self.log.info("\(job.frame.name, privacy: .public): lens \(lens.status.distortion.description, privacy: .public)")
-        let meant = decoderChoices.decoderVersion(for: job.frame.url)
-        if recipe.lastDevelopMatches(file: file, output: output, decoderVersion: meant, autoRevision: job.autoRevision, lens: lens),
+        let meant = decoderChoices.decoderVersion(for: job.frame)
+        // A merged frame's develop is skipped only if it was merged from this document's members by today's law; its
+        // document's SHA-256 is the one its check read.
+        let mergeReceipt = job.frame.merge.map { Recipe.MergeReceipt($0.document, sha256: recipe.raw.sha256 ?? "") }
+        if recipe.lastDevelopMatches(file: file, output: output, decoderVersion: meant, autoRevision: job.autoRevision, lens: lens,
+                                     merge: mergeReceipt),
            FileManager.default.fileExists(atPath: file.path) {
             if remembersDestination, var receipt = recipe.develops.last, receipt.remembersDestination == false {
                 receipt.date = Date()
@@ -675,11 +701,15 @@ public final class RollDeveloper: @unchecked Sendable {
             return
         }
         // Let in once the plan allows another frame and the footprint has room for its decode.
-        let size = Self.pixelSize(of: job.frame.url)
-        let choice = decoderChoices.choice(for: job.frame.url)
+        let size = Self.pixelSize(of: job.frame.baseURL)
+        let choice = decoderChoices.choice(for: job.frame)
         let tile = choice == .raw9 ? learnedTile : decodeTile
-        let decodeCost = DevelopBudget.decodeCost(width: size.width, height: size.height, decoder: choice,
-                                                  tile: tile, inHouseKept: decoder.inHouseKeptBytes)
+        // A merged frame is weighed at its merge's peak, and let in alone (`MemoryGate.admit`'s `runsAlone`).
+        let decodeCost = job.frame.isMerged
+            ? DevelopBudget.mergeCost(width: size.width, height: size.height, decoder: choice, tile: tile,
+                                      inHouseKept: decoder.inHouseKeptBytes)
+            : DevelopBudget.decodeCost(width: size.width, height: size.height, decoder: choice,
+                                       tile: tile, inHouseKept: decoder.inHouseKeptBytes)
         reportLock.withLock { _lastWeighedDecodeCost = decodeCost }
         // HEIC's two frames in flight peak as one's film passes meet the other's decode. JPEG's
         // develops stay far under the target, and counting 16-bit TIFF's film passes halved its speed
@@ -701,7 +731,8 @@ public final class RollDeveloper: @unchecked Sendable {
         let patchBytes = min(patchesNeeded.reduce(0) { $0 + PatchStore.byteCount(of: $1) }, patches.maximumBytes)
         observe?(index, .admit, true)
         let admitted = gate.admit(decode: decodeCost, filmPasses: filmPasses, masks: masks + presence + cast + commonPrint + patchBytes, frame: index,
-                                  showsOver: choice == .raw9 ? DevelopBudget.learnedShowsOver : nil, stopped: stopped)
+                                  showsOver: choice == .raw9 ? DevelopBudget.learnedShowsOver : nil, runsAlone: job.frame.isMerged,
+                                  stopped: stopped)
         observe?(index, .admit, false)
         guard admitted else {
             finish(.stopped)
@@ -737,7 +768,17 @@ public final class RollDeveloper: @unchecked Sendable {
         do {
             observe?(index, .decode, true)
             defer { observe?(index, .decode, false) }
-            decoded = try decoder.decode(job.frame.url, options: options)
+            // A merged frame's members are the ones its check read whole; one stopped between members is stopped.
+            decoded = try frames.decode(job.frame, with: decoder, options: options, check: .verified(job.verifiedMembers),
+                                        stopped: stopped)
+        } catch FrameDecoder.Failure.stopped {
+            gate.leave(frame: index)
+            finish(.stopped)
+            return
+        } catch let failure as FrameDecoder.Failure {
+            gate.leave(frame: index)
+            finish(.failed(failure.description))
+            return
         } catch {
             gate.leave(frame: index)
             finish(.failed("\(job.frame.name): \(error)"))
@@ -817,7 +858,7 @@ public final class RollDeveloper: @unchecked Sendable {
                     finish(.failed("\(job.frame.name): the raw changed while it was developed"))
                     return
                 }
-                try encoder.write(picture, to: partial, format: format, metadataFrom: job.frame.url, software: software)
+                try encoder.write(picture, to: partial, format: format, metadataFrom: job.frame.baseURL, software: software)
                 guard SourceStamp.of(job.frame.url) == source else {
                     finish(.failed("\(job.frame.name): the raw changed while it was developed"))
                     return
@@ -844,7 +885,7 @@ public final class RollDeveloper: @unchecked Sendable {
                     fallbackFrom: decodedBy == meant ? nil : meant, outputSource: SourceStamp.of(file),
                     autoRevision: job.autoRevision, sceneRepeats: job.sceneRepeats.isEmpty ? nil : job.sceneRepeats,
                     rawFile: job.frame.url.path, rawSource: source,
-                    remembersDestination: remembersDestination ? nil : false))
+                    remembersDestination: remembersDestination ? nil : false, merge: mergeReceipt))
                 written.develops = Array(written.develops.suffix(Recipe.keptDevelops))
                 written.version = max(written.version, written.requiredVersion)
                 let receipt = written

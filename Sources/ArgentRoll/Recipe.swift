@@ -351,6 +351,8 @@ public struct Recipe: Sendable, Equatable, Codable {
         public var rawSource: SourceStamp? = nil
         /// False when the destination was chosen for this develop alone. Absent on ordinary and older receipts.
         public var remembersDestination: Bool? = nil
+        /// What a merged frame was merged from and by: absent for a raw's develop (docs/bracket-merge-plan.md, section 5.5).
+        public var merge: MergeReceipt? = nil
 
         /// Whether this develop's file is `frame`'s: made from its raw, or from a raw no longer where
         /// it was, as a moved roll's is, even when another file has since taken its path. A copy of the
@@ -358,6 +360,47 @@ public struct Recipe: Sendable, Equatable, Codable {
         public func belongs(to frame: Frame) -> Bool {
             guard let rawFile, let rawSource, rawFile.canonicalPath != frame.url.canonicalPath else { return true }
             return SourceStamp.of(URL(fileURLWithPath: rawFile)).map(rawSource.isSameFile(atSamePathAs:)) != true
+        }
+    }
+
+    /// What a merged frame's develop was merged from and by: its document, each member it merged by its identity, and the
+    /// merge's law. A develop whose receipt is not the frame's now is made again (`lastDevelopMatches`).
+    public struct MergeReceipt: Sendable, Equatable, Codable {
+        /// One member the develop merged: its file's name beside the document, its SHA-256 and its size.
+        public struct Member: Sendable, Equatable, Codable {
+            public var fileName: String
+            public var sha256: String
+            public var byteCount: Int64
+
+            public init(fileName: String, sha256: String, byteCount: Int64) {
+                self.fileName = fileName
+                self.sha256 = sha256
+                self.byteCount = byteCount
+            }
+        }
+
+        /// The merge document's SHA-256.
+        public var document: String
+        /// The merge's law version (`BracketMerge.lawVersion`).
+        public var law: Int
+        /// The base, by its file's name.
+        public var base: String
+        /// The members merged, included ones only, in the document's order.
+        public var members: [Member]
+
+        public init(document: String, law: Int, base: String, members: [Member]) {
+            self.document = document
+            self.law = law
+            self.base = base
+            self.members = members
+        }
+
+        /// The receipt a develop of `document`, whose SHA-256 is `sha256`, writes by today's law.
+        public init(_ document: MergeDocument, sha256: String) {
+            self.init(document: sha256, law: BracketMerge.lawVersion, base: document.baseMember.fileName,
+                      members: document.members.filter(\.isIncluded).map {
+                          Member(fileName: $0.fileName, sha256: $0.sha256, byteCount: $0.byteCount)
+                      })
         }
     }
 
@@ -453,7 +496,7 @@ public struct Recipe: Sendable, Equatable, Codable {
             if match.rawSHA256 == sha256 {
                 matchedSHA256 = sha256
                 aim = own.matchingSceneColor(aim, stock: stock, digest: stockDigest, roll: roll,
-                    decoderVersion: decoderVersion ?? DecoderChoice.of(frame.url).decoderVersion, sha256: sha256)
+                    decoderVersion: decoderVersion ?? DecoderChoice.of(frame.baseURL).decoderVersion, sha256: sha256)
             } else {
                 own.sceneColorMatch = nil
             }
@@ -516,11 +559,13 @@ public struct Recipe: Sendable, Equatable, Codable {
     /// the frame goes to (`DecoderChoices.decoderVersion(for:)`), RAW 9 records 9 and the in-house
     /// decoder `InHouseDecoder.version`, and a develop from another decoder is made again, unless
     /// that decoder was meant and failed on the file (`Develop.fallbackFrom`). A develop at another
-    /// settled Auto decision than `autoRevision` is made again; one that recorded none matches.
+    /// settled Auto decision than `autoRevision` is made again; one that recorded none matches. A merged frame's develop
+    /// matches only one merged from the same document and members by the same law (`merge`); a raw's has none.
     public func lastDevelopMatches(file: URL, output: OutputSettings,
                                    decoderVersion: String = AppleRawDecoder.pinnedDecoderVersion,
-                                   autoRevision: String? = nil, lens: ResolvedLensCorrection? = nil) -> Bool {
-        guard let last = develops.last else { return false }
+                                   autoRevision: String? = nil, lens: ResolvedLensCorrection? = nil,
+                                   merge: MergeReceipt? = nil) -> Bool {
+        guard let last = develops.last, last.merge == merge else { return false }
         return last.file.canonicalPath == file.canonicalPath && last.output.makesTheSameFile(as: output) && last.render == render
             && last.stockDigest == stock.digest && last.decode?.version == DecodePins.currentVersion
             && (last.decode?.decoderVersion == decoderVersion || last.fallbackFrom == decoderVersion)
