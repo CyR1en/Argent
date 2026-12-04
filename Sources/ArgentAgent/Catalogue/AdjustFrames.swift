@@ -170,7 +170,7 @@ extension AgentCatalogue {
             properties: [
                 "stock": stock,
                 "rated_at": adjustmentNumber(-2, 1, integer: true),
-                "lab_balance": adjustmentChoice(["auto", "neutral", "warm", "cool"]),
+                "lab_balance": adjustmentChoice(AgentLabBalance.frameCases.map(\.rawValue)),
                 "grain": adjustmentChoice(["natural", "off"]),
                 "halation": adjustmentNumber(0, 200, integer: true),
                 "monochrome_filter": adjustmentChoice(["none", "yellow", "orange", "red"]),

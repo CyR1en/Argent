@@ -322,7 +322,11 @@ private struct BatchFrameAdjustment {
             result.setRatedAt(try value.editOptional(RollControls.RatedAt.init(rawValue:)), roll: model.controls)
         }
         if let value = own["lab_balance"] {
-            result.setLabBalance(try value.editOptional(RollControls.LabBalance.init(rawValue:)), roll: model.controls)
+            let balance = try value.editOptional { (raw: String) -> RollControls.LabBalance? in
+                guard let choice = AgentLabBalance(rawValue: raw), AgentLabBalance.frameCases.contains(choice) else { return nil }
+                return RollControls.LabBalance(choice)
+            }
+            result.setLabBalance(balance, roll: model.controls)
         }
         if let value = own["grain"] {
             result.setGrain(try value.editOptional(OutputSettings.Grain.init(rawValue:)), roll: model.output.grain)

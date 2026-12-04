@@ -93,7 +93,7 @@ extension AgentCatalogue {
     private static let rollLookRevision = ToolSchema(["type": .string("string"), "pattern": .string("^[0-9a-f]{64}$")])
     private static let rollLookStockID = ToolSchema(["type": .string("string"), "minLength": .integer(1)])
     private static let rollLookRating = rollLookInteger(-2, 1)
-    private static let rollLookBalance = rollLookChoice(["auto", "neutral", "warm", "cool"])
+    private static let rollLookBalance = rollLookChoice(AgentLabBalance.allCases.map(\.rawValue))
     private static let rollLookFilter = rollLookChoice(["none", "yellow", "orange", "red"])
     private static let rollLookGrade = rollLookInteger(0, 5)
 

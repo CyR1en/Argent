@@ -34,7 +34,7 @@
           },
           "lab_balance": {
             "type": "object",
-            "properties": {"source": {"$ref": "source"}, "value": {"enum": ["auto", "neutral", "warm", "cool"]}}
+            "properties": {"source": {"$ref": "source"}, "value": {"enum": ["auto", "auto_scene_color", "auto_common_print", "auto_material_print", "neutral", "warm", "cool"]}}
           },
           "grain": {
             "type": "object",

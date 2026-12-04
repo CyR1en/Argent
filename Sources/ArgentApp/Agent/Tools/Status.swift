@@ -53,7 +53,7 @@ extension AgentToolHandler {
                     "stock_name": AgentResultBuilder.optionalLabel(stockName),
                     "rendered_stock_id": look.renderedStockID.map(AgentValue.string) ?? .null,
                     "rated_at_stops": .integer(Int64(look.controls.ratedAt.stops)),
-                    "lab_balance": .string(look.controls.labBalance.rawValue),
+                    "lab_balance": .string(look.controls.labBalance.agentValue.rawValue),
                     "grain": .string(look.grain.rawValue),
                     "halation": .integer(Int64(look.halation)),
                     "monochrome_filter": isMonochrome ? .string((look.controls.monochromeFilter ?? MonochromeFilter.none).rawValue) : .null,

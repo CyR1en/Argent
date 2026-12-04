@@ -16,7 +16,7 @@ extension AgentCatalogue {
                     "installed": readRequired(readBoolean),
                 ])),
                 "rated_at_stops": readRequired(lookControl(readInteger(-2, 1))),
-                "lab_balance": readRequired(lookControl(readChoice("auto", "neutral", "warm", "cool"))),
+                "lab_balance": readRequired(lookControl(readChoice(AgentLabBalance.allCases.map(\.rawValue)))),
                 "grain": readRequired(lookControl(readChoice("off", "natural"))),
                 "halation": readRequired(lookControl(readInteger(0, 200))),
                 "monochrome_filter": readRequired(lookControl(readNullable(readChoice("none", "yellow", "orange", "red")))),

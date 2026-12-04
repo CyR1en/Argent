@@ -76,6 +76,10 @@ extension AgentCatalogue {
     }
 
     static func readChoice(_ values: String...) -> ToolSchema {
+        readChoice(values)
+    }
+
+    static func readChoice(_ values: [String]) -> ToolSchema {
         ToolSchema(["type": .string("string"), "enum": .array(values.map(AgentValue.string))])
     }
 

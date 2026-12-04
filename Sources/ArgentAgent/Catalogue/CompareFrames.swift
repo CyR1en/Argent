@@ -58,8 +58,4 @@ extension AgentCatalogue {
         ]), stage: .two),
         "starting_point": ToolField(readChoice("auto", "original"), stage: .two),
     ]) { _, new in new }
-
-    private static func readChoice(_ values: [String]) -> ToolSchema {
-        ToolSchema(["type": .string("string"), "enum": .array(values.map(AgentValue.string))])
-    }
 }

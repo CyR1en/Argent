@@ -10,6 +10,18 @@ public enum AgentBusyReason: String, CaseIterable, Sendable {
     case quitting
 }
 
+public enum AgentLabBalance: String, CaseIterable, Sendable {
+    case auto
+    case autoSceneColor = "auto_scene_color"
+    case autoCommonPrint = "auto_common_print"
+    case autoMaterialPrint = "auto_material_print"
+    case neutral
+    case warm
+    case cool
+
+    public static let frameCases: [Self] = [.auto, .neutral, .warm, .cool]
+}
+
 extension AgentCatalogue {
     public static let resultLabelMaximum = 120
 
@@ -108,7 +120,7 @@ extension AgentCatalogue {
                     "stock_name": required(nullable(resultLabelSchema)),
                     "rendered_stock_id": required(nullable(stockIDSchema)),
                     "rated_at_stops": required(ToolSchema(["type": .string("integer"), "minimum": .integer(-2), "maximum": .integer(1)])),
-                    "lab_balance": required(choice(["auto", "neutral", "warm", "cool"])),
+                    "lab_balance": required(choice(AgentLabBalance.allCases.map(\.rawValue))),
                     "grain": required(choice(["off", "natural"])),
                     "halation": required(ToolSchema(["type": .string("integer"), "minimum": .integer(0), "maximum": .integer(200)])),
                     "monochrome_filter": required(nullable(choice(["none", "yellow", "orange", "red"]))),
