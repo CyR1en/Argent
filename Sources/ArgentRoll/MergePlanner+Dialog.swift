@@ -31,15 +31,27 @@ extension MergePlanner.Plan {
                                  ceilingStops: ceilingStops, editing: editing, session: light)
     }
 
-    /// The moved mask (`moved`) as one byte a pixel, row by row, `preview`'s size: 255 where something moved or a member
-    /// was left out of a region. Its texture is in shared memory (`BracketMerge`), so this is a copy, made on the caller's
-    /// thread once the merge that wrote it has finished, as `MergePlanner` returns only then.
+    /// The moved mask (`moved`) as one byte a pixel, the picture's top row first, `preview`'s size: 255 where something
+    /// moved or a member was left out of a region. Its texture is in shared memory (`BracketMerge`), so this is a copy, made
+    /// on the caller's thread once the merge that wrote it has finished, as `MergePlanner` returns only then.
     public func movedCoverage() -> (bytes: [UInt8], width: Int, height: Int)? {
-        guard let texture = moved?.texture, texture.pixelFormat == .r8Unorm, texture.storageMode != .private else { return nil }
+        (moved?.texture).flatMap(Self.coverage)
+    }
+
+    /// An `r8Unorm` texture of a frame's as one byte a pixel, the picture's top row first. A frame texture holds the
+    /// picture's bottom in row 0 (`MaskCoverage`), so the rows come back in reverse: the flip at download, as a mask's
+    /// coverage has it. Read as it lies, the red of Show was drawn upside down over the picture.
+    static func coverage(of texture: MTLTexture) -> (bytes: [UInt8], width: Int, height: Int)? {
+        guard texture.pixelFormat == .r8Unorm, texture.storageMode != .private else { return nil }
         let width = texture.width, height = texture.height
-        var bytes = [UInt8](repeating: 0, count: width * height)
-        bytes.withUnsafeMutableBytes { buffer in
+        var stored = [UInt8](repeating: 0, count: width * height)
+        stored.withUnsafeMutableBytes { buffer in
             texture.getBytes(buffer.baseAddress!, bytesPerRow: width, from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0)
+        }
+        var bytes = [UInt8](repeating: 0, count: width * height)
+        for y in 0..<height {
+            let from = (height - 1 - y) * width
+            bytes.replaceSubrange(y * width..<(y + 1) * width, with: stored[from..<from + width])
         }
         return (bytes, width, height)
     }

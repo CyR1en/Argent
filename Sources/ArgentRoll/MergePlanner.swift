@@ -61,6 +61,9 @@ public final class MergePlanner: @unchecked Sendable {
         case unreadable(String)
         /// No member lines up with the base.
         case notOneScene
+        /// Every other member shows the base's scene at an exposure that is not its header's, so none can be weighed with
+        /// it: the one such member named, or none when there are several.
+        case exposuresDisagree(String?)
         case baseNotMember(String)
         /// A member of the merge edited is not the raw its document names.
         case memberChanged(frame: String, member: String)
@@ -80,6 +83,8 @@ public final class MergePlanner: @unchecked Sendable {
             case .noClip(let name): return "\(name)'s RAW format cannot be merged"
             case .unreadable(let name): return "\(name) cannot be read"
             case .notOneScene: return "These frames do not show one scene"
+            case .exposuresDisagree(let name?): return "\(name)'s exposure is not the one its header gives"
+            case .exposuresDisagree(nil): return "These frames' exposures are not the ones their headers give"
             case .baseNotMember(let name): return "\(name) is not one of the frames to merge"
             case .memberChanged(let frame, let member): return "\(frame) needs \(member) as it was merged, and it has changed"
             case .stopped: return "Merging was stopped"
@@ -221,7 +226,7 @@ public final class MergePlanner: @unchecked Sendable {
         var fits: [URL: (toMember: [Double], stops: Double)] = [:], failures: [URL: LeftOut.Reason] = [:]
         try fit(members.map(\.url).filter { $0 != baseURL }, to: baseURL, decodes: read.decodes, exposures: exposures,
                 fits: &fits, failures: &failures, stopped: stopped)
-        guard !fits.isEmpty else { throw Refusal.notOneScene }
+        guard !fits.isEmpty else { throw Self.noFit(failures) }
         let session = Session(members: members, verified: read.verified, decodes: read.decodes, exposures: exposures,
                               fitBase: baseURL, fits: fits, failures: failures, id: UUID(), editing: nil)
         return try compose(session, base: baseURL, included: Set(members.map(\.url)), stopped: stopped)
@@ -303,6 +308,14 @@ public final class MergePlanner: @unchecked Sendable {
         }
         decoder.trim()
         return (verified, decodes)
+    }
+
+    /// Why nothing can be merged when no member fits the base: each one's exposure is not its header's, which is said of
+    /// the frames, the one named when it is one; otherwise they do not show one scene.
+    static func noFit(_ failures: [URL: LeftOut.Reason]) -> Refusal {
+        let disagree = failures.values.allSatisfy { if case .exposureDisagrees = $0 { true } else { false } }
+        guard !failures.isEmpty, disagree else { return .notOneScene }
+        return .exposuresDisagree(failures.count == 1 ? failures.keys.first?.deletingPathExtension().lastPathComponent : nil)
     }
 
     /// Fits each of `urls` to `base`, keeping each fit, or why it failed.

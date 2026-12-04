@@ -99,7 +99,9 @@ struct AdjustMergedFrom: View {
 
     var body: some View {
         if let merge = frame.merge {
-            let count = RollModel.framesText(merge.members.count)
+            // "3 frames"; "2 of 3 frames" when one it holds was left out of the merge, as the dialog's picture says it.
+            let taken = merge.document.members.filter(\.isIncluded).count, held = merge.members.count
+            let count = taken == held ? RollModel.framesText(held) : "\(taken) of \(RollModel.framesText(held))"
             HStack(spacing: 5) {
                 Text("Merged from")
                     .font(Graphite.Typeface.small)

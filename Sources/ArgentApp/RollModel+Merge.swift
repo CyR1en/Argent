@@ -510,7 +510,11 @@ extension RollModel {
                 return
             }
             let plans = dialog.tickedRows.compactMap(\.plan)
+            // A bracket seen in the list and left unticked, by the photographer or because it should not be merged, has had
+            // its answer: the roll's notice does not offer it again, as after Not now. Merge Brackets… still lists it.
+            let left = Set(dialog.rows.filter { !($0.isTicked && $0.canMerge) }.flatMap { $0.frames.map(\.url) })
             endMerge()
+            if !left.isEmpty { declineBrackets(among: left) }
             performMerges(plans, several: true)
         case .edit(let merged):
             guard let plan = dialog.shownRow?.plan else { return }
@@ -623,9 +627,12 @@ extension RollModel {
             let editedEntry = editing.flatMap { flagged[$0.url] }
             let arrived = await replaceFrames(leaving, with: arrivals, selecting: arrivals.first?.url)
             for item in made where item.flagged {
-                guard let frame = roll?.frames.first(where: { $0.url == item.written.frame.url }), !isFlagged(frame) else { continue }
+                guard let frame = roll?.frames.first(where: { $0.url == item.written.frame.url }), !isFlagged(frame),
+                      let identity = flagIdentity(frame) else { continue }
                 if let editedEntry { otherFlags.removeAll { $0 == editedEntry } }
-                setFlag(true, for: frame)
+                // Written as the merge's own, not through `setFlag`: no flag changes by hand while frames move
+                // (`canChangeFlags`), which refused this one too, and it is no step of Edit > Undo, as the merge is none.
+                writeFlags([FrameFlagUpdate(frame: frame, identity: identity, isOn: true)])
             }
             Self.mergeLog.info("merged \(made.count) of \(plans.count): \(arrived.map(\.name).joined(separator: ", "), privacy: .public)")
             showMergeNotice(Self.mergedNotice(made.map(\.plan), framesBefore: framesBefore, framesAfter: roll?.frames.count ?? 0,

@@ -497,9 +497,13 @@ import Testing
             model.openFrame()
             #expect(RollHeading.title(model) == "DSC01-merged")
             #expect(RollHeading.subtitle(model).hasPrefix("1 of 6 · 3 frames · "))
+            // The title strip's own line, which is what the window shows.
+            #expect(WorkspaceTopBar.context(model).subtitle.hasPrefix("1 of 6 · DSC01-merged · 3 frames"))
+            #expect(WorkspaceTopBar.context(model).shortSubtitle?.hasPrefix("DSC01-merged · 3 frames") == true)
             let ordinary = try #require(model.roll?.frames[1])
             model.select(ordinary)
             #expect(!RollHeading.subtitle(model).contains("frames"))
+            #expect(!WorkspaceTopBar.context(model).subtitle.contains("frames"))
             model.closeFrame()
 
             // The chip's menu: each frame by name, its exposure and shutter time, the base marked, ticked as the merge takes

@@ -164,6 +164,8 @@ struct WorkspaceTopBar: View {
         let detail = RollHeading.subtitle(model)
         if model.isFrameOpen, let frame = model.selectedFrame {
             var parts = [model.shownPosition(of: frame), frame.name]
+            // A merged frame counts the frames it holds: "7 of 20 · DSC04101-merged · 3 frames" (docs/bracket-merge-plan.md, 4.3).
+            if let merge = frame.merge { parts.append(RollModel.framesText(merge.members.count)) }
             if model.isNeutralShown { parts.append("Neutral RAW") }
             // What sets this frame apart from the roll, as the heading said before the title strip.
             if !model.isDeveloping, model.lastDevelop?.failure(for: frame.url) != nil { parts.append("Not developed") }

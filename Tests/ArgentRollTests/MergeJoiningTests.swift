@@ -89,8 +89,14 @@ enum Brackets {
             #expect(refusal([frames[0], Frame(id: 1, url: copy, info: info)]) == .differentSizes)
         }
 
-        // Two frames whose only other member's header lies: nothing lines up with the base.
-        #expect(refusal([frames[1], frames[3]], base: urls[1]) == .notOneScene)
+        // Two frames whose only other member's header lies: one scene, and nothing to weigh with the base. The refusal says
+        // which it is, not that the scene differs.
+        #expect(refusal([frames[1], frames[3]], base: urls[1]) == .exposuresDisagree("DSC04104"))
+        #expect(MergePlanner.Refusal.exposuresDisagree("DSC04104").description == "DSC04104's exposure is not the one its header gives")
+        #expect(MergePlanner.noFit([:]) == .notOneScene)
+        #expect(MergePlanner.noFit([urls[2]: .doesNotLineUp, urls[3]: .exposureDisagrees(header: 1, measured: 0)]) == .notOneScene)
+        #expect(MergePlanner.noFit([urls[2]: .exposureDisagrees(header: 1, measured: 0), urls[3]: .exposureDisagrees(header: 1, measured: 0)])
+            == .exposuresDisagree(nil))
 
         // With a frame that does: the liar is left out, named, and the rest merge.
         let plan = try planner.plan([frames[0], frames[1], frames[3]], base: urls[1])
@@ -370,6 +376,24 @@ enum Brackets {
 /// What needs no raw: the fits composed for another base, section 3.2's base, the disk cache's keys, the develop's
 /// receipt and gate, and Auto's arrivals.
 @Suite struct MergedFrameUnitTests {
+    /// The moved mask reaches the dialog top row first: a frame texture holds the picture's bottom in row 0, and read as it
+    /// lies the red of Show lay upside down over the picture (seen on a bracket with a block moved, 2026-12-04).
+    @Test func theMovedMaskIsReadTopRowFirst() throws {
+        let device = try #require(MTLCreateSystemDefaultDevice())
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r8Unorm, width: 4, height: 3, mipmapped: false)
+        descriptor.storageMode = .shared
+        let texture = try #require(device.makeTexture(descriptor: descriptor))
+        // Row 0, the picture's bottom, is 10s; the picture's top row, stored last, is 30s with one pixel marked.
+        var stored: [UInt8] = [10, 10, 10, 10, 20, 20, 20, 20, 30, 255, 30, 30]
+        texture.replace(region: MTLRegionMake2D(0, 0, 4, 3), mipmapLevel: 0, withBytes: &stored, bytesPerRow: 4)
+        let coverage = try #require(MergePlanner.Plan.coverage(of: texture))
+        #expect(coverage.width == 4 && coverage.height == 3)
+        #expect(coverage.bytes == [30, 255, 30, 30, 20, 20, 20, 20, 10, 10, 10, 10])
+
+        descriptor.pixelFormat = .rgba8Unorm
+        #expect(MergePlanner.Plan.coverage(of: try #require(device.makeTexture(descriptor: descriptor))) == nil)
+    }
+
     @Test func aFitComposesWithTheInverseOfTheNewBases() {
         let a: [Double] = [1.001, 0.002, 0.003, -0.001, 0.999, -0.002, 0.0001, 0.0002, 1]
         let b: [Double] = [0.998, -0.003, 0.001, 0.002, 1.002, 0.004, -0.0002, 0.0001, 1]

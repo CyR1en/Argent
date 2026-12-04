@@ -34,8 +34,8 @@ import Testing
     ]
 
     /// A minute after the others, so it is a bracket of its own: two frames whose second's header lies, which the planner
-    /// refuses as not one scene.
-    static let notOneScene = [
+    /// refuses, saying so.
+    static let lyingPair = [
         BracketSynth.Member(stops: 0, secondsAfterFirst: 60),
         BracketSynth.Member(stops: 0, secondsAfterFirst: 60.3, headerStops: 1),
     ]
@@ -215,6 +215,8 @@ import Testing
 
             // Merge: the members leave, the merged frame arrives in their place, selected.
             let decision = try #require(await model.settledDecision())
+            // The base is flagged: its flag goes to the merged frame (docs/bracket-merge-plan.md, 3.2).
+            model.setFlag(true, for: frames[1])
             let merging = ContinuousClock.now
             model.confirmMerge()
             #expect(model.mergeDialog == nil && model.mergeSession == nil)
@@ -225,6 +227,7 @@ import Testing
             #expect(Self.names(model) == ["DSC04101-merged"])
             let merged = try #require(model.roll?.frames.first)
             #expect(merged.isMerged && model.selectedFrame?.url == merged.url)
+            #expect(model.isFlagged(merged))
             #expect(model.clipboardNotice?.text == "3 frames merged into DSC04101-merged")
             #expect(model.mergeNoticeOffer?.separates == merged.url)
             // No RAW file written, moved or renamed; the document beside them.
@@ -242,6 +245,8 @@ import Testing
             #expect(Self.names(model) == ["DSC04101", "DSC04102", "DSC04103"])
             #expect(try Self.contents(fixture.roll) == before)
             #expect(model.selectedFrame?.url.lastPathComponent == "DSC04102.ARW")
+            // The base has its own flag again, and the frames beside it none.
+            #expect((model.roll?.frames ?? []).map(model.isFlagged) == [false, true, false])
         }
     }
 
@@ -255,13 +260,15 @@ import Testing
             defer { Self.close(model) }
             let frames = try #require(model.roll?.frames), urls = try Self.inRoll(brackets[0], model)
 
-            // Two frames that do not show one scene: the refusal in the status line's place, and Merge refused with it.
+            // Two frames the second of which is not at its header's exposure: the refusal in the status line's place, and
+            // Merge refused with it.
             model.beginMerge([frames[1], frames[2]])
             var row = try await Self.planned(model)
             let dialog = try #require(model.mergeDialog)
-            let notOneScene = MergePlanner.Refusal.notOneScene.description
-            #expect(row.phase == .refused && row.refusal == notOneScene)
-            #expect(MergeWords.status(dialog, row: row) == notOneScene && model.mergeConfirmRefusal == notOneScene)
+            let refusal = MergePlanner.Refusal.exposuresDisagree("DSC04103").description
+            #expect(refusal == "DSC04103's exposure is not the one its header gives")
+            #expect(row.phase == .refused && row.refusal == refusal)
+            #expect(MergeWords.status(dialog, row: row) == refusal && model.mergeConfirmRefusal == refusal)
             model.confirmMerge()
             #expect(model.mergeDialog === dialog && model.frameMoveTask == nil)
             model.endMerge()
@@ -306,7 +313,7 @@ import Testing
 
     @Test(.enabled(if: MergeDialogTests.hasSample))
     func mergeBracketsPlansEachInTurnAndMergesThoseTicked() async throws {
-        try await Self.withBrackets([Self.tripod, Self.notOneScene]) { fixture, brackets in
+        try await Self.withBrackets([Self.tripod, Self.lyingPair]) { fixture, brackets in
             let model = fixture.model()
             try await Self.open(fixture, in: model)
             defer { Self.close(model) }
@@ -325,7 +332,7 @@ import Testing
             #expect(first.canMerge && first.isTicked && first.plan?.holdsDecodes == false)
             #expect(MergeWords.rowDetail(first) == "3 frames · 4 stops apart · on a tripod")
             #expect(refused.phase == .refused && !refused.isTicked)
-            #expect(MergeWords.rowDetail(refused) == MergePlanner.Refusal.notOneScene.description)
+            #expect(MergeWords.rowDetail(refused) == MergePlanner.Refusal.exposuresDisagree("DSC04105").description)
             // A refused row cannot be ticked.
             model.tickMergeRow(1, true)
             #expect(!dialog.rows[1].isTicked)
@@ -363,6 +370,9 @@ import Testing
             #expect(notice.text == "1 bracket merged · 5 frames are now 3")
             #expect(notice.detailEntries.map(\.title) == ["DSC04101-merged"])
             #expect(model.mergeNoticeOffer?.separates == nil)
+            // The bracket left unticked has had its answer: it is still found, and the roll's notice does not offer it again.
+            #expect(model.rollBrackets.map(\.count) == [2])
+            #expect(model.merging.declined == [brackets[1].map(\.lastPathComponent)])
             var after = before
             after["DSC04101-merged.argentmerge"] = "present"
             #expect(try Self.contents(fixture.roll) == after)
@@ -400,7 +410,9 @@ import Testing
             #expect(try Data(contentsOf: document) == written)
             #expect(try FileManager.default.attributesOfItem(atPath: document.path)[.modificationDate] as? Date == stamp)
 
-            // A frame left out: the merged frame is made again in place, from two.
+            // A frame left out: the merged frame is made again in place, from two, and keeps the flag it has.
+            model.setFlag(true, for: merged)
+            #expect(model.isFlagged(merged))
             model.beginEditMerge(merged)
             row = try await Self.planned(model)
             let members = try #require(merged.merge).members.map(\.url)
@@ -416,6 +428,8 @@ import Testing
             let edited = try MergeDocument.read(document)
             #expect(edited.members.map(\.isIncluded) == [true, true, false])
             #expect(model.roll?.frames.first?.merge?.document == edited)
+            // Its document is another size now, and the flag is the frame's all the same.
+            #expect(model.roll?.frames.first.map(model.isFlagged) == true)
 
             // Separate Frames at the footer's leading end.
             model.beginEditMerge(try #require(model.roll?.frames.first))
@@ -424,6 +438,8 @@ import Testing
             await model.frameMoveTask?.value
             await model.merging.arrivalRestore?.value
             #expect(Self.names(model) == ["DSC04101", "DSC04102", "DSC04103"])
+            // The merged frame's flag was its own: no raw was flagged, and none is now.
+            #expect((model.roll?.frames ?? []).map(model.isFlagged) == [false, false, false])
         }
     }
 
