@@ -664,7 +664,7 @@ enum Automation {
                     if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
                     course.append("\(milliseconds) ms \(DevelopBudget.footprint() >> 20)")
                 }
-                reply("decode-measure", "\(frame.name) \(films.decoderChoices.choice(for: frame.url).rawValue) at \(pixels) px:"
+                reply("decode-measure", "\(frame.name) \(films.decoderChoices.choice(for: frame).rawValue) at \(pixels) px:"
                       + " film \(film.map { "\($0.width)x\($0.height)" } ?? "none") in \(Int(filmTime * 1000)) ms, peak \(mb(filmPeak)) from \(mb(start)) (+\(mb(filmPeak - start))),"
                       + " \(mb(afterFilm)) after; neutral \(neutral == nil ? "none" : "made"), peak \(mb(neutralPeak)) (+\(mb(neutralPeak - afterFilm)));"
                       + " after the neutral\(release.map { ", \($0)," } ?? ""): \(course.joined(separator: ", ")) MB | \(films.heldReport)")
@@ -1018,7 +1018,7 @@ enum Automation {
         case "remove": remove(argument, model: model)
         case "decoders":
             guard let roll = model.roll, let films = model.films else { reply("error", "no roll"); return }
-            let choices = roll.frames.map { films.decoderChoices.choice(for: $0.url) }
+            let choices = roll.frames.map { films.decoderChoices.choice(for: $0) }
             let first = choices.firstIndex(of: .inHouse), firstRAW9 = choices.firstIndex(of: .raw9)
             reply("decoders", "\(roll.frames.count) frames on the \(films.decoderChoices.route.rawValue) route: RAW 9 \(choices.filter { $0 == .raw9 }.count),"
                   + " RAW 8 \(choices.filter { $0 == .apple }.count), in-house \(choices.filter { $0 == .inHouse }.count)"
@@ -2830,7 +2830,7 @@ enum Automation {
             if !visible.isEmpty, up(since: 0, before: tick.now, visible) != nil { break }
             if tick.now - waited > 60 { return "the visible sheet's films were not up within 60 s (\(visible.count) visible)" }
         }
-        let apple = visible.filter { films.decoderChoices.choice(for: $0) != .inHouse }.count
+        let apple = visible.filter { url in (frames[url].map { films.decoderChoices.choice(for: $0) } ?? films.decoderChoices.choice(for: url)) != .inHouse }.count
         let pixels = visible.compactMap { SheetProbe.previews[$0]?.pixels }.max() ?? 0
         let decodes = films.decodeCount, hits = films.diskHitCount
         var lines: [String] = [], totals: [Double] = [], firsts: [Double] = [], ups: [Double] = [], refresh: [Double] = []
@@ -3196,7 +3196,7 @@ enum Automation {
         resetFootprintPeak()
         for index in indices {
             let frame = roll.frames[index]
-            let decoder = films.decoderChoices.choice(for: frame.url)
+            let decoder = films.decoderChoices.choice(for: frame)
             FrameShowProbe.shown.removeAll()
             let opened = CACurrentMediaTime()
             model.selection = index

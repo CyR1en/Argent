@@ -1340,7 +1340,7 @@ final class RollModel {
               let verified = manualReadySources[frame.url] ?? SourceDigests.shared.known(frame.url),
               verified.source == SourceStamp.of(frame.url) else { return aim }
         return own.matchingSceneColor(aim, stock: stock, digest: digest, roll: controls,
-            decoderVersion: films.decoderChoices.decoderVersion(for: frame.url), sha256: verified.sha256)
+            decoderVersion: films.decoderChoices.decoderVersion(for: frame), sha256: verified.sha256)
     }
 
     /// Measures every frame of the roll at low priority, in capture order, behind whatever
