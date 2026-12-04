@@ -170,8 +170,9 @@ public enum BracketSynth {
         var out = [UInt16](repeating: 0, count: mosaic.count)
         mosaic.withUnsafeBufferPointer { source in
             out.withUnsafeMutableBufferPointer { target in
-                let source = source, target = target
+                let rows = Rows(source: source.baseAddress!, target: target.baseAddress!)
                 DispatchQueue.concurrentPerform(iterations: height) { y in
+                    let source = rows.source, target = rows.target
                     // A sample past the edge takes the nearest one of its own colour.
                     var sy = y - dy
                     if sy < 0 { sy = y & 1 } else if sy >= height { sy = height - 2 + (y & 1) }
@@ -202,6 +203,12 @@ public enum BracketSynth {
             }
         }
         return out
+    }
+
+    /// The mosaic's rows, shared by the threads that each write their own.
+    private struct Rows: @unchecked Sendable {
+        let source: UnsafePointer<UInt16>
+        let target: UnsafeMutablePointer<UInt16>
     }
 
     /// SplitMix64, seeded by the bracket's seed, the member and the row, with Box-Muller pairs.
