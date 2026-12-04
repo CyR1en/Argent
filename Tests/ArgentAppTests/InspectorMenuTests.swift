@@ -514,7 +514,7 @@ import Testing
                                   (.remove, ["Reset Removals"])] {
                 let ground = InspectorMenus.ground(of: tab, frame: bench.frame, model: bench.model)
                 #expect(ground.titles == ["Copy Adjustments", "Paste Adjustments", "Paste Only",
-                                          "Save Look as Preset…", "Look Presets…", "—"] + resets, "\(tab)")
+                                          "Save Look as Preset…", "Bake Frame as Stock…", "Look Presets…", "—"] + resets, "\(tab)")
                 // The photograph's rows: no batch paste, whose frames are not in view here.
                 #expect(ground.entry("frame.pasteToShown") == nil)
                 #expect(ground.entry("frame.pasteOnly")?.children.titles == AdjustmentParts.each.map(\.title))
