@@ -49,6 +49,7 @@ struct ImportTopBar: View {
                 Wordmark()
                 ContextTitle(title: session.card?.name ?? "",
                              subtitle: Self.subtitle(session, organization: model.importSettings.organization,
+                                                     destination: model.importSettings.destination,
                                                      lookupFrameCount: model.importLookupFrameCount))
                 HStack(spacing: Graphite.Metric.m) {
                     if phase != .none {
@@ -87,26 +88,32 @@ struct ImportTopBar: View {
     private func importButton(_ session: ImportSession) -> some View {
         var review: ImportReview?
         if case .reviewing(let reviewed) = session { review = reviewed }
+        let organization = model.importSettings.organization
+        let destination = model.importSettings.destination
+        let parent = ImportPanel.parentFolder(for: destination)
+        let title = Self.importTitle(session, organization: organization, destination: destination)
         return Button {
             if review != nil { model.startCopy() }
         } label: {
-            Text(verbatim: Self.importTitle(session))
+            Text(verbatim: title)
                 .contentTransition(.numericText())
-                .animation(reduceMotion ? nil : Graphite.Motion.quick, value: Self.importTitle(session))
+                .animation(reduceMotion ? nil : Graphite.Motion.quick, value: title)
         }
         .buttonStyle(.graphite(.primary))
         .keyboardShortcut(review != nil ? .defaultAction : nil)
-        .disabled(review.map { !$0.canCopy(organization: model.importSettings.organization) } ?? true)
-        .help(review.map { Self.importHelp($0, destination: model.importSettings.destination, organization: model.importSettings.organization) }
+        .disabled(review.map { !$0.canCopy(organization: organization, in: parent) } ?? true)
+        .help(review.map { Self.importHelp($0, destination: destination, organization: organization) }
               ?? "Import starts once the frames are read")
         .transition(.buds(reach: Graphite.Metric.m + 6))
     }
 
-    static func subtitle(_ session: ImportSession, organization: ImportOrganization = .oneRoll, lookupFrameCount: Int? = nil) -> String {
+    static func subtitle(_ session: ImportSession, organization: ImportOrganization = .oneRoll,
+                         destination: ImportDestination? = nil, lookupFrameCount: Int? = nil) -> String {
         switch session {
         case .idle: ""
         case .scanning(_, let done, let total): scanningWait(done, of: total, lookupFrameCount: lookupFrameCount).title
-        case .reviewing(let review): review.clash(organization: organization).map(ImportReview.clashText) ?? review.summary
+        case .reviewing(let review):
+            review.clash(organization: organization, in: destination.map(ImportPanel.parentFolder(for:))).map(ImportReview.clashText) ?? review.summary
         case .copying(_, _, let done, let total): copyingText(done, of: total)
         case .finished(_, let folder, _, _): openingText(folder)
         case .failed(_, _, let imported): imported.map { "\(RollModel.framesText($0.count)) in \($0.placeName)" } ?? "Nothing imported"
@@ -118,22 +125,28 @@ struct ImportTopBar: View {
         return (readingText(total), "\(done) of \(total)")
     }
 
-    static func importTitle(_ session: ImportSession) -> String {
+    static func importTitle(_ session: ImportSession, organization: ImportOrganization = .oneRoll,
+                            destination: ImportDestination? = nil) -> String {
         guard case .reviewing(let review) = session else { return "Import" }
-        let count = review.importCount
+        let parent = destination.map(ImportPanel.parentFolder(for:))
+        let count = review.copyCount(organization: organization, in: parent)
         return count == 0 ? "Nothing to import" : "Import \(RollModel.framesText(count))"
     }
 
     static func importHelp(_ review: ImportReview, destination: ImportDestination, organization: ImportOrganization = .oneRoll) -> String {
-        if review.importCount == 0 {
+        let parent = ImportPanel.parentFolder(for: destination)
+        let batches = review.batches(organization: organization, in: parent)
+        if batches.isEmpty {
+            if review.importCount > 0 {
+                return "Every selected frame was already copied to another roll. Click a frame to import it again."
+            }
             return review.allFramesMatch ? "Every frame is already in a roll. Click a frame to import it again."
                 : "No frame is to import. Click a frame to import it."
         }
-        if let clash = review.clash(organization: organization) {
+        if let clash = review.clash(organization: organization, in: parent) {
             return ImportReview.clashText(clash)
         }
         if organization == .byDay {
-            let batches = review.batches(organization: .byDay)
             if batches.count > 1 {
                 return "Copy the frames to import into \(batches.count) dated rolls in \(ImportPanel.title(destination)). Return."
             }
@@ -649,7 +662,7 @@ struct ImportPanel: View {
 
     @ViewBuilder private func destinationPreview(organization: ImportOrganization) -> some View {
         let parent = destinationParent
-        let batches = organization == .byDay ? review.batches(organization: .byDay) : []
+        let batches = organization == .byDay ? review.batches(organization: .byDay, in: parent) : []
         if organization == .byDay, batches.count > 1 {
             let folders = batches.map { parent.appendingPathComponent($0.folderName, isDirectory: true) }
             Text(verbatim: "\u{2192} " + DevelopStatusText.abbreviated(parent) + "/")
@@ -715,8 +728,10 @@ struct ImportPanel: View {
     }
 
     /// The parent folder Import makes its roll folder(s) in, without reaching a chosen folder's bookmark.
-    private var destinationParent: URL {
-        switch model.importSettings.destination {
+    private var destinationParent: URL { Self.parentFolder(for: model.importSettings.destination) }
+
+    static func parentFolder(for destination: ImportDestination) -> URL {
+        switch destination {
         case .pictures: RollModel.argentPictures
         case .folder(let folder): folder
         }

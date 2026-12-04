@@ -1054,7 +1054,8 @@ enum Automation {
                 reply("error", "import select first|last|NAME"); return
             }
         case "go":
-            guard case .reviewing(let review) = model.importSession, review.canCopy(organization: model.importSettings.organization) else {
+            guard case .reviewing(let review) = model.importSession,
+                  review.canCopy(organization: model.importSettings.organization, in: model.importParent()) else {
                 reply("error", "import go while a card is reviewed with frames to import"); return
             }
             outsideDelivery {
