@@ -144,6 +144,7 @@ struct ManualAdjustmentsView: View {
             }
             .frame(height: 24)
             AdjustStartingPoint(frame: frame)
+            AdjustMergedFrom(frame: frame)
         }
     }
 

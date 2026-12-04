@@ -62,6 +62,9 @@ struct ContactSheet: View {
         let geometry = SheetGeometry(width: width, targetCell: Metrics.thumbnailWidths[model.sizeStep])
         let columns = geometry.columns
         let flagged = model.flagged
+        // The brackets the roll's headers show, on the roll's own sheet: each marked while all its frames are shown.
+        let filter = model.flagFilter
+        let brackets = isRollSheet ? model.bracketMarks { filter.shows(flagged: flagged[$0] != nil) } : [:]
         // The reader stands between the scroll view and the window: without it the window's root hosting
         // view works out its whole minimum size again, the dock's narrow layouts built and all, as the
         // sheet scrolls, which cost a third of the main thread and most of the frames missed.
@@ -69,7 +72,7 @@ struct ContactSheet: View {
             // Laid out once the width is known, so no cell asks for pictures at a size it is about to leave.
             SheetGrid(controller: grid, frames: width > 0 ? frames : [], geometry: geometry, sizeStep: model.sizeStep,
                       selection: model.selection, selected: model.selected, isFlagged: { flagged[$0.url] != nil },
-                      mark: { marks[$0.url] }, model: model) { frame, click in
+                      mark: { marks[$0.url] }, bracket: { brackets[$0.url] ?? .none }, model: model) { frame, click in
                 model.select(frame, click)
                 focused = true
             } pinched: { pinch in
@@ -157,6 +160,7 @@ struct ContactSheet: View {
     /// File name, capture time, shutter, aperture and ISO, for VoiceOver.
     static func accessibilityText(_ frame: Frame) -> String {
         var parts = [frame.name]
+        if let merge = frame.merge { parts.append("merged frame of \(merge.members.count)") }
         if let date = frame.info.captureDate { parts.append(timeFormat.string(from: date)) }
         if let t = frame.info.exposureTime, let shutter = Self.shutterText(t) { parts.append(shutter) }
         if let f = frame.info.fNumber { parts.append(String(format: "f/%.1f", f)) }
@@ -281,6 +285,8 @@ struct SheetCell: View {
     let isFlagged: Bool
     /// Given too, so a frame a develop finishes redraws its own cell alone.
     var mark: DevelopMark?
+    /// Its bracket's mark on the roll's sheet; a merged frame's own are drawn whatever this is.
+    var bracket = SheetBracketMark.none
     /// Whether it is in the sheet, rather than waiting to be used again.
     var isActive = true
     /// The flag or the mark changed on the frame the cell already shows: the badge lands, or leaves (`SheetCellMotion`).
@@ -300,6 +306,8 @@ struct SheetCell: View {
         #endif
         let isOverridden = model.hasFrameEdits(frame)
         let isAdjusted = model.hasManualAdjustments(frame)
+        // A merged frame is a bracket in one cell, between the same marks (docs/bracket-merge-plan.md, 4.3).
+        let bracket = frame.merge.map { SheetBracketMark(leading: true, trailing: true, count: $0.members.count) } ?? bracket
         VStack(alignment: .leading, spacing: SheetGeometry.labelGap) {
             FrameCell(frame: frame, width: width, stock: model.films == nil ? nil : model.stockIndex(for: frame),
                       showsBed: !model.graySurround, isActive: isActive)
@@ -320,9 +328,24 @@ struct SheetCell: View {
                     }
                 }
                 // A badge lands on the frame the cell already shows; a recycled cell's is simply there.
+                .overlay(alignment: .bottomLeading) {
+                    if let merge = frame.merge {
+                        MergedFramePill(count: merge.members.count)
+                            .padding(MergedFramePill.inset)
+                            .offset(x: Self.pictureInset(frame, width: width))
+                    }
+                }
                 .animation(lands ? Graphite.Motion.land : nil, value: isFlagged)
                 .animation(lands ? Graphite.Motion.land : nil, value: mark)
                 .wellOutline(isSelected: isSelected, isHovered: isHovered && !isSelected)
+                .overlay {
+                    if bracket.leading || bracket.trailing {
+                        SheetBracketShape(leading: bracket.leading, trailing: bracket.trailing)
+                            .stroke(model.graySurround ? Color.black : Graphite.secondaryText, lineWidth: SheetBracketShape.lineWidth)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                }
             fileName(isOverridden: isOverridden, isAdjusted: isAdjusted)
         }
         .frame(width: width)
@@ -332,7 +355,8 @@ struct SheetCell: View {
         .onChange(of: frame.id) { isHovered = false }
         .accessibilityElement()
         .accessibilityLabel(ContactSheet.accessibilityText(frame) + (isAdjusted ? ", manually adjusted" : isOverridden ? ", own settings" : "")
-                            + (isFlagged ? ", flagged" : "") + (mark == .developed ? ", developed" : mark == .failed ? ", not developed" : ""))
+                            + (isFlagged ? ", flagged" : "") + (mark == .developed ? ", developed" : mark == .failed ? ", not developed" : "")
+                            + (frame.isMerged || bracket.count == 0 ? "" : ", in a bracket of \(bracket.count)"))
         .accessibilityAddTraits(isSelected ? [.isImage, .isSelected] : .isImage)
         .accessibilityHint("Opens the frame. Return or Command-Down Arrow.")
         .accessibilityAction {

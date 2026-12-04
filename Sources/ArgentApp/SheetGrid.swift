@@ -163,6 +163,8 @@ struct SheetGrid: NSViewRepresentable {
     let isFlagged: (Frame) -> Bool
     /// The Develop page's mark on a frame; none on the roll's own sheet.
     var mark: (Frame) -> DevelopMark? = { _ in nil }
+    /// The marks of the brackets found, on the roll's own sheet (`RollModel.bracketMarks`); none on the Develop page's.
+    var bracket: (Frame) -> SheetBracketMark = { _ in .none }
     let model: RollModel
     /// A click on a frame's cell, with what the keys held with it ask (`SelectionClick`).
     let select: (Frame, SelectionClick) -> Void
@@ -173,7 +175,8 @@ struct SheetGrid: NSViewRepresentable {
     func updateNSView(_ scroller: NSScrollView, context: Context) {
         controller.update(SheetGridController.Content(frames: frames, geometry: geometry, sizeStep: sizeStep, selection: selection,
                                                       selected: selected.isEmpty ? Set([selection].compactMap { $0 }) : selected,
-                                                      isFlagged: isFlagged, mark: mark, model: model, select: select, pinched: pinched))
+                                                      isFlagged: isFlagged, mark: mark, bracket: bracket, model: model, select: select,
+                                                      pinched: pinched))
     }
 }
 
@@ -186,6 +189,8 @@ struct SheetCellInputs: Equatable {
     var mark: DevelopMark?
     /// In the sheet rather than waiting to be used again, so its picture work is let go.
     var isActive = true
+    /// Its bracket's mark, if it is the first or the last frame of one the roll's sheet marks.
+    var bracket = SheetBracketMark.none
 }
 
 /// How a cell takes inputs that differ from the ones it shows. Nothing moves when a recycled cell takes another frame;
@@ -209,8 +214,8 @@ private struct HostedSheetCell: View {
     var body: some View {
         if let inputs {
             SheetCell(frame: inputs.frame, width: inputs.width, isSelected: inputs.isSelected, isFlagged: inputs.isFlagged,
-                      mark: inputs.mark, isActive: inputs.isActive, lands: motion.lands, select: select, opens: opens,
-                      showMenu: showMenu)
+                      mark: inputs.mark, bracket: inputs.bracket, isActive: inputs.isActive, lands: motion.lands, select: select,
+                      opens: opens, showMenu: showMenu)
                 .animation(motion.resizes ? SheetGridController.sizeEase : nil, value: inputs.width)
                 .environment(model)
         }
@@ -400,6 +405,7 @@ final class SheetGridLayout: NSCollectionViewLayout {
         var selected: Set<Frame.ID> = []
         var isFlagged: (Frame) -> Bool
         var mark: (Frame) -> DevelopMark? = { _ in nil }
+        var bracket: (Frame) -> SheetBracketMark = { _ in .none }
         var model: RollModel
         var select: (Frame, SelectionClick) -> Void
         var pinched: (CGFloat) -> Void
@@ -570,7 +576,8 @@ final class SheetGridLayout: NSCollectionViewLayout {
         guard let content, content.frames.indices.contains(index) else { return }
         let frame = content.frames[index]
         let inputs = SheetCellInputs(frame: frame, width: content.geometry.cell, isSelected: content.selected.contains(frame.id),
-                                     isFlagged: content.isFlagged(frame), mark: content.mark(frame), isActive: isActive)
+                                     isFlagged: content.isFlagged(frame), mark: content.mark(frame), isActive: isActive,
+                                     bracket: content.bracket(frame))
         item.show(inputs, moves: movesAllowed, resizes: isResizing, model: content.model,
                   select: { [weak self, weak item] in
                       // As the press asked: with its keys, or not at all after one that opened the menu.
