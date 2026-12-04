@@ -113,11 +113,20 @@ struct RollsPage: View {
                     .transition(.opacity)
             }
             if case .copying(let review, let folder, let done, let total) = model.importSession {
-                PageSectionHeading(title: "Importing", detail: review.card.name)
+                let pending = model.importPendingRolls
+                let detail = pending.count > 1 ? "\(pending.count) rolls · \(review.card.name)" : review.card.name
+                PageSectionHeading(title: "Importing", detail: detail)
                     .padding(.top, 34)
                     .padding(.bottom, 14)
-                PendingRollRow(name: folder.lastPathComponent, source: review.card.name, covers: model.importCovers,
-                               done: done, total: total)
+                if pending.count > 1 {
+                    ForEach(oldestFirst ? pending : Array(pending.reversed())) { roll in
+                        PendingRollRow(name: roll.name, source: review.card.name, covers: roll.covers,
+                                       done: roll.done, total: roll.total)
+                    }
+                } else {
+                    PendingRollRow(name: folder.lastPathComponent, source: review.card.name, covers: model.importCovers,
+                                   done: done, total: total)
+                }
             }
             if rolls.isEmpty {
                 if model.library.isEmpty {
@@ -764,9 +773,10 @@ private struct RollsFootNotice: View {
                         .font(Graphite.Typeface.label.monospacedDigit())
                         .lineLimit(1)
                         .truncationMode(.middle)
+                    let keepPlace = model.importPendingRolls.count > 1 ? folder.deletingLastPathComponent() : folder
                     Button("Cancel") { model.cancelCopy() }
                         .buttonStyle(.graphite(.secondary, size: .small))
-                        .help("Stop copying and go back to the review. The frames copied stay in \(DevelopStatusText.abbreviated(folder)).")
+                        .help("Stop copying and go back to the review. The frames copied stay in \(DevelopStatusText.abbreviated(keepPlace)).")
                 }
                 .footNotice()
             } else if let notice = model.importNotice {
@@ -785,7 +795,7 @@ private struct RollsFootNotice: View {
                         .buttonStyle(.graphite(.secondary, size: .small))
                         .help("Eject \(notice.ejectName ?? notice.source). Nothing on it is changed.")
                     }
-                    if notice.roll != nil {
+                    if notice.roll != nil, notice.rollCount == 1 || model.importNoticeIsOpenRoll {
                         Button(model.importNoticeIsOpenRoll ? "Reload roll" : "Open roll") { model.openImportedRoll() }
                             .buttonStyle(.graphite(.primary, size: .small))
                             .disabled(model.importNoticeIsOpenRoll && model.isDeveloping)

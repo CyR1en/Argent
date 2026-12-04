@@ -11,6 +11,7 @@ import Testing
         let settings = ImportSettings(defaults: Self.defaults())
         #expect(settings.cull == CullSettings())
         #expect(settings.destination == .pictures)
+        #expect(settings.organization == .oneRoll)
         #expect(BurstGapChoice(settings.cull) == .normal)
         #expect(SoftFocusChoice(settings.cull) == .normal)
         #expect(SameMomentChoice(settings.cull) == .normal)
@@ -24,10 +25,12 @@ import Testing
         settings.cull.sameMomentWithin = SameMomentChoice.wide.within
         settings.cull.leavesEyesClosed = false
         settings.destination = .folder(URL(fileURLWithPath: "/Volumes/Archive/Keepers", isDirectory: true))
+        settings.organization = .byDay
         settings.save(to: defaults)
 
         let read = ImportSettings(defaults: defaults)
         #expect(read == settings)
+        #expect(read.organization == .byDay)
         #expect(SoftFocusChoice(read.cull) == .strict)
         #expect(BurstGapChoice(read.cull) == .long)
         #expect(SameMomentChoice(read.cull) == .wide)
@@ -80,6 +83,7 @@ import Testing
         var cull = try #require(object["cull"] as? [String: Any])
         cull["failedBelow"] = nil
         object["cull"] = cull
+        object["organization"] = nil
         defaults.set(try JSONSerialization.data(withJSONObject: object), forKey: ImportSettings.key)
 
         #expect(ImportSettings(defaults: defaults) == settings)

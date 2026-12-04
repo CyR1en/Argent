@@ -1054,7 +1054,8 @@ enum Automation {
                 reply("error", "import select first|last|NAME"); return
             }
         case "go":
-            guard case .reviewing(let review) = model.importSession, review.canCopy else {
+            guard case .reviewing(let review) = model.importSession,
+                  review.canCopy(organization: model.importSettings.organization, in: model.importParent()) else {
                 reply("error", "import go while a card is reviewed with frames to import"); return
             }
             outsideDelivery {
@@ -1167,6 +1168,8 @@ enum Automation {
             model.importSettings.cull.sameMomentWithin = choice.within
         } else if row == "cull", value == "on" || value == "off" {
             model.importSettings.isCulling = value == "on"
+        } else if row == "organize", value == "one-roll" || value == "by-day" {
+            model.importSettings.organization = value == "by-day" ? .byDay : .oneRoll
         } else if row == "destination", value == "pictures" {
             model.setImportDestination(.pictures)
         } else if row == "destination", value == "choose" {
@@ -1175,7 +1178,7 @@ enum Automation {
             model.setImportDestination(.folder(URL(fileURLWithPath: value, isDirectory: true)))
         } else if row != nil {
             reply("error", "settings import [burst-gap short|normal|long | soft-focus strict|normal|loose | eyes-closed leave|keep | "
-                  + "same-moment narrow|normal|wide | cull on|off | destination pictures|choose|FOLDER]")
+                  + "same-moment narrow|normal|wide | cull on|off | organize one-roll|by-day | destination pictures|choose|FOLDER]")
             return
         }
         let cull = model.importSettings.cull
@@ -1183,7 +1186,8 @@ enum Automation {
                     "soft-focus \(SoftFocusChoice(cull)?.rawValue ?? "\(cull.softFocusBelow)/\(cull.eyesClosedBelow)")",
                     "eyes-closed \(cull.leavesEyesClosed ? "leave" : "keep")",
                     "same-moment \(SameMomentChoice(cull)?.rawValue ?? "\(cull.sameMomentWithin)")",
-                    "cull \(model.importSettings.isCulling ? "on" : "off")"]
+                    "cull \(model.importSettings.isCulling ? "on" : "off")",
+                    "organize \(model.importSettings.organization == .byDay ? "by-day" : "one-roll")"]
         switch model.importSettings.destination {
         case .folder(let folder):
             let kept = model.bookmarks.destination(atPath: folder.path)
