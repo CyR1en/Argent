@@ -16,6 +16,7 @@ struct MergeDialogLayer: View {
         let dialog = model.mergeDialog
         ZStack {
             if let dialog {
+                // The scrim, the scale and the motion are Quick Develop's (`QuickDevelopLayer`), whose card this is beside.
                 Color.black.opacity(0.3)
                     .contentShape(Rectangle())
                     .onTapGesture { model.endMerge() }
@@ -43,6 +44,9 @@ private struct MergeCard: View {
     var body: some View {
         Group {
             if let index = dialog.openRow, dialog.rows.indices.contains(index) {
+                // The picture at the card's width, then 200 points tall, then 160 and the card scrolling: a short window keeps
+                // the members, the status line and Merge in sight before the picture. 200 and 160 are by hand, in a window
+                // too short for the whole card; 160 is about the tiles' height, below which the picture would be no larger.
                 ViewThatFits(in: .vertical) {
                     MergeBracketCard(dialog: dialog, index: index, pictureHeight: nil)
                     MergeBracketCard(dialog: dialog, index: index, pictureHeight: 200)
@@ -53,6 +57,7 @@ private struct MergeCard: View {
                 MergeBracketsList(dialog: dialog)
             }
         }
+        // The mockups' 24-point margin and 18-point corner, Quick Develop's card's.
         .padding(24)
         .frame(maxWidth: Self.width)
         .graphiteCard(cornerRadius: 18)
@@ -243,6 +248,8 @@ private struct MergeBracketCard: View {
                 .foregroundStyle(Graphite.secondaryText)
                 .lineLimit(1)
                 .truncationMode(.middle)
+                // The mockups' spacing down the card (figure 03): 6 under the title, 16 to the picture, 12 to the members,
+                // 14 round the status line and 18 to the buttons.
                 .padding(.top, 6)
                 .padding(.bottom, 16)
             MergePicture(dialog: dialog, row: row, height: pictureHeight)
@@ -318,7 +325,8 @@ private struct MergePicture: View {
         let portrait = row.frames.first.map { $0.info.isPortrait } ?? false
         let held = dialog.held.flatMap { row.held[$0] }
         let image = held ?? row.picture ?? row.basePicture
-        let shape = RoundedRectangle(cornerRadius: Graphite.Metric.thumbnailRadius + 2, style: .continuous)
+        // The mockups' picture (`.pv`) has the sheet's thumbnail corner.
+        let shape = RoundedRectangle(cornerRadius: Graphite.Metric.thumbnailRadius, style: .continuous)
         ZStack(alignment: .bottomLeading) {
             shape.fill(Graphite.placeholder)
             if let image {
@@ -341,13 +349,16 @@ private struct MergePicture: View {
                     .transition(.opacity)
             }
             if let tag = MergeWords.pictureTag(dialog, row: row) {
+                // The mockups' tag (`.otag`): 10 by 6 points inside a 7-point corner, a half-point hairline at 0.1 white,
+                // 10 points in from the picture's corner; its ground is the merged frame's pill's (`MergedFramePill`), the
+                // mockups' within a few levels, and its text the pill's 0.92 white.
                 Text(verbatim: tag)
                     .font(Graphite.Typeface.small)
                     .foregroundStyle(Color.white.opacity(0.92))
                     .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(MergedFramePill.ground))
-                    .overlay { RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Color.white.opacity(0.18), lineWidth: 0.5) }
+                    .padding(.vertical, 6)
+                    .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(MergedFramePill.ground))
+                    .overlay { RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Color.white.opacity(0.1), lineWidth: 0.5) }
                     .padding(10)
                     .accessibilityHidden(true)
             }
@@ -374,9 +385,10 @@ private struct MergeMembers: View {
     var body: some View {
         let stops = MergeWords.stops(of: row)
         GeometryReader { proxy in
+            // The mockups' 10-point gap (`.members`). Three members across the card's 472 points, as the mockups draw
+            // them; more get narrower, to 72 points, the narrowest at which a name and its caption still read, and scroll
+            // beyond that.
             let count = CGFloat(max(1, row.frames.count)), gap: CGFloat = 10
-            // Three members across the card's 472 points, as the mockups draw them; more get narrower, to 72 points, and
-            // scroll beyond that.
             let width = max(72, min((proxy.size.width - gap * (count - 1)) / count, (proxy.size.width - 2 * gap) / 3))
             ScrollView(.horizontal) {
                 HStack(alignment: .top, spacing: gap) {
@@ -391,7 +403,8 @@ private struct MergeMembers: View {
         .frame(height: tileHeight)
     }
 
-    /// The tallest tile: its 3:2 thumbnail at the widest and two lines under it.
+    /// The tallest tile: its 3:2 thumbnail at the widest and two lines under it, 44 points with their 3-point gaps at the
+    /// label and caption fonts.
     private var tileHeight: CGFloat {
         let count = CGFloat(max(3, row.frames.count))
         let width = max(72, (472 - 10 * (count - 1)) / count)
@@ -413,9 +426,11 @@ private struct MergeMemberTile: View {
         let canTick = row.plan?.holdsDecodes == true && leftOut == nil && !isBase && row.phase != .planning
         VStack(alignment: .leading, spacing: 3) {
             thumbnail
+                // A frame left out shows faded. The mockups draw none; 0.45 is by eye, faint beside the ticked and still
+                // plain enough to press and hold.
                 .opacity(isIncluded || isBase ? 1 : 0.45)
                 .overlay(alignment: .topTrailing) { tick(isIncluded: isIncluded || isBase, leftOut: leftOut, isBase: isBase, canTick: canTick) }
-                .onLongPressGesture(minimumDuration: 0.25, maximumDistance: 12) {
+                .onLongPressGesture(minimumDuration: Self.hold, maximumDistance: 12) {
                 } onPressingChanged: { pressing in
                     isPressing = pressing
                     holdLater(pressing)
@@ -432,13 +447,14 @@ private struct MergeMemberTile: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                 if isBase {
+                    // The mockups' pill (`.tagp`): capitals spaced 0.5, 6 by 2 points in a 5-point corner on 0.1 ink.
                     Text("BASE")
                         .font(Graphite.Typeface.pill)
-                        .tracking(0.6)
+                        .tracking(0.5)
                         .foregroundStyle(Graphite.secondaryText)
-                        .padding(.horizontal, 5)
+                        .padding(.horizontal, 6)
                         .padding(.vertical, 2)
-                        .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(Graphite.ink(0.1)))
+                        .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(Graphite.ink(0.1)))
                         .fixedSize()
                 }
             }
@@ -480,6 +496,10 @@ private struct MergeMemberTile: View {
 
     private var caption: String { MergeWords.memberCaption(frame, stops: stops, leftOut: false) }
 
+    /// How long a press is held before the member shows alone: a quarter second, by hand, longer than a click takes and
+    /// short enough to read as the press itself. A press that moves 12 points, by hand too, is no hold.
+    static let hold: TimeInterval = 0.25
+
     /// A press shows the member alone once it has been held, as the long press's own moment says; a click on the tick is not
     /// one.
     private func holdLater(_ pressing: Bool) {
@@ -488,7 +508,7 @@ private struct MergeMemberTile: View {
             return
         }
         Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(250))
+            try? await Task.sleep(for: .seconds(Self.hold))
             if isPressing { model.holdMergeMember(frame.url) }
         }
     }
@@ -498,24 +518,28 @@ private struct MergeMemberTile: View {
             if canTick { model.toggleMergeMember(frame.url) }
         } label: {
             ZStack {
+                // The mockups' tick (`.tick`) is 18 points, its check 10; the symbols at 9 and 10 points draw about that.
+                // The ticked circle is near white over the picture and its check near black; the unticked a ring of 0.9
+                // white over 0.25 black, by eye, so it reads on sky and on shadow.
                 if leftOut != nil {
                     Circle().fill(MergedFramePill.ground)
                     Image(systemName: "exclamationmark")
-                        .font(.system(size: 9, weight: .bold))
+                        .font(.system(size: 10, weight: .bold))
                         .foregroundStyle(Color.white.opacity(0.92))
                 } else if isIncluded {
                     Circle().fill(Color.white.opacity(0.94))
                     Image(systemName: "checkmark")
-                        .font(.system(size: 8, weight: .bold))
+                        .font(.system(size: 9, weight: .bold))
                         .foregroundStyle(Color.black.opacity(0.8))
                 } else {
                     Circle().fill(Color.black.opacity(0.25))
                     Circle().strokeBorder(Color.white.opacity(0.9), lineWidth: 1.5)
                 }
             }
-            .frame(width: 16, height: 16)
-            .shadow(color: .black.opacity(0.3), radius: 1, y: 0.5)
-            .padding(6)
+            // The mockups' tick: 18 points, 5 in from the tile's corner, its shadow 0.35 black half a point down.
+            .frame(width: 18, height: 18)
+            .shadow(color: .black.opacity(0.35), radius: 1, y: 0.5)
+            .padding(5)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -534,6 +558,8 @@ private struct MergeStatusLine: View {
     @Environment(RollModel.self) private var model
 
     var body: some View {
+        // The mockups' status line (`.status`): 8 between its icon and its words, the icon 15 points at a hairline weight,
+        // which a 13-point light symbol in a 16-point column draws.
         HStack(spacing: 8) {
             Group {
                 if row.phase == .planning || (row.phase == .replanning && row.refusal == nil) {
@@ -558,6 +584,7 @@ private struct MergeStatusLine: View {
                     .help(dialog.showsMoved ? "Hide what moved" : "Show where something moved between the frames, in the mask overlay’s colour")
             }
         }
+        // The small Show button's height, so the line does not jump when Show comes and goes.
         .frame(minHeight: 24)
         .accessibilityElement(children: .combine)
     }
@@ -591,16 +618,19 @@ private struct MergeBracketsList: View {
                 .foregroundStyle(Graphite.secondaryText)
                 .lineLimit(1)
                 .truncationMode(.middle)
+                // The mockups' figure 05: 6 under the title, 22 to the section label spaced 1.2, 8 under it.
                 .padding(.top, 6)
-                .padding(.bottom, 18)
+                .padding(.bottom, 22)
             Text("FOUND IN THIS ROLL")
                 .font(Graphite.Typeface.pageSection)
-                .tracking(1)
+                .tracking(1.2)
                 .foregroundStyle(Graphite.tertiaryText)
                 .padding(.bottom, 8)
                 .accessibilityAddTraits(.isHeader)
+            // Rows 6 points apart (`.rows`). The list scrolls past 360 points, about five rows, by hand, so a roll of many
+            // brackets keeps the card inside a small window.
             ScrollView {
-                VStack(spacing: 8) {
+                VStack(spacing: 6) {
                     ForEach(dialog.rows) { row in
                         MergeBracketRow(dialog: dialog, row: row)
                     }
@@ -650,7 +680,8 @@ private struct MergeBracketRow: View {
     var body: some View {
         let index = dialog.rows.firstIndex { $0.id == row.id } ?? 0
         let canOpen = row.phase == .planned && row.plan != nil
-        HStack(spacing: 12) {
+        // The mockups' row (`.row`): 13 between its parts.
+        HStack(spacing: 13) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(verbatim: MergeWords.range(row.frames))
                     .font(Graphite.Typeface.label.weight(.medium))
@@ -663,7 +694,8 @@ private struct MergeBracketRow: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            HStack(spacing: 2) {
+            // The mockups' strip (`.strip`): 44-point thumbnails 3 apart; five at most, by hand, so the row's words keep room.
+            HStack(spacing: 3) {
                 ForEach(row.frames.prefix(5), id: \.url) { frame in
                     let shown = model.roll?.frames.first { $0.url == frame.url } ?? frame
                     FrameCell(frame: shown, width: 44, stock: model.stockIndex(for: shown), priority: .low, showsBed: false)
@@ -677,6 +709,7 @@ private struct MergeBracketRow: View {
                 ZStack {
                     if row.isTicked {
                         Circle().fill(Color.white.opacity(0.94))
+                        // The mockups' row tick (`.chk`), the member's: 18 points, its check 10.
                         Image(systemName: "checkmark").font(.system(size: 9, weight: .bold)).foregroundStyle(Color.black.opacity(0.8))
                     } else {
                         Circle().strokeBorder(Graphite.ink(0.5), lineWidth: 1.5)
@@ -691,10 +724,12 @@ private struct MergeBracketRow: View {
             .accessibilityLabel(MergeWords.range(row.frames))
             .accessibilityValue(row.isTicked ? "ticked" : "not ticked")
         }
+        // The mockups' row: 12 by 10 points inside an 11-point corner on 0.07 ink with a half-point hairline; hovered, 0.03
+        // more, by hand, to say a click opens it.
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
-        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Graphite.ink(isHovered && canOpen ? 0.08 : 0.05)))
-        .overlay { RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Graphite.hairline, lineWidth: 1) }
+        .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(Graphite.ink(isHovered && canOpen ? 0.1 : 0.07)))
+        .overlay { RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(Graphite.hairline, lineWidth: 0.5) }
         .contentShape(Rectangle())
         .onHover { isHovered = $0 }
         .onTapGesture { if canOpen { model.openMergeRow(index) } }

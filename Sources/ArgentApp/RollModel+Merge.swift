@@ -676,7 +676,7 @@ extension RollModel {
     }
 
     /// Shows `notice` with what a merge's notice offers beyond the clipboard notice's own: Separate, or a close that stops the
-    /// merge. A notice with Separate or Details stays as long as one with Undo.
+    /// merge. A notice with Separate or Details stays as long as one with Undo, the clipboard notice's 6 seconds.
     func showMergeNotice(_ notice: ClipboardNotice, separates: URL? = nil, stopsMerge: Bool = false) {
         merging.offer = separates == nil && !stopsMerge ? nil : MergeNoticeOffer(notice: notice, separates: separates, stopsMerge: stopsMerge)
         showClipboardNotice(notice, for: separates == nil ? nil : .seconds(6))
