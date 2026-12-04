@@ -2147,13 +2147,19 @@ extension FilmPreviews {
             let evidence: SceneColorRegistration.Evidence?
         }
 
+        struct RepeatCheck: Encodable, Sendable {
+            let index: Int
+            let target: String
+            let check: SceneRepeat.Check
+        }
+
         struct Group: Encodable, Sendable {
             let reference: String
             let members: [String]
             var commonCast: SIMD3<Float>?
             var localPaperStops: [String: SIMD3<Float>] = [:]
             var trials: [Trial] = []
-            var repeatChecks: [String: SceneRepeat.Check]?
+            var repeatChecks: [RepeatCheck]?
             var commonPrints: [String: CommonRecipeEvidence]?
             var materialPrints: [String: MaterialResidual.Audit]?
             var status: String
@@ -2310,7 +2316,9 @@ extension FilmPreviews {
                 var group = SceneColorAudit.Group(reference: frames[left].name,
                                                   members: [frames[left].name, frames[right].name],
                                                   status: boundaryGate.decision.status)
-                if let check = boundaryGate.check { group.repeatChecks = [frames[right].name: check] }
+                if let check = boundaryGate.check {
+                    group.repeatChecks = [.init(index: right, target: frames[right].name, check: check)]
+                }
                 audit.groups.append(group)
                 if materialMode, let match = boundaryGate.decision.match, let veto = boundaryGate.decision.veto {
                     repeatMembers.formUnion([left, right])
@@ -2322,7 +2330,7 @@ extension FilmPreviews {
             }
             var members = [left, right]
             var contextEdges: (left: SceneColorRegistration.Evidence, right: SceneColorRegistration.Evidence)?
-            var pairChecks: [Int: SceneRepeat.Check] = boundaryGate.check.map { [right: $0] } ?? [:]
+            var pairChecks: [(Int, SceneRepeat.Check)] = boundaryGate.check.map { [(right, $0)] } ?? []
             var pairMatches: [Int: SceneRepeatReceipt.Match] = boundaryGate.decision.match.map { [right: $0] } ?? [:]
             if let context = window.earlierContext, !used.contains(context),
                let sameSide = await link(context, left) {
@@ -2332,9 +2340,9 @@ extension FilmPreviews {
                     if rightGate.decision.authorized {
                         members.insert(context, at: 0)
                         contextEdges = (sameSide, direct)
-                        pairChecks = [:]
-                        if let check = leftGate.check { pairChecks[left] = check }
-                        if let check = rightGate.check { pairChecks[right] = check }
+                        pairChecks = [(left, leftGate.check), (right, rightGate.check)].compactMap { index, check in
+                            check.map { (index, $0) }
+                        }
                         pairMatches = [:]
                         if let match = leftGate.decision.match { pairMatches[left] = match }
                         if let match = rightGate.decision.match { pairMatches[right] = match }
@@ -2345,7 +2353,7 @@ extension FilmPreviews {
             var group = SceneColorAudit.Group(reference: frames[reference].name, members: members.map { frames[$0].name },
                                                status: "print-abstained")
             if !pairChecks.isEmpty {
-                group.repeatChecks = Dictionary(uniqueKeysWithValues: pairChecks.map { (frames[$0.key].name, $0.value) })
+                group.repeatChecks = pairChecks.map { .init(index: $0.0, target: frames[$0.0].name, check: $0.1) }
             }
             let began = ContinuousClock.now
             if input.controls.labBalance.usesCommonPrint {

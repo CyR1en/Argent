@@ -387,7 +387,9 @@ import Testing
         let vetoed = await filmsVeto.unattendedSceneColor(input, aims: aims, stockDigest: stock.digest, sources: sources)
         #expect(vetoed.aims == aims)
         #expect(vetoed.audit.groups.first?.status == SceneRepeatReceipt.Color.changedPose.rawValue)
-        #expect(vetoed.audit.groups.first?.repeatChecks?[frames[2].name]?.colorVeto == .changedPose)
+        #expect(vetoed.audit.groups.first?.repeatChecks?.first?.index == 2)
+        #expect(vetoed.audit.groups.first?.repeatChecks?.first?.target == frames[2].name)
+        #expect(vetoed.audit.groups.first?.repeatChecks?.first?.check.colorVeto == .changedPose)
         let boundaryReceipts = vetoed.audit.sceneRepeats.filter { $0.reference == "1.ARW" && $0.target == "2.ARW" }
         #expect(boundaryReceipts == [SceneRepeatReceipt(reference: "1.ARW", target: "2.ARW",
                                                         match: .portraitOverlap, color: .changedPose)])
@@ -428,6 +430,39 @@ import Testing
         let common = await filmsCommon.unattendedSceneColor(input, aims: aims, stockDigest: stock.digest, sources: sources)
         #expect(common.aims[urls[2]]?.commonPrint?.anchor == "1.ARW")
         #expect(common.audit.groups.first?.repeatChecks == nil)
+
+        let dirA = folder.appendingPathComponent("100MSDCF", isDirectory: true)
+        let dirB = folder.appendingPathComponent("101MSDCF", isDirectory: true)
+        try FileManager.default.createDirectory(at: dirA, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dirB, withIntermediateDirectories: true)
+        let dupURLs = [
+            dirA.appendingPathComponent("DSC00000.ARW"),
+            dirA.appendingPathComponent("DSC00001.ARW"),
+            dirB.appendingPathComponent("DSC00001.ARW"),
+        ]
+        for (i, url) in dupURLs.enumerated() { try Data([UInt8(10 + i)]).write(to: url) }
+        let dupSources = Dictionary(uniqueKeysWithValues: try dupURLs.map { ($0, try #require(SourceStamp.of($0))) })
+        let dupFrames = zip(dupURLs, frames).map { url, base in Frame(id: base.id, url: url, info: base.info) }
+        let dupAnalyses = Dictionary(uniqueKeysWithValues: zip(dupURLs, frames).map { ($0, analyses[$1.url]!) })
+        let dupDescriptors = Dictionary(uniqueKeysWithValues: zip(dupURLs, frames).map { ($0, descriptors[$1.url]!) })
+        let dupInput = SequenceAims.Input(frames: dupFrames, analyses: dupAnalyses, descriptors: dupDescriptors,
+                                          stock: stock, controls: RollControls(labBalance: .autoMaterialPrint))
+        let dupAims = SequenceAims.resolve(dupInput, method: .detail).aims
+        let filmsDup = try FilmPreviews(stocks: [stock])
+        filmsDup.cacheSceneEvidence(first: dupFrames[1], sourceA: dupSources[dupURLs[1]]!, second: dupFrames[2],
+                                    sourceB: dupSources[dupURLs[2]]!, materialMode: true, evidence: steppedEv,
+                                    windowCheck: cleanPortrait)
+        filmsDup.cacheSceneEvidence(first: dupFrames[0], sourceA: dupSources[dupURLs[0]]!, second: dupFrames[1],
+                                    sourceB: dupSources[dupURLs[1]]!, materialMode: true, evidence: sameEv,
+                                    windowCheck: cleanPortrait)
+        filmsDup.cacheSceneEvidence(first: dupFrames[0], sourceA: dupSources[dupURLs[0]]!, second: dupFrames[2],
+                                    sourceB: dupSources[dupURLs[2]]!, materialMode: true, evidence: steppedEv,
+                                    windowCheck: cleanPortrait)
+        let promoted = await filmsDup.unattendedSceneColor(dupInput, aims: dupAims, stockDigest: stock.digest, sources: dupSources)
+        let checks = try #require(promoted.audit.groups.first?.repeatChecks)
+        #expect(checks.map(\.index) == [1, 2])
+        #expect(checks.map(\.target) == ["DSC00001", "DSC00001"])
+        #expect(promoted.aims[dupURLs[2]]?.commonPrint?.anchor == "DSC00000.ARW")
     }
 
     @Test func outputProbeDetectsNewClippingEvenWhenOtherClippedPixelsRecover() throws {
