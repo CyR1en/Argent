@@ -183,7 +183,7 @@ public struct OutputSettings: Sendable, Equatable, Hashable, Codable {
 public struct Recipe: Sendable, Equatable, Codable {
     public static let fileExtension = "argent"
     public static let formatName = "camera.argent.recipe"
-    public static let currentVersion = 20
+    public static let currentVersion = 21
     /// Develops kept in the record, newest last.
     public static let keptDevelops = 20
 
@@ -628,7 +628,8 @@ public struct Recipe: Sendable, Equatable, Codable {
         guard version >= requiredVersion || (version == 1 && requiredVersion == 2) else {
             let version15Reason = requiresAutoPresenceVersion ? "Automatic Presence requires recipe version 15"
                 : "monochrome controls require recipe version 15"
-            throw ReadFailure.invalid(requiredVersion == 20 ? "material print requires recipe version 20"
+            throw ReadFailure.invalid(requiredVersion == 21 ? "a merged frame requires recipe version 21"
+                                      : requiredVersion == 20 ? "material print requires recipe version 20"
                                       : requiredVersion == 19 ? "common print gamut protection requires recipe version 19"
                                       : requiredVersion == 18 ? "common print requires recipe version 18"
                                       : requiredVersion == 17 ? "a local print cast requires recipe version 17"
@@ -698,8 +699,11 @@ public struct Recipe: Sendable, Equatable, Codable {
     /// develop it through the roll's, reopen the roll on the frame's stock, and save the frame back without either.
     /// A frame's own Halation, or a render at any amount but the stock's own, a receipt's included, requires v14: an
     /// older build would print it at the stock's, and take a file developed at another amount for the one it makes. An
-    /// amount written out as 1 is the stock's own, and requires nothing.
+    /// amount written out as 1 is the stock's own, and requires nothing. A merged frame's, whose source is a merge document
+    /// (`MergeDocument`), requires v21: an older build would take the document for a raw it cannot read, and could save
+    /// the recipe back without what it does not know (docs/bracket-merge-plan.md, section 3.5).
     public var requiredVersion: Int {
+        if isMergedFrame { return 21 }
         let renders = versionedRenders
         let controls = [roll, manual?.baseline.controls, heldManual?.baseline.controls].compactMap { $0 }
         if frame.labBalance == .autoMaterialPrint || controls.contains(where: { $0.labBalance == .autoMaterialPrint })
@@ -739,6 +743,9 @@ public struct Recipe: Sendable, Equatable, Codable {
             + renders.compactMap { $0.manual?.adjustments.curves }
         return curves.contains(where: { !$0.isIdentity }) ? 3 : 2
     }
+
+    /// Whether the recipe's source is a merge document, by its file name's extension.
+    var isMergedFrame: Bool { MergeDocument.isDocument(URL(fileURLWithPath: raw.fileName)) }
 
     private var versionedRenders: [Render] {
         [render, manual?.baseline.baseRender, heldManual?.baseline.baseRender].compactMap { $0 } + develops.map(\.render)
