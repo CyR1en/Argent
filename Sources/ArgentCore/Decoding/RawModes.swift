@@ -20,15 +20,22 @@ public struct RawMode: Sendable, Equatable {
     /// (`DecoderRoute.raw9`): a mode whose files RAW 9 takes, a Bayer mosaic its network reads. The
     /// decode still asks each file, and one RAW 9 does not take goes to RAW 8.
     public var learned: Bool
+    /// Where the mode clips in decode units at ISO 100 and above, on `BracketMerge.clipLevel`'s scale: the
+    /// level a decoded pixel reads once its nearest raw channel to clip has reached it, which for a neutral
+    /// is its own light. `nil` where unmeasured. A merge trusts a member's pixel less as it nears this
+    /// (`BracketMerge`); `BodyProfile.clip(for:iso:)` gives it at any ISO.
+    public var clip: Float?
 
     public init(name: String, encoding: ARWLayout.Encoding, cropSize: ARWLayout.Size? = nil,
-                exposureStops: Float = 0, decoderCropOrigin: ARWLayout.Point? = nil, learned: Bool = false) {
+                exposureStops: Float = 0, decoderCropOrigin: ARWLayout.Point? = nil, learned: Bool = false,
+                clip: Float? = nil) {
         self.name = name
         self.encoding = encoding
         self.cropSize = cropSize
         self.exposureStops = exposureStops
         self.decoderCropOrigin = decoderCropOrigin
         self.learned = learned
+        self.clip = clip
     }
 
     /// Output pixels to drop at the right and bottom of a decode at `scale` so no pixel
@@ -170,6 +177,15 @@ public struct BodyProfile: Sendable {
         modes.first { $0.encoding == layout.encoding && ($0.cropSize == nil || $0.cropSize == layout.cropSize) }
     }
 
+    /// Where a raw of `layout` clips in decode units at `iso`, or `nil` for a mode this body lacks or whose
+    /// clip is unmeasured. Below ISO 100 the anchor's gain falls by 100/ISO (`ExposureAnchor`) while the
+    /// sensor's white level stays, so the clip falls with it.
+    public func clip(for layout: ARWLayout, iso: Double?) -> Float? {
+        guard let clip = mode(for: layout)?.clip else { return nil }
+        let lowISOStops = ExposureAnchor.gainStops(iso: iso.map(Float.init)) - ExposureAnchor.gainStops()
+        return clip * exp2(lowISOStops)
+    }
+
     public static func named(_ model: String) -> BodyProfile? {
         all.first { $0.model == model }
     }
@@ -196,14 +212,24 @@ public struct BodyProfile: Sendable {
     /// RAW 9 takes the three Bayer modes, full frame and APS-C, and not lossless M or S, which
     /// store YCbCr: of the 76 a7 IV files here, the 74 in Bayer modes offer version 9 and the two in
     /// lossless M and S do not (macOS 27.0.1, measured; docs/decoder.md section 18).
+    ///
+    /// Each mode's clip (gate G1 of docs/bracket-merge-plan.md, macOS 27.2, `BracketMeasureTests`). Uncompressed,
+    /// measured: flat noise-free patches written into a copy of the CC0 uncompressed sample read 1.008 of the
+    /// neutral clip `BracketMerge.neutralClip` derives (2.246) where green reaches the white level, 2.264,
+    /// through RAW 9 at full size; 1.007 at 2048 pixels, 1.011 through RAW 8. Below it `clipLevel` tracks the
+    /// raw's nearest channel to clip within 0.003 of the clip for a neutral, a red and a blue. Compressed and
+    /// lossless L, derived: their samples carry the same black (512) and white (16383) levels and go to the
+    /// same decoder. Lossless M and S, measured: RAW 8 stops their decode at a hard ceiling, 2.121 and 2.109
+    /// in every channel of their CC0 samples' brightest pixels, which is docs/decoder.md's 1.129 before the
+    /// anchor's gain and the mode's offset.
     public static let a7IV = BodyProfile(model: "ILCE-7M4", modes: [
-        RawMode(name: "uncompressed", encoding: .uncompressed, learned: true),
-        RawMode(name: "compressed", encoding: .compressed, learned: true),
-        RawMode(name: "lossless L", encoding: .losslessBayer, learned: true),
+        RawMode(name: "uncompressed", encoding: .uncompressed, learned: true, clip: 2.26),
+        RawMode(name: "compressed", encoding: .compressed, learned: true, clip: 2.26),
+        RawMode(name: "lossless L", encoding: .losslessBayer, learned: true, clip: 2.26),
         RawMode(name: "lossless M", encoding: .losslessYCbCr, cropSize: .init(width: 4608, height: 3072),
-                exposureStops: -0.26, decoderCropOrigin: .init(x: 4, y: 4)),
+                exposureStops: -0.26, decoderCropOrigin: .init(x: 4, y: 4), clip: 2.121),
         RawMode(name: "lossless S", encoding: .losslessYCbCr, cropSize: .init(width: 3504, height: 2336),
-                exposureStops: -0.27, decoderCropOrigin: .init(x: 32, y: 22)),
+                exposureStops: -0.27, decoderCropOrigin: .init(x: 32, y: 22), clip: 2.109),
     ], noise: BodyNoise(
         shotAtISO100: 100 / 411.3,
         readLog2Electrons: [
