@@ -216,6 +216,50 @@ struct LocalPrintCastTests {
         #expect(RenderGraph.version(for: settings).contains("+common-print-gamut-1"))
     }
 
+    @Test func fieldOnlyMaterialPrintPreservesHighlightsOutsideFieldSupport() throws {
+        let gpu = try GPU()
+        let renderer = try FilmRenderer(gpu: gpu, stock: ToyStock.make())
+        let width = 96, height = 64
+        let colors = (0..<(width * height)).map { index -> RGB in
+            let x = index % width
+            if x < width / 2 {
+                let ramp = exp2(Float(x) / Float(width / 2 - 1) * 7 - 2) * 0.18
+                return RGB(repeating: ramp)
+            }
+            return RGB(0.05, 0.04, 0.03)
+        }
+        func capture() throws -> LinearFrame {
+            let image = try gpu.texturePool.acquire(width: width, height: height)
+            write(colors, to: image.texture)
+            return LinearFrame(image: image, decoderVersion: "synthetic", scale: 1, lens: .identity)
+        }
+        let ordinarySettings = DevelopSettings(labBalance: RGB(0.05, -0.02, 0.01), printExposure: 2.2)
+        let ordinary = read(try renderer.render(capture(), settings: ordinarySettings).image.texture)
+        let highlightIndices = (0..<(width * height)).filter { index in
+            index % width < width / 2 - 4 && (0.92...0.99).contains(luma(ordinary[index]))
+        }
+        try #require(!highlightIndices.isEmpty)
+
+        let fieldValues = (0..<(48 * 32)).map { index -> RGB in
+            index % 48 >= 28 ? RGB(6, 0, 0) : .zero
+        }
+        let field = try #require(MaterialPrint(width: 48, height: 32, lensDigest: ResolvedLensCorrection.identity.geometry.digest,
+                                               values: fieldValues))
+        var settings = ordinarySettings
+        settings.commonPrintDetail = CommonPrintDetail(labBalance: ordinarySettings.labBalance, tone: ordinarySettings.tone)
+        settings.materialPrint = field
+        #expect(!settings.usesCommonPrintGamut)
+        #expect(!RenderGraph.version(for: settings).contains("+common-print-gamut-"))
+        #expect(RenderGraph.version(for: settings).contains("+material-print-1"))
+
+        let preview = read(try renderer.render(capture(), settings: settings, reuseToneBase: true).image.texture)
+        let develop = read(try renderer.render(capture(), settings: settings, inPlace: true).image.texture)
+        #expect(preview == develop)
+        #expect(highlightIndices.allSatisfy { preview[$0] == ordinary[$0] })
+        let rightMidtone = 32 * width + (width - 8)
+        #expect(preview[rightMidtone] != ordinary[rightMidtone])
+    }
+
     private func composite(width: Int, height: Int, pixels: (Int, Int) -> (RGB, RGB)) throws -> (detail: [RGB], output: [RGB]) {
         let gpu = try GPU()
         let detail = try gpu.makeTexture(width: width, height: height)

@@ -1264,6 +1264,8 @@ public final class FilmPreviews: @unchecked Sendable {
         probe.halation = false
         probe.halationAmount = 1
         probe.sharpen = false
+        probe.localPrintCast = nil
+        probe.materialPrint = nil
         let manual = settings.manual
         if !manual.adjustments.masks.isEmpty || !manual.adjustments.lens.isDefault {
             // The removals go too: `settingLens` keeps them, and a probe that renders no frame must not be made again for each.

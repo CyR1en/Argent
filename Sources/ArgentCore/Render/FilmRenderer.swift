@@ -40,7 +40,7 @@ public enum RenderGraph {
         if settings.halation, settings.halationAmount > 0 { base += "+halation-" + HalationField.currentVersion }
         if settings.localPrintCast != nil { base += "+local-print-cast-" + LocalPrintCast.version }
         if settings.sceneInputStops != nil { base += "+scene-input-" + CommonRecipePass.scaleVersion }
-        if settings.commonPrintDetail != nil { base += "+common-print-gamut-" + CommonPrintGamut.version }
+        if settings.usesCommonPrintGamut { base += "+common-print-gamut-" + CommonPrintGamut.version }
         if settings.materialPrint != nil { base += "+material-print-" + MaterialPrint.version }
         return lens.map { base + "+lens-" + $0.digest } ?? base
     }
@@ -211,26 +211,33 @@ public final class FilmRenderer {
     /// `GPU.maskRefiner.seeds` otherwise, as the previews set it.
     public func render(_ frame: LinearFrame, settings: DevelopSettings, inPlace: Bool = false, reuseToneBase: Bool = false,
                        seeds: (any MaskSeedProvider)? = nil, densities: PooledTexture? = nil) throws -> RenderedFrame {
-        guard let reference = settings.commonPrintDetail else {
+        guard settings.usesCommonPrintGamut || settings.materialPrint != nil else {
             return try render(frame, settings: settings, inPlace: inPlace, reuseToneBase: reuseToneBase, seeds: seeds,
                               presence: nil, densities: densities)
         }
-        let gamut = try toneLock.withLock {
-            if let commonPrintGamut { return commonPrintGamut }
-            let pass = try CommonPrintGamut(gpu: gpu)
-            commonPrintGamut = pass
-            return pass
-        }
-        let scratch = try Self.densityScratch(densities, for: frame)
-            ?? gpu.texturePool.acquire(width: frame.width, height: frame.height)
-        var detailSettings = settings
-        detailSettings.labBalance = reference.labBalance
-        detailSettings.tone = reference.tone
-        detailSettings.sceneInputStops = nil
-        let detail = try render(frame, settings: detailSettings, seeds: seeds, presence: nil, densities: scratch)
-        let print = try render(frame, settings: settings, inPlace: inPlace, reuseToneBase: reuseToneBase, seeds: seeds,
+        let print: RenderedFrame
+        var extraSeconds = 0.0
+        if let reference = settings.commonPrintDetail, settings.usesCommonPrintGamut {
+            let gamut = try toneLock.withLock {
+                if let commonPrintGamut { return commonPrintGamut }
+                let pass = try CommonPrintGamut(gpu: gpu)
+                commonPrintGamut = pass
+                return pass
+            }
+            let scratch = try Self.densityScratch(densities, for: frame)
+                ?? gpu.texturePool.acquire(width: frame.width, height: frame.height)
+            var detailSettings = settings
+            detailSettings.labBalance = reference.labBalance
+            detailSettings.tone = reference.tone
+            detailSettings.sceneInputStops = nil
+            let detail = try render(frame, settings: detailSettings, seeds: seeds, presence: nil, densities: scratch)
+            print = try render(frame, settings: settings, inPlace: inPlace, reuseToneBase: reuseToneBase, seeds: seeds,
                                presence: nil, densities: scratch)
-        let mappingSeconds = try gamut.apply(detail: detail.image.texture, to: print.image.texture)
+            extraSeconds = detail.gpuSeconds + (try gamut.apply(detail: detail.image.texture, to: print.image.texture))
+        } else {
+            print = try render(frame, settings: settings, inPlace: inPlace, reuseToneBase: reuseToneBase, seeds: seeds,
+                               presence: nil, densities: densities)
+        }
         var materialSeconds = 0.0
         if let field = settings.materialPrint, field.lensDigest == frame.lens?.geometry.digest,
            abs(Float(frame.width) / Float(frame.height) / (Float(field.width) / Float(field.height)) - 1) < 0.015 {
@@ -243,7 +250,7 @@ public final class FilmRenderer {
             materialSeconds = try pass.apply(field, to: print.image.texture)
         }
         return RenderedFrame(image: print.image,
-                             gpuSeconds: detail.gpuSeconds + print.gpuSeconds + mappingSeconds + materialSeconds)
+                             gpuSeconds: print.gpuSeconds + extraSeconds + materialSeconds)
     }
 
     private static func densityScratch(_ texture: PooledTexture?, for frame: LinearFrame) -> PooledTexture? {

@@ -48,7 +48,9 @@ private struct RollDockLine: View {
                       ? "Auto · Material Print refines matching surfaces on verified repeat shots."
                       : model.controls.labBalance == .autoCommonPrint
                       ? "Auto · Common Print uses the first verified shot’s print for repeat shots in the same light."
-                      : "Auto · Scene Color brings repeat shots in similar light closer in color.")
+                      : model.controls.labBalance == .autoSceneColor
+                      ? "Auto · Scene Color brings repeat shots in similar light closer in color."
+                      : "The roll's Lab balance. Every frame without its own prints with it.")
             }
 
             if showsGrain {

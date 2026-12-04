@@ -60,14 +60,22 @@ extension RollModel {
     private func setSceneColor(_ matches: [URL: SceneColorSelection], on frames: [Frame], actionName: String) {
         let changed = frames.filter { frameControls($0).sceneColorMatch != matches[$0.url] }
         guard !changed.isEmpty else { return }
-        registerPasteUndo(changed.map(pasteUndoState), actionName: actionName, reveal: false)
-        var own = overrides
-        for frame in changed {
-            var controls = frameControls(frame)
-            controls.sceneColorMatch = matches[frame.url]
-            own[frame.url] = controls.isEmpty ? nil : controls
+        if case .frame(let url) = halationAdjusting, changed.contains(where: { $0.url == url }) {
+            suspendHalationAdjusting(writing: true)
         }
-        let saved = writeOverrides(own)
-        for frame in changed { savePasted(frame, choicesSaved: saved) }
+        let light = withClosedManualUndoGroup {
+            let light = endGestures(on: changed, resumingLight: false)
+            registerPasteUndo(changed.map(pasteUndoState), actionName: actionName, reveal: false)
+            var own = overrides
+            for frame in changed {
+                var controls = frameControls(frame)
+                controls.sceneColorMatch = matches[frame.url]
+                own[frame.url] = controls.isEmpty ? nil : controls
+            }
+            let saved = writeOverrides(own)
+            for frame in changed { savePasted(frame, choicesSaved: saved) }
+            return light
+        }
+        resumeLightAdjusting(on: light)
     }
 }

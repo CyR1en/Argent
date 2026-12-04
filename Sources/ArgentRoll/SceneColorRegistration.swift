@@ -646,8 +646,10 @@ enum SceneColorRegistration {
     static func median(_ values: [Float]) -> Float { RollSmoothing.median(values) }
 
     static func percentile(_ values: [Float], at fraction: Float) -> Float {
-        let values = values.sorted()
-        return values[Int(Float(values.count - 1) * fraction)]
+        guard !values.isEmpty else { return 0 }
+        let sorted = values.sorted()
+        let clamped = min(max(fraction, 0), 1)
+        return sorted[Int(Float(sorted.count - 1) * clamped)]
     }
 
     private static func center(_ values: [SIMD2<Float>]) -> SIMD2<Float> {

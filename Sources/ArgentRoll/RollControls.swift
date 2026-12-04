@@ -485,8 +485,12 @@ public struct FrameControls: Sendable, Equatable, Hashable, Codable {
 
     /// True when the frame follows the roll in every control.
     public var isEmpty: Bool {
-        ratedAt == nil && labBalance == nil && stock == nil && grain == nil && halation == nil
-            && monochromeFilter == nil && paperGrade == nil && sceneColorMatch == nil
+        !hasCopyableControls && sceneColorMatch == nil
+    }
+
+    public var hasCopyableControls: Bool {
+        ratedAt != nil || labBalance != nil || stock != nil || grain != nil || halation != nil
+            || monochromeFilter != nil || paperGrade != nil
     }
 
     /// Gives the frame its own stock, by id, or follows the roll for `nil` or the roll's stock.

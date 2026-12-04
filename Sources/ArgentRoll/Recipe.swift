@@ -632,7 +632,7 @@ public struct Recipe: Sendable, Equatable, Codable {
                                       : requiredVersion == 19 ? "common print gamut protection requires recipe version 19"
                                       : requiredVersion == 18 ? "common print requires recipe version 18"
                                       : requiredVersion == 17 ? "a local print cast requires recipe version 17"
-                                      : requiredVersion == 16 ? "a selected scene-color match requires recipe version 16"
+                                      : requiredVersion == 16 ? (frame.sceneColorMatch != nil ? "a selected scene-color match requires recipe version 16" : "scene color requires recipe version 16")
                                       : requiredVersion == 15 ? version15Reason
                                       : requiredVersion == 14 ? "a Halation amount requires recipe version 14"
                                       : requiredVersion == 13 ? "a frame's own stock or grain requires recipe version 13"
@@ -708,7 +708,8 @@ public struct Recipe: Sendable, Equatable, Codable {
         if frame.labBalance == .autoCommonPrint || controls.contains(where: { $0.labBalance == .autoCommonPrint })
             || renders.contains(where: { $0.sceneInputStops != nil }) { return 18 }
         if renders.contains(where: { $0.localPrintCast != nil }) { return 17 }
-        if frame.sceneColorMatch != nil { return 16 }
+        if frame.sceneColorMatch != nil || frame.labBalance == .autoSceneColor
+            || controls.contains(where: { $0.labBalance == .autoSceneColor }) { return 16 }
         if requiresAutoPresenceVersion { return 15 }
         if frame.monochromeFilter != nil || frame.paperGrade != nil
             || controls.contains(where: { $0.monochromeFilter != nil || $0.paperGrade != nil })

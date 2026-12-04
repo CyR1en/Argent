@@ -273,7 +273,8 @@ extension RollModel {
     /// it can act, since that is asked when it is chosen and never as the cell is drawn; one that cannot says why.
     func copyAdjustmentsByAction(from frame: Frame) {
         guard canCopyAdjustments(from: frame) else {
-            announce(hasFrameEdits(frame) ? "Adjustments cannot be copied now" : "\(frame.name) has no adjustments to copy")
+            announce((hasManualAdjustments(frame) || frameControls(frame).hasCopyableControls)
+                ? "Adjustments cannot be copied now" : "\(frame.name) has no adjustments to copy")
             return
         }
         copyAdjustments(from: frame)

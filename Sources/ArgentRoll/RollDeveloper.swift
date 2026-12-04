@@ -693,8 +693,8 @@ public final class RollDeveloper: @unchecked Sendable {
                                                   stockPresence: renderer.stock.scenePresence)
         let cast = recipe.render.settings.localPrintCast == nil ? 0
             : LocalPrintCast.workingBytes(width: size.width, height: size.height)
-        let commonPrint = recipe.render.settings.commonPrintDetail == nil ? 0
-            : CommonPrintDetail.workingBytes(width: size.width, height: size.height)
+        let commonPrint = recipe.render.settings.usesCommonPrintGamut
+            ? CommonPrintDetail.workingBytes(width: size.width, height: size.height) : 0
         // Its removals' patches, which the stage's source holds unpacked from the frame's decode to its render: no more than that
         // source keeps, and nothing for a frame with none.
         let patchesNeeded = removals.filter(\.isOn).patches

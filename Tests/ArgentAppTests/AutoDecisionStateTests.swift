@@ -194,6 +194,7 @@ func writeSequenceHeader(_ url: URL, captured: String, iso: Int = 400, flash: Bo
             #expect(matched.revision != original.revision)
             try await model.flushManualSaves()
             await model.decisionSave?.value
+            #expect(try #require(model.roll?.frames).allSatisfy { !FileManager.default.fileExists(atPath: RecipeStore.besideRaw($0.url).path) })
 
             let reopened = fixture.model(), secondGate = MeasurementGate()
             try await Self.open(fixture, in: reopened, through: secondGate)
@@ -223,14 +224,19 @@ func writeSequenceHeader(_ url: URL, captured: String, iso: Int = 400, flash: Bo
             let undo = UndoManager()
             undo.groupsByEvent = false
             model.manualUndoManager = undo
-            undo.beginUndoGrouping()
             try await #require(model.matchSceneColor(selection)).value
-            undo.endUndoGrouping()
             let aims = selection.map(model.printAim)
             #expect(aims[0].cast == aims[1].cast)
             #expect(aims.map(\.tone) == selection.compactMap { before.aims[$0.url]?.tone })
             #expect(model.printAim(for: frames[2]) == before.aims[frames[2].url])
-            undo.undo()
+            #expect(model.isOverridden(frames[0]) && !model.canCopyAdjustments(from: frames[0]))
+            model.setLabBalance(.warm, for: frames[2])
+            model.copyAdjustments(from: frames[2])
+            let copied = model.adjustmentsClipboard
+            model.copyAdjustments(from: frames[0])
+            #expect(model.adjustmentsClipboard == copied)
+            undo.undo() // undoes frames[2] warm
+            undo.undo() // undoes matchSceneColor
             #expect(selection.map(model.printAim) == selection.compactMap { before.aims[$0.url] })
             undo.redo()
             #expect(selection.map(model.printAim) == aims)
@@ -245,6 +251,12 @@ func writeSequenceHeader(_ url: URL, captured: String, iso: Int = 400, flash: Bo
             reopened.setLabBalance(.neutral, for: frames[0])
             #expect(reopened.frameControls(frames[0]).sceneColorMatch == nil)
             #expect(!reopened.canMatchSceneColor(selection))
+            reopened.setLabBalance(.warm, for: frames[2])
+            reopened.copyAdjustments(from: frames[2])
+            reopened.pasteAdjustments(to: [frames[1]], parts: .frameControls)
+            _ = await reopened.pasteTask?.value
+            #expect(reopened.frameControls(frames[1]).labBalance == .warm)
+            #expect(reopened.frameControls(frames[1]).sceneColorMatch == nil)
             try await reopened.flushManualSaves()
         }
     }

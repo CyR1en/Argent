@@ -849,22 +849,12 @@ extension RollModel {
 
     func saveManualChoices(finishingRestore: Bool = false) {
         guard (!isScanning || finishingRestore), manualRestoreTask == nil, let roll else { return }
-        // Save through existing recipes where possible. A first save on an untouched copy of a
-        // missing raw can overwrite the missing raw's journal. An explicit scene-matching choice on
-        // an untouched roll needs one writable frame to keep the preference before its first Develop.
+        // Save roll choices through frames that already need a recipe. A first save on an
+        // untouched copy of a missing raw can overwrite the missing raw's journal.
         let scope = agentChoiceSaves.scope
-        let candidates = roll.frames.filter { scope?.frames.contains($0.url) ?? true }
-        let saving = candidates.filter { savesWithChoices($0.url) }
-        if scope == nil, saving.isEmpty, controls.labBalance.matchesScenes,
-           let frame = candidates.first(where: { manualLoaded.contains($0.url) && sourceVersions[$0.url] != nil
-               && !movingFrames.contains($0.url) && !SourceStamp.isMissing($0.url) }) {
-            saveManualFrame(frame)
-            for other in candidates where other.url != frame.url { recordAgentFrameChange(for: other) }
-        } else {
-            for frame in candidates {
-                if savesWithChoices(frame.url) { saveManualFrame(frame, onSave: scope?.callbacks[frame.url]) }
-                else { recordAgentFrameChange(for: frame) }
-            }
+        for frame in roll.frames where scope?.frames.contains(frame.url) ?? true {
+            if savesWithChoices(frame.url) { saveManualFrame(frame, onSave: scope?.callbacks[frame.url]) }
+            else { recordAgentFrameChange(for: frame) }
         }
     }
 

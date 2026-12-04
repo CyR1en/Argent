@@ -312,4 +312,26 @@ import Testing
         let legacySettings = try Recipe.decodeStrict(legacy.encoded()).render.settings
         #expect(legacySettings.sceneInputStops == -0.75 && legacySettings.commonPrintDetail == nil)
     }
+
+    @Test func sceneColorLabBalanceRequiresVersion16AndProbeDropsSpatialFields() throws {
+        let input = Self.input(for: SIMD3(repeating: 1))
+        let frame = input.frames[0], stock = input.stock
+        var recipe = try Recipe.make(frame: frame, byteCount: 1, stock: stock, stockDigest: stock.digest,
+                                     roll: RollControls(labBalance: .autoSceneColor), own: FrameControls(),
+                                     aim: PrintAim(), grain: .off)
+        #expect(recipe.version == 16 && recipe.requiredVersion == 16)
+        _ = try Recipe.decodeStrict(recipe.encoded())
+        recipe.version = 15
+        #expect(throws: Recipe.ReadFailure.self) { try recipe.validate() }
+
+        #expect(SceneColorRegistration.percentile([], at: 0.75) == 0)
+
+        var settings = DevelopSettings()
+        settings.localPrintCast = LocalPrintCast(paperStops: SIMD3(0.04, 0, -0.04))
+        let material = try #require(MaterialPrint(width: 2, height: 2, lensDigest: String(repeating: "a", count: 64),
+                                                  values: Array(repeating: .zero, count: 4)))
+        settings.materialPrint = material
+        let probe = try #require(FilmPreviews.printLimitsProbe(settings))
+        #expect(probe.localPrintCast == nil && probe.materialPrint == nil)
+    }
 }

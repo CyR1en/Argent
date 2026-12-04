@@ -63,6 +63,11 @@ public struct DevelopSettings: Sendable, Equatable, Hashable {
 
     public var lens: LensSettings { manual.adjustments.lens }
 
+    package var usesCommonPrintGamut: Bool {
+        guard let detail = commonPrintDetail else { return false }
+        return detail.labBalance != labBalance || detail.tone != tone || (sceneInputStops ?? 0) != 0
+    }
+
     /// The Presence rendered for this frame: `autoPresence` combined with any user Presence in `manual`.
     public var effectivePresence: Presence {
         autoPresence.isActive ? autoPresence.presence.combined(with: manual.adjustments.presence)

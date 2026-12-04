@@ -273,8 +273,7 @@ struct ArgentCommands: Commands {
     @ViewBuilder private func labBalanceItems(frame: Bool) -> some View {
         let current = frame ? (model.shownFrame.map { model.controls(for: $0).labBalance } ?? model.controls.labBalance)
             : model.controls.labBalance
-        let fromRoll = !frame || model.controls.labBalance == .autoSceneColor
-        ForEach(RollControls.LabBalance.choices(roll: fromRoll, current: current, commonPrint: !frame && RollModel.offersCommonPrint,
+        ForEach(RollControls.LabBalance.choices(roll: !frame, current: current, commonPrint: !frame && RollModel.offersCommonPrint,
                                                materialPrint: !frame && RollModel.offersMaterialPrint), id: \.self) { balance in
             Text(balance.title).tag(balance)
         }
