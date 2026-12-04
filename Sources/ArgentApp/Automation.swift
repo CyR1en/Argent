@@ -2418,7 +2418,12 @@ enum Automation {
         let member: URL? = values.first.flatMap { name in
             dialog?.shownRow?.frames.first { $0.name == name || $0.url.lastPathComponent == name }?.url
         }
-        func answer() { reply("merge-dialog", jsonLine(mergeDialogState(model))) }
+        // A line for the card and one for each member or row: the log cuts a long line short.
+        func answer() {
+            let (card, items) = mergeDialogState(model)
+            reply("merge-dialog", jsonLine(card))
+            for item in items { reply("merge-item", jsonLine(item)) }
+        }
         func afterMove() {
             Task {
                 await model.frameMoveTask?.value
@@ -2498,11 +2503,11 @@ enum Automation {
         return String(decoding: data, as: UTF8.self)
     }
 
-    /// Every line the merge dialog shows, as the views read them (`MergeWords`): the title, the subtitle, the picture's
-    /// tag and which picture is up, each member's name, caption, tick, base and help, the status line, the footer and the
-    /// primary button with why it cannot act; for Merge Brackets…'s list its rows, its line and its footnote.
-    private static func mergeDialogState(_ model: RollModel) -> Any {
-        guard let dialog = model.mergeDialog else { return NSNull() }
+    /// Every line the merge dialog shows, as the views read them (`MergeWords`): the card's title, subtitle, picture tag
+    /// and which picture is up, status line, footer and primary button with why it cannot act, or for Merge Brackets…'s
+    /// list its line and footnote; and each member's name, caption, tick, base and help, or each row's.
+    private static func mergeDialogState(_ model: RollModel) -> (card: Any, items: [[String: Any]]) {
+        guard let dialog = model.mergeDialog else { return (NSNull(), []) }
         let kind = switch dialog.kind {
         case .frames: "frames"
         case .brackets: "brackets"
@@ -2513,6 +2518,7 @@ enum Automation {
             "primaryHelp": model.mergeConfirmRefusal ?? NSNull(), "showsMoved": dialog.showsMoved,
             "held": dialog.held?.lastPathComponent ?? NSNull(),
         ]
+        var items: [[String: Any]] = []
         if let row = dialog.shownRow {
             let stops = MergeWords.stops(of: row)
             object["title"] = MergeWords.title(dialog, row: row)
@@ -2526,7 +2532,7 @@ enum Automation {
             object["footer"] = dialog.isEditing
                 ? "Separate Frames" + (model.separateFromMergeDialogRefusal.map { " (\($0))" } ?? "")
                 : "The RAW files stay in the roll."
-            object["members"] = row.frames.map { frame -> [String: Any] in
+            items = row.frames.map { frame -> [String: Any] in
                 let isBase = row.base == frame.url
                 return ["name": frame.name, "caption": MergeWords.memberCaption(frame, stops: stops[frame.url] ?? 0, leftOut: row.isLeftOut(frame.url)),
                         "ticked": row.isIncluded(frame.url) || isBase, "base": isBase, "help": row.leftOut(frame.url)?.line ?? NSNull()]
@@ -2536,11 +2542,11 @@ enum Automation {
             object["subtitle"] = MergeWords.listSubtitle(dialog, model: model)
             object["status"] = MergeWords.listStatus(dialog) ?? NSNull()
             object["footnote"] = MergeWords.footnote(dialog, model: model)
-            object["rows"] = dialog.rows.map { row -> [String: Any] in
+            items = dialog.rows.map { row -> [String: Any] in
                 ["range": MergeWords.range(row.frames), "detail": MergeWords.rowDetail(row), "ticked": row.isTicked, "phase": "\(row.phase)"]
             }
         }
-        return object
+        return (object, items)
     }
 
     /// The roll's brackets and merged frames, the merge asked for, the notices and the menu bar's merge facts, as JSON.
@@ -2572,7 +2578,7 @@ enum Automation {
             "noticeOffers": [model.mergeNoticeOffer?.separates != nil ? "Separate" : nil,
                              model.mergeNoticeOffer?.stopsMerge == true ? "Stop merging" : nil].compactMap { $0 },
             "isFrameOpen": model.isFrameOpen,
-            "dialog": mergeDialogState(model),
+            "dialog": model.mergeDialog.map { dialog in dialog.shownRow.map { MergeWords.title(dialog, row: $0) } ?? "Merge brackets" } ?? NSNull(),
         ]
         let data = (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])) ?? Data()
         return String(decoding: data, as: UTF8.self)
