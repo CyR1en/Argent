@@ -1,0 +1,203 @@
+import ArgentCore
+import CryptoKit
+import Foundation
+
+/// Writes a merge `MergePlanner` planned (docs/bracket-merge-plan.md, sections 3.2 and 3.5): its document beside the
+/// bracket's first frame, and the merged frame's recipe, its starting point taken from the base. It never writes, moves or
+/// renames a raw, and never touches a member's recipe.
+///
+/// The starting point is the base's recipe as Paste Adjustments copies a frame's whole: its adjustments and masks, its own
+/// Rated at, Lab balance, stock, grain, halation, filter and paper grade; not its removals, whose patches are one exposure's
+/// pixels, nor its scene-color match, which names the base's raw. Its masks keep their places and names: the merged frame
+/// has the base's pixels' places. Its edit keeps the base's pin, bound to the document (`AutomaticBaseline.sourceSHA256`),
+/// where Paste would pin anew at the frame's settled aim: the merged frame has no aim until the roll measures it, and its
+/// mid-gray sits where the base's does, so the base's aim prints it at the base's level. Update Automatic Baseline pins it
+/// at its own. Its measurement and develops are not copied: the merged frame is measured as one frame when it arrives.
+///
+/// Edit Merge writes the new document over the old and rebinds the merged frame's recipe to it, keeping its settings and
+/// its edit, and letting go its measurement and develops, which were of the old merge.
+///
+/// Nothing is written until everything can be: the document's name must be free (or the old document unchanged since it
+/// was planned), the folder writable, every member still the raw planned, the recipe whole. If the recipe cannot be saved
+/// after the document is written, the document is taken back, or the old one put back, so the folder is as it was.
+public enum MergeWriter {
+    /// What was written.
+    public struct Written: Sendable {
+        /// The merged frame as the roll will hold it: its document, members and base's header.
+        public var frame: Frame
+        /// Its recipe as saved, or `nil` when the base had none to start from.
+        public var recipe: Recipe?
+        /// Whether the merged frame is flagged, as its base is; written to `flags` when given.
+        public var isFlagged: Bool
+    }
+
+    /// Where a roll's flags are, for a caller that has the writer copy the base's flag (`write`'s `flags`). The app keeps
+    /// its flags itself and passes none: it flags the merged frame from `Written.isFlagged`.
+    public struct Flags: Sendable {
+        public var store: FlagStore
+        public var roll: URL
+
+        public init(store: FlagStore, roll: URL) {
+            self.store = store
+            self.roll = roll
+        }
+    }
+
+    public enum Failure: Error, Equatable, CustomStringConvertible, LocalizedError {
+        /// Another file has the document's name.
+        case exists(String)
+        /// The merge edited changed since it was planned.
+        case documentChanged(String)
+        /// A member is not the raw planned.
+        case memberChanged(frame: String, member: String)
+        case folderNotWritable(String)
+        /// The base's recipe cannot be read, or the merged frame's cannot be saved.
+        case recipe(frame: String, reason: String)
+
+        public var description: String {
+            switch self {
+            case .exists(let name): return "\(name) already exists in this folder"
+            case .documentChanged(let name): return "\(name) changed while it was edited"
+            case .memberChanged(let frame, let member): return "\(frame) needs \(member) as it was planned, and it has changed"
+            case .folderNotWritable(let folder): return "Argent cannot write to \(folder)"
+            case .recipe(let frame, let reason): return "\(frame) could not be saved: \(reason)"
+            }
+        }
+
+        public var errorDescription: String? { description }
+    }
+
+    /// Writes `plan`: its document, and its recipe from the base's (`library` holds the recipes, as the roll's).
+    /// `baseRecipe` is the base's recipe as the caller holds it, its pending edits saved; when `nil` it is read from beside
+    /// the base, or the library. `flags` copies the base's flag to the merged frame there.
+    public static func write(_ plan: MergePlanner.Plan, baseRecipe: Recipe? = nil, library: URL = RecipeStore.defaultLibrary,
+                             recipeWriter: RecipeWriter = .shared, digests: SourceDigests = .shared,
+                             flags: Flags? = nil) async throws -> Written {
+        let frame = plan.frame, url = plan.documentURL, name = frame.name
+        let folder = url.deletingLastPathComponent()
+        // Every check before anything is written.
+        guard FileManager.default.isWritableFile(atPath: folder.path) else { throw Failure.folderNotWritable(folder.path) }
+        let previous: Data?
+        if let editing = plan.editing {
+            guard let data = try? Data(contentsOf: url), let read = try? MergeDocument.decode(data),
+                  read == editing.merge?.document else { throw Failure.documentChanged(editing.name) }
+            previous = data
+        } else {
+            guard !FileManager.default.fileExists(atPath: url.path) else { throw Failure.exists(url.lastPathComponent) }
+            previous = nil
+        }
+        for (recorded, member) in zip(plan.document.members, plan.members) {
+            guard let stamp = SourceStamp.of(member.url), recorded.isUnchanged(member.url, info: member.info, stamp: stamp, digests: digests),
+                  (try? recorded.isSame(member.url, digests: digests)) == true else {
+                throw Failure.memberChanged(frame: name, member: recorded.fileName)
+            }
+        }
+        let data = try plan.document.encoded()
+        let sha256 = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        let recipe: Recipe?
+        do {
+            recipe = try startingRecipe(plan, baseRecipe: baseRecipe, documentSize: data.count, sha256: sha256, library: library,
+                                        digests: digests)
+            try recipe?.validate()
+        } catch {
+            throw Failure.recipe(frame: name, reason: error.localizedDescription)
+        }
+        if let recipe { try importSeeds(recipe, from: plan.frame.baseURL, library: library, frame: name) }
+        let baseFlagged = flags.flatMap { flagEntry(of: plan.members.first { $0.url == frame.baseURL }, in: $0) } != nil
+        let flagged = plan.editing != nil ? flags.flatMap { flagEntry(of: plan.editing, in: $0) } != nil : baseFlagged
+
+        // The document, then the recipe; each taken back if the next cannot be written.
+        do {
+            try data.write(to: url, options: .atomic)
+        } catch {
+            throw Failure.recipe(frame: name, reason: error.localizedDescription)
+        }
+        var saved: Recipe?
+        do {
+            if let recipe { saved = try await recipeWriter.commit(recipe: recipe, for: frame, library: library) }
+        } catch {
+            if let previous { try? previous.write(to: url, options: .atomic) } else { try? FileManager.default.removeItem(at: url) }
+            throw Failure.recipe(frame: name, reason: error.localizedDescription)
+        }
+        if let flags, flagged, plan.editing == nil { addFlag(frame, documentSize: data.count, to: flags) }
+        return Written(frame: frame, recipe: saved, isFlagged: flagged)
+    }
+
+    /// The merged frame's recipe as `write` saves it: from the base's for a new merge, from the merged frame's own for Edit
+    /// Merge; `nil` when there is none to start from, and the merged frame then follows its roll.
+    static func startingRecipe(_ plan: MergePlanner.Plan, baseRecipe: Recipe?, documentSize: Int, sha256: String, library: URL,
+                               digests: SourceDigests) throws -> Recipe? {
+        let frame = plan.frame
+        let source: Recipe?
+        if let editing = plan.editing {
+            source = RecipeStore.checked(for: editing, library: library, digests: digests, check: .readingWhole)?.recipe
+        } else if let baseRecipe {
+            source = baseRecipe
+        } else if let base = plan.members.first(where: { $0.url == frame.baseURL }),
+                  let checked = RecipeStore.checked(for: base, library: library, digests: digests, check: .readingWhole) {
+            // A recipe of another raw under the base's name gives its settings alone (`RecipeStore.checked`).
+            source = checked.recipe
+        } else {
+            source = nil
+        }
+        guard var recipe = source else { return nil }
+        recipe.raw = Recipe.Raw(fileName: plan.documentURL.lastPathComponent, byteCount: documentSize,
+                                captureDate: frame.info.captureDate, sha256: sha256)
+        recipe.frame.sceneColorMatch = nil
+        recipe.analysis = nil
+        recipe.printLevel = nil
+        recipe.printCast = nil
+        recipe.develops = []
+        if plan.editing == nil {
+            // A new frame: its own edit history from here, and none of the base's held edit, which waits for the base's raw.
+            recipe.heldManual = nil
+            recipe.editRevision = nil
+            recipe.editLineage = nil
+            recipe.editDate = nil
+        }
+        if var manual = recipe.manual {
+            manual.adjustments = manual.adjustments.withoutRemovals
+            manual.baseline.sourceSHA256 = sha256
+            manual.baseline.baseRender.grainSeed = manual.baseline.baseRender.grainSeed.map { _ in frame.grainSeed }
+            recipe.manual = manual.isEmpty ? nil : manual
+            recipe.render.manual = try recipe.manual.map {
+                try ManualRenderSettings(adjustments: $0.adjustments, referenceStops: $0.baseline.aim.level, version: $0.curveVersion)
+            }
+        } else if let manual = recipe.render.manual {
+            // A render without an edit holds no removal; this keeps it so.
+            recipe.render.manual = try ManualRenderSettings(adjustments: manual.adjustments.withoutRemovals,
+                                                            referenceStops: manual.referenceStops, version: manual.version)
+        }
+        recipe.render.grainSeed = recipe.render.grainSeed.map { _ in frame.grainSeed }
+        recipe.version = max(recipe.version, recipe.requiredVersion)
+        return recipe
+    }
+
+    /// The seeds the merged frame's masks read, into the library from the base's pack where the library lacks them, as
+    /// Paste does, so its recipe names none that is nowhere.
+    private static func importSeeds(_ recipe: Recipe, from base: URL, library: URL, frame: String) throws {
+        let refs = RecipeWriter.rasterRefs(of: recipe)
+        guard !refs.isEmpty else { return }
+        let store = MaskRasterStore(library: library)
+        let missing = store.missing(refs)
+        guard !missing.isEmpty else { return }
+        _ = try? store.importPack(from: RecipeStore.masksBesideRaw(base), wanted: Set(missing.map(\.id)))
+        if let lost = store.missing(refs).first {
+            throw Failure.recipe(frame: frame, reason: RecipeWriter.Failure.missingRaster(lost.id).localizedDescription)
+        }
+    }
+
+    private static func flagEntry(of frame: Frame?, in flags: Flags) -> FlagRecord.Entry? {
+        guard let frame, let record = flags.store.record(for: flags.roll) else { return nil }
+        let entry = FlagRecord.Entry(frame, byteCount: RecipeStore.byteCount(of: frame.url))
+        return record.frames.first { $0.matches(entry) }
+    }
+
+    private static func addFlag(_ frame: Frame, documentSize: Int, to flags: Flags) {
+        var record = flags.store.record(for: flags.roll) ?? FlagRecord(frames: [])
+        let entry = FlagRecord.Entry(frame, byteCount: documentSize)
+        guard !record.frames.contains(where: { $0.matches(entry) }) else { return }
+        record = FlagRecord(frames: record.frames + [entry])
+        _ = try? flags.store.save(record, for: flags.roll)
+    }
+}
