@@ -8,7 +8,7 @@ import os
 /// The open roll and everything the window shows about it.
 @MainActor @Observable
 final class RollModel {
-    private(set) var roll: Roll? { didSet { noteSelectionFlag() } }
+    private(set) var roll: Roll? { didSet { noteSelectionFlag(); noteRollFrames(from: oldValue) } }
     private(set) var isScanning = false
     /// One line when a drop or an open did not give a roll: under the empty state, or in the
     /// bar over the roll when one is open.
@@ -478,6 +478,8 @@ final class RollModel {
     /// Moves raws to the Trash with their recipes: the system's Trash, or a test's own folder.
     @ObservationIgnored var trashFrames: @Sendable ([URL]) -> [FrameFiles.Outcome] = { FrameFiles.trash($0) }
     @ObservationIgnored var moveFrameFiles: @Sendable ([URL], URL) -> [FrameFiles.Outcome] = { FrameFiles.move($0, into: $1) }
+    /// The roll's brackets, its merge under way and its merge notices (RollModel+Merge).
+    let merging = MergeState()
     /// The frames a develop of the frames selected was asked for (`developFrames`), until it ends.
     @ObservationIgnored var chosenDevelop: Set<URL>?
     /// The user's develop memory choice, read when each develop starts.
@@ -702,6 +704,7 @@ final class RollModel {
             }
         }
         followSelectionFlag()
+        followMergeFacts()
         followMenuState()
     }
 
@@ -1515,6 +1518,105 @@ final class RollModel {
         if developPhase == .done { developPhase = .idle }
     }
 
+    /// Frames arriving in the roll on screen without its folder being read again, in place of the frames at `leaving`: the
+    /// inverse of `dropFrames`, and what Separate Frames and a merge come to (RollModel+Merge). `arrivals` were read away
+    /// from the main actor (`FrameArrivals.read`). The roll is then as a fresh open would leave it, but for what the frames
+    /// that stayed already had, which they keep:
+    ///
+    /// - The frames are in capture order and numbered again from 0 (`RollScanner.inRollOrder`).
+    /// - Each frame that left goes as `dropFrames` lets it go: its measurement, its version, its decision's part, its
+    ///   edit and session (`forgetManual`), its develop's mark and outcome, its own Rated at and Lab balance, and the
+    ///   watch on its files, a merged frame's members included. Its flag stays with the roll's flags as an entry no
+    ///   frame matches, as a fresh open keeps it, so Put Back finds it again.
+    /// - Each frame that arrived has its header's version and the stamps of its files, so the watcher knows them; the
+    ///   measurement and the own Rated at and Lab balance its recipe gives, checked against its raw as `open` checks
+    ///   them; and its flag, matched from the entries the roll keeps (`refreshFlags`). Its edit is read into the session
+    ///   after this (`restoreArrivals`); until then it cannot be adjusted, as on a fresh open.
+    /// - The frames that stayed keep their selection, flags, edits in flight, cached renders and measurements, and their
+    ///   decided aims, the decision its revision (`preserveDecisionAfterRemoving`). The decision covers no arrival, so the
+    ///   roll balances again with them once they are measured, as a fresh open balances a roll its kept decision does not
+    ///   cover; until then it shows as balancing, and a develop waits for the new decision (`settledDecision`).
+    ///
+    /// The selection goes to `chosen` when it is one of the frames; otherwise the frames selected that stayed stay
+    /// selected round the same lead, and a lead that left gives way to the frame shown after it, else the one before.
+    /// Returns the frames that arrived, numbered.
+    @discardableResult
+    func replaceFrames(_ leaving: Set<URL>, with arrivals: FrameArrivals, selecting chosen: URL? = nil) -> [Frame] {
+        guard let roll else { return [] }
+        let present = Set(roll.frames.map(\.url))
+        let leaving = leaving.intersection(present)
+        // An arrival already in the roll, and staying, is not a second frame of one file.
+        let arriving = arrivals.frames.filter { !present.contains($0.url) || leaving.contains($0.url) }
+        guard !leaving.isEmpty || !arriving.isEmpty else { return [] }
+        // The dialog's frames may be among those going.
+        quickDevelop = nil
+        if isFrameOpen { closeFrame() }
+        let lead = selectedFrame, picked = selectedFrames.filter { !leaving.contains($0.url) }
+        let shown = shownFrames.filter { !leaving.contains($0.url) }
+        let next = lead.flatMap { lead in
+            leaving.contains(lead.url) ? shown.first { $0.id > lead.id } ?? shown.last { $0.id < lead.id } : lead
+        }
+        let frames = RollScanner.inRollOrder(roll.frames.filter { !leaving.contains($0.url) } + arriving)
+        let numbers = Dictionary(uniqueKeysWithValues: frames.map { ($0.url, $0.id) })
+        // The decision as it stands for the frames left, asked while the roll still holds them all.
+        let kept = leaving.isEmpty ? isBalanced : preserveDecisionAfterRemoving(leaving, dropping: true)
+        var analyses = analyses, versions = sourceVersions, flags = flagged
+        for url in leaving {
+            analyses[url] = nil
+            versions[url] = nil
+            if let entry = flags.removeValue(forKey: url) { otherFlags.append(entry) }
+            measuredFrom[url] = nil
+            seenSources[url] = nil
+            forgetDecision(for: url)
+            forgetManual(url)
+            developedFrames[url] = nil
+            developOutcomes[url] = nil
+        }
+        for frame in roll.frames where leaving.contains(frame.url) {
+            for member in frame.sourceURLs.dropFirst() { seenSources[member] = nil }
+        }
+        for frame in arriving { versions[frame.url] = arrivals.sources[frame.url] }
+        for (url, stamp) in arrivals.seen { seenSources[url] = stamp }
+        for frame in arriving {
+            // A frame developed before is printed as it was measured then.
+            guard let analysis = arrivals.restored.analyses[frame.url], let source = arrivals.restored.sources[frame.url] else { continue }
+            films?.seedAnalysis(analysis, for: frame, source: source)
+            analyses[frame.url] = analysis
+            measuredFrom[frame.url] = source
+        }
+        selectionAnchor = selectionAnchor.flatMap { anchor in roll.frames.indices.contains(anchor) ? numbers[roll.frames[anchor].url] : nil }
+        self.roll = roll.replacing(frames: frames)
+        sourceVersions = versions
+        if flags != flagged { flagged = flags }
+        refreshFlags(arriving.map(\.url))
+        self.analyses = analyses
+        if let chosen, let id = numbers[chosen] {
+            selection = id
+        } else if let next, let id = numbers[next.url] {
+            // The frames selected that stayed, round the same lead; the lead toggled last so it is the range's pivot too.
+            let others = lead.map { leaving.contains($0.url) ? [] : picked.filter { $0.url != next.url } } ?? []
+            changeSelection { selection in
+                selection.selectAlone(id)
+                guard !others.isEmpty else { return }
+                selection.selectAlone(numbers[others[0].url])
+                for frame in others.dropFirst() { if let other = numbers[frame.url] { selection.toggle(other, in: []) } }
+                selection.toggle(id, in: [])
+            }
+        } else {
+            selection = nil
+        }
+        let arrived = Set(arriving.map(\.url))
+        // The frames' own Rated at and Lab balance: those that left go with their recipes, those that arrived come with
+        // theirs; one write, since each saves the roll's choices.
+        let own = overrides.filter { !leaving.contains($0.key) }
+            .merging(arrivals.restored.overrides.filter { arrived.contains($0.key) }) { _, arriving in arriving }
+        if own != overrides { overrides = own }
+        // An arrival is a new input to the roll's decision, measured or not: the roll is not settled until it has its part.
+        if !kept || !arriving.isEmpty { unsettle() }
+        if developPhase == .done { developPhase = .idle }
+        return frames.filter { arrived.contains($0.url) }
+    }
+
     /// The stamp paired with `frame`'s displayed header, also used by a develop's snapshot.
     func sourceStamp(for frame: Frame) -> SourceStamp? { sourceVersions[frame.url] }
 
@@ -1915,7 +2017,8 @@ final class RollModel {
                          canImportStock: canManageStocks,
                          canEditStock: canManageStocks && shownStock?.isUserStock == true && shownStock?.hasSpec == true,
                          canExportStock: canManageStocks && shownStock?.isUserStock == true,
-                         canCheckForUpdates: updates.canCheckForUpdates)
+                         canCheckForUpdates: updates.canCheckForUpdates,
+                         merge: merging.facts)
     }
 
     /// Frame > Open Frame and the rail's Frame: on the sheet, a frame selected or one shown

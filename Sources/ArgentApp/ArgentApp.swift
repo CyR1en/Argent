@@ -226,6 +226,9 @@ struct MenuState: Equatable {
     }
     /// Argent > Check for Updates…: Sparkle updater started and is idle enough to check now.
     var canCheckForUpdates = false
+    /// Frame > Merge Selected Frames…, Edit Merge… and Separate Frames, Roll > Merge Brackets…, and Show RAW Files in Finder
+    /// for a merged frame (RollModel+Merge): what each can do now, and why not, for its help tag.
+    var merge = MergeFacts()
     /// The commands for the roll, its frames and the selection act: on the roll's page, with no dialog over it.
     var actsOnRoll: Bool { page == .roll && !isSheetShown }
     var canSetRollLabBalance: Bool { actsOnRoll && !rollUsesOnlyMonochrome }
@@ -433,6 +436,11 @@ struct ArgentCommands: Commands {
             // that come and go.
             Button("Rebalance Roll") { onRoll { model.rebalanceRoll() } }
                 .disabled(!state.canRebalance || state.isSheetShown)
+            // The merge dialog on every bracket the roll's headers show (RollModel+Merge), as the sheet's ground and the
+            // roll's notice offer it.
+            Button("Merge Brackets…") { onRoll { model.beginMergeBrackets() } }
+                .disabled(!state.merge.canMergeBrackets || state.isSheetShown)
+                .help(state.merge.mergeBracketsHelp ?? "Merge the brackets found in this roll")
             Divider()
             // The Develop page from anywhere, and on it its button (`developCommand`).
             Button(state.page == .develop ? "Develop" : "Develop…") { model.developCommand() }
@@ -470,6 +478,18 @@ struct ArgentCommands: Commands {
                 .disabled(!state.canMatchSceneColor || !state.actsOnFrames)
             Button("Clear Scene Color Match") { model.clearSceneColorMatch(model.selectedFrames) }
                 .disabled(!state.canClearSceneColorMatch || !state.actsOnFrames)
+            // Merging (RollModel+Merge): with Match Scene Color, the other row that reads several frames. Always there, each
+            // disabled with its reason as help, since the menu bar does not follow items that come and go.
+            Button("Merge Selected Frames…") { model.beginMerge(model.selectedFrames) }
+                .keyboardShortcut(MergeKeys.merge.shortcut)
+                .disabled(!state.merge.canMergeSelection || !state.actsOnFrames)
+                .help(state.merge.mergeSelectionHelp ?? "Merge the frames selected into one frame")
+            Button("Edit Merge…") { (model.shownFrame ?? model.selectedFrame).map(model.beginEditMerge) }
+                .disabled(!state.merge.canEditMerge || !state.actsOnFrames)
+                .help(state.merge.canEditMerge ? "Change which frames this merged frame takes in" : state.merge.mergedHelp ?? "")
+            Button("Separate Frames") { (model.shownFrame ?? model.selectedFrame).map(model.separateFrames) }
+                .disabled(!state.merge.canSeparate || !state.actsOnFrames)
+                .help(state.merge.canSeparate ? "Make this merged frame's frames frames of their own again" : state.merge.mergedHelp ?? "")
             Divider()
             // One item whose title follows the frame, on the sheet and in the frame view. Plain F, as the
             // number keys switch stocks: a focused text field takes the key first, and so does the
@@ -520,7 +540,9 @@ struct ArgentCommands: Commands {
                 model.developSelection()
             }
                 .disabled(!state.canDevelopFrame || !state.actsOnFrames)
-            Button(state.isSeveralSelected ? "Show RAWs in Finder" : "Show RAW in Finder") { model.showSelectionInFinder() }
+            Button(state.isSeveralSelected ? "Show RAWs in Finder" : state.merge.isMergedSelected ? "Show RAW Files in Finder" : "Show RAW in Finder") {
+                model.showSelectionInFinder()
+            }
                 .disabled(!state.canShowRAW || !state.showsFrames || state.isShowingOnboarding)
             Button(state.isSeveralSelected ? "Show Developed Files in Finder" : "Show Developed File in Finder") {
                 model.showSelectionDevelopedInFinder()

@@ -151,7 +151,7 @@ struct ManualSaveFailure: Equatable {
 }
 
 /// What reading a frame's saved recipe into the session came to.
-private enum ManualLoad {
+enum ManualLoad {
     /// Read, or found to be unusable, which `manualErrors` says; with the recipe checked against
     /// its raw when the raw's digest is known.
     case loaded(RecipeStore.Checked?)
@@ -1152,7 +1152,7 @@ extension RollModel {
     /// fail to for a moment, leaves its saved adjustments unknown rather than absent: the frame stays
     /// out of `manualLoaded`, so nothing saves over them, with an error that reading it again
     /// clears, from the inspector's Retry or before the next develop (`retryUnreadManualRecipes`).
-    fileprivate func loadManualRecipe(for frame: Frame, generation: UUID) async -> ManualLoad {
+    func loadManualRecipe(for frame: Frame, generation: UUID) async -> ManualLoad {
         defer {
             if generation == manualGeneration, manualLoaded.contains(frame.url) { recordAgentFrameChange(for: frame) }
         }

@@ -594,6 +594,30 @@ enum Automation {
                 await model.frameMoveTask?.value
                 reply("frames", selection(model))
             }
+        case "merge":
+            // The roll's side of merging (RollModel+Merge): its brackets, the merge asked for, Separate Frames and the notices.
+            let frame = model.shownFrame ?? model.selectedFrame
+            switch argument {
+            case "state", "": break
+            case "brackets": model.beginMergeBrackets()
+            case "begin": model.beginMerge(model.selectedFrames)
+            case "edit": frame.map(model.beginEditMerge)
+            case "end": model.endMerge()
+            case "not-now": model.declineBrackets()
+            case "dismiss-broken": model.brokenMergeNotices.first.map(model.dismissBrokenMerge)
+            case "separate":
+                guard let frame else { reply("error", "no frame selected"); return }
+                model.separateFrames(frame)
+                Task {
+                    await model.frameMoveTask?.value
+                    await model.merging.arrivalRestore?.value
+                    reply("merge", mergeState(model))
+                }
+                return
+            default:
+                reply("error", "merge state | brackets | begin | edit | end | not-now | dismiss-broken | separate"); return
+            }
+            reply("merge", mergeState(model))
         case "picture": picture(model).forEach { reply("picture", $0) }
         case "film":
             let values = argument.split(separator: " ").map(String.init)
@@ -2371,6 +2395,37 @@ enum Automation {
     /// The frames selected on the sheet and whether they can leave the roll, short enough for one line of the log: the
     /// lead and the frames selected by index from 0 and name, the heading's line, the rolls Move to Roll offers, why
     /// the frames cannot leave, and the notice's and the message's lines.
+    /// The roll's brackets and merged frames, the merge asked for, the notices and the menu bar's merge facts, as JSON.
+    private static func mergeState(_ model: RollModel) -> String {
+        let session: Any = switch model.mergeSession {
+        case .frames(let urls): ["frames": urls.map(\.lastPathComponent)]
+        case .brackets(let brackets): ["brackets": brackets.map(\.names)]
+        case .edit(let url): ["edit": url.lastPathComponent]
+        case nil: NSNull()
+        }
+        let facts = model.menus.merge
+        let object: [String: Any] = [
+            "brackets": model.rollBrackets.map { ["frames": $0.names, "base": $0.base.lastPathComponent, "stops": $0.stops] },
+            "merged": (model.roll?.frames ?? []).filter(\.isMerged).map { frame in
+                ["id": frame.id, "name": frame.name, "members": frame.rawURLs.map(\.lastPathComponent)] as [String: Any]
+            },
+            "session": session,
+            "offer": model.bracketNotice.map { "\($0.line) · \($0.frames)" } ?? NSNull(),
+            "broken": model.brokenMergeNotices.map(\.line),
+            "menuBar": ["mergeSelection": facts.canMergeSelection, "mergeSelectionHelp": facts.mergeSelectionHelp ?? NSNull(),
+                        "mergeBrackets": facts.canMergeBrackets, "merged": facts.isMergedSelected, "editMerge": facts.canEditMerge,
+                        "separate": facts.canSeparate, "mergedHelp": facts.mergedHelp ?? NSNull()] as [String: Any],
+            "frames": model.roll?.frames.map(\.name) ?? [],
+            "lead": model.selectedFrame.map { "\($0.id) \($0.name)" } ?? NSNull(),
+            "title": RollHeading.title(model) ?? NSNull(),
+            "subtitle": RollHeading.subtitle(model),
+            "notice": model.clipboardNotice?.text ?? NSNull(),
+            "isFrameOpen": model.isFrameOpen,
+        ]
+        let data = (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])) ?? Data()
+        return String(decoding: data, as: UTF8.self)
+    }
+
     private static func selection(_ model: RollModel) -> String {
         let frames = model.selectedFrames
         let object: [String: Any] = [

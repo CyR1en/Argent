@@ -44,7 +44,7 @@ import Testing
     }
 
     static let sheetRows = ["Open Frame", "Flag", "—", "Copy Adjustments", "Paste Adjustments", "Paste Only",
-                            "Save Look as Preset…", "Look Presets…", "Paste to All Frames", "—",
+                            "Save Look as Preset…", "Bake Frame as Stock…", "Look Presets…", "Paste to All Frames", "—",
                             "Reset", "—", "Develop This Frame…", "Show RAW in Finder", "Show Developed File in Finder"]
     /// The sheet's own last section: the frame leaves the roll (`FrameMenu.roll`).
     static let rollRows = ["—", "Move to Roll", "Remove from Roll…"]
@@ -208,13 +208,16 @@ import Testing
         try await Self.withModel { model, frames, _ in
             var ground = SheetMenu.ground(model: model)
             #expect(ground.titles == ["Show", "All Frames", "Flagged", "Unflagged", "—", "Larger Thumbnails", "Smaller Thumbnails",
-                                      "Gray Surround", "—", "Paste to All Frames", "—", "Develop…", "Show Roll in Finder"])
+                                      "Gray Surround", "—", "Paste to All Frames", "—", "Merge Brackets…", "—", "Develop…",
+                                      "Show Roll in Finder"])
             #expect(ground.compactMap { $0.chord?.symbols } == ["⌃⌘0", "⌃⌘1", "⌃⌘2", "⌘+", "⌘-", "⇧⌘G", "⌥⇧⌘V", "⌘D"])
-            #expect(ground.map(\.isOn) == [nil, true, false, false, nil, nil, nil, false, nil, nil, nil, nil, nil])
+            #expect(ground.map(\.isOn) == [nil, true, false, false, nil, nil, nil, false, nil, nil, nil, nil, nil, nil, nil])
             #expect(Self.enabled(ground) == ["sheet.show": false, "sheet.show.all": true, "sheet.show.flagged": true,
                                              "sheet.show.unflagged": true, "sheet.larger": true, "sheet.smaller": true,
-                                             "sheet.graySurround": true, "sheet.pasteToShown": false, "sheet.develop": true,
-                                             "sheet.showRoll": true])
+                                             "sheet.graySurround": true, "sheet.pasteToShown": false, "sheet.mergeBrackets": false,
+                                             "sheet.develop": true, "sheet.showRoll": true])
+            // The roll has no brackets, and its row says so.
+            #expect(ground.entry("sheet.mergeBrackets")?.help == "No brackets were found in this roll")
 
             // View > Show: the filter, the one in force checked. On the sheet Develop… opens the Develop page whatever
             // shows; on that page's grid Develop counts the frames it shows, as the page's button does.
@@ -338,7 +341,7 @@ import Testing
             try ContextMenuTests.click(.rightMouseDown, at: Self.point(ofCell: 3, in: collection), in: window)
             #expect(shown.noted == ["selection 3"])
             #expect(shown.rows.first == ["Open Frame ⌘\u{F701}", "Flag F", "—", "Copy Adjustments ⌥⌘C", "Paste Adjustments ⌥⌘V",
-                                         "Paste Only", "Save Look as Preset…", "Look Presets…", "Paste to All Frames ⌥⇧⌘V",
+                                         "Paste Only", "Save Look as Preset…", "Bake Frame as Stock…", "Look Presets…", "Paste to All Frames ⌥⇧⌘V",
                                          "—", "Reset", "—", "Develop This Frame…",
                                          "Show RAW in Finder", "Show Developed File in Finder", "—", "Move to Roll",
                                          "Remove from Roll… ⌘\(String(FrameKeys.remove.key).uppercased())"])

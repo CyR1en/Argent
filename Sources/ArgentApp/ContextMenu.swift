@@ -24,10 +24,13 @@ import SwiftUI
     /// Its key in the menu bar, shown here and never bound here: the menu bar's item owns the key.
     var chord: KeyChord?
     var isDestructive = false
+    /// Its help tag: why a row that cannot act is disabled, as its menu bar item says it.
+    var help: String?
 
     static func action(_ id: String, _ title: String, chord: KeyChord? = nil, isEnabled: Bool = true, isOn: Bool? = nil,
-                       isDestructive: Bool = false, _ run: @escaping () -> Void) -> MenuEntry {
-        MenuEntry(id: id, title: title, kind: .action(run), isEnabled: isEnabled, isOn: isOn, chord: chord, isDestructive: isDestructive)
+                       isDestructive: Bool = false, help: String? = nil, _ run: @escaping () -> Void) -> MenuEntry {
+        MenuEntry(id: id, title: title, kind: .action(run), isEnabled: isEnabled, isOn: isOn, chord: chord, isDestructive: isDestructive,
+                  help: help)
     }
 
     static func submenu(_ id: String, _ title: String, isEnabled: Bool = true, _ entries: [MenuEntry]) -> MenuEntry {
@@ -132,12 +135,23 @@ private struct MenuEntryRow: View {
                 Toggle(entry.title, isOn: Binding(get: { isOn }, set: { _ in run() }))
                     .keyboardShortcut(entry.chord?.shortcut)
                     .disabled(!entry.isEnabled)
+                    .modifier(MenuEntryHelp(help: entry.help))
             } else {
                 Button(entry.title, role: entry.isDestructive ? .destructive : nil, action: run)
                     .keyboardShortcut(entry.chord?.shortcut)
                     .disabled(!entry.isEnabled)
+                    .modifier(MenuEntryHelp(help: entry.help))
             }
         }
+    }
+}
+
+/// A row's help tag, where it has one; a row without one is as it always was.
+private struct MenuEntryHelp: ViewModifier {
+    let help: String?
+
+    func body(content: Content) -> some View {
+        if let help { content.help(Text(verbatim: help)) } else { content }
     }
 }
 
@@ -179,6 +193,7 @@ private final class MenuEntryItem: NSMenuItem {
             item.target = item
             item.run = run
             item.isEnabled = entry.isEnabled
+            item.toolTip = entry.help
             if let isOn = entry.isOn { item.state = isOn ? .on : .off }
             if let chord = entry.chord {
                 item.keyEquivalent = String(chord.key)
