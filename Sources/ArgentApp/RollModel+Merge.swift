@@ -515,10 +515,18 @@ extension RollModel {
         case .edit(let merged):
             guard let plan = dialog.shownRow?.plan else { return }
             endMerge()
-            // Nothing changed: the same document, and nothing written.
-            guard plan.document != merged.merge?.document else { return }
+            // Nothing changed, the same base and the same frames taken in: nothing written, though a plan made again measures
+            // the exposures again, to the last digit perhaps not as before.
+            guard let old = merged.merge?.document, !Self.sameMerge(plan.document, old) else { return }
             performMerges([plan], several: false, editing: merged)
         }
+    }
+
+    /// Whether two documents merge the same frames on the same base, by name.
+    nonisolated static func sameMerge(_ a: MergeDocument, _ b: MergeDocument) -> Bool {
+        func included(_ document: MergeDocument) -> Set<String> { Set(document.members.filter(\.isIncluded).map(\.fileName)) }
+        return a.members[safe: a.base]?.fileName == b.members[safe: b.base]?.fileName && included(a) == included(b)
+            && Set(a.members.map(\.fileName)) == Set(b.members.map(\.fileName))
     }
 
     /// Edit Merge's Separate Frames, at the footer's leading end: the dialog closes and the merged frame is separated.
@@ -551,7 +559,8 @@ extension RollModel {
         if isFrameOpen { closeFrame() }
         let stop = MergeStop()
         merging.act = stop
-        let line = several ? "Merging brackets… 1 of \(plans.count)" : "Merging \(Self.framesText(plans[0].document.members.filter(\.isIncluded).count))…"
+        let line = several && plans.count > 1 ? "Merging brackets… 1 of \(plans.count)"
+            : "Merging \(Self.framesText(plans[0].document.members.filter(\.isIncluded).count))…"
         let paste = pasteTask, write = merging.write, library = recipeLibrary
         frameMove = line
         paste?.cancel()
