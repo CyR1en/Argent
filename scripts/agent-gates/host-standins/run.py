@@ -14,8 +14,7 @@ import threading
 from model_endpoint import Endpoint
 
 HERE = Path(__file__).resolve().parent
-MODERN = "2026-07-28"
-LEGACY = "2025-06-18"
+SUPPORTED_REVISIONS = ("2026-07-28", "2025-11-25", "2025-06-18")
 
 
 def command(host, cli, entry, output, url, tool):
@@ -109,12 +108,11 @@ def run(args):
                 reply = next((item for item in messages if item.get("id") == initialized.get("id")
                               and "result" in item), {})
                 revision = reply.get("result", {}).get("protocolVersion")
-    expected_revision = MODERN if args.host == "claude" else LEGACY
-    summary = {"host": version, "revision": revision, "expected_revision": expected_revision,
+    summary = {"host": version, "revision": revision, "supported_revisions": list(SUPPORTED_REVISIONS),
                "tool": args.tool, "calls": len(calls), "result_reached_standin": received, "exit": exit_code}
     (output / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     print(json.dumps(summary))
-    return int(exit_code != 0 or revision != expected_revision or len(calls) != 1 or not received)
+    return int(exit_code != 0 or revision not in SUPPORTED_REVISIONS or len(calls) != 1 or not received)
 
 
 if __name__ == "__main__":

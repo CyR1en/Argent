@@ -182,27 +182,31 @@ extension RollModel {
 
     /// Edit > Undo Flag 3 Frames: every frame of the step back as it was, the selection left where it is.
     private func registerFlagsUndo(_ wasOn: Bool, for urls: [URL]) {
-        guard let undo = manualUndoManager, let folder = roll?.folder else { return }
-        undo.registerUndo(withTarget: self) { target in
-            MainActor.assumeIsolated {
-                guard target.roll?.folder == folder, let frames = target.roll?.frames.filter({ urls.contains($0.url) }) else { return }
-                target.setFlag(wasOn, for: frames)
+        guard let undo = manualUndoManager, undo.isUndoRegistrationEnabled, let folder = roll?.folder else { return }
+        withClosedManualUndoGroup {
+            undo.registerUndo(withTarget: self) { target in
+                MainActor.assumeIsolated {
+                    guard target.roll?.folder == folder, let frames = target.roll?.frames.filter({ urls.contains($0.url) }) else { return }
+                    target.setFlag(wasOn, for: frames)
+                }
             }
+            if !undo.isUndoing, !undo.isRedoing { undo.setActionName("\(wasOn ? "Unflag" : "Flag") \(Self.framesTitle(urls.count))") }
         }
-        if !undo.isUndoing, !undo.isRedoing { undo.setActionName("\(wasOn ? "Unflag" : "Flag") \(Self.framesTitle(urls.count))") }
     }
 
     /// Edit > Undo Flag or Undo Unflag, on the window's undo manager with the manual edits'
     /// (`manualUndoManager`), so ⌘Z goes back through both in the order they were made. Its actions
     /// name the roll's folder, and go with the manual edits' when a roll opens (`clearManualSession`).
     private func registerFlagUndo(_ wasOn: Bool, for frame: Frame) {
-        guard let undo = manualUndoManager, let folder = roll?.folder else { return }
+        guard let undo = manualUndoManager, undo.isUndoRegistrationEnabled, let folder = roll?.folder else { return }
         let url = frame.url
-        undo.registerUndo(withTarget: self) { target in
-            MainActor.assumeIsolated { target.restoreFlag(wasOn, url: url, folder: folder) }
+        withClosedManualUndoGroup {
+            undo.registerUndo(withTarget: self) { target in
+                MainActor.assumeIsolated { target.restoreFlag(wasOn, url: url, folder: folder) }
+            }
+            // Undo and Redo keep the name of the change they go back over.
+            if !undo.isUndoing, !undo.isRedoing { undo.setActionName(wasOn ? "Unflag" : "Flag") }
         }
-        // Undo and Redo keep the name of the change they go back over.
-        if !undo.isUndoing, !undo.isRedoing { undo.setActionName(wasOn ? "Unflag" : "Flag") }
     }
 
     /// Undo or Redo of a flag: saved as any flag change is, and on the sheet that frame selected where

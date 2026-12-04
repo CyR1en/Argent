@@ -229,10 +229,13 @@ struct AgentFlagsUndoTests {
 
         let before = try references(for: [frame, other], in: fixture)
         let selected = model.selected
+        let undoableBefore = AgentUndoHistory.undoableAgentEditIDs(in: model, state: fixture.state, stage: .two)
+        #expect(undoableBefore.count == 3)
         try AgentUndoHistory.undoAgentEdits(in: model, state: fixture.state, stage: .two)
         await model.flagSave?.value
         await model.manualSaveTasks[frame.url]?.value
-        #expect(fixture.manager.undoActionName == "Undo Agent Edits")
+        #expect(fixture.manager.undoActionName == "Reverting Agent Edits")
+        #expect(AgentUndoHistory.undoableAgentEditIDs(in: model, state: fixture.state, stage: .two).isEmpty)
         #expect(model.manualAdjustments(for: frame).exposureEV == 0)
         #expect(!model.isFlagged(frame) && !model.isFlagged(other))
         #expect(model.selected == selected && model.shownFrame?.id == frame.id)

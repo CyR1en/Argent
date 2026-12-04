@@ -590,6 +590,26 @@ final class AgentUndoHistory {
         return try plan(from: step, includeEarlier: true, in: model, state: state, opening: opening)
     }
 
+    static func undoableAgentEditIDs(in model: RollModel, state: AgentState,
+                                     stage: AgentStage = AgentCatalogue.activeStage) -> Set<UUID> {
+        guard stage >= .two, model.agentBusyReason == nil,
+              eligibleManager(in: model) != nil, let opening = state.openingID,
+              state.references.synchronize(with: model) == opening, let newest = top(in: model),
+              (try? plan(from: newest, includeEarlier: true, in: model, state: state, opening: opening)) != nil
+        else { return [] }
+        var before = AgentUndoValues(), ids: Set<UUID> = []
+        var cursor: Step? = newest
+        while let step = cursor {
+            let values = step.values.after
+            guard step.change.openingID == opening, sameSources(step), values.matches(model, with: before),
+                  values.look.map({ model.canChangeRollLook(for: $0.folder) }) != false else { break }
+            before = before.preferring(step.values.before)
+            ids.insert(step.change.id)
+            cursor = step.previous
+        }
+        return ids
+    }
+
     static func undoAgentEdits(in model: RollModel, state: AgentState,
                                stage: AgentStage = AgentCatalogue.activeStage) throws(AgentCode) {
         let plan = try agentEditsPlan(in: model, state: state, stage: stage)
@@ -604,7 +624,7 @@ final class AgentUndoHistory {
         }
         plan.before.write(to: model)
         let replay = PopoverStep(values: Plan(before: plan.after, after: plan.before), previous: previous)
-        registerNativeUndo(replay.values, title: "Undo Agent Edits", in: model)
+        registerNativeUndo(replay.values, title: "Reverting Agent Edits", in: model)
         manager.setActionUserInfoValue(replay, forKey: key)
         history(in: model).observePosition(in: model, state: state)
     }

@@ -469,6 +469,62 @@ struct AgentAdjustFramesTests {
         #expect(fixture.model.manualAdjustments(for: fixture.frame).exposureEV == 2)
         await RecipeWriter.shared.discardPending(for: [fixture.frame], library: fixture.model.recipeLibrary)
     }
+
+    @Test func nativeEditsWithGroupsByEventCloseTheirUndoGroupForAgentWrites() async throws {
+        let fixture = try await OpenFrameEditFixture.open()
+        defer { fixture.remove() }
+        #expect(fixture.manager.groupsByEvent && fixture.manager.groupingLevel == 0)
+
+        let manual = try ManualAdjustments(exposureEV: 0.25)
+        #expect(fixture.model.setManualAdjustments(manual, for: fixture.frame))
+        #expect(fixture.manager.groupsByEvent && fixture.manager.groupingLevel == 0)
+
+        fixture.model.resetManualAdjustments(for: fixture.frame)
+        #expect(fixture.manager.groupsByEvent && fixture.manager.groupingLevel == 0)
+
+        fixture.model.toggleFlag(fixture.frame)
+        #expect(fixture.manager.groupsByEvent && fixture.manager.groupingLevel == 0)
+
+        let result = try await fixture.adjust(light: ["exposure": .number(0.5)],
+                                              context: try fixture.context(deadline: .milliseconds(500)))
+        #expect(result.fields["outcome"] == .string("applied"))
+        #expect(fixture.model.manualAdjustments(for: fixture.frame).exposureEV == 0.5)
+        #expect(fixture.manager.groupsByEvent && fixture.manager.groupingLevel == 0)
+    }
+
+    @Test func adjustFramesPreparesAnAlreadyEditedOpenFrameWithoutOpeningInspector() async throws {
+        let fixture = try await OpenFrameEditFixture.open()
+        defer { fixture.remove() }
+        let first = try await fixture.adjust(light: ["exposure": .number(0.5)])
+        #expect(first.fields["outcome"] == .string("applied"))
+        let afterFirst = try AgentFrameReference(#require(first.fields["reference"]))
+
+        // Simulate reopening a roll with a saved edit while the Adjust inspector stays closed:
+        // FrameView's print triggers background preparation so `canAdjust` becomes true.
+        fixture.model.manualReadySources[fixture.frame.url] = nil
+        #expect(!fixture.model.canAdjust(fixture.frame))
+        fixture.showAutomatic()
+        let readyDeadline = ContinuousClock.now + .seconds(2)
+        while !fixture.model.canAdjust(fixture.frame), ContinuousClock.now < readyDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(fixture.model.canAdjust(fixture.frame))
+
+        // Even if `adjust_frames` arrives before background preparation finishes, `waitForOpenFrame`
+        // kicks off preparation instead of spinning until `timed_out`.
+        if SourceDigests.shared.known(fixture.frame.url) == nil {
+            try await Task.sleep(for: .milliseconds(2100))
+            _ = try SourceDigests.shared.digest(of: fixture.frame.url)
+        }
+        fixture.model.manualReadySources[fixture.frame.url] = nil
+        #expect(!fixture.model.canAdjust(fixture.frame))
+
+        let second = try await fixture.adjust(reference: afterFirst, light: ["exposure": .number(0.75)],
+                                              context: try fixture.context(deadline: .seconds(2)))
+        #expect(second.fields["outcome"] == .string("applied"))
+        #expect(fixture.model.manualAdjustments(for: fixture.frame).exposureEV == 0.75)
+        #expect(fixture.model.canAdjust(fixture.frame))
+    }
 }
 
 @MainActor
