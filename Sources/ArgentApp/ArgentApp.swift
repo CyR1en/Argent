@@ -226,6 +226,9 @@ struct MenuState: Equatable {
     }
     /// Argent > Check for Updates…: Sparkle updater started and is idle enough to check now.
     var canCheckForUpdates = false
+    /// Frame > Merge Selected Frames…, Edit Merge… and Separate Frames, Roll > Merge Brackets…, and Show RAW Files in Finder
+    /// for a merged frame (RollModel+Merge): what each can do now, and why not, for its help tag.
+    var merge = MergeFacts()
     /// The commands for the roll, its frames and the selection act: on the roll's page, with no dialog over it.
     var actsOnRoll: Bool { page == .roll && !isSheetShown }
     var canSetRollLabBalance: Bool { actsOnRoll && !rollUsesOnlyMonochrome }

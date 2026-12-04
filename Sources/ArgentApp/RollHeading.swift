@@ -22,6 +22,8 @@ import SwiftUI
         let balancing = model.isBalancing && !model.isDeveloping ? ["Balancing roll…"] : []
         if model.isFrameOpen, let frame = model.selectedFrame {
             var parts = [model.shownPosition(of: frame)]
+            // A merged frame counts the frames it holds (docs/bracket-merge-plan.md, 4.3).
+            if let merge = frame.merge { parts.append(RollModel.framesText(merge.members.count)) }
             if model.isNeutralShown {
                 parts.append("Neutral raw")
             } else if let stock = model.stockName(for: frame) {
@@ -43,21 +45,23 @@ import SwiftUI
     /// "1/250 s", "ƒ/4", "ISO 100", as far as the Exif gives them.
     static func exposure(_ frame: Frame) -> [String] {
         var parts: [String] = []
-        if let seconds = frame.info.exposureTime, seconds.isFinite, seconds > 0 {
-            if seconds >= 1 {
-                let whole = seconds.rounded()
-                parts.append(abs(seconds - whole) < 0.05 ? "\(Int(whole)) s" : String(format: "%.1f s", seconds))
-            } else {
-                let reciprocal = 1 / seconds
-                parts.append(abs(reciprocal - reciprocal.rounded()) < 0.05 * reciprocal
-                             ? "1/\(Int(reciprocal.rounded())) s" : String(format: "%.1f s", seconds))
-            }
-        }
+        if let shutter = frame.info.exposureTime.flatMap(shutter) { parts.append(shutter) }
         if let f = frame.info.fNumber, f > 0 {
             parts.append(f.rounded() == f ? "ƒ/\(Int(f))" : String(format: "ƒ/%.1f", f))
         }
         if let iso = frame.info.iso { parts.append("ISO \(iso)") }
         return parts
+    }
+
+    /// "1/250 s", "2 s", "0.4 s"; `nil` for a time the Exif cannot have meant, such as 0 from a zero rational.
+    static func shutter(_ seconds: Double) -> String? {
+        guard seconds.isFinite, seconds > 0 else { return nil }
+        if seconds >= 1 {
+            let whole = seconds.rounded()
+            return abs(seconds - whole) < 0.05 ? "\(Int(whole)) s" : String(format: "%.1f s", seconds)
+        }
+        let reciprocal = 1 / seconds
+        return abs(reciprocal - reciprocal.rounded()) < 0.05 * reciprocal ? "1/\(Int(reciprocal.rounded())) s" : String(format: "%.1f s", seconds)
     }
 
     /// The day the roll was shot, or the days from its first frame to its last. Capture times

@@ -91,7 +91,7 @@ extension RollModel {
         return rollAllowsChangingFrames
     }
 
-    private var importHoldsFrames: Bool {
+    var importHoldsFrames: Bool {
         switch importSession {
         case .scanning, .reviewing: true
         default: importLookupFrameCount != nil || isRecordingImport
