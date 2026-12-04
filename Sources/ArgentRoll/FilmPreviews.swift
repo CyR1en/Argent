@@ -2147,12 +2147,19 @@ extension FilmPreviews {
             let evidence: SceneColorRegistration.Evidence?
         }
 
+        struct RepeatCheck: Encodable, Sendable {
+            let index: Int
+            let target: String
+            let check: SceneRepeat.Check
+        }
+
         struct Group: Encodable, Sendable {
             let reference: String
             let members: [String]
             var commonCast: SIMD3<Float>?
             var localPaperStops: [String: SIMD3<Float>] = [:]
             var trials: [Trial] = []
+            var repeatChecks: [RepeatCheck]?
             var commonPrints: [String: CommonRecipeEvidence]?
             var materialPrints: [String: MaterialResidual.Audit]?
             var status: String
@@ -2164,6 +2171,19 @@ extension FilmPreviews {
             var frameProbes: [String: SceneColorPrint.FrameProbe] = [:]
             var pairProbes: [String: SceneColorPrint.PairProbe] = [:]
             var status: String
+        }
+    }
+
+    func cacheSceneEvidence(first: Frame, sourceA: SourceStamp, second: Frame, sourceB: SourceStamp,
+                            materialMode: Bool, evidence: SceneColorRegistration.Evidence,
+                            repeatCheck: SceneRepeat.Check? = nil, windowCheck: SceneRepeat.Check? = nil) {
+        let base = "\(sourceA):\(sourceB):\(decoderChoices.choice(for: first.url)):\(decoderChoices.choice(for: second.url))"
+        sceneColorEvidence.setObject(KeptSceneLink(evidence), forKey: "\(base):\(materialMode)" as NSString)
+        if let repeatCheck {
+            sceneRepeatEvidence.setObject(KeptSceneRepeat(repeatCheck), forKey: base as NSString)
+        }
+        if let windowCheck {
+            sceneRepeatEvidence.setObject(KeptSceneRepeat(windowCheck), forKey: "\(base):window" as NSString)
         }
     }
 
@@ -2236,28 +2256,105 @@ extension FilmPreviews {
             return evidence
         }
 
+        func repeatCheck(_ a: Int, _ b: Int, evidence: SceneColorRegistration.Evidence,
+                         window: Bool = false) async -> SceneRepeat.Check? {
+            let first = frames[a], second = frames[b]
+            guard let sa = sources[first.url], let sb = sources[second.url],
+                  SourceStamp.of(first.url) == sa, SourceStamp.of(second.url) == sb,
+                  let evA = first.info.sceneEV100, let evB = second.info.sceneEV100 else { return nil }
+            let camera = Float(evA - evB)
+            let base = cacheKey(a, b, sa, sb)
+            let key = (window ? "\(base):window" : base as String) as NSString
+            if let cached = sceneRepeatEvidence.object(forKey: key) {
+                audit.cachedRepeats += 1
+                return cached.check
+            }
+            guard let one = await load(a, source: sa), let two = await load(b, source: sb) else { return nil }
+            let began = ContinuousClock.now
+            let check = await QueuedWork.runStoppable(on: renderQueue, priority: .high) { stopped in
+                guard !stopped() else { return nil as SceneRepeat.Check? }
+                return window
+                    ? SceneRepeat.verifyWindow(one.raster, headsA: one.heads, two.raster, headsB: two.heads,
+                                               registration: evidence, cameraShift: camera)
+                    : SceneRepeat.verify(one.raster, headsA: one.heads, two.raster, headsB: two.heads,
+                                         registration: evidence, cameraShift: camera)
+            } ?? nil
+            audit.registrationSeconds += Self.elapsed(since: began)
+            if let check, !Task.isCancelled, isCurrentDecode(generation) {
+                sceneRepeatEvidence.setObject(KeptSceneRepeat(check), forKey: key)
+            }
+            return check
+        }
+
+        func verifyWindowPair(_ a: Int, _ b: Int, evidence: SceneColorRegistration.Evidence)
+            async -> (decision: SceneRepeat.WindowDecision, check: SceneRepeat.Check?) {
+            guard materialMode else {
+                let ok = evidence.verifiesScene
+                return (.init(authorized: ok, match: nil, veto: nil,
+                              status: ok ? "verified" : "registration-abstained"), nil)
+            }
+            guard evidence.authorizesMaterialPrint else {
+                return (SceneRepeat.windowDecision(evidence: evidence, check: nil), nil)
+            }
+            let check = await repeatCheck(a, b, evidence: evidence, window: true)
+            let intent = SceneRepeat.hasCaptureIntent(frames[a], frames[b])
+            return (SceneRepeat.windowDecision(evidence: evidence, check: check, captureIntent: intent), check)
+        }
+
         for window in windows {
             guard !Task.isCancelled, isCurrentDecode(generation) else { break }
             let left = window.boundary, right = left + 1
             previews = previews.filter { $0.key >= left - 1 }
             guard !used.contains(left), !used.contains(right) else { continue }
-            let paired = await link(left, right)
-            guard let boundary = paired, canSharePrint(boundary) else {
+            guard let boundary = await link(left, right) else {
                 audit.groups.append(.init(reference: frames[left].name, members: [frames[left].name, frames[right].name],
-                                          status: paired?.verifiesScene == true ? "insufficient-setting" : "registration-abstained"))
+                                          status: "registration-abstained"))
+                continue
+            }
+            let boundaryGate = await verifyWindowPair(left, right, evidence: boundary)
+            guard boundaryGate.decision.authorized else {
+                var group = SceneColorAudit.Group(reference: frames[left].name,
+                                                  members: [frames[left].name, frames[right].name],
+                                                  status: boundaryGate.decision.status)
+                if let check = boundaryGate.check {
+                    group.repeatChecks = [.init(index: right, target: frames[right].name, check: check)]
+                }
+                audit.groups.append(group)
+                if materialMode, let match = boundaryGate.decision.match, let veto = boundaryGate.decision.veto {
+                    repeatMembers.formUnion([left, right])
+                    audit.sceneRepeats.append(.init(reference: frames[left].url.lastPathComponent,
+                                                    target: frames[right].url.lastPathComponent,
+                                                    match: match, color: veto))
+                }
                 continue
             }
             var members = [left, right]
             var contextEdges: (left: SceneColorRegistration.Evidence, right: SceneColorRegistration.Evidence)?
+            var pairChecks: [(Int, SceneRepeat.Check)] = boundaryGate.check.map { [(right, $0)] } ?? []
+            var pairMatches: [Int: SceneRepeatReceipt.Match] = boundaryGate.decision.match.map { [right: $0] } ?? [:]
             if let context = window.earlierContext, !used.contains(context),
-               let sameSide = await link(context, left), canSharePrint(sameSide),
-               let direct = await link(context, right), canSharePrint(direct) {
-                members.insert(context, at: 0)
-                contextEdges = (sameSide, direct)
+               let sameSide = await link(context, left) {
+                let leftGate = await verifyWindowPair(context, left, evidence: sameSide)
+                if leftGate.decision.authorized, let direct = await link(context, right) {
+                    let rightGate = await verifyWindowPair(context, right, evidence: direct)
+                    if rightGate.decision.authorized {
+                        members.insert(context, at: 0)
+                        contextEdges = (sameSide, direct)
+                        pairChecks = [(left, leftGate.check), (right, rightGate.check)].compactMap { index, check in
+                            check.map { (index, $0) }
+                        }
+                        pairMatches = [:]
+                        if let match = leftGate.decision.match { pairMatches[left] = match }
+                        if let match = rightGate.decision.match { pairMatches[right] = match }
+                    }
+                }
             }
             let reference = members[0]
             var group = SceneColorAudit.Group(reference: frames[reference].name, members: members.map { frames[$0].name },
                                                status: "print-abstained")
+            if !pairChecks.isEmpty {
+                group.repeatChecks = pairChecks.map { .init(index: $0.0, target: frames[$0.0].name, check: $0.1) }
+            }
             let began = ContinuousClock.now
             if input.controls.labBalance.usesCommonPrint {
                 let pairs = contextEdges.map { [(left, $0.left), (right, $0.right)] } ?? [(right, boundary)]
@@ -2320,7 +2417,7 @@ extension FilmPreviews {
                             ?? .insufficientPrintEvidence
                         audit.sceneRepeats.append(.init(reference: frames[reference].url.lastPathComponent,
                                                         target: frames[index].url.lastPathComponent,
-                                                        match: .registeredSurfaces, color: color))
+                                                        match: pairMatches[index] ?? .registeredSurfaces, color: color))
                     }
                 }
             } else {
@@ -2369,29 +2466,14 @@ extension FilmPreviews {
                       SourceStamp.of(first.url) == sa, SourceStamp.of(second.url) == sb,
                       let evA = first.info.sceneEV100, let evB = second.info.sceneEV100,
                       let evidence = await link(a, b) else { continue }
-                let camera = Float(evA - evB), key = cacheKey(a, b, sa, sb)
-                if let cached = sceneRepeatEvidence.object(forKey: key) {
-                    audit.cachedRepeats += 1
-                    check = cached.check
-                } else if let one = await load(a, source: sa), let two = await load(b, source: sb) {
-                    let began = ContinuousClock.now
-                    check = await QueuedWork.runStoppable(on: renderQueue, priority: .high) { stopped in
-                        guard !stopped() else { return nil as SceneRepeat.Check? }
-                        return SceneRepeat.verify(one.raster, headsA: one.heads, two.raster, headsB: two.heads,
-                                                  registration: evidence, cameraShift: camera)
-                    } ?? nil
-                    audit.registrationSeconds += Self.elapsed(since: began)
-                    if let check, !Task.isCancelled, isCurrentDecode(generation) {
-                        sceneRepeatEvidence.setObject(KeptSceneRepeat(check), forKey: key)
-                    }
-                }
+                let camera = Float(evA - evB)
+                check = await repeatCheck(a, b, evidence: evidence)
                 guard let check else { continue }
                 outcome = check.reason
                 guard let match = check.match else { continue }
                 let beginPrint = ContinuousClock.now
                 let color: SceneRepeatReceipt.Color
-                if proposal.captureIntent || first.info.flashFired == true || second.info.flashFired == true
-                    || (first.info.exposureBias == nil) != (second.info.exposureBias == nil) {
+                if SceneRepeat.hasCaptureIntent(first, second, boundary: proposal.captureIntent) {
                     color = .captureIntent
                 } else if let veto = check.colorVeto {
                     color = veto

@@ -1,5 +1,6 @@
 import ArgentCore
 import Foundation
+import simd
 import Testing
 @testable import ArgentRoll
 
@@ -144,6 +145,324 @@ import Testing
         evidence.setting = .init(anchors: 8, inliers: 7, comparableTiles: 16, matchingTiles: 12, span: 0.44, cells: 8)
         let stable = SceneRepeat.verify(image, headsA: heads, image, headsB: heads, registration: evidence, cameraShift: 0)
         #expect(stable.match == .registeredSurfaces && !stable.reframed)
+    }
+
+    @Test func portraitHistogramWindowVetoesTurnedHeadAndFaceLightShifts() {
+        let width = 160, height = 120
+        let center = SIMD2<Float>(80, 60), size = SIMD2<Float>(48, 56)
+        let cameraShift: Float = 0.75
+        let mask = SceneColorRaster.PersonMask(width: width, height: height, values: (0..<(width * height)).map { i in
+            let x = Float(i % width), y = Float(i / width)
+            return abs(x - center.x) <= 32 && abs(y - center.y) <= 38 ? 255 : 0
+        })
+        func texture(_ x: Float, _ y: Float) -> Float {
+            -2.5 + 0.22 * sin(0.45 * x + 0.27 * y) + 0.18 * cos(0.39 * y - 0.31 * x)
+        }
+        func portraitRaster(stops: (Float, Float) -> Float = { _, _ in 0 },
+                            tint: (Float, Float) -> SIMD3<Float> = { _, _ in SIMD3(repeating: 1) },
+                            invertTexture: Bool = false) -> SceneColorRaster {
+            var pixels: [Float16] = []
+            pixels.reserveCapacity(width * height * 4)
+            for y in 0..<height {
+                for x in 0..<width {
+                    let fx = Float(x), fy = Float(y)
+                    let pattern = invertTexture ? -5 - texture(fy, fx) : texture(fx, fy)
+                    let base = exp2(pattern + stops(fx, fy))
+                    let rgb = SIMD3<Float>(repeating: base) * tint(fx, fy)
+                    pixels += [Float16(rgb.x), Float16(rgb.y), Float16(rgb.z), 1]
+                }
+            }
+            return SceneColorRaster(width: width, height: height, pixels: pixels, person: mask)
+        }
+        func head(yaw: Float? = 0, pitch: Float? = 0) -> SceneRepeat.Head {
+            SceneRepeat.Head(center: center, size: size, roll: 0, yaw: yaw, pitch: pitch)
+        }
+        let personOffsets: [SIMD2<Float>] = [
+            SIMD2(-14, -18), SIMD2(14, -18), SIMD2(-14, 0), SIMD2(14, 0), SIMD2(-14, 18), SIMD2(14, 18),
+        ]
+        let personSurfaces = personOffsets.enumerated().map { index, offset in
+            let p = center + offset
+            let cell = 10 + index
+            return SceneColorRegistration.Surface(a: p, b: p, cellA: cell, cellB: cell, layer: .person,
+                correlation: 0.96, rgbA: SIMD3(repeating: 0.18), rgbB: SIMD3(repeating: 0.30),
+                chromaA: SIMD2(14, 10), chromaB: SIMD2(14, 10), exposure: cameraShift)
+        }
+        let bgSurfaces = (0..<12).map { index in
+            let p = SIMD2(Float(12 + 12 * (index % 4)), Float(10 + 36 * (index / 4)))
+            return SceneColorRegistration.Surface(a: p, b: p, cellA: index, cellB: index, layer: .background,
+                correlation: 0.96, rgbA: SIMD3(repeating: 0.18), rgbB: SIMD3(repeating: 0.30),
+                chromaA: SIMD2(-10, -6), chromaB: SIMD2(-10, -6), exposure: cameraShift)
+        }
+        var evidence = SceneColorRegistration.assess(personSurfaces + bgSurfaces, mutual: 28, geometric: 20,
+                                                     exposure: cameraShift, personPresent: true, maskKnown: true)
+        evidence.setting = .init(anchors: 8, inliers: 7, comparableTiles: 16, matchingTiles: 12, span: 0.44, cells: 8)
+        #expect(evidence.authorizesMaterialPrint)
+
+        let a = portraitRaster()
+        let bSame = portraitRaster(stops: { _, _ in cameraShift })
+        let steady = SceneRepeat.verifyWindow(a, headsA: [head()], bSame, headsB: [head()],
+                                              registration: evidence, cameraShift: cameraShift)
+        #expect(steady.match == .portraitOverlap && !steady.reframed && steady.colorVeto == nil)
+        let allowed = SceneRepeat.windowDecision(evidence: evidence, check: steady)
+        #expect(allowed.authorized && allowed.match == .portraitOverlap && allowed.veto == nil)
+
+        for turned in [head(yaw: 0.35), head(pitch: 0.30), head(yaw: nil)] {
+            let check = SceneRepeat.verifyWindow(a, headsA: [head()], bSame, headsB: [turned],
+                                                 registration: evidence, cameraShift: cameraShift)
+            #expect(check.match == .portraitOverlap && check.colorVeto == .changedPose)
+            let decision = SceneRepeat.windowDecision(evidence: evidence, check: check)
+            #expect(!decision.authorized && decision.match == .portraitOverlap && decision.veto == .changedPose)
+            #expect(decision.status == SceneRepeatReceipt.Color.changedPose.rawValue)
+        }
+
+        let bUncorrelatedFace = portraitRaster(stops: { _, _ in cameraShift }, invertTexture: true)
+        let turnedUncorrelated = SceneRepeat.verifyWindow(a, headsA: [head()], bUncorrelatedFace, headsB: [head(yaw: 0.85)],
+                                                          registration: evidence, cameraShift: cameraShift)
+        #expect(turnedUncorrelated.match == .portraitOverlap && turnedUncorrelated.colorVeto == .changedPose)
+        let unconfirmed = SceneRepeat.verifyWindow(a, headsA: [head()], bUncorrelatedFace, headsB: [head()],
+                                                   registration: evidence, cameraShift: cameraShift)
+        #expect(unconfirmed.match == nil && unconfirmed.reason == "unconfirmed-portrait-overlap")
+        let unconfirmedDecision = SceneRepeat.windowDecision(evidence: evidence, check: unconfirmed)
+        #expect(!unconfirmedDecision.authorized && unconfirmedDecision.match == nil && unconfirmedDecision.veto == nil)
+        #expect(unconfirmedDecision.status == "unconfirmed-portrait-overlap")
+
+        let bBrightFace = portraitRaster(stops: { _, _ in cameraShift + 0.45 })
+        let brightFaceCheck = SceneRepeat.verifyWindow(a, headsA: [head()], bBrightFace, headsB: [head()],
+                                                       registration: evidence, cameraShift: cameraShift)
+        #expect(brightFaceCheck.match == .portraitOverlap && brightFaceCheck.colorVeto == .changedLocalLight)
+        let brightFaceDecision = SceneRepeat.windowDecision(evidence: evidence, check: brightFaceCheck)
+        #expect(!brightFaceDecision.authorized && brightFaceDecision.match == .portraitOverlap
+                && brightFaceDecision.veto == .changedLocalLight)
+
+        let bSplitFace = portraitRaster(stops: { x, _ in cameraShift + (x < center.x ? 0.22 : -0.22) })
+        let splitFaceCheck = SceneRepeat.verifyWindow(a, headsA: [head()], bSplitFace, headsB: [head()],
+                                                      registration: evidence, cameraShift: cameraShift)
+        #expect(splitFaceCheck.match == .portraitOverlap && splitFaceCheck.colorVeto == .changedLocalLight)
+        #expect(!SceneRepeat.windowDecision(evidence: evidence, check: splitFaceCheck).authorized)
+
+        let rawTint = SIMD3<Float>(1.25, 0.96, 0.72)
+        let isoLumaTint = rawTint / simd_dot(rawTint, Rec2020.luma)
+        let bWarmFace = portraitRaster(stops: { _, _ in cameraShift }, tint: { _, _ in isoLumaTint })
+        let warmFaceCheck = SceneRepeat.verifyWindow(a, headsA: [head()], bWarmFace, headsB: [head()],
+                                                     registration: evidence, cameraShift: cameraShift)
+        #expect(warmFaceCheck.match == .portraitOverlap && warmFaceCheck.colorVeto == .changedLocalLight)
+        #expect(warmFaceCheck.faceLightResiduals.allSatisfy { abs($0) <= 0.05 })
+        #expect(warmFaceCheck.faceChromaShifts.contains { $0 > 5 })
+        #expect(!SceneRepeat.windowDecision(evidence: evidence, check: warmFaceCheck).authorized)
+
+        let bTwoShadowTiles = portraitRaster(stops: { _, y in y > center.y + 6 ? -4.5 : cameraShift })
+        let shadowTilesCheck = SceneRepeat.verifyWindow(a, headsA: [head()], bTwoShadowTiles, headsB: [head()],
+                                                        registration: evidence, cameraShift: cameraShift)
+        #expect(shadowTilesCheck.match == .portraitOverlap && shadowTilesCheck.faceLightResiduals.count == 4
+                && shadowTilesCheck.colorVeto == nil)
+        #expect(SceneRepeat.windowDecision(evidence: evidence, check: shadowTilesCheck).authorized)
+
+        let bClippedFace = portraitRaster(stops: { _, _ in 3.8 })
+        let clippedCheck = SceneRepeat.verifyWindow(a, headsA: [head()], bClippedFace, headsB: [head()],
+                                                    registration: evidence, cameraShift: cameraShift)
+        #expect(clippedCheck.match == .portraitOverlap && clippedCheck.colorVeto == .insufficientLocalLight)
+        let clippedDecision = SceneRepeat.windowDecision(evidence: evidence, check: clippedCheck)
+        #expect(!clippedDecision.authorized && clippedDecision.veto == .insufficientLocalLight)
+
+        let noHeads = SceneRepeat.verifyWindow(a, headsA: nil, bSame, headsB: [head()],
+                                               registration: evidence, cameraShift: cameraShift)
+        #expect(noHeads.match == nil && noHeads.reason == "face-detection-unavailable")
+        let noHeadsDecision = SceneRepeat.windowDecision(evidence: evidence, check: noHeads)
+        #expect(!noHeadsDecision.authorized && noHeadsDecision.match == nil && noHeadsDecision.veto == nil)
+    }
+
+    @Test func histogramWindowKeepsAssessThresholdsWhileEnforcingCaptureIntent() {
+        let image = SceneColorRaster(width: 160, height: 120, pixels: Array(repeating: 0.2, count: 160 * 120 * 4))
+        let verifiedSetting = SceneColorRegistration.Setting(anchors: 8, inliers: 7, comparableTiles: 16,
+                                                             matchingTiles: 12, span: 0.44, cells: 8)
+        func evidence(regionalShift: Float = 0, chromaShift: Float = 0, setting: SceneColorRegistration.Setting? = verifiedSetting)
+            -> SceneColorRegistration.Evidence {
+            let surfaces = (0..<16).map { index in
+                let point = SIMD2(Float(20 + 32 * (index % 4)), Float(20 + 24 * (index / 4)))
+                let chroma = SIMD2<Float>(index < 8 ? -12 : 12, 2)
+                let exposure: Float = index < 4 ? regionalShift : 0
+                return SceneColorRegistration.Surface(a: point, b: point, cellA: index, cellB: index, layer: .background,
+                    correlation: 0.97, rgbA: SIMD3(repeating: 0.2), rgbB: SIMD3(repeating: 0.2),
+                    chromaA: chroma, chromaB: chroma + SIMD2(chromaShift, 0), exposure: exposure)
+            }
+            var result = SceneColorRegistration.assess(surfaces, mutual: 23, geometric: 18, exposure: 0,
+                                                       personPresent: false, maskKnown: true)
+            result.setting = setting
+            return result
+        }
+
+        let steadyEvidence = evidence()
+        #expect(steadyEvidence.authorizesMaterialPrint)
+        let steadyCheck = SceneRepeat.verifyWindow(image, headsA: [], image, headsB: [], registration: steadyEvidence, cameraShift: 0)
+        #expect(steadyCheck.match == .registeredSurfaces && !steadyCheck.reframed && steadyCheck.colorVeto == nil)
+        let steadyDecision = SceneRepeat.windowDecision(evidence: steadyEvidence, check: steadyCheck)
+        #expect(steadyDecision.authorized && steadyDecision.match == .registeredSurfaces && steadyDecision.veto == nil)
+
+        let regionalEvidence = evidence(regionalShift: 0.45)
+        #expect(regionalEvidence.authorizesMaterialPrint)
+        let repeatRegional = SceneRepeat.verify(image, headsA: [], image, headsB: [], registration: regionalEvidence, cameraShift: 0)
+        #expect(repeatRegional.colorVeto == .changedLocalLight)
+        let windowRegional = SceneRepeat.verifyWindow(image, headsA: [], image, headsB: [], registration: regionalEvidence, cameraShift: 0)
+        #expect(windowRegional.colorVeto == nil)
+        #expect(SceneRepeat.windowDecision(evidence: regionalEvidence, check: windowRegional).authorized)
+
+        let noSetting = evidence(setting: nil)
+        let noSettingDecision = SceneRepeat.windowDecision(evidence: noSetting, check: nil)
+        #expect(!noSettingDecision.authorized && noSettingDecision.match == nil && noSettingDecision.veto == nil
+                && noSettingDecision.status == "insufficient-setting")
+
+        let flashA = Frame(id: 0, url: URL(fileURLWithPath: "/scene-color/f0.ARW"),
+                           info: ARWFrameInfo(flashFired: true, exposureBias: 0))
+        let flashB = Frame(id: 1, url: URL(fileURLWithPath: "/scene-color/f1.ARW"),
+                           info: ARWFrameInfo(flashFired: true, exposureBias: 0))
+        let biasA = Frame(id: 2, url: URL(fileURLWithPath: "/scene-color/b0.ARW"),
+                          info: ARWFrameInfo(flashFired: false, exposureBias: 0))
+        let biasB = Frame(id: 3, url: URL(fileURLWithPath: "/scene-color/b1.ARW"),
+                          info: ARWFrameInfo(flashFired: false, exposureBias: nil))
+        let cleanB = Frame(id: 4, url: URL(fileURLWithPath: "/scene-color/c1.ARW"),
+                           info: ARWFrameInfo(flashFired: false, exposureBias: 0))
+        #expect(SceneRepeat.hasCaptureIntent(flashA, flashB))
+        #expect(SceneRepeat.hasCaptureIntent(biasA, biasB))
+        #expect(!SceneRepeat.hasCaptureIntent(biasA, cleanB))
+        let intentDecision = SceneRepeat.windowDecision(evidence: steadyEvidence, check: steadyCheck, captureIntent: true)
+        #expect(!intentDecision.authorized && intentDecision.match == .registeredSurfaces
+                && intentDecision.veto == .captureIntent)
+    }
+
+    @Test func unattendedMaterialPrintAlignsHistogramWindowVetoesAndEarlierContext() async throws {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("argent-scene-color-window-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        let urls = (0..<3).map { folder.appendingPathComponent("\($0).ARW") }
+        for (i, url) in urls.enumerated() { try Data([UInt8(i)]).write(to: url) }
+        let sources = Dictionary(uniqueKeysWithValues: try urls.map { ($0, try #require(SourceStamp.of($0))) })
+
+        let frames = [
+            Frame(id: 0, url: urls[0], info: ARWFrameInfo(captureDate: Date(timeIntervalSince1970: 0),
+                exposureTime: 1 / 250, fNumber: 2.8, iso: 400, flashFired: false, exposureBias: 0)),
+            Frame(id: 1, url: urls[1], info: ARWFrameInfo(captureDate: Date(timeIntervalSince1970: 2),
+                exposureTime: 1 / 250, fNumber: 2.8, iso: 400, flashFired: false, exposureBias: 0)),
+            Frame(id: 2, url: urls[2], info: ARWFrameInfo(captureDate: Date(timeIntervalSince1970: 4),
+                exposureTime: 1 / 125, fNumber: 2.8, iso: 400, flashFired: false, exposureBias: 0)),
+        ]
+        var analyses: [URL: ExposureAnalysis] = [:]
+        for (i, frame) in frames.enumerated() {
+            var analysis = ExposureAnalysis(meanStops: i == 2 ? 0.5 : 0, validWeight: 1,
+                                            grayEstimate: i == 2 ? [0.02, 0.0, -0.02] : [0.18, 0.02, -0.20])
+            analysis.histogram = (0..<ExposureAnalysis.histogramBins).map { $0 == (i == 2 ? 12 : 9) ? 1 : 0 }
+            analyses[frame.url] = analysis
+        }
+        let descriptors = Dictionary(uniqueKeysWithValues: frames.map {
+            ($0.url, SequenceScenes.descriptor(stops: SequenceScenes.texture(16)))
+        })
+        let stock = Self.stock
+        var input = SequenceAims.Input(frames: frames, analyses: analyses, descriptors: descriptors, stock: stock,
+                                       controls: RollControls(labBalance: .autoMaterialPrint))
+        let aims = SequenceAims.resolve(input, method: .detail).aims
+        #expect(SceneColor.windows(input, aims: aims).count == 1)
+        #expect(SceneColor.windows(input, aims: aims).first?.earlierContext == 0)
+
+        func verifiedEvidence(exposure: Float) -> SceneColorRegistration.Evidence {
+            let surfaces = (0..<16).map { index in
+                let point = SIMD2(Float(20 + 32 * (index % 4)), Float(20 + 24 * (index / 4)))
+                let chroma = SIMD2<Float>(index < 8 ? -12 : 12, 2)
+                return SceneColorRegistration.Surface(a: point, b: point, cellA: index, cellB: index, layer: .background,
+                    correlation: 0.97, rgbA: SIMD3(repeating: 0.2), rgbB: SIMD3(repeating: 0.3),
+                    chromaA: chroma, chromaB: chroma, exposure: exposure)
+            }
+            var result = SceneColorRegistration.assess(surfaces, mutual: 24, geometric: 18, exposure: exposure,
+                                                       personPresent: false, maskKnown: true)
+            result.setting = .init(anchors: 8, inliers: 7, comparableTiles: 16, matchingTiles: 12, span: 0.44, cells: 8)
+            return result
+        }
+        let sameEv = verifiedEvidence(exposure: 0)
+        let steppedEv = verifiedEvidence(exposure: 1)
+
+        let filmsVeto = try FilmPreviews(stocks: [stock])
+        let turnedCheck = SceneRepeat.Check(match: .portraitOverlap, colorVeto: .changedPose, reason: "verified-same-scene")
+        filmsVeto.cacheSceneEvidence(first: frames[1], sourceA: sources[urls[1]]!, second: frames[2], sourceB: sources[urls[2]]!,
+                                     materialMode: true, evidence: steppedEv, windowCheck: turnedCheck)
+        let vetoed = await filmsVeto.unattendedSceneColor(input, aims: aims, stockDigest: stock.digest, sources: sources)
+        #expect(vetoed.aims == aims)
+        #expect(vetoed.audit.groups.first?.status == SceneRepeatReceipt.Color.changedPose.rawValue)
+        #expect(vetoed.audit.groups.first?.repeatChecks?.first?.index == 2)
+        #expect(vetoed.audit.groups.first?.repeatChecks?.first?.target == frames[2].name)
+        #expect(vetoed.audit.groups.first?.repeatChecks?.first?.check.colorVeto == .changedPose)
+        let boundaryReceipts = vetoed.audit.sceneRepeats.filter { $0.reference == "1.ARW" && $0.target == "2.ARW" }
+        #expect(boundaryReceipts == [SceneRepeatReceipt(reference: "1.ARW", target: "2.ARW",
+                                                        match: .portraitOverlap, color: .changedPose)])
+        #expect(vetoed.audit.repeatProbes.filter { $0.a == frames[1].name && $0.b == frames[2].name }
+            .allSatisfy { $0.outcome == "resolved-by-legacy-window" })
+
+        let filmsLight = try FilmPreviews(stocks: [stock])
+        let lightCheck = SceneRepeat.Check(match: .portraitOverlap, colorVeto: .changedLocalLight, reason: "verified-same-scene")
+        filmsLight.cacheSceneEvidence(first: frames[1], sourceA: sources[urls[1]]!, second: frames[2], sourceB: sources[urls[2]]!,
+                                      materialMode: true, evidence: steppedEv, windowCheck: lightCheck)
+        let lightVetoed = await filmsLight.unattendedSceneColor(input, aims: aims, stockDigest: stock.digest, sources: sources)
+        #expect(lightVetoed.aims == aims)
+        #expect(lightVetoed.audit.groups.first?.status == SceneRepeatReceipt.Color.changedLocalLight.rawValue)
+        #expect(lightVetoed.audit.sceneRepeats.contains(
+            SceneRepeatReceipt(reference: "1.ARW", target: "2.ARW", match: .portraitOverlap, color: .changedLocalLight)))
+
+        let filmsFallback = try FilmPreviews(stocks: [stock])
+        let cleanPortrait = SceneRepeat.Check(match: .portraitOverlap, colorVeto: nil, reason: "verified-same-scene", reframed: false)
+        filmsFallback.cacheSceneEvidence(first: frames[1], sourceA: sources[urls[1]]!, second: frames[2], sourceB: sources[urls[2]]!,
+                                         materialMode: true, evidence: steppedEv, windowCheck: cleanPortrait)
+        filmsFallback.cacheSceneEvidence(first: frames[0], sourceA: sources[urls[0]]!, second: frames[1], sourceB: sources[urls[1]]!,
+                                         materialMode: true, evidence: sameEv, windowCheck: cleanPortrait)
+        filmsFallback.cacheSceneEvidence(first: frames[0], sourceA: sources[urls[0]]!, second: frames[2], sourceB: sources[urls[2]]!,
+                                         materialMode: true, evidence: steppedEv, windowCheck: turnedCheck)
+        let fallback = await filmsFallback.unattendedSceneColor(input, aims: aims, stockDigest: stock.digest, sources: sources)
+        #expect(fallback.aims[urls[1]]?.commonPrint == nil)
+        #expect(fallback.aims[urls[2]]?.commonPrint?.anchor == "1.ARW")
+        #expect(fallback.aims[urls[2]]?.commonPrint?.inputStops == -1)
+        #expect(fallback.audit.groups.first?.reference == frames[1].name)
+        #expect(fallback.audit.groups.first?.members == [frames[1].name, frames[2].name])
+        #expect(fallback.audit.sceneRepeats.contains(
+            SceneRepeatReceipt(reference: "1.ARW", target: "2.ARW", match: .portraitOverlap, color: .commonPrint)))
+
+        input.controls.labBalance = .autoCommonPrint
+        let filmsCommon = try FilmPreviews(stocks: [stock])
+        filmsCommon.cacheSceneEvidence(first: frames[1], sourceA: sources[urls[1]]!, second: frames[2], sourceB: sources[urls[2]]!,
+                                       materialMode: false, evidence: steppedEv, windowCheck: turnedCheck)
+        let common = await filmsCommon.unattendedSceneColor(input, aims: aims, stockDigest: stock.digest, sources: sources)
+        #expect(common.aims[urls[2]]?.commonPrint?.anchor == "1.ARW")
+        #expect(common.audit.groups.first?.repeatChecks == nil)
+
+        let dirA = folder.appendingPathComponent("100MSDCF", isDirectory: true)
+        let dirB = folder.appendingPathComponent("101MSDCF", isDirectory: true)
+        try FileManager.default.createDirectory(at: dirA, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dirB, withIntermediateDirectories: true)
+        let dupURLs = [
+            dirA.appendingPathComponent("DSC00000.ARW"),
+            dirA.appendingPathComponent("DSC00001.ARW"),
+            dirB.appendingPathComponent("DSC00001.ARW"),
+        ]
+        for (i, url) in dupURLs.enumerated() { try Data([UInt8(10 + i)]).write(to: url) }
+        let dupSources = Dictionary(uniqueKeysWithValues: try dupURLs.map { ($0, try #require(SourceStamp.of($0))) })
+        let dupFrames = zip(dupURLs, frames).map { url, base in Frame(id: base.id, url: url, info: base.info) }
+        let dupAnalyses = Dictionary(uniqueKeysWithValues: zip(dupURLs, frames).map { ($0, analyses[$1.url]!) })
+        let dupDescriptors = Dictionary(uniqueKeysWithValues: zip(dupURLs, frames).map { ($0, descriptors[$1.url]!) })
+        let dupInput = SequenceAims.Input(frames: dupFrames, analyses: dupAnalyses, descriptors: dupDescriptors,
+                                          stock: stock, controls: RollControls(labBalance: .autoMaterialPrint))
+        let dupAims = SequenceAims.resolve(dupInput, method: .detail).aims
+        let filmsDup = try FilmPreviews(stocks: [stock])
+        filmsDup.cacheSceneEvidence(first: dupFrames[1], sourceA: dupSources[dupURLs[1]]!, second: dupFrames[2],
+                                    sourceB: dupSources[dupURLs[2]]!, materialMode: true, evidence: steppedEv,
+                                    windowCheck: cleanPortrait)
+        filmsDup.cacheSceneEvidence(first: dupFrames[0], sourceA: dupSources[dupURLs[0]]!, second: dupFrames[1],
+                                    sourceB: dupSources[dupURLs[1]]!, materialMode: true, evidence: sameEv,
+                                    windowCheck: cleanPortrait)
+        filmsDup.cacheSceneEvidence(first: dupFrames[0], sourceA: dupSources[dupURLs[0]]!, second: dupFrames[2],
+                                    sourceB: dupSources[dupURLs[2]]!, materialMode: true, evidence: steppedEv,
+                                    windowCheck: cleanPortrait)
+        let promoted = await filmsDup.unattendedSceneColor(dupInput, aims: dupAims, stockDigest: stock.digest, sources: dupSources)
+        let checks = try #require(promoted.audit.groups.first?.repeatChecks)
+        #expect(checks.map(\.index) == [1, 2])
+        #expect(checks.map(\.target) == ["DSC00001", "DSC00001"])
+        #expect(promoted.aims[dupURLs[2]]?.commonPrint?.anchor == "DSC00000.ARW")
     }
 
     @Test func outputProbeDetectsNewClippingEvenWhenOtherClippedPixelsRecover() throws {

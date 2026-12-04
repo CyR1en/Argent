@@ -23,7 +23,7 @@ public struct SceneRepeatReceipt: Codable, Equatable, Sendable {
 }
 
 enum SceneRepeat {
-    static let version = "scene-repeat-3"
+    static let version = "scene-repeat-4"
     static let maximumGap: TimeInterval = 20
 
     struct Proposal: Encodable, Sendable {
@@ -148,6 +148,91 @@ enum SceneRepeat {
         var faceCorrelations: [Float] = []
         var faceLightResiduals: [Float] = []
         var faceChromaShifts: [Float] = []
+    }
+
+    struct WindowDecision: Equatable, Sendable {
+        let authorized: Bool
+        let match: SceneRepeatReceipt.Match?
+        let veto: SceneRepeatReceipt.Color?
+        let status: String
+    }
+
+    static func hasCaptureIntent(_ first: Frame, _ second: Frame, boundary: Bool = false) -> Bool {
+        boundary || first.info.flashFired == true || second.info.flashFired == true
+            || (first.info.exposureBias == nil) != (second.info.exposureBias == nil)
+    }
+
+    static func windowDecision(evidence: SceneColorRegistration.Evidence, check: Check?,
+                               captureIntent: Bool = false) -> WindowDecision {
+        guard evidence.authorizesMaterialPrint else {
+            return WindowDecision(authorized: false, match: nil, veto: nil,
+                                  status: evidence.verifiesScene ? "insufficient-setting" : "registration-abstained")
+        }
+        guard let check else {
+            return WindowDecision(authorized: false, match: nil, veto: nil, status: "repeat-verification-unavailable")
+        }
+        guard let match = check.match else {
+            return WindowDecision(authorized: false, match: nil, veto: nil, status: check.reason)
+        }
+        if captureIntent {
+            return WindowDecision(authorized: false, match: match, veto: .captureIntent,
+                                  status: SceneRepeatReceipt.Color.captureIntent.rawValue)
+        }
+        if let veto = check.colorVeto {
+            return WindowDecision(authorized: false, match: match, veto: veto, status: veto.rawValue)
+        }
+        return WindowDecision(authorized: true, match: match, veto: nil, status: check.reason)
+    }
+
+    static func verifyWindow(_ a: SceneColorRaster, headsA: [Head]?, _ b: SceneColorRaster, headsB: [Head]?,
+                             registration: SceneColorRegistration.Evidence, cameraShift: Float) -> Check {
+        let surfaces = registration.surfaces.filter { $0.correlation >= 0.83 }
+        var check = Check(registeredSurfaces: surfaces.count)
+        guard let headsA, let headsB else {
+            check.reason = "face-detection-unavailable"
+            return check
+        }
+        if headsA.count == 1, headsB.count == 1, let p = headsA.first, let q = headsB.first,
+           min(p.size.min(), q.size.min()) >= 36 {
+            let scale = sqrt((q.size / p.size).x * (q.size / p.size).y)
+            check.faceScale = scale
+            check.rollChange = difference(p.roll, q.roll)
+            let move = simd_distance(p.center / SIMD2(Float(a.width), Float(a.height)),
+                                     q.center / SIMD2(Float(b.width), Float(b.height)))
+            check.reframed = abs(log2(scale)) >= 0.20 || move >= 0.085 || (check.rollChange ?? 0) >= 0.12
+            let yaw = difference(p.yaw, q.yaw), pitch = difference(p.pitch, q.pitch)
+            if (yaw ?? .infinity) > 0.24 || (pitch ?? .infinity) > 0.25 {
+                check.match = .portraitOverlap
+                check.reason = "verified-same-scene"
+                check.colorVeto = .changedPose
+                return check
+            }
+            guard (0.45...2.22).contains(scale), (check.rollChange ?? 0) <= 0.65 else {
+                check.reason = "unconfirmed-portrait-overlap"
+                return check
+            }
+            let tiles = portraitTiles(a, p, b, q)
+            check.faceCorrelations = tiles.map(\.correlation)
+            check.faceLightResiduals = tiles.compactMap(\.exposure).map { $0 - cameraShift }
+            check.faceChromaShifts = tiles.compactMap(\.chroma)
+            guard tiles.count == 6, SceneColorRegistration.median(check.faceCorrelations) >= 0.65 else {
+                check.reason = "unconfirmed-portrait-overlap"
+                return check
+            }
+            check.match = .portraitOverlap
+            check.reason = "verified-same-scene"
+            if check.faceLightResiduals.count < 4 || check.faceChromaShifts.count < 4 {
+                check.colorVeto = .insufficientLocalLight
+            } else if let low = check.faceLightResiduals.min(), let high = check.faceLightResiduals.max(),
+                      high - low > 0.35 || max(abs(low), abs(high)) > 0.32
+                        || check.faceChromaShifts.contains(where: { $0 > 5 }) {
+                check.colorVeto = .changedLocalLight
+            }
+            return check
+        }
+        check.match = .registeredSurfaces
+        check.reason = "verified-same-scene"
+        return check
     }
 
     static func verify(_ a: SceneColorRaster, headsA: [Head]?, _ b: SceneColorRaster, headsB: [Head]?,
