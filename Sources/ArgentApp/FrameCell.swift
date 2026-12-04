@@ -127,6 +127,13 @@ struct FrameCell: View {
                 return
             }
             model.cellPixelSizes.insert(pixelSize)
+            // A merged frame just made shows its base's film as the sheet showed it, and its own crossfades over it as any
+            // first film does (docs/bracket-merge-plan.md, 4.3).
+            if let arriving = model.arrivingPicture(for: frame, pixelSize: pixelSize) {
+                preview = arriving
+                previewFailed = false
+                return
+            }
             if let cached = model.thumbnails.cached(frame, maxPixelSize: pixelSize) {
                 preview = cached
                 previewFailed = false
@@ -198,6 +205,7 @@ struct FrameCell: View {
                 film = rendered
                 if replaces { filmGeneration += 1 }
             }
+            if frame.isMerged, !followsFrameView { model.forgetArrivingPicture(for: frame) }
             #if DEBUG
             noteShown(preview: false, stock: request.stock, settings: request.settings)
             #endif

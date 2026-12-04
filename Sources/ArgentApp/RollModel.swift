@@ -396,7 +396,7 @@ final class RollModel {
     var isSheetShown: Bool { isLocalSheetShown || isAgentQuestionShown }
     var isLocalSheetShown: Bool {
         isAskingToDevelop || isShowingModelPack || onboarding.isPresented || stockImportSource != nil || stockBuilder != nil
-            || presetPresentation != nil
+            || presetPresentation != nil || merging.session != nil
     }
     /// A licence and download screen is up: the mask models', or that of Remove's model.
     var isShowingModelPack: Bool { maskModels.isShown || removeModel.isShown }
@@ -2023,7 +2023,7 @@ final class RollModel {
                          canDevelopFrame: selected.canDevelopFrame, canShowRAW: selected.isSelected,
                          canShowDevelopedFile: selected.hasDevelopedFile,
                          isSeveralSelected: selected.isSeveral, canChangeFrames: selected.canChangeFrames,
-                         moveTargets: moveTargets, isAskingToDevelop: isAskingToDevelop || isAgentQuestionShown,
+                         moveTargets: moveTargets, isAskingToDevelop: isAskingToDevelop || isAgentQuestionShown || merging.session != nil,
                          isShowingMaskModels: isShowingModelPack,
                          isShowingOnboarding: onboarding.isPresented,
                          isShowingStockImport: stockImportSource != nil,
