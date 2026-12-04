@@ -6,9 +6,10 @@ import Testing
 /// Gate G5 of docs/bracket-merge-plan.md section 6, on `BracketSynth`'s brackets of the CC0 uncompressed sample: a merged
 /// frame of three and of nine members developed through `RollDeveloper` to JPEG at the default memory target, through
 /// Portra 400 where `build/stocks` holds it, the kernel's peak footprint during the develop and the time it took, against
-/// section 5.6's 7.5 s for three and the 2000 MiB target. Gated like the other measurement suites:
+/// section 5.6's 7.5 s for three and the 2000 MiB target. Gated like the other measurement suites, and run alone: a bare
+/// `MergeMeasureTests` filter also takes `BracketMergeMeasureTests`, whose merges run beside these and swell the footprint.
 ///
-///     ARGENT_MEASURE=1 swift test -c release -Xswiftc -enable-testing --filter MergeMeasureTests
+///     ARGENT_MEASURE=1 swift test -c release -Xswiftc -enable-testing --filter 'ArgentRollTests\.MergeMeasureTests'
 @Suite(.serialized, .syntheticRaws) struct MergeMeasureTests {
     static var enabled: Bool { ProcessInfo.processInfo.environment["ARGENT_MEASURE"] != nil && Brackets.hasSample }
 
