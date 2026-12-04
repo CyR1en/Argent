@@ -12,8 +12,8 @@ import simd
 /// so every brighter one, the base included, knows where the darkest says it clipped. A member is asked for a
 /// second time only when it is the one chosen to fill a moved region where the base cannot (step 4). What it
 /// holds at once is the base, one member, the sums (16 bytes a pixel, `float4`: the weighted sum of light and
-/// the sum of weights, at full precision so a pixel only the base gives returns the base's bits) and two
-/// half-float planes of trust, 36 bytes a pixel at its peak whatever the member count.
+/// the sum of weights, at full precision so a pixel only the base gives returns the base's bits) and three
+/// half-float planes of trust, 38 bytes a pixel at its peak whatever the member count.
 ///
 /// The law, pixel by pixel:
 /// - **Gain.** A member's light times `2^-stops`.
@@ -25,9 +25,10 @@ import simd
 ///   (`BodyNoise` at the member's ISO), so every member is weighed at the same light and the mean is unbiased.
 /// - **All clipped.** Where no member has weight, the darkest member that covers the pixel stands, as it
 ///   decodes today.
-/// - **Movement.** Each member against the base on a grid of cells (`Law.cellsOnLongSide`): where they differ
-///   by more than both frames' noise and `Law.movedStops`, or one clips where the other's light says it should
-///   not, the member's weight falls to zero over a feathered edge and the base stands alone. Where the base
+/// - **Movement.** Each member against the base on a grid of cells (`Law.cellsOnLongSide`), over the pixels
+///   both trust whole: where they differ by more than both frames' noise plus what `Law.alignmentPixels` of
+///   misalignment can change, and by more than `Law.movedStops`, or one clips where the other's light says
+///   it should not, the member's weight falls to zero over a feathered edge and the base stands alone. Where the base
 ///   cannot hold such a region (it clips there, or sits in noise), one member is chosen for all of it.
 public struct BracketMerge {
     public static let lawVersion = 1
@@ -107,6 +108,13 @@ public struct BracketMerge {
         /// A cell moved when a channel's means differ by more than this many standard deviations of both
         /// frames' modelled noise: at 5, about one cell in 3.5 million by chance per channel. Chosen.
         public static let movedZ: Float = 5
+        /// ...plus what this much misalignment can change a cell's mean by, in pixels at the merge's size: the
+        /// base's light changing from pixel to pixel in the cell, over what its modelled noise alone would
+        /// change it by, times this. One pixel: G2 holds a fit within a quarter pixel at 2048 (under a pixel at
+        /// full size), a member resampled at a fraction of a pixel is smoothed by about half a pixel against a
+        /// base read where it lies, and two decodes that met the sensor at different phases alias fine texture
+        /// differently. Chosen from that budget, not from a bracket's count.
+        public static let alignmentPixels: Float = 1
         /// ...and by more than this, in stops of the cell's light: three times G1's 0.03-stop pass, so the
         /// decoder's own disagreement between exposures never reads as movement. Chosen.
         public static let movedStops: Float = 0.1
@@ -227,11 +235,12 @@ public struct BracketMerge {
         let pixels = width * height
         guard let sums = device.makeBuffer(length: pixels * MemoryLayout<SIMD4<Float>>.stride, options: .storageModePrivate),
               let gave = device.makeBuffer(length: 4, options: .storageModeShared),
-              let baseStats = device.makeBuffer(length: 2 * grid.count * 16, options: .storageModeShared),
+              let baseStats = device.makeBuffer(length: 3 * grid.count * 16, options: .storageModeShared),
               let memberStats = device.makeBuffer(length: 3 * grid.count * 16, options: .storageModeShared)
         else { throw GPUError.textureAllocation }
         gave.contents().storeBytes(of: UInt32(0), as: UInt32.self)
         let rows = try plane(width: width, height: height, format: .r16Float)
+        let baseTrust = try plane(width: width, height: height, format: .r16Float)
         let reference = darkest != base ? try plane(width: width, height: height, format: .r16Float) : rows
         let baseCells = try plane(width: grid.width, height: grid.height, format: .rgba16Float)
         let noKeep = try coarse([1], width: 1, height: 1)
@@ -244,6 +253,18 @@ public struct BracketMerge {
             encoder.dispatchThreads(MTLSize(width: pixels, height: 1, depth: 1),
                                     threadsPerThreadgroup: MTLSize(width: pipelines.clear.threadExecutionWidth, height: 1, depth: 1))
             var k = constants, b = parameters(base)
+            // The base's own trust, whole, for the pixels each member is compared over.
+            encoder.setComputePipelineState(pipelines.trustRows)
+            encoder.setTexture(baseImage.texture, index: 0)
+            encoder.setTexture(rows, index: 1)
+            encoder.setBytes(&k, length: MemoryLayout<Constants>.stride, index: 0)
+            encoder.setBytes(&b, length: MemoryLayout<Parameters>.stride, index: 1)
+            encoder.dispatchPixels(pipelines.trustRows, width: width, height: height)
+            encoder.setComputePipelineState(pipelines.trustColumns)
+            encoder.setTexture(rows, index: 0)
+            encoder.setTexture(baseTrust, index: 1)
+            encoder.setBytes(&b, length: MemoryLayout<Parameters>.stride, index: 0)
+            encoder.dispatchPixels(pipelines.trustColumns, width: width, height: height)
             encoder.setComputePipelineState(pipelines.baseCells)
             encoder.setTexture(baseImage.texture, index: 0)
             encoder.setTexture(baseCells, index: 1)
@@ -252,7 +273,8 @@ public struct BracketMerge {
             encoder.setBytes(&b, length: MemoryLayout<Parameters>.stride, index: 2)
             encoder.dispatchPixels(pipelines.baseCells, width: grid.width, height: grid.height)
         }
-        let baseCellStats = Self.read(baseStats, count: 2 * grid.count)
+        let baseCellStats = Self.read(baseStats, count: 3 * grid.count)
+        let slack = alignmentSlack(baseCellStats, grid: grid, base: members[base], scale: scale)
         var cellsOf: [Int: CellReport] = [:]
         var keeps: [Int: [Float]] = [:]
 
@@ -275,6 +297,8 @@ public struct BracketMerge {
                     encoder.setComputePipelineState(pipelines.memberCells)
                     encoder.setTexture(baseImage.texture, index: 0)
                     encoder.setTexture(frame.texture, index: 1)
+                    encoder.setTexture(baseTrust, index: 2)
+                    encoder.setTexture(rows, index: 3)
                     encoder.setBuffer(memberStats, offset: 0, index: 0)
                     encoder.setBytes(&k, length: MemoryLayout<Constants>.stride, index: 1)
                     encoder.setBytes(&p, length: MemoryLayout<Parameters>.stride, index: 2)
@@ -283,7 +307,8 @@ public struct BracketMerge {
             }
             if !isBase {
                 let report = cellReport(Self.read(memberStats, count: 3 * grid.count), grid: grid, member: members[i],
-                                        stops: members[i].stops - baseStops, base: members[base], scale: scale)
+                                        stops: members[i].stops - baseStops, base: members[base], scale: scale,
+                                        slack: slack)
                 cellsOf[i] = report
                 let keep = Self.feathered(report.moved, grid: grid, grow: Law.growCells, feather: Law.featherCells).map { 1 - $0 }
                 keeps[i] = keep
@@ -479,8 +504,28 @@ public struct BracketMerge {
         var holds: [Float]
     }
 
+    /// What `Law.alignmentPixels` of misalignment can change each cell's mean by, per channel: the base's
+    /// light changing from each pixel to the next across and along, on average over the cell, less what its
+    /// modelled noise alone would change it by, times that many pixels. The noise is taken as independent from
+    /// pixel to pixel, which over-counts it where the decode shares it between neighbours, so the slack is
+    /// never more than the texture's.
+    func alignmentSlack(_ baseStats: [SIMD4<Float>], grid: Grid, base: Member, scale: Float) -> [SIMD3<Float>] {
+        let terms = noiseTerms(base, stops: 0)
+        // A pixel at the decode's size averages 1 / scale^2 sensor pixels, a Bayer quad's worth of them sharing noise.
+        let share = min(1, Law.correlatedSamples * scale * scale)
+        // The mean of |a - b| for two independent pixels of variance v is 2 sqrt(v / pi); two such a pixel.
+        let perDeviation = 4 / Float.pi.squareRoot()
+        return (0..<grid.count).map { c in
+            let s = baseStats[c], change = baseStats[2 * grid.count + c]
+            guard s.w > 0 else { return .zero }
+            let mean = SIMD3(s.x, s.y, s.z) / s.w
+            let noise = perDeviation * (Self.channelVariance(mean, terms) * share).squareRoot()
+            return Law.alignmentPixels * simd_max(SIMD3(change.x, change.y, change.z) / s.w - noise, .zero)
+        }
+    }
+
     func cellReport(_ stats: [SIMD4<Float>], grid: Grid, member: Member, stops: Double, base: Member,
-                    scale: Float) -> CellReport {
+                    scale: Float, slack: [SIMD3<Float>]) -> CellReport {
         let count = grid.count
         let baseTerms = noiseTerms(base, stops: 0), memberTerms = noiseTerms(member, stops: stops)
         var report = CellReport(moved: [Bool](repeating: false, count: count), covered: [Float](repeating: 0, count: count),
@@ -500,7 +545,8 @@ public struct BracketMerge {
                 let variance = (Self.channelVariance(meanB, baseTerms) + Self.channelVariance(meanM, memberTerms)) / effective
                 let light = max(simd_dot(meanB, Rec2020.luma), simd_dot(meanM, Rec2020.luma), 1e-6)
                 let difference = simd_abs(meanM - meanB)
-                for ch in 0..<3 where difference[ch] > Law.movedZ * variance[ch].squareRoot() && difference[ch] > floor * light {
+                let allowed = Law.movedZ * variance.squareRoot() + slack[c]
+                for ch in 0..<3 where difference[ch] > allowed[ch] && difference[ch] > floor * light {
                     moved = true
                 }
             }
@@ -650,7 +696,7 @@ public struct BracketMerge {
     }
 
     private struct Pipelines {
-        let clear, trustRows, baseCells, memberCells, referenceLevels, reachMax, accumulate, finish, paint, moved: MTLComputePipelineState
+        let clear, trustRows, trustColumns, baseCells, memberCells, referenceLevels, reachMax, accumulate, finish, paint, moved: MTLComputePipelineState
 
         init(device: MTLDevice) throws {
             let library = try device.makeLibrary(source: ShaderSource.bracketMerge, options: nil)
@@ -660,6 +706,7 @@ public struct BracketMerge {
             }
             clear = try pipeline("merge_clear")
             trustRows = try pipeline("merge_trust_rows")
+            trustColumns = try pipeline("merge_trust_columns")
             baseCells = try pipeline("merge_base_cells")
             memberCells = try pipeline("merge_member_cells")
             referenceLevels = try pipeline("merge_reference_levels")

@@ -165,7 +165,17 @@ extension ShaderSource {
         rows.write(float4(t), gid);
     }
 
-    /// The base, cell by cell: its mean light, and how many of its pixels it holds well.
+    /// The base's trust in its own light, the least of its row minima over the clip's reach along its column.
+    kernel void merge_trust_columns(texture2d<float, access::read> rows [[texture(0)]],
+                                    texture2d<float, access::write> trust [[texture(1)]],
+                                    constant MergeMember& b [[buffer(0)]],
+                                    uint2 gid [[thread_position_in_grid]]) {
+        if (gid.x >= trust.get_width() || gid.y >= trust.get_height()) return;
+        trust.write(float4(own_trust(rows, float2(gid), b)), gid);
+    }
+
+    /// The base, cell by cell: its mean light, how many of its pixels it holds well, and how much its light
+    /// changes from each pixel to the next across and along.
     kernel void merge_base_cells(texture2d<float, access::read> base [[texture(0)]],
                                  texture2d<float, access::write> cells [[texture(1)]],
                                  device float4* stats [[buffer(0)]],
@@ -176,7 +186,7 @@ extension ShaderSource {
         uint w = base.get_width(), h = base.get_height();
         uint x0 = (cell.x * w + k.gridWidth - 1) / k.gridWidth, x1 = ((cell.x + 1) * w + k.gridWidth - 1) / k.gridWidth;
         uint y0 = (cell.y * h + k.gridHeight - 1) / k.gridHeight, y1 = ((cell.y + 1) * h + k.gridHeight - 1) / k.gridHeight;
-        float3 sum = 0;
+        float3 sum = 0, change = 0;
         float n = 0, holds = 0;
         for (uint y = y0; y < y1; y++) {
             for (uint x = x0; x < x1; x++) {
@@ -184,6 +194,7 @@ extension ShaderSource {
                 float3 cam = camera(v, k);
                 sum += v;
                 n += 1;
+                change += abs(base.read(uint2(min(x + 1, w - 1), y)).rgb - v) + abs(base.read(uint2(x, min(y + 1, h - 1))).rgb - v);
                 float y2 = dot(v, float3(0.2627f, 0.6780f, 0.0593f));
                 float var = luma_variance(cam, b.units, b.shot, b.read, k);
                 if (max(max(cam.x, cam.y), cam.z) <= k.baseRampLow && y2 * y2 >= k.holdsSNR * k.holdsSNR * var) holds += 1;
@@ -192,17 +203,20 @@ extension ShaderSource {
         uint i = cell.y * k.gridWidth + cell.x;
         stats[i] = float4(sum, n);
         stats[k.gridWidth * k.gridHeight + i] = float4(holds, 0, 0, 0);
+        stats[2 * k.gridWidth * k.gridHeight + i] = float4(change, 0);
         cells.write(float4(n > 0 ? sum / n : float3(0), 1), cell);
     }
 
     /// A member against the base, cell by cell, at the base's exposure: the sums of both over the pixels both
-    /// hold and each says the other holds, how many pixels it covers, how many disagree about a clip, and how
-    /// many it holds well. A pixel disagrees about a clip when one frame clips and the other's light puts it
+    /// trust whole (their own clip's reach included) and each says the other holds, how many pixels it covers,
+    /// how many disagree about a clip, and how many it holds well. A pixel disagrees about a clip when one frame clips and the other's light puts it
     /// far under its clip, or one frame's light puts the other past its clip and the other reads far under it.
     /// A base pixel that reads near its clip where the member says it clipped is the base's highlight
     /// recovery, not movement: it is neither compared nor counted.
     kernel void merge_member_cells(texture2d<float, access::read> base [[texture(0)]],
                                    texture2d<float, access::read> member [[texture(1)]],
+                                   texture2d<float, access::read> baseTrust [[texture(2)]],
+                                   texture2d<float, access::read> rows [[texture(3)]],
                                    device float4* stats [[buffer(0)]],
                                    constant MergeConstants& k [[buffer(1)]],
                                    constant MergeMember& m [[buffer(2)]],
@@ -227,7 +241,8 @@ extension ShaderSource {
                 float baseSays = levelB / m.gain, memberSays = levelM * m.gain;
                 n += 1;
                 bool baseHolds = levelB <= k.baseRampLow, memberHolds = levelM <= m.rampLow;
-                if (baseHolds && memberHolds && memberSays <= k.baseRampLow && baseSays <= m.rampLow) {
+                bool baseTrusts = baseTrust.read(uint2(x, y)).r >= 1.0f, memberTrusts = own_trust(rows, c, m) >= 1.0f;
+                if (baseTrusts && memberTrusts && memberSays <= k.baseRampLow && baseSays <= m.rampLow) {
                     sumB += b; sumM += g; both += 1;
                 }
                 float baseFar = k.inconsistentLevel * k.baseClip, memberFar = k.inconsistentLevel * m.clip;
