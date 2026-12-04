@@ -48,11 +48,25 @@ public final class BookmarkStore {
         public var opened: Date?
         /// The first frame's capture time, the roll's date; `nil` until the roll's raws are read.
         public var firstCapture: Date?
-        /// The raws the roll held when last read.
+        /// The raws the roll held when last read: what the import record counts (`ImportedFrameIndex.findMatches`), a merged
+        /// frame's members each.
         public var frameCount: Int?
+        /// The frames the roll showed when last read, a merged frame one, where that is not `frameCount`; `nil` where it is,
+        /// and in a library a build before merged frames wrote.
+        public var shownFrameCount: Int?
 
         /// The roll's date on the page: its first frame's, or when it was added.
         public var date: Date { firstCapture ?? added }
+
+        /// The frames the roll shows, as the page counts them (docs/bracket-merge-plan.md, section 3.5).
+        public var framesShown: Int? { shownFrameCount ?? frameCount }
+
+        /// Counts the roll as read: `raws` its raws, `shown` the frames they make, unknown when `nil`. The two are set
+        /// together, so neither outlives the other.
+        public mutating func count(raws: Int?, shown: Int?) {
+            frameCount = raws
+            shownFrameCount = raws == nil || shown == raws ? nil : shown
+        }
     }
 
     private struct Contents: Codable {

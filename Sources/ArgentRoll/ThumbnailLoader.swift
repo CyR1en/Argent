@@ -16,12 +16,26 @@ public final class FrameHeaders: @unchecked Sendable {
         let info: ARWFrameInfo
         init(_ info: ARWFrameInfo) { self.info = info }
     }
+    private final class Document {
+        let document: MergeDocument
+        init(_ document: MergeDocument) { self.document = document }
+    }
     private let cache = NSCache<NSString, Entry>()
+    private let documents = NSCache<NSString, Document>()
 
-    public init() { cache.countLimit = 4096 }
+    public init() {
+        cache.countLimit = 4096
+        // A merged frame takes at least two of the raws the header cache above holds, so no more than half its count of
+        // documents can have their members' headers kept with them; a document is a few kilobytes.
+        documents.countLimit = 2048
+    }
 
-    /// The header of the raw there now, optionally only if it is still `expected`.
+    /// The header of the raw there now, optionally only if it is still `expected`. For a merged frame, its document as it
+    /// is now and each member's header, the base's as the frame's, at the document's version, while every member is still
+    /// the raw the document names (`MergeDocument.Member.isUnchanged`); `nil` once one has gone or changed, as for a raw
+    /// that can no longer be read.
     public func current(_ frame: Frame, matching expected: SourceStamp? = nil) -> Snapshot? {
+        if let merge = frame.merge { return current(merged: frame, merge, matching: expected) }
         guard let source = SourceStamp.of(frame.url), expected == nil || expected == source else { return nil }
         let key = "\(frame.url.path)|\(source.key)" as NSString
         let info: ARWFrameInfo
@@ -33,7 +47,33 @@ public final class FrameHeaders: @unchecked Sendable {
             cache.setObject(Entry(info), forKey: key)
         }
         guard SourceStamp.of(frame.url) == source else { return nil }
-        return Snapshot(frame: Frame(id: frame.id, url: frame.url, info: info), source: source)
+        return Snapshot(frame: frame.reading(info), source: source)
+    }
+
+    private func current(merged frame: Frame, _ merge: Frame.Merge, matching expected: SourceStamp?) -> Snapshot? {
+        guard let source = SourceStamp.of(frame.url), expected == nil || expected == source else { return nil }
+        let key = "\(frame.url.path)|\(source.key)" as NSString
+        let document: MergeDocument
+        if let kept = documents.object(forKey: key) {
+            document = kept.document
+        } else {
+            // Read at each version of the file, so a document written again (Edit Merge) is the one given.
+            guard let read = try? MergeDocument.read(frame.url), SourceStamp.of(frame.url) == source else { return nil }
+            document = read
+            documents.setObject(Document(read), forKey: key)
+        }
+        // A member keeps the URL the roll found it at, whatever the case of the document's name for it.
+        let found = Dictionary(merge.members.map { ($0.url.lastPathComponent.lowercased(), $0.url) }, uniquingKeysWith: { a, _ in a })
+        var members: [Frame.Merge.Member] = []
+        for (member, place) in zip(document.members, document.memberURLs(beside: frame.url)) {
+            let url = found[member.fileName.lowercased()] ?? place
+            guard let snapshot = current(Frame(id: 0, url: url, info: ARWFrameInfo()), matching: nil),
+                  member.isUnchanged(url, info: snapshot.frame.info, stamp: snapshot.source) else { return nil }
+            members.append(Frame.Merge.Member(url: url, info: snapshot.frame.info))
+        }
+        guard SourceStamp.of(frame.url) == source else { return nil }
+        let now = Frame.Merge(document: document, members: members)
+        return Snapshot(frame: Frame(id: frame.id, url: frame.url, info: now.base.info, merge: now), source: source)
     }
 }
 
@@ -88,7 +128,7 @@ public final class ThumbnailLoader: @unchecked Sendable {
         return await QueuedWork.run(on: queue) { [self] in
             guard let snapshot = FrameHeaders.shared.current(frame),
                   let range = snapshot.frame.info.preview ?? snapshot.frame.info.fullSizePreview,
-                  let image = try? EmbeddedJPEG.image(at: range, in: frame.url, maxPixelSize: maxPixelSize,
+                  let image = try? EmbeddedJPEG.image(at: range, in: snapshot.frame.baseURL, maxPixelSize: maxPixelSize,
                                                       orientation: snapshot.frame.info.orientation),
                   SourceStamp.of(frame.url) == snapshot.source
             else { return nil }
@@ -118,7 +158,7 @@ public final class ThumbnailLoader: @unchecked Sendable {
             if let image = cachedFullSize(frame, maxPixelSize: maxPixelSize) { return image }
             guard let snapshot = FrameHeaders.shared.current(frame),
                   let range = snapshot.frame.info.fullSizePreview ?? snapshot.frame.info.preview,
-                  let image = try? EmbeddedJPEG.image(at: range, in: frame.url, maxPixelSize: maxPixelSize,
+                  let image = try? EmbeddedJPEG.image(at: range, in: snapshot.frame.baseURL, maxPixelSize: maxPixelSize,
                                                       orientation: snapshot.frame.info.orientation),
                   SourceStamp.of(frame.url) == snapshot.source
             else { return nil }
