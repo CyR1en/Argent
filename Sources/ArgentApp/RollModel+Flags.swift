@@ -136,8 +136,10 @@ extension RollModel {
     func setFlag(_ isOn: Bool, for frame: Frame) {
         guard let current = roll?.frames.first(where: { $0.url == frame.url }), canFlag(current), isOn != isFlagged(current),
               let identity = flagIdentity(current) else { return }
-        registerFlagUndo(!isOn, for: current)
-        writeFlags([FrameFlagUpdate(frame: current, identity: identity, isOn: isOn)])
+        withClosedManualUndoGroup {
+            registerFlagUndo(!isOn, for: current)
+            writeFlags([FrameFlagUpdate(frame: current, identity: identity, isOn: isOn)])
+        }
     }
 
     /// Flags or unflags several frames at once, as one step: Frame > Flag and F with several selected, and their menu.
@@ -149,8 +151,10 @@ extension RollModel {
         let changing = roll.frames.filter { wanted.contains($0.url) && isOn != isFlagged($0) }
             .compactMap { frame in flagIdentity(frame).map { FrameFlagUpdate(frame: frame, identity: $0, isOn: isOn) } }
         guard !changing.isEmpty else { return }
-        registerFlagsUndo(!isOn, for: changing.map(\.frame.url))
-        writeFlags(changing)
+        withClosedManualUndoGroup {
+            registerFlagsUndo(!isOn, for: changing.map(\.frame.url))
+            writeFlags(changing)
+        }
     }
 
     func flagChangesWouldMoveSelection(_ updates: [FrameFlagUpdate]) -> Bool {
@@ -183,15 +187,13 @@ extension RollModel {
     /// Edit > Undo Flag 3 Frames: every frame of the step back as it was, the selection left where it is.
     private func registerFlagsUndo(_ wasOn: Bool, for urls: [URL]) {
         guard let undo = manualUndoManager, undo.isUndoRegistrationEnabled, let folder = roll?.folder else { return }
-        withClosedManualUndoGroup {
-            undo.registerUndo(withTarget: self) { target in
-                MainActor.assumeIsolated {
-                    guard target.roll?.folder == folder, let frames = target.roll?.frames.filter({ urls.contains($0.url) }) else { return }
-                    target.setFlag(wasOn, for: frames)
-                }
+        undo.registerUndo(withTarget: self) { target in
+            MainActor.assumeIsolated {
+                guard target.roll?.folder == folder, let frames = target.roll?.frames.filter({ urls.contains($0.url) }) else { return }
+                target.setFlag(wasOn, for: frames)
             }
-            if !undo.isUndoing, !undo.isRedoing { undo.setActionName("\(wasOn ? "Unflag" : "Flag") \(Self.framesTitle(urls.count))") }
         }
+        if !undo.isUndoing, !undo.isRedoing { undo.setActionName("\(wasOn ? "Unflag" : "Flag") \(Self.framesTitle(urls.count))") }
     }
 
     /// Edit > Undo Flag or Undo Unflag, on the window's undo manager with the manual edits'
@@ -200,13 +202,11 @@ extension RollModel {
     private func registerFlagUndo(_ wasOn: Bool, for frame: Frame) {
         guard let undo = manualUndoManager, undo.isUndoRegistrationEnabled, let folder = roll?.folder else { return }
         let url = frame.url
-        withClosedManualUndoGroup {
-            undo.registerUndo(withTarget: self) { target in
-                MainActor.assumeIsolated { target.restoreFlag(wasOn, url: url, folder: folder) }
-            }
-            // Undo and Redo keep the name of the change they go back over.
-            if !undo.isUndoing, !undo.isRedoing { undo.setActionName(wasOn ? "Unflag" : "Flag") }
+        undo.registerUndo(withTarget: self) { target in
+            MainActor.assumeIsolated { target.restoreFlag(wasOn, url: url, folder: folder) }
         }
+        // Undo and Redo keep the name of the change they go back over.
+        if !undo.isUndoing, !undo.isRedoing { undo.setActionName(wasOn ? "Unflag" : "Flag") }
     }
 
     /// Undo or Redo of a flag: saved as any flag change is, and on the sheet that frame selected where

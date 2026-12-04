@@ -402,8 +402,10 @@ extension RollModel {
             if kept != maskEditor.selection { maskEditor.selection = kept }
         }
         guard before != undoState(for: frame) else { return }
-        registerManualUndo(before, for: frame, actionName: actionName)
-        saveManualFrame(frame)
+        withClosedManualUndoGroup {
+            registerManualUndo(before, for: frame, actionName: actionName)
+            saveManualFrame(frame)
+        }
     }
 
     func commitAgentManualEdit(_ values: ManualAdjustments, for frame: Frame, actionName: String,
@@ -560,8 +562,10 @@ extension RollModel {
                 releasedHeldEdits[url] = (sha256: verified.sha256, edit: old, revision: editRevision &+ 1)
                 heldManualEdits[url] = nil
                 manualErrors[url] = nil
-                registerManualUndo(before, for: current)
-                saveManualFrame(current)
+                withClosedManualUndoGroup {
+                    registerManualUndo(before, for: current)
+                    saveManualFrame(current)
+                }
                 if developPhase == .done { developPhase = .idle }
             }
         } catch { manualErrors[url] = error.localizedDescription }
@@ -616,8 +620,10 @@ extension RollModel {
                                                     curveVersion: ManualRenderSettings.currentVersion, maskNotes: notes)
                 heldManualEdits[frame.url] = nil
                 manualErrors[frame.url] = nil
-                registerManualUndo(before, for: current)
-                saveManualFrame(current)
+                withClosedManualUndoGroup {
+                    registerManualUndo(before, for: current)
+                    saveManualFrame(current)
+                }
                 if developPhase == .done { developPhase = .idle }
             } catch { manualErrors[frame.url] = error.localizedDescription }
         }
@@ -657,14 +663,12 @@ extension RollModel {
         undoSeeds.formUnion([state.edit, state.held].compactMap { $0 }.flatMap(\.adjustments.masks.rasters).map(\.id))
         undoPatches.formUnion([state.edit, state.held].compactMap { $0 }.flatMap(\.adjustments.removals).map(\.patch.id))
         guard let manager = manualUndoManager, manager.isUndoRegistrationEnabled else { return }
-        withClosedManualUndoGroup {
-            manager.registerUndo(withTarget: self) { target in
-                MainActor.assumeIsolated {
-                    target.restoreManualUndo(state, for: frame, actionName: actionName, reveal: reveal)
-                }
+        manager.registerUndo(withTarget: self) { target in
+            MainActor.assumeIsolated {
+                target.restoreManualUndo(state, for: frame, actionName: actionName, reveal: reveal)
             }
-            manager.setActionName(actionName)
         }
+        manager.setActionName(actionName)
     }
 
     private func restoreManualUndo(_ state: ManualUndoState, for frame: Frame, actionName: String, reveal: Bool) {
@@ -744,15 +748,13 @@ extension RollModel {
         undoSeeds.formUnion(edits.flatMap(\.adjustments.masks.rasters).map(\.id))
         undoPatches.formUnion(edits.flatMap(\.adjustments.removals).map(\.patch.id))
         guard let manager = manualUndoManager, manager.isUndoRegistrationEnabled else { return }
-        withClosedManualUndoGroup {
-            manager.registerUndo(withTarget: self) { target in
-                MainActor.assumeIsolated {
-                    target.restorePasteUndo(states, actionName: actionName, reveal: reveal,
-                                            preserveGestures: preserveGestures, autoPins: autoPins)
-                }
+        manager.registerUndo(withTarget: self) { target in
+            MainActor.assumeIsolated {
+                target.restorePasteUndo(states, actionName: actionName, reveal: reveal,
+                                        preserveGestures: preserveGestures, autoPins: autoPins)
             }
-            manager.setActionName(actionName)
         }
+        manager.setActionName(actionName)
     }
 
     private func restorePasteUndo(_ states: [PasteUndoState], actionName: String, reveal: Bool, preserveGestures: Bool,
