@@ -29,11 +29,15 @@ public struct CullInput: Sendable, Equatable {
     public var captureDate: Date?
     /// `nil` when the preview could not be read.
     public var scores: PreviewScores?
+    /// The raw's header, which `BracketFinder` reads for exposure, body, lens and aperture; `nil` when it could not be
+    /// read, or was not asked for, as in a score file. Its capture time is not read: `captureDate` is the frame's.
+    public var info: ARWFrameInfo?
 
-    public init(path: String, captureDate: Date?, scores: PreviewScores?) {
+    public init(path: String, captureDate: Date?, scores: PreviewScores?, info: ARWFrameInfo? = nil) {
         self.path = path
         self.captureDate = captureDate
         self.scores = scores
+        self.info = info
     }
 }
 
@@ -51,15 +55,37 @@ public struct CullSettings: Sendable, Equatable, Codable {
     public var sameMomentWithin: Double
     /// Whether a frame with closed eyes stays on the card.
     public var leavesEyesClosed: Bool
+    /// Whether every frame of a bracket `BracketFinder` finds is copied: none is the same moment as another, none is
+    /// left for its own scores, and a bracket's frames neither join nor anchor a neighbour's burst. On by default
+    /// (`docs/bracket-merge-plan.md`, 4.1), and on for settings saved before it existed.
+    public var keepsBracketsWhole: Bool
 
     public init(burstGap: TimeInterval = 0.35, softFocusBelow: Double = 0.26, eyesClosedBelow: Double = 0.30,
-                failedBelow: Double = 0, sameMomentWithin: Double = 0.25, leavesEyesClosed: Bool = true) {
+                failedBelow: Double = 0, sameMomentWithin: Double = 0.25, leavesEyesClosed: Bool = true,
+                keepsBracketsWhole: Bool = true) {
         self.burstGap = burstGap
         self.softFocusBelow = softFocusBelow
         self.eyesClosedBelow = eyesClosedBelow
         self.failedBelow = failedBelow
         self.sameMomentWithin = sameMomentWithin
         self.leavesEyesClosed = leavesEyesClosed
+        self.keepsBracketsWhole = keepsBracketsWhole
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case burstGap, softFocusBelow, eyesClosedBelow, failedBelow, sameMomentWithin, leavesEyesClosed, keepsBracketsWhole
+    }
+
+    /// Every threshold is required as before; `keepsBracketsWhole`, added later, is true when the settings predate it.
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        burstGap = try container.decode(TimeInterval.self, forKey: .burstGap)
+        softFocusBelow = try container.decode(Double.self, forKey: .softFocusBelow)
+        eyesClosedBelow = try container.decode(Double.self, forKey: .eyesClosedBelow)
+        failedBelow = try container.decode(Double.self, forKey: .failedBelow)
+        sameMomentWithin = try container.decode(Double.self, forKey: .sameMomentWithin)
+        leavesEyesClosed = try container.decode(Bool.self, forKey: .leavesEyesClosed)
+        keepsBracketsWhole = try container.decodeIfPresent(Bool.self, forKey: .keepsBracketsWhole) ?? true
     }
 }
 
@@ -74,29 +100,53 @@ public enum CullReason: Sendable, Hashable {
 
 /// One frame's fate.
 public struct CullVerdict: Sendable, Hashable {
+    /// A bracket the cull kept whole, as each of its frames' verdicts carries it, so the review can show it and send
+    /// its frames together without finding it again.
+    public struct Bracket: Sendable, Hashable {
+        /// The bracket's frames, by path, in capture order.
+        public var paths: [String]
+        /// Each frame's exposure over the base's, in stops, from headers, in the order of `paths`.
+        public var stops: [Double]
+        /// The base's place in `paths` (`BracketFinder.Bracket.base`).
+        public var base: Int
+
+        public init(paths: [String], stops: [Double], base: Int) {
+            self.paths = paths
+            self.stops = stops
+            self.base = base
+        }
+
+        public var count: Int { paths.count }
+    }
+
     public var path: String
     /// Why the frame stays on the card; `nil` for a frame Argent copies.
     public var reason: CullReason?
-    /// The frame's burst, counted from 0 in capture order.
+    /// The frame's burst, counted from 0 in capture order. A bracket kept whole is a burst of its own.
     public var burst: Int
+    /// The bracket the frame is in, when the cull kept one whole (`CullSettings.keepsBracketsWhole`); otherwise `nil`.
+    public var bracket: Bracket?
 
     public var keep: Bool { reason == nil }
 
-    public init(path: String, reason: CullReason?, burst: Int) {
+    public init(path: String, reason: CullReason?, burst: Int, bracket: Bracket? = nil) {
         self.path = path
         self.reason = reason
         self.burst = burst
+        self.bracket = bracket
     }
 }
 
 public enum Cull {
     /// Each frame's fate, in capture order.
     ///
-    /// Frames no more than `burstGap` apart form a burst. A scored frame is failed, soft focus or
-    /// eyes closed by its own scores, in that order. Among the burst's other scored frames the
-    /// keeper has the best face quality, a face ranking above none, then the best aesthetics, then
-    /// the earliest; each of the rest within `sameMomentWithin` of the keeper is the same moment,
-    /// and one farther away is kept. A frame without scores is kept. Paths must be unique.
+    /// With `keepsBracketsWhole`, the brackets `BracketFinder` finds in the frames' headers come first: each is a
+    /// burst of its own whose every frame is kept and carries the bracket, and a frame either side of one starts or
+    /// ends its own burst, as if the bracket were a pause. The rest is as without it. Frames no more than `burstGap`
+    /// apart form a burst. A scored frame is failed, soft focus or eyes closed by its own scores, in that order. Among
+    /// the burst's other scored frames the keeper has the best face quality, a face ranking above none, then the best
+    /// aesthetics, then the earliest; each of the rest within `sameMomentWithin` of the keeper is the same moment, and
+    /// one farther away is kept. A frame without scores is kept. Paths must be unique.
     public static func verdicts(_ frames: [CullInput], settings: CullSettings = CullSettings()) -> [CullVerdict] {
         let ordered = frames.map { frame in
             (frame: frame, milliseconds: frame.captureDate.map { wholeMilliseconds($0.timeIntervalSince1970) })
@@ -108,16 +158,39 @@ public enum Cull {
             default: return a.frame.path.localizedStandardCompare(b.frame.path) == .orderedAscending
             }
         }
+        let brackets = settings.keepsBracketsWhole ? BracketFinder.brackets(in: ordered.map { header($0.frame) }) : []
+        var bracketAt: [Int: Int] = [:]
+        for (number, bracket) in brackets.enumerated() {
+            for index in bracket.members { bracketAt[index] = number }
+        }
         let gap = wholeMilliseconds(settings.burstGap)
-        var bursts: [[CullInput]] = []
+        var bursts: [(frames: [CullInput], bracket: Int?)] = []
         for (index, item) in ordered.enumerated() {
-            if index > 0, let a = ordered[index - 1].milliseconds, let b = item.milliseconds, b - a <= gap {
-                bursts[bursts.count - 1].append(item.frame)
+            let bracket = bracketAt[index]
+            if index > 0, let bracket, bracketAt[index - 1] == bracket {
+                bursts[bursts.count - 1].frames.append(item.frame)
+            } else if index > 0, bracket == nil, bracketAt[index - 1] == nil,
+                      let a = ordered[index - 1].milliseconds, let b = item.milliseconds, b - a <= gap {
+                bursts[bursts.count - 1].frames.append(item.frame)
             } else {
-                bursts.append([item.frame])
+                bursts.append(([item.frame], bracket))
             }
         }
-        return bursts.enumerated().flatMap { decide($0.element, burst: $0.offset, settings: settings) }
+        return bursts.enumerated().flatMap { offset, burst in
+            guard let number = burst.bracket else { return decide(burst.frames, burst: offset, settings: settings) }
+            let found = brackets[number]
+            let whole = CullVerdict.Bracket(paths: burst.frames.map(\.path), stops: found.stops,
+                                            base: found.base - found.members.lowerBound)
+            return burst.frames.map { CullVerdict(path: $0.path, reason: nil, burst: offset, bracket: whole) }
+        }
+    }
+
+    /// The header `BracketFinder` reads for a frame: its own, at the capture time the cull orders it by, or an empty
+    /// one, which the finder cannot read, when it has none.
+    private static func header(_ frame: CullInput) -> ARWFrameInfo {
+        guard var info = frame.info else { return ARWFrameInfo() }
+        info.captureDate = frame.captureDate
+        return info
     }
 
     private static func decide(_ frames: [CullInput], burst: Int, settings: CullSettings) -> [CullVerdict] {
