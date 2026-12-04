@@ -123,7 +123,8 @@ private struct RollLookRequest {
         self.revision = revision
         stock = try arguments["stock"].map(StockReference.init)
         rating = try Self.integerChoice(arguments["rated_at_stops"], key: "rated_at_stops", range: -2...1)
-        balance = try Self.stringChoice(arguments["lab_balance"], key: "lab_balance")
+        let balanceChoice: AgentLabBalance? = try Self.stringChoice(arguments["lab_balance"], key: "lab_balance")
+        balance = balanceChoice.map(RollControls.LabBalance.init)
         filter = try Self.stringChoice(arguments["monochrome_filter"], key: "monochrome_filter")
         grade = try Self.integerChoice(arguments["paper_grade"], key: "paper_grade", range: 0...5)
     }
@@ -185,6 +186,9 @@ private struct RollLookRequest {
         if target?.monochrome == nil {
             if filter != nil { throw RollLookRefusal(.invalidArguments, field: "monochrome_filter") }
             if grade != nil { throw RollLookRefusal(.invalidArguments, field: "paper_grade") }
+        }
+        if let balance, !model.canSelectRollLabBalance(balance) {
+            throw RollLookRefusal(.invalidArguments, field: "lab_balance")
         }
     }
 
@@ -282,7 +286,7 @@ private struct RollLookRequest {
                 "stock_id": look.stockID.map(AgentValue.string) ?? .null,
                 "rendered_stock_id": look.renderedStockID.map(AgentValue.string) ?? .null,
                 "rated_at_stops": .integer(Int64(look.controls.ratedAt.stops)),
-                "lab_balance": .string(look.controls.labBalance.rawValue),
+                "lab_balance": .string(look.controls.labBalance.agentValue.rawValue),
                 "monochrome_filter": monochrome ? .string((look.controls.monochromeFilter ?? .none).rawValue) : .null,
                 "paper_grade": monochrome ? .integer(Int64((look.controls.paperGrade ?? .normal).rawValue)) : .null,
             ]),

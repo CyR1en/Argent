@@ -109,24 +109,31 @@ public enum SequenceEvidence {
     }
 
     /// `links` with the matcher's own constants given, for tuning them.
-    static func links(_ input: SequenceAims.Input, parameters: SequenceAims.Parameters, tuning: Tuning) -> [SequenceAims.Link] {
+    static func links(_ input: SequenceAims.Input, parameters: SequenceAims.Parameters, tuning: Tuning,
+                      sceneSegments: [Int?]? = nil) -> [SequenceAims.Link] {
         let frames = input.frames
         let reach = min(max(parameters.neighbours, 0), frames.count)
         guard reach > 0 else { return [] }
-        let pyramids: [Pyramid?] = frames.map { frame in
+        let pyramids: [Pyramid?] = frames.enumerated().map { index, frame in
+            if let sceneSegments, sceneSegments[index] == nil { return nil }
             guard input.analyses[frame.url] != nil, let descriptor = input.descriptors[frame.url] else { return nil }
             return Pyramid(descriptor, minimumDetail: parameters.minimumDetail)
         }
         var links: [SequenceAims.Link] = []
         for i in frames.indices {
+            if sceneSegments != nil && Task.isCancelled { break }
             guard let earlier = pyramids[i], let start = frames[i].info.captureDate else { continue }
             for j in (i + 1)..<min(frames.count, i + 1 + reach) {
+                if let sceneSegments, sceneSegments[i] != sceneSegments[j] { break }
+                if sceneSegments != nil && SceneColor.captureBoundary(frames[i], frames[j], analyses: input.analyses) {
+                    continue
+                }
                 guard let later = pyramids[j], let end = frames[j].info.captureDate else { continue }
                 let gap = abs(end.timeIntervalSince(start))
                 guard gap <= parameters.maximumGap,
                       let link = link(earlier: (i, frames[i].info, input.analyses[frames[i].url]!, earlier),
                                       later: (j, frames[j].info, input.analyses[frames[j].url]!, later),
-                                      gap: gap, parameters: parameters, tuning: tuning)
+                                      gap: gap, parameters: parameters, tuning: tuning, sceneColor: sceneSegments != nil)
                 else { continue }
                 links.append(link)
             }
@@ -139,7 +146,7 @@ public enum SequenceEvidence {
 
     /// The link between two frames `gap` seconds apart, if they show one subject in one light.
     static func link(earlier: Side, later: Side, gap: Double, parameters: SequenceAims.Parameters,
-                     tuning: Tuning) -> SequenceAims.Link? {
+                     tuning: Tuning, sceneColor: Bool = false) -> SequenceAims.Link? {
         if let a = earlier.info.flashFired, let b = later.info.flashFired, a != b { return nil }
         guard let match = match(earlier.pyramid, later.pyramid, parameters: parameters, tuning: tuning) else { return nil }
         var lightChange: Float?
@@ -160,10 +167,13 @@ public enum SequenceEvidence {
         let confidence = clamp(agreement * (3 + correlationMargin) / 4 * (3 + overlapMargin) / 4 * time * ramp * flags)
         guard confidence > 0 else { return nil }
 
-        let points = samples(match, earlier: earlier, later: later, limit: parameters.maximumSamples, tuning: tuning)
-        return SequenceAims.Link(earlier: earlier.index, later: later.index, shift: match.shift, lightChange: lightChange,
-                                 confidence: confidence, overlap: match.overlap, correlation: match.correlation,
-                                 earlierSamples: points.earlier, laterSamples: points.later, weights: points.weights)
+        let points = samples(match, earlier: earlier, later: later, limit: parameters.maximumSamples,
+                             tuning: tuning, sceneColor: sceneColor)
+        var link = SequenceAims.Link(earlier: earlier.index, later: later.index, shift: match.shift, lightChange: lightChange,
+                                    confidence: confidence, overlap: match.overlap, correlation: match.correlation,
+                                    earlierSamples: points.earlier, laterSamples: points.later, weights: points.weights)
+        link.regions = points.regions
+        return link
     }
 
     static func clamp(_ x: Float) -> Float { x.isNaN ? 0 : min(max(x, 0), 1) }
@@ -659,8 +669,9 @@ public enum SequenceEvidence {
     }
 
     /// The matched points: faces that land on each other first, then the region's cells spread over it.
-    static func samples(_ match: Match, earlier: Side, later: Side, limit: Int,
-                        tuning: Tuning) -> (earlier: [SIMD3<Float>], later: [SIMD3<Float>], weights: [Float]) {
+    static func samples(_ match: Match, earlier: Side, later: Side, limit: Int, tuning: Tuning,
+                        sceneColor: Bool = false) -> (earlier: [SIMD3<Float>], later: [SIMD3<Float>],
+                                                      weights: [Float], regions: [Int]) {
         let (source, target) = match.earlierIsSource ? (earlier, later) : (later, earlier)
         let sp = source.pyramid, tp = target.pyramid
         let alignment = match.alignment
@@ -712,6 +723,7 @@ public enum SequenceEvidence {
         }
 
         var earlierSamples: [SIMD3<Float>] = [], laterSamples: [SIMD3<Float>] = [], weights: [Float] = []
+        var regions: [Int] = []
         func add(_ cell: Int, _ weight: Float) {
             let point = SIMD2(Float(cell % sp.width) + 0.5, Float(cell / sp.width) + 0.5)
             let q = alignment.map(point, width: sp.width, height: sp.height)
@@ -720,15 +732,20 @@ public enum SequenceEvidence {
             earlierSamples.append(match.earlierIsSource ? s : t)
             laterSamples.append(match.earlierIsSource ? t : s)
             weights.append(weight)
+            if sceneColor {
+                let column = (cell % sp.width) * 4 / sp.width, row = (cell / sp.width) * 4 / sp.height
+                regions.append(row * 4 + column)
+            }
         }
-        let faceLimit = min(faceCells.count, max(0, limit) / 2)
+        let faceLimit = sceneColor ? 0 : min(faceCells.count, max(0, limit) / 2)
         for k in spread(faceCells.count, faceLimit) { add(faceCells[k].cell, faceCells[k].weight) }
-        let taken = Set(faceCells.map(\.cell))
-        let region = match.cells.filter { !taken.contains($0.cell) && !onStranger(SIMD2(Float($0.cell % sp.width) + 0.5,
+        let taken = sceneColor ? Set<Int>() : Set(faceCells.map(\.cell))
+        let region = match.cells.filter { (!sceneColor || $0.weight == 1) && !taken.contains($0.cell)
+            && !onStranger(SIMD2(Float($0.cell % sp.width) + 0.5,
                                                                                        Float($0.cell / sp.width) + 0.5)) }
             .sorted { $0.cell < $1.cell }
         for k in spread(region.count, max(0, limit - weights.count)) { add(region[k].cell, 1) }
-        return (earlierSamples, laterSamples, weights)
+        return (earlierSamples, laterSamples, weights, regions)
     }
 
     /// `limit` of `count` indices spread evenly, each the middle of its share; all when they fit.

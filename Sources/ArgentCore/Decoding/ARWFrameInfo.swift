@@ -31,6 +31,7 @@ public struct ARWFrameInfo: Sendable, Equatable {
     public var captureOffset: String?
     public var exposureTime: Double?
     public var fNumber: Double?
+    public var exposureBias: Double?
     public var lensMetadata: LensMetadata
     public var iso: Int?
     /// Exif Flash's fired bit, when the camera wrote the tag.
@@ -43,7 +44,7 @@ public struct ARWFrameInfo: Sendable, Equatable {
     public init(model: String = "", orientation: CGImagePropertyOrientation = .up, captureDate: Date? = nil,
                 captureOffset: String? = nil, exposureTime: Double? = nil, fNumber: Double? = nil, iso: Int? = nil,
                 flashFired: Bool? = nil, preview: ByteRange? = nil, fullSizePreview: ByteRange? = nil,
-                lensMetadata: LensMetadata = LensMetadata()) {
+                lensMetadata: LensMetadata = LensMetadata(), exposureBias: Double? = nil) {
         self.flashFired = flashFired
         self.model = model
         self.orientation = orientation
@@ -51,6 +52,7 @@ public struct ARWFrameInfo: Sendable, Equatable {
         self.captureOffset = captureOffset
         self.exposureTime = exposureTime
         self.fNumber = fNumber
+        self.exposureBias = exposureBias
         self.lensMetadata = lensMetadata
         self.iso = iso
         self.preview = preview
@@ -106,6 +108,7 @@ public struct ARWFrameInfo: Sendable, Equatable {
         info.captureOffset = try exif[0x9011].map { try reader.string($0) }.flatMap { $0.isEmpty ? nil : $0 }
         info.exposureTime = try exif[0x829A].flatMap { try reader.doubles($0).first }
         info.fNumber = try exif[0x829D].flatMap { try reader.doubles($0).first }
+        info.exposureBias = try? exif[0x9204].flatMap { try reader.doubles($0).first }
         // ISOSpeedRatings saturates at 65535; RecommendedExposureIndex holds the real value.
         let ratings = try exif[0x8827].flatMap { try reader.integers($0).first }
         let recommended = try exif[0x8832].flatMap { try reader.integers($0).first }

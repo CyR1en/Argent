@@ -88,7 +88,7 @@ private func frameReadLook(_ frame: Frame, model: RollModel) -> AgentValue {
             "installed": .bool(installed),
         ]),
         "rated_at_stops": frameReadControl(.integer(Int64(controls.ratedAt.stops)), own: own.ratedAt != nil),
-        "lab_balance": frameReadControl(.string(controls.labBalance.rawValue), own: own.labBalance != nil),
+        "lab_balance": frameReadControl(.string(controls.labBalance.agentValue.rawValue), own: own.labBalance != nil),
         "grain": frameReadControl(.string(model.grain(for: frame).rawValue), own: own.grain != nil),
         "halation": frameReadControl(.integer(Int64(model.halation(for: frame))), own: own.halation != nil),
         "monochrome_filter": frameReadControl(mono ? .string((controls.monochromeFilter ?? .none).rawValue) : .null,

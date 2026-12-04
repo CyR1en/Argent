@@ -34,6 +34,12 @@ public struct DevelopSettings: Sendable, Equatable, Hashable {
     public var autoPresence: AutoPresence
     public var monochromeFilter: MonochromeFilter
     public var paperGrade: PaperGrade
+    package var localPrintCast: LocalPrintCast?
+    /// A verified exposure normalization on the optically corrected linear capture.
+    package var sceneInputStops: Float?
+    /// The target's own Detail print controls before applying Common Print.
+    package var commonPrintDetail: CommonPrintDetail?
+    package var materialPrint: MaterialPrint?
 
     public init(ratedAt: Float? = nil, labBalance: SIMD3<Float> = .zero, printExposure: Float = 0,
                 grain: Float = 0, grainSeed: UInt32 = 0, halation: Bool = false, halationAmount: Float = 1,
@@ -56,6 +62,11 @@ public struct DevelopSettings: Sendable, Equatable, Hashable {
     }
 
     public var lens: LensSettings { manual.adjustments.lens }
+
+    package var usesCommonPrintGamut: Bool {
+        guard let detail = commonPrintDetail else { return false }
+        return detail.labBalance != labBalance || detail.tone != tone || (sceneInputStops ?? 0) != 0
+    }
 
     /// The Presence rendered for this frame: `autoPresence` combined with any user Presence in `manual`.
     public var effectivePresence: Presence {
@@ -91,5 +102,22 @@ public struct DevelopSettings: Sendable, Equatable, Hashable {
     /// One paper stop in the Print LUT's normalized dye units, per channel.
     public static func printUnits(densityRange: Float, exposurePerUnit: SIMD3<Float>) -> SIMD3<Float> {
         SIMD3<Float>(repeating: Float(log10(2.0))) / (exposurePerUnit * densityRange)
+    }
+}
+
+package struct CommonPrintDetail: Sendable, Equatable, Hashable, Codable {
+    static let guideLongSide = 384
+    package let labBalance: SIMD3<Float>
+    package let tone: PrintTone
+
+    package init(labBalance: SIMD3<Float>, tone: PrintTone) {
+        self.labBalance = labBalance
+        self.tone = tone
+    }
+
+    package var isValid: Bool { labBalance.indices.allSatisfy { labBalance[$0].isFinite } }
+
+    package static func workingBytes(width: Int, height: Int) -> Int {
+        (width * height + min(width, guideLongSide) * min(height, guideLongSide)) * 8
     }
 }

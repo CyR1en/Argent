@@ -73,6 +73,40 @@ struct CatalogueOrderTests {
         #expect(example.arguments["references"] != nil && example.result["outcomes"] != nil)
     }
 
+    @Test func labBalanceSchemasDistinguishRollAndFrameModes() throws {
+        let rollInputSchema = AgentCatalogue.setRollLook.inputSchema.json(at: .two)
+        let rollOutputSchema = AgentCatalogue.setRollLook.outputSchema.json(at: .two)
+        let adjustSchema = try #require(AgentCatalogue.tools(at: .two).first { $0.name == "adjust_frames" }).inputSchema.json(at: .two)
+        let opening = AgentValue.string("11111111-1111-4111-8111-111111111111")
+        let revision = AgentValue.string(String(repeating: "a", count: 64))
+        let reference: AgentValue = .object([
+            "opening_id": opening, "frame_id": .string("22222222-2222-4222-8222-222222222222"), "revision": revision,
+        ])
+
+        for mode in AgentLabBalance.allCases {
+            let rollArgs: AgentObject = ["opening_id": opening, "revision": revision, "lab_balance": .string(mode.rawValue)]
+            let validForRollInput = AgentLabBalance.rollInputCases.contains(mode)
+            #expect((MCPValidation.validate(.object(rollArgs), against: rollInputSchema) == nil) == validForRollInput, "\(mode.rawValue)")
+
+            let rollReply: AgentObject = [
+                "outcome": .string("unchanged"),
+                "opening_id": opening,
+                "look": .object([
+                    "revision": revision, "stock_id": .string("fixture-colour"), "rendered_stock_id": .string("fixture-colour"),
+                    "rated_at_stops": .integer(0), "lab_balance": .string(mode.rawValue),
+                    "monochrome_filter": .null, "paper_grade": .null,
+                ]),
+            ]
+            #expect(MCPValidation.validate(.object(rollReply), against: rollOutputSchema) == nil, "\(mode.rawValue)")
+
+            let frameArgs: AgentObject = [
+                "references": .array([reference]), "look": .object(["lab_balance": .string(mode.rawValue)]),
+            ]
+            let validForFrame = AgentLabBalance.frameCases.contains(mode)
+            #expect((MCPValidation.validate(.object(frameArgs), against: adjustSchema) == nil) == validForFrame, "\(mode.rawValue)")
+        }
+    }
+
     @Test func fixtureExamplesFollowTheSelectedStageForm() throws {
         let text = ToolSchema(["type": .string("string")])
         let later = ToolDescriptor("staged_fixture", stage: .three, description: "Third stage.", readOnly: true,

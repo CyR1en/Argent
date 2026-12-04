@@ -37,12 +37,20 @@ private struct RollDockLine: View {
             if !model.rollUsesOnlyMonochrome {
                 RollDockField(title: "Lab balance", value: model.controls.labBalance.title,
                               selection: labBalance, compact: compact) {
-                    ForEach(RollControls.LabBalance.allCases, id: \.self) { balance in
+                    ForEach(RollControls.LabBalance.choices(roll: true, current: model.controls.labBalance,
+                                                           commonPrint: RollModel.offersCommonPrint,
+                                               materialPrint: RollModel.offersMaterialPrint), id: \.self) { balance in
                         Text(balance.title).tag(balance)
                     }
                 }
                 .disabled(model.roll == nil)
-                .help("The roll's Lab balance. Every frame without its own prints with it.")
+                .help(model.controls.labBalance == .autoMaterialPrint
+                      ? "Auto · Material Print refines matching surfaces on verified repeat shots."
+                      : model.controls.labBalance == .autoCommonPrint
+                      ? "Auto · Common Print uses the first verified shot’s print for repeat shots in the same light."
+                      : model.controls.labBalance == .autoSceneColor
+                      ? "Auto · Scene Color brings repeat shots in similar light closer in color."
+                      : "The roll's Lab balance. Every frame without its own prints with it.")
             }
 
             if showsGrain {

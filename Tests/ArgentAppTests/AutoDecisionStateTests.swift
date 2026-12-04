@@ -179,6 +179,88 @@ func writeSequenceHeader(_ url: URL, captured: String, iso: Int = 400, flash: Bo
         frames.map { aims[$0.url].map(bits) ?? [] }
     }
 
+    @Test func sceneColorOptInSurvivesReopeningAnUndevelopedRoll() async throws {
+        try await Self.withRoll { fixture in
+            let model = fixture.model(), gate = MeasurementGate()
+            try await Self.open(fixture, in: model, through: gate)
+            defer { Self.close(model, gate) }
+            gate.openAll(try #require(model.roll?.frames))
+            let original = try #require(await model.settledDecision())
+            #expect(original.record.method == .detail)
+
+            model.controls.labBalance = .autoSceneColor
+            let matched = try #require(await model.settledDecision())
+            #expect(matched.record.method == .sceneColor)
+            #expect(matched.revision != original.revision)
+            try await model.flushManualSaves()
+            await model.decisionSave?.value
+            #expect(try #require(model.roll?.frames).allSatisfy { !FileManager.default.fileExists(atPath: RecipeStore.besideRaw($0.url).path) })
+
+            let reopened = fixture.model(), secondGate = MeasurementGate()
+            try await Self.open(fixture, in: reopened, through: secondGate)
+            defer { Self.close(reopened, secondGate) }
+            #expect(reopened.controls.labBalance == .autoSceneColor)
+            #expect(reopened.autoDecision?.revision == matched.revision)
+        }
+    }
+
+    @Test func selectionMatchesOnlyCastAndCanUndoAndReopen() async throws {
+        try await Self.withRoll { fixture in
+            try await Task.sleep(for: .seconds(2.1))
+            let model = fixture.model(), gate = MeasurementGate()
+            var a = Self.analysis(0), b = Self.analysis(1)
+            a.histogram = (0..<ExposureAnalysis.histogramBins).map { $0 == 9 ? 1 : 0 }
+            b.histogram = (0..<ExposureAnalysis.histogramBins).map { $0 == 11 ? 1 : 0 }
+            a.grayEstimate = [0.3, 0.1, -0.4]
+            b.grayEstimate = [0.1, 0.0, -0.1]
+            gate.analyses[Self.names[0]] = a
+            gate.analyses[Self.names[1]] = b
+            try await Self.open(fixture, in: model, through: gate)
+            defer { Self.close(model, gate) }
+            let frames = try #require(model.roll?.frames)
+            gate.openAll(frames)
+            let before = try #require(await model.settledDecision())
+            let selection = [frames[0], frames[1]]
+            let undo = UndoManager()
+            undo.groupsByEvent = false
+            model.manualUndoManager = undo
+            try await #require(model.matchSceneColor(selection)).value
+            let aims = selection.map(model.printAim)
+            #expect(aims[0].cast == aims[1].cast)
+            #expect(aims.map(\.tone) == selection.compactMap { before.aims[$0.url]?.tone })
+            #expect(model.printAim(for: frames[2]) == before.aims[frames[2].url])
+            #expect(model.isOverridden(frames[0]) && !model.canCopyAdjustments(from: frames[0]))
+            model.setLabBalance(.warm, for: frames[2])
+            model.copyAdjustments(from: frames[2])
+            let copied = model.adjustmentsClipboard
+            model.copyAdjustments(from: frames[0])
+            #expect(model.adjustmentsClipboard == copied)
+            undo.undo() // undoes frames[2] warm
+            undo.undo() // undoes matchSceneColor
+            #expect(selection.map(model.printAim) == selection.compactMap { before.aims[$0.url] })
+            undo.redo()
+            #expect(selection.map(model.printAim) == aims)
+            try await model.flushManualSaves()
+
+            let reopened = fixture.model(), secondGate = MeasurementGate()
+            try await Self.open(fixture, in: reopened, through: secondGate)
+            defer { Self.close(reopened, secondGate) }
+            secondGate.openAll(try #require(reopened.roll?.frames))
+            _ = try #require(await reopened.settledDecision())
+            #expect(selection.map(reopened.printAim) == aims)
+            reopened.setLabBalance(.neutral, for: frames[0])
+            #expect(reopened.frameControls(frames[0]).sceneColorMatch == nil)
+            #expect(!reopened.canMatchSceneColor(selection))
+            reopened.setLabBalance(.warm, for: frames[2])
+            reopened.copyAdjustments(from: frames[2])
+            reopened.pasteAdjustments(to: [frames[1]], parts: .frameControls)
+            _ = await reopened.pasteTask?.value
+            #expect(reopened.frameControls(frames[1]).labBalance == .warm)
+            #expect(reopened.frameControls(frames[1]).sceneColorMatch == nil)
+            try await reopened.flushManualSaves()
+        }
+    }
+
     /// A shuffle of `0..<count` from `seed`, the same on every run.
     static func order(_ count: Int, seed: UInt64) -> [Int] {
         var state = seed, order = Array(0..<count)

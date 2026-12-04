@@ -468,7 +468,7 @@ struct AgentSetRollLookTests {
         let status = try await fixture.statusLook()
         let recoveredRevision = try agentTestString(status["revision"])
         #expect(status["stock_id"] == .string(stock.id))
-        #expect(status["lab_balance"] == .string(look.controls.labBalance.rawValue))
+        #expect(status["lab_balance"] == .string(look.controls.labBalance.agentValue.rawValue))
         let undoCount = fixture.undo.undoCount
         let stale = try await fixture.call(request, revision: revision)
         #expect(stale.code == .editChanged && stale.fields["step_id"] == nil)
@@ -525,6 +525,91 @@ struct AgentSetRollLookTests {
         #expect(busy.code == .appBusy && fixture.undo.groupingLevel == 1)
         fixture.undo.endUndoGrouping()
         #expect(model.rollLook == before && fixture.state.changes.isEmpty)
+    }
+
+    @Test func sceneMatchingLabBalancesRoundTripAndStayRollOnly() async throws {
+        let fixture = try await RollLookFixture.open(settledSources: true, measureFrames: true)
+        defer { fixture.remove() }
+        let model = fixture.model
+        let frame = try #require(model.roll?.frames.first)
+        _ = try #require(await model.settledDecision())
+
+        // Without Info.plist opt-in flags, Common Print and Material Print cannot be newly selected.
+        model.offersCommonPrint = false
+        model.offersMaterialPrint = false
+        for hidden in ["auto_common_print", "auto_material_print"] {
+            let refused = try await fixture.call(["lab_balance": .string(hidden)])
+            #expect(refused.code == .invalidArguments && refused.fields["field"] == .string("lab_balance"))
+        }
+
+        // Existing legacy auto_common_print rolls remain readable and preserve their balance across other edits.
+        model.setRollLabBalance(.autoCommonPrint)
+        #expect(try await fixture.statusLook()["lab_balance"] == .string("auto_common_print"))
+        #expect(try await fixture.frameLabBalance(for: frame) == .object([
+            "source": .string("roll"), "value": .string("auto_common_print"),
+        ]))
+        let keptLegacy = try await fixture.call(["rated_at_stops": .integer(1)])
+        #expect(keptLegacy.code == nil && keptLegacy.fields["outcome"] == .string("applied"))
+        #expect(try keptLegacy.lookFields()["lab_balance"] == .string("auto_common_print"))
+        #expect(model.controls.labBalance == .autoCommonPrint)
+
+        // Enabling Material Print (as App/Info.plist does) allows auto_material_print while keeping auto_common_print off.
+        model.offersMaterialPrint = true
+        let sceneColor = try await fixture.call(["lab_balance": .string("auto_scene_color")])
+        #expect(sceneColor.code == nil && sceneColor.fields["outcome"] == .string("applied"))
+        #expect(try sceneColor.lookFields()["lab_balance"] == .string("auto_scene_color"))
+        #expect(model.controls.labBalance == .autoSceneColor)
+
+        let stillHidden = try await fixture.call(["lab_balance": .string("auto_common_print")])
+        #expect(stillHidden.code == .invalidArguments && stillHidden.fields["field"] == .string("lab_balance"))
+
+        let material = try await fixture.call(["lab_balance": .string("auto_material_print")])
+        #expect(material.code == nil && material.fields["outcome"] == .string("applied"))
+        #expect(try material.lookFields()["lab_balance"] == .string("auto_material_print"))
+        #expect(model.controls.labBalance == .autoMaterialPrint)
+        #expect(try await fixture.statusLook()["lab_balance"] == .string("auto_material_print"))
+        #expect(try await fixture.frameLabBalance(for: frame) == .object([
+            "source": .string("roll"), "value": .string("auto_material_print"),
+        ]))
+
+        for wire in ["auto_scene_color", "auto_common_print", "auto_material_print"] {
+            let reference = try fixture.reference(for: frame)
+            let batchArgs: AgentObject = [
+                "references": .array([reference.value]),
+                "look": .object(["lab_balance": .string(wire)]),
+            ]
+            #expect(AgentCatalogue.batchAdjustmentInputError(batchArgs, stage: .two)?.code == .invalidArguments)
+            let refused = try await fixture.adjustFrame(batchArgs)
+            #expect(refused.code == .invalidArguments)
+        }
+
+        let rating = try await fixture.call(["rated_at_stops": .integer(-1)])
+        #expect(rating.code == nil && rating.fields["outcome"] == .string("applied"))
+        #expect(try rating.lookFields()["lab_balance"] == .string("auto_material_print"))
+        #expect(model.controls.labBalance == .autoMaterialPrint)
+
+        let overrideRef = try fixture.reference(for: frame)
+        let overrideReply = try await fixture.adjustFrame([
+            "references": .array([overrideRef.value]),
+            "look": .object(["lab_balance": .string("auto")]),
+        ])
+        #expect(overrideReply.code == nil)
+        #expect(try overrideReply.firstOutcome()["outcome"] == .string("applied"))
+        #expect(try await fixture.frameLabBalance(for: frame) == .object([
+            "source": .string("frame"), "value": .string("auto"),
+        ]))
+
+        let clearRef = try fixture.reference(for: frame)
+        let clearReply = try await fixture.adjustFrame([
+            "references": .array([clearRef.value]),
+            "look": .object(["lab_balance": .null]),
+        ])
+        #expect(clearReply.code == nil)
+        #expect(try clearReply.firstOutcome()["outcome"] == .string("applied"))
+        #expect(try await fixture.frameLabBalance(for: frame) == .object([
+            "source": .string("roll"), "value": .string("auto_material_print"),
+        ]))
+        try await model.flushManualSaves()
     }
 }
 
@@ -613,6 +698,31 @@ private struct RollLookFixture {
         return try agentTestObject(roll["look"])
     }
 
+    func frameLabBalance(for frame: Frame) async throws -> AgentValue {
+        let reference = try reference(for: frame)
+        let result = try await AgentToolHandler.getFrame.run(
+            AgentCall(tool: "get_frame", arguments: ["frame": reference.value]),
+            context(checkAccess: { _ in })
+        )
+        let descriptor = try #require(AgentCatalogue.tools(at: .two).first { $0.name == "get_frame" })
+        let projected = AgentResultBuilder.build(result, for: descriptor, stage: .two)
+        try #require(projected.code == nil)
+        let look = try agentTestObject(projected.fields["look"])
+        return try #require(look["lab_balance"])
+    }
+
+    func adjustFrame(_ arguments: AgentObject) async throws -> AgentToolResult {
+        let call = AgentCall(tool: "adjust_frames", arguments: arguments)
+        let result: AgentToolResult
+        do {
+            result = try await AgentToolHandler.adjustFrames.run(call, context(checkAccess: { _ in }))
+        } catch let code as AgentCode {
+            return AgentResultBuilder.error(code, busy: model.agentBusyReason)
+        }
+        let descriptor = try #require(AgentCatalogue.tools(at: .two).first { $0.name == "adjust_frames" })
+        return AgentResultBuilder.build(result, for: descriptor, stage: .two)
+    }
+
     func call(_ changes: AgentObject, revision expected: String? = nil, opening target: UUID? = nil,
               checkAccess: @escaping (AgentAccess) throws(AgentCode) -> Void = { _ in }) async throws -> AgentToolResult {
         var arguments = changes
@@ -636,4 +746,11 @@ private struct RollLookFixture {
 
 private extension AgentToolResult {
     func lookFields() throws -> AgentObject { try agentTestObject(fields["look"]) }
+
+    func firstOutcome() throws -> AgentObject {
+        guard case .array(let outcomes)? = fields["outcomes"], let first = outcomes.first else {
+            return try agentTestObject(nil)
+        }
+        return try agentTestObject(first)
+    }
 }

@@ -224,10 +224,10 @@ extension RollModel {
         let index = stockIndex(for: frame)
         guard isBalanced, let visible = visibleAutomatic[frame.url], let stock = stock(for: frame),
               visible.stockID == stock.id, visible.stockDigest == stockDigests[index],
-              visible.controls == controls(for: frame), visible.settings == settings(for: frame, stock: index)
+              visible.controls.base == controls(for: frame).base, visible.settings == settings(for: frame, stock: index)
         else { return nil }
         return VisibleAutomatic(aim: printAim(for: frame), settings: visible.settings,
-                                stockID: visible.stockID, stockDigest: visible.stockDigest, controls: visible.controls)
+                                stockID: visible.stockID, stockDigest: visible.stockDigest, controls: controls(for: frame))
     }
 
     /// Whether the roll's settled decision aims the edited frame elsewhere than its pin, which stays
@@ -874,13 +874,15 @@ extension RollModel {
             onSave?(.failed)
             return
         }
+        if isBalanced, controls.labBalance.matchesScenes { autoControlsChanged() }
         editRevision &+= 1
         let lineage = manualRecipes[frame.url]?.editLineage ?? manualLineages[frame.url] ?? editLineage
         let revision = editRevision, generation = manualGeneration
         let missingRollID = missingRollStockID, missingRollName = missingRollStockName
         let rollControls = controls, own = frameControls(frame), analysis = analysis(for: frame)
         let rollStock = missingRollID ?? currentStock?.id
-        let aim = printAim(for: frame), output = output
+        let aim = printAims[frame.url], output = output
+        let decoder = films?.decoderChoices.decoderVersion(for: frame.url)
         var saved = manualGestures[frame.url] ?? undoState(for: frame)
         if var edit = saved.edit, fillArrivals(in: &edit) { saved.edit = edit }
         let edit = saved.edit, hold = saved.held
@@ -903,7 +905,8 @@ extension RollModel {
                     recipe = try Recipe.make(frame: frame, byteCount: RecipeStore.byteCount(of: frame.url),
                         stock: stock, stockDigest: digest, roll: rollControls, own: own, rollStock: rollStock, analysis: analysis, aim: aim,
                         grain: output.grain, halation: output.halation, sharpen: true, previous: previous, manual: manual,
-                        editRevision: revision, editLineage: lineage, heldManual: held)
+                        editRevision: revision, editLineage: lineage, heldManual: held, sourceSHA256: verified.sha256,
+                        decoderVersion: decoder)
                 } catch {
                     // Preserve undo intent for an unavailable baseline without pretending it
                     // can be re-resolved. Rendering/export remain blocked until explicit update.
@@ -1138,6 +1141,7 @@ extension RollModel {
             // A switch can already be scanning the next roll while it waits for this save.
             if manualChoicesChangedDuringRestore { saveManualChoices(finishingRestore: true) }
             // The roll's choices are restored: its decision can be taken once every frame is measured.
+            autoControlsChanged()
             balanceIfReady()
         }
     }

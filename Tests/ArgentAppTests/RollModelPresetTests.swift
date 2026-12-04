@@ -276,4 +276,26 @@ import Testing
             try await model.flushManualSaves()
         }
     }
+
+    @Test func presetFromSceneMatchingRollNormalizesLabBalanceToBase() async throws {
+        try await withRoll { model, frames in
+            let source = frames[0], target = frames[1]
+            model.setRollLabBalance(.autoMaterialPrint)
+            _ = try #require(await model.settledDecision())
+            let preset = model.makePreset(from: source, name: "Material Roll", includedParts: .filmControls)
+            #expect(preset.labBalance == .auto)
+
+            model.setRollLabBalance(.warm)
+            _ = try #require(await model.settledDecision())
+            let legacy = UserPreset(name: "Legacy Roll Mode", includedParts: .filmControls, labBalance: .autoMaterialPrint)
+            #expect(legacy.labBalance == .auto)
+            let encoded = try String(decoding: JSONEncoder().encode(legacy), as: UTF8.self)
+                .replacingOccurrences(of: "\"labBalance\":\"auto\"", with: "\"labBalance\":\"autoMaterialPrint\"")
+            let decoded = try JSONDecoder().decode(UserPreset.self, from: Data(encoded.utf8))
+            #expect(decoded.labBalance == .auto)
+            let report = try #require(await model.applyPreset(decoded, to: target)?.value)
+            #expect(report.pasted == [target.url])
+            #expect(model.frameControls(target).labBalance == .auto)
+        }
+    }
 }

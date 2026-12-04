@@ -38,6 +38,10 @@ public enum RenderGraph {
         let presence = settings.effectivePresence
         if !presence.isIdentity { base += "+presence-" + presence.version }
         if settings.halation, settings.halationAmount > 0 { base += "+halation-" + HalationField.currentVersion }
+        if settings.localPrintCast != nil { base += "+local-print-cast-" + LocalPrintCast.version }
+        if settings.sceneInputStops != nil { base += "+scene-input-" + CommonRecipePass.scaleVersion }
+        if settings.usesCommonPrintGamut { base += "+common-print-gamut-" + CommonPrintGamut.version }
+        if settings.materialPrint != nil { base += "+material-print-" + MaterialPrint.version }
         return lens.map { base + "+lens-" + $0.digest } ?? base
     }
 
@@ -110,6 +114,10 @@ public final class FilmRenderer {
     var toneBaseBuildCount: Int { toneBaseField.buildCount }
     private let negativeTexture: MTLTexture
     private let printTexture: MTLTexture
+    private var localPrintCastPass: LocalPrintCastPass?
+    private var commonRecipePass: CommonRecipePass?
+    private var commonPrintGamut: CommonPrintGamut?
+    private var materialPrintPass: MaterialPrintPass?
     /// The stock's grain sigma per layer over normalized dye amounts, when it has grain.
     private let sigmaTexture: MTLTexture?
     private static let sigmaCount = 256
@@ -203,19 +211,80 @@ public final class FilmRenderer {
     /// `GPU.maskRefiner.seeds` otherwise, as the previews set it.
     public func render(_ frame: LinearFrame, settings: DevelopSettings, inPlace: Bool = false, reuseToneBase: Bool = false,
                        seeds: (any MaskSeedProvider)? = nil, densities: PooledTexture? = nil) throws -> RenderedFrame {
-        try render(frame, settings: settings, inPlace: inPlace, reuseToneBase: reuseToneBase, seeds: seeds, presence: nil, densities: densities)
+        guard settings.usesCommonPrintGamut || settings.materialPrint != nil else {
+            return try render(frame, settings: settings, inPlace: inPlace, reuseToneBase: reuseToneBase, seeds: seeds,
+                              presence: nil, densities: densities)
+        }
+        let print: RenderedFrame
+        var extraSeconds = 0.0
+        if let reference = settings.commonPrintDetail, settings.usesCommonPrintGamut {
+            let gamut = try toneLock.withLock {
+                if let commonPrintGamut { return commonPrintGamut }
+                let pass = try CommonPrintGamut(gpu: gpu)
+                commonPrintGamut = pass
+                return pass
+            }
+            let scratch = try Self.densityScratch(densities, for: frame)
+                ?? gpu.texturePool.acquire(width: frame.width, height: frame.height)
+            var detailSettings = settings
+            detailSettings.labBalance = reference.labBalance
+            detailSettings.tone = reference.tone
+            detailSettings.sceneInputStops = nil
+            let detail = try render(frame, settings: detailSettings, seeds: seeds, presence: nil, densities: scratch)
+            print = try render(frame, settings: settings, inPlace: inPlace, reuseToneBase: reuseToneBase, seeds: seeds,
+                               presence: nil, densities: scratch)
+            extraSeconds = detail.gpuSeconds + (try gamut.apply(detail: detail.image.texture, to: print.image.texture))
+        } else {
+            print = try render(frame, settings: settings, inPlace: inPlace, reuseToneBase: reuseToneBase, seeds: seeds,
+                               presence: nil, densities: densities)
+        }
+        var materialSeconds = 0.0
+        if let field = settings.materialPrint, field.lensDigest == frame.lens?.geometry.digest,
+           abs(Float(frame.width) / Float(frame.height) / (Float(field.width) / Float(field.height)) - 1) < 0.015 {
+            let pass = try toneLock.withLock {
+                if let materialPrintPass { return materialPrintPass }
+                let pass = try MaterialPrintPass(gpu: gpu)
+                materialPrintPass = pass
+                return pass
+            }
+            materialSeconds = try pass.apply(field, to: print.image.texture)
+        }
+        return RenderedFrame(image: print.image,
+                             gpuSeconds: print.gpuSeconds + extraSeconds + materialSeconds)
+    }
+
+    private static func densityScratch(_ texture: PooledTexture?, for frame: LinearFrame) -> PooledTexture? {
+        texture.flatMap {
+            $0 !== frame.image && $0.width == frame.width && $0.height == frame.height
+                && $0.texture.pixelFormat == frame.texture.pixelFormat ? $0 : nil
+        }
     }
 
     /// The same with Presence's inputs given rather than made (`presenceInputs`): a stage package's test renders its stage with fields,
     /// weights and a block it made by hand, and nothing of another package's.
-    func render(_ frame: LinearFrame, settings: DevelopSettings, inPlace: Bool = false, reuseToneBase: Bool = false, seeds: (any MaskSeedProvider)? = nil,
+    func render(_ input: LinearFrame, settings: DevelopSettings, inPlace: Bool = false, reuseToneBase: Bool = false, seeds: (any MaskSeedProvider)? = nil,
                 presence given: PresenceRenderInputs?, densities: PooledTexture? = nil) throws -> RenderedFrame {
         try settings.manual.validateSupportedVersion()
         if inPlace { clearToneBase() }
-        let densities = try densities.flatMap {
-            $0 !== frame.image && $0.width == frame.width && $0.height == frame.height
-                && $0.texture.pixelFormat == frame.texture.pixelFormat ? $0 : nil
-        } ?? gpu.texturePool.acquire(width: frame.width, height: frame.height)
+        let scratch = Self.densityScratch(densities, for: input)
+        let frame: LinearFrame
+        let densityBuffer: PooledTexture?
+        if let stops = settings.sceneInputStops, stops != 0 {
+            let pass = try toneLock.withLock {
+                if let commonRecipePass { return commonRecipePass }
+                let pass = try CommonRecipePass(gpu: gpu)
+                commonRecipePass = pass
+                return pass
+            }
+            // Develop trades the original scene texture for the density buffer.
+            // Preview keeps its shared decode and always scales into a separate texture.
+            frame = try pass.exposed(input, stops: stops, into: inPlace ? scratch : nil)
+            densityBuffer = inPlace ? input.image : scratch
+        } else {
+            frame = input
+            densityBuffer = scratch
+        }
+        let densities = try densityBuffer ?? gpu.texturePool.acquire(width: frame.width, height: frame.height)
         let output = inPlace ? frame.image : try gpu.texturePool.acquire(width: frame.width, height: frame.height)
 
         var negativeParams = stock.negative.params
@@ -310,14 +379,45 @@ public final class FilmRenderer {
         try printPass.encode(input: densities.texture, output: output.texture, lut: printTexture,
                          params: printParams, grain: grain, sharpening: sharpening, manual: settings.manual,
                          toneTable: toneTable, presence: presence.print, into: commandBuffer)
+        var common: PooledTexture?, castGuide: PooledTexture?
+        var finished = output
+        if let cast = settings.localPrintCast {
+            let pass = try toneLock.withLock {
+                if let localPrintCastPass { return localPrintCastPass }
+                let pass = try LocalPrintCastPass(gpu: gpu)
+                localPrintCastPass = pass
+                return pass
+            }
+            let alternate = try gpu.texturePool.acquire(width: frame.width, height: frame.height)
+            common = alternate
+            var commonSettings = settings
+            commonSettings.labBalance += cast.paperStops
+            let offset = commonSettings.printOffset(densityRange: stock.densityRange, exposurePerUnit: stock.exposurePerUnit)
+            var commonParams = printParams
+            commonParams.offsetR = offset.x
+            commonParams.offsetG = offset.y
+            commonParams.offsetB = offset.z
+            try printPass.encode(input: densities.texture, output: alternate.texture, lut: printTexture,
+                                 params: commonParams, grain: grain, sharpening: sharpening, manual: settings.manual,
+                                 toneTable: toneTable, presence: presence.print, into: commandBuffer)
+            castGuide = try pass.encode(detail: output.texture, common: alternate.texture, output: densities.texture,
+                                        into: commandBuffer)
+            if inPlace {
+                guard let blit = commandBuffer.makeBlitCommandEncoder() else { throw GPUError.noEncoder }
+                blit.copy(from: densities.texture, to: output.texture)
+                blit.endEncoding()
+            } else {
+                finished = densities
+            }
+        }
         commandBuffer.commit()
         // The GPU reads these textures until the buffer finishes, so ARC must not hand
         // them back to the pool before then. `scene` holds a frame with masks' coverage, so a field cannot be written over under this
         // render; it lets go here (`MaskCoverage`).
-        withExtendedLifetime((frame, densities, halation, toneBase, scene)) { commandBuffer.waitUntilCompleted() }
+        withExtendedLifetime((frame, densities, halation, toneBase, scene, common, castGuide)) { commandBuffer.waitUntilCompleted() }
         if let error = commandBuffer.error { throw error }
 
-        return RenderedFrame(image: output, gpuSeconds: commandBuffer.gpuEndTime - commandBuffer.gpuStartTime)
+        return RenderedFrame(image: finished, gpuSeconds: commandBuffer.gpuEndTime - commandBuffer.gpuStartTime)
     }
 
     /// What the Negative LUT pass and the halation source read of the scene for `frame` under `settings`, and the base field they share.

@@ -48,6 +48,12 @@ public enum RollSmoothing {
 
     /// Whether `next` starts a new cluster after `last`.
     public static func splits(_ last: Frame, _ next: Frame, analyses: [URL: ExposureAnalysis]) -> Bool {
+        if captureBoundary(last, next, analyses: analyses) { return true }
+        guard let p = analyses[last.url], let q = analyses[next.url] else { return false }
+        return p.histogramDistance(to: q).map { $0 > histogramDistance } ?? false
+    }
+
+    static func captureBoundary(_ last: Frame, _ next: Frame, analyses: [URL: ExposureAnalysis]) -> Bool {
         guard let a = last.info.captureDate, let b = next.info.captureDate, abs(b.timeIntervalSince(a)) <= timeGap
         else { return true }
         if let x = last.info.sceneEV100, let y = next.info.sceneEV100, abs(x - y) > evJump { return true }
@@ -55,7 +61,6 @@ public enum RollSmoothing {
         guard let p = analyses[last.url], let q = analyses[next.url] else { return false }
         if let x = p.asShotTemperature, let y = q.asShotTemperature, x > 0, y > 0,
            abs(1e6 / x - 1e6 / y) > whiteBalanceMired { return true }
-        if let distance = p.histogramDistance(to: q), distance > histogramDistance { return true }
         return false
     }
 

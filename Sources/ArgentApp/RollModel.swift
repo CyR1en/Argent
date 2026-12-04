@@ -104,6 +104,9 @@ final class RollModel {
     var measurementFailures: [URL: MeasurementFailure] = [:]
     /// Each measured frame's sequence descriptor, from the same sheet decode as its measurement, for
     /// a method that matches frames by them; not observed, and not kept past the roll.
+    @ObservationIgnored var sceneColorAudit: FilmPreviews.SceneColorAudit?
+    @ObservationIgnored var offersMaterialPrint = RollModel.offersMaterialPrint
+    @ObservationIgnored var offersCommonPrint = RollModel.offersCommonPrint
     @ObservationIgnored var descriptors: [URL: SequenceDescriptor] = [:]
     /// Each measured frame's print aim, what its settings follow: the roll's settled decision, and
     /// until the roll settles each frame's own (RollModel+Auto).
@@ -1130,14 +1133,14 @@ final class RollModel {
     func setRatedAt(_ ratedAt: RollControls.RatedAt?, for frame: Frame) {
         var own = frameControls(frame)
         own.setRatedAt(ratedAt, roll: controls)
-        setFrameLook(own.ratedAt, for: frame, at: \.ratedAt, actionName: "Rated at")
+        setFrameLook(own.ratedAt, for: frame, at: \.ratedAt, actionName: "Rated at", clearsSceneColorMatch: true)
     }
 
     /// Gives `frame` its own Lab balance; `nil` or the roll's value makes it follow the roll.
     func setLabBalance(_ labBalance: RollControls.LabBalance?, for frame: Frame) {
         var own = frameControls(frame)
         own.setLabBalance(labBalance, roll: controls)
-        setFrameLook(own.labBalance, for: frame, at: \.labBalance, actionName: "Lab balance")
+        setFrameLook(own.labBalance, for: frame, at: \.labBalance, actionName: "Lab balance", clearsSceneColorMatch: true)
     }
 
     func setRestoredFrameControls(_ own: FrameControls, url: URL) { overrides[url] = own.isEmpty ? nil : own }
@@ -1299,9 +1302,10 @@ final class RollModel {
 
     private func settings(for frame: Frame, stock: Stock, digest: String, manual: ManualEdit?,
                           recordedRender: Recipe.Render?) -> DevelopSettings {
+        let aim = printAim(for: frame, stock: stock, digest: digest)
         do {
             return try DevelopmentResolver.resolve(stock: stock, stockDigest: digest,
-                controls: controls(for: frame), aim: printAim(for: frame), manual: Self.printable(manual),
+                controls: controls(for: frame), aim: aim, manual: Self.printable(manual),
                 grain: grain(for: frame).amount, halation: OutputSettings.halationAmount(halation(for: frame)),
                 grainSeed: frame.grainSeed, sharpen: true)
         } catch {
@@ -1309,7 +1313,7 @@ final class RollModel {
             // explicit baseline update. Export rejects this unresolved recipe.
             if let recordedRender { return recordedRender.settings }
         }
-        var settings = controls(for: frame).settings(for: stock, aim: printAim(for: frame))
+        var settings = controls(for: frame).settings(for: stock, aim: aim)
         settings.grain = grain(for: frame).amount
         settings.grainSeed = frame.grainSeed
         // As the resolver has them: a stock without halation takes none of the control.
@@ -1322,7 +1326,19 @@ final class RollModel {
     /// Where the frame's print is aimed (RollModel+Auto); neutral before it is measured, and for a
     /// frame whose measurement failed. The decision follows the effective stock in use. Stock
     /// comparison tiles share that aim; selecting a different stock settles its own decision.
-    func printAim(for frame: Frame) -> PrintAim { printAims[frame.url] ?? PrintAim() }
+    func printAim(for frame: Frame) -> PrintAim {
+        guard let stock = stock(for: frame) else { return printAims[frame.url] ?? PrintAim() }
+        return printAim(for: frame, stock: stock, digest: stockDigests[stockIndex(for: frame)])
+    }
+
+    private func printAim(for frame: Frame, stock: Stock, digest: String) -> PrintAim {
+        let aim = printAims[frame.url] ?? PrintAim(), own = frameControls(frame)
+        guard own.sceneColorMatch != nil, let films,
+              let verified = manualReadySources[frame.url] ?? SourceDigests.shared.known(frame.url),
+              verified.source == SourceStamp.of(frame.url) else { return aim }
+        return own.matchingSceneColor(aim, stock: stock, digest: digest, roll: controls,
+            decoderVersion: films.decoderChoices.decoderVersion(for: frame.url), sha256: verified.sha256)
+    }
 
     /// Measures every frame of the roll at low priority, in capture order, behind whatever
     /// the window is asking for, so the roll settles while it is looked at.
@@ -1734,7 +1750,9 @@ final class RollModel {
         restoreFlags(flags.0, identities: flags.1)
         measuredFrom = restored.sources
         analyses = restored.analyses
-        if let (record, identities) = kept { restoreDecision(record, identities: identities) }
+        if let (record, identities) = kept {
+            restoreDecision(record, identities: identities, restoredLocks: Set(restored.manualEdits.keys))
+        }
         selection = roll.frames.first?.id
         isScanning = false
         noteRecent(roll)
@@ -1873,7 +1891,9 @@ final class RollModel {
                          showsRemoveTab: removalRuns.showsTab, isRemoveTabShown: isRemoveTabShown,
                          canRemoveObject: open != nil && remove.frame == open?.url && removalRuns.canRemove,
                          canCancelRemoval: open.map { removalRuns.busyFrames.contains($0.url) } == true,
-                         canCopyAdjustments: selected.canCopy, canPasteAdjustments: selected.canPaste, pasteOnlyParts: selected.pasteOnly,
+                         canCopyAdjustments: selected.canCopy, canPasteAdjustments: selected.canPaste,
+                         canMatchSceneColor: selected.canMatchSceneColor, canClearSceneColorMatch: selected.canClearSceneColorMatch,
+                         pasteOnlyParts: selected.pasteOnly,
                          canPasteToShown: canPasteToShownFrames, pasteToShownTitle: pasteToShownTitle,
                          canDevelopFrame: selected.canDevelopFrame, canShowRAW: selected.isSelected,
                          canShowDevelopedFile: selected.hasDevelopedFile,

@@ -48,6 +48,7 @@ struct FrameLookFields: OptionSet, Sendable {
     static let halation = Self(rawValue: 1 << 4)
     static let monochromeFilter = Self(rawValue: 1 << 5)
     static let paperGrade = Self(rawValue: 1 << 6)
+    static let sceneColorMatch = Self(rawValue: 1 << 7)
 
     static func forField(_ field: PartialKeyPath<FrameControls>) -> Self {
         switch field {
@@ -58,7 +59,7 @@ struct FrameLookFields: OptionSet, Sendable {
         case \FrameControls.halation: .halation
         case \FrameControls.monochromeFilter: .monochromeFilter
         case \FrameControls.paperGrade: .paperGrade
-        case \FrameControls.self: [.stock, .ratedAt, .labBalance, .grain, .halation, .monochromeFilter, .paperGrade]
+        case \FrameControls.self: [.stock, .ratedAt, .labBalance, .grain, .halation, .monochromeFilter, .paperGrade, .sceneColorMatch]
         default: []
         }
     }
@@ -73,6 +74,7 @@ extension FrameControls {
         if fields.contains(.halation) { halation = own.halation }
         if fields.contains(.monochromeFilter) { monochromeFilter = own.monochromeFilter }
         if fields.contains(.paperGrade) { paperGrade = own.paperGrade }
+        if fields.contains(.sceneColorMatch) { sceneColorMatch = own.sceneColorMatch }
     }
 }
 
@@ -225,23 +227,30 @@ extension RollModel {
         if let stockID, !installedStocks.contains(where: { $0.id == stockID }) { return false }
         var own = frameControls(frame)
         own.setStock(stockID, roll: missingRollStockID ?? currentStock?.id)
-        return setFrameLook(own.stock, for: frame, at: \.stock, actionName: "Stock")
+        return setFrameLook(own.stock, for: frame, at: \.stock, actionName: "Stock", clearsSceneColorMatch: true)
     }
 
     @discardableResult
     func setFrameLook<Value: Equatable & Sendable>(_ value: Value, for frame: Frame,
                                                    at field: WritableKeyPath<FrameControls, Value> & Sendable,
-                                                   actionName: String) -> Bool {
+                                                   actionName: String,
+                                                   clearsSceneColorMatch: Bool = false) -> Bool {
         if let roll, !roll.frames.contains(where: { $0.url == frame.url }) { return false }
         let url = frame.url, generation = manualGeneration
         var own = frameControls(frame)
         let before = own[keyPath: field]
-        guard before != value else { return false }
+        let beforeMatch = own.sceneColorMatch
+        let clearsMatch = clearsSceneColorMatch && beforeMatch != nil
+        guard before != value || clearsMatch else { return false }
         let opening = frameLookBeingRestored(url)
-        let openingFields = opening?.record(.forField(field)) ?? []
+        var editedFields = FrameLookFields.forField(field)
+        if clearsSceneColorMatch { editedFields.insert(.sceneColorMatch) }
+        let openingFields = opening?.record(editedFields) ?? []
         own[keyPath: field] = value
+        if clearsSceneColorMatch { own.sceneColorMatch = nil }
         setRestoredFrameControls(own, url: url)
-        registerLookUndo(actionName, before: (value: before, undo: true), after: (value: value, undo: false)) { model, entry in
+        registerLookUndo(actionName, before: (value: before, match: beforeMatch, undo: true),
+                         after: (value: value, match: clearsSceneColorMatch ? nil : beforeMatch, undo: false)) { model, entry in
             guard model.manualGeneration == generation, model.frameMove == nil, !model.isScanning,
                   let frame = model.roll?.frames.first(where: { $0.url == url }) else { return false }
             if model.halationAdjusting == .frame(url), field == \FrameControls.halation || field == \FrameControls.self {
@@ -249,6 +258,7 @@ extension RollModel {
             }
             var own = model.frameControls(frame)
             own[keyPath: field] = entry.value
+            if clearsSceneColorMatch { own.sceneColorMatch = entry.match }
             if entry.undo {
                 if let verified = opening?.verified { own.take(openingFields, from: verified) }
                 opening?.edited.subtract(openingFields)

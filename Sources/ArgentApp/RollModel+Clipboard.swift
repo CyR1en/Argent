@@ -172,7 +172,7 @@ enum ClipboardKeys {
 extension RollModel {
     /// Whether the frame has anything to copy: an edit of its own, or its own Rated at or Lab balance.
     func canCopyAdjustments(from frame: Frame) -> Bool {
-        !isScanning && !isQuitting && hasFrameEdits(frame)
+        !isScanning && !isQuitting && (hasManualAdjustments(frame) || frameControls(frame).hasCopyableControls)
     }
 
     /// Copy Adjustments: the frame's values as they are now, in place of what was copied before.
@@ -550,10 +550,14 @@ extension RollModel {
         // grain and halation as they are, and Film Stock, Grain and Halation its Rated at and Lab balance.
         var own = frameControls(frame)
         if carried.contains(.frameControls) {
+            if own.ratedAt != clipboard.frameControls.ratedAt || own.labBalance != clipboard.frameControls.labBalance {
+                own.sceneColorMatch = nil
+            }
             own.ratedAt = clipboard.frameControls.ratedAt
             own.labBalance = clipboard.frameControls.labBalance
         }
         if carried.contains(.film) || carried.contains(.stock) {
+            if own.stock != clipboard.frameControls.stock { own.sceneColorMatch = nil }
             own.stock = clipboard.frameControls.stock
         }
         if carried.contains(.film) || carried.contains(.filmSettings) {
