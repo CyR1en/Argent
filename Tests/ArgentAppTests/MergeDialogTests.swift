@@ -52,7 +52,7 @@ import Testing
         let key = "\(first)-" + members.map { "\($0.stops),\($0.shift.x),\($0.shift.y),\($0.secondsAfterFirst),\($0.headerStops ?? .nan)" }
             .joined(separator: ";")
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("argent-merge-dialog-brackets", isDirectory: true)
-            .appendingPathComponent(String(key.hashValue & 0x7fff_ffff, radix: 16) + "-\(key.count)", isDirectory: true)
+            .appendingPathComponent(String(fnv1a(key), radix: 16), isDirectory: true)
         let names = (0..<members.count).map { String(format: "DSC%05d.ARW", first + $0) }
         if names.allSatisfy({ FileManager.default.fileExists(atPath: folder.appendingPathComponent($0).path) }) {
             return names.map { folder.appendingPathComponent($0) }
@@ -60,6 +60,11 @@ import Testing
         try? FileManager.default.removeItem(at: folder)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         return try BracketSynth.write(from: sample, into: folder, members: members, noise: .modelled(seed: 3), firstNumber: first)
+    }
+
+    /// FNV-1a, 64 bits: a name for the members that is the same in every run, as `hashValue` is not.
+    static func fnv1a(_ text: String) -> UInt64 {
+        text.utf8.reduce(0xcbf2_9ce4_8422_2325) { ($0 ^ UInt64($1)) &* 0x0000_0100_0000_01b3 }
     }
 
     /// A roll holding `brackets` in turn, numbered from DSC04101, with the toy stock; the frames `withRoll` writes go.
