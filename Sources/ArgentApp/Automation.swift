@@ -595,8 +595,14 @@ enum Automation {
                 reply("frames", selection(model))
             }
         case "merge":
-            // The roll's side of merging (RollModel+Merge): its brackets, the merge asked for, Separate Frames and the notices.
+            // The roll's side of merging (RollModel+Merge): its brackets, the merge asked for, Separate Frames and the notices;
+            // and the merge dialog (MergeDialogState), its ticks, base, press and hold, rows, Merge and Done.
             let frame = model.shownFrame ?? model.selectedFrame
+            let words = argument.split(separator: " ").map(String.init)
+            if let verb = words.first, mergeDialogVerbs.contains(verb) {
+                mergeDialog(model, verb: verb, values: Array(words.dropFirst()))
+                return
+            }
             switch argument {
             case "state", "": break
             case "brackets": model.beginMergeBrackets()
@@ -615,7 +621,8 @@ enum Automation {
                 }
                 return
             default:
-                reply("error", "merge state | brackets | begin | edit | end | not-now | dismiss-broken | separate"); return
+                reply("error", "merge state | brackets | begin | edit | end | not-now | dismiss-broken | separate | "
+                      + mergeDialogVerbs.sorted().joined(separator: " | ")); return
             }
             reply("merge", mergeState(model))
         case "picture": picture(model).forEach { reply("picture", $0) }
@@ -2395,6 +2402,147 @@ enum Automation {
     /// The frames selected on the sheet and whether they can leave the roll, short enough for one line of the log: the
     /// lead and the frames selected by index from 0 and name, the heading's line, the rolls Move to Roll offers, why
     /// the frames cannot leave, and the notice's and the message's lines.
+    /// The merge dialog's verbs (`merge VERB …`): `dialog` reads it; `wait [base|picture]` waits, up to five minutes, for the
+    /// bracket shown or every row to be planned, or for the base's or the merged picture, and says how long it waited;
+    /// `tick NAME`, `base NAME`, `hold [NAME]` (none lets go) and `moved on|off` act on the bracket shown; `row N`, `back` and
+    /// `tick-row N on|off` on Merge Brackets…'s rows; `confirm` is Merge, Merge 3 or Done, replying at once and again
+    /// once the frames have arrived; `stop` is the working notice's close; `separate-dialog` is Edit Merge's Separate
+    /// Frames and `separate-notice` the done notice's Separate, each replying once the frames have arrived.
+    private static let mergeDialogVerbs: Set<String> = [
+        "dialog", "wait", "tick", "base", "hold", "moved", "row", "back", "tick-row", "confirm", "stop", "separate-dialog",
+        "separate-notice",
+    ]
+
+    private static func mergeDialog(_ model: RollModel, verb: String, values: [String]) {
+        let dialog = model.mergeDialog
+        let member: URL? = values.first.flatMap { name in
+            dialog?.shownRow?.frames.first { $0.name == name || $0.url.lastPathComponent == name }?.url
+        }
+        func answer() { reply("merge-dialog", jsonLine(mergeDialogState(model))) }
+        func afterMove() {
+            Task {
+                await model.frameMoveTask?.value
+                await model.merging.arrivalRestore?.value
+                reply("merge", mergeState(model))
+            }
+        }
+        switch verb {
+        case "dialog": answer()
+        case "wait":
+            guard let dialog else { reply("error", "no merge dialog"); return }
+            let started = ContinuousClock.now
+            Task { @MainActor in
+                let deadline = started + .seconds(300)
+                @MainActor func ready() -> Bool {
+                    guard model.mergeDialog === dialog else { return true }
+                    guard let row = dialog.shownRow else { return dialog.isPlanned }
+                    switch values.first {
+                    case "base": return row.basePicture != nil || row.picture != nil
+                    case "picture": return row.picture != nil || row.refusal != nil && row.plan == nil
+                    default: return row.phase == .planned || row.phase == .refused
+                    }
+                }
+                while !ready(), ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(10)) }
+                let waited = ContinuousClock.now - started
+                let ms = Int(waited.components.seconds * 1000 + waited.components.attoseconds / 1_000_000_000_000_000)
+                reply("merge-wait", "\(values.first ?? "planned") \(ready() ? "after" : "not ready after") \(ms) ms")
+                answer()
+            }
+        case "tick", "base", "hold":
+            if verb == "hold", values.isEmpty {
+                model.holdMergeMember(nil)
+            } else {
+                guard let member else { reply("error", "merge \(verb) NAME, a frame of the bracket shown"); return }
+                switch verb {
+                case "tick": model.toggleMergeMember(member)
+                case "base": model.useMergeBase(member)
+                default: model.holdMergeMember(member)
+                }
+            }
+            answer()
+        case "moved":
+            model.showMergeMovement(values.first != "off")
+            answer()
+        case "row":
+            guard let index = values.first.flatMap(Int.init) else { reply("error", "merge row N, from 0"); return }
+            model.openMergeRow(index)
+            answer()
+        case "back":
+            model.closeMergeRow()
+            answer()
+        case "tick-row":
+            guard values.count == 2, let index = Int(values[0]) else { reply("error", "merge tick-row N on|off"); return }
+            model.tickMergeRow(index, values[1] != "off")
+            answer()
+        case "confirm":
+            model.confirmMerge()
+            reply("merge", mergeState(model))
+            afterMove()
+        case "stop":
+            model.stopMerging()
+            reply("merge", mergeState(model))
+        case "separate-dialog":
+            model.separateFromMergeDialog()
+            afterMove()
+        case "separate-notice":
+            model.separateFromNotice()
+            afterMove()
+        default:
+            reply("error", "merge " + mergeDialogVerbs.sorted().joined(separator: " | "))
+        }
+    }
+
+    private static func jsonLine(_ object: Any) -> String {
+        let data = (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes,
+                                                                                .fragmentsAllowed])) ?? Data()
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    /// Every line the merge dialog shows, as the views read them (`MergeWords`): the title, the subtitle, the picture's
+    /// tag and which picture is up, each member's name, caption, tick, base and help, the status line, the footer and the
+    /// primary button with why it cannot act; for Merge Brackets…'s list its rows, its line and its footnote.
+    private static func mergeDialogState(_ model: RollModel) -> Any {
+        guard let dialog = model.mergeDialog else { return NSNull() }
+        let kind = switch dialog.kind {
+        case .frames: "frames"
+        case .brackets: "brackets"
+        case .edit(let frame): "edit \(frame.name)"
+        }
+        var object: [String: Any] = [
+            "kind": kind, "openRow": dialog.openRow ?? NSNull(), "primary": MergeWords.primary(dialog),
+            "primaryHelp": model.mergeConfirmRefusal ?? NSNull(), "showsMoved": dialog.showsMoved,
+            "held": dialog.held?.lastPathComponent ?? NSNull(),
+        ]
+        if let row = dialog.shownRow {
+            let stops = MergeWords.stops(of: row)
+            object["title"] = MergeWords.title(dialog, row: row)
+            object["subtitle"] = MergeWords.subtitle(row, model: model)
+            object["status"] = MergeWords.status(dialog, row: row)
+            object["phase"] = "\(row.phase)"
+            object["tag"] = MergeWords.pictureTag(dialog, row: row) ?? NSNull()
+            object["picture"] = dialog.held.flatMap { row.held[$0] } != nil ? "held" : row.picture != nil ? "merged" : row.basePicture != nil ? "base" : "none"
+            object["moved"] = row.moved != nil
+            object["movedRegions"] = row.plan?.movedRegions ?? NSNull()
+            object["footer"] = dialog.isEditing
+                ? "Separate Frames" + (model.separateFromMergeDialogRefusal.map { " (\($0))" } ?? "")
+                : "The RAW files stay in the roll."
+            object["members"] = row.frames.map { frame -> [String: Any] in
+                let isBase = row.base == frame.url
+                return ["name": frame.name, "caption": MergeWords.memberCaption(frame, stops: stops[frame.url] ?? 0, leftOut: row.isLeftOut(frame.url)),
+                        "ticked": row.isIncluded(frame.url) || isBase, "base": isBase, "help": row.leftOut(frame.url)?.line ?? NSNull()]
+            }
+        } else {
+            object["title"] = "Merge brackets"
+            object["subtitle"] = MergeWords.listSubtitle(dialog, model: model)
+            object["status"] = MergeWords.listStatus(dialog) ?? NSNull()
+            object["footnote"] = MergeWords.footnote(dialog, model: model)
+            object["rows"] = dialog.rows.map { row -> [String: Any] in
+                ["range": MergeWords.range(row.frames), "detail": MergeWords.rowDetail(row), "ticked": row.isTicked, "phase": "\(row.phase)"]
+            }
+        }
+        return object
+    }
+
     /// The roll's brackets and merged frames, the merge asked for, the notices and the menu bar's merge facts, as JSON.
     private static func mergeState(_ model: RollModel) -> String {
         let session: Any = switch model.mergeSession {
@@ -2420,7 +2568,11 @@ enum Automation {
             "title": RollHeading.title(model) ?? NSNull(),
             "subtitle": RollHeading.subtitle(model),
             "notice": model.clipboardNotice?.text ?? NSNull(),
+            "noticeDetails": model.clipboardNotice?.plainDetails ?? [],
+            "noticeOffers": [model.mergeNoticeOffer?.separates != nil ? "Separate" : nil,
+                             model.mergeNoticeOffer?.stopsMerge == true ? "Stop merging" : nil].compactMap { $0 },
             "isFrameOpen": model.isFrameOpen,
+            "dialog": mergeDialogState(model),
         ]
         let data = (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])) ?? Data()
         return String(decoding: data, as: UTF8.self)
