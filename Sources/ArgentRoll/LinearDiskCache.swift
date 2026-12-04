@@ -84,10 +84,18 @@ public final class LinearDiskCache: @unchecked Sendable {
     public static let version = "2"
 
     /// The key for a raw whose SHA-256 is `sha256`, as `key(for:longSide:decoderVersion:digests:)`.
-    public static func key(sha256: String, longSide: Int, decoderVersion: String, lensCorrection: Bool = true) -> String {
+    ///
+    /// A merged frame's decode is kept under its merge document's SHA-256, which names each member by its own SHA-256, its
+    /// measured stops and fit and the base (`MergeDocument`), so the document's content is the merge's input whole; `mergeLaw`,
+    /// the merge's law version (`BracketMerge.lawVersion`), keys how it was merged, and `decoderVersion` is its base's. A raw's
+    /// key, without `mergeLaw`, is as it was, and no merged decode can be read for a raw: the two hash different files, and a
+    /// merged key holds a part no raw's does.
+    public static func key(sha256: String, longSide: Int, decoderVersion: String, lensCorrection: Bool = true,
+                           mergeLaw: Int? = nil) -> String {
         var hash = SHA256()
         let context = "\(version)|\(sha256)|\(DecodePins.currentVersion)|\(decoderVersion)|\(longSide)|"
             + ProcessInfo.processInfo.operatingSystemVersionString + (lensCorrection ? "" : "|decoder-lens-off")
+            + (mergeLaw.map { "|merge-law-\($0)" } ?? "")
         hash.update(data: Data(context.utf8))
         return hash.finalize().map { String(format: "%02x", $0) }.joined()
     }

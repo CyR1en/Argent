@@ -9,8 +9,9 @@ package struct CommonRecipeEvidence: Encodable, Sendable {
     package let appliedInputStops: Float?
     let registration: SceneColorRegistration.Evidence?
 
+    /// `frames` decodes each frame through `decoder`, a merged frame merged (`FrameDecoder`).
     package static func measure(_ anchor: Frame, _ target: Frame, input: SequenceAims.Input,
-                                decoder: ChosenDecoder) throws -> Self {
+                                decoder: ChosenDecoder, frames: FrameDecoder) throws -> Self {
         guard let first = anchor.info.sceneEV100, let second = target.info.sceneEV100,
               first.isFinite, second.isFinite else {
             return Self(status: "missing-camera-exposure", cameraShift: nil, observedShift: nil,
@@ -27,7 +28,7 @@ package struct CommonRecipeEvidence: Encodable, Sendable {
             var options = DecodeOptions()
             options.maxLongSide = 1440
             options.lensCorrection = false
-            let decoded = try decoder.decode(frame.url, options: options)
+            let decoded = try frames.decode(frame, with: decoder, options: options)
             guard decoded.pins?.neutralChromaticity == AppleRawDecoder.daylightNeutral else { return nil }
             return SceneColorRaster(width: decoded.width, height: decoded.height,
                                     pixels: ExposureAnalyzer.pixels(of: decoded.texture), detectPerson: true)
