@@ -239,6 +239,21 @@ import Testing
         #expect(mask[10 * Self.width + 150] == 0)
     }
 
+    /// A member the fit missed by a third of a pixel, over texture finer than the cells: its pixels differ
+    /// from the base's by far more than the noise, but by no more than that much misalignment can, so nothing
+    /// counts as moved.
+    @Test func aMemberAFractionOfAPixelOffIsNotMoved() throws {
+        func texture(_ x: Double, _ y: Double) -> SIMD3<Float> {
+            let level = 0.3 + 0.2 * sin(2 * .pi * x / 6) * sin(2 * .pi * y / 5)
+            return Float(level) * SIMD3(1, 0.9, 0.8)
+        }
+        let base = try frame { texture(Double($0), Double($1)) }
+        let bright = try frame { texture(Double($0) - 0.3, Double($1) + 0.2) * 2 }
+        let frames = [base, bright]
+        let result = try merger.merge(base: 0, members: [Self.member(0), Self.member(1)], wantsMoved: false) { frames[$0] }
+        #expect(result.movedRegions == 0)
+    }
+
     /// Where the base clips, a moved region goes whole to one member: a bird in the sky of the darkest member
     /// only, which the middle member holds without it.
     @Test func aMovedRegionWhereTheBaseClipsGoesToOneMember() throws {

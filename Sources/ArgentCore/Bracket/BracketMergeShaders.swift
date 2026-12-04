@@ -174,8 +174,8 @@ extension ShaderSource {
         trust.write(float4(own_trust(rows, float2(gid), b)), gid);
     }
 
-    /// The base, cell by cell: its mean light, how many of its pixels it holds well, and how much its light
-    /// changes from each pixel to the next across and along.
+    /// The base, cell by cell: its mean light, how many of its pixels it holds well, and how steeply its light
+    /// changes at each pixel across and along.
     kernel void merge_base_cells(texture2d<float, access::read> base [[texture(0)]],
                                  texture2d<float, access::write> cells [[texture(1)]],
                                  device float4* stats [[buffer(0)]],
@@ -194,7 +194,10 @@ extension ShaderSource {
                 float3 cam = camera(v, k);
                 sum += v;
                 n += 1;
-                change += abs(base.read(uint2(min(x + 1, w - 1), y)).rgb - v) + abs(base.read(uint2(x, min(y + 1, h - 1))).rgb - v);
+                // Along each axis the steeper side: how far the light can move under a pixel's misalignment either way.
+                float3 left = base.read(uint2(x > 0 ? x - 1 : 0, y)).rgb, right = base.read(uint2(min(x + 1, w - 1), y)).rgb;
+                float3 below = base.read(uint2(x, y > 0 ? y - 1 : 0)).rgb, above = base.read(uint2(x, min(y + 1, h - 1))).rgb;
+                change += max(abs(right - v), abs(v - left)) + max(abs(above - v), abs(v - below));
                 float y2 = dot(v, float3(0.2627f, 0.6780f, 0.0593f));
                 float var = luma_variance(cam, b.units, b.shot, b.read, k);
                 if (max(max(cam.x, cam.y), cam.z) <= k.baseRampLow && y2 * y2 >= k.holdsSNR * k.holdsSNR * var) holds += 1;

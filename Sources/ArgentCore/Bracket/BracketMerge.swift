@@ -505,16 +505,17 @@ public struct BracketMerge {
     }
 
     /// What `Law.alignmentPixels` of misalignment can change each cell's mean by, per channel: the base's
-    /// light changing from each pixel to the next across and along, on average over the cell, less what its
-    /// modelled noise alone would change it by, times that many pixels. The noise is taken as independent from
+    /// light at each pixel against its steeper neighbour across and along, on average over the cell, less what
+    /// its modelled noise alone would give, times that many pixels. The noise is taken as independent from
     /// pixel to pixel, which over-counts it where the decode shares it between neighbours, so the slack is
     /// never more than the texture's.
     func alignmentSlack(_ baseStats: [SIMD4<Float>], grid: Grid, base: Member, scale: Float) -> [SIMD3<Float>] {
         let terms = noiseTerms(base, stops: 0)
         // A pixel at the decode's size averages 1 / scale^2 sensor pixels, a Bayer quad's worth of them sharing noise.
         let share = min(1, Law.correlatedSamples * scale * scale)
-        // The mean of |a - b| for two independent pixels of variance v is 2 sqrt(v / pi); two such a pixel.
-        let perDeviation = 4 / Float.pi.squareRoot()
+        // The mean of the larger of a pixel's two differences along an axis, for independent pixels of variance
+        // v, is 1.542 sqrt(v) (by simulation, 400,000 draws); two axes.
+        let perDeviation: Float = 2 * 1.542
         return (0..<grid.count).map { c in
             let s = baseStats[c], change = baseStats[2 * grid.count + c]
             guard s.w > 0 else { return .zero }
