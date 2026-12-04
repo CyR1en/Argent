@@ -23,7 +23,8 @@ bracket-synth writes one ARW a member into FOLDER, named DSC<first>.ARW onward, 
     --first N        the first file's number (default: 1)
     --apart SECONDS  between captures (default: 0.3)
 
-merge fits each frame to the base at 2048 pixels, merges them at the decode size asked for, and writes the merged
+merge plans the merge as the app does (MergePlanner: its checks, the base, each frame fitted to it at 2048 pixels, a frame
+that does not line up left out), merges them at the decode size asked for, and writes the merged
 linear frame as a half-float TIFF in extended linear Rec. 2020 (<first>-merged.tif) and a developed JPEG
 (<first>-merged.jpg):
     --out DIR        output folder (default: ./argent-out)
@@ -117,76 +118,51 @@ func mergeBracket(_ arguments: [String]) -> Never {
     let files = collectRawFiles(inputs)
     guard files.count >= 2 else { bracketFail("a merge needs two frames or more; found \(files.count)", code: 2) }
     do {
-        let infos = try files.map(ARWFrameInfo.read)
-        // The base: exposure compensation nearest 0, the middle of a tie (the plan, section 3.2).
-        let base: Int
+        // The planner's checks, base, fits and left-out members, as the app's Merge dialog has them (MergePlanner).
+        let frames = try files.enumerated().map { Frame(id: $0.offset, url: $0.element, info: try ARWFrameInfo.read(from: $0.element)) }
+        let base: URL?
         if let baseName {
-            guard let index = files.firstIndex(where: { $0.lastPathComponent == baseName }) else { bracketFail("\(baseName) is not one of the frames") }
-            base = index
+            guard let match = files.first(where: { $0.lastPathComponent == baseName }) else { bracketFail("\(baseName) is not one of the frames") }
+            base = match
         } else {
-            let nearest = infos.map { abs($0.exposureBias ?? 0) }.min()!
-            let tied = files.indices.filter { abs(infos[$0].exposureBias ?? 0) == nearest }
-            base = tied[(tied.count - 1) / 2]
+            base = nil
         }
-        // Step 1: each frame's exposure over the base's, t S / N^2, from its header.
-        func exposure(_ info: ARWFrameInfo) throws -> Double {
-            guard let t = info.exposureTime, let n = info.fNumber, let iso = info.iso else {
-                throw ArrayError(description: "a frame has no exposure time, aperture or ISO in its header")
-            }
-            return t * Double(iso) / (n * n)
+        let choices = DecoderChoices(route: .raw9)
+        let planner = try MergePlanner(decoderChoices: choices)
+        let fitStart = ContinuousClock.now
+        let plan = try planner.plan(frames, base: base)
+        let gpu = planner.gpu
+        print("device   \(gpu.device.name)")
+        print("base     \(plan.frame.baseURL.lastPathComponent)")
+        let size = Double(plan.preview.width)
+        for (member, recorded) in zip(plan.members, plan.document.members) {
+            if member.url == plan.frame.baseURL { print("\(recorded.fileName)  base"); continue }
+            if let leftOut = plan.leftOut.first(where: { $0.url == member.url }) { print("\(recorded.fileName)  \(leftOut.line)"); continue }
+            let h = recorded.homography
+            let centre = h == MergeDocument.identity ? "identity"
+                : String(format: "moves the centre %+.2f,%+.2f px at %d", (h[2] + 0.5 * (h[0] + h[1]) - 0.5) * size,
+                         (h[5] + 0.5 * (h[3] + h[4]) - 0.5) * Double(plan.preview.height), plan.preview.width)
+            print(String(format: "%@  measured %+.3f stops  %@", recorded.fileName, recorded.exposureStops, centre))
         }
-        let baseExposure = try exposure(infos[base])
-        let headerStops = try infos.map { log2(try exposure($0) / baseExposure) }
+        print("status   \(plan.status.line)")
+        print(String(format: "plan     %.0f ms", (ContinuousClock.now - fitStart).milliseconds))
 
-        let gpu = try GPU()
-        let decoder = ChosenDecoder(gpu: gpu, choices: DecoderChoices(route: .raw9))
-        var fitOptions = DecodeOptions()
-        fitOptions.maxLongSide = 2048
-        fitOptions.lensCorrection = false
+        // The merge at the size asked for, through FrameDecoder, as a develop or a preview makes it.
         var mergeOptions = DecodeOptions()
         mergeOptions.maxLongSide = longSide
         mergeOptions.lensCorrection = false
         if longSide == nil { mergeOptions.tileSize = RollDeveloper.decodeTile; mergeOptions.learnedTileSize = RollDeveloper.learnedDecodeTile }
-
-        print("device   \(gpu.device.name)")
-        print("base     \(files[base].lastPathComponent)")
-        let fitStart = ContinuousClock.now
-        let baseFit = try decoder.decode(files[base], options: fitOptions)
-        var members: [BracketMerge.Member] = []
-        for (i, file) in files.enumerated() {
-            let iso = Double(infos[i].iso ?? 100)
-            let layout = try ARWLayout.read(from: file)
-            guard let clip = BodyProfile.named(infos[i].model)?.clip(for: layout, iso: iso) else {
-                throw ArrayError(description: "\(file.lastPathComponent): no measured clip for this body and raw mode")
-            }
-            if i == base {
-                members.append(BracketMerge.Member(stops: 0, iso: iso, clip: clip))
-                print(String(format: "%@  base  ISO %.0f  clip %.3f", file.lastPathComponent, iso, clip))
-                continue
-            }
-            let fit = try BracketRegistration.fit(member: try decoder.decode(file, options: fitOptions), to: baseFit,
-                                                  headerStops: headerStops[i])
-            members.append(BracketMerge.Member(stops: fit.measuredStops, toMember: fit.toMember, isIdentity: fit.isIdentity,
-                                               iso: iso, clip: clip))
-            let centre = fit.isIdentity ? "identity" : String(format: "moves the centre %+.2f,%+.2f px at 2048, residual %.2f px",
-                                                               (fit.toMember[2] + 0.5 * (fit.toMember[0] + fit.toMember[1]) - 0.5) * Double(baseFit.width),
-                                                               (fit.toMember[5] + 0.5 * (fit.toMember[3] + fit.toMember[4]) - 0.5) * Double(baseFit.height),
-                                                               fit.residual)
-            print(String(format: "%@  header %+.3f stops, measured %+.3f  %@", file.lastPathComponent, headerStops[i], fit.measuredStops, centre))
-        }
-        print(String(format: "fit      %.0f ms", (ContinuousClock.now - fitStart).milliseconds))
-
+        let decoder = ChosenDecoder(gpu: gpu, choices: choices)
         let mergeStart = ContinuousClock.now
-        let merger = try BracketMerge(gpu: gpu)
-        let result = try merger.merge(base: base, members: members, wantsMoved: wantsMoved) { i in
-            try decoder.decode(files[i], options: mergeOptions)
+        let result = try FrameDecoder(gpu: gpu).merge(plan.frame, check: .same, wantsMoved: wantsMoved) {
+            try decoder.decode($0, options: mergeOptions)
         }
         print(String(format: "merge    %d by %d in %.0f ms, %d moved regions, holds light to %+.2f stops over mid-gray",
                      result.frame.width, result.frame.height, (ContinuousClock.now - mergeStart).milliseconds, result.movedRegions,
-                     result.ceilingStops))
+                     result.ceilingStops ?? .nan))
 
         try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
-        let name = files.min { $0.lastPathComponent < $1.lastPathComponent }!.deletingPathExtension().lastPathComponent + "-merged"
+        let name = plan.frame.name
         let tiff = out.appendingPathComponent(name + ".tif")
         try writeHalfFloatTIFF(result.frame.texture, colorSpace: gpu.workingColorSpace, to: tiff)
         print("linear   \(tiff.path)")
@@ -201,7 +177,7 @@ func mergeBracket(_ arguments: [String]) -> Never {
         let jpeg = out.appendingPathComponent(name + ".jpg")
         var developOptions = mergeOptions
         developOptions.lensCorrection = true
-        let t = try pipeline.develop(files[base], to: jpeg, options: developOptions, format: .jpeg(quality: 0.92))
+        let t = try pipeline.develop(plan.frame.baseURL, to: jpeg, options: developOptions, format: .jpeg(quality: 0.92))
         print(String(format: "develop  %.0f ms, %@", t.total * 1000, jpeg.path))
         exit(0)
     } catch {

@@ -114,6 +114,9 @@ public final class FilmPreviews: @unchecked Sendable {
 
     private let gpu: GPU
     private let decoder: ChosenDecoder
+    /// Every decode here goes through it: a raw's as `decoder` or `fullDecoder` gives it, a merged frame's merged
+    /// (docs/bracket-merge-plan.md, section 5.5).
+    private let frames: FrameDecoder
     /// Which decoder each file goes to; a develop shares it, so preview and file agree.
     public let decoderChoices: DecoderChoices
     /// Each stock's film passes, keyed by `(id, digest)`, made up front so a stock switch never waits for them,
@@ -282,6 +285,7 @@ public final class FilmPreviews: @unchecked Sendable {
         // the sheet's own decodes.
         decoder = ChosenDecoder(gpu: gpu, choices: decoderChoices, contextPerDecode: true, inHouseAtOnce: inHouseDecodesAtOnce)
         fullDecoder = AppleRawDecoder(gpu: gpu, contextPerDecode: true)
+        frames = FrameDecoder(gpu: gpu, digests: digests)
         // Compiled here, on one thread: the shader library compiles lazily and is not thread-safe.
         _ = try gpu.shaderLibrary()
         resize = try AreaResize(gpu: gpu)
@@ -346,7 +350,7 @@ public final class FilmPreviews: @unchecked Sendable {
     private func lens(_ frame: Frame, _ source: SourceStamp?, _ settings: LensSettings) -> ResolvedLensCorrection {
         let path = frame.url.path
         let kept = lensLock.withLock { lenses[path] }
-        let file = kept.flatMap { $0.source == source ? $0.file : nil } ?? LensFile(reading: frame.url)
+        let file = kept.flatMap { $0.source == source ? $0.file : nil } ?? LensFile(reading: frame.baseURL)
         return lensLock.withLock {
             if lenses[path]?.source != source || lenses[path] == nil {
                 lenses[path] = LensRecord(source: source, file: file, decoder: nil, applied: [])
@@ -385,7 +389,7 @@ public final class FilmPreviews: @unchecked Sendable {
     /// Resolves the scene identity for background work such as the smart masks' picture.
     func key(_ frame: Frame, lens: LensSettings) -> String {
         let source = SourceStamp.of(frame.url)
-        return Self.key(frame, source, decoderChoices.choice(for: frame.url), self.lens(frame, source, lens))
+        return Self.key(frame, source, decoderChoices.choice(for: frame), self.lens(frame, source, lens))
     }
 
     private func cachedKey(_ frame: Frame, lens settings: LensSettings) -> String {
@@ -621,7 +625,7 @@ public final class FilmPreviews: @unchecked Sendable {
               SourceStamp.of(frame.url) == source else { return nil }
         let key = Self.measurementKey(frame, source)
         if let made = lock.withLock({ descriptors[key] }) { return made }
-        let described = await QueuedWork.run(on: renderQueue, priority: priority) { Self.describe(entry.frame, info: info) }
+        let described = await QueuedWork.run(on: renderQueue, priority: priority) { Self.describe(entry.frame, info: info, clipFloorStops: FrameDecoder.clipFloorStops(of: frame)) }
         guard let described, SourceStamp.of(frame.url) == source else { return nil }
         return lock.withLock {
             guard decodeGeneration == generation else { return nil }
@@ -632,10 +636,11 @@ public final class FilmPreviews: @unchecked Sendable {
 
     /// The descriptor `ExposureAnalyzer.measure` makes of `decoded`, from the same grid, without
     /// measuring it again.
-    private static func describe(_ decoded: LinearFrame, info: ARWFrameInfo) -> SequenceDescriptor {
+    private static func describe(_ decoded: LinearFrame, info: ARWFrameInfo, clipFloorStops: Float) -> SequenceDescriptor {
         let noise = DecodedNoise.appleDecode(model: info.model, iso: info.iso, pins: decoded.pins)
         return SequenceDescriptor(grid: ExposureAnalyzer.grid(pixels: ExposureAnalyzer.pixels(of: decoded.texture),
-                                                              width: decoded.width, height: decoded.height, noise: noise), noise: noise)
+                                                              width: decoded.width, height: decoded.height, noise: noise,
+                                                              clipFloorStops: clipFloorStops), noise: noise)
     }
 
     /// Sets a frame's measurement from its recipe, checked against the raw at version `source`,
@@ -856,7 +861,7 @@ public final class FilmPreviews: @unchecked Sendable {
             guard !stopped(), isCurrentDecode(generation) else { return nil }
             guard let snapshot = FrameHeaders.shared.current(frame) else { return nil }
             let source = snapshot.source
-            if let entry = frameEntry(Self.key(frame, source, decoderChoices.choice(for: frame.url), self.lens(frame, source, lens))), entry.fits(longSide) {
+            if let entry = frameEntry(Self.key(frame, source, decoderChoices.choice(for: frame), self.lens(frame, source, lens))), entry.fits(longSide) {
                 return entry
             }
             let (previous, tileGeneration) = lock.withLock {
@@ -879,7 +884,8 @@ public final class FilmPreviews: @unchecked Sendable {
                 note("frame-decode \(frame.name) \(longSide) +")
                 var options = Self.frameDecodeOptions(longSide: longSide)
                 options.lensCorrection = false
-                let result = try? decoder.decode(frame.url, options: options)
+                let result = try? frames.decode(frame, with: decoder, options: options,
+                                                stopped: { stopped() || !self.isCurrentDecode(generation) })
                 decodeTurns.endPreview()
                 note("frame-decode \(frame.name) \(longSide) -")
                 trimWhenIdle()
@@ -960,8 +966,8 @@ public final class FilmPreviews: @unchecked Sendable {
             options.lensCorrection = false
             let refined: LinearFrame
             do {
-                refined = try fullDecoder.decode(frame.url, options: options, areaResizedTo: (width, height),
-                                                using: resize, stopped: halted)
+                refined = try frames.decode(frame, with: fullDecoder, options: options, areaResizedTo: (width, height),
+                                            using: resize, stopped: halted)
             } catch {
                 lock.withLock { refinementsDropped += 1 }
                 return false
@@ -1449,7 +1455,7 @@ public final class FilmPreviews: @unchecked Sendable {
         }) { [self] stopped -> SheetDecode in
             guard !stopped(), isCurrentDecode(generation) else { return .stopped }
             // Another request may have decoded it while this one waited.
-            let choice = decoderChoices.choice(for: frame.url)
+            let choice = decoderChoices.choice(for: frame)
             let source = SourceStamp.of(frame.url)
             if let entry = linear.object(forKey: Self.key(frame, source, choice, self.lens(frame, source, lens)) as NSString), !(measuring && entry.scaled) {
                 return .decoded(entry)
@@ -1477,7 +1483,8 @@ public final class FilmPreviews: @unchecked Sendable {
             let lens = self.lens(frame, source, lens)
             func diskKey(_ decoder: DecoderChoice) -> String? {
                 content.map { LinearDiskCache.key(sha256: $0.sha256, longSide: Self.previewLongSide,
-                                                 decoderVersion: decoder.decoderVersion, lensCorrection: false) }
+                                                 decoderVersion: decoder.decoderVersion, lensCorrection: false,
+                                                 mergeLaw: frame.isMerged ? BracketMerge.lawVersion : nil) }
             }
             guard !stopped(), isCurrentDecode(generation) else { return .stopped }
             // No raw there, or one whose header cannot be read: a failure of this version, unless it
@@ -1496,7 +1503,8 @@ public final class FilmPreviews: @unchecked Sendable {
             options.lensCorrection = false
             guard decodeTurns.beginPreview(stopped: { stopped() || !self.isCurrentDecode(generation) }) else { return .stopped }
             note("sheet-decode \(frame.name) +")
-            let result = try? decoder.decode(frame.url, options: options)
+            let result = try? frames.decode(frame, with: decoder, options: options,
+                                            stopped: { stopped() || !self.isCurrentDecode(generation) })
             decodeTurns.endPreview()
             note("sheet-decode \(frame.name) -")
             trimWhenIdle()
@@ -1535,7 +1543,8 @@ public final class FilmPreviews: @unchecked Sendable {
         // Measured once per version of the raw, from the first sheet decode, so every later render agrees,
         // with its descriptor from the same grid.
         if !scaled, lock.withLock({ analyses[key] == nil }) {
-            let measured = ExposureAnalyzer.measure(decoded, workingSpace: gpu.workingColorSpace, info: info)
+            let measured = ExposureAnalyzer.measure(decoded, workingSpace: gpu.workingColorSpace, info: info,
+                                                    clipFloorStops: FrameDecoder.clipFloorStops(of: frame))
             guard SourceStamp.of(frame.url) == source else {
                 return LinearEntry(scene, requested: Self.previewLongSide, source: nil, info: nil)
             }
@@ -1550,7 +1559,7 @@ public final class FilmPreviews: @unchecked Sendable {
             guard stored else { return nil }
         }
         if !scaled, scene.image !== decoded.image, lock.withLock({ descriptors[key] == nil }) {
-            let described = Self.describe(decoded, info: info)
+            let described = Self.describe(decoded, info: info, clipFloorStops: FrameDecoder.clipFloorStops(of: frame))
             lock.withLock { if descriptors[key] == nil { descriptors[key] = described } }
         }
         // While a develop runs, a decode on disk is read again when wanted rather than kept.
@@ -1812,7 +1821,7 @@ extension FilmPreviews {
                 options.tileSize = RollDeveloper.decodeTile
                 options.learnedTileSize = lock.withLock { _learnedDecodeTile }
                 options.lensCorrection = false
-                let result = Result { try decoder.decode(frame.url, options: options) }
+                let result = Result { try frames.decode(frame, with: decoder, options: options, stopped: halted) }
                 decodeTurns.endPreview()
                 note("removal-input-decode \(frame.name) -")
                 trimWhenIdle()
@@ -1873,7 +1882,7 @@ extension FilmPreviews {
                 let lens = self.lens(frame, snapshot.source, lens)
                 var options = Self.frameDecodeOptions(longSide: MaskInputPicture.longSide)
                 options.lensCorrection = false
-                let result = try? lensStage.correct(decoder.decode(frame.url, options: options), with: lens)
+                let result = try? lensStage.correct(frames.decode(frame, with: decoder, options: options, stopped: halted), with: lens)
                 decodeTurns.endPreview()
                 note("mask-input-decode \(frame.name) -")
                 trimWhenIdle()
@@ -2195,7 +2204,7 @@ extension FilmPreviews {
         }
 
         func cacheKey(_ a: Int, _ b: Int, _ sa: SourceStamp, _ sb: SourceStamp) -> NSString {
-            "\(sa):\(sb):\(decoderChoices.choice(for: frames[a].url)):\(decoderChoices.choice(for: frames[b].url))" as NSString
+            "\(sa):\(sb):\(decoderChoices.choice(for: frames[a])):\(decoderChoices.choice(for: frames[b]))" as NSString
         }
 
         func canSharePrint(_ evidence: SceneColorRegistration.Evidence) -> Bool {
@@ -2482,7 +2491,8 @@ extension FilmPreviews {
             var options = DecodeOptions()
             options.maxLongSide = 1440
             options.lensCorrection = false
-            let decoded = try? decoder.decode(frame.url, options: options)
+            let decoded = try? frames.decode(frame, with: decoder, options: options,
+                                             stopped: { stopped() || !self.isCurrentDecode(generation) })
             decodeTurns.endPreview()
             trimWhenIdle()
             guard !stopped(), isCurrentDecode(generation), SourceStamp.of(frame.url) == source, let decoded,

@@ -224,10 +224,10 @@ extension OffWindowPreviews {
         var cover = plan.coverage
         var decoded: LinearFrame?
         if image == nil {
-            let input = try decode(request.frame.url, route: plan.route, sampling: .scaled(side: request.pixels, fillsSide: true),
+            let input = try decode(request.frame, route: plan.route, sampling: .scaled(side: request.pixels, fillsSide: true),
                                    gpu: gpu, resize: resize, check: check)
             try check()
-            let lens = LensResolver.resolve(LensFile(reading: request.frame.url), settings: request.picture.lens)
+            let lens = LensResolver.resolve(LensFile(reading: request.frame.baseURL), settings: request.picture.lens)
             let scene = try LensStage(gpu: gpu, patches: patches).correct(input, with: lens)
             decoded = scene
             try check()
@@ -254,7 +254,7 @@ extension OffWindowPreviews {
                     work.remove(.decode)
                 } else {
                     work.insert(.decode)
-                    decoded = try? replay(source, url: request.frame.url, gpu: gpu, resize: resize, patches: patches, check: check)
+                    decoded = try? replay(source, frame: request.frame, gpu: gpu, resize: resize, patches: patches, check: check)
                     try check()
                 }
             }
@@ -274,10 +274,10 @@ extension OffWindowPreviews {
         return Preview(image: image, source: plan.source, work: work, printLimits: limits, cover: cover, lease: lease)
     }
 
-    private static func replay(_ scene: Scene, url: URL, gpu: GPU, resize: AreaResize,
+    private static func replay(_ scene: Scene, frame: Frame, gpu: GPU, resize: AreaResize,
                                patches: (any RemovalPatchSource)?, check: () throws -> Void) throws -> LinearFrame? {
         let route = route(for: DecoderChoice.of(decoderVersion: scene.decoderVersion))
-        let input = try decode(url, route: route, sampling: scene.sampling, gpu: gpu, resize: resize, check: check)
+        let input = try decode(frame, route: route, sampling: scene.sampling, gpu: gpu, resize: resize, check: check)
         guard input.decoderVersion == scene.decoderVersion, let lens = scene.lens else { return nil }
         try check()
         var staged = try LensStage(gpu: gpu, patches: patches).correct(input, with: lens)
@@ -296,24 +296,24 @@ extension OffWindowPreviews {
         }
     }
 
-    private static func decode(_ url: URL, route: DecoderRoute, sampling: Sampling,
+    /// The frame's decode through `FrameDecoder`: a raw's as before, a merged frame's members each so decoded and merged.
+    private static func decode(_ frame: Frame, route: DecoderRoute, sampling: Sampling,
                                gpu: GPU, resize: AreaResize, check: () throws -> Void) throws -> LinearFrame {
         var options = DecodeOptions()
         options.lensCorrection = false
+        let frames = FrameDecoder(gpu: gpu)
         switch sampling {
         case .scaled(let side, let fillsSide):
             options.maxLongSide = side
             options.fillsMaxLongSide = fillsSide
             let decoder = ChosenDecoder(gpu: gpu, choices: DecoderChoices(route: route), contextPerDecode: true)
             decoder.keepsInHouseBuffers = false
-            return try decoder.decode(url, options: options)
+            return try frames.decode(frame, with: decoder, options: options, stopped: { (try? check()) == nil })
         case .refined(let width, let height, let tile):
             options.tileSize = tile
             options.appleDecoder = route == .raw9 ? .learned : .classic
-            return try AppleRawDecoder(gpu: gpu, contextPerDecode: true).decode(
-                url, options: options, areaResizedTo: (width, height), using: resize,
-                stopped: { (try? check()) == nil }
-            )
+            return try frames.decode(frame, with: AppleRawDecoder(gpu: gpu, contextPerDecode: true), options: options,
+                                     areaResizedTo: (width, height), using: resize, stopped: { (try? check()) == nil })
         }
     }
 }
