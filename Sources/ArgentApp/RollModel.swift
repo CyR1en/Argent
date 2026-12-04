@@ -1533,9 +1533,11 @@ final class RollModel {
     ///   them; and its flag, matched from the entries the roll keeps (`refreshFlags`). Its edit is read into the session
     ///   after this (`restoreArrivals`); until then it cannot be adjusted, as on a fresh open.
     /// - The frames that stayed keep their selection, flags, edits in flight, cached renders and measurements, and their
-    ///   decided aims, the decision its revision (`preserveDecisionAfterRemoving`). The decision covers no arrival, so the
-    ///   roll balances again with them once they are measured, as a fresh open balances a roll its kept decision does not
-    ///   cover; until then it shows as balancing, and a develop waits for the new decision (`settledDecision`).
+    ///   decided aims, the decision its revision (`preserveDecisionAfterRemoving`). In a settled roll the arrivals are then
+    ///   admitted into that decision at their own aims once they are measured (`admitArrivals`), so a merge or a Separate
+    ///   does not make a settled roll balance, or a developed roll develop, again (docs/bracket-merge-plan.md, 3.4); in a
+    ///   roll not settled the roll balances with them as a fresh open would. Until then it shows as balancing, and a
+    ///   develop waits for the decision (`settledDecision`).
     ///
     /// The selection goes to `chosen` when it is one of the frames; otherwise the frames selected that stayed stay
     /// selected round the same lead, and a lead that left gives way to the frame shown after it, else the one before.
@@ -1611,8 +1613,15 @@ final class RollModel {
         let own = overrides.filter { !leaving.contains($0.key) }
             .merging(arrivals.restored.overrides.filter { arrived.contains($0.key) }) { _, arriving in arriving }
         if own != overrides { overrides = own }
-        // An arrival is a new input to the roll's decision, measured or not: the roll is not settled until it has its part.
-        if !kept || !arriving.isEmpty { unsettle() }
+        // An arrival is a new input to the roll's decision, measured or not: the roll is not settled until it has its part,
+        // which a settled roll gives it without balancing the others again (`admitArrivals`).
+        if kept, !arriving.isEmpty {
+            merging.admissions.formUnion(arriving.map(\.url))
+            unsettle()
+        } else if !kept || !arriving.isEmpty {
+            merging.admissions = []
+            unsettle()
+        }
         if developPhase == .done { developPhase = .idle }
         return frames.filter { arrived.contains($0.url) }
     }

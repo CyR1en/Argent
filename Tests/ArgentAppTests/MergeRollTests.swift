@@ -227,7 +227,7 @@ import Testing
     // MARK: Frames arriving
 
     /// `replaceFrames` leaves the roll as a fresh open would, and the frames that stayed keep what they had: selection, flags,
-    /// edits, own Rated at, measurements, Auto's aims and the decision's revision until Auto takes the arrivals in.
+    /// edits, own Rated at, measurements, Auto's aims and the decision's revision, which Auto admits the arrivals into.
     @Test func framesArriveAsAFreshOpenWouldHaveThemAndTheOthersKeepWhatTheyHad() async throws {
         try await FlagStateTests.withRoll { fixture in
             // DSC01 was flagged before it was merged: its entry waits with the roll's flags.
@@ -307,10 +307,13 @@ import Testing
             #expect(again.overrides.mapKeys(\.lastPathComponent) == model.overrides.mapKeys(\.lastPathComponent))
             Auto.close(again, againGate)
 
-            // Auto takes the arrivals in by its own rule once they are measured, as a fresh open balances them.
+            // Auto admits the arrivals into its decision once they are measured, each at its own aim, and the frames that
+            // stayed keep theirs and the decision its revision: a settled roll is not balanced again by frames arriving
+            // (docs/bracket-merge-plan.md, 3.4).
             gate.openAll(arrived)
             let next = try #require(await model.settledDecision())
-            #expect(next.aims.count == 8 && next.revision != decision.revision)
+            #expect(next.aims.count == 8 && next.revision == decision.revision)
+            #expect(frames[3...].allSatisfy { next.aims[$0.url] == aims[$0.url] })
         }
     }
 

@@ -113,6 +113,9 @@ struct FrameArrivals: Sendable {
     @ObservationIgnored var arrivalRestore: Task<Void, Never>?
     /// Separate Frames' file work; the tests give their own Trash.
     @ObservationIgnored var separateFile: @Sendable (URL) -> FrameFiles.Outcome = { FrameFiles.separate($0) }
+    /// Frames that arrived in a settled roll and wait for their measurements to be admitted into its decision, rather than
+    /// the roll balanced again (`RollModel.admitArrivals`).
+    @ObservationIgnored var admissions: Set<URL> = []
 }
 
 /// The brackets a roll's notice was answered Not now for, kept by the roll's folder in the recipe library as its flags
