@@ -113,6 +113,34 @@ struct FrameArrivals: Sendable {
     @ObservationIgnored var arrivalRestore: Task<Void, Never>?
     /// Separate Frames' file work; the tests give their own Trash.
     @ObservationIgnored var separateFile: @Sendable (URL) -> FrameFiles.Outcome = { FrameFiles.separate($0) }
+    /// The merge dialog, while a merge is asked for (`MergeDialog`).
+    var dialog: MergeDialog?
+    /// Makes the dialog's planner with the roll's decoder choices; tests give their own digests.
+    @ObservationIgnored var makePlanner: @Sendable (DecoderChoices) throws -> MergePlanner = { try MergePlanner(decoderChoices: $0) }
+    /// Writes a plan, as `MergeWriter.write` does; tests make it fail.
+    @ObservationIgnored var write: @Sendable (MergePlanner.Plan, URL) async throws -> MergeWriter.Written = { plan, library in
+        try await MergeWriter.write(plan, library: library)
+    }
+    /// A merge being written, which its notice's close stops before it writes.
+    @ObservationIgnored var act: MergeStop?
+    /// What the notice on screen offers beyond the clipboard notice's own buttons (`MergeNoticeOffer`).
+    var offer: MergeNoticeOffer?
+    /// Each merged frame just made, the base's film as the sheet showed it at each cell size: its cell shows it until its own
+    /// film crossfades over it (`FrameCell`, docs/bracket-merge-plan.md, 4.3).
+    @ObservationIgnored var arriving: [URL: [Int: CGImage]] = [:]
+    /// Frames that arrived in a settled roll and wait for their measurements to be admitted into its decision, rather than
+    /// the roll balanced again (`RollModel.admitArrivals`).
+    @ObservationIgnored var admissions: Set<URL> = []
+}
+
+/// What a merge's notice offers beyond the clipboard notice's own buttons: Separate for the frame it made, and a close that
+/// stops the merge while it is being written. Kept for the one notice it was shown with (`notice`).
+struct MergeNoticeOffer: Equatable {
+    var notice: ClipboardNotice
+    /// The merged frame Separate separates.
+    var separates: URL?
+    /// The notice's close stops the merge (`RollModel.stopMerging`).
+    var stopsMerge = false
 }
 
 /// The brackets a roll's notice was answered Not now for, kept by the roll's folder in the recipe library as its flags
@@ -239,13 +267,19 @@ extension RollModel {
     /// `canChangeFrames` refuses, but in the frame view too, where Edit Merge… and Separate Frames are offered; and while
     /// a merge is open. `done` is the verb the line ends in: "merged", "separated".
     func mergeBlock(_ done: String) -> String? {
+        if let block = mergeWorkBlock(done) { return block }
+        if merging.session != nil { return "A merge is open" }
+        return nil
+    }
+
+    /// Why a merge cannot be written to the roll now: `mergeBlock`, but for the merge the dialog has open, whose Merge asks.
+    func mergeWorkBlock(_ done: String) -> String? {
         guard roll != nil else { return "Open a roll to work with its frames" }
         if !rollAllowsChangingFrames { return "Argent never changes a card: import its frames into a roll first" }
         if importHoldsFrames { return "Frames can be \(done) when the import is done" }
         if isDeveloping { return "Frames can be \(done) when the develop is done" }
         if frameMove != nil { return "Frames are being moved" }
         if isScanning || isRestoringManual || isQuitting { return "Frames can be \(done) once the roll has opened" }
-        if merging.session != nil { return "A merge is open" }
         return nil
     }
 
@@ -314,22 +348,28 @@ extension RollModel {
     func beginMerge(_ frames: [Frame]) {
         guard canMerge(frames) else { return }
         merging.session = .frames(frames.map(\.url))
+        openMergeDialog(.frames(frames.map(\.url)))
     }
 
     /// Merge Brackets…, on the Roll menu, the sheet's ground and the notice: the merge dialog on every bracket found.
     func beginMergeBrackets() {
         guard mergeBracketsRefusal == nil else { return }
         merging.session = .brackets(merging.brackets)
+        openMergeDialog(.brackets(merging.brackets))
     }
 
     /// Edit Merge…: the merge dialog on the merged frame `frame`.
     func beginEditMerge(_ frame: Frame) {
         guard canEditMerge(frame) else { return }
         merging.session = .edit(frame.url)
+        openMergeDialog(.edit(frame.url))
     }
 
-    /// The merge dialog is closed, whatever it came to.
+    /// The merge dialog is closed, whatever it came to: Cancel, Escape, a click beside it, or Merge, which has taken its
+    /// plans. The planner stops where it is and lets its decodes go; nothing has been written.
     func endMerge() {
+        merging.dialog?.close()
+        merging.dialog = nil
         merging.session = nil
     }
 
@@ -435,6 +475,254 @@ extension RollModel {
         noteInLibrary(roll)
     }
 
+    // MARK: Merging
+
+    /// Why the dialog's Merge, Merge 3 or Done cannot act now, for its help tag; `nil` when it can.
+    var mergeConfirmRefusal: String? {
+        guard let dialog = merging.dialog else { return "No merge is open" }
+        if let block = mergeWorkBlock("merged") { return block }
+        switch dialog.kind {
+        case .brackets:
+            if dialog.openRow != nil { return nil }
+            if !dialog.isPlanned { return "The brackets are still being lined up" }
+            return dialog.tickedRows.isEmpty ? "Tick the brackets to merge" : nil
+        case .frames, .edit:
+            guard let row = dialog.shownRow else { return "No merge is open" }
+            if let refusal = row.refusal { return refusal }
+            return row.canMerge ? nil : "The frames are still being lined up"
+        }
+    }
+
+    /// The dialog's Merge, and Return: the merge written, the members leaving the roll and the merged frame arriving in
+    /// their place. Merge Brackets…'s Merge 3 does so for each bracket ticked; on a bracket opened from its list, Done goes
+    /// back to the list. Edit Merge's Done makes the merged frame again, in place, keeping its recipe; with nothing changed
+    /// it writes nothing.
+    func confirmMerge() {
+        guard let dialog = merging.dialog, mergeConfirmRefusal == nil else { return }
+        switch dialog.kind {
+        case .frames:
+            guard let plan = dialog.shownRow?.plan else { return }
+            endMerge()
+            performMerges([plan], several: false)
+        case .brackets:
+            if dialog.openRow != nil {
+                closeMergeRow()
+                return
+            }
+            let plans = dialog.tickedRows.compactMap(\.plan)
+            endMerge()
+            performMerges(plans, several: true)
+        case .edit(let merged):
+            guard let plan = dialog.shownRow?.plan else { return }
+            endMerge()
+            // Nothing changed, the same base and the same frames taken in: nothing written, though a plan made again measures
+            // the exposures again, to the last digit perhaps not as before.
+            guard let old = merged.merge?.document, !Self.sameMerge(plan.document, old) else { return }
+            performMerges([plan], several: false, editing: merged)
+        }
+    }
+
+    /// Whether two documents merge the same frames on the same base, by name.
+    nonisolated static func sameMerge(_ a: MergeDocument, _ b: MergeDocument) -> Bool {
+        func included(_ document: MergeDocument) -> Set<String> { Set(document.members.filter(\.isIncluded).map(\.fileName)) }
+        return a.members[safe: a.base]?.fileName == b.members[safe: b.base]?.fileName && included(a) == included(b)
+            && Set(a.members.map(\.fileName)) == Set(b.members.map(\.fileName))
+    }
+
+    /// Edit Merge's Separate Frames, at the footer's leading end: the dialog closes and the merged frame is separated.
+    func separateFromMergeDialog() {
+        guard separateFromMergeDialogRefusal == nil, let merged = merging.dialog?.editing,
+              let frame = roll?.frames.first(where: { $0.url == merged.url }) else { return }
+        endMerge()
+        separateFrames(frame)
+    }
+
+    /// Why Edit Merge's Separate Frames cannot act, for its help tag: `separateRefusal`, but for the merge the dialog has
+    /// open, which it closes.
+    var separateFromMergeDialogRefusal: String? {
+        guard let merged = merging.dialog?.editing, roll?.frames.contains(where: { $0.url == merged.url }) == true else {
+            return "Only a merged frame can be separated"
+        }
+        return mergeWorkBlock("separated")
+    }
+
+    /// Writes `plans`, each its merge document and its merged frame's recipe from its base's (`MergeWriter`), and brings the
+    /// merged frames into the roll in place of their members (`replaceFrames`), the selection on the first. As frames
+    /// leaving the roll are (RollModel+Frames): the frame view gives way to the sheet and comes back on the merged frame,
+    /// every save under way lands first so each base's recipe is written as it stands, and meanwhile no frame opens, no
+    /// flag changes and nothing is pasted. Its notice's close stops it between merges. A merge that fails is named, and
+    /// leaves the folder and the roll as they were; with several, those before and after it are still made. No RAW file is
+    /// written, moved or renamed.
+    private func performMerges(_ plans: [MergePlanner.Plan], several: Bool, editing: Frame? = nil) {
+        guard !plans.isEmpty, let folder = roll?.folder, mergeWorkBlock("merged") == nil else { return }
+        let wasOpen = isFrameOpen
+        if isFrameOpen { closeFrame() }
+        let stop = MergeStop()
+        merging.act = stop
+        let line = several && plans.count > 1 ? "Merging brackets… 1 of \(plans.count)"
+            : "Merging \(Self.framesText(plans[0].document.members.filter(\.isIncluded).count))…"
+        let paste = pasteTask, write = merging.write, library = recipeLibrary
+        frameMove = line
+        paste?.cancel()
+        showMergeNotice(ClipboardNotice(kind: .working, text: line), stopsMerge: true)
+        let framesBefore = roll?.frames.count ?? 0
+        frameMoveTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                frameMove = nil
+                frameMoveTask = nil
+                if merging.act === stop { merging.act = nil }
+            }
+            _ = await paste?.value
+            do {
+                try await flushManualSaves()
+            } catch {
+                showMergeNotice(ClipboardNotice(kind: .failed, text: "Nothing was merged: the frames’ adjustments could not be saved (\(error.localizedDescription))"))
+                return
+            }
+            guard !stop.isStopped else { return }
+            guard roll?.folder == folder, !isDeveloping, !isScanning else {
+                dismissClipboardNotice()
+                return
+            }
+            var made: [(plan: MergePlanner.Plan, written: MergeWriter.Written, flagged: Bool)] = []
+            var failures: [(name: String, why: String)] = []
+            for (index, plan) in plans.enumerated() {
+                guard !stop.isStopped else { break }
+                if several, index > 0 {
+                    showMergeNotice(ClipboardNotice(kind: .working, text: "Merging brackets… \(index + 1) of \(plans.count)"), stopsMerge: true)
+                }
+                // The base's flag goes to a new merged frame (docs/bracket-merge-plan.md, 3.2); Edit Merge keeps the frame's.
+                let flagged = editing.map(isFlagged)
+                    ?? roll?.frames.first { $0.url.lastPathComponent == plan.frame.baseURL.lastPathComponent }.map(isFlagged) ?? false
+                let started = ContinuousClock.now
+                do {
+                    let written = try await write(plan, library)
+                    Self.mergeLog.info("wrote \(plan.frame.name, privacy: .public) in \(ContinuousClock.now - started, privacy: .public)")
+                    made.append((plan, written, flagged))
+                } catch {
+                    Self.mergeLog.error("\(plan.frame.name, privacy: .public) not merged: \(error.localizedDescription, privacy: .public)")
+                    failures.append((plan.frame.name, Self.mergeLine(error)))
+                }
+            }
+            // Another roll opened meanwhile: what was written is in its folder, and this roll is not on screen to change.
+            guard roll?.folder == folder else { return }
+            guard !made.isEmpty else {
+                if let failure = failures.first {
+                    let verb = editing == nil ? "was not merged" : "was not changed"
+                    showMergeNotice(ClipboardNotice(kind: .failed, text: "\(failure.name) \(verb): \(failure.why)",
+                                                    details: failures.dropFirst().map { "\($0.name): \($0.why)" }))
+                } else {
+                    dismissClipboardNotice()
+                }
+                return
+            }
+            seedArrivingPictures(for: made.map(\.plan))
+            let leaving = Set(made.flatMap { item in item.plan.editing.map { [$0.url] } ?? item.plan.members.map(\.url) })
+            let arrivals = made.map(\.written.frame)
+            let editedEntry = editing.flatMap { flagged[$0.url] }
+            let arrived = await replaceFrames(leaving, with: arrivals, selecting: arrivals.first?.url)
+            for item in made where item.flagged {
+                guard let frame = roll?.frames.first(where: { $0.url == item.written.frame.url }), !isFlagged(frame) else { continue }
+                if let editedEntry { otherFlags.removeAll { $0 == editedEntry } }
+                setFlag(true, for: frame)
+            }
+            Self.mergeLog.info("merged \(made.count) of \(plans.count): \(arrived.map(\.name).joined(separator: ", "), privacy: .public)")
+            showMergeNotice(Self.mergedNotice(made.map(\.plan), framesBefore: framesBefore, framesAfter: roll?.frames.count ?? 0,
+                                              several: several, editing: editing, failures: failures),
+                            separates: several || editing != nil ? nil : arrivals.first?.url)
+            if wasOpen, let first = arrivals.first, roll?.folder == folder, selectedFrame?.url == first.url {
+                frameMove = nil
+                openFrame()
+            }
+        }
+    }
+
+    /// The close of "Merging 3 frames…": the merge stops before it writes, or between brackets, and its line goes.
+    func stopMerging() {
+        merging.act?.stop()
+        dismissClipboardNotice()
+    }
+
+    /// What a merge came to (docs/bracket-merge-plan.md, 4.4): "3 frames merged into DSC04101-merged", or the line of a
+    /// member the planner left out; "3 brackets merged · 24 frames are now 16" with each in Details; Edit Merge's frame made
+    /// again from its frames now; and the failures among several, named in Details.
+    static func mergedNotice(_ plans: [MergePlanner.Plan], framesBefore: Int, framesAfter: Int, several: Bool, editing: Frame?,
+                             failures: [(name: String, why: String)]) -> ClipboardNotice {
+        let symbol = "rectangle.stack"
+        if let editing, let plan = plans.first {
+            let count = plan.document.members.filter(\.isIncluded).count
+            return ClipboardNotice(kind: .done(symbol: symbol), text: "\(editing.name) is now made from \(framesText(count))")
+        }
+        if !several, let plan = plans.first {
+            let count = plan.document.members.filter(\.isIncluded).count
+            let done = "\(framesText(count)) merged into \(plan.frame.name)"
+            guard let first = plan.leftOut.first else { return ClipboardNotice(kind: .done(symbol: symbol), text: done) }
+            return ClipboardNotice(kind: .done(symbol: "exclamationmark.triangle"), text: first.line,
+                                   details: [done] + plan.leftOut.dropFirst().map(\.line), detailsHeading: plan.frame.name,
+                                   detailsHint: "What was merged, and what was left out")
+        }
+        let brackets = plans.count == 1 ? "1 bracket merged" : "\(plans.count) brackets merged"
+        let entries = plans.map { plan in
+            let members = plan.members.map(\.name)
+            let range = members.count > 1 ? "\(members[0]) to \(members[members.count - 1])" : members.first ?? ""
+            let count = plan.document.members.filter(\.isIncluded).count
+            return ClipboardNotice.Detail(title: plan.frame.name, secondaryLines: ["\(framesText(count)) merged, \(range)"] + plan.leftOut.map(\.line))
+        } + failures.map { ClipboardNotice.Detail(title: "\($0.name) was not merged", secondaryLines: [$0.why]) }
+        return ClipboardNotice(kind: .done(symbol: failures.isEmpty ? symbol : "exclamationmark.triangle"),
+                               text: "\(brackets) · \(framesBefore) frames are now \(framesAfter)",
+                               detailEntries: entries, detailsHeading: failures.isEmpty ? "Merged frames" : "Merged frames, and those that were not",
+                               detailsHint: "Each merged frame, and the frames it was made from")
+    }
+
+    /// Shows `notice` with what a merge's notice offers beyond the clipboard notice's own: Separate, or a close that stops the
+    /// merge. A notice with Separate or Details stays as long as one with Undo, the clipboard notice's 6 seconds.
+    func showMergeNotice(_ notice: ClipboardNotice, separates: URL? = nil, stopsMerge: Bool = false) {
+        merging.offer = separates == nil && !stopsMerge ? nil : MergeNoticeOffer(notice: notice, separates: separates, stopsMerge: stopsMerge)
+        showClipboardNotice(notice, for: separates == nil ? nil : .seconds(6))
+    }
+
+    /// What the notice on screen offers beyond its own buttons, if it is the merge's notice that offers it.
+    var mergeNoticeOffer: MergeNoticeOffer? {
+        guard let offer = merging.offer, offer.notice == clipboardNotice else { return nil }
+        return offer
+    }
+
+    /// The notice's Separate: the frame just merged is separated again.
+    func separateFromNotice() {
+        guard let url = mergeNoticeOffer?.separates, let frame = roll?.frames.first(where: { $0.url == url }) else { return }
+        dismissClipboardNotice()
+        separateFrames(frame)
+    }
+
+    /// The base's film as the sheet shows it, at each cell size it has been made at, for the merged frame's cell to show
+    /// until its own film crossfades over it.
+    private func seedArrivingPictures(for plans: [MergePlanner.Plan]) {
+        guard let films, let roll else { return }
+        for plan in plans {
+            guard let base = roll.frames.first(where: { $0.url.lastPathComponent == plan.frame.baseURL.lastPathComponent }) else { continue }
+            let stock = stockIndex(for: base), settings = settings(for: base, stock: stock)
+            var pictures: [Int: CGImage] = [:]
+            for size in cellPixelSizes {
+                if let image = films.cachedFilm(base, stock: stock, settings: settings, space: output.space, maxPixelSize: size) {
+                    pictures[size] = image
+                }
+            }
+            if !pictures.isEmpty { merging.arriving[plan.frame.url] = pictures }
+        }
+    }
+
+    /// The picture a merged frame's cell shows as it arrives, at `pixelSize`: its base's film as the sheet showed it.
+    func arrivingPicture(for frame: Frame, pixelSize: Int) -> CGImage? {
+        guard frame.isMerged, let pictures = merging.arriving[frame.url] else { return nil }
+        return pictures[pixelSize] ?? pictures.max { $0.key < $1.key }?.value
+    }
+
+    /// The merged frame's own film is up: its arriving picture is no longer wanted.
+    func forgetArrivingPicture(for frame: Frame) {
+        merging.arriving[frame.url] = nil
+    }
+
     // MARK: Separate Frames
 
     /// Separate Frames: the merged frame's document and its own recipe go to the Trash, where Finder's Put Back returns
@@ -492,6 +780,7 @@ extension RollModel {
             guard roll?.folder == folder else { return }
             let arrived = await replaceFrames([frame.url], with: members, selecting: base)
             declineBrackets(among: Set(arrived.map(\.url)))
+            await refreshBrokenMerges(claimedBy: frame.url)
             Self.mergeLog.info("separated \(name, privacy: .public) into \(arrived.count) frames")
             showClipboardNotice(Self.separatedNotice(name: name, count: members.count, outcome: outcome))
             if wasOpen, roll?.folder == folder, selectedFrame?.url == base {
@@ -499,6 +788,27 @@ extension RollModel {
                 openFrame()
             }
         }
+    }
+
+    /// After a Separate: a merge document the roll could not show only because the frame separated claimed a raw of it
+    /// (`BrokenMerge.Problem.claimed`) is read again as a fresh open reads it. One whose members are all there now is a
+    /// merged frame in their place, and the roll's broken merges are those a fresh open would find. The folder is read
+    /// again only then, so a Separate in a roll with no such document reads nothing.
+    func refreshBrokenMerges(claimedBy document: URL) async {
+        guard let roll, roll.brokenMerges.contains(where: { broken in
+            if case .claimed(let owner) = broken.problem { return owner.lastPathComponent == document.lastPathComponent }
+            return false
+        }) else { return }
+        let folder = roll.folder
+        let scanned = await Task.detached(priority: .userInitiated) { await RollScanner.scan(folder) }.value
+        guard let current = self.roll, current.folder == folder else { return }
+        let present = Dictionary(current.frames.map { ($0.url.lastPathComponent, $0.url) }, uniquingKeysWith: { first, _ in first })
+        let mergedNow = scanned.frames.filter { $0.isMerged && present[$0.url.lastPathComponent] == nil }
+        let leaving = Set(mergedNow.flatMap(\.rawURLs).compactMap { present[$0.lastPathComponent] })
+        replaceBrokenMerges(scanned.brokenMerges)
+        guard !mergedNow.isEmpty else { return }
+        await replaceFrames(leaving, with: mergedNow, selecting: selectedFrame?.url)
+        Self.mergeLog.info("\(mergedNow.map(\.name).joined(separator: ", "), privacy: .public) shown again after a Separate")
     }
 
     /// "DSC04101-merged separated into 3 frames", and the files left behind, as a move tells them.

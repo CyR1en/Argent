@@ -90,6 +90,8 @@ extension RollModel {
     /// `url`'s raw is not the one the decision and the measurements were made of: they go, and the
     /// roll balances again once it is measured.
     func forgetDecision(for url: URL) {
+        // A raw not the one decided on: the decision no longer stands for frames to be admitted into.
+        if !merging.admissions.isEmpty { merging.admissions = [] }
         decidedAims[url] = nil
         if measurementFailures[url] != nil { measurementFailures[url] = nil }
         descriptors[url] = nil
@@ -108,6 +110,7 @@ extension RollModel {
 
     /// Forgets the open roll's decision, for another roll.
     func resetAuto() {
+        merging.admissions = []
         balanceGeneration &+= 1
         balanceTask?.cancel()
         balanceTask = nil
@@ -175,10 +178,34 @@ extension RollModel {
               manualRestoreTask == nil else { return }
         let frames = balanceFrames(in: roll)
         guard frames.allSatisfy(isMeasured) else { return }
+        if admitArrivals(frames) { return }
         let generation = balanceGeneration, film = autoFilmSettings(for: frames, stock: stock)
         balanceTask = Task { [weak self] in
             await self?.balance(frames, film: film, generation: generation)
         }
+    }
+
+    /// Frames that arrived in a settled roll (`MergeState.admissions`, RollModel+Merge), once every frame has its part:
+    /// admitted into the roll's decision at their own aims, every other frame keeping its aim and the decision its revision
+    /// (`AutoDecisions.admitting`, docs/bracket-merge-plan.md, 3.4). `false`, and the roll balanced with them, when there are
+    /// none or the decision does not hold every other frame.
+    private func admitArrivals(_ frames: [Frame]) -> Bool {
+        let waiting = merging.admissions
+        guard !waiting.isEmpty else { return false }
+        merging.admissions = []
+        guard let decision = autoDecision else { return false }
+        var arrivals: [URL: AutoDecisions.Arrival] = [:]
+        for frame in frames where waiting.contains(frame.url) {
+            let stamp = measurementFailures[frame.url].map(\.source) ?? measuredFrom[frame.url]
+            arrivals[frame.url] = AutoDecisions.Arrival(identity: AutoDecisions.Identity(frame, stamp: stamp ?? nil),
+                                                        analysis: analyses[frame.url])
+        }
+        guard !arrivals.isEmpty, let admitted = AutoDecisions.admitting(
+            arrivals, into: decision, frames: frames, frameControls: overrides, frameStockDigests: autoStockDigests(frames),
+            sceneColorLocks: sceneColorLocks) else { return false }
+        Self.autoLog.info("admitted \(arrivals.count) arriving frames at revision \(admitted.revision, privacy: .public)")
+        publish(admitted, keeping: true)
+        return true
     }
 
     private func balanceFrames(in roll: Roll) -> [Frame] {
@@ -372,6 +399,7 @@ extension RollModel {
     /// other frames keep their settled aims until it settles.
     func rebalanceRoll() {
         guard canRebalance else { return }
+        merging.admissions = []
         measurementFailures = [:]
         unsettle()
         analyzeRoll()
@@ -384,7 +412,13 @@ extension RollModel {
         let method = AutoDecisions.method(for: controls)
         guard AutoDecisions.readsStock(method) else { return }
         guard isBalanced else {
-            if balanceTask != nil { unsettle() }
+            // Frames waiting to be admitted would be admitted into a decision made with other controls: the roll balances.
+            if !merging.admissions.isEmpty {
+                merging.admissions = []
+                unsettle()
+            } else if balanceTask != nil {
+                unsettle()
+            }
             return
         }
         guard let decision = autoDecision, let roll, let stock = currentStock else { return }

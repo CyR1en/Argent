@@ -39,7 +39,7 @@ extension RollModel {
                 }
                 guard frames.allSatisfy({ verified[$0.url]?.source == sources[$0.url]
                           && sources[$0.url] == SourceStamp.of($0.url) }) else { return }
-                let decoders = Dictionary(uniqueKeysWithValues: frames.map { ($0.url, films.decoderChoices.decoderVersion(for: $0.url)) })
+                let decoders = Dictionary(uniqueKeysWithValues: frames.map { ($0.url, films.decoderChoices.decoderVersion(for: $0)) })
                 guard let matches = SceneColorSelection.matches(frames, aims: decision.aims, stockDigest: digest,
                     ratedAt: controls.ratedAt, rawSHA256: verified.mapValues(\.sha256), decoderVersions: decoders) else { return }
                 for (url, source) in verified { manualReadySources[url] = source }

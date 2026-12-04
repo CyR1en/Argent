@@ -396,7 +396,7 @@ final class RollModel {
     var isSheetShown: Bool { isLocalSheetShown || isAgentQuestionShown }
     var isLocalSheetShown: Bool {
         isAskingToDevelop || isShowingModelPack || onboarding.isPresented || stockImportSource != nil || stockBuilder != nil
-            || presetPresentation != nil
+            || presetPresentation != nil || merging.session != nil
     }
     /// A licence and download screen is up: the mask models', or that of Remove's model.
     var isShowingModelPack: Bool { maskModels.isShown || removeModel.isShown }
@@ -1340,7 +1340,7 @@ final class RollModel {
               let verified = manualReadySources[frame.url] ?? SourceDigests.shared.known(frame.url),
               verified.source == SourceStamp.of(frame.url) else { return aim }
         return own.matchingSceneColor(aim, stock: stock, digest: digest, roll: controls,
-            decoderVersion: films.decoderChoices.decoderVersion(for: frame.url), sha256: verified.sha256)
+            decoderVersion: films.decoderChoices.decoderVersion(for: frame), sha256: verified.sha256)
     }
 
     /// Measures every frame of the roll at low priority, in capture order, behind whatever
@@ -1533,9 +1533,11 @@ final class RollModel {
     ///   them; and its flag, matched from the entries the roll keeps (`refreshFlags`). Its edit is read into the session
     ///   after this (`restoreArrivals`); until then it cannot be adjusted, as on a fresh open.
     /// - The frames that stayed keep their selection, flags, edits in flight, cached renders and measurements, and their
-    ///   decided aims, the decision its revision (`preserveDecisionAfterRemoving`). The decision covers no arrival, so the
-    ///   roll balances again with them once they are measured, as a fresh open balances a roll its kept decision does not
-    ///   cover; until then it shows as balancing, and a develop waits for the new decision (`settledDecision`).
+    ///   decided aims, the decision its revision (`preserveDecisionAfterRemoving`). In a settled roll the arrivals are then
+    ///   admitted into that decision at their own aims once they are measured (`admitArrivals`), so a merge or a Separate
+    ///   does not make a settled roll balance, or a developed roll develop, again (docs/bracket-merge-plan.md, 3.4); in a
+    ///   roll not settled the roll balances with them as a fresh open would. Until then it shows as balancing, and a
+    ///   develop waits for the decision (`settledDecision`).
     ///
     /// The selection goes to `chosen` when it is one of the frames; otherwise the frames selected that stayed stay
     /// selected round the same lead, and a lead that left gives way to the frame shown after it, else the one before.
@@ -1611,10 +1613,24 @@ final class RollModel {
         let own = overrides.filter { !leaving.contains($0.key) }
             .merging(arrivals.restored.overrides.filter { arrived.contains($0.key) }) { _, arriving in arriving }
         if own != overrides { overrides = own }
-        // An arrival is a new input to the roll's decision, measured or not: the roll is not settled until it has its part.
-        if !kept || !arriving.isEmpty { unsettle() }
+        // An arrival is a new input to the roll's decision, measured or not: the roll is not settled until it has its part,
+        // which a settled roll gives it without balancing the others again (`admitArrivals`).
+        if kept, !arriving.isEmpty {
+            merging.admissions.formUnion(arriving.map(\.url))
+            unsettle()
+        } else if !kept || !arriving.isEmpty {
+            merging.admissions = []
+            unsettle()
+        }
         if developPhase == .done { developPhase = .idle }
         return frames.filter { arrived.contains($0.url) }
+    }
+
+    /// The merged frames the roll on screen cannot show, as a fresh read of its folder finds them now
+    /// (`RollModel.refreshBrokenMerges`, after a Separate); its frames as they are.
+    func replaceBrokenMerges(_ broken: [BrokenMerge]) {
+        guard let roll, roll.brokenMerges != broken else { return }
+        self.roll = Roll(folder: roll.folder, frames: roll.frames, unreadable: roll.unreadable, brokenMerges: broken)
     }
 
     /// The stamp paired with `frame`'s displayed header, also used by a develop's snapshot.
@@ -2007,7 +2023,7 @@ final class RollModel {
                          canDevelopFrame: selected.canDevelopFrame, canShowRAW: selected.isSelected,
                          canShowDevelopedFile: selected.hasDevelopedFile,
                          isSeveralSelected: selected.isSeveral, canChangeFrames: selected.canChangeFrames,
-                         moveTargets: moveTargets, isAskingToDevelop: isAskingToDevelop || isAgentQuestionShown,
+                         moveTargets: moveTargets, isAskingToDevelop: isAskingToDevelop || isAgentQuestionShown || merging.session != nil,
                          isShowingMaskModels: isShowingModelPack,
                          isShowingOnboarding: onboarding.isPresented,
                          isShowingStockImport: stockImportSource != nil,

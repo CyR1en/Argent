@@ -882,7 +882,7 @@ extension RollModel {
         let rollControls = controls, own = frameControls(frame), analysis = analysis(for: frame)
         let rollStock = missingRollID ?? currentStock?.id
         let aim = printAims[frame.url], output = output
-        let decoder = films?.decoderChoices.decoderVersion(for: frame.url)
+        let decoder = films?.decoderChoices.decoderVersion(for: frame)
         var saved = manualGestures[frame.url] ?? undoState(for: frame)
         if var edit = saved.edit, fillArrivals(in: &edit) { saved.edit = edit }
         let edit = saved.edit, hold = saved.held

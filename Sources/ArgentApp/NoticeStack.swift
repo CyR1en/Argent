@@ -150,7 +150,14 @@ private struct ClipboardNoticeView: View {
 
     var body: some View {
         // A long frame name shortens in its middle, so the line's start and the name's end both stay.
+        let offer = model.mergeNoticeOffer
         Notice(symbol: notice.symbol, text: notice.text, truncation: .middle) {
+            // A merge's: Separate for the frame it made (docs/bracket-merge-plan.md, 4.4).
+            if offer?.separates != nil {
+                Button("Separate") { model.separateFromNotice() }
+                    .buttonStyle(.graphite(.quiet, size: .small))
+                    .help("Make the merged frame's RAW files frames of their own again")
+            }
             ForEach(notice.actions, id: \.self) { action in
                 switch action {
                 case .undo:
@@ -168,6 +175,9 @@ private struct ClipboardNoticeView: View {
                     // A paste still waiting for its frames is stopped by its close, not only hidden: nothing has been written yet.
                     if notice.isWaiting {
                         CloseButton(help: "Stop this paste") { model.stopPaste() }
+                    } else if notice.kind == .working, offer?.stopsMerge == true {
+                        // A merge not yet written stops: closing it cancels (docs/bracket-merge-plan.md, 4.4).
+                        CloseButton(help: "Stop merging") { model.stopMerging() }
                     } else if notice.kind == .working {
                         // Files on their way are not stopped half moved: the line stays until they have arrived.
                         EmptyView()
