@@ -364,9 +364,9 @@ private struct ImportGrid: NSViewRepresentable {
 }
 
 /// The review's menu, on a frame's cell or the ground between them: the frame, or the several selected when it is one
-/// of them, sent to import or left at the source, and Select All. Made when it is asked for, from the review as it is
-/// then. A right-click on a frame that is not one of several selected selects it first, and changes nothing of where
-/// it goes.
+/// of them, sent to import or left at the source with the rest of any bracket they are in, and Select All. Made when it
+/// is asked for, from the review as it is then. A right-click on a frame that is not one of several selected selects it
+/// first, and changes nothing of where it goes.
 @MainActor enum ImportMenu {
     static func entries(on frame: ImportFrame.ID?, model: RollModel) -> [MenuEntry] {
         guard case .reviewing(let review) = model.importSession else { return [] }
@@ -376,7 +376,7 @@ private struct ImportGrid: NSViewRepresentable {
         guard let frame else { return [selectAll] }
         let frames = review.framesActedOn(from: frame)
         if frames.count == 1, review.selection != frame || review.selected.count > 1 { model.reviewImport { $0.selection = frame } }
-        return MenuEntry.sections([sending(frames, review: review, model: model), [selectAll]])
+        return MenuEntry.sections([sending(review.withBrackets(frames), review: review, model: model), [selectAll]])
     }
 
     /// "Import" and "Leave on the Card", or with several "Import 5 Frames" and "Leave 5 Frames on the Card".
@@ -730,6 +730,12 @@ struct ImportPanel: View {
                       help: "How alike a burst's frame must be to the frame imported to be left out: Wide leaves more out, Narrow fewer") {
                 model.importSettings.cull.sameMomentWithin = $0.within
             }
+            switchRow("Keep brackets whole",
+                      isOn: Binding(get: { settings.cull.keepsBracketsWhole }, set: { model.importSettings.cull.keepsBracketsWhole = $0 }),
+                      help: settings.cull.keepsBracketsWhole ? "Judge a bracket's frames one by one, as any other frames"
+                          : "Import every frame of a bracket together")
+                .padding(.top, 16)
+            note("A bracket’s frames are imported together, ready to merge.")
         }
         .disabled(!settings.isCulling)
         .opacity(settings.isCulling ? 1 : 0.45)
@@ -758,6 +764,21 @@ struct ImportPanel: View {
                 .accessibilityAddTraits(.isHeader)
             Spacer()
             Toggle(label, isOn: isOn)
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .labelsHidden()
+                .help(help)
+        }
+    }
+
+    /// A switch inside a section, under its header: the label at the panel's control size, the switch at its end.
+    private func switchRow(_ title: String, isOn: Binding<Bool>, help: String) -> some View {
+        HStack {
+            Text(title)
+                .font(Graphite.Typeface.label)
+                .accessibilityHidden(true)
+            Spacer()
+            Toggle(title, isOn: isOn)
                 .toggleStyle(.switch)
                 .controlSize(.small)
                 .labelsHidden()

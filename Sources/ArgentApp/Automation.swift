@@ -1165,6 +1165,8 @@ enum Automation {
             model.importSettings.cull.leavesEyesClosed = value == "leave"
         } else if row == "same-moment", let choice = SameMomentChoice(rawValue: value) {
             model.importSettings.cull.sameMomentWithin = choice.within
+        } else if row == "keep-brackets", value == "on" || value == "off" {
+            model.importSettings.cull.keepsBracketsWhole = value == "on"
         } else if row == "cull", value == "on" || value == "off" {
             model.importSettings.isCulling = value == "on"
         } else if row == "destination", value == "pictures" {
@@ -1175,7 +1177,7 @@ enum Automation {
             model.setImportDestination(.folder(URL(fileURLWithPath: value, isDirectory: true)))
         } else if row != nil {
             reply("error", "settings import [burst-gap short|normal|long | soft-focus strict|normal|loose | eyes-closed leave|keep | "
-                  + "same-moment narrow|normal|wide | cull on|off | destination pictures|choose|FOLDER]")
+                  + "same-moment narrow|normal|wide | keep-brackets on|off | cull on|off | destination pictures|choose|FOLDER]")
             return
         }
         let cull = model.importSettings.cull
@@ -1183,6 +1185,7 @@ enum Automation {
                     "soft-focus \(SoftFocusChoice(cull)?.rawValue ?? "\(cull.softFocusBelow)/\(cull.eyesClosedBelow)")",
                     "eyes-closed \(cull.leavesEyesClosed ? "leave" : "keep")",
                     "same-moment \(SameMomentChoice(cull)?.rawValue ?? "\(cull.sameMomentWithin)")",
+                    "keep-brackets \(cull.keepsBracketsWhole ? "on" : "off")",
                     "cull \(model.importSettings.isCulling ? "on" : "off")"]
         switch model.importSettings.destination {
         case .folder(let folder):
