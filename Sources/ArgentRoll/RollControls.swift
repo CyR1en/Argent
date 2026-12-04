@@ -52,9 +52,10 @@ public struct RollControls: Sendable, Equatable, Hashable, Codable {
 
         package var base: Self { matchesScenes ? .auto : self }
 
-        package static func choices(roll: Bool, current: Self, commonPrint: Bool = false, materialPrint: Bool = false) -> [Self] {
+        package static func choices(roll: Bool, current: Self, rollBalance: Self? = nil,
+                                    commonPrint: Bool = false, materialPrint: Bool = false) -> [Self] {
             allCases.filter { choice in
-                if choice == current { return true }
+                if choice == current || choice == rollBalance { return true }
                 if choice == .autoMaterialPrint { return roll && materialPrint }
                 if choice == .autoCommonPrint { return roll && commonPrint }
                 return roll || !choice.matchesScenes
