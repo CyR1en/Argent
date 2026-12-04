@@ -1626,6 +1626,13 @@ final class RollModel {
         return frames.filter { arrived.contains($0.url) }
     }
 
+    /// The merged frames the roll on screen cannot show, as a fresh read of its folder finds them now
+    /// (`RollModel.refreshBrokenMerges`, after a Separate); its frames as they are.
+    func replaceBrokenMerges(_ broken: [BrokenMerge]) {
+        guard let roll, roll.brokenMerges != broken else { return }
+        self.roll = Roll(folder: roll.folder, frames: roll.frames, unreadable: roll.unreadable, brokenMerges: broken)
+    }
+
     /// The stamp paired with `frame`'s displayed header, also used by a develop's snapshot.
     func sourceStamp(for frame: Frame) -> SourceStamp? { sourceVersions[frame.url] }
 

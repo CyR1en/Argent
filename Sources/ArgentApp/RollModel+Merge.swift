@@ -495,6 +495,7 @@ extension RollModel {
             guard roll?.folder == folder else { return }
             let arrived = await replaceFrames([frame.url], with: members, selecting: base)
             declineBrackets(among: Set(arrived.map(\.url)))
+            await refreshBrokenMerges(claimedBy: frame.url)
             Self.mergeLog.info("separated \(name, privacy: .public) into \(arrived.count) frames")
             showClipboardNotice(Self.separatedNotice(name: name, count: members.count, outcome: outcome))
             if wasOpen, roll?.folder == folder, selectedFrame?.url == base {
@@ -502,6 +503,27 @@ extension RollModel {
                 openFrame()
             }
         }
+    }
+
+    /// After a Separate: a merge document the roll could not show only because the frame separated claimed a raw of it
+    /// (`BrokenMerge.Problem.claimed`) is read again as a fresh open reads it. One whose members are all there now is a
+    /// merged frame in their place, and the roll's broken merges are those a fresh open would find. The folder is read
+    /// again only then, so a Separate in a roll with no such document reads nothing.
+    func refreshBrokenMerges(claimedBy document: URL) async {
+        guard let roll, roll.brokenMerges.contains(where: { broken in
+            if case .claimed(let owner) = broken.problem { return owner.lastPathComponent == document.lastPathComponent }
+            return false
+        }) else { return }
+        let folder = roll.folder
+        let scanned = await Task.detached(priority: .userInitiated) { await RollScanner.scan(folder) }.value
+        guard let current = self.roll, current.folder == folder else { return }
+        let present = Dictionary(current.frames.map { ($0.url.lastPathComponent, $0.url) }, uniquingKeysWith: { first, _ in first })
+        let mergedNow = scanned.frames.filter { $0.isMerged && present[$0.url.lastPathComponent] == nil }
+        let leaving = Set(mergedNow.flatMap(\.rawURLs).compactMap { present[$0.lastPathComponent] })
+        replaceBrokenMerges(scanned.brokenMerges)
+        guard !mergedNow.isEmpty else { return }
+        await replaceFrames(leaving, with: mergedNow, selecting: selectedFrame?.url)
+        Self.mergeLog.info("\(mergedNow.map(\.name).joined(separator: ", "), privacy: .public) shown again after a Separate")
     }
 
     /// "DSC04101-merged separated into 3 frames", and the files left behind, as a move tells them.
