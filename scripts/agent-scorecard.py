@@ -40,6 +40,7 @@ HOST_FIELDS = {
 TEXT_DELIVERY_BASELINE = {
     ("claude-code", "2026-07-28"): "structuredContent",
     ("codex", "2025-06-18"): "structuredContent",
+    ("codex", "2026-07-28"): "structuredContent",
 }
 COUNTS = ("calls", "replies", "pictures", "request_bytes", "reply_bytes", "picture_bytes")
 

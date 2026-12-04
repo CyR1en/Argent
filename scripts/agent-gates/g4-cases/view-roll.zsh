@@ -25,6 +25,7 @@ parser.add_argument("--baseline-output", type=Path)
 args, _ = parser.parse_known_args()
 args.evidence.mkdir(parents=True, exist_ok=True)
 wire = runpy.run_path(str(args.gates / "g6-cases" / "wire-gates.py"))
+timing = runpy.run_path(str(args.gates / "timing_scores.py"))
 
 
 def require(condition, message):
@@ -170,13 +171,19 @@ with head.listen(), base.listen(), wire["Bridge"](head.binary, wire["MODERN"], a
         calls = [call for index in range(4, len(references) - 1, 3)
                  for call in (("view_roll", sheet),
                               ("compare_frames", {"reference": references[index], "mode": "neighbours"}))]
-    for index in range(5 if args.gate == "g4" else 3):
-        baseline, base_count = probe(base, args.baseline_output, index)
+    pair_count = timing["SLIDER_PAIRS"] if args.gate == "g4" else timing["DEVELOP_PAIRS"]
+    for index in range(pair_count):
+        order = timing["arm_order"](index + 1)
+        baseline = base_count = value = head_count = begin = end = intervals = None
+        for arm in order:
+            if arm == "baseline":
+                baseline, base_count = probe(base, args.baseline_output, index)
+            else:
+                with load(bridge, calls, index) as intervals:
+                    begin = time.monotonic()
+                    value, head_count = probe(head, args.head_output, index)
+                    end = time.monotonic()
         quiet.append(baseline)
-        with load(bridge, calls, index) as intervals:
-            begin = time.monotonic()
-            value, head_count = probe(head, args.head_output, index)
-            end = time.monotonic()
         loaded.append(value)
         matched = [(name, start - begin, finish - begin, code) for name, start, finish, code in intervals
                    if start < end and finish > begin]
@@ -184,12 +191,14 @@ with head.listen(), base.listen(), wire["Bridge"](head.binary, wire["MODERN"], a
         overlaps.update(name for name, _, _, _ in matched)
         if args.gate == "g5":
             require(any(code == "developing" for _, _, _, code in matched), "No uncached view was refused during Develop.")
-        print(f"pair {index + 1} baseline={baseline} loaded={value} probe_seconds={end - begin:.3f} calls={matched}", flush=True)
+        print(f"pair {index + 1} ({order[0]}/{order[1]}) baseline={baseline} loaded={value} "
+              f"probe_seconds={end - begin:.3f} calls={matched}", flush=True)
 
 require(overlaps == {"view_roll", "compare_frames"}, "The loaded runs must overlap both tools.")
 if args.gate == "g4":
-    require(max(loaded) <= min(100, max(quiet)), "Loaded slider p95 exceeded the quiet spread or 100 ms.")
+    failed = timing["report_slider"](quiet, loaded)
+    require(not failed, f"Failed timing clauses: {', '.join(failed)}")
 else:
-    require(all(value <= min(2000, baseline * 1.05) for baseline, value in zip(quiet, loaded)),
-            "Loaded develop peak rose more than 5 percent or exceeded 2,000 MiB.")
+    failed = timing["report_develop_peaks"](quiet, loaded)
+    require(not failed, f"Failed timing clauses: {', '.join(failed)}")
 PY

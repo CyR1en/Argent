@@ -267,6 +267,15 @@ extension RollModel {
     func manualIssueRequiresReapply(for frame: Frame) -> Bool { heldManualEdits[frame.url] != nil }
 
     func recordVisibleAutomatic(for frame: Frame, stock: Int, aim: PrintAim, settings: DevelopSettings) {
+        if manualEdits[frame.url] != nil, manualReadySources[frame.url] == nil,
+           manualPreparationErrors[frame.url] == nil, shownFrame?.url == frame.url {
+            let generation = manualGeneration
+            Task {
+                guard generation == manualGeneration, shownFrame?.url == frame.url,
+                      manualReadySources[frame.url] == nil, manualPreparationErrors[frame.url] == nil else { return }
+                await prepareManualAdjustments(for: frame)
+            }
+        }
         guard manualEdits[frame.url] == nil, settings.manual.adjustments.isIdentity,
               let films, films.stocks.indices.contains(stock) else { return }
         let firstPrint = visibleAutomatic[frame.url] == nil
@@ -393,8 +402,10 @@ extension RollModel {
             if kept != maskEditor.selection { maskEditor.selection = kept }
         }
         guard before != undoState(for: frame) else { return }
-        registerManualUndo(before, for: frame, actionName: actionName)
-        saveManualFrame(frame)
+        withClosedManualUndoGroup {
+            registerManualUndo(before, for: frame, actionName: actionName)
+            saveManualFrame(frame)
+        }
     }
 
     func commitAgentManualEdit(_ values: ManualAdjustments, for frame: Frame, actionName: String,
@@ -551,8 +562,10 @@ extension RollModel {
                 releasedHeldEdits[url] = (sha256: verified.sha256, edit: old, revision: editRevision &+ 1)
                 heldManualEdits[url] = nil
                 manualErrors[url] = nil
-                registerManualUndo(before, for: current)
-                saveManualFrame(current)
+                withClosedManualUndoGroup {
+                    registerManualUndo(before, for: current)
+                    saveManualFrame(current)
+                }
                 if developPhase == .done { developPhase = .idle }
             }
         } catch { manualErrors[url] = error.localizedDescription }
@@ -607,8 +620,10 @@ extension RollModel {
                                                     curveVersion: ManualRenderSettings.currentVersion, maskNotes: notes)
                 heldManualEdits[frame.url] = nil
                 manualErrors[frame.url] = nil
-                registerManualUndo(before, for: current)
-                saveManualFrame(current)
+                withClosedManualUndoGroup {
+                    registerManualUndo(before, for: current)
+                    saveManualFrame(current)
+                }
                 if developPhase == .done { developPhase = .idle }
             } catch { manualErrors[frame.url] = error.localizedDescription }
         }
@@ -623,6 +638,23 @@ extension RollModel {
         PasteUndoState(frame: frame.url, edit: undoState(for: frame), own: overrides[frame.url])
     }
 
+    /// Runs `body` inside a closed undo group when `manualUndoManager` is idle outside an AppKit event-tracking
+    /// loop, restoring `groupsByEvent` afterward so edits outside an event turn never leave an implicit group open.
+    func withClosedManualUndoGroup<Output>(_ body: () -> Output) -> Output {
+        guard let manager = manualUndoManager, manager.isUndoRegistrationEnabled,
+              manager.groupingLevel == 0, !manager.isUndoing, !manager.isRedoing,
+              !(manager.groupsByEvent && RunLoop.current.currentMode == .eventTracking)
+        else { return body() }
+        let byEvent = manager.groupsByEvent
+        manager.groupsByEvent = false
+        manager.beginUndoGrouping()
+        defer {
+            manager.endUndoGrouping()
+            manager.groupsByEvent = byEvent
+        }
+        return body()
+    }
+
     /// Registers the step back to `state`, named `actionName`; its Redo keeps the name.
     private func registerManualUndo(_ state: ManualUndoState, for frame: Frame,
                                     actionName: String = "Adjust Frame", reveal: Bool = true) {
@@ -630,12 +662,13 @@ extension RollModel {
         // removal's patch likewise: Try Again leaves the patch it replaced for its Undo to return to.
         undoSeeds.formUnion([state.edit, state.held].compactMap { $0 }.flatMap(\.adjustments.masks.rasters).map(\.id))
         undoPatches.formUnion([state.edit, state.held].compactMap { $0 }.flatMap(\.adjustments.removals).map(\.patch.id))
-        manualUndoManager?.registerUndo(withTarget: self) { target in
+        guard let manager = manualUndoManager, manager.isUndoRegistrationEnabled else { return }
+        manager.registerUndo(withTarget: self) { target in
             MainActor.assumeIsolated {
                 target.restoreManualUndo(state, for: frame, actionName: actionName, reveal: reveal)
             }
         }
-        manualUndoManager?.setActionName(actionName)
+        manager.setActionName(actionName)
     }
 
     private func restoreManualUndo(_ state: ManualUndoState, for frame: Frame, actionName: String, reveal: Bool) {
@@ -714,13 +747,14 @@ extension RollModel {
         let edits = states.flatMap { [$0.edit.edit, $0.edit.held].compactMap { $0 } }
         undoSeeds.formUnion(edits.flatMap(\.adjustments.masks.rasters).map(\.id))
         undoPatches.formUnion(edits.flatMap(\.adjustments.removals).map(\.patch.id))
-        manualUndoManager?.registerUndo(withTarget: self) { target in
+        guard let manager = manualUndoManager, manager.isUndoRegistrationEnabled else { return }
+        manager.registerUndo(withTarget: self) { target in
             MainActor.assumeIsolated {
                 target.restorePasteUndo(states, actionName: actionName, reveal: reveal,
                                         preserveGestures: preserveGestures, autoPins: autoPins)
             }
         }
-        manualUndoManager?.setActionName(actionName)
+        manager.setActionName(actionName)
     }
 
     private func restorePasteUndo(_ states: [PasteUndoState], actionName: String, reveal: Bool, preserveGestures: Bool,

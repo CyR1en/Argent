@@ -162,6 +162,8 @@ extension AgentEditTransaction {
 
     func waitForOpenFrame(_ reference: AgentFrameReference) async throws -> Frame {
         let clock = ContinuousClock()
+        var prepareTask: Task<Void, Never>?
+        defer { prepareTask?.cancel() }
         while clock.now < context.deadline {
             try Task.checkCancellation()
             try context.checkAccess(.edits)
@@ -171,6 +173,11 @@ extension AgentEditTransaction {
             if idleUndoManager != nil, model.canAdjust(frame) { return frame }
             if model.adjustmentIssue(for: frame) != nil {
                 throw model.agentAdjustmentRefusal(for: frame)
+            }
+            if prepareTask == nil,
+               model.manualReadySources[frame.url]?.source != SourceStamp.of(frame.url)
+               || !model.manualLoaded.contains(frame.url) || model.analysis(for: frame) == nil {
+                prepareTask = Task { await model.prepareManualAdjustments(for: frame) }
             }
             try await clock.sleep(until: min(context.deadline, clock.now + .milliseconds(25)))
         }

@@ -8,17 +8,18 @@ struct AgentsPopover: View {
     @Environment(RollModel.self) private var model
 
     var body: some View {
+        let undoableIDs = AgentUndoHistory.undoableAgentEditIDs(in: model, state: state)
         VStack(alignment: .leading, spacing: Graphite.Metric.m) {
             Text("Agent activity")
                 .font(Graphite.Typeface.sectionTitle)
                 .accessibilityAddTraits(.isHeader)
             SectionDivider()
-            ViewThatFits(in: .vertical) {
-                connections
-                ScrollView { connections }
-                    .frame(height: 344)
+            ScrollView {
+                connections(undoableIDs: undoableIDs)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
             .frame(maxHeight: 344)
+            .fixedSize(horizontal: false, vertical: true)
             if AgentCatalogue.activeStage >= .two {
                 Button("Undo Agent Edits") {
                     do {
@@ -30,7 +31,8 @@ struct AgentsPopover: View {
                     }
                 }
                 .buttonStyle(.graphite(.secondary, size: .small))
-                .disabled((try? AgentUndoHistory.agentEditsPlan(in: model, state: state)) == nil)
+                .help("Undo the agent’s recent edits on this roll")
+                .disabled(undoableIDs.isEmpty)
             }
         }
         .padding(Graphite.Metric.l)
@@ -38,7 +40,7 @@ struct AgentsPopover: View {
         .foregroundStyle(Graphite.text)
     }
 
-    private var connections: some View {
+    private func connections(undoableIDs: Set<UUID>) -> some View {
         VStack(alignment: .leading, spacing: Graphite.Metric.m) {
             ForEach(state.allowedConnections) { host in
                 HStack(alignment: .center, spacing: Graphite.Metric.s) {
@@ -63,13 +65,13 @@ struct AgentsPopover: View {
                     .help("End the connection to \(host.displayName)")
                     .accessibilityLabel("Disconnect \(host.displayName)")
                 }
-                changes(for: host)
+                changes(for: host, undoableIDs: undoableIDs)
                 SectionDivider()
             }
         }
     }
 
-    @ViewBuilder private func changes(for host: AgentConnection) -> some View {
+    @ViewBuilder private func changes(for host: AgentConnection, undoableIDs: Set<UUID>) -> some View {
         let steps = state.changes.reversed().filter { $0.connectionID == host.id && $0.openingID == state.openingID }
         if steps.isEmpty {
             Text("No edits recorded")
@@ -77,11 +79,22 @@ struct AgentsPopover: View {
                 .foregroundStyle(Graphite.secondaryText)
         } else {
             let frames = Dictionary(uniqueKeysWithValues: (model.roll?.frames ?? []).map { ($0.url, $0) })
+            let marksUndoScope = AgentCatalogue.activeStage >= .two
             VStack(alignment: .leading, spacing: Graphite.Metric.s) {
                 ForEach(steps) { step in
-                    Text(verbatim: step.title)
-                        .font(Graphite.Typeface.label)
-                        .accessibilityAddTraits(.isHeader)
+                    let inUndoRun = !marksUndoScope || undoableIDs.contains(step.id)
+                    HStack(spacing: Graphite.Metric.xs) {
+                        Text(verbatim: step.title)
+                            .font(Graphite.Typeface.label)
+                            .foregroundStyle(inUndoRun ? Graphite.text : Graphite.secondaryText)
+                            .accessibilityAddTraits(.isHeader)
+                        if !inUndoRun {
+                            Spacer(minLength: 0)
+                            Text("Earlier")
+                                .font(Graphite.Typeface.small)
+                                .foregroundStyle(Graphite.secondaryText)
+                        }
+                    }
                     if step.frames.isEmpty {
                         Text("Roll settings")
                             .font(Graphite.Typeface.small)

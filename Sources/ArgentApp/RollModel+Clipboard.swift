@@ -651,41 +651,41 @@ extension RollModel {
             suspendHalationAdjusting(writing: true)
         }
         // A press or another gesture ends inside the paste's group, as a press ends inside a mask's step (`maskStep`).
-        let manager = manualUndoManager, opens = manager?.groupingLevel == 0
-        if opens { manager?.beginUndoGrouping() }
-        let light = endGestures(on: frames, resumingLight: false)
-        var report = PasteReport(asked: frames.count)
-        var writes: [FrameEditWrite] = []
-        // The roll's frames are indexed by raw once because looking up each pasted frame would otherwise compare every pair in a large batch.
-        let current = Dictionary((roll?.frames ?? []).map { ($0.url, $0) }, uniquingKeysWith: { first, _ in first })
-        var changed: [URL: FrameControls] = [:]
-        for asked in frames {
-            if let frame = current[asked.url], let own = changedAutoPinControls(clipboard, carried: carried, on: frame) {
-                changed[frame.url] = own
+        let (light, report) = withClosedManualUndoGroup {
+            let light = endGestures(on: frames, resumingLight: false)
+            var report = PasteReport(asked: frames.count)
+            var writes: [FrameEditWrite] = []
+            // The roll's frames are indexed by raw once because looking up each pasted frame would otherwise compare every pair in a large batch.
+            let current = Dictionary((roll?.frames ?? []).map { ($0.url, $0) }, uniquingKeysWith: { first, _ in first })
+            var changed: [URL: FrameControls] = [:]
+            for asked in frames {
+                if let frame = current[asked.url], let own = changedAutoPinControls(clipboard, carried: carried, on: frame) {
+                    changed[frame.url] = own
+                }
             }
-        }
-        let aims = autoAims(applying: changed)
-        for asked in frames {
-            guard let frame = current[asked.url] else {
-                report.skipped.append(.init(frame: asked.url, name: asked.name, why: "It is no longer in the roll."))
-                continue
+            let aims = autoAims(applying: changed)
+            for asked in frames {
+                guard let frame = current[asked.url] else {
+                    report.skipped.append(.init(frame: asked.url, name: asked.name, why: "It is no longer in the roll."))
+                    continue
+                }
+                switch pasted(clipboard, carried: carried, masks: masks, autoAims: aims, on: frame) {
+                case .failure(let refusal):
+                    report.skipped.append(.init(frame: frame.url, name: frame.name, why: refusal.why))
+                case .success(let result):
+                    writes.append(FrameEditWrite(frame: frame, edit: result.edit, own: result.own))
+                }
             }
-            switch pasted(clipboard, carried: carried, masks: masks, autoAims: aims, on: frame) {
-            case .failure(let refusal):
-                report.skipped.append(.init(frame: frame.url, name: frame.name, why: refusal.why))
-            case .success(let result):
-                writes.append(FrameEditWrite(frame: frame, edit: result.edit, own: result.own))
+            let states = writeFrameEdits(writes)
+            report.pasted = writes.map(\.frame.url)
+            if let shown = shownFrame, report.pasted.contains(shown.url) { isComparingAuto = false }
+            report.isUndoable = zip(states, writes).contains { $0 != pasteUndoState(for: $1.frame) }
+            if report.isUndoable {
+                let name = batch ? "Paste Adjustments to \(writes.count) \(writes.count == 1 ? "Frame" : "Frames")" : "Paste Adjustments"
+                registerPasteUndo(states, actionName: name, reveal: !batch)
             }
+            return (light, report)
         }
-        let states = writeFrameEdits(writes)
-        report.pasted = writes.map(\.frame.url)
-        if let shown = shownFrame, report.pasted.contains(shown.url) { isComparingAuto = false }
-        report.isUndoable = zip(states, writes).contains { $0 != pasteUndoState(for: $1.frame) }
-        if report.isUndoable {
-            let name = batch ? "Paste Adjustments to \(writes.count) \(writes.count == 1 ? "Frame" : "Frames")" : "Paste Adjustments"
-            registerPasteUndo(states, actionName: name, reveal: !batch)
-        }
-        if opens { manager?.endUndoGrouping() }
         // The drag still under way gets a gesture of its own once the paste's step is closed.
         resumeLightAdjusting(on: light)
         showClipboardNotice(notice(for: report, batch: batch))

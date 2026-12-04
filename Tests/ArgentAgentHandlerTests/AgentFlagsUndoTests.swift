@@ -175,6 +175,50 @@ struct AgentFlagsUndoTests {
         #expect(fixture.state.changes.last?.id == newest)
     }
 
+    @Test(arguments: ["single-flag", "multi-flag", "manual-adjust"])
+    func nativeHandEditWithoutOuterGroupPreservesAgentUndoAfterUndoRedo(kind: String) async throws {
+        let fixture = try await openFixture()
+        defer { fixture.remove() }
+        let model = fixture.model, frame = fixture.frame
+        let frames = Array(try #require(model.roll).frames.prefix(2))
+        try #require(fixture.manager.groupsByEvent && fixture.manager.groupingLevel == 0)
+
+        let first = try await stepID(fixture.adjust(light: ["exposure": .number(0.5)]))
+        #expect(model.manualAdjustments(for: frame).exposureEV == 0.5)
+
+        switch kind {
+        case "single-flag":
+            model.toggleFlag(frame)
+            await model.flagSave?.value
+        case "multi-flag":
+            model.setFlag(true, for: frames)
+            await model.flagSave?.value
+        default:
+            let hand = try model.manualAdjustments(for: frame).setting(.light(.contrast), to: 15)
+            #expect(model.setManualAdjustments(hand, for: frame))
+            await model.manualSaveTasks[frame.url]?.value
+        }
+        #expect(fixture.manager.groupsByEvent && fixture.manager.groupingLevel == 0)
+
+        // Undo the hand edit, undo the agent edit, then redo just the agent edit.
+        fixture.manager.undo()
+        await model.flagSave?.value
+        await model.manualSaveTasks[frame.url]?.value
+        fixture.manager.undo()
+        await model.manualSaveTasks[frame.url]?.value
+        #expect(model.manualEdits[frame.url] == nil)
+
+        fixture.manager.redo()
+        await model.manualSaveTasks[frame.url]?.value
+        #expect(model.manualAdjustments(for: frame).exposureEV == 0.5)
+
+        // The redone agent step must still have a refreshed receipt so the agent undo tool succeeds.
+        let undone = try await undo(first, in: fixture)
+        #expect(undone.code == nil)
+        #expect(try outcomes(undone).first?["save"] == .string("saved"))
+        #expect(model.manualEdits[frame.url] == nil)
+    }
+
     @Test func changedRevisionsRejectUndoEvenWithTheSameFlagsAndTopGroup() async throws {
         let fixture = try await openFixture()
         defer { fixture.remove() }
@@ -229,10 +273,13 @@ struct AgentFlagsUndoTests {
 
         let before = try references(for: [frame, other], in: fixture)
         let selected = model.selected
+        let undoableBefore = AgentUndoHistory.undoableAgentEditIDs(in: model, state: fixture.state, stage: .two)
+        #expect(undoableBefore.count == 3)
         try AgentUndoHistory.undoAgentEdits(in: model, state: fixture.state, stage: .two)
         await model.flagSave?.value
         await model.manualSaveTasks[frame.url]?.value
-        #expect(fixture.manager.undoActionName == "Undo Agent Edits")
+        #expect(fixture.manager.undoActionName == "Reverting Agent Edits")
+        #expect(AgentUndoHistory.undoableAgentEditIDs(in: model, state: fixture.state, stage: .two).isEmpty)
         #expect(model.manualAdjustments(for: frame).exposureEV == 0)
         #expect(!model.isFlagged(frame) && !model.isFlagged(other))
         #expect(model.selected == selected && model.shownFrame?.id == frame.id)

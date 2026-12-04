@@ -11,7 +11,7 @@ import runpy
 import subprocess
 import time
 
-parser = argparse.ArgumentParser(description="Measure three paired JPEG develops on isolated lanes with the same fixture roll.")
+parser = argparse.ArgumentParser(description="Measure alternating paired JPEG develops on isolated lanes with the same fixture roll.")
 parser.add_argument("gates", type=Path)
 parser.add_argument("evidence", type=Path)
 parser.add_argument("--drive", required=True, type=Path)
@@ -23,6 +23,7 @@ args, _ = parser.parse_known_args()
 args.evidence.mkdir(parents=True, exist_ok=True)
 
 wire = runpy.run_path(str(args.gates / "g6-cases" / "wire-gates.py"))
+timing = runpy.run_path(str(args.gates / "timing_scores.py"))
 Bridge, tool_reply, era = wire["Bridge"], wire["tool_reply"], wire["MODERN"]
 
 
@@ -128,37 +129,44 @@ with baseline.listen(), head.listen(), Bridge(head.binary, era, args.evidence, "
     need(head.command("agent allow edits", kind="agent") == "allowed", "Grant Change edits in the head lane.")
     baseline.command("develop-page show")
     head.command("develop-page show")
-    for index in range(1, 4):
-        baseline_folder = baseline_root / f"develop-{index}"
-        need(not baseline_folder.exists(), "Use a fresh baseline output folder for each develop.")
-        baseline.activate()
-        base_peak, base_rate, base_names = measure(baseline, baseline_folder)
-
-        head_parent = head_root / f"develop-{index}"
-        need(not head_parent.exists(), "Use a fresh head output folder for each develop.")
-        head.activate()
-        head_parent.mkdir(parents=True)
-        head.command(f"develop-page folder {head_parent}")
-        page = json.loads(head.command("develop-page state"))
-        head_folder = Path(page["folder"]).resolve()
-        need(head_folder == head_parent or head_folder.is_relative_to(head_parent),
-             "The head lane chose a destination outside the fixture output folder.")
-        fields, _, code = tool_reply(bridge.call("develop", {"target": {"scope": "shown"}}), era)
-        need(code is None and fields["state"] == "asked", "The bridge did not ask for a develop.")
-        need(not any(head_folder.glob("*.jpg")), "A JPEG appeared before approval.")
-        job_id = fields["job_id"]
-        head_peak, head_rate, head_names = measure(head, head_folder, job_id)
+    for index in range(1, timing["DEVELOP_PAIRS"] + 1):
+        order = timing["arm_order"](index)
+        base_peak = base_rate = base_names = head_peak = head_rate = head_names = job_id = None
+        for arm in order:
+            if arm == "baseline":
+                baseline_folder = baseline_root / f"develop-{index}"
+                need(not baseline_folder.exists(), "Use a fresh baseline output folder for each develop.")
+                baseline.activate()
+                base_peak, base_rate, base_names = measure(baseline, baseline_folder)
+            else:
+                head_parent = head_root / f"develop-{index}"
+                need(not head_parent.exists(), "Use a fresh head output folder for each develop.")
+                head.activate()
+                head_parent.mkdir(parents=True)
+                head.command(f"develop-page folder {head_parent}")
+                page = json.loads(head.command("develop-page state"))
+                head_folder = Path(page["folder"]).resolve()
+                need(head_folder == head_parent or head_folder.is_relative_to(head_parent),
+                     "The head lane chose a destination outside the fixture output folder.")
+                fields, _, code = tool_reply(bridge.call("develop", {"target": {"scope": "shown"}}), era)
+                need(code is None and fields["state"] == "asked", "The bridge did not ask for a develop.")
+                need(not any(head_folder.glob("*.jpg")), "A JPEG appeared before approval.")
+                job_id = fields["job_id"]
+                head_peak, head_rate, head_names = measure(head, head_folder, job_id)
 
         result, _, code = tool_reply(bridge.call("develop_status", {"job_id": job_id}), era)
         need(code is None and result["state"] == "done" and result["completed"] == result["total"] == len(base_names)
              and {row["file_name"] for row in result["outcomes"] if row["state"] == "written"} == head_names == base_names,
              "Both lanes must write the same frame names and the job must report them.")
-        print(f"pair {index}: {len(base_names)} JPEGs, peak {base_peak} -> {head_peak} MiB, "
+        print(f"pair {index} ({order[0]}/{order[1]}): {len(base_names)} JPEGs, peak {base_peak} -> {head_peak} MiB, "
               f"rate {base_rate:.3f} -> {head_rate:.3f} frames/s", flush=True)
         pairs.append((base_peak, head_peak, base_rate, head_rate))
 
-need(all(head_peak <= min(2000, base_peak * 1.05) for base_peak, head_peak, _, _ in pairs),
-     "A job exceeded the 5 percent or 2,000 MiB peak limit.")
-need(all(head_rate >= base_rate * 0.95 for _, _, base_rate, head_rate in pairs),
-     "A job's frame rate fell by more than 5 percent.")
+failed = timing["report_develop_job"](
+    [row[0] for row in pairs],
+    [row[1] for row in pairs],
+    [row[2] for row in pairs],
+    [row[3] for row in pairs],
+)
+need(not failed, f"Failed timing clauses: {', '.join(failed)}")
 PY

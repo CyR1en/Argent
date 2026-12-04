@@ -31,6 +31,7 @@ args, _ = parser.parse_known_args()
 args.evidence.mkdir(parents=True, exist_ok=True)
 
 wire = runpy.run_path(str(args.gates / "g6-cases" / "wire-gates.py"))
+timing = runpy.run_path(str(args.gates / "timing_scores.py"))
 Bridge = wire["Bridge"]
 tool_reply = wire["tool_reply"]
 era = wire["MODERN"]
@@ -164,39 +165,54 @@ with baseline.listen(), head.listen(), Bridge(head.binary, era, args.evidence, "
     _, pictures, code = tool_reply(bridge.call("view_frame"), era)
     need(code is None and len(pictures) == 1, "The head fixture must produce a JPEG before the probe.")
     bridge.wire_path = Path(os.devnull)
-    for index in range(1, 6 if args.gate == "g4" else 4):
+    pair_count = timing["SLIDER_PAIRS"] if args.gate == "g4" else timing["DEVELOP_PAIRS"]
+    for index in range(1, pair_count + 1):
+        order = timing["arm_order"](index)
         if args.gate == "g4":
-            quiet_load = os.getloadavg()[0]
-            quiet.append(latency(baseline))
-            with viewing(bridge) as (replies, picture_timing):
-                loaded_load = os.getloadavg()[0]
-                slider_start = time.monotonic()
-                loaded.append(latency(head))
-                slider_end = time.monotonic()
+            quiet_value = loaded_value = quiet_load = loaded_load = None
+            replies = picture_timing = slider_start = slider_end = None
+            for arm in order:
+                if arm == "baseline":
+                    quiet_load = os.getloadavg()[0]
+                    quiet_value = latency(baseline)
+                else:
+                    with viewing(bridge) as (replies, picture_timing):
+                        loaded_load = os.getloadavg()[0]
+                        slider_start = time.monotonic()
+                        loaded_value = latency(head)
+                        slider_end = time.monotonic()
+            quiet.append(quiet_value)
+            loaded.append(loaded_value)
             overlapping = [(size, sent, received) for size, sent, received in picture_timing
                            if sent <= slider_end and received >= slider_start]
             durations = [f"{size}px {(received - sent) * 1000:.1f} ms"
                          + (" entirely during slider run" if slider_start <= sent and received <= slider_end
                             else " overlapping slider run")
                          for size, sent, received in overlapping]
-            print(f"pair {index}: quiet {quiet[-1]}, loaded {loaded[-1]}, replies {dict(replies)}, "
-                  f"quiet load {quiet_load:.2f}, loaded load {loaded_load:.2f}, "
+            print(f"pair {index} ({order[0]}/{order[1]}): quiet {quiet[-1]}, loaded {loaded[-1]}, "
+                  f"replies {dict(replies)}, quiet load {quiet_load:.2f}, loaded load {loaded_load:.2f}, "
                   f"picture timings {durations}", flush=True)
             need(any(received <= slider_end for _, _, received in overlapping),
                  "No picture replies arrived during the slider run.")
         else:
-            base_peak, base_frames = develop(baseline, args.baseline_output, index)
+            base_peak = base_frames = head_peak = head_frames = replies = None
+            for arm in order:
+                if arm == "baseline":
+                    base_peak, base_frames = develop(baseline, args.baseline_output, index)
+                else:
+                    with viewing(bridge) as (replies, _):
+                        head_peak, head_frames = develop(head, args.head_output, index)
+                        need(replies["developing"] > 0, "No cache miss was refused during the develop.")
+            need(base_frames == head_frames, "Baseline and head developed different fixture counts.")
             quiet.append(base_peak)
-            with viewing(bridge) as (replies, _):
-                head_peak, head_frames = develop(head, args.head_output, index)
-                loaded.append(head_peak)
-                need(base_frames == head_frames, "Baseline and head developed different fixture counts.")
-                need(replies["developing"] > 0, "No cache miss was refused during the develop.")
-            print(f"pair {index}: quiet {quiet[-1]}, loaded {loaded[-1]}, replies {dict(replies)}", flush=True)
+            loaded.append(head_peak)
+            print(f"pair {index} ({order[0]}/{order[1]}): quiet {quiet[-1]}, loaded {loaded[-1]}, "
+                  f"replies {dict(replies)}", flush=True)
 
 if args.gate == "g4":
-    need(max(loaded) <= min(100, max(quiet)), "Loaded slider p95 exceeded the quiet spread or 100 ms.")
+    failed = timing["report_slider"](quiet, loaded)
+    need(not failed, f"Failed timing clauses: {', '.join(failed)}")
 else:
-    need(all(head <= min(2000, base * 1.05) for base, head in zip(quiet, loaded)),
-         "Loaded develop peak rose more than 5 percent or exceeded 2,000 MiB.")
+    failed = timing["report_develop_peaks"](quiet, loaded)
+    need(not failed, f"Failed timing clauses: {', '.join(failed)}")
 PY
