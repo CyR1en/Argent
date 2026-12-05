@@ -833,6 +833,7 @@ import Testing
             let source = card.volume.appendingPathComponent("DCIM/100MSDCF")
             let parent = card.volume.deletingLastPathComponent().appendingPathComponent("Rolls", isDirectory: true)
             model.importSettings.destination = .folder(parent)
+            model.importSettings.organization = .oneRoll
             model.importSettings.isCulling = false
             model.startImport(folder: source)
             await model.importTask?.value
@@ -864,6 +865,7 @@ import Testing
             let saved = UserDefaults.standard.data(forKey: ImportSettings.key)
             defer { UserDefaults.standard.set(saved, forKey: ImportSettings.key) }
             model.importSettings.destination = .folder(source.deletingLastPathComponent())
+            model.importSettings.organization = .oneRoll
             model.importSettings.isCulling = false
             model.startImport(folder: source)
             await model.importTask?.value
@@ -1296,6 +1298,271 @@ import Testing
         }
     }
 
+    @Test func organizingByDayGroupsFramesByCameraClockDayAndResolvesCrossDayNameClashes() throws {
+        let day1Late = try #require(ISO8601DateFormatter().date(from: "2026-12-02T23:30:00Z"))
+        let day2Early = try #require(ISO8601DateFormatter().date(from: "2026-12-03T00:15:00Z"))
+        let day2Later = try #require(ISO8601DateFormatter().date(from: "2026-12-03T09:00:00Z"))
+        let inputs = [
+            CullInput(path: "DCIM/101MSDCF/DSC00001.ARW", captureDate: day2Early,
+                      scores: PreviewScores(faceQuality: 0.5, aesthetics: 0.5, featurePrint: [1, 0, 0])),
+            CullInput(path: "DCIM/100MSDCF/DSC00001.ARW", captureDate: day1Late,
+                      scores: PreviewScores(faceQuality: 0.5, aesthetics: 0.5, featurePrint: [0, 1, 0])),
+            CullInput(path: "DCIM/101MSDCF/DSC00002.ARW", captureDate: day2Later,
+                      scores: PreviewScores(faceQuality: 0.5, aesthetics: 0.5, featurePrint: [0, 0, 1])),
+        ]
+        let card = Card(volume: URL(fileURLWithPath: "/Volumes/Untitled"), name: "Untitled", rawCount: inputs.count)
+        let review = ImportReview(card: card, frames: inputs, headers: [], settings: CullSettings(), culling: false)
+
+        // In one-roll mode, two DSC00001.ARW files from different folders clash.
+        #expect(review.clash(organization: .oneRoll) == "DSC00001")
+        #expect(!review.canCopy(organization: .oneRoll))
+        #expect(ImportTopBar.subtitle(.reviewing(review), organization: .oneRoll) == "Two frames to import are named DSC00001: leave one out")
+
+        // In by-day mode, they land in different dated folders so there is no clash.
+        #expect(review.clash(organization: .byDay) == nil)
+        #expect(review.canCopy(organization: .byDay))
+        let batches = review.batches(organization: .byDay)
+        #expect(batches.map(\.folderName) == ["2026-12-02", "2026-12-03"])
+        #expect(batches[0].frames.map(\.id) == ["DCIM/100MSDCF/DSC00001.ARW"])
+        #expect(batches[1].frames.map(\.id) == ["DCIM/101MSDCF/DSC00001.ARW", "DCIM/101MSDCF/DSC00002.ARW"])
+        #expect(ImportTopBar.subtitle(.reviewing(review), organization: .byDay) == "All 3 to import")
+        #expect(ImportTopBar.importHelp(review, destination: .pictures, organization: .byDay)
+                == "Copy the frames to import into 2 dated rolls in ~/Pictures/Argent. Return.")
+
+        // Two frames with the same name on the same day still clash in by-day mode.
+        let sameDayClash = [
+            CullInput(path: "DCIM/100MSDCF/DSC00001.ARW", captureDate: day2Early, scores: nil),
+            CullInput(path: "DCIM/101MSDCF/DSC00001.ARW", captureDate: day2Later, scores: nil),
+        ]
+        let clashingReview = ImportReview(card: card, frames: sameDayClash, headers: [], settings: CullSettings(), culling: false)
+        #expect(clashingReview.clash(organization: .byDay) == "DSC00001")
+        #expect(!clashingReview.canCopy(organization: .byDay))
+
+        // Frames without an EXIF capture date fall back to today's local day.
+        let undated = [
+            CullInput(path: "DCIM/100MSDCF/DSC00001.ARW", captureDate: day1Late, scores: nil),
+            CullInput(path: "DCIM/100MSDCF/DSC00002.ARW", captureDate: nil, scores: nil),
+        ]
+        let undatedReview = ImportReview(card: card, frames: undated, headers: [], settings: CullSettings(), culling: false)
+        let today = ImportReview.dayName(for: nil)
+        let undatedBatches = undatedReview.batches(organization: .byDay)
+        #expect(undatedBatches.map(\.folderName) == ["2026-12-02", today].sorted())
+    }
+
+    @Test func organizingByDayRefusesToWriteIntoTheSourceFolderItself() async throws {
+        let captures = ["2026:12:02 10:00:00", "2026:12:03 10:00:00"]
+        try await Self.withMultiDayCopy(captures: captures) { model, card, _ in
+            let source = card.volume.deletingLastPathComponent().appendingPathComponent("2026-12-03", isDirectory: true)
+            try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+            for name in ["DSC00001.ARW", "DSC00002.ARW"] {
+                try FileManager.default.copyItem(at: card.volume.appendingPathComponent("DCIM/100MSDCF/\(name)"),
+                                                 to: source.appendingPathComponent(name))
+            }
+            model.importSettings.destination = .folder(source.deletingLastPathComponent())
+            model.importSettings.organization = .byDay
+            model.importSettings.isCulling = false
+            model.startImport(folder: source)
+            await model.importTask?.value
+            model.startCopy()
+            #expect(model.importSession.review?.stop?.failure == "2026-12-03 is the folder the frames are in: choose another folder in Copy to")
+        }
+    }
+
+    @Test func organizingByDayCopiesIntoSeparateDatedRollsAndTracksEachInHistory() async throws {
+        let captures = [
+            "2026:12:02 18:10:00",
+            "2026:12:02 23:45:00",
+            "2026:12:03 08:05:00",
+            "2026:12:04 14:20:00",
+            "2026:12:04 14:25:00",
+        ]
+        try await Self.withMultiDayCopy(captures: captures) { model, card, parent in
+            model.importSettings.organization = .byDay
+            model.importSettings.isCulling = false
+            model.startImport(card)
+            await model.importTask?.value
+            let review = try #require(model.importSession.review)
+            #expect(review.batches(organization: .byDay).map(\.folderName) == ["2026-12-02", "2026-12-03", "2026-12-04"])
+
+            model.startCopy()
+            _ = await Self.follow(model)
+
+            let day2 = parent.appendingPathComponent("2026-12-02", isDirectory: true)
+            let day3 = parent.appendingPathComponent("2026-12-03", isDirectory: true)
+            let day4 = parent.appendingPathComponent("2026-12-04", isDirectory: true)
+            #expect(try FileManager.default.contentsOfDirectory(atPath: day2.path).sorted() == ["DSC00001.ARW", "DSC00002.ARW"])
+            #expect(try FileManager.default.contentsOfDirectory(atPath: day3.path).sorted() == ["DSC00003.ARW"])
+            #expect(try FileManager.default.contentsOfDirectory(atPath: day4.path).sorted() == ["DSC00004.ARW", "DSC00005.ARW"])
+
+            #expect(model.library.count == 3)
+            let byName = Dictionary(uniqueKeysWithValues: model.library.map { ($0.name, $0) })
+            #expect(byName["2026-12-02"]?.frameCount == 2 && byName["2026-12-02"]?.path == day2.canonicalPath)
+            #expect(byName["2026-12-03"]?.frameCount == 1 && byName["2026-12-03"]?.path == day3.canonicalPath)
+            #expect(byName["2026-12-04"]?.frameCount == 2 && byName["2026-12-04"]?.path == day4.canonicalPath)
+
+            let notice = try #require(model.importNotice)
+            #expect(notice.roll == nil && notice.rollCount == 3 && notice.copied == 5)
+            #expect(notice.text == "5 frames imported into 3 rolls")
+            #expect(model.importPendingRolls.isEmpty)
+
+            // Re-scanning marks every frame as already in its respective dated roll.
+            model.startImport(card)
+            await model.importTask?.value
+            let rescan = try #require(model.importSession.review)
+            #expect(rescan.count(.alreadyInRoll) == 5 && rescan.importCount == 0)
+            #expect(rescan.alreadyImported["DCIM/100MSDCF/DSC00001.ARW"]?.rollName == "2026-12-02")
+            #expect(rescan.alreadyImported["DCIM/100MSDCF/DSC00003.ARW"]?.rollName == "2026-12-03")
+            #expect(rescan.alreadyImported["DCIM/100MSDCF/DSC00005.ARW"]?.rollName == "2026-12-04")
+            #expect(ImportPanel.joiningRollsLine(at: [day2, day3, day4], in: model.library) == "Matching frames join 3 existing rolls.")
+            #expect(ImportPanel.joiningRollsLine(at: [day2, parent.appendingPathComponent("2026-12-05")], in: model.library)
+                    == "Matching frames join the roll 2026-12-02.")
+        }
+    }
+
+    @Test func aMultiDayCopyStoppedMidWayRecordsLandedRollsAndResumesCleanly() async throws {
+        let captures = [
+            "2026:12:02 10:00:00",
+            "2026:12:02 10:01:00",
+            "2026:12:03 10:00:00",
+            "2026:12:03 10:01:00",
+            "2026:12:04 10:00:00",
+        ]
+        try await Self.withMultiDayCopy(captures: captures) { model, card, parent in
+            model.importSettings.organization = .byDay
+            model.importSettings.isCulling = false
+            // Place a conflicting file in the second day's folder so day 1 finishes, one frame of day 2 lands, and day 2 stops.
+            let day3 = parent.appendingPathComponent("2026-12-03", isDirectory: true)
+            try FileManager.default.createDirectory(at: day3, withIntermediateDirectories: true)
+            let conflict = day3.appendingPathComponent("DSC00004.ARW")
+            try Data("conflict".utf8).write(to: conflict)
+
+            model.startImport(card)
+            await model.importTask?.value
+            model.startCopy()
+            await model.importTask?.value
+
+            let stopped = try #require(model.importSession.review?.stop)
+            #expect(stopped.imported == ImportedFrames(count: 3, folder: parent, folderCount: 2))
+            let expectedFailure = "\(DevelopStatusText.abbreviated(day3)) already holds a different DSC00004.ARW: move it away, then import again"
+            #expect(stopped.failure == expectedFailure)
+            #expect(stopped.text == expectedFailure + ". 3 frames are in 2 rolls already, and Import copies only the rest")
+            #expect(ImportTopBar.keptText(stopped.imported)
+                    == "3 frames are in 2 rolls in \(DevelopStatusText.abbreviated(parent)) and stay there. Nothing on the card was changed.")
+            #expect(ImportTopBar.subtitle(.failed(card: card, message: "Card Untitled was removed", imported: stopped.imported))
+                    == "3 frames in 2 rolls")
+            #expect(Set(model.library.map(\.name)) == ["2026-12-02", "2026-12-03"])
+
+            // Clear the conflict and resume: day 1 and the landed frame of day 2 converge, day 2 finishes, day 3 copies.
+            try FileManager.default.removeItem(at: conflict)
+            model.startCopy()
+            _ = await Self.follow(model)
+            #expect(Set(model.library.map(\.name)) == ["2026-12-02", "2026-12-03", "2026-12-04"])
+            let byName = Dictionary(uniqueKeysWithValues: model.library.map { ($0.name, $0) })
+            #expect(byName["2026-12-02"]?.frameCount == 2)
+            #expect(byName["2026-12-03"]?.frameCount == 2)
+            #expect(byName["2026-12-04"]?.frameCount == 1)
+            #expect(model.importNotice?.text == "5 frames imported into 3 rolls")
+        }
+    }
+
+    @Test func switchingOrganizationAfterAPartialByDayCopySkipsAlreadyLandedFrames() async throws {
+        let captures = [
+            "2026:12:02 10:00:00",
+            "2026:12:02 10:01:00",
+            "2026:12:03 10:00:00",
+            "2026:12:03 10:01:00",
+        ]
+        try await Self.withMultiDayCopy(captures: captures) { model, card, parent in
+            model.importSettings.organization = .byDay
+            model.importSettings.isCulling = false
+            let copy = model.keeperCopy
+            // Pause right as day 2 begins so cancelling leaves day 1 completely landed and day 2 uncopied.
+            model.keeperCopy = { raws, folder, progress in
+                if folder.lastPathComponent == "2026-12-03" {
+                    try await Task.sleep(for: .seconds(60))
+                }
+                return try await copy(raws, folder, progress)
+            }
+
+            model.startImport(card)
+            await model.importTask?.value
+            model.startCopy()
+            let task = model.importTask
+            await Self.copied(atLeast: 2, by: model)
+            model.cancelCopy()
+            await task?.value
+
+            let day2 = parent.appendingPathComponent("2026-12-02", isDirectory: true)
+            #expect(try FileManager.default.contentsOfDirectory(atPath: day2.path).sorted() == ["DSC00001.ARW", "DSC00002.ARW"])
+            #expect(model.importSession.review?.stop?.imported == ImportedFrames(count: 2, folder: day2, folderCount: 1))
+
+            // Switch to One roll named "Trip": day 1's landed frames are skipped so only day 2's frames copy into Trip.
+            model.keeperCopy = copy
+            model.importSettings.organization = .oneRoll
+            model.reviewImport { $0.name = "Trip" }
+            let review = try #require(model.importSession.review)
+            let batches = review.batches(organization: .oneRoll, in: parent)
+            #expect(batches.count == 1 && batches[0].folderName == "Trip")
+            #expect(batches[0].frames.map(\.name) == ["DSC00003", "DSC00004"])
+            #expect(ImportTopBar.importTitle(model.importSession, organization: .oneRoll, destination: .folder(parent)) == "Import 2 frames")
+
+            model.startCopy()
+            _ = await Self.follow(model)
+
+            let trip = parent.appendingPathComponent("Trip", isDirectory: true)
+            #expect(try FileManager.default.contentsOfDirectory(atPath: day2.path).sorted() == ["DSC00001.ARW", "DSC00002.ARW"])
+            #expect(try FileManager.default.contentsOfDirectory(atPath: trip.path).sorted() == ["DSC00003.ARW", "DSC00004.ARW"])
+            let byName = Dictionary(uniqueKeysWithValues: model.library.map { ($0.name, $0) })
+            #expect(Set(byName.keys) == ["2026-12-02", "Trip"])
+            #expect(byName["2026-12-02"]?.frameCount == 2)
+            #expect(byName["Trip"]?.frameCount == 2)
+            #expect(model.importNotice?.text == "2 frames imported into Trip")
+        }
+    }
+
+    @Test func aMultiDayImportUpdatingTheOpenRollOffersReloadRoll() async throws {
+        try await Self.withMultiDayCopy(captures: ["2026:12:02 10:00:00"]) { model, card, parent in
+            model.importSettings.organization = .byDay
+            model.importSettings.isCulling = false
+            model.startImport(card)
+            await model.importTask?.value
+            model.startCopy()
+            _ = await Self.follow(model)
+
+            let day2Entry = try #require(model.library.first { $0.name == "2026-12-02" })
+            model.openLibraryRoll(id: day2Entry.id)
+            for _ in 0..<500 where model.roll == nil || model.isScanning { try await Task.sleep(for: .milliseconds(10)) }
+            #expect(model.roll?.frames.map(\.url.lastPathComponent) == ["DSC00001.ARW"])
+
+            // Add another frame on Dec 2 and one on Dec 3 to the card, then import both days.
+            let dcim = card.volume.appendingPathComponent("DCIM/100MSDCF", isDirectory: true)
+            try Data(Self.previewARW(captured: "2026:12:02 11:00:00", shade: 0.4))
+                .write(to: dcim.appendingPathComponent("DSC00002.ARW"))
+            try Data(Self.previewARW(captured: "2026:12:03 09:00:00", shade: 0.8))
+                .write(to: dcim.appendingPathComponent("DSC00003.ARW"))
+            let updatedCard = Card(volume: card.volume, name: card.name, rawCount: 3)
+
+            model.startImport(updatedCard)
+            await model.importTask?.value
+            model.startCopy()
+            _ = await Self.follow(model)
+
+            // The open roll stays untouched until Reload roll is invoked, while the aggregate notice keeps Reload roll available.
+            #expect(model.roll?.frames.map(\.url.lastPathComponent) == ["DSC00001.ARW"])
+            let notice = try #require(model.importNotice)
+            #expect(notice.rollCount == 2 && notice.roll == day2Entry.id)
+            #expect(notice.text == "2 frames imported into 2 rolls · 1 already in a roll")
+            #expect(model.importNoticeIsOpenRoll)
+            #expect(FileManager.default.fileExists(atPath: parent.appendingPathComponent("2026-12-03/DSC00003.ARW").path))
+
+            // Reload roll rescans the open roll so the newly imported Dec 2 frame appears.
+            model.openImportedRoll()
+            for _ in 0..<500 where model.roll?.frames.count != 2 || model.isScanning { try await Task.sleep(for: .milliseconds(10)) }
+            #expect(model.importNotice == nil)
+            #expect(model.roll?.frames.map(\.url.lastPathComponent) == ["DSC00001.ARW", "DSC00002.ARW"])
+        }
+    }
+
     private static func copied(atLeast count: Int, by model: RollModel) async {
         let limit = ContinuousClock.now + .seconds(60)
         while ContinuousClock.now < limit {
@@ -1320,6 +1587,7 @@ import Testing
             // Import makes the roll's folder, named for its first frame's day, in the folder chosen.
             let parent = card.volume.deletingLastPathComponent().appendingPathComponent("Imported", isDirectory: true)
             model.importSettings.destination = .folder(parent)
+            model.importSettings.organization = .oneRoll
             model.importSettings.isCulling = true
             model.keeperCopy = { try await KeeperCopy.run($0, to: $1, refusing: [], progress: $2) }
             try await body(model, card, parent.appendingPathComponent("2026-11-11", isDirectory: true))
@@ -1360,6 +1628,33 @@ import Testing
         let card = card ?? Card(volume: URL(fileURLWithPath: "/Volumes/Untitled"), name: "Untitled", rawCount: inputs.count)
         return ImportReview(card: card, frames: inputs, headers: [], settings: CullSettings(), isFolder: isFolder,
                             alreadyImported: alreadyImported, recordIssue: recordIssue)
+    }
+
+    private static func withMultiDayCopy(captures: [String], _ body: (RollModel, Card, URL) async throws -> Void) async throws {
+        let saved = UserDefaults.standard.data(forKey: ImportSettings.key)
+        defer { UserDefaults.standard.set(saved, forKey: ImportSettings.key) }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("argent-import-\(UUID().uuidString)")
+        let volume = folder.appendingPathComponent("Untitled"), library = folder.appendingPathComponent("Library")
+        let dcim = volume.appendingPathComponent("DCIM/100MSDCF")
+        for directory in [dcim, library] { try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true) }
+        defer { try? FileManager.default.removeItem(at: folder) }
+        for (offset, captured) in captures.enumerated() {
+            let number = offset + 1
+            try Data(previewARW(captured: captured, shade: Double(number) / Double(captures.count)))
+                .write(to: dcim.appendingPathComponent(String(format: "DSC%05d.ARW", number)))
+        }
+        let model = RollModel(bookmarks: BookmarkStore(file: folder.appendingPathComponent("bookmarks.json"), securityScoped: false),
+                              stocksDirectory: library, decisions: AutoDecisionStore(library: library), flagStore: FlagStore(library: library),
+                              recipeLibrary: library, previewCache: folder.appendingPathComponent("Linear Previews"), digestsFile: nil,
+                              presetStore: PresetStore(folder: folder.appendingPathComponent("Presets", isDirectory: true)))
+        let card = Card(volume: volume, name: "Untitled", rawCount: captures.count)
+        let parent = folder.appendingPathComponent("Imported", isDirectory: true)
+        model.importSettings.destination = .folder(parent)
+        model.keeperCopy = { try await KeeperCopy.run($0, to: $1, refusing: [], progress: $2) }
+        model.offer(card, announce: false)
+        try await body(model, card, parent)
+        model.closeImport()
+        await model.flagSave?.value
     }
 
     private static func withCard(frames: Int, _ body: (RollModel, Card) async throws -> Void) async throws {

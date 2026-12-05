@@ -38,6 +38,7 @@ struct ImportNotice: Equatable {
     let id = UUID()
     let roll: UUID?
     let folder: URL
+    var rollCount: Int = 1
     let copied: Int
     let left: Int
     private(set) var alreadyInRoll = 0
@@ -50,7 +51,8 @@ struct ImportNotice: Equatable {
     var ejectName: String? { ejectable?.name }
 
     @MainActor var text: String {
-        var parts = ["\(RollModel.framesText(copied)) imported into \(folder.lastPathComponent)"]
+        let destination = rollCount > 1 ? "\(rollCount) rolls" : folder.lastPathComponent
+        var parts = ["\(RollModel.framesText(copied)) imported into \(destination)"]
         if left > 0 { parts.append("\(left) left \(isFolder ? "in the folder" : "on the card")") }
         if alreadyInRoll > 0 { parts.append("\(alreadyInRoll) already in a roll") }
         return parts.joined(separator: " · ")

@@ -47,7 +47,10 @@ struct ImportTopBar: View {
         GlassEffectContainer(spacing: Graphite.Metric.xs) {
             TitleStripLayout {
                 Wordmark()
-                ContextTitle(title: session.card?.name ?? "", subtitle: Self.subtitle(session, lookupFrameCount: model.importLookupFrameCount))
+                ContextTitle(title: session.card?.name ?? "",
+                             subtitle: Self.subtitle(session, organization: model.importSettings.organization,
+                                                     destination: model.importSettings.destination,
+                                                     lookupFrameCount: model.importLookupFrameCount))
                 HStack(spacing: Graphite.Metric.m) {
                     if phase != .none {
                         dismissal(session)
@@ -85,29 +88,35 @@ struct ImportTopBar: View {
     private func importButton(_ session: ImportSession) -> some View {
         var review: ImportReview?
         if case .reviewing(let reviewed) = session { review = reviewed }
+        let organization = model.importSettings.organization
+        let destination = model.importSettings.destination
+        let parent = ImportPanel.parentFolder(for: destination)
+        let title = Self.importTitle(session, organization: organization, destination: destination)
         return Button {
             if review != nil { model.startCopy() }
         } label: {
-            Text(verbatim: Self.importTitle(session))
+            Text(verbatim: title)
                 .contentTransition(.numericText())
-                .animation(reduceMotion ? nil : Graphite.Motion.quick, value: Self.importTitle(session))
+                .animation(reduceMotion ? nil : Graphite.Motion.quick, value: title)
         }
         .buttonStyle(.graphite(.primary))
         .keyboardShortcut(review != nil ? .defaultAction : nil)
-        .disabled(review.map { !$0.canCopy } ?? true)
-        .help(review.map { Self.importHelp($0, destination: model.importSettings.destination) }
+        .disabled(review.map { !$0.canCopy(organization: organization, in: parent) } ?? true)
+        .help(review.map { Self.importHelp($0, destination: destination, organization: organization) }
               ?? "Import starts once the frames are read")
         .transition(.buds(reach: Graphite.Metric.m + 6))
     }
 
-    static func subtitle(_ session: ImportSession, lookupFrameCount: Int? = nil) -> String {
+    static func subtitle(_ session: ImportSession, organization: ImportOrganization = .oneRoll,
+                         destination: ImportDestination? = nil, lookupFrameCount: Int? = nil) -> String {
         switch session {
         case .idle: ""
         case .scanning(_, let done, let total): scanningWait(done, of: total, lookupFrameCount: lookupFrameCount).title
-        case .reviewing(let review): review.clash.map(ImportReview.clashText) ?? review.summary
+        case .reviewing(let review):
+            review.clash(organization: organization, in: destination.map(ImportPanel.parentFolder(for:))).map(ImportReview.clashText) ?? review.summary
         case .copying(_, _, let done, let total): copyingText(done, of: total)
         case .finished(_, let folder, _, _): openingText(folder)
-        case .failed(_, _, let imported): imported.map { "\(RollModel.framesText($0.count)) in \($0.folder.lastPathComponent)" } ?? "Nothing imported"
+        case .failed(_, _, let imported): imported.map { "\(RollModel.framesText($0.count)) in \($0.placeName)" } ?? "Nothing imported"
         }
     }
 
@@ -116,27 +125,44 @@ struct ImportTopBar: View {
         return (readingText(total), "\(done) of \(total)")
     }
 
-    static func importTitle(_ session: ImportSession) -> String {
+    static func importTitle(_ session: ImportSession, organization: ImportOrganization = .oneRoll,
+                            destination: ImportDestination? = nil) -> String {
         guard case .reviewing(let review) = session else { return "Import" }
-        let count = review.importCount
+        let parent = destination.map(ImportPanel.parentFolder(for:))
+        let count = review.copyCount(organization: organization, in: parent)
         return count == 0 ? "Nothing to import" : "Import \(RollModel.framesText(count))"
     }
 
-    static func importHelp(_ review: ImportReview, destination: ImportDestination) -> String {
-        if review.importCount == 0 {
+    static func importHelp(_ review: ImportReview, destination: ImportDestination, organization: ImportOrganization = .oneRoll) -> String {
+        let parent = ImportPanel.parentFolder(for: destination)
+        let batches = review.batches(organization: organization, in: parent)
+        if batches.isEmpty {
+            if review.importCount > 0 {
+                return "Every selected frame was already copied to another roll. Click a frame to import it again."
+            }
             return review.allFramesMatch ? "Every frame is already in a roll. Click a frame to import it again."
                 : "No frame is to import. Click a frame to import it."
         }
-        return review.clash.map(ImportReview.clashText)
-            ?? "Copy the frames to import into \(place(destination, for: review)). Return."
+        if let clash = review.clash(organization: organization, in: parent) {
+            return ImportReview.clashText(clash)
+        }
+        if organization == .byDay {
+            if batches.count > 1 {
+                return "Copy the frames to import into \(batches.count) dated rolls in \(ImportPanel.title(destination)). Return."
+            }
+            if let only = batches.first {
+                return "Copy the frames to import into \(place(destination, folderName: only.folderName)). Return."
+            }
+        }
+        return "Copy the frames to import into \(place(destination, folderName: review.folderName)). Return."
     }
 
     static func readingText(_ total: Int) -> String { "Reading \(RollModel.framesText(total))" }
 
-    private static func place(_ destination: ImportDestination, for review: ImportReview) -> String {
+    private static func place(_ destination: ImportDestination, folderName: String) -> String {
         switch destination {
-        case .pictures: DevelopStatusText.abbreviated(RollModel.picturesFolder(for: review))
-        case .folder(let folder): DevelopStatusText.abbreviated(folder.appendingPathComponent(review.folderName, isDirectory: true))
+        case .pictures: DevelopStatusText.abbreviated(RollModel.argentPictures.appendingPathComponent(folderName, isDirectory: true))
+        case .folder(let folder): DevelopStatusText.abbreviated(folder.appendingPathComponent(folderName, isDirectory: true))
         }
     }
 
@@ -146,8 +172,13 @@ struct ImportTopBar: View {
 
     static func keptText(_ imported: ImportedFrames?) -> String {
         guard let imported else { return "Nothing was imported, and nothing on the card was changed." }
-        return "\(RollModel.framesText(imported.count)) \(imported.count == 1 ? "is" : "are") in \(DevelopStatusText.abbreviated(imported.folder)) "
-            + "and \(imported.count == 1 ? "stays" : "stay") there. Nothing on the card was changed."
+        let verb = imported.count == 1 ? "is" : "are", stay = imported.count == 1 ? "stays" : "stay"
+        if imported.folderCount > 1 {
+            return "\(RollModel.framesText(imported.count)) \(verb) in \(imported.folderCount) rolls in \(DevelopStatusText.abbreviated(imported.folder)) "
+                + "and \(stay) there. Nothing on the card was changed."
+        }
+        return "\(RollModel.framesText(imported.count)) \(verb) in \(DevelopStatusText.abbreviated(imported.folder)) "
+            + "and \(stay) there. Nothing on the card was changed."
     }
 
     static func newText(_ new: Int, of total: Int) -> String {
@@ -600,13 +631,21 @@ struct ImportPanel: View {
     // MARK: The roll
 
     @ViewBuilder private var rollRows: some View {
-        let folder = rollFolder
-        label("Name")
-        TextField(review.defaultName, text: Binding(get: { review.name }, set: { name in model.reviewImport { $0.name = name } }))
-            .textFieldStyle(.roundedBorder)
-            .font(Graphite.Typeface.label)
-            .help("The roll's name, and its folder's. The day of the first frame to import until changed.")
-            .accessibilityLabel("Name")
+        let organization = model.importSettings.organization
+        label("Organize")
+        segmented("Organize", ImportOrganization.allCases, selected: organization, title: \.title,
+                  help: "Put all frames into one roll, or split them into a dated roll for each capture day") {
+            model.importSettings.organization = $0
+        }
+        if organization == .oneRoll {
+            label("Name")
+                .padding(.top, 14)
+            TextField(review.defaultName, text: Binding(get: { review.name }, set: { name in model.reviewImport { $0.name = name } }))
+                .textFieldStyle(.roundedBorder)
+                .font(Graphite.Typeface.label)
+                .help("The roll's name, and its folder's. The day of the first frame to import until changed.")
+                .accessibilityLabel("Name")
+        }
         label("Copy to")
             .padding(.top, 14)
         Menu { destinationChoices } label: { MenuFace(text: Self.title(model.importSettings.destination)) }
@@ -617,17 +656,61 @@ struct ImportPanel: View {
                 Menu("Copy to") { destinationChoices }
                     .accessibilityValue(Self.title(model.importSettings.destination))
             }
-            .help("The folder Import makes the roll's folder in: ~/Pictures/Argent, or a folder you choose")
-        Text(verbatim: "\u{2192} " + DevelopStatusText.abbreviated(folder) + "/")
-            .font(.system(size: 11, design: .monospaced))
-            .foregroundStyle(Graphite.secondaryText)
-            .lineLimit(1)
-            .truncationMode(.middle)
-            .padding(.top, 7)
-            .help(folder.path)
-            .accessibilityLabel("The roll's folder, \(DevelopStatusText.abbreviated(folder))")
-        if let line = Self.joiningRollLine(at: folder, in: model.library) {
-            note(line)
+            .help("The folder Import makes its roll folders in: ~/Pictures/Argent, or a folder you choose")
+        destinationPreview(organization: organization)
+    }
+
+    @ViewBuilder private func destinationPreview(organization: ImportOrganization) -> some View {
+        let parent = destinationParent
+        let batches = organization == .byDay ? review.batches(organization: .byDay, in: parent) : []
+        if organization == .byDay, batches.count > 1 {
+            let folders = batches.map { parent.appendingPathComponent($0.folderName, isDirectory: true) }
+            Text(verbatim: "\u{2192} " + DevelopStatusText.abbreviated(parent) + "/")
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(Graphite.secondaryText)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .padding(.top, 7)
+                .help(parent.path)
+                .accessibilityLabel("Copying into \(batches.count) dated folders in \(DevelopStatusText.abbreviated(parent))")
+            let shown = batches.count > 6 ? Array(batches.prefix(5)) : batches
+            VStack(alignment: .leading, spacing: 3) {
+                ForEach(shown, id: \.folderName) { batch in
+                    HStack(spacing: 8) {
+                        Text(verbatim: batch.folderName + "/")
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(Graphite.secondaryText)
+                        Spacer(minLength: 4)
+                        Text(verbatim: RollModel.framesText(batch.frames.count))
+                            .font(Graphite.Typeface.caption.monospacedDigit())
+                            .foregroundStyle(Graphite.tertiaryText)
+                    }
+                }
+                if batches.count > shown.count {
+                    Text(verbatim: "+\(batches.count - shown.count) more days")
+                        .font(Graphite.Typeface.caption.monospacedDigit())
+                        .foregroundStyle(Graphite.tertiaryText)
+                }
+            }
+            .padding(.leading, 14)
+            .padding(.top, 5)
+            if let line = Self.joiningRollsLine(at: folders, in: model.library) {
+                note(line)
+            }
+        } else {
+            let name = organization == .byDay ? (batches.first?.folderName ?? review.defaultName) : review.folderName
+            let folder = parent.appendingPathComponent(name, isDirectory: true)
+            Text(verbatim: "\u{2192} " + DevelopStatusText.abbreviated(folder) + "/")
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(Graphite.secondaryText)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .padding(.top, 7)
+                .help(folder.path)
+                .accessibilityLabel("The roll's folder, \(DevelopStatusText.abbreviated(folder))")
+            if let line = Self.joiningRollLine(at: folder, in: model.library) {
+                note(line)
+            }
         }
     }
 
@@ -635,13 +718,23 @@ struct ImportPanel: View {
         rolls.first { $0.path == folder.path }.map { "These frames join the roll \($0.name)." }
     }
 
-    /// The roll's folder as the import will make it, without reaching a chosen folder's bookmark.
-    private var rollFolder: URL {
-        let parent: URL = switch model.importSettings.destination {
+    static func joiningRollsLine(at folders: [URL], in rolls: [BookmarkStore.LibraryRoll]) -> String? {
+        if folders.count == 1 { return joiningRollLine(at: folders[0], in: rolls) }
+        let paths = Set(folders.map(\.path))
+        let matches = rolls.filter { paths.contains($0.path) }
+        guard !matches.isEmpty else { return nil }
+        if matches.count == 1 { return "Matching frames join the roll \(matches[0].name)." }
+        return "Matching frames join \(matches.count) existing rolls."
+    }
+
+    /// The parent folder Import makes its roll folder(s) in, without reaching a chosen folder's bookmark.
+    private var destinationParent: URL { Self.parentFolder(for: model.importSettings.destination) }
+
+    static func parentFolder(for destination: ImportDestination) -> URL {
+        switch destination {
         case .pictures: RollModel.argentPictures
         case .folder(let folder): folder
         }
-        return parent.appendingPathComponent(review.folderName, isDirectory: true)
     }
 
     @ViewBuilder private var destinationChoices: some View {
