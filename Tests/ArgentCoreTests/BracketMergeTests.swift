@@ -198,6 +198,22 @@ import Testing
         #expect(simd_abs(got - truth).max() < 0.01, "\(got)")
     }
 
+    /// The same when the darkest member is the base: a brighter member's recovered pixel under its clip is not
+    /// trusted where the base's light says it clipped.
+    @Test func aBrighterMembersRecoveredPixelIsNotTrustedWhenTheBaseIsDarkest() throws {
+        let truth = SIMD3<Float>(0.75, 0.75, 0.75), recovered = SIMD3<Float>(1.4, 1.3, 1.2)
+        let level = BracketMerge.clipLevel(recovered)
+        try #require(level > 0.5 * Self.clip && level < 0.6 * Self.clip, "\(level)")
+        func inPatch(_ x: Int, _ y: Int) -> Bool { (60..<100).contains(x) && (40..<80).contains(y) }
+        let base = try frame { x, y in inPatch(x, y) ? truth : Self.scene(x, y) }
+        let bright = try frame { x, y in inPatch(x, y) ? recovered : Self.exposed(Self.scene(x, y), stops: 2) }
+        let frames = [base, bright]
+        let result = try merger.merge(base: 0, members: [Self.member(0), Self.member(2)], wantsMoved: false) { frames[$0] }
+        #expect(result.movedRegions == 0)
+        let got = Self.rgb(Self.pixels(result.frame), 80, 60)
+        #expect(simd_abs(got - truth).max() < 0.01, "\(got)")
+    }
+
     /// Where every member clips, the darkest one's pixel stands, as it decodes, at the base's exposure.
     @Test func whereEveryMemberClipsTheDarkestStands() throws {
         let stops: [Double] = [0, -1, 1]
@@ -271,6 +287,34 @@ import Testing
             let got = Self.rgb(merged, x, y)
             #expect(simd_abs(got - sky).max() < 0.01, "(\(x), \(y)): \(got)")
         }
+    }
+
+    /// An excluded moved darker member never takes the all-clipped fallback over a clipped base pixel when the
+    /// base holds the moved region as a whole.
+    @Test func aMovedDarkerMemberDoesNotOverwriteClippedBasePixels() throws {
+        func inMoved(_ x: Int, _ y: Int) -> Bool { (40..<90).contains(x) && (40..<90).contains(y) }
+        func inSpecular(_ x: Int, _ y: Int) -> Bool { (60..<62).contains(x) && (60..<62).contains(y) }
+        let baseClip = SIMD3<Float>(5.5, 5.25, 5.0)
+        let base = try frame { x, y in inSpecular(x, y) ? baseClip : Self.scene(x, y) }
+        let dark = try frame { x, y in inMoved(x, y) ? SIMD3(repeating: 4.0) : Self.scene(x, y) * 0.25 }
+        let frames = [dark, base]
+        let result = try merger.merge(base: 1, members: [Self.member(-2), Self.member(0)], wantsMoved: false) { frames[$0] }
+        #expect(result.movedRegions == 1)
+        let merged = Self.pixels(result.frame)
+        for (x, y) in [(60, 60), (61, 60), (60, 61), (61, 61)] {
+            #expect(Self.rgb(merged, x, y) == baseClip, "(\(x), \(y))")
+        }
+    }
+
+    /// A darker member moved everywhere contributes nothing even where the base has a clipped pixel, so the base's
+    /// own decode comes back untouched.
+    @Test func aDarkerMemberMovedEverywhereLeavesTheBaseEvenWhereItClips() throws {
+        func inSpecular(_ x: Int, _ y: Int) -> Bool { (60..<62).contains(x) && (60..<62).contains(y) }
+        let base = try frame { x, y in inSpecular(x, y) ? SIMD3(repeating: 5.5) : SIMD3(repeating: 0.4) }
+        let dark = try frame { _, _ in SIMD3(repeating: 5.5) }
+        let frames = [dark, base]
+        let result = try merger.merge(base: 1, members: [Self.member(-2), Self.member(0)], wantsMoved: false) { frames[$0] }
+        #expect(result.frame.image === base.image)
     }
 
     static func mask(_ texture: MTLTexture) -> [UInt8] {

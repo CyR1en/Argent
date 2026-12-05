@@ -132,6 +132,13 @@ public struct MergeDocument: Codable, Sendable, Equatable {
         guard let header = try? decoder.decode(Header.self, from: data), header.format == format else { throw ReadFailure.wrongFormat }
         guard header.version <= currentVersion else { throw ReadFailure.newerVersion(header.version) }
         guard header.version >= 1 else { throw ReadFailure.invalid("version \(header.version)") }
+        struct Versions: Decodable { var law: Int?; var registration: Int? }
+        if let versions = try? decoder.decode(Versions.self, from: data) {
+            let law = versions.law ?? 0, registration = versions.registration ?? 0
+            if law > BracketMerge.lawVersion || registration > BracketRegistration.version {
+                throw ReadFailure.newerVersion(max(law, registration))
+            }
+        }
         let document: MergeDocument
         do {
             document = try decoder.decode(MergeDocument.self, from: data)

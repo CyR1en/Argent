@@ -224,8 +224,8 @@ public final class MergePlanner: @unchecked Sendable {
         }
         let read = try read(members, progress: progress, stopped: stopped)
         var fits: [URL: (toMember: [Double], stops: Double)] = [:], failures: [URL: LeftOut.Reason] = [:]
-        try fit(members.map(\.url).filter { $0 != baseURL }, to: baseURL, decodes: read.decodes, exposures: exposures,
-                fits: &fits, failures: &failures, stopped: stopped)
+        try fit(members.map(\.url).filter { $0 != baseURL }, to: baseURL, members: members, decodes: read.decodes,
+                exposures: exposures, fits: &fits, failures: &failures, stopped: stopped)
         guard !fits.isEmpty else { throw Self.noFit(failures) }
         let session = Session(members: members, verified: read.verified, decodes: read.decodes, exposures: exposures,
                               fitBase: baseURL, fits: fits, failures: failures, id: UUID(), editing: nil)
@@ -255,8 +255,8 @@ public final class MergePlanner: @unchecked Sendable {
             fits[member.url] = (recorded.homography, recorded.exposureStops)
         }
         let excluded = zip(document.members, members).filter { !$0.0.isIncluded }.map(\.1.url)
-        try fit(excluded, to: baseURL, decodes: read.decodes, exposures: exposures, fits: &fits, failures: &failures,
-                stopped: stopped)
+        try fit(excluded, to: baseURL, members: members, decodes: read.decodes, exposures: exposures, fits: &fits,
+                failures: &failures, stopped: stopped)
         let included = Set(zip(document.members, members).filter { $0.0.isIncluded }.map(\.1.url))
         let session = Session(members: members, verified: read.verified, decodes: read.decodes, exposures: exposures,
                               fitBase: baseURL, fits: fits, failures: failures, id: document.id, editing: merged)
@@ -319,15 +319,21 @@ public final class MergePlanner: @unchecked Sendable {
     }
 
     /// Fits each of `urls` to `base`, keeping each fit, or why it failed.
-    private func fit(_ urls: [URL], to base: URL, decodes: [URL: LinearFrame], exposures: [URL: Double],
+    private func fit(_ urls: [URL], to base: URL, members: [Frame], decodes: [URL: LinearFrame], exposures: [URL: Double],
                      fits: inout [URL: (toMember: [Double], stops: Double)], failures: inout [URL: LeftOut.Reason],
                      stopped: () -> Bool) throws {
         guard let baseDecode = decodes[base], let baseExposure = exposures[base] else { throw Refusal.notOneScene }
+        let infoByURL = Dictionary(members.map { ($0.url, $0.info) }, uniquingKeysWith: { a, _ in a })
+        let baseInfo = infoByURL[base]
+        let baseISO = baseInfo?.iso.map(Double.init)
+        let model = baseInfo?.model
         for url in urls {
             guard !stopped() else { throw Refusal.stopped }
             guard let decode = decodes[url], let exposure = exposures[url] else { continue }
             do {
-                let fit = try BracketRegistration.fit(member: decode, to: baseDecode, headerStops: exposure - baseExposure)
+                let fit = try BracketRegistration.fit(member: decode, to: baseDecode, headerStops: exposure - baseExposure,
+                                                      baseISO: baseISO, memberISO: infoByURL[url]?.iso.map(Double.init),
+                                                      model: model)
                 fits[url] = (fit.isIdentity ? MergeDocument.identity : fit.toMember, fit.measuredStops)
             } catch BracketRegistration.Failure.exposureDisagrees(let header, let measured) {
                 failures[url] = .exposureDisagrees(header: header, measured: measured)

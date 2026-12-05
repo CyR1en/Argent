@@ -785,9 +785,9 @@ public final class RollDeveloper: @unchecked Sendable {
             return
         }
         // The SHA-256 the recipe records is of the raw as checked, so the decode must be of it too.
-        guard SourceStamp.of(job.frame.url) == source else {
+        guard Self.sourceUnchanged(job, source: source) else {
             gate.leave(frame: index)
-            finish(.failed("\(job.frame.name): the raw changed while it was developed"))
+            finish(.failed(Self.changedWhileDeveloping(job.frame)))
             return
         }
         // What the encode records of the decode, taken now so its texture can go before the encode.
@@ -854,13 +854,13 @@ public final class RollDeveloper: @unchecked Sendable {
                 let partial = file.deletingLastPathComponent()
                     .appendingPathComponent(".\(file.lastPathComponent).partial-\(UUID().uuidString.prefix(8))")
                 defer { try? FileManager.default.removeItem(at: partial) }
-                guard SourceStamp.of(job.frame.url) == source else {
-                    finish(.failed("\(job.frame.name): the raw changed while it was developed"))
+                guard Self.sourceUnchanged(job, source: source) else {
+                    finish(.failed(Self.changedWhileDeveloping(job.frame)))
                     return
                 }
                 try encoder.write(picture, to: partial, format: format, metadataFrom: job.frame.baseURL, software: software)
-                guard SourceStamp.of(job.frame.url) == source else {
-                    finish(.failed("\(job.frame.name): the raw changed while it was developed"))
+                guard Self.sourceUnchanged(job, source: source) else {
+                    finish(.failed(Self.changedWhileDeveloping(job.frame)))
                     return
                 }
                 if let outputSource {
@@ -902,6 +902,16 @@ public final class RollDeveloper: @unchecked Sendable {
                 finish(.failed("\(job.frame.name): \(error.localizedDescription)"))
             }
         }
+    }
+
+    /// Whether the frame's file and, for a merged frame, every verified member still have the versions checked.
+    static func sourceUnchanged(_ job: Job, source: SourceStamp) -> Bool {
+        SourceStamp.of(job.frame.url) == source
+            && job.verifiedMembers.allSatisfy { SourceStamp.of($0.key) == $0.value }
+    }
+
+    static func changedWhileDeveloping(_ frame: Frame) -> String {
+        "\(frame.name): the \(frame.isMerged ? "merge" : "raw") changed while it was developed"
     }
 
     /// Why a frame cannot print its masks, found before its decode: a selection a mask that is on has not made, or a seed the

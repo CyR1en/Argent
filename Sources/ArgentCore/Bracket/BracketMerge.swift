@@ -228,7 +228,7 @@ public struct BracketMerge {
         let constants = constants(base: members[base], grid: grid)
         func parameters(_ i: Int) -> Parameters {
             parameterSet(members[i], stops: members[i].stops - baseStops, darkness: darkness[i]!, radius: radius,
-                         usesReference: darkest != base && i != darkest, reports: i != base)
+                         usesReference: i != darkest, reports: i != base)
         }
 
         let device = gpu.device
@@ -241,7 +241,7 @@ public struct BracketMerge {
         gave.contents().storeBytes(of: UInt32(0), as: UInt32.self)
         let rows = try plane(width: width, height: height, format: .r16Float)
         let baseTrust = try plane(width: width, height: height, format: .r16Float)
-        let reference = darkest != base ? try plane(width: width, height: height, format: .r16Float) : rows
+        let reference = try plane(width: width, height: height, format: .r16Float)
         let baseCells = try plane(width: grid.width, height: grid.height, format: .rgba16Float)
         let noKeep = try coarse([1], width: 1, height: 1)
 
@@ -331,7 +331,7 @@ public struct BracketMerge {
                 encoder.setBuffer(gave, offset: 0, index: 3)
                 encoder.setBytes(&size, length: MemoryLayout<SIMD2<UInt32>>.stride, index: 4)
                 encoder.dispatchPixels(pipelines.accumulate, width: width, height: height)
-                if i == darkest && !isBase {
+                if i == darkest {
                     // Where the darkest member says the light stood, grown by the clip's reach.
                     encoder.setComputePipelineState(pipelines.referenceLevels)
                     encoder.setTexture(frame.texture, index: 0)

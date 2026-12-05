@@ -79,14 +79,15 @@ public enum BracketRegistration {
         static let samplesPerLevel = 40_000
     }
 
-    public static func fit(member: LinearFrame, to base: LinearFrame, headerStops: Double) throws -> Fit {
+    public static func fit(member: LinearFrame, to base: LinearFrame, headerStops: Double,
+                           baseISO: Double? = nil, memberISO: Double? = nil, model: String? = nil) throws -> Fit {
         guard member.width == base.width, member.height == base.height else { throw Failure.differentScene }
         let factor = Constants.featureFactor
         let (basePlane, baseCorners) = prepare(ExposureAnalyzer.pixels(of: base.texture), width: base.width, height: base.height,
-                                               gain: 1, clip: clipLevel(of: base), factor: factor)
+                                               gain: 1, clip: clipLevel(of: base, iso: baseISO, model: model), factor: factor)
         let (memberPlane, memberCorners) = prepare(ExposureAnalyzer.pixels(of: member.texture), width: member.width,
                                                    height: member.height, gain: Float(exp2(-headerStops)),
-                                                   clip: clipLevel(of: member), factor: factor)
+                                                   clip: clipLevel(of: member, iso: memberISO, model: model), factor: factor)
 
         // Coarse: corners at a quarter of the size, a similarity by RANSAC.
         let matches = SceneColorFeatures(baseCorners, stopped: { false }).matches(SceneColorFeatures(memberCorners, stopped: { false }))
@@ -203,11 +204,14 @@ public enum BracketRegistration {
         return (Plane(width: width, height: height, log: log, held: held), SceneColorRaster(width: w, height: h, pixels: halves))
     }
 
-    /// The clip of the frame's raw mode, from its pins, or the uncompressed mode's.
-    static func clipLevel(of frame: LinearFrame) -> Float {
-        let fallback = BodyProfile.a7IV.modes[0].clip ?? BracketMerge.neutralClip
-        guard let name = frame.pins?.rawMode else { return fallback }
-        return BodyProfile.a7IV.modes.first { $0.name == name }?.clip ?? fallback
+    /// The clip of the frame's raw mode, from its pins, or the uncompressed mode's, scaled below ISO 100 as
+    /// `BodyProfile.clip(for:iso:)` scales it.
+    static func clipLevel(of frame: LinearFrame, iso: Double? = nil, model: String? = nil) -> Float {
+        let body = model.flatMap(BodyProfile.named) ?? .a7IV
+        let fallback = body.modes.first?.clip ?? BracketMerge.neutralClip
+        let clip = frame.pins?.rawMode.flatMap { name in body.modes.first { $0.name == name }?.clip } ?? fallback
+        let lowISOStops = ExposureAnchor.gainStops(iso: iso.map(Float.init)) - ExposureAnchor.gainStops()
+        return clip * exp2(lowISOStops)
     }
 
     // MARK: Coarse

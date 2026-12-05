@@ -322,7 +322,8 @@ extension ShaderSource {
             float3 g = v * m.gain;
             float trust = own_trust(rows, c, m);
             if (m.usesReference != 0) trust *= ramp(reference.read(gid).r, m.predictLow, m.predictHigh);
-            if (m.keeps != 0) trust *= keep.sample(smooth, p).r;
+            float keepWeight = m.keeps != 0 ? keep.sample(smooth, p).r : 1.0f;
+            trust *= keepWeight;
             float3 cam = camera(baseCells.sample(smooth, p).rgb, k);
             float w = trust * k.var0 / max(luma_variance(cam, m.units, m.shot, m.read, k), 1e-30f);
             uint i = gid.y * size.x + gid.x;
@@ -330,7 +331,7 @@ extension ShaderSource {
             if (w > 1e-20f) {
                 a = a.w > 0 ? a + float4(w * g, w) : float4(w * g, w);
                 gives = true;
-            } else if (a.w <= 0 && -a.w > m.darkness) {
+            } else if (keepWeight > 0.5f && a.w <= 0 && -a.w > m.darkness) {
                 a = float4(g, -m.darkness);
                 gives = true;
             }

@@ -139,6 +139,61 @@ import Testing
         #expect(throws: MergeDocument.ReadFailure.newerVersion(3)) { try MergeDocument.read(url) }
     }
 
+    /// A document whose merge law or registration version is newer than this build's is refused as a newer version
+    /// and never written over, and `FrameDecoder` refuses an in-memory document with a newer law too.
+    @Test func aLaterLawOrRegistrationIsRefusedAndNeverWrittenOver() throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("DSC04101-merged.argentmerge")
+        let baseJSON = String(decoding: try Self.document().encoded(), as: UTF8.self)
+        for (old, new) in [("\"law\": 1", "\"law\": 2"), ("\"registration\": 1", "\"registration\": 2")] {
+            let later = Data(baseJSON.replacingOccurrences(of: old, with: new).utf8)
+            try later.write(to: url)
+            #expect(throws: MergeDocument.ReadFailure.newerVersion(2)) { try MergeDocument.read(url) }
+            #expect(throws: MergeDocument.ReadFailure.newerVersion(2)) { try Self.document().write(to: url) }
+            #expect(try Data(contentsOf: url) == later)
+        }
+
+        // An in-memory document with a higher law version is refused by `FrameDecoder`.
+        var newer = Self.document()
+        newer.law = BracketMerge.lawVersion + 1
+        let members = newer.memberURLs(beside: url).map { Frame.Merge.Member(url: $0, info: ARWFrameInfo()) }
+        let frame = Frame(id: 0, url: url, info: ARWFrameInfo(), merge: Frame.Merge(document: newer, members: members))
+        let decoder = FrameDecoder(gpu: try GPU())
+        #expect(throws: MergeDocument.ReadFailure.newerVersion(newer.law)) {
+            _ = try decoder.decode(frame) { _ in Issue.record("must not decode"); throw MergeDocument.ReadFailure.wrongFormat }
+        }
+    }
+
+    /// `RollDeveloper.sourceUnchanged` checks verified member stamps in addition to the document's own stamp, and
+    /// `changedWhileDeveloping` names a merged frame as a merge while keeping an ordinary raw's wording.
+    @Test func sourceUnchangedChecksVerifiedMembersAndReportsMerge() throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let docURL = root.appendingPathComponent("DSC04101-merged.argentmerge")
+        let baseURL = root.appendingPathComponent("DSC04102.ARW")
+        try Self.document().write(to: docURL)
+        try Data("raw-v1".utf8).write(to: baseURL)
+        let docStamp = try #require(SourceStamp.of(docURL))
+        let baseStamp = try #require(SourceStamp.of(baseURL))
+
+        let members = Self.document().memberURLs(beside: docURL).map { Frame.Merge.Member(url: $0, info: ARWFrameInfo()) }
+        let merged = Frame(id: 0, url: docURL, info: ARWFrameInfo(), merge: Frame.Merge(document: Self.document(), members: members))
+        let raw = Frame(id: 1, url: baseURL, info: ARWFrameInfo())
+        let stock = Stock(id: "test", displayName: "Test", status: "synthetic", boxSpeed: 400, densityRange: 2.5,
+                          exposurePerUnit: SIMD3(0.8, 0.85, 0.8), negative: LUT3D.identity(size: 5), print: LUT3D.identity(size: 5))
+        let recipe = Recipe(frame: merged, byteCount: Int(docStamp.size), stock: stock, stockDigest: stock.digest,
+                            roll: RollControls(), own: FrameControls(), previous: nil)
+        var job = RollDeveloper.Job(frame: merged, recipe: recipe)
+        job.verifiedMembers = [baseURL: baseStamp]
+
+        #expect(RollDeveloper.sourceUnchanged(job, source: docStamp))
+        try Data("raw-v2-different-size".utf8).write(to: baseURL)
+        #expect(!RollDeveloper.sourceUnchanged(job, source: docStamp))
+        #expect(RollDeveloper.changedWhileDeveloping(merged) == "DSC04101-merged: the merge changed while it was developed")
+        #expect(RollDeveloper.changedWhileDeveloping(raw) == "DSC04102: the raw changed while it was developed")
+    }
+
     @Test func whatIsNotAMergeIsSaidSo() throws {
         #expect(throws: MergeDocument.ReadFailure.wrongFormat) { try MergeDocument.decode(Data("not json".utf8)) }
         #expect(throws: MergeDocument.ReadFailure.wrongFormat) {

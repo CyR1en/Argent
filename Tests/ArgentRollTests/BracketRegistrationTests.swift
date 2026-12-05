@@ -95,4 +95,30 @@ import Testing
             _ = try BracketRegistration.fit(member: other, to: base, headerStops: 0)
         }
     }
+
+    /// `clipLevel(of:iso:model:)` matches `BodyProfile.clip(for:iso:)`: scaled down by 100/ISO below ISO 100 and
+    /// unscaled from ISO 100 upward, per mode and body profile.
+    @Test func clipLevelScalesBelowISO100() throws {
+        let gpu = try GPU()
+        let texture = try gpu.makeTexture(width: 4, height: 4)
+        let uncompressed = LinearFrame(image: PooledTexture(unpooled: texture), decoderVersion: "test", scale: 1)
+        let baseClip = try #require(BodyProfile.a7IV.modes.first { $0.name == "uncompressed" }?.clip)
+        #expect(abs(BracketRegistration.clipLevel(of: uncompressed, iso: nil, model: BodyProfile.a7IV.model) - baseClip) < 1e-6)
+        #expect(abs(BracketRegistration.clipLevel(of: uncompressed, iso: 100, model: BodyProfile.a7IV.model) - baseClip) < 1e-6)
+        #expect(abs(BracketRegistration.clipLevel(of: uncompressed, iso: 400, model: BodyProfile.a7IV.model) - baseClip) < 1e-6)
+        #expect(abs(BracketRegistration.clipLevel(of: uncompressed, iso: 50, model: BodyProfile.a7IV.model) - baseClip * 0.5) < 1e-6)
+
+        let pins = DecodePins(version: DecodePins.currentVersion, decoderVersion: "test", baselineExposure: 0,
+                              shadowBias: 0, sharpness: 0, boost: 0, boostShadow: 0, gamutMapping: false,
+                              highlightRecovery: true, extendedDynamicRange: 0,
+                              neutralChromaticity: .init(x: 0.33, y: 0.33), moireReduction: nil, contrast: 0,
+                              detail: nil, anchorDecodedMidTone: ExposureAnchor.decodedMidTone, anchorVersion: "test",
+                              exposureGainStops: ExposureAnchor.gainStops(), luminanceNoiseReduction: 0,
+                              colorNoiseReduction: nil, lensCorrection: false, scale: 1, draftMode: false,
+                              rawMode: "lossless M")
+        let medium = LinearFrame(image: PooledTexture(unpooled: texture), decoderVersion: "test", scale: 1, pins: pins)
+        let mediumClip = try #require(BodyProfile.a7IV.modes.first { $0.name == "lossless M" }?.clip)
+        #expect(abs(BracketRegistration.clipLevel(of: medium, iso: 100, model: BodyProfile.a7IV.model) - mediumClip) < 1e-6)
+        #expect(abs(BracketRegistration.clipLevel(of: medium, iso: 50, model: BodyProfile.a7IV.model) - mediumClip * 0.5) < 1e-6)
+    }
 }

@@ -248,7 +248,12 @@ public final class FrameDecoder: @unchecked Sendable {
     /// The frame's merge: its own, or for a merge document asked for as a frame without one, the document read and its members
     /// found beside it; `nil` for a raw.
     static func merge(of frame: Frame) throws -> Frame.Merge? {
-        if let merge = frame.merge { return merge }
+        if let merge = frame.merge {
+            guard merge.document.law <= BracketMerge.lawVersion else {
+                throw MergeDocument.ReadFailure.newerVersion(merge.document.law)
+            }
+            return merge
+        }
         guard MergeDocument.isDocument(frame.url) else { return nil }
         let document = try MergeDocument.read(frame.url)
         let members = try zip(document.members, document.memberURLs(beside: frame.url)).map { member, url in
