@@ -78,23 +78,26 @@ public enum RollSmoothing {
     public static func aims(_ frames: [Frame], analyses: [URL: ExposureAnalysis]) -> [URL: PrintAim] {
         var aims: [URL: PrintAim] = [:]
         for cluster in clusters(frames, analyses: analyses) {
-            let measured = cluster.compactMap { frame in analyses[frame.url].map { (frame.url, $0) } }
+            let measured = cluster.compactMap { frame in analyses[frame.url].map { (frame, $0) } }
             guard !measured.isEmpty else { continue }
             let median = Self.median(measured.map { AutoPrint.levelStops($0.1) })
             let casts = measured.map { AutoBalance.cast($0.1) }
+            let indoors = measured.map { AutoBalance.indoorWeight($0.1, sceneEV100: $0.0.info.sceneEV100.map(Float.init)) }
             let tones = measured.map { FittedTone.strengths($0.1) }
             let burnMedian = Self.median(tones.map(\.burn)), dodgeMedian = Self.median(tones.map(\.dodge))
+            let indoorMedian = Self.median(indoors)
             let cast = SIMD3(Self.median(casts.map(\.x)), Self.median(casts.map(\.y)), Self.median(casts.map(\.z)))
-            for ((url, analysis), tone) in zip(measured, tones) {
+            for ((frame, analysis), tone) in zip(measured, tones) {
                 let level = AutoPrint.levelStops(analysis)
                 let pulled = median + min(max(pull * (level - median), -maximumDeviation), maximumDeviation)
                 // The tone step pulls as the level does, so reframing does not swing a sky's burn.
                 func tonePulled(_ value: Float, _ median: Float) -> Float {
                     max(0, median + min(max(pull * (value - median), -maximumToneDeviation), maximumToneDeviation))
                 }
-                aims[url] = PrintAim(level: min(max(pulled, -AutoPrint.bound), AutoPrint.darkenLimit),
-                                     cast: cast - SIMD3(repeating: cast.sum() / 3),
-                                     burn: tonePulled(tone.burn, burnMedian), dodge: tonePulled(tone.dodge, dodgeMedian))
+                aims[frame.url] = PrintAim(level: min(max(pulled, -AutoPrint.bound), AutoPrint.darkenLimit),
+                                           cast: cast - SIMD3(repeating: cast.sum() / 3),
+                                           burn: tonePulled(tone.burn, burnMedian), dodge: tonePulled(tone.dodge, dodgeMedian),
+                                           indoorBalance: indoorMedian)
             }
         }
         return aims

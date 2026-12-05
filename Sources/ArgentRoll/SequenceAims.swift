@@ -257,7 +257,8 @@ public enum SequenceAims {
         for (index, frame) in input.frames.enumerated() {
             guard let level = levels[index], let cast = smoothed[frame.url]?.cast else { continue }
             let tone = input.analyses[frame.url].map(FittedTone.strengths) ?? (burn: 0, dodge: 0)
-            result.aims[frame.url] = PrintAim(level: level, cast: cast, burn: tone.burn, dodge: tone.dodge)
+            result.aims[frame.url] = PrintAim(level: level, cast: cast, burn: tone.burn, dodge: tone.dodge,
+                                              indoorBalance: smoothed[frame.url]?.indoorBalance ?? 0)
             result.residual[frame.url] = residual[index]
         }
         return result

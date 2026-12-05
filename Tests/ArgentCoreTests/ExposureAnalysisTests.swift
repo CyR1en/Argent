@@ -79,10 +79,13 @@ import Testing
     /// to deep tungsten, and leaves out a yellow flower's colour (docs/M3-auto.md section 12).
     @Test func theGrayGamutHoldsSkyShadeToTungsten() {
         let gamut = GrayGamut.plausibleLight
-        #expect(gamut.redBlue == -1.3...2.1 && gamut.greenMagenta == 0.35)
+        #expect(gamut.redBlue == -1.3...2.7 && gamut.greenMagenta == 0.35 && gamut.followsLocus)
         #expect(gamut.contains(gray(redBlue: -1.2, green: -0.25)))
         #expect(gamut.contains(gray(redBlue: 2.0, green: 0.3)))
+        #expect(gamut.contains(gray(redBlue: 2.123, green: 0.373)))
+        #expect(gamut.contains(gray(redBlue: 2.657, green: 0.475)))
         #expect(!gamut.contains(gray(redBlue: -1.5, green: 0)))
+        #expect(!gamut.contains(gray(redBlue: 2.5, green: 1.1)))
         #expect(!gamut.contains(gray(redBlue: 3.6, green: 1.4)))
     }
 

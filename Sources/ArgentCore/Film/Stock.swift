@@ -102,6 +102,7 @@ public struct Stock: Sendable {
     public let monochromeGrain: Bool
     public let scenePresence: Presence?
     public let scenePresenceReference: Float?
+    public let captureIlluminantKelvin: Float?
 
     public var isUserStock: Bool { origin != .bundled }
 
@@ -127,13 +128,15 @@ public struct Stock: Sendable {
                 print: LUT3D, grain: GrainTable? = nil, halation: Halation? = nil, modelledPrint: String? = nil,
                 monochrome: MonochromeFilm? = nil, origin: Origin = .bundled, canisterColor: CanisterColor? = nil,
                 characterLine: String? = nil, hasSpec: Bool = false, monochromeGrain: Bool = false,
-                scenePresence: Presence? = nil, scenePresenceReference: Float? = nil) {
+                scenePresence: Presence? = nil, scenePresenceReference: Float? = nil,
+                captureIlluminantKelvin: Float? = nil) {
         self.grain = grain
         self.halation = halation
         self.monochrome = monochrome
         self.monochromeGrain = monochromeGrain
         self.scenePresence = scenePresence
         self.scenePresenceReference = scenePresenceReference
+        self.captureIlluminantKelvin = captureIlluminantKelvin
         self.origin = origin
         self.canisterColor = canisterColor
         self.characterLine = characterLine
@@ -228,6 +231,13 @@ public struct Stock: Sendable {
             try presence.validateSupportedVersion()
         }
 
+        let captureIlluminantKelvin = manifest.bake?.captureIlluminantKelvin
+        if let captureIlluminantKelvin {
+            guard captureIlluminantKelvin.isFinite, (1000...25000).contains(captureIlluminantKelvin) else {
+                throw StockError.badValue("captureIlluminantKelvin must be between 1000 and 25000")
+            }
+        }
+
         return Stock(
             id: manifest.id, displayName: manifest.displayName,
             modelledFilm: manifest.modelledFilm.flatMap { $0.isEmpty ? nil : $0 }, status: manifest.status,
@@ -239,7 +249,8 @@ public struct Stock: Sendable {
             grain: grain, halation: halation, modelledPrint: manifest.modelledPrint,
             origin: origin, canisterColor: canisterColor, characterLine: characterLine, hasSpec: hasSpec,
             monochromeGrain: manifest.monochromeGrain ?? false,
-            scenePresence: manifest.scenePresence, scenePresenceReference: manifest.scenePresenceReference)
+            scenePresence: manifest.scenePresence, scenePresenceReference: manifest.scenePresenceReference,
+            captureIlluminantKelvin: captureIlluminantKelvin)
     }
 
     /// Writes this stock as a schema-2 folder (`stock.json`, `negative.lut3d`, `print.lut3d`).
@@ -280,7 +291,8 @@ public struct Stock: Sendable {
             grain: grain.map { .init(amounts: $0.amounts, sigma48: $0.sigma48) },
             halation: halation.map { .init(strength: $0.strength, greenShare: $0.greenShare, radiusMicrometres: $0.radiusMicrometres) },
             monochromeGrain: monochromeGrain ? true : nil, scenePresence: scenePresence,
-            scenePresenceReference: scenePresenceReference
+            scenePresenceReference: scenePresenceReference,
+            bake: captureIlluminantKelvin.map { .init(captureIlluminantKelvin: $0) }
         )
 
         let encoder = JSONEncoder()
@@ -382,6 +394,9 @@ public struct Stock: Sendable {
             var greenShare: Float
             var radiusMicrometres: Float
         }
+        struct Bake: Codable {
+            var captureIlluminantKelvin: Float?
+        }
 
         var negative: Negative
         var print: Print
@@ -390,5 +405,6 @@ public struct Stock: Sendable {
         var monochromeGrain: Bool?
         var scenePresence: Presence?
         var scenePresenceReference: Float?
+        var bake: Bake?
     }
 }

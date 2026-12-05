@@ -109,6 +109,7 @@ import SwiftUI
         case nil: []
         case .light:
             [.action("adjust.resetLight", "Reset Light", isEnabled: canReset(.light, frame, model: model)) { model.resetLight(for: frame) },
+             resetBalance(frame, model: model),
              resetPresence(frame, model: model)]
         case .curve:
             [.action("adjust.resetCurves", "Reset Curves", isEnabled: canReset(.curves, frame, model: model)) { model.resetToneCurves(for: frame) }]
@@ -161,6 +162,10 @@ import SwiftUI
 
     /// Under the two starting points: what the other one clears.
     static let startingPointNote = "Changing it clears Light, Curve and Lens adjustments and masks"
+
+    static func resetBalance(_ frame: Frame, model: RollModel) -> MenuEntry {
+        .action("adjust.resetBalance", "Reset Balance", isEnabled: canReset(.balance, frame, model: model)) { model.resetBalance(for: frame) }
+    }
 
     /// Reset Presence, the five cleared and Light, the curves and the masks kept: on the Light tab's ground after Reset Light, and on
     /// a Presence row's menu after the row's own reset.

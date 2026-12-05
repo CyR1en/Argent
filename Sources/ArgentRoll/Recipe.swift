@@ -183,7 +183,7 @@ public struct OutputSettings: Sendable, Equatable, Hashable, Codable {
 public struct Recipe: Sendable, Equatable, Codable {
     public static let fileExtension = "argent"
     public static let formatName = "camera.argent.recipe"
-    public static let currentVersion = 20
+    public static let currentVersion = 21
     /// Develops kept in the record, newest last.
     public static let keptDevelops = 20
 
@@ -628,7 +628,8 @@ public struct Recipe: Sendable, Equatable, Codable {
         guard version >= requiredVersion || (version == 1 && requiredVersion == 2) else {
             let version15Reason = requiresAutoPresenceVersion ? "Automatic Presence requires recipe version 15"
                 : "monochrome controls require recipe version 15"
-            throw ReadFailure.invalid(requiredVersion == 20 ? "material print requires recipe version 20"
+            throw ReadFailure.invalid(requiredVersion == 21 ? "Balance requires recipe version 21"
+                                      : requiredVersion == 20 ? "material print requires recipe version 20"
                                       : requiredVersion == 19 ? "common print gamut protection requires recipe version 19"
                                       : requiredVersion == 18 ? "common print requires recipe version 18"
                                       : requiredVersion == 17 ? "a local print cast requires recipe version 17"
@@ -702,6 +703,9 @@ public struct Recipe: Sendable, Equatable, Codable {
     public var requiredVersion: Int {
         let renders = versionedRenders
         let controls = [roll, manual?.baseline.controls, heldManual?.baseline.controls].compactMap { $0 }
+        let balances = [manual?.adjustments.balance, heldManual?.adjustments.balance].compactMap { $0 }
+            + renders.compactMap { $0.manual?.adjustments.balance }
+        if balances.contains(where: { !$0.isNeutral }) { return 21 }
         if frame.labBalance == .autoMaterialPrint || controls.contains(where: { $0.labBalance == .autoMaterialPrint })
             || renders.contains(where: { $0.materialPrint != nil }) { return 20 }
         if renders.contains(where: { $0.commonPrintDetail != nil }) { return 19 }

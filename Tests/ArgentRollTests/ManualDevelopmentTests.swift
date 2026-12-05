@@ -170,7 +170,7 @@ import Testing
         #expect(reset.labBalance != pinned.labBalance && reset.manual.isIdentity)
     }
 
-    @Test(arguments: ["2026-10-09-1", DevelopmentResolver.currentVersion])
+    @Test(arguments: ["2026-10-09-1", "2026-11-28-1", DevelopmentResolver.currentVersion])
     func neutralPinKeepsItsResolversFiltrationWhenRatingChanges(version: String) throws {
         let stock = Stock(id: NeutralAuto.stockID, displayName: "Neutral", status: "digital", boxSpeed: 100,
                           densityRange: 2.5, exposurePerUnit: SIMD3(repeating: 1),
@@ -192,6 +192,72 @@ import Testing
         #expect(changed.ratedAt == 50)
         #expect(changed.labBalance == RollControls.grayCompensation(stock, exposureStops: exposure))
         #expect(changed.manual.adjustments == saved.adjustments)
+    }
+
+    @Test func wholeFrameBalanceResolvesIntoLabBalanceAndRequiresRecipeVersion21() throws {
+        let scene = try Scene()
+        defer { try? FileManager.default.removeItem(at: scene.root) }
+        #expect(throws: ManualDevelopmentError.self) {
+            _ = try ManualAdjustments(balance: PrintBalance(warmth: 101))
+        }
+        #expect(throws: ManualDevelopmentError.self) {
+            _ = try ManualAdjustments(balance: PrintBalance(magenta: .nan))
+        }
+        let balance = PrintBalance(warmth: -35, magenta: 12)
+        let edit = ManualEdit(adjustments: try ManualAdjustments(balance: balance), baseline: scene.baseline())
+        let base = try DevelopmentResolver.resolve(stock: scene.stock, stockDigest: scene.stock.digest,
+            controls: scene.controls, aim: scene.aim, manual: nil, grain: 0, grainSeed: 0)
+        let balanced = try DevelopmentResolver.resolve(stock: scene.stock, stockDigest: scene.stock.digest,
+            controls: scene.controls, aim: scene.aim, manual: edit, grain: 0, grainSeed: 0)
+        let diff = (balanced.labBalance - base.labBalance) - balance.paperStops
+        #expect(abs(diff.x) < 1e-5 && abs(diff.y) < 1e-5 && abs(diff.z) < 1e-5)
+
+        // Monochrome stocks ignore whole-frame colour balance.
+        let mono = Stock(id: "mono", displayName: "Mono", status: "synthetic", boxSpeed: 400, densityRange: 2.5,
+                         exposurePerUnit: SIMD3(repeating: 1), negative: LUT3D.identity(size: 5), print: LUT3D.identity(size: 5),
+                         monochrome: .triX)
+        let monoBase = try DevelopmentResolver.resolve(stock: mono, stockDigest: mono.digest,
+            controls: scene.controls, aim: scene.aim, manual: nil, grain: 0, grainSeed: 0)
+        let monoEdit = ManualEdit(adjustments: try ManualAdjustments(balance: balance),
+                                  baseline: AutomaticBaseline(sourceSHA256: scene.baseline().sourceSHA256, stockID: mono.id,
+                                                              stockDigest: mono.digest, controls: scene.controls, aim: scene.aim,
+                                                              analysisVersion: ExposureAnalysis.currentVersion,
+                                                              baseRender: Recipe.Render(settings: monoBase, grain: .off)))
+        let monoResolved = try DevelopmentResolver.resolve(stock: mono, stockDigest: mono.digest,
+            controls: scene.controls, aim: scene.aim, manual: monoEdit, grain: 0, grainSeed: 0)
+        #expect(monoResolved.labBalance == monoBase.labBalance)
+
+        // Recipe round-trip requires v21 when Balance is set and keeps v2 when neutral.
+        var recipe = try Recipe.make(frame: scene.frame, byteCount: 4096, stock: scene.stock,
+                                     stockDigest: scene.stock.digest, roll: scene.controls, own: FrameControls(),
+                                     aim: scene.aim, manual: edit)
+        #expect(recipe.version == 21 && recipe.requiredVersion == 21)
+        let decoded = try Recipe.decodeStrict(recipe.encoded())
+        #expect(decoded == recipe && decoded.manual?.adjustments.balance == balance)
+        recipe.version = 20
+        #expect(throws: Recipe.ReadFailure.invalid("Balance requires recipe version 21")) {
+            try recipe.validate()
+        }
+        let plain = try Recipe.make(frame: scene.frame, byteCount: 4096, stock: scene.stock,
+                                    stockDigest: scene.stock.digest, roll: scene.controls, own: FrameControls(),
+                                    aim: scene.aim)
+        #expect(plain.requiredVersion == 2)
+
+        // Pinned 2026-11-28-1 baseline keeps its legacy Warm/Cool + AutoBalance resolution.
+        let legacyAim = PrintAim(cast: AutoBalance.cast(redBlue: 1.8, greenMagenta: 0.32), indoorBalance: 1)
+        let legacyBase = RollControls(labBalance: .auto).legacySettings(for: scene.stock, aim: legacyAim,
+            neutralCorrection: NeutralAuto.legacy2026_11_28WhiteBalanceCorrection)
+        let legacyPin = AutomaticBaseline(sourceSHA256: scene.baseline().sourceSHA256, stockID: scene.stock.id,
+            stockDigest: scene.stock.digest, controls: RollControls(labBalance: .auto), aim: legacyAim,
+            analysisVersion: ExposureAnalysis.currentVersion, resolverVersion: "2026-11-28-1",
+            baseRender: Recipe.Render(settings: legacyBase, grain: .off))
+        let legacyEdit = ManualEdit(adjustments: try ManualAdjustments(exposureEV: 0.2), baseline: legacyPin)
+        let legacyCool = try DevelopmentResolver.resolve(stock: scene.stock, stockDigest: scene.stock.digest,
+            controls: RollControls(labBalance: .cool), aim: PrintAim(), manual: legacyEdit, grain: 0, grainSeed: 0)
+        let currentCool = RollControls(labBalance: .cool).settings(for: scene.stock, aim: legacyAim)
+        #expect(legacyCool.labBalance == RollControls(labBalance: .cool).legacySettings(for: scene.stock, aim: legacyAim,
+            neutralCorrection: NeutralAuto.legacy2026_11_28WhiteBalanceCorrection).labBalance)
+        #expect(legacyCool.labBalance != currentCool.labBalance)
     }
 
     @Test func previousAnalysisBaselineAndItsStoredRenderSurviveCurrentAutoAndResume() throws {

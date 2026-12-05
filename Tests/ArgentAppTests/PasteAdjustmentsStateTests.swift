@@ -198,15 +198,16 @@ final class SkylessSmartEngine: SmartMaskEngine, @unchecked Sendable {
             // The frame's curves on the first curve compiler, which a change by hand keeps.
             let soft = try ToneCurves(tone: ToneCurves.Preset.softContrast.curve)
             let strong = try ToneCurves(tone: ToneCurves.Preset.strongContrast.curve, version: "2026-10-09-curves-1")
+            let givenBalance = PrintBalance(warmth: -24, magenta: 8), keptBalance = PrintBalance(warmth: 15, magenta: -6)
             let given = try Presence([.clarity: 30, .dehaze: 15]), kept = try Presence([.texture: -20])
-            try await edit(model, source, try ManualAdjustments(exposureEV: 0.7, shadows: 20, curves: soft, masks: try MaskSet(masks: [theirs]),
+            try await edit(model, source, try ManualAdjustments(exposureEV: 0.7, shadows: 20, balance: givenBalance, curves: soft, masks: try MaskSet(masks: [theirs]),
                                                                 presence: given, lens: LensSettings(arguments: "distortion-amount=150")), notes: named([theirs], ["Theirs"]))
             model.setRatedAt(.oneStopOver, for: source)
             let grain: OutputSettings.Grain = model.output.grain == .natural ? .off : .natural
             model.setGrain(grain, for: source)
             let halation = model.output.halation == 150 ? 50 : 150
             model.setHalation(halation, for: source)
-            try await edit(model, frame, try ManualAdjustments(exposureEV: -0.4, highlights: -30, curves: strong, masks: try MaskSet(masks: [ours]),
+            try await edit(model, frame, try ManualAdjustments(exposureEV: -0.4, highlights: -30, balance: keptBalance, curves: strong, masks: try MaskSet(masks: [ours]),
                                                                presence: kept, lens: LensSettings(arguments: "distortion=off")), notes: named([ours], ["Ours"]))
             model.setLabBalance(.warm, for: frame)
             let other = try #require(model.films?.stocks.indices.first { $0 != model.stockIndex })
@@ -223,6 +224,7 @@ final class SkylessSmartEngine: SmartMaskEngine, @unchecked Sendable {
             #expect(after.baseline == before.baseline && after.curveVersion == before.curveVersion, "the frame's pin and compiler kept")
             let values = after.adjustments
             #expect(lightValues(values) == (part == .light ? [0.7, 0, 0, 20, 0, 0] : lightValues(before.adjustments)))
+            #expect(values.balance == (part == .balance ? givenBalance : keptBalance))
             #expect(values.curves.tone == (part == .curve ? soft.tone : strong.tone) && values.curves.version == strong.version)
             #expect(values.presence == (part == .presence ? given : kept))
             #expect(values.lens == (part == .lens ? model.manualAdjustments(for: source).lens : before.adjustments.lens))

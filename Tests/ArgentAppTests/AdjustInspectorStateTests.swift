@@ -100,7 +100,7 @@ import Testing
         let (model, frame, folder) = try await fixture()
         defer { try? FileManager.default.removeItem(at: folder) }
         func titles(_ tab: AdjustInspectorTab) -> [String] { InspectorMenus.resetMenu(of: tab, frame: frame, model: model).titles }
-        #expect(titles(.light) == ["Reset Light", "Reset Presence", "—", "Reset to Current Auto"])
+        #expect(titles(.light) == ["Reset Light", "Reset Balance", "Reset Presence", "—", "Reset to Current Auto"])
         #expect(titles(.curve) == ["Reset Curves", "—", "Reset to Current Auto"])
         #expect(titles(.masks) == ["Reset Masks", "—", "Reset to Current Auto"])
         #expect(titles(.lens) == ["Reset Lens", "—", "Reset to Current Auto"])

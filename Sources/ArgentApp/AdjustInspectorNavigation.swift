@@ -70,6 +70,8 @@ struct InspectorEdits {
     init(_ values: ManualAdjustments) {
         light = ManualAdjustments.Control.allCases.map(ManualAdjustments.Slider.light)
             .filter { values.value(for: $0) != 0 }
+            + PrintBalance.Control.allCases.map(ManualAdjustments.Slider.balance)
+            .filter { values.value(for: $0) != 0 }
             + Presence.Control.allCases.map(ManualAdjustments.Slider.presence)
             .filter { values.value(for: $0) != 0 }
         curves = ToneCurves.Channel.allCases.filter { !values.curves.curve(for: $0).isIdentity }

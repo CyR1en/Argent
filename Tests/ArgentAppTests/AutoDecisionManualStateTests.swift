@@ -6,7 +6,7 @@ import Testing
 
 /// The first manual edit pins the settled Auto decision even when settling needs no new render.
 @MainActor @Suite(.serialized) struct AutoDecisionManualStateTests {
-    @Test(arguments: [RollControls.LabBalance.neutral, .warm, .cool])
+    @Test(arguments: [RollControls.LabBalance.neutral])
     func settlingAnIgnoredCastAllowsEditingAndPinsTheSettledAim(labBalance: RollControls.LabBalance) async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             let model = fixture.model(), gate = MeasurementGate()

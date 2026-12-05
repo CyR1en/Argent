@@ -56,7 +56,7 @@ public struct UserPreset: Identifiable, Sendable, Equatable, Codable {
         self.paperGrade = includesFilm ? paperGrade : nil
         self.origin = includedParts.contains(.light) ? origin : nil
         var values: ManualAdjustments.Parts = []
-        if includedParts.contains(.light) { values.insert(.light) }
+        if includedParts.contains(.light) { values.formUnion([.light, .balance]) }
         if includedParts.contains(.presence) { values.insert(.presence) }
         if includedParts.contains(.curves) { values.insert(.curves) }
         self.adjustments = ManualAdjustments.identity.setting(values, from: adjustments)

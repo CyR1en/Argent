@@ -30,6 +30,8 @@ public enum NeutralAuto {
     public static let mildWarmShare: Float = 0.55
     public static let warmMoodKnee: Float = 0.45
     public static let warmMoodThreshold: Float = 0.75
+    public static let indoorWarmShare: Float = 0.85
+    public static let indoorWarmLimit: Float = 2.1
 
     /// Subtle auto polish applied to Neutral in Auto mode, kept apart from manual edits so user
     /// Presence adjustments stack cleanly on top of Auto without losing the polish.
@@ -47,7 +49,39 @@ public enum NeutralAuto {
     /// The share of `cast` Neutral's Auto white balance takes out: ignores minor foliage/daylight
     /// variance inside its deadbands, cleans genuine fluorescent and cold casts gently without
     /// warming blue skies, trims mild indoor warmth, and preserves golden-hour / sunset warmth.
-    public static func whiteBalanceCorrection(for cast: SIMD3<Float>) -> SIMD3<Float> {
+    public static func whiteBalanceCorrection(for cast: SIMD3<Float>, indoor: Float = 0) -> SIMD3<Float> {
+        let (redBlue, greenMagenta) = AutoBalance.axes(cast)
+        let locus = GrayGamut.locusGreenMagenta(redBlue: redBlue)
+        let locusShare: Float = locus > 0 ? min(max(greenMagenta, 0), locus)
+            : locus < 0 ? max(min(greenMagenta, 0), locus) : 0
+        let duv = greenMagenta - locusShare
+        let gmExcess = max(abs(duv) - greenMagentaDeadband, 0)
+        let gmSign: Float = duv >= 0 ? 1 : -1
+        let duvGM = gmSign * min(greenMagentaShare * gmExcess, greenMagentaLimit)
+        let moodRB: Float
+        if abs(redBlue) <= redBlueDeadband {
+            moodRB = 0
+        } else if redBlue < 0 {
+            let coolExcess = -redBlue - redBlueDeadband
+            moodRB = -min(coolShare * coolExcess, coolLimit)
+        } else if redBlue <= warmMoodKnee {
+            moodRB = mildWarmShare * (redBlue - redBlueDeadband)
+        } else if redBlue < warmMoodThreshold {
+            let base = mildWarmShare * (warmMoodKnee - redBlueDeadband)
+            let t = (warmMoodThreshold - redBlue) / (warmMoodThreshold - warmMoodKnee)
+            moodRB = base * t * t * (3 - 2 * t)
+        } else {
+            moodRB = 0
+        }
+        let weight = min(max(indoor.isFinite ? indoor : 0, 0), 1)
+        let indoorRB: Float = redBlue > redBlueDeadband
+            ? min(indoorWarmShare * (redBlue - redBlueDeadband), indoorWarmLimit) : moodRB
+        let rb = moodRB + (indoorRB - moodRB) * weight
+        let planckGM = redBlue != 0 ? (rb / redBlue) * locusShare : 0
+        return AutoBalance.cast(redBlue: rb, greenMagenta: planckGM + duvGM)
+    }
+
+    static func legacy2026_11_28WhiteBalanceCorrection(for cast: SIMD3<Float>) -> SIMD3<Float> {
         let (redBlue, greenMagenta) = AutoBalance.axes(cast)
         let gmExcess = max(abs(greenMagenta) - greenMagentaDeadband, 0)
         let gmSign: Float = greenMagenta >= 0 ? 1 : -1
