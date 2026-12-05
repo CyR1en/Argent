@@ -244,4 +244,27 @@ import Testing
         #expect(loaded.scenePresence == baked.scenePresence)
         #expect(loaded.scenePresenceReference == baked.scenePresenceReference)
     }
+
+    @Test func bakedColorStockCarriesFrameBalanceAndDerivedTungstenKeepsIlluminant() throws {
+        let base = try compile(.init())
+        let neutralManual = try ManualRenderSettings(adjustments: .init(exposureEV: 0.2), referenceStops: 0)
+        let warmBalance = PrintBalance(warmth: 60, magenta: -20)
+        let warmManual = try ManualRenderSettings(adjustments: .init(exposureEV: 0.2, balance: warmBalance), referenceStops: 0)
+        let neutralSpec = try CustomStockSpec(baking: base, settings: .init(labBalance: .zero, manual: neutralManual))
+        let warmSpec = try CustomStockSpec(baking: base, settings: .init(labBalance: warmBalance.paperStops, manual: warmManual))
+        let neutralBaked = try compile(neutralSpec, base: base)
+        let warmBaked = try compile(warmSpec, base: base)
+        let mid = SIMD3<Float>(repeating: 0.5)
+        let neutralPrint = neutralBaked.print.sample(encoded: mid)
+        let warmPrint = warmBaked.print.sample(encoded: mid)
+        #expect(warmPrint.x > neutralPrint.x && warmPrint.z < neutralPrint.z && warmPrint.y > neutralPrint.y)
+
+        // Deriving directly from a 3200 K tungsten stock preserves its capture illuminant.
+        let tungsten = Stock(id: "kodak-vision3-500t", displayName: "Tungsten 500", status: "datasheet", boxSpeed: 500,
+                             densityRange: 2.0, exposurePerUnit: SIMD3(repeating: 0.85),
+                             negative: LUT3D.identity(size: 5), print: LUT3D.identity(size: 5),
+                             captureIlluminantKelvin: 3200)
+        let derived = try compile(CustomStockSpec(derivedFrom: tungsten), base: tungsten)
+        #expect(derived.captureIlluminantKelvin == 3200)
+    }
 }

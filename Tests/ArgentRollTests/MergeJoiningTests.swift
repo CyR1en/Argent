@@ -182,7 +182,7 @@ enum Brackets {
         let documentURL = folder.appendingPathComponent("DSC04101-merged.argentmerge")
         #expect(FileManager.default.fileExists(atPath: documentURL.path))
         let recipe = try #require(written.recipe)
-        #expect(recipe.raw.fileName == "DSC04101-merged.argentmerge" && recipe.version == 21)
+        #expect(recipe.raw.fileName == "DSC04101-merged.argentmerge" && recipe.version == 22)
         #expect(recipe.raw.sha256 == (try SourceDigests.read(documentURL).sha256))
         #expect(recipe.frame.ratedAt == .oneStopUnder && recipe.analysis == nil && recipe.develops.isEmpty)
         #expect(FileManager.default.fileExists(atPath: RecipeStore.besideRaw(documentURL).path))

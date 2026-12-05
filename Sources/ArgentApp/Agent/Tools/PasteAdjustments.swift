@@ -22,12 +22,12 @@ private struct AgentPasteRequest {
     }
 
     private static let frameParts: [String: AdjustmentParts] = [
-        "light": .light, "presence": .presence, "curves": .curve, "masks": .masks, "lens": .lens,
+        "light": [.light, .balance], "presence": .presence, "curves": .curve, "masks": .masks, "lens": .lens,
         "frame_controls": .frameControls, "film": .film,
     ]
 
     private static let presetParts: [String: (saved: PresetParts, paste: AdjustmentParts)] = [
-        "light": (.light, .light), "presence": (.presence, .presence), "curves": (.curves, .curve),
+        "light": (.light, [.light, .balance]), "presence": (.presence, .presence), "curves": (.curves, .curve),
         "stock": (.stock, .stock), "film_controls": (.filmControls, [.frameControls, .filmSettings]),
     ]
 

@@ -170,7 +170,7 @@ extension RollModel {
         }
         let included = preset.includedParts
         var parts: AdjustmentParts = []
-        if included.contains(.light) { parts.insert(.light) }
+        if included.contains(.light) { parts.formUnion([.light, .balance]) }
         if included.contains(.presence) { parts.insert(.presence) }
         if included.contains(.curves) { parts.insert(.curve) }
         if included.contains(.stock) { parts.insert(.stock) }

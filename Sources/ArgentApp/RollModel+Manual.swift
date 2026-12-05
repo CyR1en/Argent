@@ -500,6 +500,8 @@ extension RollModel {
     /// left, the gesture's end releases an Auto pin, as Reset to Current Auto does; an Original stays.
     func resetLight(for frame: Frame) { reset(.light, for: frame) }
 
+    func resetBalance(for frame: Frame) { reset(.balance, for: frame) }
+
     /// Reset Presence: Texture, Clarity, Dehaze, Vibrance and Saturation cleared in one undo step, Light, the curves and the masks
     /// kept, as Reset Light keeps Presence. A frame left with nothing lets its pin go, as Reset Light's does.
     func resetPresence(for frame: Frame) { reset(.presence, for: frame) }

@@ -5,8 +5,8 @@ import Testing
 @testable import ArgentRoll
 
 /// A merged frame's recipe (docs/bracket-merge-plan.md, section 3.5): bound to its merge document as any recipe is bound to
-/// its raw, beside it under its name, and written at recipe version 21 so a build from before merged frames leaves it alone.
-/// An ordinary frame's recipe keeps the version and the bytes it had before version 21 existed.
+/// its raw, beside it under its name, and written at recipe version 22 so a build from before merged frames leaves it alone.
+/// An ordinary frame's recipe keeps the version and the bytes it had before version 22 existed.
 @Suite struct MergedFrameRecipeTests {
     private struct Scene {
         let root: URL
@@ -42,9 +42,9 @@ import Testing
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
-    /// `Recipe.encoded()` of `Scene.recipe` for `frame.ARW`, at version 2, taken on this branch before `Recipe` gained
-    /// version 21 (`Recipe.swift` as at 41780e37).
-    private static let ordinaryDigest = "9873df9ef3e56815237029836142b7df91d930ee49b0a5495195e99912a462a9"
+    /// `Recipe.encoded()` of `Scene.recipe` for `frame.ARW`, at version 2, taken on `main` before `Recipe` gained
+    /// version 22 (`Recipe.swift` as at 129ad4b9).
+    private static let ordinaryDigest = "5ae5095934ddaafb02a84f81afb07d155237a26408591f65fc85c6dbc0b8f427"
 
     @Test func anOrdinaryFramesRecipeKeepsItsVersionAndItsBytes() throws {
         let scene = try Scene()
@@ -56,17 +56,17 @@ import Testing
         #expect(try Recipe.decodeStrict(bytes).encoded() == bytes)
     }
 
-    @Test func aMergedFramesRecipeIsWrittenAtVersion21AndAnOlderBuildLeavesIt() throws {
+    @Test func aMergedFramesRecipeIsWrittenAtVersion22AndAnOlderBuildLeavesIt() throws {
         let scene = try Scene()
         defer { try? FileManager.default.removeItem(at: scene.root) }
         let frame = try scene.frame("DSC04101-merged.argentmerge")
         let recipe = try scene.recipe(for: frame)
         #expect(recipe.raw.fileName == "DSC04101-merged.argentmerge")
-        #expect(recipe.version == 21 && recipe.requiredVersion == 21)
+        #expect(recipe.version == 22 && recipe.requiredVersion == 22)
         let bytes = try recipe.encoded()
         #expect(try Recipe.decodeStrict(bytes) == recipe)
-        // The build before merged frames reads version 20 at most: it refuses the recipe, and keeps the file.
-        #expect(throws: Recipe.ReadFailure.unsupportedVersion(21)) { try Recipe.decodeStrict(bytes, readerVersion: 20) }
+        // The build before merged frames reads version 21 at most: it refuses the recipe, and keeps the file.
+        #expect(throws: Recipe.ReadFailure.unsupportedVersion(22)) { try Recipe.decodeStrict(bytes, readerVersion: 21) }
         // Only the source decides it: the same recipe of a raw is the version it needs.
         let ordinary = try scene.recipe(for: try scene.frame("DSC04101.ARW"))
         #expect(ordinary.requiredVersion == 2)
@@ -76,9 +76,9 @@ import Testing
         let scene = try Scene()
         defer { try? FileManager.default.removeItem(at: scene.root) }
         var recipe = try scene.recipe(for: try scene.frame("DSC04101-merged.ARGENTMERGE"))
-        #expect(recipe.requiredVersion == 21)
-        recipe.version = 20
-        #expect(throws: Recipe.ReadFailure.invalid("a merged frame requires recipe version 21")) { try recipe.validate() }
+        #expect(recipe.requiredVersion == 22)
+        recipe.version = 21
+        #expect(throws: Recipe.ReadFailure.invalid("a merged frame requires recipe version 22")) { try recipe.validate() }
     }
 
     /// The recipe is beside the document under its name, and found there again by the frame.

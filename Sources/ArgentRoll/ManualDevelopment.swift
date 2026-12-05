@@ -2,7 +2,7 @@ import ArgentCore
 import Foundation
 
 extension PrintAim: Codable {
-    private enum CodingKeys: String, CodingKey { case level, cast, burn, dodge, sceneColor, commonPrint }
+    private enum CodingKeys: String, CodingKey { case level, cast, burn, dodge, indoorBalance, sceneColor, commonPrint }
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -11,13 +11,17 @@ extension PrintAim: Codable {
         // Absent from every aim before the tone step: those prints stay as they were.
         let burn = try values.decodeIfPresent(Float.self, forKey: .burn) ?? 0
         let dodge = try values.decodeIfPresent(Float.self, forKey: .dodge) ?? 0
+        let indoorBalance = try values.decodeIfPresent(Float.self, forKey: .indoorBalance) ?? 0
         guard level.isFinite, cast.count == 3, cast.allSatisfy(\.isFinite) else {
             throw DecodingError.dataCorruptedError(forKey: .cast, in: values, debugDescription: "Automatic aim must contain finite RGB values.")
         }
         guard burn.isFinite, dodge.isFinite, burn >= 0, dodge >= 0 else {
             throw DecodingError.dataCorruptedError(forKey: .burn, in: values, debugDescription: "Automatic aim's tone step must be finite, zero or more.")
         }
-        self.init(level: level, cast: SIMD3(cast[0], cast[1], cast[2]), burn: burn, dodge: dodge)
+        guard indoorBalance.isFinite, (0...1).contains(indoorBalance) else {
+            throw DecodingError.dataCorruptedError(forKey: .indoorBalance, in: values, debugDescription: "Invalid indoor balance weight.")
+        }
+        self.init(level: level, cast: SIMD3(cast[0], cast[1], cast[2]), burn: burn, dodge: dodge, indoorBalance: indoorBalance)
         sceneColor = try values.decodeIfPresent(SceneColorFiltration.self, forKey: .sceneColor)
         if let sceneColor, !sceneColor.isValid {
             throw DecodingError.dataCorruptedError(forKey: .sceneColor, in: values, debugDescription: "Invalid scene-color filtration.")
@@ -34,6 +38,7 @@ extension PrintAim: Codable {
         try values.encode([cast.x, cast.y, cast.z], forKey: .cast)
         if burn != 0 { try values.encode(burn, forKey: .burn) }
         if dodge != 0 { try values.encode(dodge, forKey: .dodge) }
+        if indoorBalance != 0 { try values.encode(indoorBalance, forKey: .indoorBalance) }
         try values.encodeIfPresent(sceneColor, forKey: .sceneColor)
         try values.encodeIfPresent(commonPrint, forKey: .commonPrint)
     }
@@ -175,7 +180,7 @@ public struct ManualEdit: Sendable, Equatable, Codable {
 }
 
 public enum DevelopmentResolver {
-    public static let currentVersion = "2026-11-28-1"
+    public static let currentVersion = "2026-12-05-1"
 
     public enum Failure: Error, LocalizedError, Equatable {
         case unsupportedResolver(String)
@@ -218,9 +223,12 @@ public enum DevelopmentResolver {
                 // version instead of silently remapping an existing edit.
                 switch baseline.resolverVersion {
                 case currentVersion: settings = controls.settings(for: stock, digest: stockDigest, aim: baseline.aim)
+                case "2026-11-28-1":
+                    settings = controls.legacySettings(for: stock, aim: baseline.aim, stockDigest: stockDigest,
+                                                       neutralCorrection: NeutralAuto.legacy2026_11_28WhiteBalanceCorrection)
                 case "2026-10-09-1":
-                    settings = controls.settings(for: stock, aim: baseline.aim,
-                                                 neutralCorrection: NeutralAuto.legacyWhiteBalanceCorrection)
+                    settings = controls.legacySettings(for: stock, aim: baseline.aim, stockDigest: stockDigest,
+                                                       neutralCorrection: NeutralAuto.legacyWhiteBalanceCorrection)
                 default: throw Failure.unsupportedResolver(baseline.resolverVersion)
                 }
                 // The pin's tone step keeps the version it recorded, as the edit keeps its Light compiler: a new stock or
@@ -240,6 +248,13 @@ public enum DevelopmentResolver {
                 }
             }
             if baseline.origin == .original { settings.autoPresence = .identity }
+            if stock.monochrome == nil, !edit.adjustments.balance.isNeutral {
+                let delta = edit.adjustments.balance.paperStops
+                settings.labBalance += delta
+                if let detail = settings.commonPrintDetail {
+                    settings.commonPrintDetail = CommonPrintDetail(labBalance: detail.labBalance + delta, tone: detail.tone)
+                }
+            }
             settings.manual = try ManualRenderSettings(adjustments: edit.adjustments,
                                                        referenceStops: baseline.aim.level, version: edit.curveVersion)
         } else {

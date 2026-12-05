@@ -264,6 +264,7 @@ final class RollModel {
         get { inspectorNavigation.preferredSection }
         set { inspectorNavigation.open(newValue) }
     }
+    var isInspectorBalanceExpanded = false
     var isInspectorPresenceExpanded = false
     var isInspectorDefringeExpanded = false
     /// The masks tool's interface state: its own object, so its changes reach only what reads them.

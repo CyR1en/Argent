@@ -271,7 +271,7 @@ extension AdjustmentSliderTests {
             let spec = AdjustmentSliderSpec.light(.presence(control))
             #expect(spec.title == control.title && spec.range == -100...100 && spec.step == 1, "\(control)")
             #expect(spec.defaultValue == 0 && spec.polarity == .bipolar && spec.group == .light && spec.clipping == nil, "\(control)")
-            #expect(spec.order == ManualAdjustments.Control.allCases.count + index, "\(control)")
+            #expect(spec.order == ManualAdjustments.Control.allCases.count + PrintBalance.Control.allCases.count + index, "\(control)")
             #expect(spec.fillOrigin == 0.5 && spec.markFraction == 0.5)
             for value: Float in [-100, -37, 0, 37, 100] {
                 #expect(spec.formatted(value) == formattedAsItWas(value, .contrast) && spec.spoken(value) == spec.formatted(value))
@@ -324,8 +324,13 @@ extension AdjustmentSliderTests {
     @Test func onlyAMasksBalanceRowsAreTinted() {
         #expect(AdjustmentSliderSpec.maskBalance(.warmth).tint == .warmth && AdjustmentSliderSpec.maskBalance(.magenta).tint == .magenta)
         #expect(AdjustmentSliderSpec.maskAmount.tint == nil)
+        #expect(AdjustmentSliderSpec.light(.balance(.warmth)).tint == .warmth && AdjustmentSliderSpec.light(.balance(.magenta)).tint == .magenta)
         for slider in ManualAdjustments.Slider.allCases {
-            #expect(AdjustmentSliderSpec.light(slider).tint == nil && AdjustmentSliderSpec.light(slider).trackPartner == nil, "\(slider)")
+            if case .balance = slider {
+                #expect(AdjustmentSliderSpec.light(slider).trackPartner == nil, "\(slider)")
+            } else {
+                #expect(AdjustmentSliderSpec.light(slider).tint == nil && AdjustmentSliderSpec.light(slider).trackPartner == nil, "\(slider)")
+            }
         }
     }
 

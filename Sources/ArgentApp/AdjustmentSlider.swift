@@ -104,6 +104,10 @@ struct AdjustmentSliderSpec: Equatable, Sendable {
                                  smallKeyStep: control.keyStep(large: false), largeKeyStep: control.keyStep(large: true),
                                  fractionDigits: control == .exposure ? 2 : 0, unit: control == .exposure ? " EV" : "",
                                  clipping: control.clipping)
+        case .balance(let control):
+            AdjustmentSliderSpec(title: control.title, range: control.range, step: control.step, arrowStep: 1,
+                                 smallKeyStep: 5, largeKeyStep: 20,
+                                 tint: control == .warmth ? .warmth : .magenta)
         case .lens(let control):
             AdjustmentSliderSpec(title: control.title, range: control.range, step: 1, defaultValue: control.defaultValue, arrowStep: 1,
                                  smallKeyStep: 5, largeKeyStep: 20)

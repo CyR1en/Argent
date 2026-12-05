@@ -23,12 +23,24 @@ package struct SceneColorSelection: Sendable, Equatable, Hashable, Codable {
     let stockDigest: String
     let ratedAt: RollControls.RatedAt
     let decoder: String
+    let indoorBalance: Float?
+
+    init(cast: SIMD3<Float>, rawSHA256: String, stockDigest: String, ratedAt: RollControls.RatedAt,
+         decoder: String, indoorBalance: Float? = nil) {
+        self.cast = cast
+        self.rawSHA256 = rawSHA256
+        self.stockDigest = stockDigest
+        self.ratedAt = ratedAt
+        self.decoder = decoder
+        self.indoorBalance = indoorBalance
+    }
 
     var isValid: Bool {
         let axes = AutoBalance.axes(cast)
         return rawSHA256.count == 64 && rawSHA256.allSatisfy(\.isHexDigit) && !stockDigest.isEmpty
             && !decoder.isEmpty && cast.indices.allSatisfy { cast[$0].isFinite }
             && abs(axes.redBlue) <= 4 && abs(axes.greenMagenta) <= 4
+            && (indoorBalance.map { $0.isFinite && (0...1).contains($0) } ?? true)
     }
 
     func aim(_ baseline: PrintAim, digest: String, controls: RollControls, decoderVersion: String, sha256: String?) -> PrintAim {
@@ -36,6 +48,7 @@ package struct SceneColorSelection: Sendable, Equatable, Hashable, Codable {
               sha256 == rawSHA256, Self.decoderPin(decoderVersion) == decoder else { return baseline }
         var matched = baseline
         matched.cast = cast
+        if let indoorBalance { matched.indoorBalance = indoorBalance }
         matched.sceneColor = nil
         matched.commonPrint = nil
         return matched
@@ -126,11 +139,13 @@ package struct SceneColorSelection: Sendable, Equatable, Hashable, Codable {
                                 decoderVersions: [URL: String]) -> [URL: Self]? {
         let casts = frames.compactMap { aims[$0.url]?.cast }
         guard casts.count == frames.count, let cast = SceneColor.commonCast(casts) else { return nil }
+        let indoor = RollSmoothing.median(frames.compactMap { aims[$0.url]?.indoorBalance })
+        let storedIndoor: Float? = indoor > 0 ? indoor : nil
         var matches: [URL: Self] = [:]
         for frame in frames {
             guard let sha256 = rawSHA256[frame.url], let version = decoderVersions[frame.url], !version.isEmpty else { return nil }
             let match = Self(cast: cast, rawSHA256: sha256, stockDigest: stockDigest,
-                             ratedAt: ratedAt, decoder: decoderPin(version))
+                             ratedAt: ratedAt, decoder: decoderPin(version), indoorBalance: storedIndoor)
             guard match.isValid else { return nil }
             matches[frame.url] = match
         }

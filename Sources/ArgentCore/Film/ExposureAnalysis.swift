@@ -40,7 +40,7 @@ public struct ExposureAnalysis: Sendable, Equatable, Codable {
     /// whole decode.
     /// 2026-11-05-1: the measurement is unchanged, and Auto's aim is fitted to Lightroom's Auto with a
     /// tone step beside it (docs/research/auto/balance-research.md, section 7c), so a roll is printed again.
-    public static let currentVersion = "2026-11-05-1"
+    public static let currentVersion = "2026-12-05-1"
     /// The histogram's bins: half a stop each from five stops under mid-gray, where the level
     /// floors its light (`ExposureAnalyzer.floorStops`), to five over, so light the negative no
     /// longer records cannot tell two frames of one scene apart (docs/provenance.md).
@@ -61,6 +61,7 @@ public struct ExposureAnalysis: Sendable, Equatable, Codable {
     /// The camera's own white balance for the frame, in kelvin, from the decoder's read-back:
     /// a change of light between frames shows here even though the decode ignores it.
     public var asShotTemperature: Float?
+    public var sceneEV100: Float?
     /// The scene's light per channel by shades of gray, the L6 mean of each channel over the
     /// frame's mid-tones with clipped pixels left out, in log2 stops against mid-gray, red,
     /// green, blue; empty when no mid-tones were found. Its colour is the cast auto lab
@@ -70,8 +71,8 @@ public struct ExposureAnalysis: Sendable, Equatable, Codable {
     public var faces: [FaceMeasure]
 
     public init(version: String = ExposureAnalysis.currentVersion, meanStops: Float, validWeight: Float,
-                histogram: [Float] = [], asShotTemperature: Float? = nil, grayEstimate: [Float] = [],
-                faces: [FaceMeasure] = []) {
+                histogram: [Float] = [], asShotTemperature: Float? = nil, sceneEV100: Float? = nil,
+                grayEstimate: [Float] = [], faces: [FaceMeasure] = []) {
         self.grayEstimate = grayEstimate
         self.faces = faces
         self.version = version
@@ -79,6 +80,7 @@ public struct ExposureAnalysis: Sendable, Equatable, Codable {
         self.validWeight = validWeight
         self.histogram = histogram
         self.asShotTemperature = asShotTemperature
+        self.sceneEV100 = sceneEV100
     }
 
     /// The earth mover's distance between two frames' histograms, in stops: how far the
@@ -96,7 +98,7 @@ public struct ExposureAnalysis: Sendable, Equatable, Codable {
     public var isCurrent: Bool { version == Self.currentVersion }
 
     private enum CodingKeys: String, CodingKey {
-        case version, meanStops, validWeight, histogram, asShotTemperature, grayEstimate, faces
+        case version, meanStops, validWeight, histogram, asShotTemperature, sceneEV100, grayEstimate, faces
     }
 
     /// Reads what an older build wrote, too: its fields are missing, its version says it is
@@ -108,6 +110,7 @@ public struct ExposureAnalysis: Sendable, Equatable, Codable {
         validWeight = try c.decodeIfPresent(Float.self, forKey: .validWeight) ?? 0
         histogram = try c.decodeIfPresent([Float].self, forKey: .histogram) ?? []
         asShotTemperature = try c.decodeIfPresent(Float.self, forKey: .asShotTemperature)
+        sceneEV100 = try c.decodeIfPresent(Float.self, forKey: .sceneEV100)
         grayEstimate = try c.decodeIfPresent([Float].self, forKey: .grayEstimate) ?? []
         faces = try c.decodeIfPresent([FaceMeasure].self, forKey: .faces) ?? []
     }
@@ -131,20 +134,28 @@ public struct ExposureAnalysis: Sendable, Equatable, Codable {
 public struct GrayGamut: Sendable, Equatable {
     public var redBlue: ClosedRange<Float>
     public var greenMagenta: Float
+    public var followsLocus: Bool
 
-    public init(redBlue: ClosedRange<Float>, greenMagenta: Float) {
+    public init(redBlue: ClosedRange<Float>, greenMagenta: Float, followsLocus: Bool = false) {
         self.redBlue = redBlue
         self.greenMagenta = greenMagenta
+        self.followsLocus = followsLocus
+    }
+
+    public static func locusGreenMagenta(redBlue: Float) -> Float {
+        redBlue >= 0 ? 0.178 * redBlue : 0.24 * redBlue
     }
 
     /// -1.3 stops of red against blue, which holds all but the coolest percent of the lights
     /// measured on Cube++'s gray cubes (docs/M3-auto.md section 12), to +2.1, about 2,700 K
     /// (CIE 1931, computed through the pin); and a fluorescent's green.
-    public static let plausibleLight = GrayGamut(redBlue: -1.3...2.1, greenMagenta: 0.35)
+    public static let plausibleLight = GrayGamut(redBlue: -1.3...2.7, greenMagenta: 0.35, followsLocus: true)
 
     public func contains(_ rgb: SIMD3<Float>) -> Bool {
         let r = log2(rgb.x), g = log2(rgb.y), b = log2(rgb.z)
-        return redBlue.contains(r - b) && abs(g - (r + b) / 2) <= greenMagenta
+        let rb = r - b
+        let center = followsLocus ? Self.locusGreenMagenta(redBlue: rb) : 0
+        return redBlue.contains(rb) && abs(g - (r + b) / 2 - center) <= greenMagenta
     }
 }
 
@@ -236,6 +247,7 @@ public enum ExposureAnalyzer {
         let grid = grid(pixels: values, width: frame.width, height: frame.height, noise: noise, clipFloorStops: clipFloorStops)
         var analysis = analyze(grid: grid)
         analysis.asShotTemperature = frame.readback?.asShotTemperature
+        analysis.sceneEV100 = info?.sceneEV100.map(Float.init)
         if let workingSpace {
             let faces = FaceMeter.detections(frame.texture, workingSpace: workingSpace)
             analysis.faces = FaceMeter.meter(faces, grid: grid)

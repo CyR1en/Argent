@@ -327,8 +327,45 @@ private struct LightSection: View {
                     .disabled(!model.canAdjust(frame))
                     .padding(.bottom, 10)
             }
+            if model.stock(for: frame)?.monochrome == nil {
+                BalanceSection(frame: frame)
+            }
             PresenceSection(frame: frame)
         }
+    }
+}
+
+private struct BalanceSection: View {
+    let frame: Frame
+    @Environment(RollModel.self) private var model
+
+    var body: some View {
+        InspectorGroup(title: "Balance", summary: summary,
+                       isOpen: model.isInspectorBalanceExpanded, toggle: {
+            model.endLightAdjusting(for: frame)
+            model.isInspectorBalanceExpanded.toggle()
+        }) {
+            VStack(spacing: 10) {
+                ForEach(PrintBalance.Control.allCases, id: \.self) { control in
+                    LightAdjustmentRow(frame: frame, slider: .balance(control))
+                }
+            }
+            .disabled(!model.canAdjust(frame))
+        }
+        .contextMenu(entries: { [InspectorMenus.resetBalance(frame, model: model)] })
+    }
+
+    private var summary: String {
+        let values = if let live = model.printedLight, live.frame == frame.url {
+            live.values.balance
+        } else {
+            model.manualAdjustments(for: frame).balance
+        }
+        let active = PrintBalance.Control.allCases.filter { values.value(for: $0) != 0 }
+        guard let first = active.first else { return "No changes" }
+        if active.count > 1 { return InspectorEdits.editCount(active.count) }
+        let value = AdjustmentSliderSpec.light(.balance(first)).formatted(values.value(for: first))
+        return "\(first.title) \(value)"
     }
 }
 
@@ -704,8 +741,11 @@ struct LightAdjustmentRow: View {
     }
 
     private var groupReset: (@MainActor () -> MenuEntry)? {
-        guard case .presence = slider else { return nil }
-        return { [model, frame] in InspectorMenus.resetPresence(frame, model: model) }
+        switch slider {
+        case .balance: return { [model, frame] in InspectorMenus.resetBalance(frame, model: model) }
+        case .presence: return { [model, frame] in InspectorMenus.resetPresence(frame, model: model) }
+        default: return nil
+        }
     }
 }
 
@@ -1106,6 +1146,15 @@ extension ManualAdjustments.Control {
     }
 }
 
+extension PrintBalance.Control {
+    var adjustmentHelp: String {
+        switch self {
+        case .warmth: "Print the frame warmer or cooler through the stock’s paper."
+        case .magenta: "Print the frame toward magenta or green through the stock’s paper."
+        }
+    }
+}
+
 extension Presence.Control {
     var adjustmentHelp: String {
         switch self {
@@ -1122,6 +1171,7 @@ extension ManualAdjustments.Slider {
     var adjustmentHelp: String {
         switch self {
         case .light(let control): control.adjustmentHelp
+        case .balance(let control): control.adjustmentHelp
         case .presence(let control): control.adjustmentHelp
         case .lens(let control):
             switch control {

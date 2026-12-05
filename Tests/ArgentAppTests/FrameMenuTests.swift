@@ -56,7 +56,7 @@ import Testing
             #expect(FrameMenu.entries(for: frames[1], on: .filmstrip, model: model).titles == Array(Self.sheetRows.dropFirst()))
             #expect(FrameMenu.entries(for: frames[1], on: .photograph, model: model).titles
                     == Self.sheetRows.filter { $0 != "Open Frame" && $0 != "Paste to All Frames" })
-            #expect(sheet.entry("frame.pasteOnly")?.children.titles == ["Light", "Presence", "Curve", "Masks", "Lens", "Rated At and Lab Balance",
+            #expect(sheet.entry("frame.pasteOnly")?.children.titles == ["Light", "Balance", "Presence", "Curve", "Masks", "Lens", "Rated At and Lab Balance",
                                                                           "Film Stock, Grain and Halation"])
             #expect(sheet.entry("frame.reset")?.children.titles == ["Reset to Current Auto", "Reset to Original", "Same as Roll"])
             // The menu bar's keys, shown beside its words.
@@ -79,8 +79,8 @@ import Testing
             var fresh = states(frames[1])
             #expect(fresh.removeValue(forKey: "frame.reset.original") == model.canStartFromOriginal(frames[1]))
             #expect(fresh == ["frame.open": true, "frame.flag": true, "frame.copy": false, "frame.paste": false,
-                              "frame.pasteOnly": false, "frame.pasteOnly.light": false, "frame.pasteOnly.presence": false,
-                              "frame.pasteOnly.curve": false,
+                              "frame.pasteOnly": false, "frame.pasteOnly.light": false, "frame.pasteOnly.balance": false,
+                              "frame.pasteOnly.presence": false, "frame.pasteOnly.curve": false,
                               "frame.pasteOnly.masks": false, "frame.pasteOnly.lens": false, "frame.pasteOnly.frameControls": false,
                               "frame.pasteOnly.film": false, "frame.pasteToShown": false,
                               "frame.savePreset": model.canSavePreset(from: frames[1]), "frame.lookPresets": true,

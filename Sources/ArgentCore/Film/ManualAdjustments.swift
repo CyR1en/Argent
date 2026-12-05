@@ -1,5 +1,81 @@
 import Foundation
 
+public struct PrintBalance: Sendable, Equatable, Hashable, Codable {
+    public enum Control: String, CaseIterable, Sendable, Hashable {
+        case warmth, magenta
+
+        public var title: String {
+            switch self {
+            case .warmth: "Warmth"
+            case .magenta: "Magenta"
+            }
+        }
+
+        public var range: ClosedRange<Float> { PrintBalance.range }
+        public var step: Float { 1 }
+    }
+
+    public static let range: ClosedRange<Float> = -100...100
+    public static let neutral = PrintBalance()
+    public static let warmthAxis = SIMD3<Float>(1, 0, -1) * (0.310 / 100)
+    public static let magentaAxis = SIMD3<Float>(0.5, -1, 0.5) * (0.186 / 100)
+
+    public var warmth: Float
+    public var magenta: Float
+
+    public var isNeutral: Bool { warmth == 0 && magenta == 0 }
+
+    public var paperStops: SIMD3<Float> {
+        Self.warmthAxis * warmth + Self.magentaAxis * magenta
+    }
+
+    public init(warmth: Float = 0, magenta: Float = 0) {
+        self.warmth = warmth == 0 ? 0 : warmth
+        self.magenta = magenta == 0 ? 0 : magenta
+    }
+
+    public func value(for control: Control) -> Float {
+        switch control {
+        case .warmth: warmth
+        case .magenta: magenta
+        }
+    }
+
+    public func setting(_ control: Control, to value: Float) throws -> Self {
+        guard value.isFinite, Self.range.contains(value) else {
+            throw ManualDevelopmentError.invalidBalance(control, value)
+        }
+        var copy = self
+        let normalized: Float = value == 0 ? 0 : value
+        switch control {
+        case .warmth: copy.warmth = normalized
+        case .magenta: copy.magenta = normalized
+        }
+        return copy
+    }
+
+    private enum CodingKeys: String, CodingKey { case warmth, magenta }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let warmth = try c.decodeIfPresent(Float.self, forKey: .warmth) ?? 0
+        let magenta = try c.decodeIfPresent(Float.self, forKey: .magenta) ?? 0
+        guard warmth.isFinite, Self.range.contains(warmth) else {
+            throw ManualDevelopmentError.invalidBalance(.warmth, warmth)
+        }
+        guard magenta.isFinite, Self.range.contains(magenta) else {
+            throw ManualDevelopmentError.invalidBalance(.magenta, magenta)
+        }
+        self.init(warmth: warmth, magenta: magenta)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        if warmth != 0 { try c.encode(warmth, forKey: .warmth) }
+        if magenta != 0 { try c.encode(magenta, forKey: .magenta) }
+    }
+}
+
 /// Frame refinements relative to its automatic development. Values are validated once at
 /// the UI/recipe boundary; renderers never repair invalid or partially decoded edits.
 public struct ManualAdjustments: Sendable, Equatable, Hashable, Codable {
@@ -9,6 +85,7 @@ public struct ManualAdjustments: Sendable, Equatable, Hashable, Codable {
     public private(set) var shadows: Float
     public private(set) var whites: Float
     public private(set) var blacks: Float
+    public private(set) var balance: PrintBalance
     public private(set) var curves: ToneCurves
     /// Local adjustments, beside the curves so `isIdentity` and every check built on it cover them: a mask
     /// with every slider at zero is still an edit, and keeps the pin and its reference.
@@ -42,18 +119,32 @@ public struct ManualAdjustments: Sendable, Equatable, Hashable, Codable {
     public var isIdentity: Bool { self == Self.identity }
 
     public init(exposureEV: Float = 0, contrast: Float = 0, highlights: Float = 0,
-                shadows: Float = 0, whites: Float = 0, blacks: Float = 0, curves: ToneCurves = .identity,
-                masks: MaskSet = .empty, presence: Presence = .identity, lens: LensSettings = .default) throws {
+                shadows: Float = 0, whites: Float = 0, blacks: Float = 0, balance: PrintBalance = .neutral,
+                curves: ToneCurves = .identity, masks: MaskSet = .empty, presence: Presence = .identity,
+                lens: LensSettings = .default) throws {
         self.exposureEV = try Self.validated(exposureEV, for: .exposure)
         self.contrast = try Self.validated(contrast, for: .contrast)
         self.highlights = try Self.validated(highlights, for: .highlights)
         self.shadows = try Self.validated(shadows, for: .shadows)
         self.whites = try Self.validated(whites, for: .whites)
         self.blacks = try Self.validated(blacks, for: .blacks)
+        guard balance.warmth.isFinite, PrintBalance.range.contains(balance.warmth) else {
+            throw ManualDevelopmentError.invalidBalance(.warmth, balance.warmth)
+        }
+        guard balance.magenta.isFinite, PrintBalance.range.contains(balance.magenta) else {
+            throw ManualDevelopmentError.invalidBalance(.magenta, balance.magenta)
+        }
+        self.balance = PrintBalance(warmth: balance.warmth, magenta: balance.magenta)
         self.curves = curves
         self.masks = masks
         self.presence = presence
         self.lens = lens
+    }
+
+    public func settingBalance(_ balance: PrintBalance) -> Self {
+        var result = self
+        result.balance = balance
+        return result
     }
 
     public func settingCurves(_ curves: ToneCurves) -> Self {
@@ -139,7 +230,7 @@ public struct ManualAdjustments: Sendable, Equatable, Hashable, Codable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case exposureEV, contrast, highlights, shadows, whites, blacks, curves, masks, presence, lens
+        case exposureEV, contrast, highlights, shadows, whites, blacks, balance, curves, masks, presence, lens
     }
 
     public init(from decoder: any Decoder) throws {
@@ -150,6 +241,7 @@ public struct ManualAdjustments: Sendable, Equatable, Hashable, Codable {
                       shadows: values.decode(Float.self, forKey: .shadows),
                       whites: values.decode(Float.self, forKey: .whites),
                       blacks: values.decode(Float.self, forKey: .blacks),
+                      balance: values.decodeIfPresent(PrintBalance.self, forKey: .balance) ?? .neutral,
                       curves: values.decodeIfPresent(ToneCurves.self, forKey: .curves) ?? .identity,
                       masks: values.decodeIfPresent(MaskSet.self, forKey: .masks) ?? .empty,
                       presence: values.decodeIfPresent(Presence.self, forKey: .presence) ?? .identity,
@@ -161,6 +253,7 @@ public struct ManualAdjustments: Sendable, Equatable, Hashable, Codable {
         try c.encode(exposureEV, forKey: .exposureEV); try c.encode(contrast, forKey: .contrast)
         try c.encode(highlights, forKey: .highlights); try c.encode(shadows, forKey: .shadows)
         try c.encode(whites, forKey: .whites); try c.encode(blacks, forKey: .blacks)
+        if !balance.isNeutral { try c.encode(balance, forKey: .balance) }
         if !curves.isIdentity { try c.encode(curves, forKey: .curves) }
         // A frame with no masks is written as before they existed.
         if !masks.isEmpty { try c.encode(masks, forKey: .masks) }
@@ -178,16 +271,21 @@ extension ManualAdjustments {
     /// second copy of them.
     public enum Slider: Hashable, Sendable {
         case light(Control)
+        case balance(PrintBalance.Control)
         case presence(Presence.Control)
         case lens(LensSettings.Control)
 
         /// The tab's rows in order, and the order `.` and `,` walk: Light's six, then Presence's five. Derived from the two
         /// controls' own lists, never written out.
-        public static let allCases: [Slider] = Control.allCases.map(Slider.light) + Presence.Control.allCases.map(Slider.presence) + LensSettings.Control.allCases.map(Slider.lens)
+        public static let allCases: [Slider] = Control.allCases.map(Slider.light)
+            + PrintBalance.Control.allCases.map(Slider.balance)
+            + Presence.Control.allCases.map(Slider.presence)
+            + LensSettings.Control.allCases.map(Slider.lens)
 
         public var title: String {
             switch self {
             case .light(let control): control.title
+            case .balance(let control): control.title
             case .presence(let control): control.title
             case .lens(let control): control.title
             }
@@ -195,6 +293,7 @@ extension ManualAdjustments {
         public var range: ClosedRange<Float> {
             switch self {
             case .light(let control): control.range
+            case .balance(let control): control.range
             case .presence(let control): control.range
             case .lens(let control): control.range
             }
@@ -203,6 +302,7 @@ extension ManualAdjustments {
         public var name: String {
             switch self {
             case .light(let control): control.rawValue
+            case .balance(let control): control.rawValue
             case .presence(let control): control.rawValue
             case .lens(let control): control.rawValue
             }
@@ -216,6 +316,7 @@ extension ManualAdjustments {
     public func value(for slider: Slider) -> Float {
         switch slider {
         case .light(let control): value(for: control)
+        case .balance(let control): balance.value(for: control)
         case .presence(let control): presence.value(for: control)
         case .lens(let control): lens.value(for: control)
         }
@@ -224,6 +325,7 @@ extension ManualAdjustments {
     public func setting(_ slider: Slider, to value: Float) throws -> Self {
         switch slider {
         case .light(let control): try setting(control, to: value)
+        case .balance(let control): settingBalance(try balance.setting(control, to: value))
         case .presence(let control): settingPresence(try presence.setting(control, to: value))
         case .lens(let control): settingLens(try lens.setting(control, to: value))
         }
@@ -244,7 +346,8 @@ extension ManualAdjustments {
         public static let curves = Parts(rawValue: 1 << 2)
         /// What a Light-tab gesture moves (`Slider`): what the print-only lane lays over the edit and the release writes.
         public static let lens = Parts(rawValue: 1 << 3)
-        public static let sliders: Parts = [.light, .presence, .lens]
+        public static let balance = Parts(rawValue: 1 << 4)
+        public static let sliders: Parts = [.light, .balance, .presence, .lens]
     }
 
     /// These values with `other`'s `parts`, each taken whole, its version with it. The print-only lane and the release
@@ -255,6 +358,7 @@ extension ManualAdjustments {
             result.exposureEV = other.exposureEV; result.contrast = other.contrast; result.highlights = other.highlights
             result.shadows = other.shadows; result.whites = other.whites; result.blacks = other.blacks
         }
+        if parts.contains(.balance) { result.balance = other.balance }
         if parts.contains(.presence) { result.presence = other.presence }
         if parts.contains(.lens) { result.lens = other.lens.carryingRemovals(lens.removals) }
         if parts.contains(.curves) { result.curves = other.curves }
@@ -268,6 +372,7 @@ extension ManualAdjustments {
     public var heldParts: Parts {
         var parts: Parts = []
         if Control.allCases.contains(where: { value(for: $0) != 0 }) { parts.insert(.light) }
+        if !balance.isNeutral { parts.insert(.balance) }
         if !presence.isIdentity { parts.insert(.presence) }
         if !lens.hasDefaultValues { parts.insert(.lens) }
         if !curves.isIdentity { parts.insert(.curves) }
@@ -298,6 +403,7 @@ extension ManualAdjustments {
 
 public enum ManualDevelopmentError: Error, Sendable, LocalizedError {
     case invalidControl(ManualAdjustments.Control, Float)
+    case invalidBalance(PrintBalance.Control, Float)
     case invalidPresence(Presence.Control, Float)
     case invalidLens(String)
     case invalidReference(Float)
@@ -306,6 +412,8 @@ public enum ManualDevelopmentError: Error, Sendable, LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .invalidControl(let control, let value):
+            return "\(control.title) value \(value) is outside its supported range."
+        case .invalidBalance(let control, let value):
             return "\(control.title) value \(value) is outside its supported range."
         case .invalidPresence(let control, let value):
             return "\(control.title) value \(value) is outside its supported range."

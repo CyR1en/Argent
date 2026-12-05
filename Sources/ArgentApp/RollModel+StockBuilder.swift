@@ -97,6 +97,9 @@ extension RollModel {
         var render = settings(for: frame, stock: stockIndex(for: frame))
         // Keep rating and fixed filtration; each frame supplies its own automatic print aim.
         render.labBalance = controls(for: frame).settings(for: stock).labBalance
+        if stock.monochrome == nil, !render.manual.adjustments.balance.isNeutral {
+            render.labBalance += render.manual.adjustments.balance.paperStops
+        }
         var spec = try CustomStockSpec(baking: stock, settings: render)
         if let canisterColor { spec.canisterColor = canisterColor }
         return .init(name: name ?? "\(stock.displayName) Custom", spec: spec, frame: frame)

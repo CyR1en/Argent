@@ -51,11 +51,24 @@ private func makeStock(id: String, displayName: String = "Test") -> Stock {
         #expect(AutoBalance.axes(between).redBlue > 0)
         #expect(AutoBalance.axes(between).redBlue < AutoBalance.axes(atKnee).redBlue)
 
-        let atThreshold = AutoBalance.cast(redBlue: threshold, greenMagenta: 0.20)
+        let locusAtThreshold = GrayGamut.locusGreenMagenta(redBlue: threshold)
+        let atThreshold = AutoBalance.cast(redBlue: threshold, greenMagenta: locusAtThreshold + 0.20)
         let fix = AutoBalance.axes(NeutralAuto.whiteBalanceCorrection(for: atThreshold))
         #expect(fix.redBlue == 0)
         #expect(abs(fix.greenMagenta - 0.60 * (0.20 - 0.06)) < 1e-4)
         #expect(NeutralAuto.whiteBalanceCorrection(for: .zero) == .zero)
+    }
+
+    @Test func indoorTungstenIsBalancedWhileSunsetsKeepWarmth() {
+        let bulb = AutoBalance.cast(redBlue: 1.97, greenMagenta: 0.344)
+        // Without indoor signal, strong warm light keeps its red-blue balance and does not strip Planckian green.
+        let sunsetFix = AutoBalance.axes(NeutralAuto.whiteBalanceCorrection(for: bulb, indoor: 0))
+        #expect(sunsetFix.redBlue == 0 && abs(sunsetFix.greenMagenta) < 1e-5)
+        // With indoor signal, warm tungsten is cleaned strongly with proportional Planckian green removal.
+        let indoorFix = AutoBalance.axes(NeutralAuto.whiteBalanceCorrection(for: bulb, indoor: 1))
+        let expectedRB = min(NeutralAuto.indoorWarmShare * (1.97 - NeutralAuto.redBlueDeadband), NeutralAuto.indoorWarmLimit)
+        #expect(abs(indoorFix.redBlue - expectedRB) < 1e-4)
+        #expect(abs(indoorFix.greenMagenta - (expectedRB / 1.97) * 0.344) < 1e-4)
     }
 
     @Test func legacyWhiteBalanceKeepsItsRecordedDeadbandsSharesAndLimits() {
