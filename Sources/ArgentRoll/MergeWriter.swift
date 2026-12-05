@@ -79,13 +79,20 @@ public enum MergeWriter {
         // Every check before anything is written.
         guard FileManager.default.isWritableFile(atPath: folder.path) else { throw Failure.folderNotWritable(folder.path) }
         let previous: Data?
+        let previousVerified: SourceDigests.Verified?
+        let carriedArrival: String?
         if let editing = plan.editing {
             guard let data = try? Data(contentsOf: url), let read = try? MergeDocument.decode(data),
                   read == editing.merge?.document else { throw Failure.documentChanged(editing.name) }
             previous = data
+            let verified = try? digests.digest(of: url)
+            previousVerified = verified
+            carriedArrival = verified.flatMap { FrameFiles.arrival(of: url, sha256: $0.sha256) }
         } else {
             if let clash = existingNameClash(for: url, in: folder) { throw Failure.exists(clash) }
             previous = nil
+            previousVerified = nil
+            carriedArrival = FrameFiles.arrival(of: plan.frame.baseURL, sha256: plan.document.baseMember.sha256)
         }
         for (recorded, member) in zip(plan.document.members, plan.members) {
             guard let stamp = SourceStamp.of(member.url), recorded.isUnchanged(member.url, info: member.info, stamp: stamp, digests: digests),
@@ -112,14 +119,18 @@ public enum MergeWriter {
         let baseFlagged = flags.flatMap { flagEntry(of: plan.members.first { $0.url == frame.baseURL }, in: $0) } != nil
         let flagged = plan.editing != nil ? flags.flatMap { flagEntry(of: plan.editing, in: $0) } != nil : baseFlagged
 
-        // The document, then the recipe; each taken back if the next cannot be written.
+        // The document, its arrival identity (if moved from another roll), then the recipe; each taken back if the next fails.
         do {
             try data.write(to: url, options: .atomic)
         } catch {
             throw Failure.recipe(frame: name, reason: error.localizedDescription)
         }
+        var undoArrival: (() -> Void)?
         var saved: Recipe?
         do {
+            if let carriedArrival {
+                undoArrival = try FrameFiles.recordArrival(identifier: carriedArrival, sha256: sha256, for: url)
+            }
             if let prepared {
                 // Only authorize replacing a previous sidecar when Edit Merge actually cleared an active edit from a
                 // verified recipe for the edited document; mismatched sidecars keep RecipeWriter's sourceChanged guard.
@@ -128,8 +139,12 @@ public enum MergeWriter {
                                                       replacing: released, minimumRevision: prepared.priorRevision)
             }
         } catch {
+            undoArrival?()
             if let previous { try? previous.write(to: url, options: .atomic) } else { try? FileManager.default.removeItem(at: url) }
             throw Failure.recipe(frame: name, reason: error.localizedDescription)
+        }
+        if plan.editing != nil, carriedArrival != nil, let previousVerified, previousVerified.sha256 != sha256 {
+            try? FrameFiles.removeArrival(beside: url, verified: previousVerified)
         }
         if let flags, flagged, plan.editing == nil { addFlag(frame, documentSize: data.count, to: flags) }
         return Written(frame: frame, recipe: saved, isFlagged: flagged)

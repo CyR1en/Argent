@@ -948,4 +948,76 @@ enum Brackets {
             #expect(writtenBack.recipe?.editRevision == 7)
         }
     }
+
+    /// Moving a higher-revision merge into a destination roll with a different saved look and editing its membership
+    /// carries the arrival identity to the new document digest so reopening the destination keeps its own saved look.
+    @Test func editMergeOfMovedFramePreservesArrivalIdentityAndDestinationRollLook() async throws {
+        let sourceRoll = try MergeRollFixture()
+        defer { sourceRoll.remove() }
+        let destRoot = FileManager.default.temporaryDirectory.appendingPathComponent("argent-moved-merge-dest-\(UUID().uuidString)")
+        let destRoll = destRoot.appendingPathComponent("Destination", isDirectory: true)
+        let library = destRoot.appendingPathComponent("Library", isDirectory: true)
+        try FileManager.default.createDirectory(at: destRoll, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: destRoot) }
+
+        let digests = SourceDigests(settle: 0)
+        let writer = RecipeWriter(digests: digests)
+        let portra = Stock(id: "portra", displayName: "Portra", status: "synthetic", boxSpeed: 400, densityRange: 2.5,
+                           exposurePerUnit: SIMD3(0.8, 0.85, 0.8), negative: LUT3D.identity(size: 5), print: LUT3D.identity(size: 5))
+        let gold = Stock(id: "gold", displayName: "Gold", status: "synthetic", boxSpeed: 200, densityRange: 2.5,
+                         exposurePerUnit: SIMD3(0.8, 0.85, 0.8), negative: LUT3D.identity(size: 5), print: LUT3D.identity(size: 5))
+
+        // Destination roll already has a local frame with Portra saved at revision 1.
+        let destRaw = destRoll.appendingPathComponent("DSC09001.ARW")
+        try Data(contentsOf: try sourceRoll.raw(9)).write(to: destRaw)
+        let destFrame = try #require(await RollScanner.scan(destRoll, digests: digests).frames.first)
+        let destSHA = try digests.digest(of: destRaw).sha256
+        var destRecipe = Recipe(frame: destFrame, byteCount: RecipeStore.byteCount(of: destRaw), stock: portra,
+                                stockDigest: portra.digest, roll: RollControls(), own: FrameControls())
+        destRecipe.raw.sha256 = destSHA
+        destRecipe.editRevision = 1
+        _ = try await writer.commit(recipe: destRecipe, for: destFrame, library: library)
+
+        // Source roll has a merged frame using Gold with a higher editRevision (5).
+        let rawURLs = [try sourceRoll.raw(1), try sourceRoll.raw(2), try sourceRoll.raw(3)]
+        let (sourceDocURL, _) = try sourceRoll.document(rawURLs, base: 1)
+        let sourceMerged = try #require(await RollScanner.scan(sourceRoll.folder, digests: digests).frames.first)
+        let sourceSHA = try digests.digest(of: sourceDocURL).sha256
+        let aim = PrintAim(level: 0.1)
+        let baseline = AutomaticBaseline(sourceSHA256: sourceSHA, stockID: gold.id, stockDigest: gold.digest,
+                                         controls: RollControls(), aim: aim, analysisVersion: ExposureAnalysis.currentVersion,
+                                         baseRender: Recipe.Render(settings: RollControls().settings(for: gold, aim: aim), grain: .off),
+                                         origin: .auto)
+        var sourceRecipe = try Recipe.make(frame: sourceMerged, byteCount: RecipeStore.byteCount(of: sourceDocURL), stock: gold,
+                                           stockDigest: gold.digest, roll: RollControls(), own: FrameControls(),
+                                           manual: ManualEdit(adjustments: try ManualAdjustments(exposureEV: 0.5), baseline: baseline),
+                                           sourceSHA256: sourceSHA)
+        sourceRecipe.raw.sha256 = sourceSHA
+        sourceRecipe.editRevision = 5
+        _ = try await writer.commit(recipe: sourceRecipe, for: sourceMerged, library: library)
+
+        // Move the merged frame into the destination roll.
+        let moveOutcomes = FrameFiles.move([sourceDocURL], into: destRoll)
+        #expect(moveOutcomes.first?.isMoved == true)
+
+        // Open destination, edit the moved merge's membership (unticking member 2).
+        let beforeEdit = await RollScanner.scan(destRoll, digests: digests)
+        let movedMerged = try #require(beforeEdit.frames.first { $0.isMerged })
+        let movedDoc = try #require(movedMerged.merge?.document)
+        let movedMembers = try Brackets.frames(movedMerged.rawURLs)
+        var editPlan = try editMergePlan(editing: movedMerged, members: movedMembers, oldDocument: movedDoc, newBase: 1,
+                                         exposureStops: [-2, 0, 2], digests: digests)
+        editPlan.document.members[2].isIncluded = false
+        let written = try await MergeWriter.write(editPlan, stock: gold, library: library, recipeWriter: writer, digests: digests)
+        let savedRecipe = try #require(written.recipe)
+        #expect(savedRecipe.editRevision == 6)
+
+        // Reopen destination: the edited moved merge is still recognized as incoming, so destination keeps Portra (not Gold).
+        let reopened = await RollScanner.scan(destRoll, digests: digests)
+        let reopenedMerged = try #require(reopened.frames.first { $0.isMerged })
+        #expect(FrameFiles.isIncoming(savedRecipe, for: reopenedMerged))
+        let checked = RecipeStore.checked(for: reopened.frames, library: library, digests: digests, check: .readingWhole)
+        let restored = RestoredRoll(frames: reopened.frames, checked: checked)
+        #expect(restored.stockID == portra.id)
+    }
 }

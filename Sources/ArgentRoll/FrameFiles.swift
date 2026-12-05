@@ -347,7 +347,13 @@ public enum FrameFiles {
         return { try? writeArrivals(previous, to: file) }
     }
 
-    private static func removeArrival(beside raw: URL, verified: SourceDigests.Verified) throws {
+    /// Records `identifier` for `file` at its current inode under digest `sha256`, returning an undo closure that restores
+    /// the arrival file as it was before. Used when rewriting a merge document so a moved frame keeps its arrival identity.
+    static func recordArrival(identifier: String, sha256: String, for file: URL) throws -> () -> Void {
+        try prepareArrival((identifier, sha256), from: file, to: file)
+    }
+
+    static func removeArrival(beside raw: URL, verified: SourceDigests.Verified) throws {
         let file = arrivalFile(beside: raw, sha256: verified.sha256)
         let entries = try arrivals(at: file)
         guard let departing = matchingArrival(in: entries, inode: verified.source.inode, volume: SourceDigests.volumeName(of: raw.deletingLastPathComponent()),
