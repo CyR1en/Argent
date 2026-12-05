@@ -12,6 +12,13 @@ struct MergeDialogLayer: View {
     @Environment(RollModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    /// The picture heights `ViewThatFits` tries in turn before scrolling: full width (3:2) for landscape, capped at 380 pt
+    /// for portrait so a 2:3 frame does not ask for 708 pt and collapse straight to the minimum.
+    static func pictureHeights(portrait: Bool) -> [CGFloat?] {
+        portrait ? [380, 300, 220] : [nil, 260, 200]
+    }
+    static let minimumPictureHeight: CGFloat = 160
+
     var body: some View {
         let dialog = model.mergeDialog
         ZStack {
@@ -44,13 +51,16 @@ private struct MergeCard: View {
     var body: some View {
         Group {
             if let index = dialog.openRow, dialog.rows.indices.contains(index) {
-                // The picture at the card's width, then 200 points tall, then 160 and the card scrolling: a short window keeps
-                // the members, the status line and Merge in sight before the picture. 200 and 160 are by hand, in a window
-                // too short for the whole card; 160 is about the tiles' height, below which the picture would be no larger.
+                let portrait = dialog.rows[index].frames.first.map { $0.info.isPortrait } ?? false
+                let heights = MergeDialogLayer.pictureHeights(portrait: portrait)
+                // The picture at the card's width (or 380 points tall for portrait), stepping down before scrolling at 160:
+                // a short window keeps the members, the status line and Merge in sight before the picture. 160 is about the
+                // tiles' height, below which the picture would be no larger.
                 ViewThatFits(in: .vertical) {
-                    MergeBracketCard(dialog: dialog, index: index, pictureHeight: nil)
-                    MergeBracketCard(dialog: dialog, index: index, pictureHeight: 200)
-                    ScrollView { MergeBracketCard(dialog: dialog, index: index, pictureHeight: 160) }
+                    MergeBracketCard(dialog: dialog, index: index, pictureHeight: heights[0])
+                    MergeBracketCard(dialog: dialog, index: index, pictureHeight: heights[1])
+                    MergeBracketCard(dialog: dialog, index: index, pictureHeight: heights[2])
+                    ScrollView { MergeBracketCard(dialog: dialog, index: index, pictureHeight: MergeDialogLayer.minimumPictureHeight) }
                         .scrollBounceBehavior(.basedOnSize)
                 }
             } else {
@@ -125,12 +135,19 @@ private struct MergeCard: View {
     }
 
     /// "DSC04101 to DSC04103 · 4 stops apart · Portra 400": the frames, how far apart those taken in are, and the stock the
-    /// base prints through, which the merged frame starts from.
+    /// base prints through (or the merged frame's own in Edit Merge), which the merged frame starts from.
     static func subtitle(_ row: MergeRow, model: RollModel) -> String {
         var parts = [range(row.frames), apart(includedStops(of: row))]
-        if let base = row.base ?? row.frames.first?.url,
-           let frame = row.frames.first(where: { $0.url == base }) ?? row.frames.first,
-           let stock = model.stock(for: model.roll?.frames.first { $0.url == frame.url } ?? frame) {
+        let target: Frame?
+        if let editing = model.mergeDialog?.editing {
+            target = model.roll?.frames.first { $0.url == editing.url } ?? editing
+        } else if let base = row.base ?? row.frames.first?.url,
+                  let frame = row.frames.first(where: { $0.url == base }) ?? row.frames.first {
+            target = model.roll?.frames.first { $0.url == frame.url } ?? frame
+        } else {
+            target = nil
+        }
+        if let target, let stock = model.stock(for: target) {
             parts.append(stock.displayName)
         }
         return parts.filter { !$0.isEmpty }.joined(separator: " · ")

@@ -175,6 +175,8 @@ struct MergeRow: Identifiable {
 
     let id = UUID()
     let kind: Kind
+    /// The roll's folder when the dialog opened, checked before writing.
+    let rollFolder: URL
     var rows: [MergeRow]
     /// The bracket Merge Brackets… shows as one, opened from its row; `nil` for the list. Always 0 for one bracket.
     var openRow: Int?
@@ -192,8 +194,9 @@ struct MergeRow: Identifiable {
     @ObservationIgnored var replans = 0
     @ObservationIgnored var replanTask: Task<Void, Never>?
 
-    init(kind: Kind, rows: [MergeRow], lane: MergeLane) {
+    init(kind: Kind, rollFolder: URL, rows: [MergeRow], lane: MergeLane) {
         self.kind = kind
+        self.rollFolder = rollFolder
         self.rows = rows
         self.lane = lane
         openRow = kind == .brackets ? nil : 0
@@ -260,7 +263,7 @@ extension RollModel {
             rows = [row]
         }
         let choices = films?.decoderChoices ?? DecoderChoices(), make = merging.makePlanner
-        let dialog = MergeDialog(kind: kind, rows: rows, lane: MergeLane { try make(choices) })
+        let dialog = MergeDialog(kind: kind, rollFolder: roll.folder, rows: rows, lane: MergeLane { try make(choices) })
         merging.dialog = dialog
         dialog.work = Task { [weak self] in await self?.planDialog(dialog) }
     }
@@ -344,20 +347,26 @@ extension RollModel {
         return error.localizedDescription
     }
 
-    /// The look the dialog prints a merge on `base` with: the base's stock and settings as the sheet has them.
+    /// The look the dialog prints a merge on `base` with: the base's stock and settings as the sheet has them, or for Edit
+    /// Merge, the merged frame's own.
     func mergeLook(base url: URL) -> MergeLook? {
-        guard let base = roll?.frames.first(where: { $0.url.lastPathComponent == url.lastPathComponent })
-                ?? mergeDialog?.rows.lazy.flatMap(\.frames).first(where: { $0.url.lastPathComponent == url.lastPathComponent }),
-              let films else { return nil }
-        let index = stockIndex(for: base)
+        let frame: Frame?
+        if let editing = mergeDialog?.editing {
+            frame = roll?.frames.first(where: { $0.url == editing.url }) ?? editing
+        } else {
+            frame = roll?.frames.first(where: { $0.url.lastPathComponent == url.lastPathComponent })
+                ?? mergeDialog?.rows.lazy.flatMap(\.frames).first(where: { $0.url.lastPathComponent == url.lastPathComponent })
+        }
+        guard let frame, let films else { return nil }
+        let index = stockIndex(for: frame)
         guard let stock = films.stocks[safe: index] else { return nil }
-        var settings = settings(for: base, stock: index)
+        var settings = settings(for: frame, stock: index)
         let manual = settings.manual
         if let without = try? ManualRenderSettings(adjustments: manual.adjustments.withoutRemovals, referenceStops: manual.referenceStops,
                                                    version: manual.version) {
             settings.manual = without
         }
-        let key = "\(url.lastPathComponent)|\(index)|\(settings.hashValue)|\(output.space.rawValue)"
+        let key = "\(frame.url.lastPathComponent)|\(index)|\(settings.hashValue)|\(output.space.rawValue)"
         return MergeLook(stock: stock, settings: settings, space: output.space, key: key)
     }
 
@@ -367,7 +376,7 @@ extension RollModel {
               let base = dialog.rows[index].frames.first(where: { $0.url == url }) ?? dialog.rows[index].frames.first,
               dialog.rows[index].picture == nil else { return }
         // The sheet's members are frames of the roll; Edit Merge's are not, and its merged frame's own film stands for them.
-        let shown = dialog.editing.flatMap { editing in roll?.frames.first { $0.url == editing.url } } ?? base
+        let shown = dialog.editing.map { editing in roll?.frames.first { $0.url == editing.url } ?? editing } ?? base
         let stock = stockIndex(for: shown), settings = settings(for: shown, stock: stock), space = output.space
         Task { [weak self] in
             let image = await films.film(shown, stock: stock, settings: settings, space: space, maxPixelSize: MergeDialog.pictureSide,

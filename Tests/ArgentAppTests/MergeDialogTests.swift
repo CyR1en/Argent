@@ -547,6 +547,48 @@ import Testing
         }
     }
 
+    @Test func editMergeUsesTheMergedFramesOwnStockAndAdjustments() async throws {
+        try await Auto.withRoll { fixture in
+            try Auto.writeToyStock("alternate", in: fixture.stocks)
+            let model = fixture.model(), gate = MeasurementGate()
+            let (merged, _) = try await MergeRollTests.openMerged(fixture, in: model, through: gate)
+            defer { Auto.close(model, gate) }
+            let frames = try #require(model.roll?.frames)
+            gate.openAll(frames)
+            _ = try #require(await model.settledDecision())
+            try #require(model.stockNames.count == 2)
+            let rollStock = model.stockIndex, ownStock = 1 - rollStock
+            let own = try #require(model.films?.stocks[ownStock])
+
+            model.setStock(ownStock, for: merged)
+            model.setRatedAt(.oneStopOver, for: merged)
+            model.setLabBalance(.warm, for: merged)
+            let baseline = AutomaticBaseline(sourceSHA256: try SourceDigests.read(merged.url).sha256, stockID: own.id,
+                                             stockDigest: model.stockDigests[ownStock], controls: model.controls(for: merged),
+                                             aim: model.printAim(for: merged), analysisVersion: ExposureAnalysis.currentVersion,
+                                             baseRender: Recipe.Render(settings: model.settings(for: merged, stock: ownStock),
+                                                                       grain: model.grain(for: merged)))
+            model.manualEdits[merged.url] = ManualEdit(adjustments: try ManualAdjustments(exposureEV: 0.75), baseline: baseline)
+            let expectedSettings = model.settings(for: merged, stock: ownStock)
+            try #require(expectedSettings.manual.adjustments.exposureEV == 0.75)
+
+            model.beginEditMerge(merged)
+            let dialog = try #require(model.mergeDialog)
+            let row = dialog.rows[0]
+            #expect(MergeWords.subtitle(row, model: model).hasSuffix(" · \(own.displayName)"))
+            let look = try #require(model.mergeLook(base: merged.baseURL))
+            #expect(look.stock.id == own.id)
+            #expect(look.settings.ratedAt == expectedSettings.ratedAt)
+            #expect(look.settings.labBalance == expectedSettings.labBalance)
+            #expect(look.settings.manual.adjustments.exposureEV == 0.75)
+
+            // Switching base to another member keeps the merged frame's own stock and settings.
+            let switched = try #require(model.mergeLook(base: merged.rawURLs[0]))
+            #expect(switched.stock.id == own.id && switched.settings == look.settings)
+            model.endMerge()
+        }
+    }
+
     // MARK: Words
 
     @Test func theDialogsWordsAndItsNotices() throws {
@@ -554,6 +596,12 @@ import Testing
         #expect(MergeWords.apart([0, 1]) == "1 stop apart")
         #expect(MergeWords.apart([0, 2.74]) == "2.7 stops apart")
         #expect(RollModel.stopsText(-1.98) == "\u{2212}2 EV" && RollModel.stopsText(0.04) == "0 EV")
+        // Portrait brackets cap the initial picture height with intermediate steps instead of collapsing to the minimum.
+        let landscape = MergeDialogLayer.pictureHeights(portrait: false)
+        let portrait = MergeDialogLayer.pictureHeights(portrait: true)
+        #expect(landscape.first == .some(nil))
+        #expect(portrait.compactMap { $0 } == [380, 300, 220])
+        #expect(portrait.compactMap { $0 }.allSatisfy { $0 > MergeDialogLayer.minimumPictureHeight })
         // Edit Merge's Done writes nothing for the same base and the same frames, whatever the exposures measured again.
         let member = { (name: String, stops: Double, included: Bool) in
             MergeDocument.Member(fileName: name, byteCount: 1, captureDate: nil, sha256: "0", exposureStops: stops, isIncluded: included)

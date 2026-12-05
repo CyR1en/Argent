@@ -54,8 +54,10 @@ struct MergeFacts: Equatable {
     /// Separate Frames are for it.
     var isMergedSelected = false
     var canEditMerge = false
+    var editMergeHelp: String?
     var canSeparate = false
-    var mergedHelp: String?
+    var separateHelp: String?
+    var mergedHelp: String? { separateHelp }
 }
 
 /// Frames about to arrive in the open roll (`RollModel.replaceFrames`), read away from the main actor as `open` reads a
@@ -253,11 +255,12 @@ extension RollModel {
 
     private func readDeclinedBrackets() {
         guard let folder = roll?.folder else { return }
-        let store = BracketOfferStore(library: recipeLibrary)
+        let store = BracketOfferStore(library: recipeLibrary), previous = merging.declinedRead
         merging.declinedRead = Task { [weak self] in
+            await previous?.value
             let declined = await Task.detached(priority: .utility) { store.declined(for: folder) }.value
             guard let self, roll?.folder == folder else { return }
-            merging.declined = declined
+            merging.declined = declined.union(merging.declined ?? [])
         }
     }
 
@@ -368,6 +371,7 @@ extension RollModel {
     /// The merge dialog is closed, whatever it came to: Cancel, Escape, a click beside it, or Merge, which has taken its
     /// plans. The planner stops where it is and lets its decodes go; nothing has been written.
     func endMerge() {
+        guard merging.dialog != nil || merging.session != nil else { return }
         merging.dialog?.close()
         merging.dialog = nil
         merging.session = nil
@@ -389,11 +393,13 @@ extension RollModel {
         facts.canMergeBrackets = facts.mergeBracketsHelp == nil
         if frames.count == 1, let frame = frames.first, frame.isMerged {
             facts.isMergedSelected = true
-            facts.canEditMerge = canEditMerge(frame)
-            facts.canSeparate = canSeparate(frame)
-            facts.mergedHelp = separateRefusal(frame)
+            facts.editMergeHelp = editMergeRefusal(frame)
+            facts.canEditMerge = facts.editMergeHelp == nil
+            facts.separateHelp = separateRefusal(frame)
+            facts.canSeparate = facts.separateHelp == nil
         } else {
-            facts.mergedHelp = "Select a merged frame"
+            facts.editMergeHelp = "Select a merged frame"
+            facts.separateHelp = "Select a merged frame"
         }
         return facts
     }
@@ -481,6 +487,7 @@ extension RollModel {
     var mergeConfirmRefusal: String? {
         guard let dialog = merging.dialog else { return "No merge is open" }
         if let block = mergeWorkBlock("merged") { return block }
+        guard roll?.folder == dialog.rollFolder else { return "Open a roll to work with its frames" }
         switch dialog.kind {
         case .brackets:
             if dialog.openRow != nil { return nil }
@@ -498,7 +505,7 @@ extension RollModel {
     /// back to the list. Edit Merge's Done makes the merged frame again, in place, keeping its recipe; with nothing changed
     /// it writes nothing.
     func confirmMerge() {
-        guard let dialog = merging.dialog, mergeConfirmRefusal == nil else { return }
+        guard let dialog = merging.dialog, mergeConfirmRefusal == nil, roll?.folder == dialog.rollFolder else { return }
         switch dialog.kind {
         case .frames:
             guard let plan = dialog.shownRow?.plan else { return }
@@ -558,7 +565,8 @@ extension RollModel {
     /// leaves the folder and the roll as they were; with several, those before and after it are still made. No RAW file is
     /// written, moved or renamed.
     private func performMerges(_ plans: [MergePlanner.Plan], several: Bool, editing: Frame? = nil) {
-        guard !plans.isEmpty, let folder = roll?.folder, mergeWorkBlock("merged") == nil else { return }
+        guard !plans.isEmpty, let folder = roll?.folder, mergeWorkBlock("merged") == nil,
+              plans.allSatisfy({ $0.documentURL.deletingLastPathComponent().canonicalPath == folder.canonicalPath }) else { return }
         let wasOpen = isFrameOpen
         if isFrameOpen { closeFrame() }
         let stop = MergeStop()
@@ -856,13 +864,20 @@ extension RollModel {
         let declined = (merging.declined ?? []).union(names)
         merging.declined = declined
         let store = BracketOfferStore(library: recipeLibrary), previous = merging.declinedRead
-        merging.declinedRead = Task.detached(priority: .utility) {
+        merging.declinedRead = Task { [weak self] in
             await previous?.value
-            do {
-                try store.save(declined, for: folder)
-            } catch {
-                Self.mergeLog.error("brackets' answer not kept: \(error.localizedDescription, privacy: .public)")
-            }
+            let combined: Set<[String]>? = await Task.detached(priority: .utility) {
+                let combined = store.declined(for: folder).union(declined)
+                do {
+                    try store.save(combined, for: folder)
+                    return combined
+                } catch {
+                    Self.mergeLog.error("brackets' answer not kept: \(error.localizedDescription, privacy: .public)")
+                    return nil
+                }
+            }.value
+            guard let self, let combined, roll?.folder == folder else { return }
+            merging.declined = combined.union(merging.declined ?? [])
         }
     }
 
