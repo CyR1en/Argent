@@ -105,18 +105,24 @@ public enum FrameFiles {
         let files = [raw] + companions(of: raw)
         let all = files + members.flatMap { [$0] + companions(of: $0) }
         let target = { (file: URL) in folder.appendingPathComponent(file.lastPathComponent) }
-        guard all.allSatisfy({ !manager.fileExists(atPath: target($0).path) }) else { return .nameTaken }
+        guard all.allSatisfy({ !manager.fileExists(atPath: target($0).path) }),
+              ([raw] + members).allSatisfy({ sameStemCounterpart(of: $0, in: folder) == nil })
+        else { return .nameTaken }
+        let ownsOwnCompanions = ownsCompanions(of: raw)
+        let memberOwnership = Dictionary(uniqueKeysWithValues: members.map { ($0, ownsCompanions(of: $0)) })
         do {
             try relocateRecorded(raw, to: target(raw), arrival: arrival)
         } catch {
             return .failed(error.localizedDescription)
         }
         var failures: [CompanionFailure] = []
-        for companion in files.dropFirst() where manager.fileExists(atPath: companion.path) {
-            do {
-                try relocate(companion, to: target(companion))
-            } catch {
-                failures.append(CompanionFailure(file: companion, message: companionMessage(error)))
+        if ownsOwnCompanions {
+            for companion in files.dropFirst() where manager.fileExists(atPath: companion.path) {
+                do {
+                    try relocate(companion, to: target(companion))
+                } catch {
+                    failures.append(CompanionFailure(file: companion, message: companionMessage(error)))
+                }
             }
         }
         for member in members {
@@ -127,6 +133,7 @@ public enum FrameFiles {
                 failures.append(CompanionFailure(file: member, message: companionMessage(error)))
                 continue
             }
+            guard memberOwnership[member] == true else { continue }
             for companion in companions(of: member) where manager.fileExists(atPath: companion.path) {
                 do {
                     try relocate(companion, to: target(companion))
@@ -160,6 +167,8 @@ public enum FrameFiles {
             } catch {
                 return .failed(error.localizedDescription)
             }
+            let ownsOwnCompanions = ownsCompanions(of: raw)
+            let memberOwnership = Dictionary(uniqueKeysWithValues: members.map { ($0, ownsCompanions(of: $0)) })
             let trashed: URL
             do {
                 trashed = try trashing(raw)
@@ -167,11 +176,13 @@ public enum FrameFiles {
                 return .failed(error.localizedDescription)
             }
             var failures: [CompanionFailure] = []
-            for companion in companions(of: raw) where manager.fileExists(atPath: companion.path) {
-                do {
-                    _ = try trashing(companion)
-                } catch {
-                    failures.append(CompanionFailure(file: companion, message: companionMessage(error)))
+            if ownsOwnCompanions {
+                for companion in companions(of: raw) where manager.fileExists(atPath: companion.path) {
+                    do {
+                        _ = try trashing(companion)
+                    } catch {
+                        failures.append(CompanionFailure(file: companion, message: companionMessage(error)))
+                    }
                 }
             }
             for member in members where manager.fileExists(atPath: member.path) {
@@ -182,6 +193,7 @@ public enum FrameFiles {
                     failures.append(CompanionFailure(file: member, message: companionMessage(error)))
                     continue
                 }
+                guard memberOwnership[member] == true else { continue }
                 for companion in companions(of: member) where manager.fileExists(atPath: companion.path) {
                     do {
                         _ = try trashing(companion)
@@ -201,6 +213,7 @@ public enum FrameFiles {
     public static func separate(_ document: URL, trashing: (URL) throws -> URL = systemTrash) -> Outcome {
         guard MergeDocument.isDocument(document) else { return .failed("\(document.lastPathComponent) is not a merged frame") }
         guard FileManager.default.fileExists(atPath: document.path) else { return .failed("The file is no longer there") }
+        let ownsOwnCompanions = ownsCompanions(of: document)
         let trashed: URL
         do {
             trashed = try trashing(document)
@@ -208,14 +221,41 @@ public enum FrameFiles {
             return .failed(error.localizedDescription)
         }
         var failures: [CompanionFailure] = []
-        for companion in companions(of: document) where FileManager.default.fileExists(atPath: companion.path) {
-            do {
-                _ = try trashing(companion)
-            } catch {
-                failures.append(CompanionFailure(file: companion, message: companionMessage(error)))
+        if ownsOwnCompanions {
+            for companion in companions(of: document) where FileManager.default.fileExists(atPath: companion.path) {
+                do {
+                    _ = try trashing(companion)
+                } catch {
+                    failures.append(CompanionFailure(file: companion, message: companionMessage(error)))
+                }
             }
         }
         return failures.isEmpty ? .moved(trashed) : .partiallyMoved(trashed, failures: failures)
+    }
+
+    /// A file in `folder` that shares `file`'s stem with the counterpart source extension (`.arw` for a merge document,
+    /// `.argentmerge` for a raw), which would otherwise resolve to the same sidecar paths.
+    static func sameStemCounterpart(of file: URL, in folder: URL) -> URL? {
+        let stem = file.deletingPathExtension().lastPathComponent.lowercased()
+        let counterpartExtension = MergeDocument.isDocument(file) ? "arw" : MergeDocument.fileExtension
+        let entries = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+        guard let name = entries.first(where: {
+            let entry = URL(fileURLWithPath: $0)
+            return entry.pathExtension.lowercased() == counterpartExtension
+                && entry.deletingPathExtension().lastPathComponent.lowercased() == stem
+        }) else { return nil }
+        return folder.appendingPathComponent(name)
+    }
+
+    /// Whether `file` exclusively owns the `.argent`/`.argentmasks`/`.argentpatches` paths beside it. When no same-stem
+    /// counterpart source exists in the same folder, ownership is uncontested; when one does, only a readable `.argent`
+    /// sidecar whose `raw.fileName` names `file` establishes ownership, so separating, moving or trashing one never
+    /// touches the other's sidecars.
+    static func ownsCompanions(of file: URL) -> Bool {
+        guard sameStemCounterpart(of: file, in: file.deletingLastPathComponent()) != nil else { return true }
+        let sidecar = RecipeStore.besideRaw(file)
+        guard let data = try? Data(contentsOf: sidecar), let recipe = try? Recipe.decodeStrict(data) else { return false }
+        return recipe.raw.fileName.lowercased() == file.lastPathComponent.lowercased()
     }
 
     private static func companionMessage(_ error: any Error) -> String {

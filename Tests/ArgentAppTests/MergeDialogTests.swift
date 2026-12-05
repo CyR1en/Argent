@@ -1,6 +1,7 @@
 import ArgentCore
 import CoreGraphics
 import Foundation
+import Metal
 import Testing
 @testable import ArgentApp
 @testable import ArgentRoll
@@ -586,6 +587,80 @@ import Testing
             let switched = try #require(model.mergeLook(base: merged.rawURLs[0]))
             #expect(switched.stock.id == own.id && switched.settings == look.settings)
             model.endMerge()
+        }
+    }
+
+    /// Merging refuses a plan whose replaced frame has unsaved adjustments held back by a missing mask seed or removal
+    /// patch (`maskSeedUnsaved`), keeping the roll's frames and unsaved session edits intact.
+    @Test func mergingRefusesFramesWithUnsavedMissingAssetAdjustments() async throws {
+        try await Auto.withRoll { fixture in
+            try MergeRollTests.writeBrackets(fixture)
+            let model = fixture.model(), gate = MeasurementGate()
+            try await Auto.open(fixture, in: model, through: gate)
+            defer { Auto.close(model, gate) }
+            await model.merging.declinedRead?.value
+            let frames = try #require(model.roll?.frames)
+            let bracket = Array(frames.prefix(3))
+            let device = try #require(MTLCreateSystemDefaultDevice())
+            let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: 4, height: 4, mipmapped: false)
+            desc.usage = [.shaderRead]
+            let preview = LinearFrame(image: PooledTexture(unpooled: try #require(device.makeTexture(descriptor: desc))),
+                                      decoderVersion: "test", scale: 1)
+            let digests = SourceDigests(settle: 0)
+            let verified = Dictionary(uniqueKeysWithValues: try bracket.map { ($0.url, try digests.digest(of: $0.url)) })
+            let docMembers = bracket.enumerated().map { idx, frame in
+                MergeDocument.Member(fileName: frame.url.lastPathComponent, byteCount: Int64(verified[frame.url]!.source.size),
+                                     captureDate: frame.info.captureDate, sha256: verified[frame.url]!.sha256,
+                                     exposureStops: Double(idx - 1) * 2)
+            }
+            let doc = MergeDocument(law: BracketMerge.lawVersion, registration: BracketRegistration.version, base: 1, members: docMembers)
+            let docURL = MergeDocument.url(firstMember: bracket[0].url)
+            let merged = Frame(id: 0, url: docURL, info: bracket[1].info,
+                               merge: Frame.Merge(document: doc, members: bracket.map { .init(url: $0.url, info: $0.info) }))
+            let session = MergePlanner.Session(members: bracket, verified: verified,
+                                               decodes: Dictionary(uniqueKeysWithValues: bracket.map { ($0.url, preview) }),
+                                               exposures: Dictionary(uniqueKeysWithValues: bracket.enumerated().map { ($0.element.url, Double($0.offset - 1) * 2) }),
+                                               fitBase: bracket[1].url, fits: [:], failures: [:], id: doc.id, editing: nil)
+            let plan = MergePlanner.Plan(document: doc, documentURL: docURL, members: bracket, frame: merged, status: .linedUp,
+                                         leftOut: [], preview: preview, moved: nil, movedRegions: 0, ceilingStops: 4, editing: nil,
+                                         session: session)
+
+            // Mark a bracket member with an unsaved edit referencing a missing mask seed.
+            let missing = bracket[0]
+            let stock = try #require(model.currentStock)
+            let baseline = AutomaticBaseline(sourceSHA256: verified[missing.url]!.sha256, stockID: stock.id,
+                                             stockDigest: model.stockDigests[model.stockIndex], controls: model.controls(for: missing),
+                                             aim: PrintAim(), analysisVersion: ExposureAnalysis.currentVersion,
+                                             baseRender: Recipe.Render(settings: model.settings(for: missing, stock: model.stockIndex), grain: .off))
+            let missingRaster = try RasterRef(id: RasterID(hex: String(repeating: "ab", count: 32))!, width: 32, height: 32)
+            let maskFrame = try MaskFrame(orientation: 1, width: 32, height: 32, decoder: .raw9, lensCorrection: false)
+            let mask = Mask(components: [MaskComponent(shape: .smart(SmartSelection(kind: .sky, raster: missingRaster, frame: maskFrame)))],
+                            adjustments: try ManualAdjustments(exposureEV: 0.5))
+            let unsaved = ManualEdit(adjustments: try ManualAdjustments(exposureEV: 0.75, masks: try MaskSet(masks: [mask])),
+                                     baseline: baseline)
+            model.manualLoaded.insert(missing.url)
+            model.manualEdits[missing.url] = unsaved
+            model.maskSeedUnsaved.insert(missing.url)
+
+            let wrote = MergeStop()
+            model.merging.write = { _, _ in wrote.stop(); throw WriteFailed() }
+            model.beginMerge(bracket)
+            let dialog = try #require(model.mergeDialog)
+            dialog.work?.cancel()
+            dialog.rows[0].plan = plan
+            dialog.rows[0].phase = .planned
+            dialog.rows[0].refusal = nil
+
+            model.confirmMerge()
+            await model.frameMoveTask?.value
+
+            #expect(!wrote.isStopped)
+            #expect(!FileManager.default.fileExists(atPath: docURL.path))
+            #expect(model.clipboardNotice?.kind == .failed)
+            #expect(model.clipboardNotice?.text.contains("missing mask seed or removal patch") == true)
+            #expect(model.roll?.frames.map(\.name).prefix(3) == ["DSC01", "DSC02", "DSC03"])
+            #expect(model.manualEdits[missing.url] == unsaved)
+            #expect(model.maskSeedUnsaved.contains(missing.url))
         }
     }
 

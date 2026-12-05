@@ -608,6 +608,16 @@ extension RollModel {
                 if several, index > 0 {
                     showMergeNotice(ClipboardNotice(kind: .working, text: "Merging brackets… \(index + 1) of \(plans.count)"), stopsMerge: true)
                 }
+                // A missing mask seed or removal patch holds back a frame's save without making flushManualSaves throw.
+                // Refuse any plan that would replace such a frame so its unsaved session edits are never discarded.
+                let replaced = editing.map { [$0.url] } ?? plan.members.map(\.url)
+                if let blocked = replaced.first(where: { maskSeedUnsaved.contains($0) }) {
+                    let blockedName = blocked.deletingPathExtension().lastPathComponent
+                    let why = "a missing mask seed or removal patch prevents saving \(blockedName)’s adjustments"
+                    Self.mergeLog.error("\(plan.frame.name, privacy: .public) not merged: \(why, privacy: .public)")
+                    failures.append((plan.frame.name, why))
+                    continue
+                }
                 // The base's flag goes to a new merged frame (docs/bracket-merge-plan.md, 3.2); Edit Merge keeps the frame's.
                 let flagged = editing.map(isFlagged)
                     ?? roll?.frames.first { $0.url.lastPathComponent == plan.frame.baseURL.lastPathComponent }.map(isFlagged) ?? false

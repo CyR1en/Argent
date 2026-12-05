@@ -504,6 +504,44 @@ struct MergeRollFixture {
         #expect(FileManager.default.fileExists(atPath: members[0].path))
     }
 
+    /// A merge document and a RAW sharing the same stem never share sidecars: `move` refuses a destination holding a
+    /// same-stem counterpart, and `separate` / `trash` leave sidecars owned by the RAW untouched.
+    @Test func sameStemRawSidecarsAreNeverClobberedOrTrashed() throws {
+        let roll = try MergeRollFixture()
+        defer { roll.remove() }
+        let members = [try roll.raw(1), try roll.raw(2)]
+        let (docURL, _) = try roll.document(members, base: 1)
+
+        // Relocation: destination holding an unedited same-stem RAW refuses the merge document, and vice versa.
+        let tokyo = roll.root.appendingPathComponent("Tokyo", isDirectory: true)
+        try FileManager.default.createDirectory(at: tokyo, withIntermediateDirectories: true)
+        let sameStemRawInDest = tokyo.appendingPathComponent("DSC04101-merged.ARW")
+        try Data(contentsOf: members[0]).write(to: sameStemRawInDest)
+        #expect(FrameFiles.move([docURL], into: tokyo) == [.nameTaken])
+        #expect(FileManager.default.fileExists(atPath: docURL.path))
+
+        // Separating a merge document placed beside an adjusted same-stem RAW trashes only the document, not the RAW's sidecars.
+        let sameStemRaw = roll.folder.appendingPathComponent("DSC04101-merged.ARW")
+        try Data(contentsOf: members[0]).write(to: sameStemRaw)
+        let stock = Stock(id: "toy", displayName: "Toy", status: "synthetic", boxSpeed: 400, densityRange: 2.5,
+                          exposurePerUnit: SIMD3(0.8, 0.85, 0.8), negative: LUT3D.identity(size: 5), print: LUT3D.identity(size: 5))
+        let rawFrame = Frame(id: 0, url: sameStemRaw, info: ARWFrameInfo())
+        let rawRecipe = Recipe(frame: rawFrame, byteCount: RecipeStore.byteCount(of: sameStemRaw), stock: stock,
+                               stockDigest: stock.digest, roll: RollControls(), own: FrameControls())
+        try rawRecipe.encoded().write(to: RecipeStore.besideRaw(sameStemRaw))
+        try Data("masks-for-raw".utf8).write(to: RecipeStore.masksBesideRaw(sameStemRaw))
+        try Data("patches-for-raw".utf8).write(to: RecipeStore.patchesBesideRaw(sameStemRaw))
+
+        let outcome = FrameFiles.separate(docURL, trashing: roll.trashing)
+        #expect(outcome == .moved(roll.trash.appendingPathComponent(docURL.lastPathComponent)))
+        #expect(!FileManager.default.fileExists(atPath: docURL.path))
+        #expect(FileManager.default.fileExists(atPath: sameStemRaw.path))
+        #expect(try Data(contentsOf: RecipeStore.besideRaw(sameStemRaw)) == rawRecipe.encoded())
+        #expect(try String(contentsOf: RecipeStore.masksBesideRaw(sameStemRaw), encoding: .utf8) == "masks-for-raw")
+        #expect(try String(contentsOf: RecipeStore.patchesBesideRaw(sameStemRaw), encoding: .utf8) == "patches-for-raw")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: roll.trash.path) == [docURL.lastPathComponent])
+    }
+
     /// Scanning reads the raws' headers and the documents and writes nothing: no raw is written, moved or renamed.
     @Test func scanningAMergeLeavesItsRawsAsTheyAre() async throws {
         let roll = try MergeRollFixture()

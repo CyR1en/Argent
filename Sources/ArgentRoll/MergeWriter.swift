@@ -84,7 +84,7 @@ public enum MergeWriter {
                   read == editing.merge?.document else { throw Failure.documentChanged(editing.name) }
             previous = data
         } else {
-            guard !FileManager.default.fileExists(atPath: url.path) else { throw Failure.exists(url.lastPathComponent) }
+            if let clash = existingNameClash(for: url, in: folder) { throw Failure.exists(clash) }
             previous = nil
         }
         for (recorded, member) in zip(plan.document.members, plan.members) {
@@ -106,6 +106,7 @@ public enum MergeWriter {
         if let recipe {
             let sources = plan.editing.map { [$0.url, plan.frame.baseURL] } ?? [plan.frame.baseURL]
             try importSeeds(recipe, from: sources, library: library, frame: name)
+            try importPatches(recipe, from: sources, library: library, frame: name)
         }
         let baseFlagged = flags.flatMap { flagEntry(of: plan.members.first { $0.url == frame.baseURL }, in: $0) } != nil
         let flagged = plan.editing != nil ? flags.flatMap { flagEntry(of: plan.editing, in: $0) } != nil : baseFlagged
@@ -118,7 +119,12 @@ public enum MergeWriter {
         }
         var saved: Recipe?
         do {
-            if let recipe { saved = try await recipeWriter.commit(recipe: recipe, for: frame, library: library) }
+            if let recipe {
+                // When Edit Merge clears manual adjustments (e.g. Base changed on a removal-only merge), authorize
+                // replacing the previous document's sidecar rather than tripping RecipeWriter's sourceChanged guard.
+                let released = plan.editing != nil && recipe.manual == nil ? sha256 : nil
+                saved = try await recipeWriter.commit(recipe: recipe, for: frame, library: library, replacing: released)
+            }
         } catch {
             if let previous { try? previous.write(to: url, options: .atomic) } else { try? FileManager.default.removeItem(at: url) }
             throw Failure.recipe(frame: name, reason: error.localizedDescription)
@@ -155,12 +161,15 @@ public enum MergeWriter {
         if plan.editing == nil {
             // A new frame: its own edit history from here, and none of the base's held edit, which waits for the base's raw.
             recipe.heldManual = nil
-            recipe.editRevision = nil
             recipe.editLineage = nil
-            recipe.editDate = nil
         }
+        // Let RecipeWriter advance the revision on commit rather than reusing the previous document's revision.
+        recipe.editRevision = nil
+        recipe.editDate = nil
+        // New merges inherit no removals from a single RAW (plan 3.2); Edit Merge keeps its own removals while Base stays the same.
+        let keepsRemovals = plan.editing != nil && !baseChanged(plan)
         if var manual = recipe.manual {
-            manual.adjustments = manual.adjustments.withoutRemovals
+            if !keepsRemovals { manual.adjustments = manual.adjustments.withoutRemovals }
             if manual.isEmpty {
                 recipe.manual = nil
                 recipe.render.manual = nil
@@ -209,7 +218,8 @@ public enum MergeWriter {
             }
         } else if let manual = recipe.render.manual {
             // A render without an edit holds no removal; this keeps it so.
-            recipe.render.manual = try ManualRenderSettings(adjustments: manual.adjustments.withoutRemovals,
+            let adjustments = keepsRemovals ? manual.adjustments : manual.adjustments.withoutRemovals
+            recipe.render.manual = try ManualRenderSettings(adjustments: adjustments,
                                                             referenceStops: manual.referenceStops, version: manual.version)
         }
         recipe.render.grainSeed = recipe.render.grainSeed.map { _ in frame.grainSeed }
@@ -217,11 +227,28 @@ public enum MergeWriter {
         return recipe
     }
 
+    /// Any existing file in `folder` that would collide with a new merge document at `url` or share its sidecars:
+    /// the document itself, a same-stem RAW file (in any case), or any of its companion sidecars.
+    private static func existingNameClash(for url: URL, in folder: URL) -> String? {
+        if FileManager.default.fileExists(atPath: url.path) { return url.lastPathComponent }
+        if let counterpart = FrameFiles.sameStemCounterpart(of: url, in: folder) { return counterpart.lastPathComponent }
+        let entries = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+        let byLower = Dictionary(entries.map { ($0.lowercased(), $0) }, uniquingKeysWith: { a, _ in a })
+        for file in [url] + FrameFiles.companions(of: url) {
+            if let existing = byLower[file.lastPathComponent.lowercased()] { return existing }
+        }
+        return nil
+    }
+
+    private static func baseChanged(_ plan: MergePlanner.Plan) -> Bool {
+        guard let old = plan.editing?.merge?.document else { return false }
+        return old.baseMember.fileName.lowercased() != plan.document.baseMember.fileName.lowercased()
+    }
+
     private static func baseExposureShift(_ plan: MergePlanner.Plan) -> Float? {
-        guard let old = plan.editing?.merge?.document else { return nil }
+        guard let old = plan.editing?.merge?.document, baseChanged(plan) else { return nil }
         let oldBase = old.baseMember.fileName.lowercased()
-        guard oldBase != plan.document.baseMember.fileName.lowercased(),
-              let member = plan.document.members.first(where: { $0.fileName.lowercased() == oldBase }),
+        guard let member = plan.document.members.first(where: { $0.fileName.lowercased() == oldBase }),
               member.exposureStops.isFinite, member.exposureStops != 0 else { return nil }
         return Float(member.exposureStops)
     }
@@ -239,6 +266,21 @@ public enum MergeWriter {
         }
         if let lost = missing.first {
             throw Failure.recipe(frame: frame, reason: RecipeWriter.Failure.missingRaster(lost.id).localizedDescription)
+        }
+    }
+
+    /// The removal patches the merged frame reads, into the library from the source packs where the library lacks them.
+    private static func importPatches(_ recipe: Recipe, from sources: [URL], library: URL, frame: String) throws {
+        let refs = RecipeWriter.patchRefs(of: recipe)
+        guard !refs.isEmpty else { return }
+        let store = PatchStore(library: library)
+        var missing = store.missing(refs)
+        for source in sources where !missing.isEmpty {
+            _ = try? store.importPack(from: RecipeStore.patchesBesideRaw(source), wanted: Set(missing.map(\.id)))
+            missing = store.missing(missing)
+        }
+        if let lost = missing.first {
+            throw Failure.recipe(frame: frame, reason: RecipeWriter.Failure.missingPatch(lost.id).localizedDescription)
         }
     }
 
