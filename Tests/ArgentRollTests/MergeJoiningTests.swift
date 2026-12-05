@@ -621,20 +621,29 @@ enum Brackets {
 
             let plan = try editMergePlan(editing: editing, members: memberFrames, oldDocument: oldDoc, newBase: 0,
                                          exposureStops: [0, 2, 4], digests: digests)
-            let written = try await MergeWriter.write(plan, library: library, recipeWriter: RecipeWriter(digests: digests),
-                                                      digests: digests)
+            let written = try await MergeWriter.write(plan, stock: stock, library: library,
+                                                      recipeWriter: RecipeWriter(digests: digests), digests: digests)
             let saved = try #require(written.recipe)
             try saved.validate()
             let updated = try #require(saved.manual)
             let expectedLevel: Float = oldLevel - 2.0
+            let expectedAim = PrintAim(level: expectedLevel, cast: .zero, burn: 0.2, dodge: 0.1)
+            let expectedSettings = RollControls().settings(for: stock, digest: stock.digest, aim: expectedAim)
+            let expectedLab = [expectedSettings.labBalance.x, expectedSettings.labBalance.y, expectedSettings.labBalance.z]
             #expect(abs(updated.baseline.aim.level - expectedLevel) < 1e-6)
             #expect(abs((saved.render.manual?.referenceStops ?? .nan) - expectedLevel) < 1e-6)
-            #expect(abs(updated.baseline.baseRender.printExposure - 2.0) < 1e-6)
-            #expect(abs(saved.render.printExposure - 2.0) < 1e-6)
+            #expect(updated.baseline.baseRender.printExposure == 0)
+            #expect(saved.render.printExposure == 0)
+            #expect(updated.baseline.baseRender.labBalance == expectedLab)
+            #expect(saved.render.labBalance == expectedLab)
             #expect(abs((updated.baseline.baseRender.tone?.referenceStops ?? .nan) - expectedLevel) < 1e-6)
             #expect(abs((saved.render.tone?.referenceStops ?? .nan) - expectedLevel) < 1e-6)
             #expect(abs((updated.baseline.baseRender.autoPresence?.referenceStops ?? .nan) - expectedLevel) < 1e-6)
             #expect(abs((saved.render.autoPresence?.referenceStops ?? .nan) - expectedLevel) < 1e-6)
+            // Resolving via the saved baseRender matches resolving directly from the shifted aim through the stock's LUT.
+            let resolved = try DevelopmentResolver.resolve(stock: stock, stockDigest: stock.digest, controls: RollControls(),
+                                                           aim: expectedAim, manual: updated, grain: 0, grainSeed: 0)
+            #expect(resolved.labBalance == expectedSettings.labBalance && resolved.printExposure == 0)
         }
 
         // Origin .original: stays at neutral PrintAim() with zero printExposure shift and validates cleanly.

@@ -70,7 +70,8 @@ public enum MergeWriter {
     /// Writes `plan`: its document, and its recipe from the base's (`library` holds the recipes, as the roll's).
     /// `baseRecipe` is the base's recipe as the caller holds it, its pending edits saved; when `nil` it is read from beside
     /// the base, or the library. `flags` copies the base's flag to the merged frame there.
-    public static func write(_ plan: MergePlanner.Plan, baseRecipe: Recipe? = nil, library: URL = RecipeStore.defaultLibrary,
+    public static func write(_ plan: MergePlanner.Plan, baseRecipe: Recipe? = nil, stock: Stock? = nil,
+                             library: URL = RecipeStore.defaultLibrary,
                              recipeWriter: RecipeWriter = .shared, digests: SourceDigests = .shared,
                              flags: Flags? = nil) async throws -> Written {
         let frame = plan.frame, url = plan.documentURL, name = frame.name
@@ -96,8 +97,8 @@ public enum MergeWriter {
         let sha256 = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
         let recipe: Recipe?
         do {
-            recipe = try startingRecipe(plan, baseRecipe: baseRecipe, documentSize: data.count, sha256: sha256, library: library,
-                                        digests: digests)
+            recipe = try startingRecipe(plan, baseRecipe: baseRecipe, stock: stock, documentSize: data.count, sha256: sha256,
+                                        library: library, digests: digests)
             try recipe?.validate()
         } catch {
             throw Failure.recipe(frame: name, reason: error.localizedDescription)
@@ -128,8 +129,8 @@ public enum MergeWriter {
 
     /// The merged frame's recipe as `write` saves it: from the base's for a new merge, from the merged frame's own for Edit
     /// Merge; `nil` when there is none to start from, and the merged frame then follows its roll.
-    static func startingRecipe(_ plan: MergePlanner.Plan, baseRecipe: Recipe?, documentSize: Int, sha256: String, library: URL,
-                               digests: SourceDigests) throws -> Recipe? {
+    static func startingRecipe(_ plan: MergePlanner.Plan, baseRecipe: Recipe?, stock: Stock? = nil, documentSize: Int,
+                               sha256: String, library: URL, digests: SourceDigests) throws -> Recipe? {
         let frame = plan.frame
         let source: Recipe?
         if let editing = plan.editing {
@@ -166,17 +167,40 @@ public enum MergeWriter {
             } else {
                 manual.baseline.sourceSHA256 = sha256
                 manual.baseline.baseRender.grainSeed = manual.baseline.baseRender.grainSeed.map { _ in frame.grainSeed }
-                if manual.baseline.origin == .auto, let shift = baseExposureShift(plan) {
-                    let oldLevel = manual.baseline.aim.level
-                    let newLevel = min(max(oldLevel - shift, -32), 32)
-                    let applied = oldLevel - newLevel
+                if manual.baseline.origin == .auto, let shift = baseExposureShift(plan),
+                   let stock, stock.id == manual.baseline.stockID, stock.digest == manual.baseline.stockDigest {
+                    let newLevel = min(max(manual.baseline.aim.level - shift, -32), 32)
                     manual.baseline.aim.level = newLevel
-                    manual.baseline.baseRender.printExposure += applied
-                    recipe.render.printExposure += applied
-                    if manual.baseline.baseRender.tone != nil { manual.baseline.baseRender.tone?.referenceStops = newLevel }
-                    if recipe.render.tone != nil { recipe.render.tone?.referenceStops = newLevel }
-                    if manual.baseline.baseRender.autoPresence != nil { manual.baseline.baseRender.autoPresence?.referenceStops = newLevel }
-                    if recipe.render.autoPresence != nil { recipe.render.autoPresence?.referenceStops = newLevel }
+                    manual.baseline.aim.sceneColor = nil
+                    manual.baseline.aim.commonPrint = nil
+                    let oldBase = manual.baseline.baseRender
+                    var baseSettings = manual.baseline.controls.settings(for: stock, digest: stock.digest, aim: manual.baseline.aim)
+                    if let recorded = oldBase.tone, baseSettings.tone.isActive { baseSettings.tone.version = recorded.version }
+                    if let recorded = oldBase.autoPresence {
+                        baseSettings.autoPresence = AutoPresence(presence: recorded.presence, referenceStops: newLevel)
+                    }
+                    baseSettings.grain = OutputSettings.Grain(rawValue: oldBase.grain)?.amount ?? 0
+                    baseSettings.grainSeed = frame.grainSeed
+                    baseSettings.halation = oldBase.halation == "on"
+                    baseSettings.halationAmount = oldBase.halationAmount ?? 1
+                    baseSettings.sharpen = oldBase.sharpen == "on"
+                    let grainChoice = OutputSettings.Grain(rawValue: oldBase.grain) ?? .off
+                    manual.baseline.baseRender = Recipe.Render(settings: baseSettings, grain: grainChoice)
+
+                    let recipeControls = recipe.frame.applied(to: recipe.roll)
+                    var renderSettings = recipeControls.base == manual.baseline.controls.base ? baseSettings
+                        : recipeControls.settings(for: stock, digest: stock.digest, aim: manual.baseline.aim)
+                    if let recorded = recipe.render.tone, renderSettings.tone.isActive { renderSettings.tone.version = recorded.version }
+                    if let recorded = recipe.render.autoPresence {
+                        renderSettings.autoPresence = AutoPresence(presence: recorded.presence, referenceStops: newLevel)
+                    }
+                    let renderGrain = OutputSettings.Grain(rawValue: recipe.render.grain) ?? .off
+                    renderSettings.grain = renderGrain.amount
+                    renderSettings.grainSeed = frame.grainSeed
+                    renderSettings.halation = recipe.render.halation == "on"
+                    renderSettings.halationAmount = recipe.render.halationAmount ?? 1
+                    renderSettings.sharpen = recipe.render.sharpen == "on"
+                    recipe.render = Recipe.Render(settings: renderSettings, grain: renderGrain)
                 }
                 recipe.manual = manual
                 recipe.render.manual = try ManualRenderSettings(adjustments: manual.adjustments,

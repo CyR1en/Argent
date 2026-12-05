@@ -119,10 +119,8 @@ struct FrameArrivals: Sendable {
     var dialog: MergeDialog?
     /// Makes the dialog's planner with the roll's decoder choices; tests give their own digests.
     @ObservationIgnored var makePlanner: @Sendable (DecoderChoices) throws -> MergePlanner = { try MergePlanner(decoderChoices: $0) }
-    /// Writes a plan, as `MergeWriter.write` does; tests make it fail.
-    @ObservationIgnored var write: @Sendable (MergePlanner.Plan, URL) async throws -> MergeWriter.Written = { plan, library in
-        try await MergeWriter.write(plan, library: library)
-    }
+    /// Writes a plan, as `MergeWriter.write` does; tests override this to inject failures or stops.
+    @ObservationIgnored var write: (@Sendable (MergePlanner.Plan, URL) async throws -> MergeWriter.Written)? = nil
     /// A merge being written, which its notice's close stops before it writes.
     @ObservationIgnored var act: MergeStop?
     /// What the notice on screen offers beyond the clipboard notice's own buttons (`MergeNoticeOffer`).
@@ -576,6 +574,7 @@ extension RollModel {
         let line = several && plans.count > 1 ? "Merging brackets… 1 of \(plans.count)"
             : "Merging \(Self.framesText(plans[0].document.members.filter(\.isIncluded).count))…"
         let paste = pasteTask, write = merging.write, library = recipeLibrary
+        let editedStock = editing.flatMap { films?.stocks[safe: stockIndex(for: $0)] }
         frameMove = line
         paste?.cancel()
         showMergeNotice(ClipboardNotice(kind: .working, text: line), stopsMerge: true)
@@ -611,7 +610,12 @@ extension RollModel {
                     ?? roll?.frames.first { $0.url.lastPathComponent == plan.frame.baseURL.lastPathComponent }.map(isFlagged) ?? false
                 let started = ContinuousClock.now
                 do {
-                    let written = try await write(plan, library)
+                    let written: MergeWriter.Written
+                    if let write {
+                        written = try await write(plan, library)
+                    } else {
+                        written = try await MergeWriter.write(plan, stock: editedStock, library: library)
+                    }
                     Self.mergeLog.info("wrote \(plan.frame.name, privacy: .public) in \(ContinuousClock.now - started, privacy: .public)")
                     made.append((plan, written, flagged))
                 } catch {
