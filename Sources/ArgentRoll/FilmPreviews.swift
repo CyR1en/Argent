@@ -512,7 +512,9 @@ public final class FilmPreviews: @unchecked Sendable {
 
     /// Renders an uninstalled LUT import for its sheet's preview (`uninstalledStockPreview`).
     public func importPreview(_ frame: Frame, stock: Stock, space: OutputSpace, pixels: Int) async throws -> CGImage? {
-        let settings = DevelopSettings(grain: stock.grain == nil ? 0 : 1, halation: stock.halation != nil, sharpen: true)
+        let labBalance = RollControls(labBalance: .neutral).settings(for: stock).labBalance
+        let settings = DevelopSettings(labBalance: labBalance, grain: stock.grain == nil ? 0 : 1,
+                                       halation: stock.halation != nil, sharpen: true)
         return try await uninstalledStockPreview(frame, stock: stock, settings: settings, space: space, pixels: pixels)
     }
 

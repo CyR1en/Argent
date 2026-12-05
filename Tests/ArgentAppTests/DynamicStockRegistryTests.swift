@@ -319,6 +319,43 @@ import Testing
         }
     }
 
+    @Test func derivedTungstenPreviewMatchesNeutralDevelopmentCalibration() async throws {
+        try await AutoDecisionStateTests.withRoll { fixture in
+            let tungsten = Stock(id: "kodak-vision3-500t", displayName: "Tungsten 500", status: "synthetic",
+                                 boxSpeed: 500, densityRange: 2.0, exposurePerUnit: SIMD3(repeating: 0.85),
+                                 negative: LUT3D.identity(size: 5), print: LUT3D.identity(size: 5),
+                                 captureIlluminantKelvin: 3200)
+            try tungsten.write(to: fixture.stocks.appendingPathComponent(tungsten.id))
+            let userStocks = fixture.folder.appendingPathComponent("UserStocks", isDirectory: true)
+            let model = Self.makeModel(fixture: fixture, userStocks: userStocks)
+            await model.open(fixture.roll)
+            if let restoration = model.manualRestoreTask { await restoration.value }
+            let frame = try #require(model.roll?.frames.first)
+            model.printAims[frame.url] = PrintAim(level: 0.8, cast: SIMD3(0.5, 0, -0.5), indoorBalance: 0.8)
+            model.controls.labBalance = .warm
+            model.controls.ratedAt = .oneStopOver
+
+            let recipe = CustomStockSpec(derivedFrom: tungsten)
+            let compiled = try CustomStockCompiler.compile(recipe, id: "user-500t-custom", name: "500T Custom",
+                                                           base: tungsten, size: 17)
+            let presentation = StockBuilderPresentation(name: "500T Custom", spec: recipe, frame: frame)
+            let session = StockBuilderSession(model: model, store: UserStockStore(folder: userStocks),
+                                              presentation: presentation)
+            let preview = try session.previewSettings(for: frame, stock: compiled, recipe: recipe)
+            let neutral = RollControls(labBalance: .neutral).settings(for: compiled)
+            #expect(preview.labBalance == neutral.labBalance)
+            #expect(preview.labBalance != .zero)
+            #expect(preview.ratedAt == nil)
+
+            let daylightBase = try #require(model.installedStocks.first { $0.id == "toy" })
+            let daylightRecipe = CustomStockSpec(derivedFrom: daylightBase)
+            let daylightCompiled = try CustomStockCompiler.compile(daylightRecipe, id: "user-daylight", name: "Daylight",
+                                                                   base: daylightBase, size: 17)
+            let daylightPreview = try session.previewSettings(for: frame, stock: daylightCompiled, recipe: daylightRecipe)
+            #expect(daylightPreview.labBalance == .zero)
+        }
+    }
+
     @Test func bakedStockPreviewMatchesAppliedBrightnessForFreshAndSavedEdits() async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             var negative = LUT3D.identity(size: 5)
