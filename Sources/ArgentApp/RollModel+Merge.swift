@@ -565,8 +565,10 @@ extension RollModel {
     /// leaves the folder and the roll as they were; with several, those before and after it are still made. No RAW file is
     /// written, moved or renamed.
     private func performMerges(_ plans: [MergePlanner.Plan], several: Bool, editing: Frame? = nil) {
-        guard !plans.isEmpty, let folder = roll?.folder, mergeWorkBlock("merged") == nil,
-              plans.allSatisfy({ $0.documentURL.deletingLastPathComponent().canonicalPath == folder.canonicalPath }) else { return }
+        guard !plans.isEmpty, let folder = roll?.folder, mergeWorkBlock("merged") == nil else { return }
+        let root = folder.canonicalPath
+        let prefix = root == "/" ? "/" : root + "/"
+        guard plans.allSatisfy({ $0.documentURL.canonicalPath.hasPrefix(prefix) }) else { return }
         let wasOpen = isFrameOpen
         if isFrameOpen { closeFrame() }
         let stop = MergeStop()
