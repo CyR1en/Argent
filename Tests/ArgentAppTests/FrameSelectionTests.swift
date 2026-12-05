@@ -205,7 +205,7 @@ import Testing
             #expect(model.framesActedOn(from: frames[5]).map(\.id) == [5])
             let menu = FrameMenu.entries(for: model.framesActedOn(from: frames[2]), on: .sheet, model: model)
             #expect(menu.titles == ["Flag 3 Frames", "—", "Paste Adjustments to 3 Frames", "Paste Only", "—",
-                                    "Match Scene Color", "—",
+                                    "Match Scene Color", "Merge 3 Frames…", "—",
                                     "Develop 3 Frames…", "Show RAWs in Finder", "Show Developed Files in Finder", "—",
                                     "Move to Roll", "Remove from Roll…"])
             #expect(menu.entry("frames.move")?.children.titles == ["New Roll…"])

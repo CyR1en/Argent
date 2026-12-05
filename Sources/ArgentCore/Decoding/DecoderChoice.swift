@@ -328,6 +328,7 @@ public final class ChosenDecoder: RawDecoder, @unchecked Sendable {
     /// In a pool of its own, as Apple's decoder decodes: a command buffer holds the textures it used,
     /// a full-size frame among them, until it is released.
     private func decodeNow(_ url: URL, options: DecodeOptions) throws -> LinearFrame {
+        try MergedFrameNeedsMerge.refuse(url)
         let choice = try choices.readChoice(for: url)
         if let inHouse, choice == .inHouse {
             let source = DecoderChoices.stamp(url.path)

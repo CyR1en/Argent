@@ -1,7 +1,7 @@
 extension AgentCatalogue {
     static let getFrame = ToolDescriptor(
         "get_frame", stage: .two,
-        description: "Read a frame using a reference from status or list_frames. Readings include the current revision when known. Film controls say whether they follow the roll or belong to the frame. The look names both the chosen stock and any stock used in its place.",
+        description: "Read a frame using a reference from status or list_frames. Readings include the current revision when known. Film controls say whether they follow the roll or belong to the frame. The look names both the chosen stock and any stock used in its place. merged_from names the frames a merged frame was made from, in the order they were taken; it is empty for any other frame.",
         readOnly: true,
         inputSchema: .object(["frame": readRequired(frameReferenceSchema)]),
         outputSchema: .object([
@@ -56,6 +56,8 @@ extension AgentCatalogue {
                 "state": readRequired(readChoice("pending", "ready", "empty", "failed", "unavailable")),
             ]), maximum: 16)),
             "can_adjust": readRequired(readBoolean),
+            // A merged frame's frames taken in (docs/bracket-merge-plan.md, section 9): read, never merged or separated here.
+            "merged_from": readRequired(readArray(resultLabelSchema, maximum: 9)),
         ]),
         example: ToolExample(arguments: ["frame": .object(readExampleReference)], result: [
             "reference": .object(readExampleReference),
@@ -94,6 +96,7 @@ extension AgentCatalogue {
             ]),
             "masks": .array([]),
             "can_adjust": .bool(false),
+            "merged_from": .array([]),
         ])
     )
 

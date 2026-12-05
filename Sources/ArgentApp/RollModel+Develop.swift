@@ -460,7 +460,7 @@ extension RollModel {
                             aim: aims[frame.url], grain: output.grain, halation: output.halation, sharpen: true,
                             previous: recipes[frame.url] ?? RecipeStore.checked(for: frame, library: library, check: .knownOnly)?.recipe,
                             manual: edits[frame.url], editRevision: revision, editLineage: recipes[frame.url]?.editLineage ?? lineages[frame.url] ?? lineage,
-                            decoderVersion: films.decoderChoices.decoderVersion(for: frame.url))
+                            decoderVersion: films.decoderChoices.decoderVersion(for: frame))
                         return RollDeveloper.Job(frame: frame, recipe: recipe, measuredFrom: sources[frame.url],
                                                  frameSource: frameSources[frame.url], autoRevision: autoRevision,
                                                  sceneRepeats: repeats[frame.url.lastPathComponent] ?? [])

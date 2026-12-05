@@ -5,6 +5,11 @@ import Foundation
 /// joins another when its raw arrives there; its recipe goes with it, so the frame arrives as it was left
 /// (`RecipeWriter.read` finds a moved raw's record by its bytes). A folder that already holds a file under the raw's
 /// or a companion's name keeps it, and the frame stays where it was.
+///
+/// A merged frame's file is its merge document (`MergeDocument`), whose recipe, masks and patches are beside it under its
+/// name, `DSC04101-merged.argent`; its files are those, and after them each member raw with its own recipe, masks and
+/// patches (docs/bracket-merge-plan.md, section 3.5). The document goes first: once it has gone the frame has left its
+/// roll, and a member that cannot follow is told as a companion that stayed behind, a frame of its own where it stayed.
 public enum FrameFiles {
     public struct CompanionFailure: Sendable, Equatable {
         public let file: URL
@@ -18,11 +23,13 @@ public enum FrameFiles {
 
     /// What came of moving one frame.
     public enum Outcome: Sendable, Equatable {
-        /// The raw is here now, its recipe, masks and patches beside it.
+        /// The raw is here now, its recipe, masks and patches beside it; a merged frame's document, with its members.
         case moved(URL)
-        /// The raw moved here, but these companions stayed behind, with the reason each could not move.
+        /// The raw moved here, but these companions stayed behind, with the reason each could not move: for a merged
+        /// frame, a member raw among them.
         case partiallyMoved(URL, failures: [CompanionFailure])
-        /// The folder already holds a file under the raw's name, or its recipe's, masks' or patches': nothing of the frame moved.
+        /// The folder already holds a file under the raw's name, or its recipe's, masks' or patches', or one of a merged
+        /// frame's members' or theirs: nothing of the frame moved.
         case nameTaken
         /// The raw could not be moved, and why: nothing of the frame moved.
         case failed(String)
@@ -34,17 +41,47 @@ public enum FrameFiles {
             case .nameTaken, .failed: false
             }
         }
+
+        /// The companions that stayed behind; none unless partly moved.
+        public var failures: [CompanionFailure] {
+            if case .partiallyMoved(_, let failures) = self { return failures }
+            return []
+        }
     }
 
-    /// The recipe, the masks' seeds and the removals' patches beside `raw`, whether or not they are there.
+    /// The recipe, the masks' seeds and the removals' patches beside `raw`, whether or not they are there. For a merge
+    /// document, the merged frame's own.
     public static func companions(of raw: URL) -> [URL] {
         [RecipeStore.besideRaw(raw), RecipeStore.masksBesideRaw(raw), RecipeStore.patchesBesideRaw(raw)]
+    }
+
+    /// The member raws of the merged frame whose file is `file`, as its document names them beside it; none for a raw.
+    /// Throws when the document cannot be read, so nothing of a merged frame moves without its members.
+    public static func members(of file: URL) throws -> [URL] {
+        guard MergeDocument.isDocument(file) else { return [] }
+        let named = try MergeDocument.read(file).memberURLs(beside: file)
+        // Each as the folder spells it, as the roll finds it in any case: a member moves under its own name, never renamed.
+        let folder = file.deletingLastPathComponent()
+        let present = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+        let exact = Set(present)
+        let spelled = Dictionary(present.map { ($0.lowercased(), $0) }, uniquingKeysWith: { a, _ in a })
+        return named.map { url in
+            let name = url.lastPathComponent
+            guard !exact.contains(name), let own = spelled[name.lowercased()] else { return url }
+            return folder.appendingPathComponent(own)
+        }
+    }
+
+    /// Every file of the frame whose file is `file`, whether or not each is there: the file and its companions, and for a
+    /// merged frame each member and its companions after them.
+    public static func files(of file: URL) throws -> [URL] {
+        try ([file] + companions(of: file)) + members(of: file).flatMap { [$0] + companions(of: $0) }
     }
 
     /// Moves each of `raws` into `folder` with its companions, one frame after another, and says what came of each, in
     /// their order. The hidden arrival record is in place when the raw takes its destination name, before its recipe,
     /// masks and patches move. Across volumes the raw is copied under a hidden name, checked for its length, given
-    /// its name, and only then removed from where it was.
+    /// its name, and only then removed from where it was. A merge document moves with its members, each recorded as a raw is.
     public static func move(_ raws: [URL], into folder: URL) -> [Outcome] {
         guard !raws.isEmpty else { return [] }
         // A new roll takes its first arrivals' choices until it has choices saved here.
@@ -56,35 +93,82 @@ public enum FrameFiles {
     private static func move(_ raw: URL, into folder: URL, arrival: String) -> Outcome {
         let manager = FileManager.default
         guard manager.fileExists(atPath: raw.path) else { return .failed("The file is no longer there") }
-        let files = [raw] + companions(of: raw)
-        let targets = files.map { folder.appendingPathComponent($0.lastPathComponent) }
-        guard targets.allSatisfy({ !manager.fileExists(atPath: $0.path) }) else { return .nameTaken }
-        let verified: SourceDigests.Verified
+        let members: [URL]
         do {
-            verified = try SourceDigests.shared.digest(of: raw)
-            try relocate(raw, to: targets[0], arrival: (arrival, verified.sha256))
+            members = try self.members(of: raw)
         } catch {
             return .failed(error.localizedDescription)
         }
-        try? removeArrival(beside: raw, verified: verified)
+        if let missing = members.first(where: { !manager.fileExists(atPath: $0.path) }) {
+            return .failed("\(raw.deletingPathExtension().lastPathComponent) needs \(missing.lastPathComponent), which is no longer there")
+        }
+        let files = [raw] + companions(of: raw)
+        let all = files + members.flatMap { [$0] + companions(of: $0) }
+        let target = { (file: URL) in folder.appendingPathComponent(file.lastPathComponent) }
+        guard all.allSatisfy({ !manager.fileExists(atPath: target($0).path) }),
+              ([raw] + members).allSatisfy({ sameStemCounterpart(of: $0, in: folder) == nil })
+        else { return .nameTaken }
+        let ownsOwnCompanions = ownsCompanions(of: raw)
+        let memberOwnership = Dictionary(uniqueKeysWithValues: members.map { ($0, ownsCompanions(of: $0)) })
+        do {
+            try relocateRecorded(raw, to: target(raw), arrival: arrival)
+        } catch {
+            return .failed(error.localizedDescription)
+        }
         var failures: [CompanionFailure] = []
-        for (companion, target) in zip(files, targets).dropFirst() where manager.fileExists(atPath: companion.path) {
-            do {
-                try relocate(companion, to: target)
-            } catch {
-                failures.append(CompanionFailure(file: companion, message: companionMessage(error)))
+        if ownsOwnCompanions {
+            for companion in files.dropFirst() where manager.fileExists(atPath: companion.path) {
+                do {
+                    try relocate(companion, to: target(companion))
+                } catch {
+                    failures.append(CompanionFailure(file: companion, message: companionMessage(error)))
+                }
             }
         }
-        return failures.isEmpty ? .moved(targets[0]) : .partiallyMoved(targets[0], failures: failures)
+        for member in members {
+            do {
+                try relocateRecorded(member, to: target(member), arrival: arrival)
+            } catch {
+                // Its recipe, masks and patches stay with it.
+                failures.append(CompanionFailure(file: member, message: companionMessage(error)))
+                continue
+            }
+            guard memberOwnership[member] == true else { continue }
+            for companion in companions(of: member) where manager.fileExists(atPath: companion.path) {
+                do {
+                    try relocate(companion, to: target(companion))
+                } catch {
+                    failures.append(CompanionFailure(file: companion, message: companionMessage(error)))
+                }
+            }
+        }
+        return failures.isEmpty ? .moved(target(raw)) : .partiallyMoved(target(raw), failures: failures)
+    }
+
+    /// Moves the raw, or the merge document, `file` to `target` with its arrival record, and takes the record of it from
+    /// where it was.
+    private static func relocateRecorded(_ file: URL, to target: URL, arrival: String) throws {
+        let verified = try SourceDigests.shared.digest(of: file)
+        try relocate(file, to: target, arrival: (arrival, verified.sha256))
+        try? removeArrival(beside: file, verified: verified)
     }
 
     /// Moves each of `raws` to the Trash with its companions, where Finder's Put Back returns them, and says what came
     /// of each, in their order. The arrival record stays in the roll so Put Back recovers the same arrival.
-    /// `.moved` carries where the raw is in the Trash. `trashing` returns the file's place in the Trash.
+    /// `.moved` carries where the raw is in the Trash. `trashing` returns the file's place in the Trash. A merge document
+    /// goes with its members, each with its own companions, which are told as companions when they stay.
     public static func trash(_ raws: [URL], trashing: (URL) throws -> URL = systemTrash) -> [Outcome] {
         raws.map { raw in
             let manager = FileManager.default
             guard manager.fileExists(atPath: raw.path) else { return .failed("The file is no longer there") }
+            let members: [URL]
+            do {
+                members = try self.members(of: raw)
+            } catch {
+                return .failed(error.localizedDescription)
+            }
+            let ownsOwnCompanions = ownsCompanions(of: raw)
+            let memberOwnership = Dictionary(uniqueKeysWithValues: members.map { ($0, ownsCompanions(of: $0)) })
             let trashed: URL
             do {
                 trashed = try trashing(raw)
@@ -92,15 +176,86 @@ public enum FrameFiles {
                 return .failed(error.localizedDescription)
             }
             var failures: [CompanionFailure] = []
-            for companion in companions(of: raw) where manager.fileExists(atPath: companion.path) {
+            if ownsOwnCompanions {
+                for companion in companions(of: raw) where manager.fileExists(atPath: companion.path) {
+                    do {
+                        _ = try trashing(companion)
+                    } catch {
+                        failures.append(CompanionFailure(file: companion, message: companionMessage(error)))
+                    }
+                }
+            }
+            for member in members where manager.fileExists(atPath: member.path) {
+                do {
+                    _ = try trashing(member)
+                } catch {
+                    // Its recipe, masks and patches stay with it.
+                    failures.append(CompanionFailure(file: member, message: companionMessage(error)))
+                    continue
+                }
+                guard memberOwnership[member] == true else { continue }
+                for companion in companions(of: member) where manager.fileExists(atPath: companion.path) {
+                    do {
+                        _ = try trashing(companion)
+                    } catch {
+                        failures.append(CompanionFailure(file: companion, message: companionMessage(error)))
+                    }
+                }
+            }
+            return failures.isEmpty ? .moved(trashed) : .partiallyMoved(trashed, failures: failures)
+        }
+    }
+
+    /// Separate Frames as a file operation (docs/bracket-merge-plan.md, section 3.5): the merge document `document` and the
+    /// merged frame's own recipe, masks and patches beside it go to the Trash, where Finder's Put Back returns them, and
+    /// every member raw stays where it is with its own. `.moved` carries where the document is in the Trash; a companion
+    /// that stays is told as one. Anything but a merge document is refused, and nothing moves.
+    public static func separate(_ document: URL, trashing: (URL) throws -> URL = systemTrash) -> Outcome {
+        guard MergeDocument.isDocument(document) else { return .failed("\(document.lastPathComponent) is not a merged frame") }
+        guard FileManager.default.fileExists(atPath: document.path) else { return .failed("The file is no longer there") }
+        let ownsOwnCompanions = ownsCompanions(of: document)
+        let trashed: URL
+        do {
+            trashed = try trashing(document)
+        } catch {
+            return .failed(error.localizedDescription)
+        }
+        var failures: [CompanionFailure] = []
+        if ownsOwnCompanions {
+            for companion in companions(of: document) where FileManager.default.fileExists(atPath: companion.path) {
                 do {
                     _ = try trashing(companion)
                 } catch {
                     failures.append(CompanionFailure(file: companion, message: companionMessage(error)))
                 }
             }
-            return failures.isEmpty ? .moved(trashed) : .partiallyMoved(trashed, failures: failures)
         }
+        return failures.isEmpty ? .moved(trashed) : .partiallyMoved(trashed, failures: failures)
+    }
+
+    /// A file in `folder` that shares `file`'s stem with the counterpart source extension (`.arw` for a merge document,
+    /// `.argentmerge` for a raw), which would otherwise resolve to the same sidecar paths.
+    static func sameStemCounterpart(of file: URL, in folder: URL) -> URL? {
+        let stem = file.deletingPathExtension().lastPathComponent.lowercased()
+        let counterpartExtension = MergeDocument.isDocument(file) ? "arw" : MergeDocument.fileExtension
+        let entries = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+        guard let name = entries.first(where: {
+            let entry = URL(fileURLWithPath: $0)
+            return entry.pathExtension.lowercased() == counterpartExtension
+                && entry.deletingPathExtension().lastPathComponent.lowercased() == stem
+        }) else { return nil }
+        return folder.appendingPathComponent(name)
+    }
+
+    /// Whether `file` exclusively owns the `.argent`/`.argentmasks`/`.argentpatches` paths beside it. When no same-stem
+    /// counterpart source exists in the same folder, ownership is uncontested; when one does, only a readable `.argent`
+    /// sidecar whose `raw.fileName` names `file` establishes ownership, so separating, moving or trashing one never
+    /// touches the other's sidecars.
+    static func ownsCompanions(of file: URL) -> Bool {
+        guard sameStemCounterpart(of: file, in: file.deletingLastPathComponent()) != nil else { return true }
+        let sidecar = RecipeStore.besideRaw(file)
+        guard let data = try? Data(contentsOf: sidecar), let recipe = try? Recipe.decodeStrict(data) else { return false }
+        return recipe.raw.fileName.lowercased() == file.lastPathComponent.lowercased()
     }
 
     private static func companionMessage(_ error: any Error) -> String {
@@ -192,7 +347,13 @@ public enum FrameFiles {
         return { try? writeArrivals(previous, to: file) }
     }
 
-    private static func removeArrival(beside raw: URL, verified: SourceDigests.Verified) throws {
+    /// Records `identifier` for `file` at its current inode under digest `sha256`, returning an undo closure that restores
+    /// the arrival file as it was before. Used when rewriting a merge document so a moved frame keeps its arrival identity.
+    static func recordArrival(identifier: String, sha256: String, for file: URL) throws -> () -> Void {
+        try prepareArrival((identifier, sha256), from: file, to: file)
+    }
+
+    static func removeArrival(beside raw: URL, verified: SourceDigests.Verified) throws {
         let file = arrivalFile(beside: raw, sha256: verified.sha256)
         let entries = try arrivals(at: file)
         guard let departing = matchingArrival(in: entries, inode: verified.source.inode, volume: SourceDigests.volumeName(of: raw.deletingLastPathComponent()),

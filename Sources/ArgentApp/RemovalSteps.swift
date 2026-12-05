@@ -300,7 +300,7 @@ final class LiveRemovalSteps: RemovalSteps, @unchecked Sendable {
         return try await selector.select(prompt, excluded: excluded.map { (x: Float($0.x), y: Float($0.y)) }, in: picture.image)
     }
 
-    func decoder(for frame: Frame) -> String? { films.decoderChoices.choice(for: frame.url).decoderVersion }
+    func decoder(for frame: Frame) -> String? { films.decoderChoices.decoderVersion(for: frame) }
 
     func geometry(for frame: Frame, lens: LensSettings) -> LensGeometry? {
         films.lensCorrection(for: frame, settings: lens)?.geometry

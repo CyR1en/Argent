@@ -24,8 +24,9 @@ import SwiftUI
     // MARK: The photograph
 
     /// The frame's menu on the photograph, in the plan's order: with a tool in hand Put Tool Away first, then the flag; Copy
-    /// Adjustments, Paste Adjustments and Paste Only; the comparison and the zoom; New Mask; Reset; Develop This Frame and the frame's
-    /// files in Finder. `anchor` is where it was opened, which Actual Size zooms about.
+    /// Adjustments, Paste Adjustments and Paste Only; on a merged frame Edit Merge… and Separate Frames; the comparison and the
+    /// zoom; New Mask; Reset; Develop This Frame and the frame's files in Finder. `anchor` is where it was opened, which Actual
+    /// Size zooms about.
     ///
     /// Composed from `FrameMenu`'s sections rather than `FrameMenu.entries(for:on:model:)`, which has no place between Paste Only and
     /// Reset for the rows only the frame view has.
@@ -34,6 +35,7 @@ import SwiftUI
             tool(model: model),
             FrameMenu.lead(for: frame, on: .photograph, model: model),
             FrameMenu.adjustments(for: frame, on: .photograph, model: model),
+            FrameMenu.merged(frame, model: model),
             view(at: anchor, model: model),
             [newMask(for: frame, model: model)],
             [FrameMenu.reset(for: frame, model: model)],

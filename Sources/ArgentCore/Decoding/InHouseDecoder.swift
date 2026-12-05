@@ -101,6 +101,7 @@ public final class InHouseDecoder: RawDecoder, @unchecked Sendable {
 
     /// `decode`, with where the time went.
     public func decodeTimed(_ url: URL, options: DecodeOptions) throws -> (frame: LinearFrame, timings: Timings) {
+        try MergedFrameNeedsMerge.refuse(url)
         let clock = ContinuousClock()
         let start = clock.now
         let (raw, info) = try Self.check(url)

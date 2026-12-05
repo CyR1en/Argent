@@ -396,7 +396,7 @@ enum Automation {
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                 let rolls = model.library.map { roll in
-                    "\(roll.name) \(roll.origin.rawValue) \(roll.frameCount.map(String.init) ?? "?") frames, "
+                    "\(roll.name) \(roll.origin.rawValue) \(roll.framesShown.map(String.init) ?? "?") frames, "
                         + "\(model.rollCovers[roll.id]?.count ?? 0) covers\(model.unavailableRolls.contains(roll.id) ? ", not reached" : "")"
                 }
                 reply("rolls", "page \(model.workspacePage), sheet \(model.isImportSourceShown): " + rolls.joined(separator: " | "))
@@ -594,6 +594,37 @@ enum Automation {
                 await model.frameMoveTask?.value
                 reply("frames", selection(model))
             }
+        case "merge":
+            // The roll's side of merging (RollModel+Merge): its brackets, the merge asked for, Separate Frames and the notices;
+            // and the merge dialog (MergeDialogState), its ticks, base, press and hold, rows, Merge and Done.
+            let frame = model.shownFrame ?? model.selectedFrame
+            let words = argument.split(separator: " ").map(String.init)
+            if let verb = words.first, mergeDialogVerbs.contains(verb) {
+                mergeDialog(model, verb: verb, values: Array(words.dropFirst()))
+                return
+            }
+            switch argument {
+            case "state", "": break
+            case "brackets": model.beginMergeBrackets()
+            case "begin": model.beginMerge(model.selectedFrames)
+            case "edit": frame.map(model.beginEditMerge)
+            case "end": model.endMerge()
+            case "not-now": model.declineBrackets()
+            case "dismiss-broken": model.brokenMergeNotices.first.map(model.dismissBrokenMerge)
+            case "separate":
+                guard let frame else { reply("error", "no frame selected"); return }
+                model.separateFrames(frame)
+                Task {
+                    await model.frameMoveTask?.value
+                    await model.merging.arrivalRestore?.value
+                    reply("merge", mergeState(model))
+                }
+                return
+            default:
+                reply("error", "merge state | brackets | begin | edit | end | not-now | dismiss-broken | separate | "
+                      + mergeDialogVerbs.sorted().joined(separator: " | ")); return
+            }
+            reply("merge", mergeState(model))
         case "picture": picture(model).forEach { reply("picture", $0) }
         case "film":
             let values = argument.split(separator: " ").map(String.init)
@@ -640,7 +671,7 @@ enum Automation {
                     if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
                     course.append("\(milliseconds) ms \(DevelopBudget.footprint() >> 20)")
                 }
-                reply("decode-measure", "\(frame.name) \(films.decoderChoices.choice(for: frame.url).rawValue) at \(pixels) px:"
+                reply("decode-measure", "\(frame.name) \(films.decoderChoices.choice(for: frame).rawValue) at \(pixels) px:"
                       + " film \(film.map { "\($0.width)x\($0.height)" } ?? "none") in \(Int(filmTime * 1000)) ms, peak \(mb(filmPeak)) from \(mb(start)) (+\(mb(filmPeak - start))),"
                       + " \(mb(afterFilm)) after; neutral \(neutral == nil ? "none" : "made"), peak \(mb(neutralPeak)) (+\(mb(neutralPeak - afterFilm)));"
                       + " after the neutral\(release.map { ", \($0)," } ?? ""): \(course.joined(separator: ", ")) MB | \(films.heldReport)")
@@ -994,7 +1025,7 @@ enum Automation {
         case "remove": remove(argument, model: model)
         case "decoders":
             guard let roll = model.roll, let films = model.films else { reply("error", "no roll"); return }
-            let choices = roll.frames.map { films.decoderChoices.choice(for: $0.url) }
+            let choices = roll.frames.map { films.decoderChoices.choice(for: $0) }
             let first = choices.firstIndex(of: .inHouse), firstRAW9 = choices.firstIndex(of: .raw9)
             reply("decoders", "\(roll.frames.count) frames on the \(films.decoderChoices.route.rawValue) route: RAW 9 \(choices.filter { $0 == .raw9 }.count),"
                   + " RAW 8 \(choices.filter { $0 == .apple }.count), in-house \(choices.filter { $0 == .inHouse }.count)"
@@ -1166,6 +1197,8 @@ enum Automation {
             model.importSettings.cull.leavesEyesClosed = value == "leave"
         } else if row == "same-moment", let choice = SameMomentChoice(rawValue: value) {
             model.importSettings.cull.sameMomentWithin = choice.within
+        } else if row == "keep-brackets", value == "on" || value == "off" {
+            model.importSettings.cull.keepsBracketsWhole = value == "on"
         } else if row == "cull", value == "on" || value == "off" {
             model.importSettings.isCulling = value == "on"
         } else if row == "organize", value == "one-roll" || value == "by-day" {
@@ -1178,7 +1211,7 @@ enum Automation {
             model.setImportDestination(.folder(URL(fileURLWithPath: value, isDirectory: true)))
         } else if row != nil {
             reply("error", "settings import [burst-gap short|normal|long | soft-focus strict|normal|loose | eyes-closed leave|keep | "
-                  + "same-moment narrow|normal|wide | cull on|off | organize one-roll|by-day | destination pictures|choose|FOLDER]")
+                  + "same-moment narrow|normal|wide | keep-brackets on|off | cull on|off | organize one-roll|by-day | destination pictures|choose|FOLDER]")
             return
         }
         let cull = model.importSettings.cull
@@ -1186,6 +1219,7 @@ enum Automation {
                     "soft-focus \(SoftFocusChoice(cull)?.rawValue ?? "\(cull.softFocusBelow)/\(cull.eyesClosedBelow)")",
                     "eyes-closed \(cull.leavesEyesClosed ? "leave" : "keep")",
                     "same-moment \(SameMomentChoice(cull)?.rawValue ?? "\(cull.sameMomentWithin)")",
+                    "keep-brackets \(cull.keepsBracketsWhole ? "on" : "off")",
                     "cull \(model.importSettings.isCulling ? "on" : "off")",
                     "organize \(model.importSettings.organization == .byDay ? "by-day" : "one-roll")"]
         switch model.importSettings.destination {
@@ -2372,6 +2406,188 @@ enum Automation {
     /// The frames selected on the sheet and whether they can leave the roll, short enough for one line of the log: the
     /// lead and the frames selected by index from 0 and name, the heading's line, the rolls Move to Roll offers, why
     /// the frames cannot leave, and the notice's and the message's lines.
+    /// The merge dialog's verbs (`merge VERB …`): `dialog` reads it; `wait [base|picture]` waits, up to five minutes, for the
+    /// bracket shown or every row to be planned, or for the base's or the merged picture, and says how long it waited;
+    /// `tick NAME`, `base NAME`, `hold [NAME]` (none lets go) and `moved on|off` act on the bracket shown; `row N`, `back` and
+    /// `tick-row N on|off` on Merge Brackets…'s rows; `confirm` is Merge, Merge 3 or Done, replying at once and again
+    /// once the frames have arrived; `stop` is the working notice's close; `separate-dialog` is Edit Merge's Separate
+    /// Frames and `separate-notice` the done notice's Separate, each replying once the frames have arrived.
+    private static let mergeDialogVerbs: Set<String> = [
+        "dialog", "wait", "tick", "base", "hold", "moved", "row", "back", "tick-row", "confirm", "stop", "separate-dialog",
+        "separate-notice",
+    ]
+
+    private static func mergeDialog(_ model: RollModel, verb: String, values: [String]) {
+        let dialog = model.mergeDialog
+        let member: URL? = values.first.flatMap { name in
+            dialog?.shownRow?.frames.first { $0.name == name || $0.url.lastPathComponent == name }?.url
+        }
+        // A line for the card and one for each member or row: the log cuts a long line short.
+        func answer() {
+            let (card, items) = mergeDialogState(model)
+            reply("merge-dialog", jsonLine(card))
+            for item in items { reply("merge-item", jsonLine(item)) }
+        }
+        func afterMove() {
+            Task {
+                await model.frameMoveTask?.value
+                await model.merging.arrivalRestore?.value
+                reply("merge", mergeState(model))
+            }
+        }
+        switch verb {
+        case "dialog": answer()
+        case "wait":
+            guard let dialog else { reply("error", "no merge dialog"); return }
+            let started = ContinuousClock.now
+            Task { @MainActor in
+                let deadline = started + .seconds(300)
+                @MainActor func ready() -> Bool {
+                    guard model.mergeDialog === dialog else { return true }
+                    guard let row = dialog.shownRow else { return dialog.isPlanned }
+                    switch values.first {
+                    case "base": return row.basePicture != nil || row.picture != nil
+                    case "picture": return row.picture != nil || row.refusal != nil && row.plan == nil
+                    default: return row.phase == .planned || row.phase == .refused
+                    }
+                }
+                while !ready(), ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(10)) }
+                let waited = ContinuousClock.now - started
+                let ms = Int(waited.components.seconds * 1000 + waited.components.attoseconds / 1_000_000_000_000_000)
+                reply("merge-wait", "\(values.first ?? "planned") \(ready() ? "after" : "not ready after") \(ms) ms")
+                answer()
+            }
+        case "tick", "base", "hold":
+            if verb == "hold", values.isEmpty {
+                model.holdMergeMember(nil)
+            } else {
+                guard let member else { reply("error", "merge \(verb) NAME, a frame of the bracket shown"); return }
+                switch verb {
+                case "tick": model.toggleMergeMember(member)
+                case "base": model.useMergeBase(member)
+                default: model.holdMergeMember(member)
+                }
+            }
+            answer()
+        case "moved":
+            model.showMergeMovement(values.first != "off")
+            answer()
+        case "row":
+            guard let index = values.first.flatMap(Int.init) else { reply("error", "merge row N, from 0"); return }
+            model.openMergeRow(index)
+            answer()
+        case "back":
+            model.closeMergeRow()
+            answer()
+        case "tick-row":
+            guard values.count == 2, let index = Int(values[0]) else { reply("error", "merge tick-row N on|off"); return }
+            model.tickMergeRow(index, values[1] != "off")
+            answer()
+        case "confirm":
+            model.confirmMerge()
+            reply("merge", mergeState(model))
+            afterMove()
+        case "stop":
+            model.stopMerging()
+            reply("merge", mergeState(model))
+        case "separate-dialog":
+            model.separateFromMergeDialog()
+            afterMove()
+        case "separate-notice":
+            model.separateFromNotice()
+            afterMove()
+        default:
+            reply("error", "merge " + mergeDialogVerbs.sorted().joined(separator: " | "))
+        }
+    }
+
+    private static func jsonLine(_ object: Any) -> String {
+        let data = (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes,
+                                                                                .fragmentsAllowed])) ?? Data()
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    /// Every line the merge dialog shows, as the views read them (`MergeWords`): the card's title, subtitle, picture tag
+    /// and which picture is up, status line, footer and primary button with why it cannot act, or for Merge Brackets…'s
+    /// list its line and footnote; and each member's name, caption, tick, base and help, or each row's.
+    private static func mergeDialogState(_ model: RollModel) -> (card: Any, items: [[String: Any]]) {
+        guard let dialog = model.mergeDialog else { return (NSNull(), []) }
+        let kind = switch dialog.kind {
+        case .frames: "frames"
+        case .brackets: "brackets"
+        case .edit(let frame): "edit \(frame.name)"
+        }
+        var object: [String: Any] = [
+            "kind": kind, "openRow": dialog.openRow ?? NSNull(), "primary": MergeWords.primary(dialog),
+            "primaryHelp": model.mergeConfirmRefusal ?? NSNull(), "showsMoved": dialog.showsMoved,
+            "held": dialog.held?.lastPathComponent ?? NSNull(),
+        ]
+        var items: [[String: Any]] = []
+        if let row = dialog.shownRow {
+            let stops = MergeWords.stops(of: row)
+            object["title"] = MergeWords.title(dialog, row: row)
+            object["subtitle"] = MergeWords.subtitle(row, model: model)
+            object["status"] = MergeWords.status(dialog, row: row)
+            object["phase"] = "\(row.phase)"
+            object["tag"] = MergeWords.pictureTag(dialog, row: row) ?? NSNull()
+            object["picture"] = dialog.held.flatMap { row.held[$0] } != nil ? "held" : row.picture != nil ? "merged" : row.basePicture != nil ? "base" : "none"
+            object["moved"] = row.moved != nil
+            object["movedRegions"] = row.plan?.movedRegions ?? NSNull()
+            object["footer"] = dialog.isEditing
+                ? "Separate Frames" + (model.separateFromMergeDialogRefusal.map { " (\($0))" } ?? "")
+                : "The RAW files stay in the roll."
+            items = row.frames.map { frame -> [String: Any] in
+                let isBase = row.base == frame.url
+                return ["name": frame.name, "caption": MergeWords.memberCaption(frame, stops: stops[frame.url] ?? 0, leftOut: row.isLeftOut(frame.url)),
+                        "ticked": row.isIncluded(frame.url) || isBase, "base": isBase, "help": row.leftOut(frame.url)?.line ?? NSNull()]
+            }
+        } else {
+            object["title"] = "Merge brackets"
+            object["subtitle"] = MergeWords.listSubtitle(dialog, model: model)
+            object["status"] = MergeWords.listStatus(dialog) ?? NSNull()
+            object["footnote"] = MergeWords.footnote(dialog, model: model)
+            items = dialog.rows.map { row -> [String: Any] in
+                ["range": MergeWords.range(row.frames), "detail": MergeWords.rowDetail(row), "ticked": row.isTicked, "phase": "\(row.phase)"]
+            }
+        }
+        return (object, items)
+    }
+
+    /// The roll's brackets and merged frames, the merge asked for, the notices and the menu bar's merge facts, as JSON.
+    private static func mergeState(_ model: RollModel) -> String {
+        let session: Any = switch model.mergeSession {
+        case .frames(let urls): ["frames": urls.map(\.lastPathComponent)]
+        case .brackets(let brackets): ["brackets": brackets.map(\.names)]
+        case .edit(let url): ["edit": url.lastPathComponent]
+        case nil: NSNull()
+        }
+        let facts = model.menus.merge
+        let object: [String: Any] = [
+            "brackets": model.rollBrackets.map { ["frames": $0.names, "base": $0.base.lastPathComponent, "stops": $0.stops] },
+            "merged": (model.roll?.frames ?? []).filter(\.isMerged).map { frame in
+                ["id": frame.id, "name": frame.name, "members": frame.rawURLs.map(\.lastPathComponent)] as [String: Any]
+            },
+            "session": session,
+            "offer": model.bracketNotice.map { "\($0.line) · \($0.frames)" } ?? NSNull(),
+            "broken": model.brokenMergeNotices.map(\.line),
+            "menuBar": ["mergeSelection": facts.canMergeSelection, "mergeSelectionHelp": facts.mergeSelectionHelp ?? NSNull(),
+                        "mergeBrackets": facts.canMergeBrackets, "merged": facts.isMergedSelected, "editMerge": facts.canEditMerge,
+                        "separate": facts.canSeparate, "mergedHelp": facts.mergedHelp ?? NSNull()] as [String: Any],
+            "frames": model.roll?.frames.map(\.name) ?? [],
+            "lead": model.selectedFrame.map { "\($0.id) \($0.name)" } ?? NSNull(),
+            "title": RollHeading.title(model) ?? NSNull(),
+            "subtitle": RollHeading.subtitle(model),
+            "notice": model.clipboardNotice?.text ?? NSNull(),
+            "noticeDetails": model.clipboardNotice?.plainDetails ?? [],
+            "noticeOffers": [model.mergeNoticeOffer?.separates != nil ? "Separate" : nil,
+                             model.mergeNoticeOffer?.stopsMerge == true ? "Stop merging" : nil].compactMap { $0 },
+            "isFrameOpen": model.isFrameOpen,
+            "dialog": model.mergeDialog.map { dialog in dialog.shownRow.map { MergeWords.title(dialog, row: $0) } ?? "Merge brackets" } ?? NSNull(),
+        ]
+        let data = (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])) ?? Data()
+        return String(decoding: data, as: UTF8.self)
+    }
+
     private static func selection(_ model: RollModel) -> String {
         let frames = model.selectedFrames
         let object: [String: Any] = [
@@ -2776,7 +2992,7 @@ enum Automation {
             if !visible.isEmpty, up(since: 0, before: tick.now, visible) != nil { break }
             if tick.now - waited > 60 { return "the visible sheet's films were not up within 60 s (\(visible.count) visible)" }
         }
-        let apple = visible.filter { films.decoderChoices.choice(for: $0) != .inHouse }.count
+        let apple = visible.filter { url in (frames[url].map { films.decoderChoices.choice(for: $0) } ?? films.decoderChoices.choice(for: url)) != .inHouse }.count
         let pixels = visible.compactMap { SheetProbe.previews[$0]?.pixels }.max() ?? 0
         let decodes = films.decodeCount, hits = films.diskHitCount
         var lines: [String] = [], totals: [Double] = [], firsts: [Double] = [], ups: [Double] = [], refresh: [Double] = []
@@ -3142,7 +3358,7 @@ enum Automation {
         resetFootprintPeak()
         for index in indices {
             let frame = roll.frames[index]
-            let decoder = films.decoderChoices.choice(for: frame.url)
+            let decoder = films.decoderChoices.choice(for: frame)
             FrameShowProbe.shown.removeAll()
             let opened = CACurrentMediaTime()
             model.selection = index

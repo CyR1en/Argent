@@ -3,12 +3,28 @@ import ArgentRoll
 import Foundation
 import os
 
-/// What Remove from Roll asks before it moves frames to the Trash: how many, the one frame's name, and the roll.
+/// What Remove from Roll asks before it moves frames to the Trash: how many, the one frame's name, the roll, and how many
+/// RAW files go with them, more than the frames when a merged frame is among them (docs/bracket-merge-plan.md, section 3.5).
 struct FrameRemoval: Equatable {
     let count: Int
     /// The frame's name, when it is one.
     let name: String?
     let roll: String
+    /// The frames' RAW files, a merged frame's members each.
+    var raws: Int
+
+    init(count: Int, name: String?, roll: String, raws: Int? = nil) {
+        self.count = count
+        self.name = name
+        self.roll = roll
+        self.raws = raws ?? count
+    }
+
+    /// For `frames` of the roll `roll`.
+    init(_ frames: [Frame], roll: String) {
+        self.init(count: frames.count, name: frames.count == 1 ? frames[0].name : nil, roll: roll,
+                  raws: frames.reduce(0) { $0 + $1.rawURLs.count })
+    }
 
     var title: String {
         if let name, count == 1 { return "Move \(name) to the Trash?" }
@@ -16,7 +32,9 @@ struct FrameRemoval: Equatable {
     }
 
     var detail: String {
-        let them = count == 1 ? "Its RAW file leaves" : "Their RAW files leave"
+        // A merged frame's members leave with it, and are counted: "Its 3 RAW files leave".
+        let them = raws == count ? (count == 1 ? "Its RAW file leaves" : "Their RAW files leave")
+            : count == 1 ? "Its \(raws) RAW files leave" : "Their \(raws) RAW files leave"
         let adjustments = count == 1 ? "its adjustments" : "their adjustments"
         return "\(them) \u{201C}\(roll)\u{201D} with \(adjustments), and can be put back from the Trash in Finder. Developed files stay where they are."
     }
@@ -73,7 +91,7 @@ extension RollModel {
         return rollAllowsChangingFrames
     }
 
-    private var importHoldsFrames: Bool {
+    var importHoldsFrames: Bool {
         switch importSession {
         case .scanning, .reviewing: true
         default: importLookupFrameCount != nil || isRecordingImport
@@ -108,13 +126,15 @@ extension RollModel {
     /// Remove from Roll: asks, then moves the frames' raws to the Trash with their recipes.
     func removeFromRoll(_ frames: [Frame]) {
         guard canChangeFrames(frames), let roll else { return }
-        let removal = FrameRemoval(count: frames.count, name: frames.count == 1 ? frames[0].name : nil, roll: roll.name)
+        let removal = FrameRemoval(frames, roll: roll.name)
         guard askAboutRemovingFrames(removal), canChangeFrames(frames), self.roll?.folder == roll.folder else { return }
         let trash = trashFrames, history = importHistory, entry = bookmarks.roll(atPath: roll.folder.path)
+        // The record knows raws: a merged frame's members are marked, each by its name.
+        let rawNames = Set(frames.flatMap(\.rawURLs).map(\.lastPathComponent))
         relocate(frames, saying: "Moving \(Self.framesText(frames.count)) to the Trash…", scope: nil) { urls in
             let markedRemovedNames: Set<String>
             if let id = entry?.id {
-                markedRemovedNames = history.markRemoved(named: Set(urls.map(\.lastPathComponent)), in: id)
+                markedRemovedNames = history.markRemoved(named: rawNames, in: id)
                 history.flush()
             } else {
                 markedRemovedNames = []
@@ -123,7 +143,7 @@ extension RollModel {
         } finished: { [weak self] moved, result in
             guard let self else { return }
             if let id = entry?.id, bookmarks.roll(id: id) != nil {
-                let stayed = Set(frames.map(\.url)).subtracting(moved)
+                let stayed = Set(frames.flatMap(\.rawURLs)).subtracting(Self.rawsMoved(frames, result.outcomes))
                 let stayedNames = stayed.map { $0.lastPathComponent.lowercased() }
                 history.clearRemoved(named: result.markedRemovedNames.intersection(stayedNames), in: id)
             }
@@ -210,6 +230,8 @@ extension RollModel {
         // A flag is the roll's own record, kept by its folder: the frames' go to the roll they move to.
         let flags = Dictionary(uniqueKeysWithValues: frames.compactMap { frame in flagged[frame.url].map { (frame.url, $0) } })
         let store = flagStore, moveFiles = moveFrameFiles, alreadyThere = Self.alreadyThereText(folder)
+        // The record knows raws: a merged frame's members go with it, each by its name.
+        let rawNames = Set(frames.flatMap(\.rawURLs).map(\.lastPathComponent))
         // The scope is the roll's own folder's, or for a new roll the folder it is made in, through its bookmark: held
         // until the new roll has joined the library, whose bookmark is made while its folder can be reached.
         relocate(frames, saying: "Moving \(Self.framesText(frames.count)) to \(name)…", scope: scope) { urls in
@@ -232,7 +254,7 @@ extension RollModel {
             let previousCount = destinationCount ?? RollScanner.rawFiles(in: folder).count
             let records: [ImportHistoryStore.Record]
             if let sourceID {
-                records = history.takeFrames(named: Set(urls.map(\.lastPathComponent)), from: sourceID)
+                records = history.takeFrames(named: rawNames, from: sourceID)
                 history.flush()
             } else {
                 records = []
@@ -262,7 +284,8 @@ extension RollModel {
             let destinationID = moved.isEmpty ? nil : arrived()
             let destination = destinationID.flatMap { bookmarks.roll(id: $0) }
             let sourceEntry = sourceID.flatMap { bookmarks.roll(id: $0) }
-            let movedNames = Set(moved.map { $0.lastPathComponent.lowercased() })
+            let movedRaws = Self.rawsMoved(frames, result.outcomes)
+            let movedNames = Set(movedRaws.map { $0.lastPathComponent.lowercased() })
             if let destination { history.forgetFrames(named: movedNames, in: destination.id) }
             history.record(result.records.compactMap { record in
                 guard record.removedAt == nil else { return nil }
@@ -274,12 +297,22 @@ extension RollModel {
             })
             framesLeft(moved, of: frames, from: source, sourceID: sourceID, result: result, to: name, symbol: "folder")
             if let destination, let previousCount = result.destinationCount {
-                noteFramesArrived(in: destination.id, count: previousCount + moved.count)
+                noteFramesArrived(in: destination.id, count: previousCount + movedRaws.count)
             }
         }
     }
 
     // MARK: The move
+
+    /// The raws `outcomes` took out of the roll, `outcomes[i]` being `frames[i]`'s: a frame's raw once it moved, or every
+    /// member of a merged frame once its document moved, but a member told as staying behind (`FrameFiles`).
+    nonisolated static func rawsMoved(_ frames: [Frame], _ outcomes: [FrameFiles.Outcome]) -> [URL] {
+        zip(frames, outcomes).flatMap { frame, outcome -> [URL] in
+            guard outcome.isMoved else { return [] }
+            let stayed = Set(outcome.failures.map(\.file))
+            return frame.rawURLs.filter { !stayed.contains($0) }
+        }
+    }
 
     /// What a move's work came to, a frame's outcome for each raw in the order asked.
     struct FrameMoveResult: Sendable {
@@ -360,8 +393,13 @@ extension RollModel {
         let isOpen = roll?.folder == source.folder
         if !moved.isEmpty, let sourceID {
             let openRoll = isOpen ? roll : nil
-            let remaining = openRoll?.frames.count ?? max(0, source.frames.count - moved.count)
-            noteFramesLeft(in: sourceID, remaining: remaining, openRoll: openRoll)
+            // Raws, as the record counts them: a merged frame's members that stayed behind are still in the folder.
+            let left = Self.rawsMoved(frames, result.outcomes).count
+            let stayedMembers = zip(frames, result.outcomes).reduce(0) { count, pair in
+                pair.1.isMoved ? count + pair.0.rawURLs.count - Self.rawsMoved([pair.0], [pair.1]).count : count
+            }
+            let remaining = openRoll.map { $0.rawCount + stayedMembers } ?? max(0, source.rawCount - left)
+            noteFramesLeft(in: sourceID, remaining: remaining, shown: openRoll?.frames.count, openRoll: openRoll)
         }
         var stayed: [(name: String, why: String)] = []
         var incomplete = 0
@@ -419,12 +457,20 @@ extension RollModel {
 
     /// The open roll has fewer frames: the library's count of it follows, and its covers are read again from the frames
     /// left, since a cover may be of a frame that has gone.
-    private func noteFramesLeft(in id: UUID, remaining count: Int, openRoll: Roll?) {
-        guard bookmarks.updateRoll(id: id, { $0.frameCount = count }) != nil else { return }
+    private func noteFramesLeft(in id: UUID, remaining count: Int, shown: Int?, openRoll: Roll?) {
+        guard bookmarks.updateRoll(id: id, { $0.count(raws: count, shown: shown) }) != nil else { return }
         library = bookmarks.rolls
         invalidateLibraryCovers(id)
         if let openRoll {
-            if openRoll.frames.isEmpty { rollCovers[id] = [] } else { noteInLibrary(openRoll) }
+            if openRoll.frames.isEmpty {
+                rollCovers[id] = []
+            } else {
+                noteInLibrary(openRoll)
+                if openRoll.rawCount != count {
+                    bookmarks.updateRoll(id: id) { $0.count(raws: count, shown: shown) }
+                    library = bookmarks.rolls
+                }
+            }
         } else {
             loadLibraryCovers()
         }
@@ -432,7 +478,8 @@ extension RollModel {
 
     /// The roll `id` has more frames: its covers and its count are read again from its folder.
     private func noteFramesArrived(in id: UUID, count: Int) {
-        guard bookmarks.updateRoll(id: id, { $0.frameCount = count }) != nil else { return }
+        // The frames the raws make there are read again with the covers.
+        guard bookmarks.updateRoll(id: id, { $0.count(raws: count, shown: nil) }) != nil else { return }
         invalidateLibraryCovers(id)
         unavailableRolls.remove(id)
         library = bookmarks.rolls

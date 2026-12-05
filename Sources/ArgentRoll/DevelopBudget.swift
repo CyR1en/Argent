@@ -221,6 +221,22 @@ public enum DevelopBudget {
         return pixels * 8 + working
     }
 
+    /// The merge's peak in bytes a pixel, its decoded frames counted: the sum of what `BracketMerge` holds at once at its
+    /// finish as its source says (the base 8, the sums 16, three half-float planes 6, the merged frame 8, and a member
+    /// decoded again to paint a moved region 8), not measured; G5's measurement checks the whole develop against it.
+    public static let mergeBytesPerPixel = 46
+
+    /// What making a merged frame of `width` by `height` adds to the footprint, its members each decoded by `decoder`: the
+    /// merge's own peak, 46 bytes a pixel (`BracketMerge`: the base, its sums, three planes of trust and the merged frame, 38,
+    /// and a member decoded again to fill a moved region, 8), and one decode's working memory beside it, since the members are
+    /// decoded one after another. 1.5 GB and the decoder's 0.2 to 0.6 at 33 MP, whatever the member count. Once merged, the
+    /// frame is one decode's, and its film passes are weighed as a raw's.
+    public static func mergeCost(width: Int, height: Int, decoder: DecoderChoice, tile: Int?, inHouseKept: Int = 0) -> Int {
+        let pixels = width * height
+        return pixels * mergeBytesPerPixel + decodeCost(width: width, height: height, decoder: decoder, tile: tile,
+                                                                    inHouseKept: inHouseKept) - pixels * 8
+    }
+
     /// What a frame's film passes add beside its decoded frame until it hands the frame back: a second
     /// frame-sized texture in half floats and the picture, 8 bits a channel or 16 for 16-bit TIFF; 394 MB
     /// at 33 MP to HEIC, 524 to 16-bit TIFF. The lens stage adds no texture: the decode becomes the film's densities.
@@ -331,6 +347,8 @@ final class MemoryGate: @unchecked Sendable {
     private var masksToCome: [Int: Int] = [:]
     private let pendingWindow: TimeInterval
     private let loneWait: TimeInterval
+    /// Under `lock`: the frame let in to run alone (`admit`'s `alone`), until it leaves; no frame is let in beside it.
+    private var aloneFrame: Int?
 
     init(ceiling: Int, maxInFlight: Int, turns: DecodeTurns = DecodeTurns(),
          floorReference: Int = DevelopBudget.floorReference, floorQuiet: TimeInterval = DevelopBudget.floorQuiet,
@@ -357,8 +375,10 @@ final class MemoryGate: @unchecked Sendable {
     /// of it to none over that time, whether its frame went in alone or not. `masks` is what the frame's masks will add when its film
     /// passes run (`DevelopBudget.maskCost`): weighed with it, and counted beside the footprint for every frame weighed after it until
     /// `filmPassesDone(frame:)`, in every format and whatever the floor, since the margin was set on frames without them.
+    /// With `runsAlone`, as a merged frame is (`DevelopBudget.mergeCost`), the frame waits until no other is in flight and
+    /// no other is let in until it leaves, so its merge never meets a second decode lane.
     func admit(decode: Int, filmPasses: Int = 0, masks: Int = 0, frame: Int? = nil, showsOver: TimeInterval? = nil,
-               stopped: () -> Bool) -> Bool {
+               runsAlone: Bool = false, stopped: () -> Bool) -> Bool {
         guard let floor = readFloor(stopped: stopped) else { return false }
         let (ceiling, maxInFlight, footprint, turns, reference) = (ceiling, maxInFlight, footprint, turns, floorReference)
         var aloneSince: TimeInterval?
@@ -366,10 +386,16 @@ final class MemoryGate: @unchecked Sendable {
         guard let waited = turns.admitFrame(fits: { inFlight in
             let now = ProcessInfo.processInfo.systemUptime
             let excess = max(0, floor + turns.previewsHeldNow() - reference)
-            lock.withLock { largestExcess = max(largestExcess, excess) }
+            let besideAlone = lock.withLock {
+                largestExcess = max(largestExcess, excess)
+                return aloneFrame != nil
+            }
             alone = inFlight == 0
             let fits: Bool
-            if alone {
+            if besideAlone || (runsAlone && !alone) {
+                aloneSince = nil
+                fits = false
+            } else if alone {
                 // Weighed too, but it waits only for memory on its way back, so a develop never stalls.
                 let since = aloneSince ?? now
                 aloneSince = since
@@ -388,6 +414,7 @@ final class MemoryGate: @unchecked Sendable {
                     recent.append((now, decode, alone, showsOver ?? pendingWindow, showsOver != nil))
                     if let frame, filmPasses > 0 { filmPassesToCome[frame] = filmPasses }
                     if let frame, masks > 0 { masksToCome[frame] = masks }
+                    if runsAlone { aloneFrame = frame ?? -1 }
                 }
             }
             return fits
@@ -444,6 +471,7 @@ final class MemoryGate: @unchecked Sendable {
     /// A frame is written, or failed.
     func leave(frame: Int? = nil) {
         if let frame { filmPassesDone(frame: frame) }
+        lock.withLock { if aloneFrame != nil && (aloneFrame == frame || aloneFrame == -1) { aloneFrame = nil } }
         turns.frameLeft()
     }
 

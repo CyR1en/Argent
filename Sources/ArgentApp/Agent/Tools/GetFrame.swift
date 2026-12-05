@@ -58,6 +58,8 @@ extension AgentToolHandler {
                                       for: frame, stage: context.stage)
             }),
             "can_adjust": .bool(model.agentBusyReason == nil && !model.agentFrameHasGesture(frame) && model.canAdjust(frame)),
+            "merged_from": .array((frame.merge.map { merge in zip(merge.members, merge.document.members).filter(\.1.isIncluded).map(\.0) } ?? [])
+                .map { AgentResultBuilder.label($0.url.deletingPathExtension().lastPathComponent) }),
         ])
     }
 }

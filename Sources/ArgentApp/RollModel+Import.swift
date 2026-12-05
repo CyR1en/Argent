@@ -278,6 +278,8 @@ enum ImportBadge: Equatable {
     case alreadyInRoll
     case removedFromRoll
     case reason(CullReason)
+    /// The frame is one of a bracket the cull keeps whole, of this many frames.
+    case bracket(count: Int)
 
     var text: String {
         switch self {
@@ -289,6 +291,7 @@ enum ImportBadge: Equatable {
         case .reason(.softFocus): "Soft focus"
         case .reason(.eyesClosed): "Eyes closed"
         case .reason(.sameMoment(let keeper)): "Same moment as \(ImportFrame.name(keeper))"
+        case .bracket(let count): "Bracket of \(count)"
         }
     }
 
@@ -302,6 +305,7 @@ enum ImportBadge: Equatable {
         case .reason(.softFocus): "circle.dotted"
         case .reason(.eyesClosed): "eye.slash"
         case .reason(.sameMoment): "square.on.square"
+        case .bracket: "rectangle.stack"
         }
     }
 
@@ -410,10 +414,24 @@ struct ImportReview: Equatable {
 
     func isChanged(_ id: ImportFrame.ID) -> Bool { isKept(id) != defaultKept(id) }
 
+    /// The one badge a frame carries: where the photographer sent it, then whether it is already in a roll, then why the
+    /// cull leaves it, then the bracket it is imported with. A frame of a bracket kept whole has no reason of the cull's,
+    /// so its bracket shows unless the frame was sent by hand or is already in a roll, which say where it goes.
     func badge(_ id: ImportFrame.ID) -> ImportBadge? {
         if isChanged(id) { return isKept(id) ? .changedToImport : .changedToLeft(place: leftPlace) }
         if leavesAlreadyInRoll, let match = alreadyImported[id] { return ImportBadge(match: match) }
-        return verdicts[id]?.reason.map(ImportBadge.reason)
+        if let reason = verdicts[id]?.reason { return .reason(reason) }
+        return bracket(id).map { .bracket(count: $0.count) }
+    }
+
+    /// The bracket the cull keeps `id` in, whole (`CullSettings.keepsBracketsWhole`); `nil` with the cull off.
+    func bracket(_ id: ImportFrame.ID) -> CullVerdict.Bracket? { verdicts[id]?.bracket }
+
+    /// `frames` and every other frame of a bracket one of them is in, each once, in the order first met: what a click,
+    /// Space or the menu sends, so a bracket kept whole goes to import, or stays, together.
+    func withBrackets(_ frames: some Sequence<ImportFrame.ID>) -> [ImportFrame.ID] {
+        var seen = Set<ImportFrame.ID>()
+        return frames.flatMap { bracket($0)?.paths ?? [$0] }.filter { seen.insert($0).inserted }
     }
 
     mutating func setLeavesAlreadyInRoll(_ leaves: Bool) {
@@ -547,10 +565,9 @@ struct ImportReview: Equatable {
         copyCount(organization: organization, in: parent) > 0 && clash(organization: organization, in: parent) == nil
     }
 
+    /// Sends the frame the other way, and with it the rest of its bracket.
     mutating func toggle(_ id: ImportFrame.ID) {
-        let kept = !isKept(id)
-        overrides[id] = kept
-        if kept { stop?.landedDestinations.removeValue(forKey: id) }
+        setKept(!isKept(id), for: [id])
         selection = id
     }
 
@@ -583,9 +600,9 @@ struct ImportReview: Equatable {
         }
     }
 
-    /// Sends `frames` to import, or leaves them at the source.
+    /// Sends `frames` to import, or leaves them at the source, each with the rest of its bracket.
     mutating func setKept(_ kept: Bool, for frames: some Sequence<ImportFrame.ID>) {
-        for id in frames {
+        for id in withBrackets(frames) {
             overrides[id] = kept
             if kept { stop?.landedDestinations.removeValue(forKey: id) }
         }
@@ -1074,7 +1091,7 @@ extension RollModel {
             return (read, copies)
         }.value
         guard !copies.isEmpty else {
-            if let existing, bookmarks.updateRoll(id: existing, { $0.frameCount = nil }) != nil {
+            if let existing, bookmarks.updateRoll(id: existing, { $0.count(raws: nil, shown: nil) }) != nil {
                 library = bookmarks.rolls
             }
             return (nil, [])
@@ -1086,7 +1103,7 @@ extension RollModel {
         let id = entry.id
         importHistory.record(copies.map { ImportHistoryStore.Record(fingerprint: $0.1, sha256: $0.2, rollID: id) })
         let updated = bookmarks.updateRoll(id: id) {
-            $0.frameCount = read?.frameCount ?? copies.count
+            $0.count(raws: read?.frameCount ?? copies.count, shown: read?.shownFrameCount)
             $0.firstCapture = read?.firstCapture ?? $0.firstCapture
         }
         invalidateLibraryCovers(id)

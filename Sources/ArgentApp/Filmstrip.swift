@@ -238,6 +238,25 @@ private struct FilmstripThumbnail: View {
             }
     }
 
+    /// A merged frame's mark, the sheet's pill's symbol on a small tile (docs/bracket-merge-plan.md, 4.3), in from the bed
+    /// as the flag is on a portrait frame.
+    @ViewBuilder private var mergedMark: some View {
+        if frame.isMerged {
+            let inset = frame.info.isPortrait ? ((FilmstripWindow.thumbnail - FilmstripWindow.thumbnail * 4 / 9) / 2).rounded() : 0
+            MergedFrameTile()
+                .padding(.trailing, 3 + inset)
+                .padding(.top, 3)
+        }
+    }
+
+    /// What VoiceOver says of it: its name and place, a merged frame's count, its own settings or adjustments, its flag.
+    private func accessibilityText(hasOwn: Bool, isFlagged: Bool) -> String {
+        var text = "\(frame.name), \(position)"
+        if let merge = frame.merge { text += ", merged frame of \(merge.members.count)" }
+        text += model.hasManualAdjustments(frame) ? ", manually adjusted" : hasOwn ? ", own settings" : ""
+        return text + (isFlagged ? ", flagged" : "")
+    }
+
     var body: some View {
         let isFlagged = model.isFlagged(frame), hasOwn = model.hasFrameEdits(frame)
         let ring = RoundedRectangle(cornerRadius: Metrics.cornerRadius + 2, style: .continuous)
@@ -264,6 +283,7 @@ private struct FilmstripThumbnail: View {
                             .transition(.lands)
                     }
                 }
+                .overlay(alignment: .topTrailing) { mergedMark }
                 .overlay {
                     // Not on the open frame, which the strip's own ring is round.
                     ring.strokeBorder(ringColor, lineWidth: 1)
@@ -280,9 +300,7 @@ private struct FilmstripThumbnail: View {
         }
         .onHover { isHovered = $0 }
         .help(frame.name)
-        .accessibilityLabel("\(frame.name), \(position)"
-                            + (model.hasManualAdjustments(frame) ? ", manually adjusted" : hasOwn ? ", own settings" : "")
-                            + (isFlagged ? ", flagged" : ""))
+        .accessibilityLabel(accessibilityText(hasOwn: hasOwn, isFlagged: isFlagged))
         .accessibilityAddTraits(isOpen ? [.isSelected, .isImage] : .isImage)
         .accessibilityHint(isOpen ? "" : "Opens this frame.")
         // The menu's rows a frame not open has nowhere else: the menu bar's act on the open frame. Offered whether or

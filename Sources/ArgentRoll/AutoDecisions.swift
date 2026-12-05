@@ -248,6 +248,64 @@ public enum AutoDecisions {
         return Decision(aims: aims, failed: failed, record: keptRecord)
     }
 
+    /// A frame new to a roll whose decision is settled: its raw, or merge document, as measured, and its measurement, or `nil`
+    /// where that failed for good.
+    public struct Arrival: Sendable {
+        public var identity: Identity
+        public var analysis: ExposureAnalysis?
+
+        public init(identity: Identity, analysis: ExposureAnalysis?) {
+            self.identity = identity
+            self.analysis = analysis
+        }
+    }
+
+    /// `decision`, the roll's settled one restored for the frames it keeps (`restored`), with `arrivals` among `frames`: frames
+    /// new to the roll since it was settled, as a merged frame is when its bracket is merged, or a bracket's members are when
+    /// it is separated (docs/bracket-merge-plan.md, section 3.4). Each arrival prints at its own aim from its own measurement
+    /// (`ownAim`), or at `PrintAim()` where that failed, and nothing else is resolved again: every other frame keeps its aim and
+    /// the decision its revision, as when a raw is removed. The record lists the arrivals in `frames`' order, with their own
+    /// controls, stock digests and scene-color locks where the method reads them, so the roll reopens to the same decision
+    /// (`restored`). `nil` when a frame of `frames` is neither kept by `decision` nor an arrival.
+    public static func admitting(_ arrivals: [URL: Arrival], into decision: Decision, frames: [Frame],
+                                 frameControls: [URL: FrameControls] = [:], frameStockDigests: [URL: String] = [:],
+                                 sceneColorLocks: Set<URL> = []) -> Decision? {
+        let kept = Dictionary(decision.record.frames.map { ($0.fileName, $0) }, uniquingKeysWith: { first, _ in first })
+        var aims: [URL: PrintAim] = [:], failed: Set<URL> = [], members: [Record.Member] = []
+        for frame in frames {
+            if let arrival = arrivals[frame.url] {
+                let aim = arrival.analysis.map(ownAim) ?? PrintAim()
+                aims[frame.url] = aim
+                if arrival.analysis == nil { failed.insert(frame.url) }
+                members.append(Record.Member(arrival.identity, analysisVersion: arrival.analysis?.version,
+                                             initial: arrival.analysis.map(AutoPrint.levelStops), aim: aim,
+                                             status: arrival.analysis == nil ? .failed : .measured))
+            } else if let aim = decision.aims[frame.url], let member = kept[frame.url.lastPathComponent] {
+                aims[frame.url] = aim
+                if decision.failed.contains(frame.url) { failed.insert(frame.url) }
+                members.append(member)
+            } else {
+                return nil
+            }
+        }
+        var record = decision.record
+        record.frames = members
+        if var controls = record.controls {
+            let arrived = frames.filter { arrivals[$0.url] != nil }
+            for (name, own) in ownControls(arrived, frameControls, method: record.method) { controls.frames[name] = own }
+            if record.method.usesDetailPrior {
+                var digests = controls.frameStockDigests ?? [:]
+                for (name, digest) in names(arrived, frameStockDigests) { digests[name] = digest }
+                controls.frameStockDigests = digests
+            }
+            let locked = Set(controls.sceneColorLocks ?? []).union(lockNames(arrived, sceneColorLocks, record.method) ?? [])
+            let locks = frames.map(\.url.lastPathComponent).filter(locked.contains)
+            controls.sceneColorLocks = locks.isEmpty ? nil : locks
+            record.controls = controls
+        }
+        return Decision(aims: aims, failed: failed, record: record)
+    }
+
     /// The fingerprint of what `snapshot` is resolved from by `method`: this version, the method, each
     /// frame in order by its raw (`Identity`) and the SHA-256 of its encoded measurement or its
     /// failure, and only where the method reads them its parameters' digest, each frame's descriptor,

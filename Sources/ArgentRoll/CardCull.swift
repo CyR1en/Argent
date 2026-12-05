@@ -89,7 +89,7 @@ public struct CardCull: Sendable {
         let scores = info.preview
             .flatMap { try? EmbeddedJPEG.image(at: $0, in: url, maxPixelSize: .max, orientation: .up) }
             .flatMap { try? PreviewScoring.scores(of: $0, orientation: info.orientation) }
-        return CullInput(path: path, captureDate: info.captureDate, scores: scores)
+        return CullInput(path: path, captureDate: info.captureDate, scores: scores, info: info)
     }
 }
 

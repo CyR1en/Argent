@@ -39,6 +39,9 @@ struct NoticeStack: View {
                    value: model.unreadableNotice)
         .animation(reduceMotion ? nil : (model.missingStockNotice != nil ? Graphite.Motion.arrive : Graphite.Motion.quick),
                    value: model.missingStockNotice)
+        .animation(reduceMotion ? nil : Graphite.Motion.arrive, value: model.brokenMergeNotices.map(\.key))
+        .animation(reduceMotion ? nil : (model.bracketNotice != nil ? Graphite.Motion.arrive : Graphite.Motion.quick),
+                   value: model.bracketNotice?.line)
         // Its coming and going, and a paste's spinner giving way to what it came to; not each count while it waits.
         .animation(reduceMotion ? nil : (model.clipboardNotice != nil ? Graphite.Motion.arrive : Graphite.Motion.quick),
                    value: model.clipboardNotice?.phase)
@@ -70,6 +73,16 @@ struct NoticeStack: View {
                 MissingStockNotice(line: line)
                     .transition(.dropsIn)
             }
+            // Merged frames the roll could not show, each once until closed; and the roll's brackets, once for the roll
+            // (docs/bracket-merge-plan.md, 4.1 and 4.4).
+            ForEach(model.brokenMergeNotices, id: \.key) { broken in
+                BrokenMergeNotice(broken: broken)
+                    .transition(.dropsIn)
+            }
+            if let offer = model.bracketNotice {
+                BracketOfferNotice(line: offer.line, frames: offer.frames)
+                    .transition(.dropsIn)
+            }
         }
     }
 }
@@ -80,6 +93,8 @@ struct Notice<Actions: View>: View {
     /// The leading symbol, or a spinner when `nil`.
     let symbol: String?
     let text: String
+    /// What follows the line in secondary ink, as "· 11 frames" follows "3 brackets in this roll".
+    var secondary: String?
     var truncation: Text.TruncationMode = .tail
     var lineLimit = 1
     @ViewBuilder let actions: Actions
@@ -97,14 +112,13 @@ struct Notice<Actions: View>: View {
             }
             .frame(width: 18)
             .accessibilityHidden(true)
-            Text(verbatim: text)
+            line
                 .font(Graphite.Typeface.label)
-                .foregroundStyle(Graphite.text)
                 .lineLimit(lineLimit)
                 .truncationMode(truncation)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.vertical, 6)
-                .help(text)
+                .help(text + (secondary.map { " · \($0)" } ?? ""))
             HStack(spacing: Graphite.Metric.xs) { actions }
                 .fixedSize()
         }
@@ -113,7 +127,15 @@ struct Notice<Actions: View>: View {
         .frame(minHeight: 38)
         .graphiteFloating(cornerRadius: 10)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(text)
+        .accessibilityLabel(text + (secondary.map { ", \($0)" } ?? ""))
+    }
+
+    /// The line, and what follows it in secondary ink.
+    private var line: Text {
+        guard let secondary else { return Text(verbatim: text).foregroundStyle(Graphite.text) }
+        let first = Text(verbatim: text).foregroundStyle(Graphite.text)
+        let second = Text(verbatim: " · \(secondary)").foregroundStyle(Graphite.secondaryText)
+        return Text("\(first)\(second)")
     }
 }
 
@@ -128,7 +150,14 @@ private struct ClipboardNoticeView: View {
 
     var body: some View {
         // A long frame name shortens in its middle, so the line's start and the name's end both stay.
+        let offer = model.mergeNoticeOffer
         Notice(symbol: notice.symbol, text: notice.text, truncation: .middle) {
+            // A merge's: Separate for the frame it made (docs/bracket-merge-plan.md, 4.4).
+            if offer?.separates != nil {
+                Button("Separate") { model.separateFromNotice() }
+                    .buttonStyle(.graphite(.quiet, size: .small))
+                    .help("Make the merged frame's RAW files frames of their own again")
+            }
             ForEach(notice.actions, id: \.self) { action in
                 switch action {
                 case .undo:
@@ -146,6 +175,9 @@ private struct ClipboardNoticeView: View {
                     // A paste still waiting for its frames is stopped by its close, not only hidden: nothing has been written yet.
                     if notice.isWaiting {
                         CloseButton(help: "Stop this paste") { model.stopPaste() }
+                    } else if notice.kind == .working, offer?.stopsMerge == true {
+                        // A merge not yet written stops: closing it cancels (docs/bracket-merge-plan.md, 4.4).
+                        CloseButton(help: "Stop merging") { model.stopMerging() }
                     } else if notice.kind == .working {
                         // Files on their way are not stopped half moved: the line stays until they have arrived.
                         EmptyView()
@@ -274,4 +306,50 @@ private struct MissingStockNotice: View {
             CloseButton(help: "Hide this notice") { model.isMissingStockNoticeDismissed = true }
         }
     }
+}
+
+/// The roll's brackets, once for the roll (docs/bracket-merge-plan.md, 4.1): "3 brackets in this roll · 11 frames", with
+/// Not now, which is kept for the roll, and Merge…, which opens the merge dialog on them all.
+private struct BracketOfferNotice: View {
+    let line: String
+    let frames: String
+    @Environment(RollModel.self) private var model
+
+    var body: some View {
+        Notice(symbol: "rectangle.stack", text: line, secondary: frames) {
+            Button("Not now") { model.declineBrackets() }
+                .buttonStyle(.graphite(.quiet, size: .small))
+                .help("Hide this for these brackets. Roll > Merge Brackets… still merges them.")
+            let refusal = model.mergeBracketsRefusal
+            Button("Merge…") { model.beginMergeBrackets() }
+                .buttonStyle(.graphite(.secondary, size: .small))
+                .disabled(refusal != nil)
+                .help(refusal ?? "Merge each bracket into one frame. The RAW files stay in the roll.")
+        }
+    }
+}
+
+/// A merged frame the roll could not show (`Roll.brokenMerges`): its line, why in Details, and a close that holds for this
+/// session.
+private struct BrokenMergeNotice: View {
+    let broken: BrokenMerge
+    @Environment(RollModel.self) private var model
+    @State private var isDetailsShown = false
+
+    var body: some View {
+        Notice(symbol: "exclamationmark.triangle", text: broken.line, truncation: .middle) {
+            Button("Details") { isDetailsShown.toggle() }
+                .buttonStyle(.graphite(.quiet, size: .small))
+                .help("Why the merged frame cannot be shown, and what brings it back")
+                .popover(isPresented: $isDetailsShown, arrowEdge: .bottom) {
+                    ClipboardNoticeDetails(title: broken.name, lines: RollModel.brokenMergeDetails(broken), entries: [])
+                }
+            CloseButton(help: "Hide this") { model.dismissBrokenMerge(broken) }
+        }
+    }
+}
+
+extension BrokenMerge {
+    /// Which notice it is, for the stack's list (`RollModel.brokenMergeKey`).
+    var key: String { RollModel.brokenMergeKey(self) }
 }

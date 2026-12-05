@@ -153,10 +153,11 @@ public final class BundledSmartMasks: SmartMaskEngine, @unchecked Sendable {
     }
 
     /// What the raw says of its exposure: the frame's own header, and ImageIO's for whatever it lacks, as X2's harness read it (ISO under its several Exif keys).
+    /// A merged frame's raw is its base's.
     static func metadata(of frame: Frame) -> LowLightRule.Metadata {
         var meta = LowLightRule.Metadata(iso: frame.info.iso.map(Double.init), exposureTime: frame.info.exposureTime, fNumber: frame.info.fNumber)
         guard meta.iso == nil || meta.exposureTime == nil || meta.fNumber == nil,
-              let source = CGImageSourceCreateWithURL(frame.url as CFURL, nil),
+              let source = CGImageSourceCreateWithURL(frame.baseURL as CFURL, nil),
               let all = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] else { return meta }
         let exif = all[kCGImagePropertyExifDictionary] as? [CFString: Any] ?? [:]
         let isos = (exif[kCGImagePropertyExifISOSpeedRatings] as? [Double])

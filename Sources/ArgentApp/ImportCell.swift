@@ -6,6 +6,8 @@ struct ImportCellInputs: Equatable {
     var frame: ImportFrame
     var badge: ImportBadge?
     var match: AlreadyImportedMatch? = nil
+    /// How many frames are in the bracket this one goes with; `nil` outside a bracket the cull keeps whole.
+    var bracket: Int? = nil
     var isKept: Bool
     var isChanged: Bool
     var leftPlace: String
@@ -16,7 +18,8 @@ struct ImportCellInputs: Equatable {
 
 extension ImportCellInputs {
     init(frame: ImportFrame, review: ImportReview, width: CGFloat, isActive: Bool = true) {
-        self.init(frame: frame, badge: review.badge(frame.id), match: review.alreadyImported[frame.id], isKept: review.isKept(frame.id),
+        self.init(frame: frame, badge: review.badge(frame.id), match: review.alreadyImported[frame.id],
+                  bracket: review.bracket(frame.id)?.count, isKept: review.isKept(frame.id),
                   isChanged: review.isChanged(frame.id), leftPlace: review.leftPlace, width: width,
                   isSelected: review.isSelected(frame.id), isActive: isActive)
     }
@@ -139,6 +142,14 @@ struct ImportCell: View {
         let match = inputs.match.map { match in
             match.state == .inRoll ? "Already in \(match.rollName)" : glyphHelp(match)
         }
+        // A bracket kept whole goes together, so a click sends all of it.
+        if let count = inputs.bracket {
+            if inputs.isKept {
+                return "To import, one of a bracket of \(count). " + (match.map { "\($0). " } ?? "")
+                    + "Click to leave all \(count) \(inputs.leftPlace)."
+            }
+            return "\(match ?? inputs.badge?.text ?? "Left \(inputs.leftPlace)"). Click to import all \(count) frames of its bracket."
+        }
         if inputs.isKept {
             return "To import. " + (match.map { "\($0). " } ?? "") + "Click to leave it \(inputs.leftPlace)."
         }
@@ -159,8 +170,9 @@ struct ImportCell: View {
         switch inputs.badge {
         case .changedToImport, .changedToLeft: parts.append("changed")
         case .reason(let reason): parts.append(ImportBadge.reason(reason).text)
-        case .alreadyInRoll, .removedFromRoll, nil: break
+        case .alreadyInRoll, .removedFromRoll, .bracket, nil: break
         }
+        if let count = inputs.bracket { parts.append("bracket of \(count)") }
         if let match = inputs.match {
             switch match.state {
             case .inRoll: parts.append("already in \(match.rollName)")

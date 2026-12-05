@@ -75,6 +75,8 @@ final class AgentReferences {
     private struct Opening {
         let id = UUID()
         let generation: UUID
+        /// `RollModel.frameArrivals` when it was made: frames leaving and arriving without a scan make another.
+        let arrivals: Int
         let folder: URL
         let count: Int
         let ids: [URL: UUID]
@@ -84,8 +86,9 @@ final class AgentReferences {
         var frameRevisions: [URL: CachedRevision<FrameInputs>] = [:]
         var rollRevision: CachedRevision<RollInputs>?
 
-        init(roll: Roll, generation: UUID) {
+        init(roll: Roll, generation: UUID, arrivals: Int) {
             self.generation = generation
+            self.arrivals = arrivals
             folder = roll.folder
             count = roll.frames.count
             var ids: [URL: UUID] = [:]
@@ -116,9 +119,11 @@ final class AgentReferences {
             return nil
         }
         editState = model.agentEdits
-        // A move only removes frames. A scan installs a new manual generation, even for the same folder.
-        if opening?.generation != model.manualGeneration || opening?.folder != roll.folder || opening?.count != roll.frames.count {
-            opening = Opening(roll: roll, generation: model.manualGeneration)
+        // A move only removes frames. A scan installs a new manual generation, even for the same folder. A merge, an Edit
+        // Merge and a Separate bring frames in without a scan, and two of them can leave the count as it was.
+        if opening?.generation != model.manualGeneration || opening?.folder != roll.folder || opening?.count != roll.frames.count
+            || opening?.arrivals != model.frameArrivals {
+            opening = Opening(roll: roll, generation: model.manualGeneration, arrivals: model.frameArrivals)
         }
         return opening?.id
     }

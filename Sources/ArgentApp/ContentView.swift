@@ -191,9 +191,11 @@ struct ContentView: View {
                         DevelopPage(roll: roll)
                     }
                 }
-                // Over the roll, its sheet or one frame: what a menu's Develop This Frame asks before it develops.
+                // Over the roll, its sheet or one frame: what a menu's Develop This Frame asks before it develops, and the merge
+                // dialog (docs/bracket-merge-plan.md, 4.2).
                 if model.workspacePage == .roll {
                     QuickDevelopLayer()
+                    MergeDialogLayer()
                 }
             }
             // Under the Stock Builder the page is as it was, and waits: nothing of it is there for the pointer or VoiceOver.

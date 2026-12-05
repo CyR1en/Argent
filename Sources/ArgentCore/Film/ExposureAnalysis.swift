@@ -237,12 +237,14 @@ public enum ExposureAnalyzer {
     }
 
     /// Analyses `frame` as `analyze` does, and describes it for matching frames of a sequence from
-    /// the same grid (`SequenceDescriptor`).
+    /// the same grid (`SequenceDescriptor`). `clipFloorStops` is where the frame's brightest light
+    /// can be a clip: a merged frame's is higher than a raw's (`FrameDecoder.clipFloorStops(of:)`).
     public static func measure(_ frame: LinearFrame, workingSpace: CGColorSpace? = nil,
-                               info: ARWFrameInfo? = nil) -> (analysis: ExposureAnalysis, descriptor: SequenceDescriptor) {
+                               info: ARWFrameInfo? = nil,
+                               clipFloorStops: Float = ExposureAnalyzer.clipFloorStops) -> (analysis: ExposureAnalysis, descriptor: SequenceDescriptor) {
         let values = pixels(of: frame.texture)
         let noise = info.flatMap { DecodedNoise.appleDecode(model: $0.model, iso: $0.iso, pins: frame.pins) }
-        let grid = grid(pixels: values, width: frame.width, height: frame.height, noise: noise)
+        let grid = grid(pixels: values, width: frame.width, height: frame.height, noise: noise, clipFloorStops: clipFloorStops)
         var analysis = analyze(grid: grid)
         analysis.asShotTemperature = frame.readback?.asShotTemperature
         analysis.sceneEV100 = info?.sceneEV100.map(Float.init)
@@ -281,8 +283,10 @@ public enum ExposureAnalyzer {
 
     /// The analysis grid of `pixels`, RGBA half floats in the working space, row by row: each
     /// cell's light read as `sampling` says, and with `noise` taken back from the decoder's lift.
+    /// Light at the brightest past `clipFloorStops` over mid-gray is taken as clipped.
     public static func grid(pixels: [Float16], width: Int, height: Int, sampling: Sampling = .cells,
-                            noise: DecodedNoise? = nil) -> Grid {
+                            noise: DecodedNoise? = nil,
+                            clipFloorStops: Float = ExposureAnalyzer.clipFloorStops) -> Grid {
         let step = max(1, max(width, height) / samplesOnLongSide)
         // Only pixels with finite RGB contribute to a cell's light and exposure weight.
         func finite(_ v: SIMD3<Float>) -> Bool { v.x.isFinite && v.y.isFinite && v.z.isFinite }

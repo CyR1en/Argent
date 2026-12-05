@@ -8,7 +8,7 @@ import os
 /// The open roll and everything the window shows about it.
 @MainActor @Observable
 final class RollModel {
-    private(set) var roll: Roll? { didSet { noteSelectionFlag() } }
+    private(set) var roll: Roll? { didSet { noteSelectionFlag(); noteRollFrames(from: oldValue) } }
     private(set) var isScanning = false
     /// One line when a drop or an open did not give a roll: under the empty state, or in the
     /// bar over the roll when one is open.
@@ -345,6 +345,9 @@ final class RollModel {
     @ObservationIgnored let agentEdits = AgentEditState()
     @ObservationIgnored var manualRestoreTask: Task<Void, Never>?
     @ObservationIgnored var manualGeneration = UUID()
+    /// How many times frames have left and arrived in the roll on screen without a rescan (`replaceFrames`): a merge, an
+    /// Edit Merge, a Separate. An agent's references are made again after each (`AgentReferences.synchronize`).
+    @ObservationIgnored private(set) var frameArrivals = 0
     /// A native Light slider's pending write belongs to the frame and gesture that queued it.
     @ObservationIgnored var queuedLightSliderWrite: (frame: URL, generation: Int, write: () -> Void)?
     /// A new baseline request for a frame cancels that frame's pending replacement.
@@ -397,7 +400,7 @@ final class RollModel {
     var isSheetShown: Bool { isLocalSheetShown || isAgentQuestionShown }
     var isLocalSheetShown: Bool {
         isAskingToDevelop || isShowingModelPack || onboarding.isPresented || stockImportSource != nil || stockBuilder != nil
-            || presetPresentation != nil
+            || presetPresentation != nil || merging.session != nil
     }
     /// A licence and download screen is up: the mask models', or that of Remove's model.
     var isShowingModelPack: Bool { maskModels.isShown || removeModel.isShown }
@@ -422,6 +425,7 @@ final class RollModel {
             if workspacePage != .roll {
                 endInspectorInteraction()
                 if quickDevelop != nil { quickDevelop = nil }
+                endMerge()
             }
         }
     }
@@ -479,6 +483,8 @@ final class RollModel {
     /// Moves raws to the Trash with their recipes: the system's Trash, or a test's own folder.
     @ObservationIgnored var trashFrames: @Sendable ([URL]) -> [FrameFiles.Outcome] = { FrameFiles.trash($0) }
     @ObservationIgnored var moveFrameFiles: @Sendable ([URL], URL) -> [FrameFiles.Outcome] = { FrameFiles.move($0, into: $1) }
+    /// The roll's brackets, its merge under way and its merge notices (RollModel+Merge).
+    let merging = MergeState()
     /// The frames a develop of the frames selected was asked for (`developFrames`), until it ends.
     @ObservationIgnored var chosenDevelop: Set<URL>?
     /// The user's develop memory choice, read when each develop starts.
@@ -705,6 +711,7 @@ final class RollModel {
             }
         }
         followSelectionFlag()
+        followMergeFacts()
         followMenuState()
     }
 
@@ -1340,7 +1347,7 @@ final class RollModel {
               let verified = manualReadySources[frame.url] ?? SourceDigests.shared.known(frame.url),
               verified.source == SourceStamp.of(frame.url) else { return aim }
         return own.matchingSceneColor(aim, stock: stock, digest: digest, roll: controls,
-            decoderVersion: films.decoderChoices.decoderVersion(for: frame.url), sha256: verified.sha256)
+            decoderVersion: films.decoderChoices.decoderVersion(for: frame), sha256: verified.sha256)
     }
 
     /// Measures every frame of the roll at low priority, in capture order, behind whatever
@@ -1385,8 +1392,8 @@ final class RollModel {
             guard let header = FrameHeaders.shared.current(frame, matching: measured.source) else { return }
             holdManualForChangedSource(frame.url)
             var frames = roll.frames
-            frames[index] = Frame(id: frames[index].id, url: frame.url, info: header.frame.info)
-            self.roll = Roll(folder: roll.folder, frames: frames, unreadable: roll.unreadable)
+            frames[index] = header.frame.renumbered(frames[index].id)
+            self.roll = roll.replacing(frames: frames)
             sourceVersions[frame.url] = header.source
             seenSources[frame.url] = header.source
             refreshFlags([frame.url])
@@ -1426,10 +1433,12 @@ final class RollModel {
         var frames = roll.frames, versions = sourceVersions, seen = seenSources
         var changed = Set<URL>()
         for (index, frame) in frames.enumerated() {
-            let source = SourceStamp.of(frame.url)
-            guard source != seen[frame.url] else { continue }
+            // A merged frame changes with its document or any of its members (`Frame.sourceURLs`).
+            let sources = frame.sourceURLs.map { ($0, SourceStamp.of($0)) }
+            guard sources.contains(where: { $0.1 != seen[$0.0] }) else { continue }
+            let source = sources[0].1
             changed.insert(frame.url)
-            seen[frame.url] = source
+            for (url, stamp) in sources { seen[url] = stamp }
             if let header = FrameHeaders.shared.current(frame, matching: source) {
                 frames[index] = header.frame
                 versions[frame.url] = header.source
@@ -1451,7 +1460,7 @@ final class RollModel {
             measuredFrom[url] = nil
             forgetDecision(for: url)
         }
-        self.roll = Roll(folder: roll.folder, frames: frames, unreadable: roll.unreadable)
+        self.roll = roll.replacing(frames: frames)
         sourceVersions = versions
         seenSources = seen
         clearMissingSourceSaveFailures()
@@ -1474,13 +1483,14 @@ final class RollModel {
         guard let roll, roll.frames.contains(where: { urls.contains($0.url) }) else { return }
         // The dialog's frames may be among those going.
         quickDevelop = nil
+        endMerge()
         if isFrameOpen { closeFrame() }
         let lead = selectedFrame, shown = shownFrames.filter { !urls.contains($0.url) }
         // A lead that stays, as one whose name was taken where the others went, is still the lead.
         let next = lead.flatMap { lead in
             urls.contains(lead.url) ? shown.first { $0.id > lead.id } ?? shown.last { $0.id < lead.id } : lead
         }
-        let frames = roll.frames.filter { !urls.contains($0.url) }.enumerated().map { Frame(id: $0.offset, url: $0.element.url, info: $0.element.info) }
+        let frames = roll.frames.filter { !urls.contains($0.url) }.enumerated().map { $0.element.renumbered($0.offset) }
         let numbers = Dictionary(uniqueKeysWithValues: frames.map { ($0.url, $0.id) })
         // The decision as it stands for the frames left, asked while the roll still holds them all.
         let kept = preserveDecisionAfterRemoving(urls, dropping: true)
@@ -1496,8 +1506,12 @@ final class RollModel {
             developedFrames[url] = nil
             developOutcomes[url] = nil
         }
+        // A merged frame's members were watched with it.
+        for frame in roll.frames where urls.contains(frame.url) {
+            for member in frame.sourceURLs.dropFirst() { seenSources[member] = nil }
+        }
         selectionAnchor = selectionAnchor.flatMap { anchor in roll.frames.indices.contains(anchor) ? numbers[roll.frames[anchor].url] : nil }
-        self.roll = Roll(folder: roll.folder, frames: frames, unreadable: roll.unreadable)
+        self.roll = roll.replacing(frames: frames)
         sourceVersions = versions
         if flags != flagged {
             flagged = flags
@@ -1512,6 +1526,125 @@ final class RollModel {
         if developPhase == .done { developPhase = .idle }
     }
 
+    /// Frames arriving in the roll on screen without its folder being read again, in place of the frames at `leaving`: the
+    /// inverse of `dropFrames`, and what Separate Frames and a merge come to (RollModel+Merge). `arrivals` were read away
+    /// from the main actor (`FrameArrivals.read`). The roll is then as a fresh open would leave it, but for what the frames
+    /// that stayed already had, which they keep:
+    ///
+    /// - The frames are in capture order and numbered again from 0 (`RollScanner.inRollOrder`).
+    /// - Each frame that left goes as `dropFrames` lets it go: its measurement, its version, its decision's part, its
+    ///   edit and session (`forgetManual`), its develop's mark and outcome, its own Rated at and Lab balance, and the
+    ///   watch on its files, a merged frame's members included. Its flag stays with the roll's flags as an entry no
+    ///   frame matches, as a fresh open keeps it, so Put Back finds it again.
+    /// - Each frame that arrived has its header's version and the stamps of its files, so the watcher knows them; the
+    ///   measurement and the own Rated at and Lab balance its recipe gives, checked against its raw as `open` checks
+    ///   them; and its flag, matched from the entries the roll keeps (`refreshFlags`). Its edit is read into the session
+    ///   after this (`restoreArrivals`); until then it cannot be adjusted, as on a fresh open.
+    /// - The frames that stayed keep their selection, flags, edits in flight, cached renders and measurements, and their
+    ///   decided aims, the decision its revision (`preserveDecisionAfterRemoving`). In a settled roll the arrivals are then
+    ///   admitted into that decision at their own aims once they are measured (`admitArrivals`), so a merge or a Separate
+    ///   does not make a settled roll balance, or a developed roll develop, again (docs/bracket-merge-plan.md, 3.4); in a
+    ///   roll not settled the roll balances with them as a fresh open would. Until then it shows as balancing, and a
+    ///   develop waits for the decision (`settledDecision`).
+    ///
+    /// The selection goes to `chosen` when it is one of the frames; otherwise the frames selected that stayed stay
+    /// selected round the same lead, and a lead that left gives way to the frame shown after it, else the one before.
+    /// Returns the frames that arrived, numbered.
+    @discardableResult
+    func replaceFrames(_ leaving: Set<URL>, with arrivals: FrameArrivals, selecting chosen: URL? = nil) -> [Frame] {
+        guard let roll else { return [] }
+        let present = Set(roll.frames.map(\.url))
+        let leaving = leaving.intersection(present)
+        // An arrival already in the roll, and staying, is not a second frame of one file.
+        let arriving = arrivals.frames.filter { !present.contains($0.url) || leaving.contains($0.url) }
+        guard !leaving.isEmpty || !arriving.isEmpty else { return [] }
+        // An agent's references are made again: a merge and a Separate can leave the roll's count as it was with other
+        // frames in it, which its count alone would not show (`AgentReferences.synchronize`).
+        frameArrivals &+= 1
+        // The dialog's frames may be among those going.
+        quickDevelop = nil
+        endMerge()
+        if isFrameOpen { closeFrame() }
+        let lead = selectedFrame, picked = selectedFrames.filter { !leaving.contains($0.url) }
+        let shown = shownFrames.filter { !leaving.contains($0.url) }
+        let next = lead.flatMap { lead in
+            leaving.contains(lead.url) ? shown.first { $0.id > lead.id } ?? shown.last { $0.id < lead.id } : lead
+        }
+        let frames = RollScanner.inRollOrder(roll.frames.filter { !leaving.contains($0.url) } + arriving)
+        let numbers = Dictionary(uniqueKeysWithValues: frames.map { ($0.url, $0.id) })
+        // The decision as it stands for the frames left, asked while the roll still holds them all.
+        let kept = leaving.isEmpty ? isBalanced : preserveDecisionAfterRemoving(leaving, dropping: true)
+        var analyses = analyses, versions = sourceVersions, flags = flagged
+        for url in leaving {
+            analyses[url] = nil
+            versions[url] = nil
+            if let entry = flags.removeValue(forKey: url) { otherFlags.append(entry) }
+            measuredFrom[url] = nil
+            seenSources[url] = nil
+            forgetDecision(for: url)
+            forgetManual(url)
+            developedFrames[url] = nil
+            developOutcomes[url] = nil
+        }
+        for frame in roll.frames where leaving.contains(frame.url) {
+            for member in frame.sourceURLs.dropFirst() { seenSources[member] = nil }
+        }
+        for frame in arriving { versions[frame.url] = arrivals.sources[frame.url] }
+        for (url, stamp) in arrivals.seen { seenSources[url] = stamp }
+        for frame in arriving {
+            // A frame developed before is printed as it was measured then.
+            guard let analysis = arrivals.restored.analyses[frame.url], let source = arrivals.restored.sources[frame.url] else { continue }
+            films?.seedAnalysis(analysis, for: frame, source: source)
+            analyses[frame.url] = analysis
+            measuredFrom[frame.url] = source
+        }
+        selectionAnchor = selectionAnchor.flatMap { anchor in roll.frames.indices.contains(anchor) ? numbers[roll.frames[anchor].url] : nil }
+        self.roll = roll.replacing(frames: frames)
+        sourceVersions = versions
+        if flags != flagged { flagged = flags }
+        refreshFlags(arriving.map(\.url))
+        self.analyses = analyses
+        if let chosen, let id = numbers[chosen] {
+            selection = id
+        } else if let next, let id = numbers[next.url] {
+            // The frames selected that stayed, round the same lead; the lead toggled last so it is the range's pivot too.
+            let others = lead.map { leaving.contains($0.url) ? [] : picked.filter { $0.url != next.url } } ?? []
+            changeSelection { selection in
+                selection.selectAlone(id)
+                guard !others.isEmpty else { return }
+                selection.selectAlone(numbers[others[0].url])
+                for frame in others.dropFirst() { if let other = numbers[frame.url] { selection.toggle(other, in: []) } }
+                selection.toggle(id, in: [])
+            }
+        } else {
+            selection = nil
+        }
+        let arrived = Set(arriving.map(\.url))
+        // The frames' own Rated at and Lab balance: those that left go with their recipes, those that arrived come with
+        // theirs; one write, since each saves the roll's choices.
+        let own = overrides.filter { !leaving.contains($0.key) }
+            .merging(arrivals.restored.overrides.filter { arrived.contains($0.key) }) { _, arriving in arriving }
+        if own != overrides { overrides = own }
+        // An arrival is a new input to the roll's decision, measured or not: the roll is not settled until it has its part,
+        // which a settled roll gives it without balancing the others again (`admitArrivals`).
+        if kept, !arriving.isEmpty {
+            merging.admissions.formUnion(arriving.map(\.url))
+            unsettle()
+        } else if !kept || !arriving.isEmpty {
+            merging.admissions = []
+            unsettle()
+        }
+        if developPhase == .done { developPhase = .idle }
+        return frames.filter { arrived.contains($0.url) }
+    }
+
+    /// The merged frames the roll on screen cannot show, as a fresh read of its folder finds them now
+    /// (`RollModel.refreshBrokenMerges`, after a Separate); its frames as they are.
+    func replaceBrokenMerges(_ broken: [BrokenMerge]) {
+        guard let roll, roll.brokenMerges != broken else { return }
+        self.roll = Roll(folder: roll.folder, frames: roll.frames, unreadable: roll.unreadable, brokenMerges: broken)
+    }
+
     /// The stamp paired with `frame`'s displayed header, also used by a develop's snapshot.
     func sourceStamp(for frame: Frame) -> SourceStamp? { sourceVersions[frame.url] }
 
@@ -1523,7 +1656,8 @@ final class RollModel {
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(2)) } catch { return }
                 guard let self, let roll = self.roll else { return }
-                let urls = roll.frames.map(\.url), seen = self.seenSources
+                // A merged frame's members too: one that changes or goes changes the frame.
+                let urls = roll.frames.flatMap(\.sourceURLs), seen = self.seenSources
                 let changed = await Task.detached(priority: .utility) {
                     urls.contains { SourceStamp.of($0) != seen[$0] }
                 }.value
@@ -1582,13 +1716,13 @@ final class RollModel {
             var sources: [URL: SourceStamp] = [:]
             var seen: [URL: SourceStamp] = [:]
             let frames = scanned.frames.map { frame in
-                seen[frame.url] = SourceStamp.of(frame.url)
+                for url in frame.sourceURLs { seen[url] = SourceStamp.of(url) }
                 guard let header = FrameHeaders.shared.current(frame) else { return frame }
                 sources[frame.url] = header.source
                 seen[frame.url] = header.source
                 return header.frame
             }
-            return (roll: Roll(folder: scanned.folder, frames: frames, unreadable: scanned.unreadable), sources: sources, seen: seen)
+            return (roll: scanned.replacing(frames: frames), sources: sources, seen: seen)
         }.value
         let roll = opened.roll
         guard isCurrent() else { return }
@@ -1727,6 +1861,9 @@ final class RollModel {
         developedFrames = [:]
         developOutcomes = [:]
         quickDevelop = nil
+        endMerge()
+        merging.arriving = [:]
+        merging.offer = nil
         switch presetPresentation {
         case .save, .library: presetPresentation = nil
         case .builder, nil: break
@@ -1901,7 +2038,7 @@ final class RollModel {
                          canDevelopFrame: selected.canDevelopFrame, canShowRAW: selected.isSelected,
                          canShowDevelopedFile: selected.hasDevelopedFile,
                          isSeveralSelected: selected.isSeveral, canChangeFrames: selected.canChangeFrames,
-                         moveTargets: moveTargets, isAskingToDevelop: isAskingToDevelop || isAgentQuestionShown,
+                         moveTargets: moveTargets, isAskingToDevelop: isAskingToDevelop || isAgentQuestionShown || merging.session != nil,
                          isShowingMaskModels: isShowingModelPack,
                          isShowingOnboarding: onboarding.isPresented,
                          isShowingStockImport: stockImportSource != nil,
@@ -1911,7 +2048,8 @@ final class RollModel {
                          canImportStock: canManageStocks,
                          canEditStock: canManageStocks && shownStock?.isUserStock == true && shownStock?.hasSpec == true,
                          canExportStock: canManageStocks && shownStock?.isUserStock == true,
-                         canCheckForUpdates: updates.canCheckForUpdates)
+                         canCheckForUpdates: updates.canCheckForUpdates,
+                         merge: merging.facts)
     }
 
     /// Frame > Open Frame and the rail's Frame: on the sheet, a frame selected or one shown
@@ -1922,6 +2060,7 @@ final class RollModel {
     /// records its completed copies and removes its partial files before returning. The roll's
     /// decision and flags and the import record are written so the next open finds them.
     func finishWritesForQuit() async {
+        endMerge()
         stopDevelop()
         let importing = importTask
         importing?.cancel()
@@ -1931,6 +2070,7 @@ final class RollModel {
         if let task = frameMoveTask { await task.value }
         await decisionSave?.value
         await flagSave?.value
+        await merging.declinedRead?.value
         let history = importHistory
         await Task.detached(priority: .utility) { history.flush() }.value
     }
@@ -1990,6 +2130,7 @@ final class RollModel {
         guard selection != nil else { return }
         // The rail's Frame swaps the view under the quick develop dialog, which is for the view it was asked from.
         if quickDevelop != nil { quickDevelop = nil }
+        endMerge()
         travel = 1
         // The frame view shows one frame, and its keys and menus act on it alone.
         if selected.count > 1 { collapseSelection() }
@@ -2007,6 +2148,7 @@ final class RollModel {
     /// filter leaves it out. The quick develop dialog was asked from the frame view, and goes with it.
     func closeFrame() {
         if quickDevelop != nil { quickDevelop = nil }
+        endMerge()
         isFrameOpen = false
         keepSelectionShown(nearest: true)
         isComparing = false

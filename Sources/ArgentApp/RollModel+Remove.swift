@@ -641,6 +641,7 @@ extension RollModel {
     /// models' screen go.
     func showRemoveModel() {
         quickDevelop = nil
+        endMerge()
         maskEditor.isPickerOpen = false
         maskModels.close()
         removeModel.show()
@@ -649,6 +650,7 @@ extension RollModel {
     /// Opens Remove's model's screen directly on the full licence texts (from Settings).
     func showRemoveModelLicences() {
         quickDevelop = nil
+        endMerge()
         maskEditor.isPickerOpen = false
         maskModels.close()
         removeModel.showLicences()

@@ -56,6 +56,9 @@ func usage() -> Never {
     usage: argent-spike <file.ARW | folder> [...] [options]
            argent-spike lens FILE.ARW
            argent-spike cull FOLDER | --scores FILE [cull options]
+           argent-spike bracket-synth SAMPLE.ARW FOLDER [bracket options]
+           argent-spike merge FOLDER | FILE.ARW ... [merge options]
+           (argent-spike merge --help for the last two)
 
     options:
       --out DIR        output folder (default: ./argent-out)
@@ -526,6 +529,8 @@ func lens(_ arguments: [String]) -> Never {
 if CommandLine.arguments.dropFirst().first == "lens" { lens(Array(CommandLine.arguments.dropFirst(2))) }
 if CommandLine.arguments.dropFirst().first == "cull" { cull(Array(CommandLine.arguments.dropFirst(2))) }
 if CommandLine.arguments.dropFirst().first == "copy" { copyKeepers(Array(CommandLine.arguments.dropFirst(2))) }
+if CommandLine.arguments.dropFirst().first == "bracket-synth" { bracketSynth(Array(CommandLine.arguments.dropFirst(2))) }
+if CommandLine.arguments.dropFirst().first == "merge" { mergeBracket(Array(CommandLine.arguments.dropFirst(2))) }
 let options = parse(CommandLine.arguments)
 let light: ManualAdjustments
 do {

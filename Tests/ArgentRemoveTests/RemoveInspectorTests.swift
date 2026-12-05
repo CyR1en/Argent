@@ -269,7 +269,7 @@ import Testing
         defer { bench.finish() }
         let ground = InspectorMenus.ground(of: .remove, frame: bench.frame, model: bench.model)
         #expect(ground.titles == ["Copy Adjustments", "Paste Adjustments", "Paste Only",
-                                 "Save Look as Preset…", "Look Presets…", "—", "Reset Removals"])
+                                 "Save Look as Preset…", "Bake Frame as Stock…", "Look Presets…", "—", "Reset Removals"])
         let resets = InspectorMenus.resets(of: .remove, frame: bench.frame, model: bench.model)
         #expect(resets.map(\.id) == ["adjust.resetRemovals"] && resets.map(\.title) == ["Reset Removals"])
         // By the button's rule: something to delete, as the model says, on a frame that can be adjusted. The model has nothing

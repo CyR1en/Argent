@@ -82,6 +82,43 @@ struct AgentReadTests {
         }
     }
 
+    /// A merged frame is one frame to an agent, and `get_frame` names the frames it takes in (docs/bracket-merge-plan.md,
+    /// section 9): not a member left out, and nothing for any other frame.
+    @Test func getFrameNamesTheFramesAMergedFrameWasMadeFrom() async throws {
+        try await withSession { fixture, model, service in
+            // The roll's last three frames in the order they were taken, the second the base and the third left out.
+            let raws = ["DSC00003.ARW", "DSC00002.ARW", "DSC00001.ARW"].map(fixture.roll.appendingPathComponent)
+            let members = try raws.enumerated().map { index, raw in
+                MergeDocument.Member(fileName: raw.lastPathComponent, byteCount: Int64(RecipeStore.byteCount(of: raw)),
+                                     captureDate: try ARWFrameInfo.read(from: raw).captureDate,
+                                     sha256: try SourceDigests.read(raw).sha256, exposureStops: Double(index - 1),
+                                     isIncluded: index != 2)
+            }
+            try MergeDocument(law: 1, registration: 1, base: 1, members: members).write(to: MergeDocument.url(firstMember: raws[0]))
+            await model.open(fixture.roll)
+            await model.manualRestoreTask?.value
+            try #require(model.roll?.brokenMerges.isEmpty == true)
+            let connection = try await allow(service)
+            let frames = try objects(try await read("list_frames", service: service, connection: connection)["frames"])
+            #expect(frames.map { $0["name"] }.suffix(2) == [.string("DSC00004"), .string("DSC00003-merged")])
+            #expect(frames.count == 6)
+            for frame in frames {
+                let get = try await read("get_frame", ["frame": try #require(frame["reference"])], service: service, connection: connection)
+                let merged = frame["name"] == .string("DSC00003-merged")
+                #expect(get["merged_from"] == .array(merged ? [.string("DSC00003"), .string("DSC00002")] : []))
+            }
+
+            // The merged frame made again in place, as Edit Merge does: the roll has as many frames as it had, and the
+            // references are made again all the same, so one from before says the roll changed.
+            let merged = try #require(model.roll?.frames.first { $0.isMerged })
+            let before = try #require(frames.last?["reference"])
+            let arrived = await model.replaceFrames([merged.url], with: [merged], selecting: nil)
+            #expect(arrived.map(\.name) == ["DSC00003-merged"] && model.roll?.frames.count == 6)
+            let stale = await service.dispatch(AgentCall(tool: "get_frame", arguments: ["frame": before]), from: connection, stage: .two)
+            #expect(stale?.code == .rollChanged)
+        }
+    }
+
     @Test func identicalRawsWithDuplicateNamesKeepTheirOwnReferences() async throws {
         try await withSession { fixture, model, service in
             let first = fixture.duplicateNamesRoll.appendingPathComponent("100MSDCF/DSC00001.ARW")
@@ -199,8 +236,9 @@ struct AgentReadTests {
             print("get_frame edited monochrome", try wireJSON(fields))
             #expect(Set(fields.keys) == [
                 "reference", "name", "look", "auto", "starting_point", "light", "presence", "curves", "lens", "masks",
-                "can_adjust",
+                "can_adjust", "merged_from",
             ])
+            #expect(fields["merged_from"] == .array([]))
             #expect(fields["reference"] == item["reference"])
             #expect(fields["can_adjust"] == .bool(false))
             #expect(try agentTestObject(fields["auto"])["state"] == .string("settled"))
