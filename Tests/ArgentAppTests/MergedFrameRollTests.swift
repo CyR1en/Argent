@@ -212,6 +212,73 @@ func writeMergeDocument(_ raws: [URL], base: Int) throws -> URL {
         }
     }
 
+    /// A missing member raw stops Move to Roll before anything moves, leaving the destination's import record and count untouched.
+    @Test func movingAMergedFrameWithAMissingMemberLeavesTheDestinationClean() async throws {
+        try await Self.withCard { fixture in
+            let model = fixture.model
+            let source = try await fixture.importCard()
+            let merged = try await fixture.merge(in: source)
+            let target = try fixture.emptyRoll("Kyoto")
+            model.bookmarks.updateRoll(id: target.id) { $0.count(raws: 0, shown: 0) }
+            model.library = model.bookmarks.rolls
+
+            let missing = try #require(merged.rawURLs.last)
+            try FileManager.default.removeItem(at: missing)
+
+            model.moveFrames([merged], toRoll: target.id)
+            await model.frameMoveTask?.value
+
+            let to = URL(fileURLWithPath: target.path, isDirectory: true)
+            #expect(try FileManager.default.contentsOfDirectory(atPath: to.path).isEmpty)
+            #expect(model.importHistory.records(in: target.id).isEmpty)
+            #expect(model.library.first { $0.id == target.id }?.frameCount == 0)
+            #expect(FileManager.default.fileExists(atPath: merged.url.path))
+            #expect(FileManager.default.fileExists(atPath: merged.rawURLs[0].path))
+            #expect(model.roll?.frames.map(\.name) == [merged.name, "DSC00003"])
+
+            model.unavailableRolls.insert(target.id)
+            let review = try await fixture.scan()
+            #expect(review.match("DSC00001")?.rollID == source.id)
+            #expect(review.match("DSC00002")?.rollID != target.id)
+        }
+    }
+
+    /// A partial move of a merged frame records only the moved member in the destination and keeps the stayed member out of its record and count.
+    @Test func aPartialMoveOfAMergedFrameKeepsTheStayedMemberOutOfTheDestinationRecord() async throws {
+        try await Self.withCard { fixture in
+            let model = fixture.model
+            let source = try await fixture.importCard()
+            let merged = try await fixture.merge(in: source)
+            let target = try fixture.emptyRoll("Kyoto")
+            model.bookmarks.updateRoll(id: target.id) { $0.count(raws: 0, shown: 0) }
+            model.library = model.bookmarks.rolls
+
+            let movedMember = merged.rawURLs[0], stayedMember = merged.rawURLs[1]
+            model.moveFrameFiles = { urls, folder in
+                let document = urls[0]
+                let destDoc = folder.appendingPathComponent(document.lastPathComponent)
+                let destMoved = folder.appendingPathComponent(movedMember.lastPathComponent)
+                try! FileManager.default.moveItem(at: document, to: destDoc)
+                try! FileManager.default.moveItem(at: movedMember, to: destMoved)
+                return [.partiallyMoved(destDoc, failures: [FrameFiles.CompanionFailure(file: stayedMember, message: "Locked")])]
+            }
+
+            model.moveFrames([merged], toRoll: target.id)
+            await model.frameMoveTask?.value
+
+            #expect(model.importHistory.records(in: target.id).map(\.fingerprint.fileName) == ["dsc00001.arw"])
+            #expect(Set(model.importHistory.records(in: source.id).map(\.fingerprint.fileName)) == ["dsc00002.arw", "dsc00003.arw"])
+            #expect(model.library.first { $0.id == target.id }?.frameCount == 1)
+            #expect(model.library.first { $0.id == source.id }?.frameCount == 2)
+
+            model.unavailableRolls.insert(target.id)
+            let review = try await fixture.scan()
+            #expect(review.match("DSC00001") == AlreadyImportedMatch(rollID: target.id, rollName: target.name, state: .notConnected))
+            #expect(review.match("DSC00002") == AlreadyImportedMatch(rollID: source.id, rollName: source.name, state: .inRoll))
+            #expect(review.match("DSC00003") == AlreadyImportedMatch(rollID: source.id, rollName: source.name, state: .inRoll))
+        }
+    }
+
     /// As `ImportRecordTests` sets a card and a library up: three raws on a card, a roll folder and a Trash of the test's own.
     private static func withCard(_ body: (Fixture) async throws -> Void) async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("argent-merged-record-\(UUID().uuidString)")
