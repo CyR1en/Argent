@@ -50,7 +50,8 @@ extension UserStockStore {
                               grain: loaded.grain, halation: loaded.halation, modelledPrint: loaded.modelledPrint,
                               origin: loaded.origin, canisterColor: loaded.canisterColor, characterLine: loaded.characterLine,
                               hasSpec: loaded.hasSpec, monochromeGrain: loaded.monochromeGrain,
-                              scenePresence: loaded.scenePresence, scenePresenceReference: loaded.scenePresenceReference)
+                              scenePresence: loaded.scenePresence, scenePresenceReference: loaded.scenePresenceReference,
+                              captureIlluminantKelvin: loaded.captureIlluminantKelvin)
             let installed = try install(stock, specData: spec)
             return try Stock.load(from: installed, origin: stock.origin)
         }

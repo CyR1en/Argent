@@ -110,7 +110,12 @@ public struct PresetStore: Sendable {
     }
 
     private static func validate(_ preset: UserPreset) throws {
-        guard preset.version == UserPreset.currentVersion else { throw StoreError.invalidPreset("Unsupported preset version \(preset.version).") }
+        guard (1...UserPreset.currentVersion).contains(preset.version) else {
+            throw StoreError.invalidPreset("Unsupported preset version \(preset.version).")
+        }
+        guard preset.version >= preset.requiredVersion else {
+            throw StoreError.invalidPreset("Balance requires preset version 2.")
+        }
         guard !preset.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw StoreError.invalidPreset("A name is required.") }
         guard !preset.includedParts.isEmpty, preset.includedParts.isSubset(of: .all) else { throw StoreError.invalidPreset("Invalid included parts.") }
         if let color = preset.canisterColor, color.count != 3 || !color.allSatisfy({ (0...1).contains($0) }) {

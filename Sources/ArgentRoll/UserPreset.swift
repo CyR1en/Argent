@@ -14,7 +14,7 @@ public struct PresetParts: OptionSet, Hashable, Sendable, Codable {
 }
 
 public struct UserPreset: Identifiable, Sendable, Equatable, Codable {
-    public static let currentVersion = 1
+    public static let currentVersion = 2
     public var version: Int
     public var id: UUID
     public var name: String
@@ -34,12 +34,13 @@ public struct UserPreset: Identifiable, Sendable, Equatable, Codable {
     public var origin: AutomaticBaseline.Origin?
     public private(set) var adjustments: ManualAdjustments
 
+    public var requiredVersion: Int { adjustments.balance.isNeutral ? 1 : 2 }
+
     public init(id: UUID = UUID(), name: String, createdAt: Date = Date(), updatedAt: Date? = nil,
                 canisterColor: [Float]? = nil, includedParts: PresetParts = .all, baseStockID: String? = nil,
                 ratedAt: RollControls.RatedAt? = nil, labBalance: RollControls.LabBalance? = nil,
                 grain: OutputSettings.Grain? = nil, halation: Int? = nil, monochromeFilter: MonochromeFilter? = nil,
                 paperGrade: PaperGrade? = nil, origin: AutomaticBaseline.Origin? = nil, adjustments: ManualAdjustments = .identity) {
-        version = Self.currentVersion
         self.id = id
         self.name = name
         self.createdAt = createdAt
@@ -59,7 +60,9 @@ public struct UserPreset: Identifiable, Sendable, Equatable, Codable {
         if includedParts.contains(.light) { values.formUnion([.light, .balance]) }
         if includedParts.contains(.presence) { values.insert(.presence) }
         if includedParts.contains(.curves) { values.insert(.curves) }
-        self.adjustments = ManualAdjustments.identity.setting(values, from: adjustments)
+        let kept = ManualAdjustments.identity.setting(values, from: adjustments)
+        self.adjustments = kept
+        self.version = kept.balance.isNeutral ? 1 : 2
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -70,7 +73,7 @@ public struct UserPreset: Identifiable, Sendable, Equatable, Codable {
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let version = try c.decode(Int.self, forKey: .version)
-        guard version == Self.currentVersion else {
+        guard (1...Self.currentVersion).contains(version) else {
             throw DecodingError.dataCorruptedError(forKey: .version, in: c, debugDescription: "Unsupported preset version \(version).")
         }
         try self.init(id: c.decode(UUID.self, forKey: .id), name: c.decode(String.self, forKey: .name),
@@ -86,5 +89,9 @@ public struct UserPreset: Identifiable, Sendable, Equatable, Codable {
                       paperGrade: c.decodeIfPresent(PaperGrade.self, forKey: .paperGrade),
                       origin: c.decodeIfPresent(AutomaticBaseline.Origin.self, forKey: .origin),
                       adjustments: c.decode(ManualAdjustments.self, forKey: .adjustments))
+        self.version = version
+        guard version >= requiredVersion else {
+            throw DecodingError.dataCorruptedError(forKey: .version, in: c, debugDescription: "Balance requires preset version 2.")
+        }
     }
 }

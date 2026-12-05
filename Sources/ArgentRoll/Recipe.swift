@@ -628,7 +628,9 @@ public struct Recipe: Sendable, Equatable, Codable {
         guard version >= requiredVersion || (version == 1 && requiredVersion == 2) else {
             let version15Reason = requiresAutoPresenceVersion ? "Automatic Presence requires recipe version 15"
                 : "monochrome controls require recipe version 15"
-            throw ReadFailure.invalid(requiredVersion == 21 ? "Balance requires recipe version 21"
+            let version21Reason = hasNonNeutralBalance ? "Balance requires recipe version 21"
+                : "indoor balance requires recipe version 21"
+            throw ReadFailure.invalid(requiredVersion == 21 ? version21Reason
                                       : requiredVersion == 20 ? "material print requires recipe version 20"
                                       : requiredVersion == 19 ? "common print gamut protection requires recipe version 19"
                                       : requiredVersion == 18 ? "common print requires recipe version 18"
@@ -676,7 +678,10 @@ public struct Recipe: Sendable, Equatable, Codable {
             let baseline = manual.baseline
             guard baseline.sourceSHA256.count == 64, baseline.sourceSHA256.allSatisfy({ $0.isHexDigit }),
                   baseline.aim.level.isFinite, baseline.aim.cast.x.isFinite, baseline.aim.cast.y.isFinite,
-                  baseline.aim.cast.z.isFinite, valid(baseline.baseRender) else { throw ReadFailure.invalid("invalid automatic baseline") }
+                  baseline.aim.cast.z.isFinite, baseline.aim.indoorBalance.isFinite,
+                  (0...1).contains(baseline.aim.indoorBalance), valid(baseline.baseRender) else {
+                throw ReadFailure.invalid("invalid automatic baseline")
+            }
             guard baseline.isConsistent else { throw ReadFailure.invalid("an Original starting point must be at the neutral aim") }
         }
         if let manual {
@@ -700,12 +705,22 @@ public struct Recipe: Sendable, Equatable, Codable {
     /// A frame's own Halation, or a render at any amount but the stock's own, a receipt's included, requires v14: an
     /// older build would print it at the stock's, and take a file developed at another amount for the one it makes. An
     /// amount written out as 1 is the stock's own, and requires nothing.
+    private var hasNonNeutralBalance: Bool {
+        let balances = [manual?.adjustments.balance, heldManual?.adjustments.balance].compactMap { $0 }
+            + versionedRenders.compactMap { $0.manual?.adjustments.balance }
+        return balances.contains(where: { !$0.isNeutral })
+    }
+
+    private var hasIndoorBalanceIntent: Bool {
+        frame.sceneColorMatch?.indoorBalance != nil
+            || (manual?.baseline.aim.indoorBalance ?? 0) != 0
+            || (heldManual?.baseline.aim.indoorBalance ?? 0) != 0
+    }
+
     public var requiredVersion: Int {
         let renders = versionedRenders
         let controls = [roll, manual?.baseline.controls, heldManual?.baseline.controls].compactMap { $0 }
-        let balances = [manual?.adjustments.balance, heldManual?.adjustments.balance].compactMap { $0 }
-            + renders.compactMap { $0.manual?.adjustments.balance }
-        if balances.contains(where: { !$0.isNeutral }) { return 21 }
+        if hasNonNeutralBalance || hasIndoorBalanceIntent { return 21 }
         if frame.labBalance == .autoMaterialPrint || controls.contains(where: { $0.labBalance == .autoMaterialPrint })
             || renders.contains(where: { $0.materialPrint != nil }) { return 20 }
         if renders.contains(where: { $0.commonPrintDetail != nil }) { return 19 }

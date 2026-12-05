@@ -258,6 +258,51 @@ import Testing
         #expect(legacyCool.labBalance == RollControls(labBalance: .cool).legacySettings(for: scene.stock, aim: legacyAim,
             neutralCorrection: NeutralAuto.legacy2026_11_28WhiteBalanceCorrection).labBalance)
         #expect(legacyCool.labBalance != currentCool.labBalance)
+
+        // Indoor balance on active pin, held pin, or scene-color match also requires recipe v21.
+        let indoorPin = AutomaticBaseline(sourceSHA256: scene.baseline().sourceSHA256, stockID: scene.stock.id,
+            stockDigest: scene.stock.digest, controls: scene.controls, aim: legacyAim,
+            analysisVersion: ExposureAnalysis.currentVersion,
+            baseRender: Recipe.Render(settings: scene.controls.settings(for: scene.stock, aim: legacyAim), grain: .off))
+        let indoorEdit = ManualEdit(adjustments: try ManualAdjustments(exposureEV: 0.4), baseline: indoorPin)
+        var indoorRecipe = try Recipe.make(frame: scene.frame, byteCount: 4096, stock: scene.stock,
+                                           stockDigest: scene.stock.digest, roll: scene.controls, own: FrameControls(),
+                                           aim: legacyAim, manual: indoorEdit)
+        #expect(indoorRecipe.version == 21 && indoorRecipe.requiredVersion == 21)
+        indoorRecipe.version = 20
+        #expect(throws: Recipe.ReadFailure.invalid("indoor balance requires recipe version 21")) {
+            try indoorRecipe.validate()
+        }
+
+        var heldIndoor = try Recipe.make(frame: scene.frame, byteCount: 4096, stock: scene.stock,
+                                         stockDigest: scene.stock.digest, roll: scene.controls, own: FrameControls(),
+                                         aim: scene.aim, heldManual: indoorEdit)
+        #expect(heldIndoor.version == 21 && heldIndoor.requiredVersion == 21)
+        heldIndoor.version = 20
+        #expect(throws: Recipe.ReadFailure.invalid("indoor balance requires recipe version 21")) {
+            try heldIndoor.validate()
+        }
+
+        var matchedOwn = FrameControls()
+        matchedOwn.sceneColorMatch = SceneColorSelection(cast: legacyAim.cast, rawSHA256: scene.sha,
+                                                         stockDigest: scene.stock.digest, ratedAt: .boxSpeed,
+                                                         decoder: "\(DecodePins.currentVersion):8", indoorBalance: 0.9)
+        var matchedIndoor = try Recipe.make(frame: scene.frame, byteCount: 4096, stock: scene.stock,
+                                            stockDigest: scene.stock.digest, roll: scene.controls, own: matchedOwn,
+                                            aim: scene.aim, sourceSHA256: scene.sha, decoderVersion: "8")
+        #expect(matchedIndoor.version == 21 && matchedIndoor.requiredVersion == 21)
+        matchedIndoor.version = 20
+        #expect(throws: Recipe.ReadFailure.invalid("indoor balance requires recipe version 21")) {
+            try matchedIndoor.validate()
+        }
+        var matchedDaylightOwn = FrameControls()
+        matchedDaylightOwn.sceneColorMatch = SceneColorSelection(cast: scene.aim.cast, rawSHA256: scene.sha,
+                                                                 stockDigest: scene.stock.digest, ratedAt: .boxSpeed,
+                                                                 decoder: "\(DecodePins.currentVersion):8", indoorBalance: nil)
+        let matchedDaylight = try Recipe.make(frame: scene.frame, byteCount: 4096, stock: scene.stock,
+                                              stockDigest: scene.stock.digest, roll: scene.controls, own: matchedDaylightOwn,
+                                              aim: scene.aim, sourceSHA256: scene.sha, decoderVersion: "8")
+        #expect(matchedDaylight.requiredVersion == 16)
     }
 
     @Test func previousAnalysisBaselineAndItsStoredRenderSurviveCurrentAutoAndResume() throws {

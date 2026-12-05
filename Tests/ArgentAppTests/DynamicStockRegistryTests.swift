@@ -305,6 +305,17 @@ import Testing
             model.bakeFrameAsStock(frame)
             #expect(model.stockBuilder?.spec.frameLook?.labBalance == warm.settings(for: stock).labBalance)
             #expect(model.stockBuilder?.spec.frameLook?.manual.adjustments.exposureEV == 0.25)
+            model.stockBuilder = nil
+
+            let frameBalance = PrintBalance(warmth: 60, magenta: -15)
+            model.manualEdits[frame.url] = ManualEdit(adjustments: try ManualAdjustments(exposureEV: 0.25, balance: frameBalance),
+                                                      baseline: baseline)
+            model.bakeFrameAsStock(frame)
+            let bakedWithBalance = try #require(model.stockBuilder?.spec.frameLook?.labBalance)
+            let expectedWithBalance = warm.settings(for: stock).labBalance + frameBalance.paperStops
+            #expect(abs(bakedWithBalance.x - expectedWithBalance.x) < 1e-5
+                    && abs(bakedWithBalance.y - expectedWithBalance.y) < 1e-5
+                    && abs(bakedWithBalance.z - expectedWithBalance.z) < 1e-5)
         }
     }
 
