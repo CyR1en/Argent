@@ -102,7 +102,10 @@ public enum MergeWriter {
         } catch {
             throw Failure.recipe(frame: name, reason: error.localizedDescription)
         }
-        if let recipe { try importSeeds(recipe, from: plan.frame.baseURL, library: library, frame: name) }
+        if let recipe {
+            let sources = plan.editing.map { [$0.url, plan.frame.baseURL] } ?? [plan.frame.baseURL]
+            try importSeeds(recipe, from: sources, library: library, frame: name)
+        }
         let baseFlagged = flags.flatMap { flagEntry(of: plan.members.first { $0.url == frame.baseURL }, in: $0) } != nil
         let flagged = plan.editing != nil ? flags.flatMap { flagEntry(of: plan.editing, in: $0) } != nil : baseFlagged
 
@@ -157,11 +160,28 @@ public enum MergeWriter {
         }
         if var manual = recipe.manual {
             manual.adjustments = manual.adjustments.withoutRemovals
-            manual.baseline.sourceSHA256 = sha256
-            manual.baseline.baseRender.grainSeed = manual.baseline.baseRender.grainSeed.map { _ in frame.grainSeed }
-            recipe.manual = manual.isEmpty ? nil : manual
-            recipe.render.manual = try recipe.manual.map {
-                try ManualRenderSettings(adjustments: $0.adjustments, referenceStops: $0.baseline.aim.level, version: $0.curveVersion)
+            if manual.isEmpty {
+                recipe.manual = nil
+                recipe.render.manual = nil
+            } else {
+                manual.baseline.sourceSHA256 = sha256
+                manual.baseline.baseRender.grainSeed = manual.baseline.baseRender.grainSeed.map { _ in frame.grainSeed }
+                if manual.baseline.origin == .auto, let shift = baseExposureShift(plan) {
+                    let oldLevel = manual.baseline.aim.level
+                    let newLevel = min(max(oldLevel - shift, -32), 32)
+                    let applied = oldLevel - newLevel
+                    manual.baseline.aim.level = newLevel
+                    manual.baseline.baseRender.printExposure += applied
+                    recipe.render.printExposure += applied
+                    if manual.baseline.baseRender.tone != nil { manual.baseline.baseRender.tone?.referenceStops = newLevel }
+                    if recipe.render.tone != nil { recipe.render.tone?.referenceStops = newLevel }
+                    if manual.baseline.baseRender.autoPresence != nil { manual.baseline.baseRender.autoPresence?.referenceStops = newLevel }
+                    if recipe.render.autoPresence != nil { recipe.render.autoPresence?.referenceStops = newLevel }
+                }
+                recipe.manual = manual
+                recipe.render.manual = try ManualRenderSettings(adjustments: manual.adjustments,
+                                                                referenceStops: manual.baseline.aim.level,
+                                                                version: manual.curveVersion)
             }
         } else if let manual = recipe.render.manual {
             // A render without an edit holds no removal; this keeps it so.
@@ -173,16 +193,27 @@ public enum MergeWriter {
         return recipe
     }
 
-    /// The seeds the merged frame's masks read, into the library from the base's pack where the library lacks them, as
+    private static func baseExposureShift(_ plan: MergePlanner.Plan) -> Float? {
+        guard let old = plan.editing?.merge?.document else { return nil }
+        let oldBase = old.baseMember.fileName.lowercased()
+        guard oldBase != plan.document.baseMember.fileName.lowercased(),
+              let member = plan.document.members.first(where: { $0.fileName.lowercased() == oldBase }),
+              member.exposureStops.isFinite, member.exposureStops != 0 else { return nil }
+        return Float(member.exposureStops)
+    }
+
+    /// The seeds the merged frame's masks read, into the library from the source packs where the library lacks them, as
     /// Paste does, so its recipe names none that is nowhere.
-    private static func importSeeds(_ recipe: Recipe, from base: URL, library: URL, frame: String) throws {
+    private static func importSeeds(_ recipe: Recipe, from sources: [URL], library: URL, frame: String) throws {
         let refs = RecipeWriter.rasterRefs(of: recipe)
         guard !refs.isEmpty else { return }
         let store = MaskRasterStore(library: library)
-        let missing = store.missing(refs)
-        guard !missing.isEmpty else { return }
-        _ = try? store.importPack(from: RecipeStore.masksBesideRaw(base), wanted: Set(missing.map(\.id)))
-        if let lost = store.missing(refs).first {
+        var missing = store.missing(refs)
+        for source in sources where !missing.isEmpty {
+            _ = try? store.importPack(from: RecipeStore.masksBesideRaw(source), wanted: Set(missing.map(\.id)))
+            missing = store.missing(missing)
+        }
+        if let lost = missing.first {
             throw Failure.recipe(frame: frame, reason: RecipeWriter.Failure.missingRaster(lost.id).localizedDescription)
         }
     }

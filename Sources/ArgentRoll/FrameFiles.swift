@@ -99,6 +99,9 @@ public enum FrameFiles {
         } catch {
             return .failed(error.localizedDescription)
         }
+        if let missing = members.first(where: { !manager.fileExists(atPath: $0.path) }) {
+            return .failed("\(raw.deletingPathExtension().lastPathComponent) needs \(missing.lastPathComponent), which is no longer there")
+        }
         let files = [raw] + companions(of: raw)
         let all = files + members.flatMap { [$0] + companions(of: $0) }
         let target = { (file: URL) in folder.appendingPathComponent(file.lastPathComponent) }
@@ -116,8 +119,7 @@ public enum FrameFiles {
                 failures.append(CompanionFailure(file: companion, message: companionMessage(error)))
             }
         }
-        // A member already gone from the folder has nothing to leave behind, as a companion that is not there.
-        for member in members where manager.fileExists(atPath: member.path) {
+        for member in members {
             do {
                 try relocateRecorded(member, to: target(member), arrival: arrival)
             } catch {
@@ -165,12 +167,27 @@ public enum FrameFiles {
                 return .failed(error.localizedDescription)
             }
             var failures: [CompanionFailure] = []
-            for companion in companions(of: raw) + members.flatMap({ [$0] + companions(of: $0) })
-            where manager.fileExists(atPath: companion.path) {
+            for companion in companions(of: raw) where manager.fileExists(atPath: companion.path) {
                 do {
                     _ = try trashing(companion)
                 } catch {
                     failures.append(CompanionFailure(file: companion, message: companionMessage(error)))
+                }
+            }
+            for member in members where manager.fileExists(atPath: member.path) {
+                do {
+                    _ = try trashing(member)
+                } catch {
+                    // Its recipe, masks and patches stay with it.
+                    failures.append(CompanionFailure(file: member, message: companionMessage(error)))
+                    continue
+                }
+                for companion in companions(of: member) where manager.fileExists(atPath: companion.path) {
+                    do {
+                        _ = try trashing(companion)
+                    } catch {
+                        failures.append(CompanionFailure(file: companion, message: companionMessage(error)))
+                    }
                 }
             }
             return failures.isEmpty ? .moved(trashed) : .partiallyMoved(trashed, failures: failures)

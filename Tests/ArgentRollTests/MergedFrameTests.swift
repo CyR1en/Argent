@@ -415,6 +415,28 @@ struct MergeRollFixture {
         #expect(([url] + members).allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
     }
 
+    /// A missing member stops Move to Roll before anything moves, leaving the document and remaining members untouched.
+    @Test func aMissingMemberStopsTheMoveWithoutTouchingTheRoll() throws {
+        let roll = try MergeRollFixture()
+        defer { roll.remove() }
+        let members = [try roll.raw(1), try roll.raw(2), try roll.raw(3)]
+        let (url, _) = try roll.document(members, base: 1)
+        for file in [url] + members { try roll.sidecars(of: file) }
+        try FileManager.default.removeItem(at: members[1])
+        let tokyo = roll.root.appendingPathComponent("Tokyo", isDirectory: true)
+        try FileManager.default.createDirectory(at: tokyo, withIntermediateDirectories: true)
+
+        let outcomes = FrameFiles.move([url], into: tokyo)
+        #expect(outcomes == [.failed("DSC04101-merged needs DSC04102.ARW, which is no longer there")])
+        for file in [url, members[0], members[2]] {
+            #expect(FileManager.default.fileExists(atPath: file.path))
+            for companion in FrameFiles.companions(of: file) {
+                #expect(FileManager.default.fileExists(atPath: companion.path))
+            }
+        }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: tokyo.path).isEmpty)
+    }
+
     /// Remove from Roll's files: the document, its sidecars, and every member with its own, to the Trash.
     @Test func aMergedFrameGoesToTheTrashWithEveryMember() throws {
         let roll = try MergeRollFixture()
@@ -429,12 +451,13 @@ struct MergeRollFixture {
                 == Set(try FrameFiles.files(of: roll.trash.appendingPathComponent(url.lastPathComponent)).map(\.lastPathComponent)))
     }
 
-    /// A member that cannot follow its document is told as a companion left behind, and the frame has left.
+    /// A member that cannot follow its document is told as a companion left behind, and keeps its own sidecars with it.
     @Test func aMemberThatStaysIsToldAsLeftBehind() throws {
         let roll = try MergeRollFixture()
         defer { roll.remove() }
         let members = [try roll.raw(1), try roll.raw(2)]
         let (url, _) = try roll.document(members, base: 1)
+        for file in [url] + members { try roll.sidecars(of: file) }
         let outcomes = FrameFiles.trash([url]) { file in
             if file == members[1] { throw CocoaError(.fileWriteNoPermission) }
             return try roll.trashing(file)
@@ -444,6 +467,16 @@ struct MergeRollFixture {
             return
         }
         #expect(failures.map(\.file) == [members[1]] && outcomes[0].isMoved && outcomes[0].failures == failures)
+        let kept = [members[1]] + FrameFiles.companions(of: members[1])
+        for file in kept {
+            #expect(FileManager.default.fileExists(atPath: file.path))
+            #expect(!FileManager.default.fileExists(atPath: roll.trash.appendingPathComponent(file.lastPathComponent).path))
+        }
+        let trashed = [url] + FrameFiles.companions(of: url) + [members[0]] + FrameFiles.companions(of: members[0])
+        for file in trashed {
+            #expect(!FileManager.default.fileExists(atPath: file.path))
+            #expect(FileManager.default.fileExists(atPath: roll.trash.appendingPathComponent(file.lastPathComponent).path))
+        }
     }
 
     /// Separate Frames' files: the document and the merged frame's sidecars to the Trash; every member stays with its own

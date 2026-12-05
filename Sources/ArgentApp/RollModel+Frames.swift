@@ -462,7 +462,15 @@ extension RollModel {
         library = bookmarks.rolls
         invalidateLibraryCovers(id)
         if let openRoll {
-            if openRoll.frames.isEmpty { rollCovers[id] = [] } else { noteInLibrary(openRoll) }
+            if openRoll.frames.isEmpty {
+                rollCovers[id] = []
+            } else {
+                noteInLibrary(openRoll)
+                if openRoll.rawCount != count {
+                    bookmarks.updateRoll(id: id) { $0.count(raws: count, shown: shown) }
+                    library = bookmarks.rolls
+                }
+            }
         } else {
             loadLibraryCovers()
         }

@@ -516,4 +516,161 @@ enum Brackets {
         // A frame neither kept nor arriving is not admitted.
         #expect(AutoDecisions.admitting([:], into: kept, frames: after) == nil)
     }
+
+    private func editMergePlan(editing: Frame, members: [Frame], oldDocument: MergeDocument, newBase: Int,
+                               exposureStops: [Double], digests: SourceDigests) throws -> MergePlanner.Plan {
+        let device = try #require(MTLCreateSystemDefaultDevice())
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: 4, height: 4, mipmapped: false)
+        descriptor.usage = [.shaderRead]
+        let texture = try #require(device.makeTexture(descriptor: descriptor))
+        let preview = LinearFrame(image: PooledTexture(unpooled: texture), decoderVersion: "test", scale: 1)
+
+        var newMembers = oldDocument.members
+        for index in newMembers.indices { newMembers[index].exposureStops = exposureStops[index] }
+        let newDocument = MergeDocument(id: oldDocument.id, law: oldDocument.law, registration: oldDocument.registration,
+                                        base: newBase, members: newMembers)
+        let mergeMembers = members.map { Frame.Merge.Member(url: $0.url, info: $0.info) }
+        let newFrame = Frame(id: editing.id, url: editing.url, info: members[newBase].info,
+                             merge: Frame.Merge(document: newDocument, members: mergeMembers))
+        let verified = Dictionary(uniqueKeysWithValues: try members.map { ($0.url, try digests.digest(of: $0.url)) })
+        let decodes = Dictionary(uniqueKeysWithValues: members.map { ($0.url, preview) })
+        let exposures = Dictionary(uniqueKeysWithValues: zip(members, exposureStops).map { ($0.0.url, $0.1) })
+        let session = MergePlanner.Session(members: members, verified: verified, decodes: decodes, exposures: exposures,
+                                           fitBase: members[newBase].url, fits: [:], failures: [:],
+                                           id: newDocument.id, editing: editing)
+        return MergePlanner.Plan(document: newDocument, documentURL: editing.url, members: members, frame: newFrame,
+                                 status: .linedUp, leftOut: [], preview: preview, moved: nil, movedRegions: 0,
+                                 ceilingStops: 4, editing: editing, session: session)
+    }
+
+    /// Edit Merge imports missing raster mask seeds from the edited merge document's `.argentmasks` pack.
+    @Test func editMergeImportsMissingMaskSeedsFromEditedDocumentPack() async throws {
+        let roll = try MergeRollFixture()
+        defer { roll.remove() }
+        let rawURLs = [try roll.raw(1), try roll.raw(2), try roll.raw(3)]
+        let (docURL, oldDoc) = try roll.document(rawURLs, base: 1)
+        let digests = SourceDigests(settle: 0), stock = Brackets.toyStock()
+        let scanned = await RollScanner.scan(roll.folder, digests: digests)
+        let editing = try #require(scanned.frames.first)
+        let memberFrames = try Brackets.frames(rawURLs)
+
+        let seedLibrary = roll.root.appendingPathComponent("SeedLibrary", isDirectory: true)
+        let freshLibrary = roll.root.appendingPathComponent("FreshLibrary", isDirectory: true)
+        let seedStore = MaskRasterStore(library: seedLibrary)
+        let raster = try MaskRaster(width: 64, height: 48, plane: [UInt8](repeating: 200, count: 64 * 48))
+        let seedRef = try seedStore.store(raster)
+        let maskFrame = try MaskFrame(orientation: 1, width: 48, height: 32, decoder: .raw9, lensCorrection: false)
+        let mask = Mask(components: [MaskComponent(shape: .smart(SmartSelection(kind: .sky, raster: seedRef, frame: maskFrame)))],
+                        adjustments: try ManualAdjustments(exposureEV: 0.4))
+        let adjustments = try ManualAdjustments(masks: try MaskSet(masks: [mask]))
+        let oldSHA = try digests.digest(of: docURL).sha256
+        let aim = PrintAim(level: 0.1)
+        let baseSettings = RollControls().settings(for: stock, aim: aim)
+        let baseline = AutomaticBaseline(sourceSHA256: oldSHA, stockID: stock.id, stockDigest: stock.digest,
+                                         controls: RollControls(), aim: aim, analysisVersion: ExposureAnalysis.currentVersion,
+                                         baseRender: Recipe.Render(settings: baseSettings, grain: .off))
+        let manual = ManualEdit(adjustments: adjustments, baseline: baseline)
+        var recipe = try Recipe.make(frame: editing, byteCount: RecipeStore.byteCount(of: docURL), stock: stock,
+                                     stockDigest: stock.digest, roll: RollControls(), own: FrameControls(),
+                                     manual: manual, sourceSHA256: oldSHA)
+        recipe.raw.sha256 = oldSHA
+        try RecipeStore.write(recipe, for: editing, library: seedLibrary)
+        try seedStore.writePack([seedRef], to: RecipeStore.masksBesideRaw(docURL))
+
+        #expect(MaskRasterStore(library: freshLibrary).missing([seedRef]) == [seedRef])
+        #expect(!FileManager.default.fileExists(atPath: RecipeStore.masksBesideRaw(rawURLs[0]).path))
+        #expect(!FileManager.default.fileExists(atPath: RecipeStore.masksBesideRaw(rawURLs[1]).path))
+
+        let plan = try editMergePlan(editing: editing, members: memberFrames, oldDocument: oldDoc, newBase: 0,
+                                     exposureStops: [0, 2, 4], digests: digests)
+        let written = try await MergeWriter.write(plan, library: freshLibrary, recipeWriter: RecipeWriter(digests: digests),
+                                                  digests: digests)
+        #expect(MaskRasterStore(library: freshLibrary).contains(seedRef.id))
+        #expect(written.recipe?.manual?.adjustments.masks.rasters == [seedRef])
+        #expect(try MaskRasterStore.packEntries(at: RecipeStore.masksBesideRaw(docURL))?.map(\.id) == [seedRef.id])
+    }
+
+    /// Edit Merge shifts a pinned Auto baseline's exposure when Base changes (e.g., 0 EV -> -2 EV), and leaves Original neutral.
+    @Test func editMergeShiftsAutoBaselineExposureWhenBaseChangesAndKeepsOriginalNeutral() async throws {
+        let stock = Brackets.toyStock()
+
+        // Origin .auto: switching Base from 0 EV to -2 EV shifts old base to +2 EV relative to new base.
+        do {
+            let roll = try MergeRollFixture()
+            defer { roll.remove() }
+            let rawURLs = [try roll.raw(1), try roll.raw(2), try roll.raw(3)]
+            let (docURL, oldDoc) = try roll.document(rawURLs, base: 1)
+            let digests = SourceDigests(settle: 0), library = roll.root.appendingPathComponent("Library", isDirectory: true)
+            let editing = try #require(await RollScanner.scan(roll.folder, digests: digests).frames.first)
+            let memberFrames = try Brackets.frames(rawURLs)
+            let oldSHA = try digests.digest(of: docURL).sha256
+
+            let oldLevel: Float = 0.25
+            let aim = PrintAim(level: oldLevel, cast: .zero, burn: 0.2, dodge: 0.1)
+            var baseSettings = RollControls().settings(for: stock, aim: aim)
+            baseSettings.autoPresence = AutoPresence(presence: NeutralAuto.polishPresence, referenceStops: oldLevel)
+            let baseline = AutomaticBaseline(sourceSHA256: oldSHA, stockID: stock.id, stockDigest: stock.digest,
+                                             controls: RollControls(), aim: aim, analysisVersion: ExposureAnalysis.currentVersion,
+                                             baseRender: Recipe.Render(settings: baseSettings, grain: .off), origin: .auto)
+            let manual = ManualEdit(adjustments: try ManualAdjustments(exposureEV: 0.5), baseline: baseline)
+            var recipe = try Recipe.make(frame: editing, byteCount: RecipeStore.byteCount(of: docURL), stock: stock,
+                                         stockDigest: stock.digest, roll: RollControls(), own: FrameControls(),
+                                         manual: manual, sourceSHA256: oldSHA)
+            recipe.raw.sha256 = oldSHA
+            try RecipeStore.write(recipe, for: editing, library: library)
+
+            let plan = try editMergePlan(editing: editing, members: memberFrames, oldDocument: oldDoc, newBase: 0,
+                                         exposureStops: [0, 2, 4], digests: digests)
+            let written = try await MergeWriter.write(plan, library: library, recipeWriter: RecipeWriter(digests: digests),
+                                                      digests: digests)
+            let saved = try #require(written.recipe)
+            try saved.validate()
+            let updated = try #require(saved.manual)
+            let expectedLevel: Float = oldLevel - 2.0
+            #expect(abs(updated.baseline.aim.level - expectedLevel) < 1e-6)
+            #expect(abs((saved.render.manual?.referenceStops ?? .nan) - expectedLevel) < 1e-6)
+            #expect(abs(updated.baseline.baseRender.printExposure - 2.0) < 1e-6)
+            #expect(abs(saved.render.printExposure - 2.0) < 1e-6)
+            #expect(abs((updated.baseline.baseRender.tone?.referenceStops ?? .nan) - expectedLevel) < 1e-6)
+            #expect(abs((saved.render.tone?.referenceStops ?? .nan) - expectedLevel) < 1e-6)
+            #expect(abs((updated.baseline.baseRender.autoPresence?.referenceStops ?? .nan) - expectedLevel) < 1e-6)
+            #expect(abs((saved.render.autoPresence?.referenceStops ?? .nan) - expectedLevel) < 1e-6)
+        }
+
+        // Origin .original: stays at neutral PrintAim() with zero printExposure shift and validates cleanly.
+        do {
+            let roll = try MergeRollFixture()
+            defer { roll.remove() }
+            let rawURLs = [try roll.raw(1), try roll.raw(2), try roll.raw(3)]
+            let (docURL, oldDoc) = try roll.document(rawURLs, base: 1)
+            let digests = SourceDigests(settle: 0), library = roll.root.appendingPathComponent("Library", isDirectory: true)
+            let editing = try #require(await RollScanner.scan(roll.folder, digests: digests).frames.first)
+            let memberFrames = try Brackets.frames(rawURLs)
+            let oldSHA = try digests.digest(of: docURL).sha256
+
+            let baseSettings = RollControls().settings(for: stock, aim: PrintAim())
+            let baseline = AutomaticBaseline.original(sourceSHA256: oldSHA, stockID: stock.id, stockDigest: stock.digest,
+                                                      controls: RollControls(),
+                                                      baseRender: Recipe.Render(settings: baseSettings, grain: .off))
+            let manual = ManualEdit(adjustments: try ManualAdjustments(exposureEV: 0.5), baseline: baseline)
+            var recipe = try Recipe.make(frame: editing, byteCount: RecipeStore.byteCount(of: docURL), stock: stock,
+                                         stockDigest: stock.digest, roll: RollControls(), own: FrameControls(),
+                                         manual: manual, sourceSHA256: oldSHA)
+            recipe.raw.sha256 = oldSHA
+            try RecipeStore.write(recipe, for: editing, library: library)
+
+            let plan = try editMergePlan(editing: editing, members: memberFrames, oldDocument: oldDoc, newBase: 0,
+                                         exposureStops: [0, 2, 4], digests: digests)
+            let written = try await MergeWriter.write(plan, library: library, recipeWriter: RecipeWriter(digests: digests),
+                                                      digests: digests)
+            let saved = try #require(written.recipe)
+            try saved.validate()
+            let updated = try #require(saved.manual)
+            #expect(updated.baseline.origin == .original && updated.baseline.isConsistent)
+            #expect(updated.baseline.aim == PrintAim())
+            #expect(saved.render.manual?.referenceStops == 0)
+            #expect(updated.baseline.baseRender.printExposure == 0)
+            #expect(saved.render.printExposure == 0)
+        }
+    }
 }
