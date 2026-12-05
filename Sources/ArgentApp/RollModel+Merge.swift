@@ -566,7 +566,10 @@ extension RollModel {
         guard !plans.isEmpty, let folder = roll?.folder, mergeWorkBlock("merged") == nil else { return }
         let root = folder.canonicalPath
         let prefix = root == "/" ? "/" : root + "/"
-        guard plans.allSatisfy({ $0.documentURL.canonicalPath.hasPrefix(prefix) }) else { return }
+        guard plans.allSatisfy({
+            let parent = $0.documentURL.deletingLastPathComponent().canonicalPath
+            return parent == root || parent.hasPrefix(prefix)
+        }) else { return }
         let wasOpen = isFrameOpen
         if isFrameOpen { closeFrame() }
         let stop = MergeStop()
