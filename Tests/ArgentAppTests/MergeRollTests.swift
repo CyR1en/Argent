@@ -436,13 +436,152 @@ import Testing
             model.select(merged)
             model.noteMergeFacts()
             var facts = model.menuState.merge
-            #expect(facts.isMergedSelected && facts.canEditMerge && facts.canSeparate && facts.mergedHelp == nil)
+            #expect(facts.isMergedSelected && facts.canEditMerge && facts.canSeparate
+                    && facts.editMergeHelp == nil && facts.separateHelp == nil && facts.mergedHelp == nil)
             #expect(!facts.canMergeSelection && facts.mergeSelectionHelp == "Select frames of one scene at different exposures to merge them")
             #expect(!facts.canMergeBrackets && facts.mergeBracketsHelp == "No brackets were found in this roll")
             model.select(ordinary)
             model.noteMergeFacts()
             facts = model.menuState.merge
-            #expect(!facts.isMergedSelected && !facts.canSeparate && facts.mergedHelp == "Select a merged frame")
+            #expect(!facts.isMergedSelected && !facts.canEditMerge && !facts.canSeparate
+                    && facts.editMergeHelp == "Select a merged frame" && facts.separateHelp == "Select a merged frame"
+                    && facts.mergedHelp == "Select a merged frame")
+        }
+    }
+
+    @Test func disabledEditMergeAndSeparateSayTheirOwnVerbDuringDevelopAndImport() async throws {
+        try await Auto.withRoll { fixture in
+            let model = fixture.model(), gate = MeasurementGate()
+            let (merged, _) = try await Self.openMerged(fixture, in: model, through: gate)
+            defer { Auto.close(model, gate) }
+            model.select(merged)
+
+            model.developPhase = .developing(DevelopProgress(total: 1))
+            model.noteMergeFacts()
+            var facts = model.menuState.merge
+            #expect(!facts.canEditMerge && facts.editMergeHelp == "Frames can be merged when the develop is done")
+            #expect(!facts.canSeparate && facts.separateHelp == "Frames can be separated when the develop is done")
+
+            model.developPhase = .idle
+            model.isRecordingImport = true
+            model.noteMergeFacts()
+            facts = model.menuState.merge
+            #expect(!facts.canEditMerge && facts.editMergeHelp == "Frames can be merged when the import is done")
+            #expect(!facts.canSeparate && facts.separateHelp == "Frames can be separated when the import is done")
+            model.isRecordingImport = false
+        }
+    }
+
+    @Test func mergeDialogTearsDownAcrossRollWorkspaceFrameAndQuitTransitions() async throws {
+        try await Auto.withRoll { fixture in
+            try Self.writeBrackets(fixture)
+            let mergedDocument = try writeMergeDocument([fixture.raw(3), fixture.raw(4)], base: 0)
+            let model = fixture.model(), gate = MeasurementGate()
+            gate.analyses[mergedDocument.lastPathComponent] = Auto.analysis(3)
+            try await Auto.open(fixture, in: model, through: gate)
+            defer { Auto.close(model, gate) }
+            await model.merging.declinedRead?.value
+            let frames = try #require(model.roll?.frames)
+            let merged = try #require(frames.first { $0.isMerged })
+
+            @MainActor func openBrackets() throws -> MergeDialog {
+                model.beginMergeBrackets()
+                let dialog = try #require(model.mergeDialog)
+                #expect(model.mergeSession != nil && model.isSheetShown && model.agentBusyReason == .dialog)
+                return dialog
+            }
+            @MainActor func expectClosed(_ dialog: MergeDialog) {
+                #expect(model.mergeSession == nil && model.mergeDialog == nil && dialog.stop.isStopped)
+            }
+
+            // Switching pages closes the merge dialog.
+            var dialog = try openBrackets()
+            model.showWorkspacePage(.settings)
+            expectClosed(dialog)
+            #expect(!model.isSheetShown)
+
+            model.showWorkspacePage(.roll)
+            dialog = try openBrackets()
+            model.showDevelopPage()
+            expectClosed(dialog)
+            model.closeDevelopPage()
+
+            // Opening and closing the frame view close the merge dialog.
+            dialog = try openBrackets()
+            model.openFrame()
+            expectClosed(dialog)
+            model.select(merged)
+            model.beginEditMerge(merged)
+            dialog = try #require(model.mergeDialog)
+            model.closeFrame()
+            expectClosed(dialog)
+
+            // Modal sheets close the merge dialog.
+            dialog = try openBrackets()
+            model.showOnboarding()
+            expectClosed(dialog)
+            model.onboarding.complete()
+
+            dialog = try openBrackets()
+            model.showMaskModels()
+            expectClosed(dialog)
+            model.maskModels.close()
+
+            dialog = try openBrackets()
+            model.showRemoveModel()
+            expectClosed(dialog)
+            model.removeModel.close()
+
+            // Dropping frames closes the merge dialog.
+            dialog = try openBrackets()
+            model.dropFrames([merged.url])
+            expectClosed(dialog)
+
+            // Opening another roll closes the dialog and clears per-roll merge state.
+            let secondRoll = fixture.folder.appendingPathComponent("RollB", isDirectory: true)
+            try FileManager.default.createDirectory(at: secondRoll, withIntermediateDirectories: true)
+            try FileManager.default.copyItem(at: fixture.raw(4), to: secondRoll.appendingPathComponent("DSC05.ARW"))
+            dialog = try openBrackets()
+            model.merging.offer = MergeNoticeOffer(notice: ClipboardNotice(kind: .working, text: "Merging"), stopsMerge: true)
+            await model.open(secondRoll)
+            if let restoration = model.manualRestoreTask { await restoration.value }
+            await model.merging.declinedRead?.value
+            expectClosed(dialog)
+            #expect(model.merging.arriving.isEmpty && model.merging.offer == nil)
+
+            // Re-open the first roll, then verify finishWritesForQuit tears down the dialog and flushes declined brackets.
+            await model.open(fixture.roll)
+            if let restoration = model.manualRestoreTask { await restoration.value }
+            await model.merging.declinedRead?.value
+            dialog = try openBrackets()
+            model.declineBrackets()
+            await model.finishWritesForQuit()
+            expectClosed(dialog)
+            let store = BracketOfferStore(library: fixture.library)
+            #expect(store.declined(for: fixture.roll) == Set(model.rollBrackets.map(\.names)))
+        }
+    }
+
+    @Test func declineBracketsBeforeInitialReadCompletesPreservesSavedAnswers() async throws {
+        try await Auto.withRoll { fixture in
+            try Self.writeBrackets(fixture)
+            let store = BracketOfferStore(library: fixture.library)
+            let earlier = ["DSC90.ARW", "DSC91.ARW"]
+            try store.save([earlier], for: fixture.roll)
+
+            let model = fixture.model(), gate = MeasurementGate()
+            model.measureFrame = gate.measure
+            await model.open(fixture.roll)
+            defer { Auto.close(model, gate) }
+            // Right after open installs the roll, the async disk read has not delivered `merging.declined` yet.
+            #expect(model.merging.declined == nil)
+            model.declineBrackets()
+            #expect(model.bracketNotice == nil)
+            await model.merging.declinedRead?.value
+
+            let expected = Set([earlier] + model.rollBrackets.map(\.names))
+            #expect(store.declined(for: fixture.roll) == expected)
+            #expect(model.merging.declined == expected)
         }
     }
 

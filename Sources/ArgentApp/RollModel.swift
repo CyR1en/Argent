@@ -424,6 +424,7 @@ final class RollModel {
             if workspacePage != .roll {
                 endInspectorInteraction()
                 if quickDevelop != nil { quickDevelop = nil }
+                endMerge()
             }
         }
     }
@@ -1479,6 +1480,7 @@ final class RollModel {
         guard let roll, roll.frames.contains(where: { urls.contains($0.url) }) else { return }
         // The dialog's frames may be among those going.
         quickDevelop = nil
+        endMerge()
         if isFrameOpen { closeFrame() }
         let lead = selectedFrame, shown = shownFrames.filter { !urls.contains($0.url) }
         // A lead that stays, as one whose name was taken where the others went, is still the lead.
@@ -1558,6 +1560,7 @@ final class RollModel {
         frameArrivals &+= 1
         // The dialog's frames may be among those going.
         quickDevelop = nil
+        endMerge()
         if isFrameOpen { closeFrame() }
         let lead = selectedFrame, picked = selectedFrames.filter { !leaving.contains($0.url) }
         let shown = shownFrames.filter { !leaving.contains($0.url) }
@@ -1855,6 +1858,9 @@ final class RollModel {
         developedFrames = [:]
         developOutcomes = [:]
         quickDevelop = nil
+        endMerge()
+        merging.arriving = [:]
+        merging.offer = nil
         switch presetPresentation {
         case .save, .library: presetPresentation = nil
         case .builder, nil: break
@@ -2051,6 +2057,7 @@ final class RollModel {
     /// records its completed copies and removes its partial files before returning. The roll's
     /// decision and flags and the import record are written so the next open finds them.
     func finishWritesForQuit() async {
+        endMerge()
         stopDevelop()
         let importing = importTask
         importing?.cancel()
@@ -2060,6 +2067,7 @@ final class RollModel {
         if let task = frameMoveTask { await task.value }
         await decisionSave?.value
         await flagSave?.value
+        await merging.declinedRead?.value
         let history = importHistory
         await Task.detached(priority: .utility) { history.flush() }.value
     }
@@ -2119,6 +2127,7 @@ final class RollModel {
         guard selection != nil else { return }
         // The rail's Frame swaps the view under the quick develop dialog, which is for the view it was asked from.
         if quickDevelop != nil { quickDevelop = nil }
+        endMerge()
         travel = 1
         // The frame view shows one frame, and its keys and menus act on it alone.
         if selected.count > 1 { collapseSelection() }
@@ -2136,6 +2145,7 @@ final class RollModel {
     /// filter leaves it out. The quick develop dialog was asked from the frame view, and goes with it.
     func closeFrame() {
         if quickDevelop != nil { quickDevelop = nil }
+        endMerge()
         isFrameOpen = false
         keepSelectionShown(nearest: true)
         isComparing = false

@@ -71,6 +71,7 @@ extension RollModel {
         endInspectorInteraction()
         maskEditor.reset()
         quickDevelop = nil
+        endMerge()
         maskEditor.isPickerOpen = false
         isImportSourceShown = false
         maskModels.close()
@@ -96,7 +97,10 @@ extension RollModel {
         if page != .roll { maskEditor.reset() }
         // The Develop page's Details popover goes with its page, and the quick develop dialog with the roll.
         if page != .develop { isIssueDetailsShown = false }
-        if page != .roll { quickDevelop = nil }
+        if page != .roll {
+            quickDevelop = nil
+            endMerge()
+        }
         // The mask models' screen, and that of Remove's model, is the workspace's; a download under way goes on.
         if page != requestedPage {
             maskModels.close()

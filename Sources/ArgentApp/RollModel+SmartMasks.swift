@@ -195,6 +195,7 @@ extension RollModel {
     /// The mask models' licence and download screen, the only modal over the workspace: Quick Develop and Add's picker go.
     func showMaskModels() {
         quickDevelop = nil
+        endMerge()
         maskEditor.isPickerOpen = false
         removeModel.close()
         maskModels.show()
@@ -203,6 +204,7 @@ extension RollModel {
     /// Opens the mask models sheet directly on the full licence texts (from Settings › Mask models).
     func showMaskModelsLicences() {
         quickDevelop = nil
+        endMerge()
         maskEditor.isPickerOpen = false
         removeModel.close()
         maskModels.showLicences()
