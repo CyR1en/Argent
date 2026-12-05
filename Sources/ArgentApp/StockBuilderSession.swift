@@ -525,10 +525,11 @@ import SwiftUI
     }
 
     /// What `frame` is rendered with through the preview's `stock`.
-    private func previewSettings(for frame: Frame, stock: Stock, recipe: CustomStockSpec) throws -> DevelopSettings {
+    func previewSettings(for frame: Frame, stock: Stock, recipe: CustomStockSpec) throws -> DevelopSettings {
         if recipe.frameLook != nil { return model.draftSettings(for: frame, stock: stock) }
         let geometry = ManualAdjustments.identity.settingLens(model.lensSettings(for: frame))
-        return DevelopSettings(grain: stock.grain == nil ? 0 : 1, grainSeed: frame.grainSeed,
+        let labBalance = RollControls(labBalance: .neutral).settings(for: stock).labBalance
+        return DevelopSettings(labBalance: labBalance, grain: stock.grain == nil ? 0 : 1, grainSeed: frame.grainSeed,
                                halation: stock.halation != nil, sharpen: true,
                                manual: try .init(adjustments: geometry.withoutRemovals, referenceStops: 0))
     }

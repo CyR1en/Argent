@@ -117,7 +117,7 @@ public struct RollControls: Sendable, Equatable, Hashable, Codable {
     /// frame's cast (`AutoBalance.correction`) back to neutral density, as a lab's filtration
     /// does; Neutral prints the daylight reference, and Warm and Cool are a fixed step from it.
     public func settings(for stock: Stock, aim: PrintAim = PrintAim()) -> DevelopSettings {
-        settings(for: stock, aim: aim, neutralCorrection: NeutralAuto.whiteBalanceCorrection)
+        settings(for: stock, aim: aim, stockDigest: nil)
     }
 
     package var base: Self {
@@ -127,12 +127,34 @@ public struct RollControls: Sendable, Equatable, Hashable, Codable {
     }
 
     func settings(for stock: Stock, digest: String, aim: PrintAim) -> DevelopSettings {
-        settings(for: stock, aim: aim, stockDigest: digest, neutralCorrection: NeutralAuto.whiteBalanceCorrection)
+        settings(for: stock, aim: aim, stockDigest: digest)
     }
 
-    func settings(for stock: Stock, aim: PrintAim,
-                  stockDigest: String? = nil,
-                  neutralCorrection: (SIMD3<Float>) -> SIMD3<Float>) -> DevelopSettings {
+    func settings(for stock: Stock, aim: PrintAim, stockDigest: String? = nil) -> DevelopSettings {
+        let ratedISO = stock.boxSpeed * exp2(-Float(ratedAt.stops))
+        if stock.monochrome != nil {
+            let stops = SIMD3<Float>(repeating: Float(ratedAt.stops) + aim.level)
+            return DevelopSettings(ratedAt: ratedAt == .boxSpeed ? nil : ratedISO,
+                                   labBalance: Self.grayCompensation(stock, exposureStops: stops),
+                                   tone: aim.tone, monochromeFilter: monochromeFilter ?? .none,
+                                   paperGrade: paperGrade ?? .normal)
+        }
+        let stockReference = AutoBalance.stockReferenceCast(for: stock)
+        let rawFiltration: SIMD3<Float>
+        if labBalance.base == .auto || labBalance == .warm || labBalance == .cool {
+            rawFiltration = NeutralAuto.isNeutral(stock)
+                ? NeutralAuto.whiteBalanceCorrection(for: aim.cast, indoor: aim.indoorBalance)
+                : stockReference + AutoBalance.correction(for: aim.cast - stockReference, indoor: aim.indoorBalance)
+        } else {
+            rawFiltration = stockReference
+        }
+        let filtration = AutoBalance.luminanceNormalized(rawFiltration)
+        return resolveDevelopSettings(stock: stock, ratedISO: ratedISO, aim: aim,
+                                      filtration: filtration, stockDigest: stockDigest)
+    }
+
+    func legacySettings(for stock: Stock, aim: PrintAim, stockDigest: String? = nil,
+                        neutralCorrection: (SIMD3<Float>) -> SIMD3<Float>) -> DevelopSettings {
         let ratedISO = stock.boxSpeed * exp2(-Float(ratedAt.stops))
         if stock.monochrome != nil {
             let stops = SIMD3<Float>(repeating: Float(ratedAt.stops) + aim.level)
@@ -145,10 +167,16 @@ public struct RollControls: Sendable, Equatable, Hashable, Codable {
         if labBalance.base == .auto {
             filtration = NeutralAuto.isNeutral(stock)
                 ? neutralCorrection(aim.cast)
-                : AutoBalance.correction(for: aim.cast)
+                : AutoBalance.legacyCorrection(for: aim.cast)
         } else {
             filtration = .zero
         }
+        return resolveDevelopSettings(stock: stock, ratedISO: ratedISO, aim: aim,
+                                      filtration: filtration, stockDigest: stockDigest)
+    }
+
+    private func resolveDevelopSettings(stock: Stock, ratedISO: Float, aim: PrintAim,
+                                        filtration: SIMD3<Float>, stockDigest: String?) -> DevelopSettings {
         let exposure = SIMD3<Float>(repeating: Float(ratedAt.stops) + aim.level) + filtration
         let balance = labBalance.printBalance + Self.grayCompensation(stock, exposureStops: exposure)
         let residual = aim.sceneColor.flatMap { residual in
@@ -220,7 +248,8 @@ public enum AutoPrint {
     public static func aim(_ analysis: ExposureAnalysis?) -> PrintAim {
         guard let analysis else { return PrintAim() }
         let tone = FittedTone.strengths(analysis)
-        return PrintAim(level: FittedPlacement.aim(analysis), cast: AutoBalance.cast(analysis), burn: tone.burn, dodge: tone.dodge)
+        return PrintAim(level: FittedPlacement.aim(analysis), cast: AutoBalance.cast(analysis),
+                        burn: tone.burn, dodge: tone.dodge, indoorBalance: AutoBalance.indoorWeight(analysis))
     }
 }
 
@@ -332,14 +361,17 @@ public struct PrintAim: Sendable, Equatable, Hashable {
     public var cast: SIMD3<Float>
     public var burn: Float
     public var dodge: Float
+    public var indoorBalance: Float
     package var sceneColor: SceneColorFiltration?
     package var commonPrint: CommonPrint?
 
-    public init(level: Float = 0, cast: SIMD3<Float> = .zero, burn: Float = 0, dodge: Float = 0) {
+    public init(level: Float = 0, cast: SIMD3<Float> = .zero, burn: Float = 0, dodge: Float = 0,
+                indoorBalance: Float = 0) {
         self.level = level
         self.cast = cast
         self.burn = burn
         self.dodge = dodge
+        self.indoorBalance = indoorBalance
     }
 
     /// The tone step this aim prints with, counted from its own level; identity without a burn or a dodge.
@@ -359,8 +391,10 @@ public struct PrintAim: Sendable, Equatable, Hashable {
 /// about half its warmth.
 public enum AutoBalance {
     public static let correctionShare: Float = 0.7
+    public static let indoorCorrectionShare: Float = 0.82
     public static let stopsPerMired: Float = 1.24 / 130
     public static let boundMired: Float = 60
+    public static let indoorRedBlueLimit: Float = 1.95
     public static var redBlueLimit: Float { boundMired * stopsPerMired }
     public static var greenMagentaLimit: Float { redBlueLimit / 2 }
 
@@ -377,6 +411,45 @@ public enum AutoBalance {
         return Self.cast(redBlue: redBlue, greenMagenta: greenMagenta + skinWeight * pull)
     }
 
+    public static func indoorWeight(_ analysis: ExposureAnalysis?, sceneEV100: Float? = nil) -> Float {
+        guard let analysis else { return 0 }
+        let ev = analysis.sceneEV100 ?? sceneEV100
+        let redBlue = axes(cast(analysis)).redBlue
+        var tempSignal: Float = 0
+        if let temp = analysis.asShotTemperature, temp.isFinite, temp > 0 {
+            let warmCamera = smoothstep(1e6 / 4300, 1e6 / 3300, 1e6 / temp)
+            let notSunlit = ev.map { 1 - smoothstep(9.5, 11.5, $0) } ?? 1
+            tempSignal = warmCamera * notSunlit
+        }
+        var dimSignal: Float = 0
+        if let ev, ev.isFinite {
+            dimSignal = (1 - smoothstep(7.5, 10.0, ev)) * smoothstep(1.0, 1.5, redBlue)
+        }
+        return min(max(max(tempSignal, dimSignal), 0), 1)
+    }
+
+    public static func illuminantCast(kelvin: Float) -> SIMD3<Float> {
+        guard kelvin.isFinite, kelvin > 0, abs(kelvin - 5503) > 1 else { return .zero }
+        if abs(kelvin - 3200) < 1 {
+            return cast(redBlue: 1.4571, greenMagenta: 0.2448)
+        }
+        let mired = 1e6 / kelvin - 1e6 / 5503
+        let redBlue = mired * 0.01114
+        return cast(redBlue: redBlue, greenMagenta: GrayGamut.locusGreenMagenta(redBlue: redBlue))
+    }
+
+    static func stockReferenceCast(for stock: Stock) -> SIMD3<Float> {
+        guard let kelvin = stock.captureIlluminantKelvin, abs(kelvin - 5503) > 50 else { return .zero }
+        return illuminantCast(kelvin: kelvin)
+    }
+
+    public static func luminanceNormalized(_ stops: SIMD3<Float>) -> SIMD3<Float> {
+        guard stops != .zero else { return .zero }
+        let gain = exp2(stops.x) * Rec2020.luma.x + exp2(stops.y) * Rec2020.luma.y + exp2(stops.z) * Rec2020.luma.z
+        guard gain > 0, gain.isFinite else { return stops }
+        return stops - SIMD3(repeating: log2(gain))
+    }
+
     /// Red against blue and green against magenta, in stops; positive is warm and green.
     public static func axes(_ cast: SIMD3<Float>) -> (redBlue: Float, greenMagenta: Float) {
         (cast.x - cast.z, cast.y - (cast.x + cast.z) / 2)
@@ -388,7 +461,22 @@ public enum AutoBalance {
     }
 
     /// The share of `cast` the print takes out, bounded on each axis.
-    public static func correction(for cast: SIMD3<Float>) -> SIMD3<Float> {
+    public static func correction(for cast: SIMD3<Float>, indoor: Float = 0) -> SIMD3<Float> {
+        let (redBlue, greenMagenta) = axes(cast)
+        let weight = min(max(indoor.isFinite ? indoor : 0, 0), 1)
+        let share = correctionShare + (indoorCorrectionShare - correctionShare) * weight
+        let rbLimit = redBlueLimit + (indoorRedBlueLimit - redBlueLimit) * weight
+        let rb = min(max(share * redBlue, -rbLimit), rbLimit)
+        let locus = GrayGamut.locusGreenMagenta(redBlue: redBlue)
+        let locusShare: Float = locus > 0 ? min(max(greenMagenta, 0), locus)
+            : locus < 0 ? max(min(greenMagenta, 0), locus) : 0
+        let duv = greenMagenta - locusShare
+        let planckGM = redBlue != 0 ? (rb / redBlue) * locusShare : 0
+        let duvGM = min(max(share * duv, -greenMagentaLimit), greenMagentaLimit)
+        return Self.cast(redBlue: rb, greenMagenta: planckGM + duvGM)
+    }
+
+    static func legacyCorrection(for cast: SIMD3<Float>) -> SIMD3<Float> {
         let (redBlue, greenMagenta) = axes(cast)
         return Self.cast(redBlue: min(max(correctionShare * redBlue, -redBlueLimit), redBlueLimit),
                          greenMagenta: min(max(correctionShare * greenMagenta, -greenMagentaLimit), greenMagentaLimit))
@@ -396,6 +484,11 @@ public enum AutoBalance {
 
     /// A red-against-blue cast in mired against the daylight reference.
     public static func mired(_ cast: SIMD3<Float>) -> Float { axes(cast).redBlue / stopsPerMired }
+
+    private static func smoothstep(_ edge0: Float, _ edge1: Float, _ x: Float) -> Float {
+        let t = min(max((x - edge0) / (edge1 - edge0), 0), 1)
+        return t * t * (3 - 2 * t)
+    }
 }
 
 /// Skin as auto lab balance's second estimate of the light (spec, Auto development: "a skin

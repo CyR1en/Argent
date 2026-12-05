@@ -165,7 +165,7 @@ struct AgentPasteResetTests {
         edit.adjustments = edit.adjustments.settingMasks(try MaskSet(masks: [mask]))
         fixture.model.manualEdits[source.url] = edit
         fixture.model.recordAgentFrameChange(for: source)
-        try #require(fixture.model.clipboard(of: source).parts == .all)
+        try #require(fixture.model.clipboard(of: source).parts == .all.subtracting(.balance))
         let pin = try #require(fixture.model.manualEdits[target.url]?.baseline)
         let sourceArgument = try self.source(source, in: fixture)
         let only = try await fixture.paste(sourceArgument, to: [target], only: [

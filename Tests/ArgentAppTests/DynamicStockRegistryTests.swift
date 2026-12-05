@@ -305,6 +305,54 @@ import Testing
             model.bakeFrameAsStock(frame)
             #expect(model.stockBuilder?.spec.frameLook?.labBalance == warm.settings(for: stock).labBalance)
             #expect(model.stockBuilder?.spec.frameLook?.manual.adjustments.exposureEV == 0.25)
+            model.stockBuilder = nil
+
+            let frameBalance = PrintBalance(warmth: 60, magenta: -15)
+            model.manualEdits[frame.url] = ManualEdit(adjustments: try ManualAdjustments(exposureEV: 0.25, balance: frameBalance),
+                                                      baseline: baseline)
+            model.bakeFrameAsStock(frame)
+            let bakedWithBalance = try #require(model.stockBuilder?.spec.frameLook?.labBalance)
+            let expectedWithBalance = warm.settings(for: stock).labBalance + frameBalance.paperStops
+            #expect(abs(bakedWithBalance.x - expectedWithBalance.x) < 1e-5
+                    && abs(bakedWithBalance.y - expectedWithBalance.y) < 1e-5
+                    && abs(bakedWithBalance.z - expectedWithBalance.z) < 1e-5)
+        }
+    }
+
+    @Test func derivedTungstenPreviewMatchesNeutralDevelopmentCalibration() async throws {
+        try await AutoDecisionStateTests.withRoll { fixture in
+            let tungsten = Stock(id: "kodak-vision3-500t", displayName: "Tungsten 500", status: "synthetic",
+                                 boxSpeed: 500, densityRange: 2.0, exposurePerUnit: SIMD3(repeating: 0.85),
+                                 negative: LUT3D.identity(size: 5), print: LUT3D.identity(size: 5),
+                                 captureIlluminantKelvin: 3200)
+            try tungsten.write(to: fixture.stocks.appendingPathComponent(tungsten.id))
+            let userStocks = fixture.folder.appendingPathComponent("UserStocks", isDirectory: true)
+            let model = Self.makeModel(fixture: fixture, userStocks: userStocks)
+            await model.open(fixture.roll)
+            if let restoration = model.manualRestoreTask { await restoration.value }
+            let frame = try #require(model.roll?.frames.first)
+            model.printAims[frame.url] = PrintAim(level: 0.8, cast: SIMD3(0.5, 0, -0.5), indoorBalance: 0.8)
+            model.controls.labBalance = .warm
+            model.controls.ratedAt = .oneStopOver
+
+            let recipe = CustomStockSpec(derivedFrom: tungsten)
+            let compiled = try CustomStockCompiler.compile(recipe, id: "user-500t-custom", name: "500T Custom",
+                                                           base: tungsten, size: 17)
+            let presentation = StockBuilderPresentation(name: "500T Custom", spec: recipe, frame: frame)
+            let session = StockBuilderSession(model: model, store: UserStockStore(folder: userStocks),
+                                              presentation: presentation)
+            let preview = try session.previewSettings(for: frame, stock: compiled, recipe: recipe)
+            let neutral = RollControls(labBalance: .neutral).settings(for: compiled)
+            #expect(preview.labBalance == neutral.labBalance)
+            #expect(preview.labBalance != .zero)
+            #expect(preview.ratedAt == nil)
+
+            let daylightBase = try #require(model.installedStocks.first { $0.id == "toy" })
+            let daylightRecipe = CustomStockSpec(derivedFrom: daylightBase)
+            let daylightCompiled = try CustomStockCompiler.compile(daylightRecipe, id: "user-daylight", name: "Daylight",
+                                                                   base: daylightBase, size: 17)
+            let daylightPreview = try session.previewSettings(for: frame, stock: daylightCompiled, recipe: daylightRecipe)
+            #expect(daylightPreview.labBalance == .zero)
         }
     }
 

@@ -96,7 +96,8 @@ public enum CustomStockCompiler {
                      scenePresence: combinedPresence.isIdentity ? nil : combinedPresence,
                      scenePresenceReference: combinedPresence.isIdentity ? nil
                         : scenePresence.isIdentity ? foundation?.scenePresenceReference
-                        : look?.presenceReferenceStops ?? manual.referenceStops)
+                        : look?.presenceReferenceStops ?? manual.referenceStops,
+                     captureIlluminantKelvin: look == nil ? foundation?.captureIlluminantKelvin : nil)
     }
 
     private static let luma = SIMD3<Float>(0.2627, 0.6780, 0.0593)

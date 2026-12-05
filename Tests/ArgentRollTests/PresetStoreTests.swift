@@ -1,3 +1,4 @@
+import ArgentCore
 import ArgentRoll
 import Foundation
 import Testing
@@ -46,6 +47,27 @@ import Testing
             let loaded = try receiving.loadAll()
             #expect(loaded.presets == [preset])
             #expect(loaded.issues.count == 1 && loaded.issues[0].contains(broken.lastPathComponent))
+        }
+    }
+
+    @Test func storeSupportsV1AndV2PresetsAndRejectsV1WithBalance() throws {
+        try withFolder { folder in
+            let store = PresetStore(folder: folder.appendingPathComponent("Source"))
+            let receiving = PresetStore(folder: folder.appendingPathComponent("Destination"))
+            let v1 = UserPreset(name: "Plain")
+            let v2 = UserPreset(name: "Balanced", includedParts: [.light],
+                                adjustments: try ManualAdjustments(balance: PrintBalance(warmth: -30, magenta: 10)))
+            #expect(v1.version == 1 && v2.version == 2)
+            try store.save(v1)
+            try store.save(v2)
+            let v2Export = folder.appendingPathComponent("Balanced.argentpreset")
+            try store.exportPreset(id: v2.id, to: v2Export)
+            #expect(try receiving.importPreset(from: v2Export) == v2)
+            var bad = v2
+            bad.version = 1
+            #expect(throws: PresetStore.StoreError.invalidPreset("Balance requires preset version 2.")) {
+                try receiving.save(bad)
+            }
         }
     }
 }

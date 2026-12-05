@@ -244,7 +244,7 @@ private func identityStock(boxSpeed: Float = 400) throws -> Stock {
     }
 
     /// Through Portra 400 a gray under tungsten prints with less of its cast on Auto, the
-    /// same on Neutral, and Warm and Cool still step from Neutral.
+    /// same on Neutral, and Warm and Cool step from Auto.
     @Test(.enabled(if: RollControlsTests.bakedStock != nil))
     func autoTrimsACastOnPortraAndTheOtherPositionsIgnoreIt() throws {
         let stock = try Stock.load(from: try #require(RollControlsTests.bakedStock))
@@ -265,7 +265,96 @@ private func identityStock(boxSpeed: Float = 400) throws -> Stock {
         #expect(warmth(neutral) == warmth(untouched))
         #expect(warmth(auto) < warmth(neutral) * 0.75 && warmth(auto) > 0)
         let warm = printed(RollControls(labBalance: .warm).settings(for: stock, aim: aim))
-        #expect(warmth(warm) > warmth(neutral))
+        let cool = printed(RollControls(labBalance: .cool).settings(for: stock, aim: aim))
+        #expect(warmth(warm) > warmth(auto) && warmth(auto) > warmth(cool))
+        #expect(warmth(cool) < warmth(neutral))
+    }
+
+    @Test func planckianClampingPreservesBlackbodyHueAndCleansFluorescentTint() {
+        // Pure 2700 K blackbody cast (rb +2.123, gm +0.373) clamped at 60 mired (indoor = 0)
+        // scales green proportionally with rb rather than over-stripping green into orange-red.
+        let bulb2700 = AutoBalance.cast(redBlue: 2.123, greenMagenta: 0.373)
+        let outdoorCap = AutoBalance.axes(AutoBalance.correction(for: bulb2700, indoor: 0))
+        let expectedRatio = outdoorCap.redBlue / 2.123
+        #expect(abs(outdoorCap.greenMagenta - expectedRatio * 0.373) < 1e-4)
+
+        // Indoor corroboration removes ~82% of the 2700 K cast while keeping Planckian alignment.
+        let indoorFix = AutoBalance.axes(AutoBalance.correction(for: bulb2700, indoor: 1))
+        #expect(abs(indoorFix.redBlue - 0.82 * 2.123) < 1e-3)
+        #expect(abs(indoorFix.greenMagenta - 0.82 * 0.373) < 1e-3)
+
+        // Off-locus fluorescent green above the Planckian locus is still cleaned independently.
+        let fluorescent = AutoBalance.cast(redBlue: 1.5, greenMagenta: 0.55)
+        let fluorFix = AutoBalance.axes(AutoBalance.correction(for: fluorescent, indoor: 0))
+        let locus = GrayGamut.locusGreenMagenta(redBlue: 1.5)
+        let expectedGM = (fluorFix.redBlue / 1.5) * locus + 0.7 * (0.55 - locus)
+        #expect(abs(fluorFix.greenMagenta - expectedGM) < 1e-4)
+    }
+
+    @Test func indoorWeightSeparatesIndoorTungstenFromSunlitWarmSubjects() {
+        let warmCast = AutoBalance.cast(redBlue: 1.8, greenMagenta: 0.32)
+        let warmGray = [warmCast.x, warmCast.y, warmCast.z]
+        // Warm camera AWB + indoor EV -> full indoor weight.
+        let indoorAWB = ExposureAnalysis(meanStops: -0.4, validWeight: 1, asShotTemperature: 2900, sceneEV100: 6.5, grayEstimate: warmGray)
+        #expect(AutoBalance.indoorWeight(indoorAWB) > 0.99)
+        // Manual 5500 K WB indoors with dim EV + strong tungsten cast -> full indoor weight.
+        let indoorManualWB = ExposureAnalysis(meanStops: -0.4, validWeight: 1, asShotTemperature: 5500, sceneEV100: 6.5, grayEstimate: warmGray)
+        #expect(AutoBalance.indoorWeight(indoorManualWB) > 0.99)
+        // Manual lens without EV + warm AWB -> full indoor weight.
+        let manualLens = ExposureAnalysis(meanStops: -0.4, validWeight: 1, asShotTemperature: 2900, sceneEV100: nil, grayEstimate: warmGray)
+        #expect(AutoBalance.indoorWeight(manualLens) > 0.99)
+        // Sunlit sunflower field (5500 K, EV 13) -> stays at 0.
+        let sunflowers = ExposureAnalysis(meanStops: 0.2, validWeight: 1, asShotTemperature: 5500, sceneEV100: 13.0, grayEstimate: warmGray)
+        #expect(AutoBalance.indoorWeight(sunflowers) == 0)
+        // Bright sunset (4800 K, EV 10.5, rb +0.78) -> stays at 0.
+        let sunsetCast = AutoBalance.cast(redBlue: 0.78, greenMagenta: 0)
+        let sunset = ExposureAnalysis(meanStops: -0.5, validWeight: 1, asShotTemperature: 4800, sceneEV100: 10.5,
+                                      grayEstimate: [sunsetCast.x, sunsetCast.y, sunsetCast.z])
+        #expect(AutoBalance.indoorWeight(sunset) == 0)
+    }
+
+    @Test(.enabled(if: RollControlsTests.bakedStock != nil))
+    func indoorPortraAndTungstenStocksStayCleanAndPreserveBrightness() throws {
+        let stocksDir = try #require(RollControlsTests.bakedStock).deletingLastPathComponent()
+        let portra = try Stock.load(from: stocksDir.appendingPathComponent("kodak-portra-400"))
+        let tungsten500 = try Stock.load(from: stocksDir.appendingPathComponent("kodak-vision3-500t"))
+        let tungsten800 = try Stock.load(from: stocksDir.appendingPathComponent("cinestill-800t"))
+        #expect(portra.captureIlluminantKelvin == nil)
+        #expect(tungsten500.captureIlluminantKelvin == 3200)
+        #expect(tungsten800.captureIlluminantKelvin == 3200)
+
+        func printRGB(_ stock: Stock, _ linear: SIMD3<Float>, _ settings: DevelopSettings) -> SIMD3<Float> {
+            let enc = stock.negative.encoding
+            let compressed = GamutCompression.compress(linear)
+            let dyes = stock.negative.sample(encoded: SIMD3(enc.encode(compressed.x), enc.encode(compressed.y), enc.encode(compressed.z)))
+            let offset = settings.printOffset(densityRange: stock.densityRange, exposurePerUnit: stock.exposurePerUnit)
+            return stock.print.sample(encoded: (dyes + offset).clamped(lowerBound: .zero, upperBound: SIMD3(repeating: 1)))
+        }
+
+        // 2700 K neutral gray card in D55-pinned Rec. 2020 (Y = 0.18).
+        let gray2700 = SIMD3<Float>(0.258, 0.160, 0.059)
+        let log2700 = SIMD3(log2(gray2700.x / 0.18), log2(gray2700.y / 0.18), log2(gray2700.z / 0.18))
+        let cast2700 = log2700 - SIMD3(repeating: log2700.sum() / 3)
+        let indoorAim = PrintAim(cast: cast2700, indoorBalance: 1)
+        let portraIndoor = printRGB(portra, gray2700, RollControls(labBalance: .auto).settings(for: portra, aim: indoorAim))
+        let portraCool = printRGB(portra, gray2700, RollControls(labBalance: .cool).settings(for: portra, aim: indoorAim))
+        let portraLuma = simd_dot(portraIndoor, Rec2020.luma)
+        #expect(abs(log2(portraLuma / 0.18)) < 0.08, "luminance-normalized indoor filtration keeps mid-gray brightness")
+        #expect(log2(portraIndoor.x / portraIndoor.z) < 0.75, "2700 K indoor Portra keeps mild warmth instead of deep orange")
+        #expect(log2(portraCool.x / portraCool.z) < log2(portraIndoor.x / portraIndoor.z), "Cool cools further than Auto")
+
+        // 3200 K neutral gray card in D55-pinned Rec. 2020 (Y = 0.18) on Tungsten 500 prints near-neutral,
+        // while 5500 K daylight gray prints cool blue.
+        let gray3200 = SIMD3<Float>(0.234, 0.167, 0.085)
+        let log3200 = SIMD3(log2(gray3200.x / 0.18), log2(gray3200.y / 0.18), log2(gray3200.z / 0.18))
+        let cast3200 = log3200 - SIMD3(repeating: log3200.sum() / 3)
+        let t500Tungsten = printRGB(tungsten500, gray3200,
+                                    RollControls(labBalance: .auto).settings(for: tungsten500, aim: PrintAim(cast: cast3200, indoorBalance: 1)))
+        let t500Daylight = printRGB(tungsten500, SIMD3(repeating: 0.18),
+                                    RollControls(labBalance: .neutral).settings(for: tungsten500, aim: PrintAim()))
+        #expect(abs(log2(t500Tungsten.x / t500Tungsten.z)) < 0.1, "3200 K gray prints neutral on Tungsten 500")
+        #expect(abs(log2(simd_dot(t500Tungsten, Rec2020.luma) / 0.18)) < 0.08)
+        #expect(log2(t500Daylight.x / t500Daylight.z) < -0.5, "5500 K daylight prints cool blue on Tungsten 500 Neutral")
     }
 }
 

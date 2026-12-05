@@ -18,7 +18,7 @@ public enum AutoDecisions {
     /// 2026-10-22-1: the first: one fixed snapshot of the whole roll, resolved once by `method`.
     /// 2026-11-05-2: aims carry a tone step, and the aim is fitted to Lightroom's Auto on the a7 IV
     /// (docs/research/auto/balance-research.md, section 7d).
-    public static let version = "2026-11-25-1"
+    public static let version = "2026-12-05-1"
     /// Roll smoothing remains the prior; the detail check refines its settled aims.
     public static let method: SequenceAims.Method = .detail
 

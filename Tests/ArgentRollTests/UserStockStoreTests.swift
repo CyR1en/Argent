@@ -157,4 +157,24 @@ import Testing
         #expect(cache.image(for: v1Key) == nil)
         #expect(cache.image(for: otherKey) != nil)
     }
+
+    @Test func importingStockPreservesCaptureIlluminantKelvin() throws {
+        let sourceDir = try Self.makeTempDir("tungsten-package")
+        let storeDir = try Self.makeTempDir("tungsten-store")
+        defer {
+            try? FileManager.default.removeItem(at: sourceDir)
+            try? FileManager.default.removeItem(at: storeDir)
+        }
+        let source = Stock(id: "user-tungsten-custom", displayName: "Custom 500T", status: "custom", boxSpeed: 500,
+                           densityRange: 2.0, exposurePerUnit: SIMD3(repeating: 0.85),
+                           negative: LUT3D.identity(size: 5), print: LUT3D.identity(size: 5),
+                           origin: .userImported, captureIlluminantKelvin: 3200)
+        try source.write(to: sourceDir)
+        let store = UserStockStore(folder: storeDir)
+        let imported = try store.importStock(from: sourceDir)
+        #expect(imported.captureIlluminantKelvin == 3200)
+        let reloaded = store.loadAll()
+        #expect(reloaded.failures.isEmpty && reloaded.stocks.count == 1)
+        #expect(reloaded.stocks[0].captureIlluminantKelvin == 3200)
+    }
 }
