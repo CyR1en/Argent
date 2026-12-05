@@ -95,14 +95,15 @@ public enum MergeWriter {
         }
         let data = try plan.document.encoded()
         let sha256 = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-        let recipe: Recipe?
+        let prepared: PreparedRecipe?
         do {
-            recipe = try startingRecipe(plan, baseRecipe: baseRecipe, stock: stock, documentSize: data.count, sha256: sha256,
-                                        library: library, digests: digests)
-            try recipe?.validate()
+            prepared = try prepareStartingRecipe(plan, baseRecipe: baseRecipe, stock: stock, documentSize: data.count, sha256: sha256,
+                                                 library: library, digests: digests)
+            try prepared?.recipe.validate()
         } catch {
             throw Failure.recipe(frame: name, reason: error.localizedDescription)
         }
+        let recipe = prepared?.recipe
         if let recipe {
             let sources = plan.editing.map { [$0.url, plan.frame.baseURL] } ?? [plan.frame.baseURL]
             try importSeeds(recipe, from: sources, library: library, frame: name)
@@ -119,11 +120,12 @@ public enum MergeWriter {
         }
         var saved: Recipe?
         do {
-            if let recipe {
-                // When Edit Merge clears manual adjustments (e.g. Base changed on a removal-only merge), authorize
-                // replacing the previous document's sidecar rather than tripping RecipeWriter's sourceChanged guard.
-                let released = plan.editing != nil && recipe.manual == nil ? sha256 : nil
-                saved = try await recipeWriter.commit(recipe: recipe, for: frame, library: library, replacing: released)
+            if let prepared {
+                // Only authorize replacing a previous sidecar when Edit Merge actually cleared an active edit from a
+                // verified recipe for the edited document; mismatched sidecars keep RecipeWriter's sourceChanged guard.
+                let released = prepared.clearedActiveEdit ? sha256 : nil
+                saved = try await recipeWriter.commit(recipe: prepared.recipe, for: frame, library: library,
+                                                      replacing: released, minimumRevision: prepared.priorRevision)
             }
         } catch {
             if let previous { try? previous.write(to: url, options: .atomic) } else { try? FileManager.default.removeItem(at: url) }
@@ -133,22 +135,48 @@ public enum MergeWriter {
         return Written(frame: frame, recipe: saved, isFlagged: flagged)
     }
 
+    private struct PreparedRecipe {
+        var recipe: Recipe
+        /// True only when Edit Merge cleared an active manual edit from a recipe verified against the edited document.
+        var clearedActiveEdit: Bool
+        /// The verified prior revision of the edited document, so the new commit never falls behind older roll snapshots.
+        var priorRevision: UInt64
+    }
+
     /// The merged frame's recipe as `write` saves it: from the base's for a new merge, from the merged frame's own for Edit
     /// Merge; `nil` when there is none to start from, and the merged frame then follows its roll.
     static func startingRecipe(_ plan: MergePlanner.Plan, baseRecipe: Recipe?, stock: Stock? = nil, documentSize: Int,
                                sha256: String, library: URL, digests: SourceDigests) throws -> Recipe? {
+        try prepareStartingRecipe(plan, baseRecipe: baseRecipe, stock: stock, documentSize: documentSize, sha256: sha256,
+                                  library: library, digests: digests)?.recipe
+    }
+
+    private static func prepareStartingRecipe(_ plan: MergePlanner.Plan, baseRecipe: Recipe?, stock: Stock?, documentSize: Int,
+                                              sha256: String, library: URL, digests: SourceDigests) throws -> PreparedRecipe? {
         let frame = plan.frame
         let source: Recipe?
+        let hadVerifiedActiveEdit: Bool
+        let priorRevision: UInt64
         if let editing = plan.editing {
-            source = RecipeStore.checked(for: editing, library: library, digests: digests, check: .readingWhole)?.recipe
+            let checked = RecipeStore.checked(for: editing, library: library, digests: digests, check: .readingWhole)
+            source = checked?.recipe
+            let matched = checked?.source != nil
+            hadVerifiedActiveEdit = matched && checked?.recipe.manual != nil
+            priorRevision = matched ? (checked?.recipe.editRevision ?? 0) : 0
         } else if let baseRecipe {
             source = baseRecipe
+            hadVerifiedActiveEdit = false
+            priorRevision = 0
         } else if let base = plan.members.first(where: { $0.url == frame.baseURL }),
                   let checked = RecipeStore.checked(for: base, library: library, digests: digests, check: .readingWhole) {
             // A recipe of another raw under the base's name gives its settings alone (`RecipeStore.checked`).
             source = checked.recipe
+            hadVerifiedActiveEdit = false
+            priorRevision = 0
         } else {
             source = nil
+            hadVerifiedActiveEdit = false
+            priorRevision = 0
         }
         guard var recipe = source else { return nil }
         recipe.raw = Recipe.Raw(fileName: plan.documentURL.lastPathComponent, byteCount: documentSize,
@@ -224,7 +252,8 @@ public enum MergeWriter {
         }
         recipe.render.grainSeed = recipe.render.grainSeed.map { _ in frame.grainSeed }
         recipe.version = max(recipe.version, recipe.requiredVersion)
-        return recipe
+        return PreparedRecipe(recipe: recipe, clearedActiveEdit: hadVerifiedActiveEdit && recipe.manual == nil,
+                              priorRevision: priorRevision)
     }
 
     /// Any existing file in `folder` that would collide with a new merge document at `url` or share its sidecars:

@@ -586,6 +586,46 @@ import Testing
             // Switching base to another member keeps the merged frame's own stock and settings.
             let switched = try #require(model.mergeLook(base: merged.rawURLs[0]))
             #expect(switched.stock.id == own.id && switched.settings == look.settings)
+
+            // Retained removals stay in Edit Merge's preview look while Base stays the same, and are stripped if Base changes.
+            let patch = try RemovalPatch(box: RemovalPatch.Box(x: 0, y: 0, width: 64, height: 64), width: 64, height: 64,
+                                         rgb: [Float16](repeating: 0.8, count: 64 * 64 * 3),
+                                         objectAlpha: [UInt8](repeating: 255, count: 64 * 64),
+                                         effectsAlpha: [UInt8](repeating: 255, count: 64 * 64))
+            let patchRef = try PatchStore(library: fixture.library).store(patch)
+            let removal = Removal(patch: patchRef)
+            let withRemoval = try ManualAdjustments(exposureEV: 0.75).settingRemovals([removal])
+            model.manualEdits[merged.url] = ManualEdit(adjustments: withRemoval, baseline: baseline)
+            let sameBaseLook = try #require(model.mergeLook(base: merged.baseURL))
+            #expect(sameBaseLook.settings.manual.adjustments.removals == [removal])
+            let changedBaseLook = try #require(model.mergeLook(base: merged.rawURLs[0]))
+            #expect(changedBaseLook.settings.manual.adjustments.removals.isEmpty)
+
+            // Rendering with patches applies the removal without mutating the input decode; rendering without patches omits it.
+            let gpu = try GPU()
+            let tex = try gpu.makeTexture(width: 64, height: 64)
+            var inputPixels = [Float16](repeating: 1, count: 64 * 64 * 4)
+            for i in stride(from: 0, to: inputPixels.count, by: 4) {
+                inputPixels[i] = 0.05; inputPixels[i + 1] = 0.05; inputPixels[i + 2] = 0.05
+            }
+            inputPixels.withUnsafeBytes {
+                tex.replace(region: MTLRegionMake2D(0, 0, 64, 64), mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: 64 * 8)
+            }
+            let decode = LinearFrame(image: PooledTexture(unpooled: tex), decoderVersion: "test", scale: 1)
+            let patchedImage = try FilmPreviews.film(of: decode, stock: sameBaseLook.stock, settings: sameBaseLook.settings,
+                                                     space: sameBaseLook.space, maxPixelSize: 64, gpu: gpu,
+                                                     patches: PatchStore(library: fixture.library).source())
+            let unpatchedImage = try FilmPreviews.film(of: decode, stock: sameBaseLook.stock, settings: sameBaseLook.settings,
+                                                       space: sameBaseLook.space, maxPixelSize: 64, gpu: gpu, patches: nil)
+            func firstPixel(_ image: CGImage) -> [UInt8] {
+                var bytes = [UInt8](repeating: 0, count: 4)
+                let ctx = CGContext(data: &bytes, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                    space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+                ctx.draw(image, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+                return bytes
+            }
+            #expect(firstPixel(patchedImage)[0] > firstPixel(unpatchedImage)[0] + 20)
+            #expect(ExposureAnalyzer.pixels(of: decode.texture) == inputPixels)
             model.endMerge()
         }
     }

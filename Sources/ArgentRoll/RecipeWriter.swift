@@ -380,7 +380,8 @@ public actor RecipeWriter {
     /// Durably saves a completed edit before publishing its sidecar. Older commits acknowledge
     /// the newer record instead of rolling it back. A failed write remains available to flush.
     @discardableResult
-    public func commit(recipe: Recipe, for frame: Frame, library: URL? = nil, replacing released: String? = nil) throws -> Recipe {
+    public func commit(recipe: Recipe, for frame: Frame, library: URL? = nil, replacing released: String? = nil,
+                       minimumRevision: UInt64 = 0) throws -> Recipe {
         let library = library ?? RecipeStore.defaultLibrary
         try recipe.validate()
         // First, so a record naming a seed or a patch that is nowhere writes nothing at all.
@@ -405,7 +406,7 @@ public actor RecipeWriter {
         if let previous, (previous.editRevision ?? 0) > (saved.editRevision ?? 0), saved.editRevision != nil {
             saved = mergingHistory(previous, saved)
         } else {
-            if saved.editRevision == nil { saved.editRevision = (previous?.editRevision ?? 0) + 1 }
+            if saved.editRevision == nil { saved.editRevision = max(previous?.editRevision ?? 0, minimumRevision) + 1 }
             if let previous, saved.editRevision == previous.editRevision, !sameIntent(saved, previous) {
                 throw Failure.conflict("a committed revision was reused for different settings")
             }

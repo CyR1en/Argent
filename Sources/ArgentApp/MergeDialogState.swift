@@ -348,25 +348,31 @@ extension RollModel {
     }
 
     /// The look the dialog prints a merge on `base` with: the base's stock and settings as the sheet has them, or for Edit
-    /// Merge, the merged frame's own.
+    /// Merge, the merged frame's own. Removals are retained when Edit Merge keeps the same base (matching `MergeWriter`),
+    /// and stripped for new merges or when Edit Merge changes base.
     func mergeLook(base url: URL) -> MergeLook? {
         let frame: Frame?
+        let keepsRemovals: Bool
         if let editing = mergeDialog?.editing {
             frame = roll?.frames.first(where: { $0.url == editing.url }) ?? editing
+            keepsRemovals = editing.baseURL.lastPathComponent.lowercased() == url.lastPathComponent.lowercased()
         } else {
             frame = roll?.frames.first(where: { $0.url.lastPathComponent == url.lastPathComponent })
                 ?? mergeDialog?.rows.lazy.flatMap(\.frames).first(where: { $0.url.lastPathComponent == url.lastPathComponent })
+            keepsRemovals = false
         }
         guard let frame, let films else { return nil }
         let index = stockIndex(for: frame)
         guard let stock = films.stocks[safe: index] else { return nil }
         var settings = settings(for: frame, stock: index)
-        let manual = settings.manual
-        if let without = try? ManualRenderSettings(adjustments: manual.adjustments.withoutRemovals, referenceStops: manual.referenceStops,
-                                                   version: manual.version) {
-            settings.manual = without
+        if !keepsRemovals {
+            let manual = settings.manual
+            if let without = try? ManualRenderSettings(adjustments: manual.adjustments.withoutRemovals, referenceStops: manual.referenceStops,
+                                                       version: manual.version) {
+                settings.manual = without
+            }
         }
-        let key = "\(frame.url.lastPathComponent)|\(index)|\(settings.hashValue)|\(output.space.rawValue)"
+        let key = "\(frame.url.lastPathComponent)|\(url.lastPathComponent)|\(index)|\(settings.hashValue)|\(output.space.rawValue)"
         return MergeLook(stock: stock, settings: settings, space: output.space, key: key)
     }
 
@@ -391,11 +397,14 @@ extension RollModel {
         guard dialog.rows.indices.contains(index), let plan = dialog.rows[index].plan,
               let look = mergeLook(base: plan.frame.baseURL) else { return }
         let stop = dialog.stop, document = plan.document
+        let library = recipeLibrary
+        let needsPatches = look.settings.manual.adjustments.removals.contains(where: \.isOn)
         do {
             let (picture, moved) = try await dialog.lane.run { planner in
                 guard !stop.isStopped else { throw MergePlanner.Refusal.stopped }
+                let patches: (any RemovalPatchSource)? = needsPatches ? PatchStore(library: library).source() : nil
                 let picture = try FilmPreviews.film(of: plan.preview, stock: look.stock, settings: look.settings, space: look.space,
-                                                    maxPixelSize: MergeDialog.pictureSide, gpu: planner.gpu)
+                                                    maxPixelSize: MergeDialog.pictureSide, gpu: planner.gpu, patches: patches)
                 let moved = plan.movedCoverage().flatMap { MaskOverlayStore.image(of: $0.bytes, width: $0.width, height: $0.height) }
                 return (picture, moved)
             }

@@ -60,11 +60,20 @@ extension MergePlanner.Plan {
 extension FilmPreviews {
     /// `frame`, a decode held elsewhere (a merge plan's merged picture or a member's own), through `stock` with `settings`,
     /// upright, its longer side at most `maxPixelSize`, in `space`: what `film` does with a decode of its own, the same
-    /// renderer and the same resize and colour conversion, on the GPU `frame`'s texture is on. Not cached.
+    /// renderer and the same resize and colour conversion, on the GPU `frame`'s texture is on. Not cached. When `patches`
+    /// is provided and `settings` carries active removals, `LensStage` composites those removals into a copy of `frame`
+    /// without mutating the caller's texture.
     public static func film(of frame: LinearFrame, stock: Stock, settings: DevelopSettings, space: OutputSpace,
-                            maxPixelSize: Int, gpu: GPU) throws -> CGImage {
+                            maxPixelSize: Int, gpu: GPU, patches: (any RemovalPatchSource)? = nil) throws -> CGImage {
+        let input: LinearFrame
+        let removals = settings.manual.adjustments.removals
+        if let patches, removals.contains(where: \.isOn) {
+            input = try LensStage(gpu: gpu, patches: patches).correct(frame, with: ResolvedLensCorrection.identity.removing(removals))
+        } else {
+            input = frame
+        }
         let renderer = try FilmRenderer(gpu: gpu, stock: stock)
-        let rendered = try renderer.render(frame, settings: settings)
+        let rendered = try renderer.render(input, settings: settings)
         return try withExtendedLifetime(rendered) {
             try displayImage(rendered.image.texture, space: space, maxPixelSize: maxPixelSize, gpu: gpu,
                              resize: try AreaResize(gpu: gpu), context: gpu.ciContext)

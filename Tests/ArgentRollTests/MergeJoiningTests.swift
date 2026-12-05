@@ -856,4 +856,96 @@ enum Brackets {
             #expect(saved.manual == nil && saved.render.manual == nil)
         }
     }
+
+    /// Edit Merge keeps RecipeWriter's sourceChanged guard when the sidecar belongs to an earlier replaced merge document,
+    /// and advances `editRevision` monotonically above the prior verified revision across new and revisited configurations.
+    @Test func editMergeProtectsMismatchedHeldEditsAndKeepsRevisionMonotonic() async throws {
+        let stock = Brackets.toyStock()
+
+        // 1. Mismatched sidecar from an earlier merge document A is never overwritten when editing replaced merge B.
+        do {
+            let roll = try MergeRollFixture()
+            defer { roll.remove() }
+            let rawURLs = [try roll.raw(1), try roll.raw(2), try roll.raw(3)]
+            let (docURL, docA) = try roll.document(rawURLs, base: 1)
+            let digests = SourceDigests(settle: 0), library = roll.root.appendingPathComponent("Library", isDirectory: true)
+            let writer = RecipeWriter(digests: digests)
+            let frameA = try #require(await RollScanner.scan(roll.folder, digests: digests).frames.first)
+            let shaA = try digests.digest(of: docURL).sha256
+
+            let aim = PrintAim(level: 0.1)
+            let baseline = AutomaticBaseline(sourceSHA256: shaA, stockID: stock.id, stockDigest: stock.digest,
+                                             controls: RollControls(), aim: aim, analysisVersion: ExposureAnalysis.currentVersion,
+                                             baseRender: Recipe.Render(settings: RollControls().settings(for: stock, aim: aim), grain: .off),
+                                             origin: .auto)
+            var recipeA = try Recipe.make(frame: frameA, byteCount: RecipeStore.byteCount(of: docURL), stock: stock,
+                                          stockDigest: stock.digest, roll: RollControls(), own: FrameControls(),
+                                          manual: ManualEdit(adjustments: try ManualAdjustments(exposureEV: 0.75), baseline: baseline),
+                                          sourceSHA256: shaA)
+            recipeA.raw.sha256 = shaA
+            _ = try await writer.commit(recipe: recipeA, for: frameA, library: library)
+            let sidecarBefore = try Data(contentsOf: RecipeStore.besideRaw(docURL))
+
+            // Replace merge document on disk with a different valid document B while leaving A's sidecar in place.
+            var docB = docA
+            docB.members[2].isIncluded = false
+            try docB.write(to: docURL)
+            let docBBytes = try Data(contentsOf: docURL)
+            let frameB = try #require(await RollScanner.scan(roll.folder, digests: digests).frames.first)
+            let memberFrames = try Brackets.frames(rawURLs)
+
+            var plan = try editMergePlan(editing: frameB, members: memberFrames, oldDocument: docB, newBase: 1,
+                                         exposureStops: [-2, 0, 2], digests: digests)
+            plan.document.members[0].isIncluded = false
+            plan.document.members[2].isIncluded = true
+            do {
+                _ = try await MergeWriter.write(plan, stock: stock, library: library, recipeWriter: writer, digests: digests)
+                Issue.record("expected Edit Merge to refuse overwriting a mismatched sidecar with earlier adjustments")
+            } catch MergeWriter.Failure.recipe {
+                // Expected: sourceChanged guard preserved A's sidecar and rolled B's document back.
+            }
+            #expect(try Data(contentsOf: docURL) == docBBytes)
+            #expect(try Data(contentsOf: RecipeStore.besideRaw(docURL)) == sidecarBefore)
+        }
+
+        // 2. Edit Merge advances editRevision above the prior verified revision, both on a new digest and when revisiting an earlier digest.
+        do {
+            let roll = try MergeRollFixture()
+            defer { roll.remove() }
+            let rawURLs = [try roll.raw(1), try roll.raw(2), try roll.raw(3)]
+            let (docURL, docA) = try roll.document(rawURLs, base: 1)
+            let digests = SourceDigests(settle: 0), library = roll.root.appendingPathComponent("Library", isDirectory: true)
+            let writer = RecipeWriter(digests: digests)
+            let frameA = try #require(await RollScanner.scan(roll.folder, digests: digests).frames.first)
+            let memberFrames = try Brackets.frames(rawURLs)
+            let shaA = try digests.digest(of: docURL).sha256
+
+            let aim = PrintAim(level: 0.1)
+            let baseline = AutomaticBaseline(sourceSHA256: shaA, stockID: stock.id, stockDigest: stock.digest,
+                                             controls: RollControls(), aim: aim, analysisVersion: ExposureAnalysis.currentVersion,
+                                             baseRender: Recipe.Render(settings: RollControls().settings(for: stock, aim: aim), grain: .off),
+                                             origin: .auto)
+            var recipe = try Recipe.make(frame: frameA, byteCount: RecipeStore.byteCount(of: docURL), stock: stock,
+                                         stockDigest: stock.digest, roll: RollControls(), own: FrameControls(),
+                                         manual: ManualEdit(adjustments: try ManualAdjustments(exposureEV: 0.5), baseline: baseline),
+                                         sourceSHA256: shaA)
+            recipe.raw.sha256 = shaA
+            recipe.editRevision = 5
+            _ = try await writer.commit(recipe: recipe, for: frameA, library: library)
+
+            // Edit to configuration B (untick member 2): revision must advance to 6, not restart at 1.
+            var planB = try editMergePlan(editing: frameA, members: memberFrames, oldDocument: docA, newBase: 1,
+                                          exposureStops: [-2, 0, 2], digests: digests)
+            planB.document.members[2].isIncluded = false
+            let writtenB = try await MergeWriter.write(planB, stock: stock, library: library, recipeWriter: writer, digests: digests)
+            #expect(writtenB.recipe?.editRevision == 6)
+
+            // Revisit configuration A (re-tick member 2): revision must advance to 7 above both B (6) and A's earlier record (5).
+            let frameB = try #require(await RollScanner.scan(roll.folder, digests: digests).frames.first)
+            let planBackToA = try editMergePlan(editing: frameB, members: memberFrames, oldDocument: planB.document, newBase: 1,
+                                                exposureStops: [-2, 0, 2], digests: digests)
+            let writtenBack = try await MergeWriter.write(planBackToA, stock: stock, library: library, recipeWriter: writer, digests: digests)
+            #expect(writtenBack.recipe?.editRevision == 7)
+        }
+    }
 }
