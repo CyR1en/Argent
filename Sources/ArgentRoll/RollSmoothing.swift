@@ -81,8 +81,10 @@ public enum RollSmoothing {
             let measured = cluster.compactMap { frame in analyses[frame.url].map { (frame, $0) } }
             guard !measured.isEmpty else { continue }
             let median = Self.median(measured.map { AutoPrint.levelStops($0.1) })
-            let casts = measured.map { AutoBalance.cast($0.1) }
-            let indoors = measured.map { AutoBalance.indoorWeight($0.1, sceneEV100: $0.0.info.sceneEV100.map(Float.init)) }
+            let withGray = measured.filter { $0.1.grayEstimate.count == 3 && $0.1.grayEstimate.allSatisfy(\.isFinite) }
+            let colorSamples = withGray.isEmpty ? measured : withGray
+            let casts = colorSamples.map { AutoBalance.cast($0.1) }
+            let indoors = colorSamples.map { AutoBalance.indoorWeight($0.1, sceneEV100: $0.0.info.sceneEV100.map(Float.init)) }
             let tones = measured.map { FittedTone.strengths($0.1) }
             let burnMedian = Self.median(tones.map(\.burn)), dodgeMedian = Self.median(tones.map(\.dodge))
             let indoorMedian = Self.median(indoors)

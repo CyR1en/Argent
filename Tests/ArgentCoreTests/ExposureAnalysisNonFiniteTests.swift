@@ -87,13 +87,13 @@ import ArgentCore
         ]
         // Captured on origin/main before the fix. Omitted histogram bins have the bits of +0.
         let reference: [(frame: String, mean: UInt32, valid: UInt32, histogram: [Int: UInt32], gray: [UInt32])] = [
-            ("neutral", 0x3a0a8000, 0x3f800000, [10: 0x3f800000], [0x39e8f5d0, 0x39e8f5d0, 0x39e8f5d0]),
+            ("neutral", 0x3a0a8000, 0x3f800000, [10: 0x3f800000], [0x39e1aaff, 0x39e1aaff, 0x39e1aaff]),
             ("mixed cells", 0xbe8b1b60, 0x3f76da07,
              [3: 0x3e2fc2a2, 8: 0x3e2f71d6, 10: 0x3e2f7ad0, 12: 0x3eaf7891, 16: 0x3ce9f915, 17: 0x3dea40e7],
-             [0x3f93246c, 0x3f986761, 0x3f4cf0e9]),
+             [0x3f0ae841, 0x3f025e4e, 0x3e8fde7f]),
             ("mixed points", 0xbf87d8d0, 0x3f800000, [0: 0x3e4cb9f3, 5: 0x3e4d01c4, 10: 0x3eccc2ed, 14: 0x3e4cbe70],
-             [0x3ff627b8, 0x3fd90785, 0x3fcb4358]),
-            ("outside the gray gamut", 0x3f409bbc, 0x3f800000, [11: 0x3f800000], [0x3fbca9c1, 0x3ef2a704, 0xc00adb03]),
+             [0x3f7d3791, 0x3f56e69a, 0x3f401743]),
+            ("outside the gray gamut", 0x3f409bbc, 0x3f800000, [11: 0x3f800000], [0x3fbca9c7, 0x3ef2a71c, 0xc00adb01]),
             ("all clipped", 0x408f2a71, 0, [18: 0x3f800000], []),
             ("finite black", 0xc09fffda, 0x3f800000, [0: 0x3f800000], []),
         ]

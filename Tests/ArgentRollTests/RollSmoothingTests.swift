@@ -106,4 +106,19 @@ import Testing
             #expect(abs(AutoBalance.axes(aim.cast).greenMagenta) < 1e-5)
         }
     }
+
+    @Test func emptyGrayEstimateFrameDoesNotDiluteClusterColorOrIndoorWeight() throws {
+        let frames = [frame(0, seconds: 0, ev: 4), frame(1, seconds: 2, ev: 4)]
+        let measured = [
+            frames[0].url: analysis(-1.0, histogramAt: -1, kelvin: 3000, gray: [1.0, 0.2, -1.2]),
+            frames[1].url: analysis(-1.0, histogramAt: -1, kelvin: 3000, gray: []),
+        ]
+        #expect(RollSmoothing.clusters(frames, analyses: measured).map(\.count) == [2])
+        let aims = RollSmoothing.aims(frames, analyses: measured)
+        for f in frames {
+            let aim = try #require(aims[f.url])
+            #expect(abs(AutoBalance.axes(aim.cast).redBlue - 2.2) < 1e-4)
+            #expect(aim.indoorBalance > 0.99)
+        }
+    }
 }

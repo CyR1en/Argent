@@ -103,6 +103,77 @@ import Testing
         #expect(ExposureAnalyzer.analyze(pixels: sodium, width: 240, height: 160, grayGamutFallback: false).grayEstimate.isEmpty)
     }
 
+    @Test func brightCoolHighlightsDoNotHijackDarkWarmFrames() {
+        let darkRoomWithWindow = coloured(240, 160) { x, y in
+            if x < 24 && y < 32 {
+                return self.gray(redBlue: -0.7, green: -0.2) * exp2(2.5)
+            }
+            return self.gray(redBlue: 2.0, green: 0.36) * exp2(-2.0)
+        }
+        let estimate = ExposureAnalyzer.analyze(pixels: darkRoomWithWindow, width: 240, height: 160).grayEstimate
+        #expect(estimate.count == 3 && estimate[0] - estimate[2] > 1.7)
+    }
+
+    @Test func deepWarmCandlelitFramesUseDeepWarmLocusWithoutAcceptingYellowFlowers() {
+        let candlelitWithPhone = coloured(240, 160) { x, y in
+            if x < 24 && y < 32 {
+                return self.gray(redBlue: 1.2, green: 0.0)
+            }
+            return self.gray(redBlue: 3.5, green: 0.65) * exp2(-1.5)
+        }
+        let candleEstimate = ExposureAnalyzer.analyze(pixels: candlelitWithPhone, width: 240, height: 160).grayEstimate
+        #expect(candleEstimate.count == 3 && candleEstimate[0] - candleEstimate[2] > 3.1)
+
+        let yellowFlowersWithNeutral = coloured(240, 160) { x, y in
+            if x < 24 && y < 32 {
+                return self.gray(redBlue: 0.1, green: 0.0)
+            }
+            return self.gray(redBlue: 3.6, green: 1.4)
+        }
+        let flowerEstimate = ExposureAnalyzer.analyze(pixels: yellowFlowersWithNeutral, width: 240, height: 160).grayEstimate
+        #expect(flowerEstimate.count == 3 && abs(flowerEstimate[0] - flowerEstimate[2] - 0.1) < 0.02)
+
+        let redDrapesWithNeutral = coloured(240, 160) { x, y in
+            if x < 24 && y < 32 {
+                return self.gray(redBlue: 0.15, green: 0.0)
+            }
+            return self.gray(redBlue: 3.5, green: -1.36)
+        }
+        let drapeEstimate = ExposureAnalyzer.analyze(pixels: redDrapesWithNeutral, width: 240, height: 160).grayEstimate
+        #expect(drapeEstimate.count == 3 && abs(drapeEstimate[0] - drapeEstimate[2] - 0.15) < 0.02)
+
+        let dimBulb1850K = coloured(240, 160) { x, y in
+            if x < 24 && y < 32 {
+                return self.gray(redBlue: 1.0, green: 0.0)
+            }
+            return self.gray(redBlue: 4.1, green: 0.78) * exp2(-1.5)
+        }
+        let bulbEstimate = ExposureAnalyzer.analyze(pixels: dimBulb1850K, width: 240, height: 160).grayEstimate
+        #expect(bulbEstimate.count == 3 && bulbEstimate[0] - bulbEstimate[2] > 3.6)
+    }
+
+    @Test func ultraDarkFramesBelowFourStopsStillEstimateSceneCast() {
+        let veryDarkTungsten = coloured(240, 160) { _, _ in
+            self.gray(redBlue: 2.2, green: 0.40) * exp2(-4.5)
+        }
+        let estimate = ExposureAnalyzer.analyze(pixels: veryDarkTungsten, width: 240, height: 160).grayEstimate
+        #expect(estimate.count == 3 && abs(estimate[0] - estimate[2] - 2.2) < 0.05)
+    }
+
+    @Test func blackBackdropSpotlightFrameWeightsLitSubjectOverDimNoise() {
+        let spotlight = coloured(240, 160) { x, y in
+            if x >= 100 && x < 140 && y >= 60 && y < 90 {
+                return self.gray(redBlue: 1.9, green: 0.34)
+            }
+            if x >= 100 && x < 140 && y >= 90 && y < 120 {
+                return self.gray(redBlue: 0.2, green: 0.0) * exp2(-3.5)
+            }
+            return SIMD3<Float>(repeating: 0)
+        }
+        let estimate = ExposureAnalyzer.analyze(pixels: spotlight, width: 240, height: 160).grayEstimate
+        #expect(estimate.count == 3 && estimate[0] - estimate[2] > 1.4)
+    }
+
     /// Fine texture does not pull the level down: each sample is its cell's mean light, so a frame
     /// of one-pixel stripes a stop either side of a level measures what its cells hold, as a flat
     /// frame of that light would; one pixel a sample reads the log of whichever stripe it lands on.

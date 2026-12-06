@@ -311,6 +311,152 @@ private func identityStock(boxSpeed: Float = 400) throws -> Stock {
         let sunset = ExposureAnalysis(meanStops: -0.5, validWeight: 1, asShotTemperature: 4800, sceneEV100: 10.5,
                                       grayEstimate: [sunsetCast.x, sunsetCast.y, sunsetCast.z])
         #expect(AutoBalance.indoorWeight(sunset) == 0)
+        // Dark museum case exposed for bright highlights (EV 7.56, mean -3.8 -> effEV 3.76) -> full indoor weight.
+        let darkMuseum = ExposureAnalysis(meanStops: -3.8, validWeight: 1, asShotTemperature: 3740, sceneEV100: 7.56, grayEstimate: warmGray)
+        #expect(AutoBalance.indoorWeight(darkMuseum) > 0.99)
+        // Dim cafe with moderate camera temp (EV 4.88, mean -1.88, 4367 K, rb +1.2) -> strong indoor weight.
+        let cafeCast = AutoBalance.cast(redBlue: 1.2, greenMagenta: 0.2)
+        let dimCafe = ExposureAnalysis(meanStops: -1.88, validWeight: 1, asShotTemperature: 4367, sceneEV100: 4.88,
+                                       grayEstimate: [cafeCast.x, cafeCast.y, cafeCast.z])
+        #expect(AutoBalance.indoorWeight(dimCafe) > 0.9)
+    }
+
+    @Test func deepWarmIndoorCorrectionClears2000KCandlelightAndKeepsLegacy2026_12_05_1Cap() throws {
+        let candle = AutoBalance.cast(redBlue: 3.5, greenMagenta: 0.65)
+        let currentFilm = AutoBalance.axes(AutoBalance.correction(for: candle, indoor: 1))
+        let legacyFilm = AutoBalance.axes(AutoBalance.legacy2026_12_05_1Correction(for: candle, indoor: 1))
+        #expect(abs(currentFilm.redBlue - 0.82 * 3.5) < 1e-3 && currentFilm.redBlue > legacyFilm.redBlue + 0.8)
+        #expect(abs(legacyFilm.redBlue - 1.95) < 1e-4)
+
+        let currentNeutral = AutoBalance.axes(NeutralAuto.whiteBalanceCorrection(for: candle, indoor: 1))
+        let legacyNeutral = AutoBalance.axes(NeutralAuto.legacy2026_12_05_1WhiteBalanceCorrection(for: candle, indoor: 1))
+        #expect(abs(currentNeutral.redBlue - 0.85 * (3.5 - NeutralAuto.redBlueDeadband)) < 1e-3)
+        #expect(abs(legacyNeutral.redBlue - 2.1) < 1e-4)
+
+        let stock = Stock(id: "kodak-portra-400", displayName: "Portra 400", status: "synthetic", boxSpeed: 400, densityRange: 2.5,
+                          exposurePerUnit: SIMD3(repeating: 1), negative: LUT3D.identity(size: 5), print: LUT3D.identity(size: 5))
+        let aim = PrintAim(level: -0.5, cast: candle, burn: 0.7, dodge: 0.2, indoorBalance: 1)
+        let legacyBase = RollControls(labBalance: .auto).legacy2026_12_05_1Settings(for: stock, aim: aim)
+        let pin = AutomaticBaseline(sourceSHA256: String(repeating: "a", count: 64), stockID: stock.id, stockDigest: stock.digest,
+                                    controls: RollControls(labBalance: .auto), aim: aim,
+                                    analysisVersion: "2026-12-05-1", resolverVersion: "2026-12-05-1",
+                                    baseRender: Recipe.Render(settings: legacyBase, grain: .off))
+        let edit = ManualEdit(adjustments: try ManualAdjustments(exposureEV: 0.1), baseline: pin)
+        let switchedLegacy = try DevelopmentResolver.resolve(stock: stock, stockDigest: stock.digest,
+                                                             controls: RollControls(labBalance: .cool), aim: PrintAim(),
+                                                             manual: edit, grain: 0, grainSeed: 0)
+        let switchedCurrent = RollControls(labBalance: .cool).settings(for: stock, aim: aim)
+        #expect(switchedLegacy.labBalance == RollControls(labBalance: .cool).legacy2026_12_05_1Settings(for: stock, aim: aim).labBalance)
+        #expect(switchedLegacy.labBalance != switchedCurrent.labBalance)
+
+        // Frozen 2026-12-05-1 resolver also preserves its symmetric negative branch when indoor > 0
+        // and the scene cast is cooler than a 3200 K tungsten stock's reference.
+        let tungsten = Stock(id: "kodak-vision3-500t", displayName: "Tungsten 500", status: "synthetic", boxSpeed: 500, densityRange: 2.0,
+                             exposurePerUnit: SIMD3(repeating: 1), negative: LUT3D.identity(size: 5), print: LUT3D.identity(size: 5),
+                             captureIlluminantKelvin: 3200)
+        let coolIndoorCast = AutoBalance.cast(redBlue: 0.6, greenMagenta: GrayGamut.locusGreenMagenta(redBlue: 0.6))
+        let tungstenAim = PrintAim(level: -0.3, cast: coolIndoorCast, indoorBalance: 1)
+        let ref = AutoBalance.illuminantCast(kelvin: 3200)
+        let rel = AutoBalance.axes(coolIndoorCast - ref)
+        // Recorded 2026-12-05-1 symmetric indoor formula: share = 0.82, limit = 1.95 on both signs.
+        let expectedRelRB = min(max(0.82 * rel.redBlue, -1.95), 1.95)
+        let relLocus = GrayGamut.locusGreenMagenta(redBlue: rel.redBlue)
+        let relLocusShare: Float = relLocus > 0 ? min(max(rel.greenMagenta, 0), relLocus)
+            : relLocus < 0 ? max(min(rel.greenMagenta, 0), relLocus) : 0
+        let relDuv = rel.greenMagenta - relLocusShare
+        let expectedRelGM = (expectedRelRB / rel.redBlue) * relLocusShare
+            + min(max(0.82 * relDuv, -AutoBalance.greenMagentaLimit), AutoBalance.greenMagentaLimit)
+        let expectedFiltration = AutoBalance.luminanceNormalized(ref + AutoBalance.cast(redBlue: expectedRelRB, greenMagenta: expectedRelGM))
+        let expectedLabBalance = RollControls.grayCompensation(tungsten, exposureStops: SIMD3(repeating: 1 + tungstenAim.level) + expectedFiltration)
+
+        let tungstenBase = RollControls(labBalance: .auto).legacy2026_12_05_1Settings(for: tungsten, aim: tungstenAim)
+        let tungstenPin = AutomaticBaseline(sourceSHA256: String(repeating: "b", count: 64), stockID: tungsten.id, stockDigest: tungsten.digest,
+                                            controls: RollControls(labBalance: .auto), aim: tungstenAim,
+                                            analysisVersion: "2026-12-05-1", resolverVersion: "2026-12-05-1",
+                                            baseRender: Recipe.Render(settings: tungstenBase, grain: .off))
+        let tungstenEdit = ManualEdit(adjustments: try ManualAdjustments(exposureEV: 0.1), baseline: tungstenPin)
+        let ratedLegacy = try DevelopmentResolver.resolve(stock: tungsten, stockDigest: tungsten.digest,
+                                                          controls: RollControls(ratedAt: .oneStopOver, labBalance: .auto),
+                                                          aim: PrintAim(), manual: tungstenEdit, grain: 0, grainSeed: 0)
+        let ratedCurrent = RollControls(ratedAt: .oneStopOver, labBalance: .auto).settings(for: tungsten, aim: tungstenAim)
+        #expect(simd_length(ratedLegacy.labBalance - expectedLabBalance) < 1e-4)
+        #expect(simd_length(ratedLegacy.labBalance - ratedCurrent.labBalance) > 0.05)
+    }
+
+    @Test func coolBlueHourAndMisSetManualWBStayProtectedAndNonFiniteInputsStayZero() {
+        // Cool twilight/blue-hour cast stays bounded to -60 mired even when indoor weight is 1.
+        let blueHour = AutoBalance.cast(redBlue: -1.6, greenMagenta: -0.35)
+        let fix = AutoBalance.axes(AutoBalance.correction(for: blueHour, indoor: 1))
+        #expect(abs(fix.redBlue + AutoBalance.redBlueLimit) < 1e-4)
+
+        let mildCool = AutoBalance.cast(redBlue: -0.4, greenMagenta: 0)
+        let mildFix = AutoBalance.axes(AutoBalance.correction(for: mildCool, indoor: 1))
+        #expect(abs(mildFix.redBlue - AutoBalance.correctionShare * (-0.4)) < 1e-4)
+
+        // Mis-set manual 3000 K WB on a cool/neutral scene does not fire indoorWeight.
+        let coolGray = [blueHour.x, blueHour.y, blueHour.z]
+        let wrongManualWB = ExposureAnalysis(meanStops: -0.8, validWeight: 1, asShotTemperature: 3000,
+                                             sceneEV100: 6.5, grayEstimate: coolGray)
+        #expect(AutoBalance.indoorWeight(wrongManualWB) == 0)
+
+        // Non-finite inputs never propagate NaN/Inf.
+        let nanCast = SIMD3<Float>(.nan, 0, -.infinity)
+        #expect(AutoBalance.correction(for: nanCast, indoor: 1) == .zero)
+        #expect(NeutralAuto.whiteBalanceCorrection(for: nanCast, indoor: 1) == .zero)
+        let nanMean = ExposureAnalysis(meanStops: .nan, validWeight: 1, asShotTemperature: 3000,
+                                       sceneEV100: 6.0, grayEstimate: [0.9, 0.2, -0.9])
+        #expect(AutoBalance.indoorWeight(nanMean).isFinite)
+    }
+
+    @Test(.enabled(if: RollControlsTests.bakedStock != nil))
+    func stockSafeFiltrationProtectsBlueShadowsAndCrosstalkAcrossAllBakedStocks() throws {
+        let stocksDir = try #require(RollControlsTests.bakedStock).deletingLastPathComponent()
+        let candle = AutoBalance.cast(redBlue: 3.41, greenMagenta: 0.65)
+        let aim = PrintAim(level: -0.6, cast: candle, indoorBalance: 1)
+        let controls = RollControls(labBalance: .auto)
+        let stocks = try FileManager.default.contentsOfDirectory(at: stocksDir, includingPropertiesForKeys: nil)
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+            .compactMap { try? Stock.load(from: $0) }
+            .filter { $0.monochrome == nil }
+        #expect(!stocks.isEmpty)
+
+        func printed(_ stock: Stock, _ exposure: SIMD3<Float>, labBalance: SIMD3<Float>) -> SIMD3<Float> {
+            let encoding = stock.negative.encoding
+            let compressed = GamutCompression.compress(encoding.midGray * SIMD3(exp2(exposure.x), exp2(exposure.y), exp2(exposure.z)))
+            let neg = stock.negative.sample(encoded: SIMD3(encoding.encode(compressed.x), encoding.encode(compressed.y), encoding.encode(compressed.z)))
+            let units = DevelopSettings.printUnits(densityRange: stock.densityRange, exposurePerUnit: stock.exposurePerUnit)
+            return stock.print.sample(encoded: (neg + labBalance * units).clamped(lowerBound: .zero, upperBound: SIMD3(repeating: 1)))
+        }
+
+        let sceneWarm = AutoBalance.luminanceNormalized(candle)
+        for stock in stocks {
+            let settings = controls.settings(for: stock, aim: aim)
+            let baseBalance = RollControls.grayCompensation(stock, exposureStops: SIMD3(repeating: aim.level))
+            let baseBlack = printed(stock, SIMD3(repeating: aim.level - 4.5), labBalance: baseBalance)
+            let shadow = printed(stock, SIMD3(repeating: aim.level - 4.5) + sceneWarm, labBalance: settings.labBalance)
+            #expect(shadow.z <= baseBlack.z + 0.022, "\(stock.id) lifted shadow blue to \(shadow.z) from \(baseBlack.z)")
+            #expect(shadow.z - max(shadow.x, shadow.y) <= 0.022, "\(stock.id) produced navy shadow cast \(shadow)")
+
+            // Also verify very dark tungsten frames (-1.5 stops) keep shadows clean.
+            let darkTungsten = AutoBalance.cast(redBlue: 1.8, greenMagenta: 0.32)
+            let darkAim = PrintAim(level: -1.5, cast: darkTungsten, indoorBalance: 1)
+            let darkSettings = controls.settings(for: stock, aim: darkAim)
+            let darkBase = RollControls.grayCompensation(stock, exposureStops: SIMD3(repeating: darkAim.level))
+            let darkBaseBlack = printed(stock, SIMD3(repeating: darkAim.level - 4.5), labBalance: darkBase)
+            let darkShadow = printed(stock, SIMD3(repeating: darkAim.level - 4.5) + AutoBalance.luminanceNormalized(darkTungsten),
+                                     labBalance: darkSettings.labBalance)
+            #expect(darkShadow.z <= darkBaseBlack.z + 0.022, "\(stock.id) dark tungsten shadow blue \(darkShadow.z)")
+        }
+
+        // Scaling back warm cooling preserves off-locus fluorescent green Duv tint.
+        if let gold = stocks.first(where: { $0.id == "kodak-gold-200" }) {
+            let raw = AutoBalance.cast(redBlue: 2.80, greenMagenta: GrayGamut.locusGreenMagenta(redBlue: 2.80) + 0.22)
+            let safe = RollControls.stockSafeFiltration(stock: gold, baseLevel: -0.6, rawFiltration: raw,
+                                                        stockReference: .zero, sceneCast: candle)
+            let (safeRB, safeGM) = AutoBalance.axes(safe)
+            let safeDuv = safeGM - GrayGamut.locusGreenMagenta(redBlue: safeRB)
+            #expect(safeRB < 2.4 && abs(safeDuv - 0.22) < 0.02, "expected Duv 0.22 preserved, got \(safeDuv)")
+        }
     }
 
     @Test(.enabled(if: RollControlsTests.bakedStock != nil))

@@ -148,6 +148,36 @@ public struct RollControls: Sendable, Equatable, Hashable, Codable {
         } else {
             rawFiltration = stockReference
         }
+        let filtration: SIMD3<Float>
+        if labBalance.base == .auto || labBalance == .warm || labBalance == .cool, !NeutralAuto.isNeutral(stock) {
+            filtration = Self.stockSafeFiltration(stock: stock, baseLevel: Float(ratedAt.stops) + aim.level,
+                                                  rawFiltration: rawFiltration, stockReference: stockReference,
+                                                  sceneCast: aim.cast)
+        } else {
+            filtration = AutoBalance.luminanceNormalized(rawFiltration)
+        }
+        return resolveDevelopSettings(stock: stock, ratedISO: ratedISO, aim: aim,
+                                      filtration: filtration, stockDigest: stockDigest)
+    }
+
+    func legacy2026_12_05_1Settings(for stock: Stock, aim: PrintAim, stockDigest: String? = nil) -> DevelopSettings {
+        let ratedISO = stock.boxSpeed * exp2(-Float(ratedAt.stops))
+        if stock.monochrome != nil {
+            let stops = SIMD3<Float>(repeating: Float(ratedAt.stops) + aim.level)
+            return DevelopSettings(ratedAt: ratedAt == .boxSpeed ? nil : ratedISO,
+                                   labBalance: Self.grayCompensation(stock, exposureStops: stops),
+                                   tone: aim.tone, monochromeFilter: monochromeFilter ?? .none,
+                                   paperGrade: paperGrade ?? .normal)
+        }
+        let stockReference = AutoBalance.stockReferenceCast(for: stock)
+        let rawFiltration: SIMD3<Float>
+        if labBalance.base == .auto || labBalance == .warm || labBalance == .cool {
+            rawFiltration = NeutralAuto.isNeutral(stock)
+                ? NeutralAuto.legacy2026_12_05_1WhiteBalanceCorrection(for: aim.cast, indoor: aim.indoorBalance)
+                : stockReference + AutoBalance.legacy2026_12_05_1Correction(for: aim.cast - stockReference, indoor: aim.indoorBalance)
+        } else {
+            rawFiltration = stockReference
+        }
         let filtration = AutoBalance.luminanceNormalized(rawFiltration)
         return resolveDevelopSettings(stock: stock, ratedISO: ratedISO, aim: aim,
                                       filtration: filtration, stockDigest: stockDigest)
@@ -217,6 +247,50 @@ public struct RollControls: Sendable, Equatable, Hashable, Codable {
         // (DevelopSettings.printOffset); more dye means a lighter print, so cancelling the extra
         // dye takes the negative of it in those units.
         return -(shifted - atBox) * stock.exposurePerUnit * stock.densityRange / Float(log10(2.0))
+    }
+
+    static func stockSafeFiltration(stock: Stock, baseLevel: Float,
+                                    rawFiltration: SIMD3<Float>, stockReference: SIMD3<Float>,
+                                    sceneCast: SIMD3<Float>) -> SIMD3<Float> {
+        let (rb, gm) = AutoBalance.axes(rawFiltration)
+        let floorRB = max(stockReference.x - stockReference.z, AutoBalance.redBlueLimit)
+        guard rb > floorRB else { return AutoBalance.luminanceNormalized(rawFiltration) }
+        let locus = GrayGamut.locusGreenMagenta(redBlue: rb)
+        let locusShare: Float = locus > 0 ? min(max(gm, 0), locus) : 0
+        let duv = gm - locusShare
+        func scaled(_ scale: Float) -> SIMD3<Float> {
+            AutoBalance.luminanceNormalized(AutoBalance.cast(redBlue: rb * scale, greenMagenta: locusShare * scale + duv))
+        }
+        let encoding = stock.negative.encoding
+        let units = DevelopSettings.printUnits(densityRange: stock.densityRange, exposurePerUnit: stock.exposurePerUnit)
+        func printed(_ exposure: SIMD3<Float>, labBalance: SIMD3<Float>) -> SIMD3<Float> {
+            let compressed = GamutCompression.compress(encoding.midGray * SIMD3(exp2(exposure.x), exp2(exposure.y), exp2(exposure.z)))
+            let neg = stock.negative.sample(encoded: SIMD3(encoding.encode(compressed.x), encoding.encode(compressed.y), encoding.encode(compressed.z)))
+            return stock.print.sample(encoded: (neg + labBalance * units).clamped(lowerBound: .zero, upperBound: SIMD3(repeating: 1)))
+        }
+        let baseVec = SIMD3<Float>(repeating: baseLevel)
+        let baseBalance = grayCompensation(stock, exposureStops: baseVec)
+        let baseBlack = printed(baseVec - SIMD3(repeating: 4.5), labBalance: baseBalance)
+        let orangeOffset = SIMD3<Float>(0.8, -0.2, -2.5)
+        let baseOrange = printed(baseVec + orangeOffset, labBalance: baseBalance)
+        let maxOrangeRatio = min(max(baseOrange.z / max(baseOrange.y, 1e-4) + 0.30, 0.52), 0.68)
+        let sceneWarm = AutoBalance.luminanceNormalized(AutoBalance.axes(sceneCast).redBlue > rb ? sceneCast : rawFiltration)
+        func isSafe(_ scale: Float) -> Bool {
+            let filt = scaled(scale)
+            let balance = grayCompensation(stock, exposureStops: baseVec + filt)
+            let shadow = printed(baseVec - SIMD3(repeating: 4.5) + sceneWarm, labBalance: balance)
+            if shadow.z > baseBlack.z + 0.016 || shadow.z - max(shadow.x, shadow.y) > 0.016 { return false }
+            let orange = printed(baseVec + sceneWarm + orangeOffset, labBalance: balance)
+            if orange.z / max(orange.y, 1e-4) > maxOrangeRatio { return false }
+            return true
+        }
+        if isSafe(1) { return scaled(1) }
+        var lo = min(floorRB / rb, 1), hi: Float = 1
+        for _ in 0..<8 {
+            let mid = (lo + hi) * 0.5
+            if isSafe(mid) { lo = mid } else { hi = mid }
+        }
+        return scaled(lo)
     }
 }
 
@@ -394,7 +468,8 @@ public enum AutoBalance {
     public static let indoorCorrectionShare: Float = 0.82
     public static let stopsPerMired: Float = 1.24 / 130
     public static let boundMired: Float = 60
-    public static let indoorRedBlueLimit: Float = 1.95
+    public static let indoorRedBlueLimit: Float = 3.4
+    static let legacy2026_12_05_1IndoorRedBlueLimit: Float = 1.95
     public static var redBlueLimit: Float { boundMired * stopsPerMired }
     public static var greenMagentaLimit: Float { redBlueLimit / 2 }
 
@@ -414,16 +489,19 @@ public enum AutoBalance {
     public static func indoorWeight(_ analysis: ExposureAnalysis?, sceneEV100: Float? = nil) -> Float {
         guard let analysis else { return 0 }
         let ev = analysis.sceneEV100 ?? sceneEV100
+        let darkShift: Float = analysis.meanStops.isFinite ? min(analysis.meanStops, 0) : 0
+        let effectiveEV = ev.map { $0 + darkShift }
         let redBlue = axes(cast(analysis)).redBlue
         var tempSignal: Float = 0
         if let temp = analysis.asShotTemperature, temp.isFinite, temp > 0 {
             let warmCamera = smoothstep(1e6 / 4300, 1e6 / 3300, 1e6 / temp)
-            let notSunlit = ev.map { 1 - smoothstep(9.5, 11.5, $0) } ?? 1
-            tempSignal = warmCamera * notSunlit
+            let warmPixels = smoothstep(0.15, 0.55, redBlue)
+            let notSunlit = effectiveEV.map { 1 - smoothstep(9.5, 11.5, $0) } ?? 1
+            tempSignal = warmCamera * warmPixels * notSunlit
         }
         var dimSignal: Float = 0
-        if let ev, ev.isFinite {
-            dimSignal = (1 - smoothstep(7.5, 10.0, ev)) * smoothstep(1.0, 1.5, redBlue)
+        if let effectiveEV, effectiveEV.isFinite {
+            dimSignal = (1 - smoothstep(6.5, 9.0, effectiveEV)) * smoothstep(0.75, 1.25, redBlue)
         }
         return min(max(max(tempSignal, dimSignal), 0), 1)
     }
@@ -463,9 +541,28 @@ public enum AutoBalance {
     /// The share of `cast` the print takes out, bounded on each axis.
     public static func correction(for cast: SIMD3<Float>, indoor: Float = 0) -> SIMD3<Float> {
         let (redBlue, greenMagenta) = axes(cast)
+        guard redBlue.isFinite, greenMagenta.isFinite else { return .zero }
         let weight = min(max(indoor.isFinite ? indoor : 0, 0), 1)
         let share = correctionShare + (indoorCorrectionShare - correctionShare) * weight
         let rbLimit = redBlueLimit + (indoorRedBlueLimit - redBlueLimit) * weight
+        let rb = redBlue >= 0
+            ? min(share * redBlue, rbLimit)
+            : max(correctionShare * redBlue, -redBlueLimit)
+        let locus = GrayGamut.locusGreenMagenta(redBlue: redBlue)
+        let locusShare: Float = locus > 0 ? min(max(greenMagenta, 0), locus)
+            : locus < 0 ? max(min(greenMagenta, 0), locus) : 0
+        let duv = greenMagenta - locusShare
+        let planckGM = redBlue != 0 ? (rb / redBlue) * locusShare : 0
+        let duvGM = min(max(share * duv, -greenMagentaLimit), greenMagentaLimit)
+        return Self.cast(redBlue: rb, greenMagenta: planckGM + duvGM)
+    }
+
+    static func legacy2026_12_05_1Correction(for cast: SIMD3<Float>, indoor: Float = 0) -> SIMD3<Float> {
+        let (redBlue, greenMagenta) = axes(cast)
+        guard redBlue.isFinite, greenMagenta.isFinite else { return .zero }
+        let weight = min(max(indoor.isFinite ? indoor : 0, 0), 1)
+        let share = correctionShare + (indoorCorrectionShare - correctionShare) * weight
+        let rbLimit = redBlueLimit + (legacy2026_12_05_1IndoorRedBlueLimit - redBlueLimit) * weight
         let rb = min(max(share * redBlue, -rbLimit), rbLimit)
         let locus = GrayGamut.locusGreenMagenta(redBlue: redBlue)
         let locusShare: Float = locus > 0 ? min(max(greenMagenta, 0), locus)

@@ -40,7 +40,7 @@ public struct ExposureAnalysis: Sendable, Equatable, Codable {
     /// whole decode.
     /// 2026-11-05-1: the measurement is unchanged, and Auto's aim is fitted to Lightroom's Auto with a
     /// tone step beside it (docs/research/auto/balance-research.md, section 7c), so a roll is printed again.
-    public static let currentVersion = "2026-12-05-1"
+    public static let currentVersion = "2026-12-05-2"
     /// The histogram's bins: half a stop each from five stops under mid-gray, where the level
     /// floors its light (`ExposureAnalyzer.floorStops`), to five over, so light the negative no
     /// longer records cannot tell two frames of one scene apart (docs/provenance.md).
@@ -156,6 +156,17 @@ public struct GrayGamut: Sendable, Equatable {
         let rb = r - b
         let center = followsLocus ? Self.locusGreenMagenta(redBlue: rb) : 0
         return redBlue.contains(rb) && abs(g - (r + b) / 2 - center) <= greenMagenta
+    }
+
+    public static func containsDeepWarm(_ rgb: SIMD3<Float>) -> Bool {
+        let r = log2(rgb.x), g = log2(rgb.y), b = log2(rgb.z)
+        let rb = r - b
+        guard (-1.3...4.3).contains(rb) else { return false }
+        let gm = g - (r + b) / 2
+        if rb <= 2.7 {
+            return abs(gm - locusGreenMagenta(redBlue: rb)) <= 0.35
+        }
+        return abs(gm - 0.19 * rb) <= 0.28
     }
 }
 
@@ -358,14 +369,7 @@ public enum ExposureAnalyzer {
         let floor = 0.18 * exp2(floorStops)
         struct Sample { var value: Float; var weight: Float }
         var histogram = [Float](repeating: 0, count: ExposureAnalysis.histogramBins)
-        // Shades of gray: the weighted mean of each channel to the sixth power over mid-tones,
-        // four stops under to three over mid-gray, in units of mid-gray.
-        var power = SIMD3<Float>(repeating: 0), powerWeight: Float = 0
-        var allPower = SIMD3<Float>(repeating: 0), allWeight: Float = 0
         let midLow: Float = 0.18 * exp2(-4), midHigh: Float = 0.18 * exp2(3)
-        func isGrayMidtone(_ rgb: SIMD3<Float>, luminance: Float) -> Bool {
-            luminance > midLow && luminance < midHigh && rgb.min() > 0
-        }
         var samples: [Sample] = []
         samples.reserveCapacity(grid.light.count)
         var totalWeight: Float = 0
@@ -382,17 +386,6 @@ public enum ExposureAnalyzer {
             guard share > 0 else { continue }
             let rgb = grid.light[index]
             let luminance = (rgb * Rec2020.luma).sum()
-            if isGrayMidtone(rgb, luminance: luminance) {
-                let unit = rgb / 0.18
-                let squared = unit * unit
-                let sixth = squared * squared * squared * weight * share
-                allPower += sixth
-                allWeight += weight * share
-                if grayGamut?.contains(rgb) ?? true {
-                    power += sixth
-                    powerWeight += weight * share
-                }
-            }
             samples.append(Sample(value: log2(max(luminance, floor)), weight: weight * share))
         }
         // A frame clipped everywhere is measured from all its finite light.
@@ -409,6 +402,8 @@ public enum ExposureAnalyzer {
         used.sort { $0.value < $1.value }
         let lower = usedWeight * darkTrim, upper = usedWeight * (1 - brightTrim)
         var cumulative: Float = 0, sum: Float = 0, kept: Float = 0
+        let midLowLog2 = log2(midLow)
+        var litWeight: Float = 0
         for sample in used {
             // The part of this sample's weight that lies between the two trims.
             let start = max(cumulative, lower), end = min(cumulative + sample.weight, upper)
@@ -417,43 +412,80 @@ public enum ExposureAnalyzer {
                 kept += end - start
             }
             cumulative += sample.weight
+            if sample.value > midLowLog2 { litWeight += sample.weight }
         }
         let mean = kept > 0 ? sum / kept : used[used.count / 2].value
         let histogramTotal = histogram.reduce(0, +)
-        // Under a light the gamut leaves out, a gray falls outside it too; when no mid-tone is
-        // left, every mid-tone counts, rather than no estimate and so no filtration.
-        let useAllMidtones = grayGamutFallback && powerWeight == 0
-        if useAllMidtones {
-            power = allPower
-            powerWeight = allWeight
+        let capTarget = (litWeight > 0 ? litWeight : usedWeight) * 0.90
+        var capCumulative: Float = 0
+        var capLog2 = used[used.count - 1].value
+        for sample in used where litWeight == 0 || sample.value > midLowLog2 {
+            capCumulative += sample.weight
+            if capCumulative >= capTarget {
+                capLog2 = sample.value
+                break
+            }
         }
-        var gray: [Float] = []
-        if powerWeight > 0 {
-            let mean = power / powerWeight
-            if mean.min() > 0 {
-                gray = [log2(mean.x) / 6, log2(mean.y) / 6, log2(mean.z) / 6]
-            } else {
-                // A mid-tone can have a channel whose sixth power rounds to zero in Float.
-                // Recompute those channels from the same cells in Double to preserve the bits
-                // of estimates that the Float calculation can already represent.
-                var precisePower = SIMD3<Double>(repeating: 0), preciseWeight: Double = 0
-                for index in grid.light.indices {
-                    let weight = Double(grid.weight[index]) * Double(grid.unclipped[index])
-                    let rgb = grid.light[index]
-                    guard weight > 0, isGrayMidtone(rgb, luminance: (rgb * Rec2020.luma).sum()),
-                          useAllMidtones || (grayGamut?.contains(rgb) ?? true) else { continue }
-                    let unit = SIMD3<Double>(rgb) / 0.18
-                    let squared = unit * unit
-                    precisePower += squared * squared * squared * weight
-                    preciseWeight += weight
+        let brightCap = min(midHigh, exp2(capLog2))
+        let useDeepWarm = grayGamut == .plausibleLight && grayGamutFallback
+        let logMidGray = log2(0.18 as Double)
+        func accumulate(low: Float) -> (gamutSum: SIMD3<Double>, gamutLum: Double, gamutArea: Double,
+                                        deepSum: SIMD3<Double>, deepLum: Double, deepArea: Double,
+                                        allSum: SIMD3<Double>, allLum: Double, allArea: Double) {
+            var gamutSum = SIMD3<Double>(repeating: 0), gamutLum: Double = 0, gamutArea: Double = 0
+            var deepSum = SIMD3<Double>(repeating: 0), deepLum: Double = 0, deepArea: Double = 0
+            var allSum = SIMD3<Double>(repeating: 0), allLum: Double = 0, allArea: Double = 0
+            for index in grid.light.indices {
+                let cellWeight = grid.weight[index], share = grid.unclipped[index]
+                guard cellWeight > 0, share > 0 else { continue }
+                let rgb = grid.light[index]
+                let luminance = (rgb * Rec2020.luma).sum()
+                guard luminance > low && luminance < midHigh && rgb.min() > 0 else { continue }
+                let area = Double(cellWeight * share)
+                let lumWeight = area * Double(min(luminance, brightCap)).squareRoot()
+                let logRGB = SIMD3<Double>(log2(Double(rgb.x)) - logMidGray,
+                                           log2(Double(rgb.y)) - logMidGray,
+                                           log2(Double(rgb.z)) - logMidGray)
+                allSum += logRGB * lumWeight
+                allLum += lumWeight
+                allArea += area
+                if grayGamut?.contains(rgb) ?? true {
+                    gamutSum += logRGB * lumWeight
+                    gamutLum += lumWeight
+                    gamutArea += area
                 }
-                let preciseMean = precisePower / preciseWeight
-                gray = (0..<3).map { channel in
-                    mean[channel] > 0 ? log2(mean[channel]) / 6 : Float(log2(preciseMean[channel]) / 6)
+                if useDeepWarm && GrayGamut.containsDeepWarm(rgb) {
+                    deepSum += logRGB * lumWeight
+                    deepLum += lumWeight
+                    deepArea += area
                 }
             }
-            if !gray.allSatisfy(\.isFinite) { gray = [] }
+            return (gamutSum, gamutLum, gamutArea, deepSum, deepLum, deepArea, allSum, allLum, allArea)
         }
+        var acc = accumulate(low: midLow)
+        let darkFloor = min(midLow, 0.18 * exp2(floorStops))
+        if !samples.isEmpty && darkFloor < midLow && acc.allArea < 0.15 * Double(usedWeight) {
+            let extended = accumulate(low: darkFloor)
+            if extended.allArea > acc.allArea { acc = extended }
+        }
+        var gray: [Float] = []
+        if acc.gamutLum > 0 {
+            var estimate = acc.gamutSum / acc.gamutLum
+            if useDeepWarm && acc.deepLum > 0 && acc.deepArea > 1.5 * acc.gamutArea && acc.allArea > 0 {
+                let share = acc.gamutArea / acc.allArea
+                let t = min(max((0.20 - share) / (0.20 - 0.10), 0), 1)
+                let blend = t * t * (3 - 2 * t)
+                if blend > 0 {
+                    let deep = acc.deepSum / acc.deepLum
+                    estimate += (deep - estimate) * blend
+                }
+            }
+            gray = [Float(estimate.x), Float(estimate.y), Float(estimate.z)]
+        } else if grayGamutFallback && acc.allLum > 0 {
+            let estimate = useDeepWarm && acc.deepLum > 0 ? acc.deepSum / acc.deepLum : acc.allSum / acc.allLum
+            gray = [Float(estimate.x), Float(estimate.y), Float(estimate.z)]
+        }
+        if !gray.allSatisfy(\.isFinite) { gray = [] }
         return ExposureAnalysis(meanStops: mean - log2(0.18), validWeight: samples.isEmpty ? 0 : usedWeight / totalWeight,
                                 histogram: histogramTotal > 0 ? histogram.map { $0 / histogramTotal } : histogram,
                                 grayEstimate: gray)
