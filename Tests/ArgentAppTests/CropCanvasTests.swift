@@ -728,19 +728,74 @@ import Testing
 
         // Panning or resizing farther left must not increase overflow.
         let pannedOut = CropInteraction.pannedCrop(from: edgeStart, deltaNormalized: CGSize(width: -0.1, height: 0),
-                                                   constrainOverflow: { resolved.cropSamplingOverflow($0) })
+                                                   constrainCoverage: { resolved.cropCoverage($0) })
         #expect(resolved.cropSamplingOverflow(pannedOut) <= startOverflow)
         #expect(pannedOut.x >= edgeStart.x - 1e-6)
 
         let resizedOut = CropInteraction.resizedCrop(from: edgeStart, handle: .left, deltaNormalized: CGSize(width: -0.1, height: 0),
                                                      aspectRatio: nil, symmetric: false, canvasWidth: 6000, canvasHeight: 4000,
-                                                     constrainOverflow: { resolved.cropSamplingOverflow($0) })
+                                                     constrainCoverage: { resolved.cropCoverage($0) })
         #expect(resolved.cropSamplingOverflow(resizedOut) <= startOverflow)
         #expect(resizedOut.x >= edgeStart.x - 1e-6)
 
         // Moving back right into full coverage is allowed cleanly.
         let pannedIn = CropInteraction.pannedCrop(from: edgeStart, deltaNormalized: CGSize(width: 0.05, height: 0),
-                                                  constrainOverflow: { resolved.cropSamplingOverflow($0) })
+                                                  constrainCoverage: { resolved.cropCoverage($0) })
         #expect(resolved.containsCrop(pannedIn) && pannedIn.x > edgeStart.x)
+
+        // Devin R6: inward trim on an adjacent edge when one edge already overhangs must be allowed even though
+        // the worst overhang on the overhanging edge stays unchanged; growing that overhanging edge outward stays blocked.
+        let halfSettings = try GeometrySettings(perspective: .init(scale: 50), constrainToImage: true)
+        let halfResolved = try ResolvedGeometry(halfSettings, sourceWidth: 6000, sourceHeight: 4000, applyCrop: false)
+        let overhangLeft = try GeometrySettings.CropRect(x: 0.2408, y: 0.2503, width: 0.05, height: 0.45)
+        let trimmedUp = CropInteraction.resizedCrop(from: overhangLeft, handle: .bottom, deltaNormalized: CGSize(width: 0, height: -0.2),
+                                                    aspectRatio: nil, symmetric: false, canvasWidth: 6000, canvasHeight: 4000,
+                                                    constrainCoverage: { halfResolved.cropCoverage($0) })
+        #expect(abs(trimmedUp.height - 0.25) < 1e-5 && trimmedUp.x == overhangLeft.x && trimmedUp.y == overhangLeft.y)
+        let grownDown = CropInteraction.resizedCrop(from: overhangLeft, handle: .bottom, deltaNormalized: CGSize(width: 0, height: 0.1),
+                                                    aspectRatio: nil, symmetric: false, canvasWidth: 6000, canvasHeight: 4000,
+                                                    constrainCoverage: { halfResolved.cropCoverage($0) })
+        #expect(abs(grownDown.height - overhangLeft.height) < 1e-6)
+
+        // Kody R6: dragging a less-clipped edge inward (resize or pan) clears that edge even when another edge is more clipped.
+        let overhangTopAndLeft = try GeometrySettings.CropRect(x: 0.23, y: 0.15, width: 0.2, height: 0.3)
+        let clearedLeft = CropInteraction.resizedCrop(from: overhangTopAndLeft, handle: .left, deltaNormalized: CGSize(width: 0.05, height: 0),
+                                                      aspectRatio: nil, symmetric: false, canvasWidth: 6000, canvasHeight: 4000,
+                                                      constrainCoverage: { halfResolved.cropCoverage($0) })
+        #expect(abs(clearedLeft.x - 0.28) < 1e-5)
+        #expect(halfResolved.cropCoverage(clearedLeft).sampling.sourceSides.x == 0)
+        let pannedClearLeft = CropInteraction.pannedCrop(from: overhangTopAndLeft, deltaNormalized: CGSize(width: 0.05, height: 0),
+                                                         constrainCoverage: { halfResolved.cropCoverage($0) })
+        #expect(abs(pannedClearLeft.x - 0.28) < 1e-5)
+        #expect(halfResolved.cropCoverage(pannedClearLeft).sampling.sourceSides.x == 0)
+        let pushedLeft = CropInteraction.resizedCrop(from: overhangTopAndLeft, handle: .left, deltaNormalized: CGSize(width: -0.05, height: 0),
+                                                     aspectRatio: nil, symmetric: false, canvasWidth: 6000, canvasHeight: 4000,
+                                                     constrainCoverage: { halfResolved.cropCoverage($0) })
+        #expect(abs(pushedLeft.x - overhangTopAndLeft.x) < 1e-6)
+
+        // Devin R5: edge drag on 7008×4672 stays inside the geometric boundary and retains full coverage at 7008, 4912, and 1400.
+        let offsetSettings = try GeometrySettings(crop: .init(x: 0.4, y: 0.4, width: 0.2, height: 0.2),
+                                                  perspective: .init(scale: 50, offsetX: -1.8), constrainToImage: true)
+        let native7008 = try ResolvedGeometry(offsetSettings, sourceWidth: 7008, sourceHeight: 4672, applyCrop: false)
+        let dragged = CropInteraction.pannedCrop(from: offsetSettings.crop, deltaNormalized: CGSize(width: -0.5, height: 0),
+                                                 constrainCoverage: { native7008.cropCoverage($0) })
+        #expect(dragged.x >= 0.241 - 1e-6)
+        #expect(native7008.containsCrop(dragged))
+        for (w, h) in [(7008, 4672), (4912, 3275), (2560, 1707), (1400, 933)] {
+            let rendered = try ResolvedGeometry(offsetSettings.settingCrop(dragged), sourceWidth: w, sourceHeight: h,
+                                                applyCrop: true, snapConstrainedToCoverage: true)
+            #expect(rendered.resolvedSamplingOverflow == 0, "\(w)×\(h) lost coverage after edge drag")
+        }
+        // Straightened top-edge drag retains full coverage even when reduced decode height rounds aspect slightly.
+        let tiltedSettings = try GeometrySettings(crop: .init(x: 0.4, y: 0.4, width: 0.2, height: 0.2),
+                                                  straighten: 10, constrainToImage: true)
+        let nativeTilted = try ResolvedGeometry(tiltedSettings, sourceWidth: 7008, sourceHeight: 4672, applyCrop: false)
+        let draggedTop = CropInteraction.pannedCrop(from: tiltedSettings.crop, deltaNormalized: CGSize(width: 0, height: -0.5),
+                                                    constrainCoverage: { nativeTilted.cropCoverage($0) })
+        for (w, h) in [(7008, 4672), (4912, 3275), (1400, 933)] {
+            let rendered = try ResolvedGeometry(tiltedSettings.settingCrop(draggedTop), sourceWidth: w, sourceHeight: h,
+                                                applyCrop: true, snapConstrainedToCoverage: true)
+            #expect(rendered.resolvedSamplingOverflow == 0, "tilted \(w)×\(h) lost coverage after top-edge drag")
+        }
     }
 }

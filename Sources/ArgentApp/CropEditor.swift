@@ -137,8 +137,7 @@ enum CropInteraction {
     static func resizedCrop(from startCrop: GeometrySettings.CropRect, handle: CropHandle, deltaNormalized: CGSize,
                             aspectRatio: Double?, symmetric: Bool, canvasWidth: Int, canvasHeight: Int,
                             constrainPolygon: [SIMD2<Double>]? = nil,
-                            constrainContains: ((GeometrySettings.CropRect) -> Bool)? = nil,
-                            constrainOverflow: ((GeometrySettings.CropRect) -> Double)? = nil) -> GeometrySettings.CropRect {
+                            constrainCoverage: ((GeometrySettings.CropRect) -> ResolvedGeometry.CropCoverage)? = nil) -> GeometrySettings.CropRect {
         let (horizontal, vertical): (Double, Double)
         switch handle {
         case .topLeft: (horizontal, vertical) = (-1, -1)
@@ -182,8 +181,8 @@ enum CropInteraction {
         let nextX = symmetric || horizontal == 0 ? midX - width / 2 : horizontal > 0 ? x : x + startWidth - width
         let nextY = symmetric || vertical == 0 ? midY - height / 2 : vertical > 0 ? y : y + startHeight - height
         guard let candidate = makeCrop(x: nextX, y: nextY, width: width, height: height) else { return startCrop }
-        guard let isAllowed = constraintCheck(from: startCrop, constrainOverflow: constrainOverflow,
-                                              constrainContains: constrainContains, constrainPolygon: constrainPolygon) else {
+        guard let isAllowed = constraintCheck(from: startCrop, isPan: false, constrainCoverage: constrainCoverage,
+                                              constrainPolygon: constrainPolygon) else {
             return candidate
         }
         return contact(from: startCrop, to: candidate, isAllowed: isAllowed)
@@ -191,8 +190,7 @@ enum CropInteraction {
 
     static func pannedCrop(from startCrop: GeometrySettings.CropRect, deltaNormalized: CGSize,
                            constrainPolygon: [SIMD2<Double>]? = nil,
-                           constrainContains: ((GeometrySettings.CropRect) -> Bool)? = nil,
-                           constrainOverflow: ((GeometrySettings.CropRect) -> Double)? = nil) -> GeometrySettings.CropRect {
+                           constrainCoverage: ((GeometrySettings.CropRect) -> ResolvedGeometry.CropCoverage)? = nil) -> GeometrySettings.CropRect {
         let width = Double(startCrop.width), height = Double(startCrop.height)
         func translated(_ origin: Float, by delta: CGFloat, extent: Float) -> Double {
             let position = Float(min(max(Double(origin) + Double(delta), 0), 1 - Double(extent)))
@@ -201,8 +199,8 @@ enum CropInteraction {
         let x = translated(startCrop.x, by: deltaNormalized.width, extent: startCrop.width)
         let y = translated(startCrop.y, by: deltaNormalized.height, extent: startCrop.height)
         guard let candidate = makeCrop(x: x, y: y, width: width, height: height) else { return startCrop }
-        guard let isAllowed = constraintCheck(from: startCrop, constrainOverflow: constrainOverflow,
-                                              constrainContains: constrainContains, constrainPolygon: constrainPolygon),
+        guard let isAllowed = constraintCheck(from: startCrop, isPan: true, constrainCoverage: constrainCoverage,
+                                              constrainPolygon: constrainPolygon),
               !isAllowed(candidate) else { return candidate }
         let edge = contact(from: startCrop, to: candidate, isAllowed: isAllowed)
         let alongX = makeCrop(x: x, y: Double(edge.y), width: width, height: height) ?? edge
@@ -278,26 +276,41 @@ enum CropInteraction {
         try? GeometrySettings.CropRect(x: Float(x), y: Float(y), width: Float(width), height: Float(height))
     }
 
-    private static func constraintCheck(from startCrop: GeometrySettings.CropRect,
-                                        constrainOverflow: ((GeometrySettings.CropRect) -> Double)?,
-                                        constrainContains: ((GeometrySettings.CropRect) -> Bool)?,
+    private static func constraintCheck(from startCrop: GeometrySettings.CropRect, isPan: Bool,
+                                        constrainCoverage: ((GeometrySettings.CropRect) -> ResolvedGeometry.CropCoverage)?,
                                         constrainPolygon: [SIMD2<Double>]?) -> ((GeometrySettings.CropRect) -> Bool)? {
-        if let constrainOverflow {
-            let startOverflow = constrainOverflow(startCrop)
-            if startOverflow == 0 || !startOverflow.isFinite {
-                return { constrainOverflow($0) == 0 }
+        if let constrainCoverage {
+            let start = constrainCoverage(startCrop)
+            if start.isCovered {
+                return { constrainCoverage($0).isCovered }
             }
+            let startLeft = Double(startCrop.x), startRight = startLeft + Double(startCrop.width)
+            let startTop = Double(startCrop.y), startBottom = startTop + Double(startCrop.height)
+            let eps = 1e-9
             return { rect in
-                let overflow = constrainOverflow(rect)
-                return overflow == 0 || overflow < startOverflow - 1e-9
-            }
-        }
-        if let constrainContains {
-            if constrainContains(startCrop) { return constrainContains }
-            return { rect in
-                if constrainContains(rect) { return true }
-                guard let polygon = constrainPolygon, polygon.count >= 3 else { return false }
-                return polygonOverflow(rect, polygon: polygon) <= polygonOverflow(startCrop, polygon: polygon) + polygonTolerance
+                let candidate = constrainCoverage(rect)
+                if candidate.isCovered { return true }
+                guard candidate.maximum.isFinite else { return false }
+                let geoS = candidate.geometric.sourceSides, startGeoS = start.geometric.sourceSides
+                let sampS = candidate.sampling.sourceSides, startSampS = start.sampling.sourceSides
+                for i in 0..<4 {
+                    if geoS[i] > startGeoS[i] + eps { return false }
+                    if sampS[i] > startSampS[i] + eps { return false }
+                }
+                if isPan { return true }
+                let left = Double(rect.x), right = left + Double(rect.width)
+                let top = Double(rect.y), bottom = top + Double(rect.height)
+                let movedOutward = [left < startLeft - eps, right > startRight + eps,
+                                    top < startTop - eps, bottom > startBottom + eps]
+                let geoE = candidate.geometric.cropEdges, startGeoE = start.geometric.cropEdges
+                let sampE = candidate.sampling.cropEdges, startSampE = start.sampling.cropEdges
+                for i in 0..<4 where movedOutward[i] {
+                    if geoE[i] == 0 && sampE[i] == 0 { continue }
+                    let worsened = geoE[i] > startGeoE[i] + eps || sampE[i] > startSampE[i] + eps
+                    let improved = geoE[i] < startGeoE[i] - eps || sampE[i] < startSampE[i] - eps
+                    if worsened || !improved { return false }
+                }
+                return true
             }
         }
         guard let polygon = constrainPolygon, polygon.count >= 3 else { return nil }

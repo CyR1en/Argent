@@ -486,6 +486,27 @@ import Testing
             for i in shown.indices where i % 4 != 3 { minChannel = min(minChannel, Float(shown[i])) }
             #expect(minChannel >= 0.999, "\(base): edge darkened to \(minChannel)")
         }
+
+        // Tapered quad accepted by containsCrop and reduced preview renders with snapConstrainedToCoverage retain full GPU coverage.
+        let taperedQuad = try G.CornerQuad(
+            topLeft: MaskPoint(x: 0.2, y: 0), topRight: MaskPoint(x: 0.8, y: 0.2),
+            bottomRight: MaskPoint(x: 0.8, y: 0.8), bottomLeft: MaskPoint(x: 0.2, y: 1)
+        )
+        let tapered = try ResolvedGeometry(try G(warpMode: .quad(taperedQuad)), sourceWidth: width, sourceHeight: height)
+        let taperedPixels = ExposureAnalyzer.pixels(of: try stage.apply(input, resolved: tapered).texture)
+        var taperedMin: Float = 1
+        for i in taperedPixels.indices where i % 4 != 3 { taperedMin = min(taperedMin, Float(taperedPixels[i])) }
+        #expect(taperedMin >= 0.999, "tapered quad darkened to \(taperedMin)")
+
+        let previewWhite = try texture(gpu, width: 1400, height: 933) { _, _ in SIMD4(1, 1, 1, 1) }
+        let edgeCrop = try G(crop: .init(x: 0.241, y: 0.4, width: 0.2, height: 0.2),
+                             perspective: .init(scale: 50, offsetX: -1.8), constrainToImage: true)
+        let snappedPreview = try ResolvedGeometry(edgeCrop, sourceWidth: 1400, sourceHeight: 933,
+                                                  applyCrop: true, snapConstrainedToCoverage: true)
+        let previewPixels = ExposureAnalyzer.pixels(of: try stage.apply(previewWhite, resolved: snappedPreview).texture)
+        var previewMin: Float = 1
+        for i in previewPixels.indices where i % 4 != 3 { previewMin = min(previewMin, Float(previewPixels[i])) }
+        #expect(previewMin >= 0.999, "reduced preview edge darkened to \(previewMin)")
     }
 
     @Test func multiBandCopyWarpAndMixedParityAreExact() throws {

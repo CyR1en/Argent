@@ -316,7 +316,7 @@ struct AgentGeometryTests {
         )
         let resolved = try ResolvedGeometry(scaled, sourceWidth: 6000, sourceHeight: 4000, applyCrop: false)
         let draggedCrop = CropInteraction.pannedCrop(from: scaled.crop, deltaNormalized: CGSize(width: -0.5, height: 0),
-                                                     constrainContains: { resolved.containsCrop($0) })
+                                                     constrainCoverage: { resolved.cropCoverage($0) })
         #expect(resolved.containsCrop(draggedCrop))
         fixture.model.setGeometry(scaled.settingCrop(draggedCrop), for: frame, actionName: "Move Crop")
         try await fixture.model.flushManualSaves()
@@ -351,12 +351,29 @@ struct AgentGeometryTests {
         let refusedSwitch = try await run(.adjustFrames, [
             "reference": fixture.reference(frame).value,
             "geometry": .object([
-                "quad": switchingQuad, "crop": crop(x: 0, y: 0, width: 1, height: 1),
+                "quad": switchingQuad, "perspective": .object(["scale": .number(100)]),
+                "crop": crop(x: 0, y: 0, width: 1, height: 1),
                 "constrain_to_image": .bool(true),
             ]),
         ], in: fixture)
         #expect(refusedSwitch.code == .outOfRange)
         #expect(refusedSwitch.fields["field"] == .string("arguments.geometry.crop"))
+
+        // Devin R6: a tapered quad that stays below the local supersampling threshold everywhere is accepted at full crop.
+        let taperedQuad = quad(
+            topLeft: point(0.2, 0), topRight: point(0.8, 0.2),
+            bottomRight: point(0.8, 0.8), bottomLeft: point(0.2, 1)
+        )
+        let acceptedTapered = try await run(.adjustFrames, [
+            "reference": fixture.reference(frame).value,
+            "geometry": .object([
+                "quad": taperedQuad, "perspective": .object(["scale": .number(100)]),
+                "crop": crop(x: 0, y: 0, width: 1, height: 1),
+                "constrain_to_image": .bool(true),
+            ]),
+        ], in: fixture)
+        try #require(acceptedTapered.code == nil)
+        #expect(fixture.model.manualAdjustments(for: frame).geometry.crop == .full)
     }
 
     @Test(arguments: ["guided_lines", "quad"])

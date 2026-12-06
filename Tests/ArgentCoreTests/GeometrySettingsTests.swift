@@ -315,14 +315,56 @@ import Testing
         #expect(resolvedShift.containsCrop(fullHeight))
 
         // A perspective warp that crosses the supersampling threshold partway along an edge must validate the expanded tap
-        // footprint so intermediate supersampled edge pixels cannot lose coverage.
+        // footprint so intermediate supersampled edge pixels cannot lose coverage, even when all four corners are inside [0, 1].
         let switchingQuad = try G.CornerQuad(
             topLeft: MaskPoint(x: -0.00003, y: 0.3125), topRight: MaskPoint(x: 0.845, y: 0.375),
             bottomRight: MaskPoint(x: 0.947, y: 0.5525), bottomLeft: MaskPoint(x: 0.00016, y: 0.638)
         )
-        let switching = try G(warpMode: .quad(switchingQuad))
-        let resolvedSwitch = try ResolvedGeometry(switching, sourceWidth: 6000, sourceHeight: 4000, applyCrop: false)
+        let resolvedSwitch = try ResolvedGeometry(try G(warpMode: .quad(switchingQuad)),
+                                                  sourceWidth: 6000, sourceHeight: 4000, applyCrop: false)
         #expect(!resolvedSwitch.containsCrop(.full))
+
+        let insideCornersSwitchingQuad = try G.CornerQuad(
+            topLeft: MaskPoint(x: 0.0, y: 0.3125), topRight: MaskPoint(x: 0.845, y: 0.375),
+            bottomRight: MaskPoint(x: 0.947, y: 0.5525), bottomLeft: MaskPoint(x: 0.00012, y: 0.638)
+        )
+        let resolvedInsideSwitch = try ResolvedGeometry(try G(warpMode: .quad(insideCornersSwitchingQuad)),
+                                                        sourceWidth: 6000, sourceHeight: 4000, applyCrop: false)
+        let insideSwitchCoverage = resolvedInsideSwitch.cropCoverage(.full)
+        #expect(insideSwitchCoverage.geometric.isCovered)
+        #expect(!insideSwitchCoverage.sampling.isCovered)
+        #expect(!resolvedInsideSwitch.containsCrop(.full))
+
+        // Devin R6: a tapered quad whose crop-wide Jacobian bound exceeds 1.5 but whose local scale stays below 1.5 everywhere
+        // never triggers supersampling in geometry_warp and must be accepted.
+        let taperedQuad = try G.CornerQuad(
+            topLeft: MaskPoint(x: 0.2, y: 0), topRight: MaskPoint(x: 0.8, y: 0.2),
+            bottomRight: MaskPoint(x: 0.8, y: 0.8), bottomLeft: MaskPoint(x: 0.2, y: 1)
+        )
+        let resolvedTapered = try ResolvedGeometry(try G(warpMode: .quad(taperedQuad)),
+                                                   sourceWidth: 6000, sourceHeight: 4000, applyCrop: false)
+        #expect(resolvedTapered.containsCrop(.full))
+
+        // Devin R5/R6: a crop outside the geometric warped edge must be rejected even if native rounding pulls it inward,
+        // and reduced-resolution preview renders with snapConstrainedToCoverage keep full coverage at any decode size.
+        let shiftedHalf = try G(perspective: .init(scale: 50, offsetX: -1.8), constrainToImage: true)
+        let native7008 = try ResolvedGeometry(shiftedHalf, sourceWidth: 7008, sourceHeight: 4672, applyCrop: false)
+        let pastGeometric = try G.CropRect(x: 0.240939, y: 0.4, width: 0.2, height: 0.2)
+        let atGeometric = try G.CropRect(x: 0.241, y: 0.4, width: 0.2, height: 0.2)
+        #expect(!native7008.containsCrop(pastGeometric))
+        #expect(native7008.containsCrop(atGeometric))
+        for (w, h) in [(7008, 4672), (4912, 3275), (2560, 1707), (1400, 933)] {
+            let preview = try ResolvedGeometry(shiftedHalf.settingCrop(atGeometric), sourceWidth: w, sourceHeight: h,
+                                               applyCrop: true, snapConstrainedToCoverage: true)
+            #expect(preview.resolvedSamplingOverflow == 0, "reduced \(w)×\(h) lost coverage")
+        }
+
+        // Minimum-extent clamping in constrainedCrop re-centers inside the warped polygon when feasible.
+        let skinny = try G(crop: .init(x: 0.24, y: 0.1, width: 0.05, height: 0.8), aspectLock: .free,
+                           perspective: .init(scale: 50), constrainToImage: true)
+        let constrainedSkinny = skinny.constrained(sourceWidth: 6000, sourceHeight: 4000)
+        let halfScale = try ResolvedGeometry(skinny, sourceWidth: 6000, sourceHeight: 4000, applyCrop: false)
+        #expect(halfScale.containsCrop(constrainedSkinny.crop))
     }
 
     // MARK: In the edit
