@@ -173,10 +173,8 @@ public struct RollControls: Sendable, Equatable, Hashable, Codable {
         let rawFiltration: SIMD3<Float>
         if labBalance.base == .auto || labBalance == .warm || labBalance == .cool {
             rawFiltration = NeutralAuto.isNeutral(stock)
-                ? NeutralAuto.whiteBalanceCorrection(for: aim.cast, indoor: aim.indoorBalance,
-                                                     indoorWarmLimit: NeutralAuto.legacy2026_12_05_1IndoorWarmLimit)
-                : stockReference + AutoBalance.correction(for: aim.cast - stockReference, indoor: aim.indoorBalance,
-                                                          indoorRedBlueLimit: AutoBalance.legacy2026_12_05_1IndoorRedBlueLimit)
+                ? NeutralAuto.legacy2026_12_05_1WhiteBalanceCorrection(for: aim.cast, indoor: aim.indoorBalance)
+                : stockReference + AutoBalance.legacy2026_12_05_1Correction(for: aim.cast - stockReference, indoor: aim.indoorBalance)
         } else {
             rawFiltration = stockReference
         }
@@ -541,8 +539,7 @@ public enum AutoBalance {
     }
 
     /// The share of `cast` the print takes out, bounded on each axis.
-    public static func correction(for cast: SIMD3<Float>, indoor: Float = 0,
-                                  indoorRedBlueLimit: Float = AutoBalance.indoorRedBlueLimit) -> SIMD3<Float> {
+    public static func correction(for cast: SIMD3<Float>, indoor: Float = 0) -> SIMD3<Float> {
         let (redBlue, greenMagenta) = axes(cast)
         guard redBlue.isFinite, greenMagenta.isFinite else { return .zero }
         let weight = min(max(indoor.isFinite ? indoor : 0, 0), 1)
@@ -551,6 +548,22 @@ public enum AutoBalance {
         let rb = redBlue >= 0
             ? min(share * redBlue, rbLimit)
             : max(correctionShare * redBlue, -redBlueLimit)
+        let locus = GrayGamut.locusGreenMagenta(redBlue: redBlue)
+        let locusShare: Float = locus > 0 ? min(max(greenMagenta, 0), locus)
+            : locus < 0 ? max(min(greenMagenta, 0), locus) : 0
+        let duv = greenMagenta - locusShare
+        let planckGM = redBlue != 0 ? (rb / redBlue) * locusShare : 0
+        let duvGM = min(max(share * duv, -greenMagentaLimit), greenMagentaLimit)
+        return Self.cast(redBlue: rb, greenMagenta: planckGM + duvGM)
+    }
+
+    static func legacy2026_12_05_1Correction(for cast: SIMD3<Float>, indoor: Float = 0) -> SIMD3<Float> {
+        let (redBlue, greenMagenta) = axes(cast)
+        guard redBlue.isFinite, greenMagenta.isFinite else { return .zero }
+        let weight = min(max(indoor.isFinite ? indoor : 0, 0), 1)
+        let share = correctionShare + (indoorCorrectionShare - correctionShare) * weight
+        let rbLimit = redBlueLimit + (legacy2026_12_05_1IndoorRedBlueLimit - redBlueLimit) * weight
+        let rb = min(max(share * redBlue, -rbLimit), rbLimit)
         let locus = GrayGamut.locusGreenMagenta(redBlue: redBlue)
         let locusShare: Float = locus > 0 ? min(max(greenMagenta, 0), locus)
             : locus < 0 ? max(min(greenMagenta, 0), locus) : 0

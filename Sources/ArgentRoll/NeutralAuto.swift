@@ -50,8 +50,16 @@ public enum NeutralAuto {
     /// The share of `cast` Neutral's Auto white balance takes out: ignores minor foliage/daylight
     /// variance inside its deadbands, cleans genuine fluorescent and cold casts gently without
     /// warming blue skies, trims mild indoor warmth, and preserves golden-hour / sunset warmth.
-    public static func whiteBalanceCorrection(for cast: SIMD3<Float>, indoor: Float = 0,
-                                              indoorWarmLimit: Float = NeutralAuto.indoorWarmLimit) -> SIMD3<Float> {
+    public static func whiteBalanceCorrection(for cast: SIMD3<Float>, indoor: Float = 0) -> SIMD3<Float> {
+        whiteBalanceCorrection(for: cast, indoor: indoor, indoorWarmLimit: indoorWarmLimit)
+    }
+
+    static func legacy2026_12_05_1WhiteBalanceCorrection(for cast: SIMD3<Float>, indoor: Float = 0) -> SIMD3<Float> {
+        whiteBalanceCorrection(for: cast, indoor: indoor, indoorWarmLimit: legacy2026_12_05_1IndoorWarmLimit)
+    }
+
+    private static func whiteBalanceCorrection(for cast: SIMD3<Float>, indoor: Float,
+                                               indoorWarmLimit: Float) -> SIMD3<Float> {
         let (redBlue, greenMagenta) = AutoBalance.axes(cast)
         guard redBlue.isFinite, greenMagenta.isFinite else { return .zero }
         let locus = GrayGamut.locusGreenMagenta(redBlue: redBlue)
