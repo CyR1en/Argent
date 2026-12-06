@@ -415,6 +415,10 @@ final class CropCanvasView: NSView {
         case .quad:
             if case .quad(let quad) = settings.warpMode {
                 for corner in quad.corners { addHandleCursor(corner, geometry: geometry, cursor: .openHand) }
+            } else {
+                let band = CropInteraction.outerRotateBand
+                addCursor(geometry.picture.insetBy(dx: -band, dy: -band), .crosshair)
+                addCropCursors(CropInteraction.cropRectInArea(settings.crop, picture: geometry.picture))
             }
         case .level, .guided:
             addCursor(geometry.picture.insetBy(dx: -radius, dy: -radius), .crosshair)

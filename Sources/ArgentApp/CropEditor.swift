@@ -80,10 +80,8 @@ enum CropInteraction {
         func inPicture(_ target: MaskPoint) -> CGPoint {
             CGPoint(x: picture.minX + CGFloat(target.x) * picture.width, y: picture.minY + CGFloat(target.y) * picture.height)
         }
-        if tool == .quad {
-            if case .quad(let quad) = settings.warpMode {
-                for (index, corner) in quad.corners.enumerated() where near(inPicture(corner)) { return .quadCorner(index) }
-            }
+        if tool == .quad, case .quad(let quad) = settings.warpMode {
+            for (index, corner) in quad.corners.enumerated() where near(inPicture(corner)) { return .quadCorner(index) }
             return nil
         }
         if tool == .guided {
@@ -108,6 +106,11 @@ enum CropInteraction {
         if crop.insetBy(dx: -outerRotateBand, dy: -outerRotateBand).contains(point)
             || picture.insetBy(dx: -outerRotateBand, dy: -outerRotateBand).contains(point) { return .rotate }
         return nil
+    }
+
+    static func isQuadToolActive(tool: CropTool, settings: GeometrySettings) -> Bool {
+        guard tool == .quad, case .quad = settings.warpMode else { return false }
+        return true
     }
 
     static func displayGuidePoint(_ point: MaskPoint, resolved: ResolvedGeometry?) -> MaskPoint? {

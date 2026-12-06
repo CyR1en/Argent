@@ -155,13 +155,15 @@ struct AgentGeometryPatch {
             }
         }
 
-        let orientationChanged = quarterTurns != nil || flipHorizontal != nil || flipVertical != nil
+        var orientationChanged = false
         var next = current
-        if orientationChanged {
+        if quarterTurns != nil || flipHorizontal != nil || flipVertical != nil {
             let orientation = current.orientation
-            next = next.settingOrientation(.init(quarterTurns: quarterTurns ?? orientation.quarterTurns,
-                                                flipHorizontal: flipHorizontal ?? orientation.flipHorizontal,
-                                                flipVertical: flipVertical ?? orientation.flipVertical))
+            let target = GeometrySettings.Orientation(quarterTurns: quarterTurns ?? orientation.quarterTurns,
+                                                      flipHorizontal: flipHorizontal ?? orientation.flipHorizontal,
+                                                      flipVertical: flipVertical ?? orientation.flipVertical)
+            orientationChanged = target != orientation
+            if orientationChanged { next = next.settingOrientation(target) }
         }
         if let constrainToImage { next = next.settingConstrainToImage(constrainToImage) }
         if let aspectLock { next = try next.settingAspectLock(aspectLock) }
@@ -174,6 +176,7 @@ struct AgentGeometryPatch {
                 offsetY: perspective["offset_y"] ?? previous.offsetY))
         }
         if let warp { next = try next.settingWarpMode(warp.mode) }
+        let transformChanged = straighten != nil || !perspective.isEmpty || warp != nil || constrainToImage == true
         if let crop {
             next = next.settingCrop(crop)
             if next.constrainToImage {
@@ -188,11 +191,17 @@ struct AgentGeometryPatch {
                         next: "Keep crop inside the transformed image, omit crop to auto-constrain, or set constrain_to_image to false.")
                 }
             }
-        } else if next.constrainToImage && (orientationChanged || straighten != nil || !perspective.isEmpty
-                   || warp != nil || constrainToImage == true) {
+        } else if next.constrainToImage && (transformChanged || orientationChanged) {
             // The crop solver keeps the previous crop when it cannot resolve a warp.
-            try validate(next, applyCrop: false)
-            next = next.constrained(sourceWidth: width, sourceHeight: height)
+            let resolved: ResolvedGeometry
+            do {
+                resolved = try ResolvedGeometry(next, sourceWidth: width, sourceHeight: height, applyCrop: false)
+            } catch {
+                throw invalidGeometryRefusal()
+            }
+            if transformChanged || !resolved.containsCrop(next.crop) {
+                next = next.constrained(sourceWidth: width, sourceHeight: height)
+            }
         }
         if !next.isIdentity { try validate(next, applyCrop: true) }
         return next

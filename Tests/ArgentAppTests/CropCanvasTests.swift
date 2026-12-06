@@ -678,4 +678,42 @@ import Testing
         #expect(edited.count(in: .crop) == 5 && edited.count == 5)
         #expect(edited.summary(for: .crop, hasLensProfile: nil) == "5 edits")
     }
+
+    @Test func quadToolFallsBackWithoutAQuadAndReconcilesOnUndoAndSliderEdits() async throws {
+        // Kody R2-#2: hitTest with .quad tool on a frame whose warpMode is .sliders falls through to normal crop handles.
+        let picture = CGRect(x: 30, y: 40, width: 400, height: 240)
+        let cropped = try GeometrySettings(crop: .init(x: 0.25, y: 0.25, width: 0.5, height: 0.5))
+        #expect(!CropInteraction.isQuadToolActive(tool: .quad, settings: cropped))
+        #expect(CropInteraction.hitTest(point: CGPoint(x: 130, y: 100), picture: picture, settings: cropped, tool: .quad) == .topLeft)
+        #expect(CropInteraction.hitTest(point: CGPoint(x: 230, y: 160), picture: picture, settings: cropped, tool: .quad) == .interior)
+
+        // Devin R2-#3: undoing initial 4-Corner activation exits .quad back to .crop so the canvas stays active.
+        try await withRoll { model, frames, undo in
+            let frame = frames[0]
+            model.selection = frame.id
+            model.openFrame()
+            model.isAdjustmentsShown = true
+            model.adjustTab = .crop
+            model.setGeometry(cropped, for: frame, actionName: "Crop")
+            undo.removeAllActions()
+
+            CropTransformView.activateQuad(for: frame, model: model)
+            #expect(model.cropEditor.activeTool == .quad)
+            #expect(CropInteraction.isQuadToolActive(tool: model.cropEditor.activeTool, settings: model.geometrySettings(for: frame)))
+
+            undo.undo()
+            #expect(model.geometrySettings(for: frame) == cropped)
+            #expect(model.cropEditor.activeTool == .crop)
+            #expect(!CropInteraction.isQuadToolActive(tool: model.cropEditor.activeTool, settings: model.geometrySettings(for: frame)))
+
+            // Devin R2-#2: moving Straighten or Transform sliders while 4-Corner is active exits .quad so edits are immediately visible.
+            CropTransformView.activateQuad(for: frame, model: model)
+            #expect(model.cropEditor.activeTool == .quad)
+            model.beginCropAdjusting(for: frame)
+            model.moveGeometrySlider(.straighten, to: 3.5, for: frame, nativeLongSide: 600)
+            #expect(model.cropEditor.activeTool == .crop)
+            #expect(model.geometrySettings(for: frame).straighten == 3.5)
+            model.endCropAdjusting(for: frame, actionName: "Straighten")
+        }
+    }
 }

@@ -367,6 +367,7 @@ extension RollModel {
             trackCurvePoint(from: current.curves, to: values.curves, at: frame.url)
         }
         writeManualAdjustments(values, for: frame)
+        reconcileCropTool(for: frame)
         if standalone { endManualGesture(for: frame) }
         return true
     }
@@ -462,6 +463,7 @@ extension RollModel {
         manualEdits[frame.url] = nil
         manualErrors[frame.url] = nil
         endManualGesture(for: frame, actionName: actionName)
+        reconcileCropTool(for: frame)
         if developPhase == .done { developPhase = .idle }
         isComparingAuto = false
     }
@@ -494,6 +496,7 @@ extension RollModel {
         beginManualGesture(for: frame)
         manualEdits[frame.url] = edit
         endManualGesture(for: frame, actionName: actionName)
+        reconcileCropTool(for: frame)
         if developPhase == .done { developPhase = .idle }
         isComparingAuto = false
     }
@@ -712,6 +715,7 @@ extension RollModel {
         openFrame()
         isComparingAuto = false
         reconcileMaskSelection(from: masksBefore, for: current)
+        reconcileCropTool(for: current)
         saveManualFrame(current)
         if developPhase == .done { developPhase = .idle }
     }
@@ -759,6 +763,7 @@ extension RollModel {
             if lightHeld { beginLightAdjusting(for: frame) }
         }
         smartMasksRestored(for: frame, before: masksBefore)
+        reconcileCropTool(for: frame)
         return masksBefore
     }
 
@@ -1367,6 +1372,7 @@ extension RollModel {
     func cancelCropAdjusting(for frame: Frame) { cancelManualGesture(for: frame) }
 
     func moveGeometrySlider(_ control: GeometrySettings.Control, to value: Float, for frame: Frame, nativeLongSide: Int? = nil) {
+        if cropEditor.activeTool == .quad { cropEditor.activeTool = .crop }
         let (width, height) = FrameAspect.sourceDimensions(for: frame, nativeLongSide: nativeLongSide)
         do {
             var next = try geometrySettings(for: frame).setting(control, to: value)
@@ -1386,6 +1392,13 @@ extension RollModel {
         beginManualGesture(for: frame)
         setManualAdjustments(manualAdjustments(for: frame).settingGeometry(geometry), for: frame)
         endManualGesture(for: frame, actionName: actionName)
+        reconcileCropTool(for: frame)
+    }
+
+    func reconcileCropTool(for frame: Frame) {
+        guard shownFrame?.url == frame.url, cropEditor.activeTool == .quad else { return }
+        if case .quad = geometrySettings(for: frame).warpMode { return }
+        cropEditor.activeTool = .crop
     }
 
     func rotateCropClockwise(for frame: Frame) {
@@ -1422,6 +1435,7 @@ extension RollModel {
     }
 
     func setCropAspectLock(_ ratio: GeometrySettings.AspectRatio, for frame: Frame, nativeLongSide: Int? = nil) {
+        if cropEditor.activeTool == .quad { cropEditor.activeTool = .crop }
         guard var next = try? geometrySettings(for: frame).settingAspectLock(ratio) else { return }
         let (width, height) = FrameAspect.sourceDimensions(for: frame, nativeLongSide: nativeLongSide)
         let (canvasWidth, canvasHeight) = next.orientation.swapsAxes ? (height, width) : (width, height)
@@ -1433,6 +1447,7 @@ extension RollModel {
     }
 
     func swapCropOrientation(for frame: Frame, nativeLongSide: Int? = nil) {
+        if cropEditor.activeTool == .quad { cropEditor.activeTool = .crop }
         let current = geometrySettings(for: frame)
         let (width, height) = FrameAspect.sourceDimensions(for: frame, nativeLongSide: nativeLongSide)
         let (canvasWidth, canvasHeight) = current.orientation.swapsAxes ? (height, width) : (width, height)
@@ -1460,6 +1475,7 @@ extension RollModel {
     }
 
     func setConstrainToImage(_ constrain: Bool, for frame: Frame, nativeLongSide: Int? = nil) {
+        if cropEditor.activeTool == .quad { cropEditor.activeTool = .crop }
         var next = geometrySettings(for: frame).settingConstrainToImage(constrain)
         if constrain {
             let (width, height) = FrameAspect.sourceDimensions(for: frame, nativeLongSide: nativeLongSide)

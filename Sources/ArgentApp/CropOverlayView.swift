@@ -20,10 +20,11 @@ struct CropOverlayView: View {
         let pendingGuide = editor.pendingFirstGuide, draftGuide = editor.draftGuide
         let (sourceWidth, sourceHeight) = FrameAspect.sourceDimensions(for: frame, nativeLongSide: nativeLongSide)
         let resolved = try? ResolvedGeometry(settings, sourceWidth: sourceWidth, sourceHeight: sourceHeight, applyCrop: false)
+        let quadActive = CropInteraction.isQuadToolActive(tool: tool, settings: settings)
         ZStack {
             Canvas { context, size in
-                if tool == .quad {
-                    if case .quad(let quad) = settings.warpMode { drawQuad(quad, context: context) }
+                if tool == .quad, case .quad(let quad) = settings.warpMode {
+                    drawQuad(quad, context: context)
                     return
                 }
                 var scrim = Path(CGRect(origin: .zero, size: size))
@@ -48,7 +49,7 @@ struct CropOverlayView: View {
                              handleSize: 9, context: context)
                 }
             }
-            if tool != .quad, let angle = editor.straightenAnglePill, !visibleCrop.isNull {
+            if !quadActive, let angle = editor.straightenAnglePill, !visibleCrop.isNull {
                 Text(String(format: "%+.2f°", Double(angle)))
                     .font(Graphite.Typeface.number)
                     .foregroundStyle(.white)

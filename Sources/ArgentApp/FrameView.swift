@@ -389,7 +389,9 @@ private struct FramePicture: View {
     @State private var arrival = 1.0
 
     private var cropped: Bool { !showingUncropped }
-    private var showsPreWarpForQuad: Bool { showingUncropped && model.cropEditor.activeTool == .quad }
+    private var showsPreWarpForQuad: Bool {
+        showingUncropped && CropInteraction.isQuadToolActive(tool: model.cropEditor.activeTool, settings: cropGeometry)
+    }
     private var displayGeometry: GeometrySettings {
         showsPreWarpForQuad ? GeometrySettings.identity.settingOrientation(cropGeometry.orientation) : cropGeometry
     }

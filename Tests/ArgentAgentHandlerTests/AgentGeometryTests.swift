@@ -222,6 +222,45 @@ struct AgentGeometryTests {
         #expect(resolved.containsCrop(updated.crop))
     }
 
+    @Test func repeatingOrChangingOrientationPreservesInBoundsExplicitCrop() async throws {
+        let fixture = try await openRollWithRawLayout()
+        defer { fixture.remove() }
+        let frame = fixture.frames[0]
+        try await fixture.openInspector(on: frame)
+        let explicit = crop(x: 0.3, y: 0.2, width: 0.4, height: 0.6)
+        let seeded = try await run(.adjustFrames, [
+            "reference": fixture.reference(frame).value,
+            "geometry": .object(["crop": explicit, "aspect_lock": .string("original")]),
+        ], in: fixture)
+        try #require(seeded.code == nil)
+        let reference = try fixture.reference(frame)
+        let sidecarURL = RecipeStore.besideRaw(frame.url)
+        let committedRecipe = try Data(contentsOf: sidecarURL)
+        let before = try #require(fixture.model.manualEdits[frame.url])
+
+        // Repeating quarter_turns: 0 on an unrotated frame must not run the crop solver or alter the saved crop.
+        let repeated = try await run(.adjustFrames, [
+            "reference": reference.value,
+            "geometry": .object(["quarter_turns": .integer(0)]),
+        ], in: fixture)
+        try #require(repeated.code == nil)
+        #expect(fixture.model.manualEdits[frame.url] == before)
+        #expect(try fixture.reference(frame) == reference)
+        #expect(try Data(contentsOf: sidecarURL) == committedRecipe)
+
+        // Flipping horizontally when the mirrored crop still fits inside the image preserves its exact dimensions.
+        let flipped = try await run(.adjustFrames, [
+            "reference": reference.value,
+            "geometry": .object(["flip_horizontal": .bool(true)]),
+        ], in: fixture)
+        try #require(flipped.code == nil)
+        let afterFlip = fixture.model.manualAdjustments(for: frame).geometry
+        #expect(afterFlip.orientation.flipHorizontal)
+        #expect(afterFlip.crop == before.adjustments.geometry.settingOrientation(.init(flipHorizontal: true)).crop)
+        #expect(afterFlip.crop.width == before.adjustments.geometry.crop.width)
+        #expect(afterFlip.crop.height == before.adjustments.geometry.crop.height)
+    }
+
     @Test(arguments: ["guided_lines", "quad"])
     func batchWarpSerializesAndClearsOnBothFrames(field: String) async throws {
         let fixture = try await BatchEditFixture.open()
