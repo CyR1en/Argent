@@ -214,7 +214,7 @@ struct OnboardingView: View {
                 title: "Choose your look",
                 subtitle: "Pick a mode and theme. The window updates live, while your photograph surround stays neutral."
             )
-            SettingsAppearance(settings: settings, pictures: [], compact: true)
+            SettingsAppearance(settings: settings, compact: true)
                 .padding(.top, 16)
         }
     }
@@ -665,7 +665,6 @@ private struct OnboardingPreferencesContent: View {
             // Frame view live preview + Ambient Surround
             SplitCardLayout(leadingFraction: 0.30) {
                 FrameSurroundSpecimen(
-                    picture: nil,
                     palette: settings.palette,
                     ambient: ambientActive,
                     intensity: settings.ambientSurroundIntensity,

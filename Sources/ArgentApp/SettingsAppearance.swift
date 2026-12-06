@@ -5,7 +5,6 @@ struct SettingsAppearance: View {
     static let tileRestInk = 0.05, tileHoverInk = 0.07, tileBadgeInk = 0.03
 
     let settings: AppearanceSettings
-    let pictures: [CGImage?]
     var compact = false
 
     var body: some View {
@@ -25,8 +24,8 @@ struct SettingsAppearance: View {
                 .accessibilityLabel("Mode")
             }
             HStack(alignment: .top, spacing: Graphite.Metric.l) {
-                ThemeProof(mode: .light, version: theme.light, settings: settings, pictures: pictures)
-                ThemeProof(mode: .dark, version: settings.darkVersion(of: theme), settings: settings, pictures: pictures)
+                ThemeProof(mode: .light, version: theme.light, settings: settings)
+                ThemeProof(mode: .dark, version: settings.darkVersion(of: theme), settings: settings)
             }
             .padding(.top, compact ? 10 : 14)
             appearanceLine("Theme", note: "A theme brings both of its versions, and Mode says which shows") { EmptyView() }
@@ -77,7 +76,6 @@ private struct ThemeProof: View {
     let mode: ThemeMode
     let version: ThemeVersion?
     let settings: AppearanceSettings
-    let pictures: [CGImage?]
     @Environment(\.colorSchemeContrast) private var contrast
     @State private var isHovered = false
 
@@ -92,7 +90,7 @@ private struct ThemeProof: View {
                     .overlay {
                         if let version {
                             GeometryReader { geometry in
-                                DevelopProof(palette: version.palette, pictures: pictures)
+                                DevelopProof(palette: version.palette)
                                     .frame(width: DevelopProof.size.width, height: DevelopProof.size.height)
                                     .scaleEffect(geometry.size.width / DevelopProof.size.width, anchor: .topLeading)
                             }

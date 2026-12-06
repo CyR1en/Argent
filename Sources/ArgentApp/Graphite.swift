@@ -89,26 +89,6 @@ import SwiftUI
     /// Under the split divider's handle.
     static let shadow = Color.black.opacity(0.30)
 
-    /// Colours of the stand-in photographs used by Settings.
-    enum ProofArtwork {
-        static let scenes: [[UInt32]] = [
-            [0x66768c, 0xd2ae8c, 0x47515c, 0x2c343c],
-            [0xc5c9c5, 0xa4ada8, 0x647268, 0x2f3a33],
-            [0xb79d84, 0xa58970, 0x9b8068, 0x8c715a],
-            [0xb9c2b4, 0x8a9a66, 0x637746, 0x4c5f3a],
-            [0x171d2a, 0x232a38, 0x232a38, 0x0e1117],
-            [0xcdd3d9, 0xe6e9eb, 0x6f7a80, 0xe3e6e8],
-            [0x86a8c2, 0xc4cfcf, 0xad8c62, 0x86663f],
-            [0x3a332d, 0x433933, 0x322a25, 0x1f1c1a],
-            [0xc3d1d8, 0xdbe2e0, 0x5d7c84, 0x3c5862],
-        ]
-
-        static let trees: UInt32 = 0x222d27
-        static let figure: UInt32 = 0x1e222c
-        static let streetlights: [UInt32] = [0xffc482, 0xaac8eb, 0xffaa78]
-        static let moon: UInt32 = 0xecdfc8
-    }
-
     // MARK: Type
 
     /// One scale of seven sizes, 11, 12, 13, 14, 15, 19 and 26 points, in two weights: regular,
