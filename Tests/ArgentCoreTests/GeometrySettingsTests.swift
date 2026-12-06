@@ -299,6 +299,15 @@ import Testing
         let overLeftEdge = try G.CropRect(x: 0.3, y: 0.4, width: 0.3, height: 0.2)
         #expect(shifted.containsCrop(inside))
         #expect(!shifted.containsCrop(overLeftEdge))
+
+        // A resampled crop sitting flush on the geometric warped boundary (without the sampling margin) is rejected,
+        // while the solver's constrained crop is accepted.
+        let scaled = try G(orientation: .init(flipHorizontal: true), perspective: .init(scale: 62.5, offsetX: 25))
+        let resolvedScaled = try ResolvedGeometry(scaled, sourceWidth: 6000, sourceHeight: 4000, applyCrop: false)
+        let flushAtEdge = try G.CropRect(x: 0.3125, y: 0.375, width: 0.1875, height: 0.25)
+        #expect(!resolvedScaled.containsCrop(flushAtEdge))
+        let constrained = scaled.settingCrop(flushAtEdge).constrained(sourceWidth: 6000, sourceHeight: 4000)
+        #expect(resolvedScaled.containsCrop(constrained.crop))
     }
 
     // MARK: In the edit

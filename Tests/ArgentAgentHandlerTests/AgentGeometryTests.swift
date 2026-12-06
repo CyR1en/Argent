@@ -261,6 +261,36 @@ struct AgentGeometryTests {
         #expect(afterFlip.crop.height == before.adjustments.geometry.crop.height)
     }
 
+    @Test func flippingCropOntoWarpedSourceBoundaryEnforcesSamplingMargin() async throws {
+        let fixture = try await openRollWithRawLayout()
+        defer { fixture.remove() }
+        let frame = fixture.frames[0]
+        try await fixture.openInspector(on: frame)
+        let seeded = try await run(.adjustFrames, [
+            "reference": fixture.reference(frame).value,
+            "geometry": .object([
+                "perspective": .object(["scale": .number(62.5), "offset_x": .number(25)]),
+                "aspect_lock": .string("free"),
+                "crop": crop(x: 0.5, y: 0.375, width: 0.1875, height: 0.25),
+                "constrain_to_image": .bool(true),
+            ]),
+        ], in: fixture)
+        try #require(seeded.code == nil)
+
+        // Flipping horizontally moves the left edge flush onto x = 0.3125 (the geometric boundary); the handler must
+        // re-constrain so edge pixels keep full sampling coverage.
+        let flipped = try await run(.adjustFrames, [
+            "reference": fixture.reference(frame).value,
+            "geometry": .object(["flip_horizontal": .bool(true)]),
+        ], in: fixture)
+        try #require(flipped.code == nil)
+        let updated = fixture.model.manualAdjustments(for: frame).geometry
+        #expect(updated.orientation.flipHorizontal)
+        #expect(updated.crop.x > 0.3125)
+        let resolved = try ResolvedGeometry(updated, sourceWidth: 6000, sourceHeight: 4000, applyCrop: false)
+        #expect(resolved.containsCrop(updated.crop))
+    }
+
     @Test(arguments: ["guided_lines", "quad"])
     func batchWarpSerializesAndClearsOnBothFrames(field: String) async throws {
         let fixture = try await BatchEditFixture.open()

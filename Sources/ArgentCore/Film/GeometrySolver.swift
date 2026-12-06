@@ -132,27 +132,40 @@ public struct ResolvedGeometry: Sendable, Equatable {
         return MaskPoint(x: Float(r.x / r.z / wo + 0.5), y: Float(r.y / r.z / ho + 0.5))
     }
 
-    /// Whether all four corners of a crop on the uncropped canvas lie inside the warped source image.
+    /// Whether all four corners of a crop on the uncropped canvas lie inside the warped source image,
+    /// including the sampling margin `GeometrySolver.constrainedCrop` enforces for resampled warps.
     public func containsCrop(_ crop: GeometrySettings.CropRect) -> Bool {
-        let polygon = orientedQuadInCanvas.map { SIMD2<Double>($0) }
+        let W = Double(sourceWidth), H = Double(sourceHeight), L = longSide
+        let Wo = Double(canvasWidth), Ho = Double(canvasHeight)
+        let sourceInset = isExactPixelMap ? 0 : min(GeometrySolver.sourceConstraintInset, W / 4, H / 4)
+        let canvasInset = isExactPixelMap ? 0 : GeometrySolver.canvasConstraintInset
+        let polygon = [SIMD2(sourceInset, sourceInset), SIMD2(W - sourceInset, sourceInset),
+                       SIMD2(W - sourceInset, H - sourceInset), SIMD2(sourceInset, H - sourceInset)].map { p -> SIMD2<Double> in
+            let q = transform * SIMD3((p.x - W / 2) / L, (p.y - H / 2) / L, 1)
+            return SIMD2(q.x / q.z * L + Wo / 2, q.y / q.z * L + Ho / 2)
+        }
+        guard polygon.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else { return false }
         let edges = zip(polygon, polygon.dropFirst() + [polygon[0]])
         let area = edges.reduce(0.0) { sum, edge in
             let (a, b) = edge
             return sum + a.x * b.y - a.y * b.x
         }
-        guard area.isFinite, area != 0 else { return false }
-        let winding = area > 0 ? 1.0 : -1.0
-        let tolerance = 1e-5
-        let wo = Double(canvasWidth) / longSide, ho = Double(canvasHeight) / longSide
+        guard area.isFinite, abs(area) > 1e-9 else { return false }
+        let tolerance = 1e-3
+        let wo = Wo / L, ho = Ho / L
         let x0 = Double(crop.x), y0 = Double(crop.y)
         let x1 = x0 + Double(crop.width), y1 = y0 + Double(crop.height)
         for corner in [SIMD2(x0, y0), SIMD2(x1, y0), SIMD2(x1, y1), SIMD2(x0, y1)] {
             let p = inverseTransform * SIMD3((corner.x - 0.5) * wo, (corner.y - 0.5) * ho, 1)
             guard p.z > GeometrySolver.minimumDepth, p.allFinite else { return false }
+            let pixel = SIMD2(corner.x * Wo, corner.y * Ho)
             for (a, b) in edges {
-                let edge = b - a, offset = corner - a
-                let side = edge.x * offset.y - edge.y * offset.x
-                guard winding * side >= -tolerance * simd.length(edge) else { return false }
+                let e = b - a
+                let length = simd.length(e)
+                guard length > 1e-12 else { continue }
+                let outward = area > 0 ? SIMD2(e.y, -e.x) : SIMD2(-e.y, e.x)
+                let signedOutwardDistance = simd.dot(outward, pixel - a) / length
+                guard signedOutwardDistance <= -canvasInset + tolerance else { return false }
             }
         }
         return true
