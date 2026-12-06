@@ -23,10 +23,13 @@ public struct PrintTone: Sendable, Equatable, Hashable {
     /// 2026-11-05-2: the first.
     /// 2026-11-23-1: the same curve; the table no longer solves where a channel of the print is already at the paper's white
     /// (`WhiteHold`).
-    public static let currentVersion = "2026-11-23-1"
+    /// 2026-12-05-1: the same curve and white hold; the table solves around the achromatic exposure offset of `settings`
+    /// rather than adding chromatic `labBalance` to a daylight gray, so burning and dodging an indoor-balanced frame stays
+    /// neutral instead of shifting warm highlights and shadows orange.
+    public static let currentVersion = "2026-12-05-1"
 
     /// Every version this build renders, oldest first.
-    public static let versions = ["2026-11-05-2", "2026-11-23-1"]
+    public static let versions = ["2026-11-05-2", "2026-11-23-1", "2026-12-05-1"]
 
     public static let identity = PrintTone()
 
@@ -110,12 +113,15 @@ public struct PrintTone: Sendable, Equatable, Hashable {
     /// Whether the offset keeps a gray's colour; a measurement turns it off to show what it costs.
     var holdsColour = true
 
-    public init(burn: Float = 0, dodge: Float = 0, referenceStops: Float = 0, version: String = PrintTone.currentVersion) {
+    public init(burn: Float = 0, dodge: Float = 0, referenceStops: Float = 0,
+                version: String = PrintTone.currentVersion) {
         self.burn = burn
         self.dodge = dodge
         self.referenceStops = referenceStops
         self.version = version
     }
+
+    public var usesNeutralOffset: Bool { version == "2026-12-05-1" }
 
     /// Whether the render reads the tone base and offsets the print. Identity takes the original render
     /// path, bit for bit.
@@ -127,7 +133,7 @@ public struct PrintTone: Sendable, Equatable, Hashable {
     public func shape() throws -> Shape {
         if let shapeOverride { return shapeOverride }
         switch version {
-        case "2026-11-05-2", "2026-11-23-1": return .v2026_11_05_2
+        case "2026-11-05-2", "2026-11-23-1", "2026-12-05-1": return .v2026_11_05_2
         default: throw PrintToneError.unsupportedVersion(version)
         }
     }
@@ -136,7 +142,7 @@ public struct PrintTone: Sendable, Equatable, Hashable {
     func whiteHold() throws -> WhiteHold? {
         switch version {
         case "2026-11-05-2": return nil
-        case "2026-11-23-1": return .v2026_11_23_1
+        case "2026-11-23-1", "2026-12-05-1": return .v2026_11_23_1
         default: throw PrintToneError.unsupportedVersion(version)
         }
     }
@@ -174,10 +180,21 @@ public struct PrintTone: Sendable, Equatable, Hashable {
     func solved(stock: Stock, settings: DevelopSettings) throws -> (values: [SIMD4<Float>], heldAtWhite: [Bool]) {
         guard burn.isFinite, dodge.isFinite, referenceStops.isFinite, burn >= 0, dodge >= 0 else { throw PrintToneError.invalidValues }
         let rated = settings.exposureStops(boxSpeed: stock.boxSpeed)
-        let offset = settings.printOffset(densityRange: stock.densityRange, exposurePerUnit: stock.exposurePerUnit)
         let units = DevelopSettings.printUnits(densityRange: stock.densityRange, exposurePerUnit: stock.exposurePerUnit)
         let encoding = stock.negative.encoding
         let luma = SIMD3<Float>(0.2627, 0.6780, 0.0593)
+        let offset: SIMD3<Float>
+        if usesNeutralOffset {
+            let paperStops = settings.labBalance + SIMD3<Float>(repeating: settings.printExposure)
+            let neutralStops = SIMD3<Float>(repeating: dot(paperStops, luma))
+            let chroma = paperStops - neutralStops
+            let spread = chroma.max() - chroma.min()
+            let t = min(max((spread - 0.20) / (0.60 - 0.20), 0), 1)
+            let keep = 1 - t * t * (3 - 2 * t)
+            offset = (neutralStops + chroma * keep) * units
+        } else {
+            offset = settings.printOffset(densityRange: stock.densityRange, exposurePerUnit: stock.exposurePerUnit)
+        }
         let burnColour = try shape().burnColour
         let whiteHold = try whiteHold()
         func printed(_ amounts: SIMD3<Float>) -> SIMD3<Float> {

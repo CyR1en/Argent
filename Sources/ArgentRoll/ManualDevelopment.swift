@@ -180,7 +180,7 @@ public struct ManualEdit: Sendable, Equatable, Codable {
 }
 
 public enum DevelopmentResolver {
-    public static let currentVersion = "2026-12-05-1"
+    public static let currentVersion = "2026-12-05-2"
 
     public enum Failure: Error, LocalizedError, Equatable {
         case unsupportedResolver(String)
@@ -223,6 +223,8 @@ public enum DevelopmentResolver {
                 // version instead of silently remapping an existing edit.
                 switch baseline.resolverVersion {
                 case currentVersion: settings = controls.settings(for: stock, digest: stockDigest, aim: baseline.aim)
+                case "2026-12-05-1":
+                    settings = controls.legacy2026_12_05_1Settings(for: stock, aim: baseline.aim, stockDigest: stockDigest)
                 case "2026-11-28-1":
                     settings = controls.legacySettings(for: stock, aim: baseline.aim, stockDigest: stockDigest,
                                                        neutralCorrection: NeutralAuto.legacy2026_11_28WhiteBalanceCorrection)

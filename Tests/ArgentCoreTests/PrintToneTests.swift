@@ -379,7 +379,7 @@ import Testing
         #expect(try JSONDecoder().decode(PrintTone.self, from: data) == tone)
         let negative = Data(#"{"burn":-1,"dodge":0,"referenceStops":0,"version":"2026-11-05-2"}"#.utf8)
         #expect(throws: (any Error).self) { try JSONDecoder().decode(PrintTone.self, from: negative) }
-        #expect(PrintTone.currentVersion == "2026-11-23-1" && PrintTone.versions == ["2026-11-05-2", "2026-11-23-1"])
+        #expect(PrintTone.currentVersion == "2026-12-05-1" && PrintTone.versions == ["2026-11-05-2", "2026-11-23-1", "2026-12-05-1"])
         let first = Data(#"{"burn":0.5,"dodge":0.25,"referenceStops":-0.3,"version":"2026-11-05-2"}"#.utf8)
         let recorded = try JSONDecoder().decode(PrintTone.self, from: first)
         #expect(recorded.version == "2026-11-05-2" && PrintTone.supports(version: recorded.version), "a recipe on the first version keeps it")
@@ -483,7 +483,7 @@ import Testing
                 let rated = settings.exposureStops(boxSpeed: stock.boxSpeed), encoding = stock.negative.encoding
                 let offset = settings.printOffset(densityRange: stock.densityRange, exposurePerUnit: stock.exposurePerUnit)
                 for strength in Self.tonesAcrossStrengths {
-                    let tone = PrintTone(burn: strength.burn, dodge: strength.dodge, referenceStops: strength.reference)
+                    let tone = PrintTone(burn: strength.burn, dodge: strength.dodge, referenceStops: strength.reference, version: "2026-11-23-1")
                     var firstTone = tone
                     firstTone.version = "2026-11-05-2"
                     let first = try firstTone.table(stock: stock, settings: settings)
@@ -531,6 +531,30 @@ import Testing
         }
         #expect(unmoved.contains(LightCompilerBaselineTests.toyStock().id), "the toy stock never reaches white")
         if !LightCompilerBaselineTests.bakedStocks.isEmpty { #expect(unmoved.count > 1, "some baked stock's table does not move: \(unmoved)") }
+    }
+
+    @Test func indoorCoolingLabBalanceDoesNotInjectWarmthIntoToneTable() throws {
+        guard let portraURL = LightCompilerBaselineTests.bakedStocks.first(where: { $0.lastPathComponent == "kodak-portra-400" }) else { return }
+        let stock = try Stock.load(from: portraURL)
+        let units = DevelopSettings.printUnits(densityRange: stock.densityRange, exposurePerUnit: stock.exposurePerUnit)
+        let indoor = DevelopSettings(labBalance: SIMD3(-0.4234, 0.1052, 0.9378))
+        let current = try PrintTone(burn: 0.8, dodge: 0.2, referenceStops: -0.5).table(stock: stock, settings: indoor)
+        let previous = try PrintTone(burn: 0.8, dodge: 0.2, referenceStops: -0.5, version: "2026-11-23-1").table(stock: stock, settings: indoor)
+        let indexAtHighlight = Int(((1.5 - PrintToneTableInfo.firstStops) / PrintToneTableInfo.stepStops).rounded())
+        let indexAtShadow = Int(((-2.5 - PrintToneTableInfo.firstStops) / PrintToneTableInfo.stepStops).rounded())
+        let curHi = SIMD3(current[indexAtHighlight].x, current[indexAtHighlight].y, current[indexAtHighlight].z) / units
+        let prevHi = SIMD3(previous[indexAtHighlight].x, previous[indexAtHighlight].y, previous[indexAtHighlight].z) / units
+        let curLo = SIMD3(current[indexAtShadow].x, current[indexAtShadow].y, current[indexAtShadow].z) / units
+        let prevLo = SIMD3(previous[indexAtShadow].x, previous[indexAtShadow].y, previous[indexAtShadow].z) / units
+        #expect(prevHi.x - prevHi.z > 0.3, "2026-11-23-1 injected strong orange shift on indoor highlights")
+        #expect(abs(curHi.x - curHi.z) < 0.12, "2026-12-05-1 keeps indoor burned highlights neutral: \(curHi)")
+        #expect(abs(curLo.x - curLo.z) < 0.08, "2026-12-05-1 keeps indoor dodged shadows neutral: \(curLo) vs \(prevLo)")
+
+        // Deep 2000 K indoor cooling (spread > 0.6 paper stops) tapers fully to the achromatic exposure axis.
+        let deepIndoor = DevelopSettings(labBalance: SIMD3(-0.63, 0.40, 1.61))
+        let deepCurrent = try PrintTone(burn: 0.9, dodge: 0.3, referenceStops: -0.6).table(stock: stock, settings: deepIndoor)
+        let deepHi = SIMD3(deepCurrent[indexAtHighlight].x, deepCurrent[indexAtHighlight].y, deepCurrent[indexAtHighlight].z) / units
+        #expect(abs(deepHi.x - deepHi.z) < 0.12, "2026-12-05-1 keeps deep candlelit burned highlights neutral: \(deepHi)")
     }
 
     private func render(_ gpu: GPU, _ renderer: FilmRenderer, _ frame: LinearFrame, _ settings: DevelopSettings, _ width: Int, _ height: Int) throws -> [UInt8] {

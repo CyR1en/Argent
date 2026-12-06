@@ -31,7 +31,8 @@ public enum NeutralAuto {
     public static let warmMoodKnee: Float = 0.45
     public static let warmMoodThreshold: Float = 0.75
     public static let indoorWarmShare: Float = 0.85
-    public static let indoorWarmLimit: Float = 2.1
+    public static let indoorWarmLimit: Float = 3.5
+    static let legacy2026_12_05_1IndoorWarmLimit: Float = 2.1
 
     /// Subtle auto polish applied to Neutral in Auto mode, kept apart from manual edits so user
     /// Presence adjustments stack cleanly on top of Auto without losing the polish.
@@ -49,8 +50,10 @@ public enum NeutralAuto {
     /// The share of `cast` Neutral's Auto white balance takes out: ignores minor foliage/daylight
     /// variance inside its deadbands, cleans genuine fluorescent and cold casts gently without
     /// warming blue skies, trims mild indoor warmth, and preserves golden-hour / sunset warmth.
-    public static func whiteBalanceCorrection(for cast: SIMD3<Float>, indoor: Float = 0) -> SIMD3<Float> {
+    public static func whiteBalanceCorrection(for cast: SIMD3<Float>, indoor: Float = 0,
+                                              indoorWarmLimit: Float = NeutralAuto.indoorWarmLimit) -> SIMD3<Float> {
         let (redBlue, greenMagenta) = AutoBalance.axes(cast)
+        guard redBlue.isFinite, greenMagenta.isFinite else { return .zero }
         let locus = GrayGamut.locusGreenMagenta(redBlue: redBlue)
         let locusShare: Float = locus > 0 ? min(max(greenMagenta, 0), locus)
             : locus < 0 ? max(min(greenMagenta, 0), locus) : 0
