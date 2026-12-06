@@ -244,13 +244,21 @@ final class CropCanvasView: NSView {
             let currentAspect = Double(crop.width) * Double(drag.canvasWidth) / (Double(crop.height) * Double(drag.canvasHeight))
             let aspect = drag.settings.aspectLock.ratio(canvasWidth: drag.canvasWidth, canvasHeight: drag.canvasHeight)
                 ?? (modifiers.contains(.shift) ? currentAspect : nil)
+            let constrainContains: ((GeometrySettings.CropRect) -> Bool)? = drag.settings.constrainToImage
+                ? drag.resolved.map { resolved in { resolved.containsCrop($0) } }
+                : nil
             let resized = CropInteraction.resizedCrop(from: crop, handle: handle, deltaNormalized: delta,
                                                       aspectRatio: aspect, symmetric: modifiers.contains(.option),
                                                       canvasWidth: drag.canvasWidth, canvasHeight: drag.canvasHeight,
-                                                      constrainPolygon: drag.constraint)
+                                                      constrainPolygon: drag.constraint,
+                                                      constrainContains: constrainContains)
             model?.moveGeometry(drag.settings.settingCrop(resized), for: drag.frame)
         case .pan:
-            let panned = CropInteraction.pannedCrop(from: crop, deltaNormalized: delta, constrainPolygon: drag.constraint)
+            let constrainContains: ((GeometrySettings.CropRect) -> Bool)? = drag.settings.constrainToImage
+                ? drag.resolved.map { resolved in { resolved.containsCrop($0) } }
+                : nil
+            let panned = CropInteraction.pannedCrop(from: crop, deltaNormalized: delta, constrainPolygon: drag.constraint,
+                                                    constrainContains: constrainContains)
             model?.moveGeometry(drag.settings.settingCrop(panned), for: drag.frame)
         case .rotate:
             let center = drag.geometry.point(forNormalized: CGPoint(x: CGFloat(crop.midX), y: CGFloat(crop.midY)))

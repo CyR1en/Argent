@@ -136,7 +136,8 @@ enum CropInteraction {
 
     static func resizedCrop(from startCrop: GeometrySettings.CropRect, handle: CropHandle, deltaNormalized: CGSize,
                             aspectRatio: Double?, symmetric: Bool, canvasWidth: Int, canvasHeight: Int,
-                            constrainPolygon: [SIMD2<Double>]? = nil) -> GeometrySettings.CropRect {
+                            constrainPolygon: [SIMD2<Double>]? = nil,
+                            constrainContains: ((GeometrySettings.CropRect) -> Bool)? = nil) -> GeometrySettings.CropRect {
         let (horizontal, vertical): (Double, Double)
         switch handle {
         case .topLeft: (horizontal, vertical) = (-1, -1)
@@ -180,12 +181,14 @@ enum CropInteraction {
         let nextX = symmetric || horizontal == 0 ? midX - width / 2 : horizontal > 0 ? x : x + startWidth - width
         let nextY = symmetric || vertical == 0 ? midY - height / 2 : vertical > 0 ? y : y + startHeight - height
         guard let candidate = makeCrop(x: nextX, y: nextY, width: width, height: height) else { return startCrop }
-        guard let polygon = constrainPolygon, polygon.count >= 3, isRect(startCrop, insidePolygon: polygon) else { return candidate }
-        return contact(from: startCrop, to: candidate, inside: polygon)
+        guard let isAllowed = constraintCheck(constrainContains: constrainContains, constrainPolygon: constrainPolygon),
+              isAllowed(startCrop) else { return candidate }
+        return contact(from: startCrop, to: candidate, isAllowed: isAllowed)
     }
 
     static func pannedCrop(from startCrop: GeometrySettings.CropRect, deltaNormalized: CGSize,
-                           constrainPolygon: [SIMD2<Double>]? = nil) -> GeometrySettings.CropRect {
+                           constrainPolygon: [SIMD2<Double>]? = nil,
+                           constrainContains: ((GeometrySettings.CropRect) -> Bool)? = nil) -> GeometrySettings.CropRect {
         let width = Double(startCrop.width), height = Double(startCrop.height)
         func translated(_ origin: Float, by delta: CGFloat, extent: Float) -> Double {
             let position = Float(min(max(Double(origin) + Double(delta), 0), 1 - Double(extent)))
@@ -194,13 +197,13 @@ enum CropInteraction {
         let x = translated(startCrop.x, by: deltaNormalized.width, extent: startCrop.width)
         let y = translated(startCrop.y, by: deltaNormalized.height, extent: startCrop.height)
         guard let candidate = makeCrop(x: x, y: y, width: width, height: height) else { return startCrop }
-        guard let polygon = constrainPolygon, polygon.count >= 3, !isRect(candidate, insidePolygon: polygon),
-              isRect(startCrop, insidePolygon: polygon) else { return candidate }
-        let edge = contact(from: startCrop, to: candidate, inside: polygon)
+        guard let isAllowed = constraintCheck(constrainContains: constrainContains, constrainPolygon: constrainPolygon),
+              !isAllowed(candidate), isAllowed(startCrop) else { return candidate }
+        let edge = contact(from: startCrop, to: candidate, isAllowed: isAllowed)
         let alongX = makeCrop(x: x, y: Double(edge.y), width: width, height: height) ?? edge
         let alongY = makeCrop(x: Double(edge.x), y: y, width: width, height: height) ?? edge
-        let slidX = contact(from: edge, to: alongX, inside: polygon)
-        let slidY = contact(from: edge, to: alongY, inside: polygon)
+        let slidX = contact(from: edge, to: alongX, isAllowed: isAllowed)
+        let slidY = contact(from: edge, to: alongY, isAllowed: isAllowed)
         return abs(slidX.x - edge.x) >= abs(slidY.y - edge.y) ? slidX : slidY
     }
 
@@ -270,9 +273,16 @@ enum CropInteraction {
         try? GeometrySettings.CropRect(x: Float(x), y: Float(y), width: Float(width), height: Float(height))
     }
 
+    private static func constraintCheck(constrainContains: ((GeometrySettings.CropRect) -> Bool)?,
+                                        constrainPolygon: [SIMD2<Double>]?) -> ((GeometrySettings.CropRect) -> Bool)? {
+        if let constrainContains { return constrainContains }
+        guard let polygon = constrainPolygon, polygon.count >= 3 else { return nil }
+        return { isRect($0, insidePolygon: polygon) }
+    }
+
     private static func contact(from start: GeometrySettings.CropRect, to end: GeometrySettings.CropRect,
-                                inside polygon: [SIMD2<Double>]) -> GeometrySettings.CropRect {
-        if isRect(end, insidePolygon: polygon) { return end }
+                                isAllowed: (GeometrySettings.CropRect) -> Bool) -> GeometrySettings.CropRect {
+        if isAllowed(end) { return end }
         var low = 0.0, high = 1.0
         var best = start
         for _ in 0..<32 {
@@ -280,7 +290,7 @@ enum CropInteraction {
             func mix(_ a: Float, _ b: Float) -> Double { Double(a) + (Double(b) - Double(a)) * t }
             if let candidate = makeCrop(x: mix(start.x, end.x), y: mix(start.y, end.y),
                                         width: mix(start.width, end.width), height: mix(start.height, end.height)),
-               isRect(candidate, insidePolygon: polygon) {
+               isAllowed(candidate) {
                 best = candidate
                 low = t
             } else {

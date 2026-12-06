@@ -300,14 +300,19 @@ import Testing
         #expect(shifted.containsCrop(inside))
         #expect(!shifted.containsCrop(overLeftEdge))
 
-        // A resampled crop sitting flush on the geometric warped boundary (without the sampling margin) is rejected,
-        // while the solver's constrained crop is accepted.
+        // A resampled crop sitting flush on the geometric warped boundary (where supersampled taps lose coverage)
+        // is rejected, while the solver's constrained crop and a fully covered full-height horizontal shift are accepted.
         let scaled = try G(orientation: .init(flipHorizontal: true), perspective: .init(scale: 62.5, offsetX: 25))
         let resolvedScaled = try ResolvedGeometry(scaled, sourceWidth: 6000, sourceHeight: 4000, applyCrop: false)
         let flushAtEdge = try G.CropRect(x: 0.3125, y: 0.375, width: 0.1875, height: 0.25)
         #expect(!resolvedScaled.containsCrop(flushAtEdge))
         let constrained = scaled.settingCrop(flushAtEdge).constrained(sourceWidth: 6000, sourceHeight: 4000)
         #expect(resolvedScaled.containsCrop(constrained.crop))
+
+        let horizontalShift = try G(perspective: .init(offsetX: 25))
+        let resolvedShift = try ResolvedGeometry(horizontalShift, sourceWidth: 6000, sourceHeight: 4000, applyCrop: false)
+        let fullHeight = try G.CropRect(x: 0.2, y: 0, width: 0.6, height: 1)
+        #expect(resolvedShift.containsCrop(fullHeight))
     }
 
     // MARK: In the edit

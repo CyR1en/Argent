@@ -132,40 +132,57 @@ public struct ResolvedGeometry: Sendable, Equatable {
         return MaskPoint(x: Float(r.x / r.z / wo + 0.5), y: Float(r.y / r.z / ho + 0.5))
     }
 
-    /// Whether all four corners of a crop on the uncropped canvas lie inside the warped source image,
-    /// including the sampling margin `GeometrySolver.constrainedCrop` enforces for resampled warps.
+    /// Whether every output texel sampled by `GeometryStage` for `crop` stays inside the source image with full coverage
+    /// (exact texel bounds for exact pixel maps; `[0.5, W - 0.5] × [0.5, H - 0.5]` at every corner pixel center or 2 × 2
+    /// supersample tap for resampled warps).
     public func containsCrop(_ crop: GeometrySettings.CropRect) -> Bool {
         let W = Double(sourceWidth), H = Double(sourceHeight), L = longSide
         let Wo = Double(canvasWidth), Ho = Double(canvasHeight)
-        let sourceInset = isExactPixelMap ? 0 : min(GeometrySolver.sourceConstraintInset, W / 4, H / 4)
-        let canvasInset = isExactPixelMap ? 0 : GeometrySolver.canvasConstraintInset
-        let polygon = [SIMD2(sourceInset, sourceInset), SIMD2(W - sourceInset, sourceInset),
-                       SIMD2(W - sourceInset, H - sourceInset), SIMD2(sourceInset, H - sourceInset)].map { p -> SIMD2<Double> in
-            let q = transform * SIMD3((p.x - W / 2) / L, (p.y - H / 2) / L, 1)
-            return SIMD2(q.x / q.z * L + Wo / 2, q.y / q.z * L + Ho / 2)
-        }
-        guard polygon.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else { return false }
-        let edges = zip(polygon, polygon.dropFirst() + [polygon[0]])
-        let area = edges.reduce(0.0) { sum, edge in
-            let (a, b) = edge
-            return sum + a.x * b.y - a.y * b.x
-        }
-        guard area.isFinite, abs(area) > 1e-9 else { return false }
-        let tolerance = 1e-3
-        let wo = Wo / L, ho = Ho / L
-        let x0 = Double(crop.x), y0 = Double(crop.y)
-        let x1 = x0 + Double(crop.width), y1 = y0 + Double(crop.height)
-        for corner in [SIMD2(x0, y0), SIMD2(x1, y0), SIMD2(x1, y1), SIMD2(x0, y1)] {
-            let p = inverseTransform * SIMD3((corner.x - 0.5) * wo, (corner.y - 0.5) * ho, 1)
+        let minW = min(16, canvasWidth), minH = min(16, canvasHeight)
+        let outW = min(canvasWidth, max(minW, Int((Wo * Double(crop.width)).rounded())))
+        let outH = min(canvasHeight, max(minH, Int((Ho * Double(crop.height)).rounded())))
+        let ox = min(max(Int((Wo * Double(crop.x)).rounded()), 0), max(0, canvasWidth - outW))
+        let oy = min(max(Int((Ho * Double(crop.y)).rounded()), 0), max(0, canvasHeight - outH))
+
+        let margin = isExactPixelMap ? 0.0 : 0.5
+        let tolerance = 1e-4
+        let minX = margin - tolerance, maxX = W - margin + tolerance
+        let minY = margin - tolerance, maxY = H - margin + tolerance
+        let supersampleThreshold = Double(GeometryStage.supersampleThreshold) - 1e-3
+
+        func mapsInside(_ cx: Double, _ cy: Double) -> Bool {
+            let p = inverseTransform * SIMD3((cx - Wo / 2) / L, (cy - Ho / 2) / L, 1)
             guard p.z > GeometrySolver.minimumDepth, p.allFinite else { return false }
-            let pixel = SIMD2(corner.x * Wo, corner.y * Ho)
-            for (a, b) in edges {
-                let e = b - a
-                let length = simd.length(e)
-                guard length > 1e-12 else { continue }
-                let outward = area > 0 ? SIMD2(e.y, -e.x) : SIMD2(-e.y, e.x)
-                let signedOutwardDistance = simd.dot(outward, pixel - a) / length
-                guard signedOutwardDistance <= -canvasInset + tolerance else { return false }
+            let sx = p.x / p.z * L + W / 2
+            let sy = p.y / p.z * L + H / 2
+            return sx >= minX && sx <= maxX && sy >= minY && sy <= maxY
+        }
+
+        let corners = [
+            (Double(ox) + 0.5, Double(oy) + 0.5),
+            (Double(ox + outW) - 0.5, Double(oy) + 0.5),
+            (Double(ox + outW) - 0.5, Double(oy + outH) - 0.5),
+            (Double(ox) + 0.5, Double(oy + outH) - 0.5),
+        ]
+        for (cx, cy) in corners {
+            let p = inverseTransform * SIMD3((cx - Wo / 2) / L, (cy - Ho / 2) / L, 1)
+            guard p.z > GeometrySolver.minimumDepth, p.allFinite else { return false }
+            if isExactPixelMap {
+                guard mapsInside(cx, cy) else { return false }
+                continue
+            }
+            let u = p.x / p.z, v = p.y / p.z
+            let dx = SIMD2(inverseTransform[0].x - u * inverseTransform[0].z,
+                           inverseTransform[0].y - v * inverseTransform[0].z) / p.z
+            let dy = SIMD2(inverseTransform[1].x - u * inverseTransform[1].z,
+                           inverseTransform[1].y - v * inverseTransform[1].z) / p.z
+            let largest = 0.5 * (hypot(dx.x + dy.y, dx.y - dy.x) + hypot(dx.x - dy.y, dx.y + dy.x))
+            if largest > supersampleThreshold {
+                for (oxSub, oySub) in [(-0.25, -0.25), (0.25, -0.25), (-0.25, 0.25), (0.25, 0.25)] {
+                    guard mapsInside(cx + oxSub, cy + oySub) else { return false }
+                }
+            } else {
+                guard mapsInside(cx, cy) else { return false }
             }
         }
         return true

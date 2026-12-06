@@ -291,6 +291,59 @@ struct AgentGeometryTests {
         #expect(resolved.containsCrop(updated.crop))
     }
 
+    @Test func fullHeightHorizontalShiftAndCanvasEdgeDragRoundTripThroughAgent() async throws {
+        let fixture = try await openRollWithRawLayout()
+        defer { fixture.remove() }
+        let frame = fixture.frames[0]
+        try await fixture.openInspector(on: frame)
+
+        // Kody R4: a pure horizontal shift at 100% scale keeps full vertical coverage across y = 0...1.
+        let shifted = try await run(.adjustFrames, [
+            "reference": fixture.reference(frame).value,
+            "geometry": .object([
+                "perspective": .object(["offset_x": .number(25)]),
+                "crop": crop(x: 0.2, y: 0, width: 0.6, height: 1),
+                "constrain_to_image": .bool(true),
+            ]),
+        ], in: fixture)
+        try #require(shifted.code == nil)
+        #expect(fixture.model.manualAdjustments(for: frame).geometry.crop == (try GeometrySettings.CropRect(x: 0.2, y: 0, width: 0.6, height: 1)))
+
+        // Devin R4: dragging a constrained crop to the warped edge in CropCanvas and reapplying get_frame's crop unchanged succeeds.
+        let scaled = try GeometrySettings(
+            crop: .init(x: 0.4, y: 0.4, width: 0.2, height: 0.2),
+            perspective: .init(scale: 50), constrainToImage: true
+        )
+        let resolved = try ResolvedGeometry(scaled, sourceWidth: 6000, sourceHeight: 4000, applyCrop: false)
+        let draggedCrop = CropInteraction.pannedCrop(from: scaled.crop, deltaNormalized: CGSize(width: -0.5, height: 0),
+                                                     constrainContains: { resolved.containsCrop($0) })
+        #expect(resolved.containsCrop(draggedCrop))
+        fixture.model.setGeometry(scaled.settingCrop(draggedCrop), for: frame, actionName: "Move Crop")
+        try await fixture.model.flushManualSaves()
+
+        let read = try await readFrame(frame, in: fixture)
+        let readGeometry = try agentTestObject(read["geometry"])
+        let readCrop = try #require(readGeometry["crop"])
+        let reapplied = try await run(.adjustFrames, [
+            "reference": fixture.reference(frame).value,
+            "geometry": .object(["crop": readCrop]),
+        ], in: fixture)
+        try #require(reapplied.code == nil)
+        #expect(reapplied.fields["outcome"] == .string("unchanged"))
+        #expect(fixture.model.manualAdjustments(for: frame).geometry.crop == draggedCrop)
+
+        // Also test applying the same edge-dragged crop from a different crop position.
+        fixture.model.setGeometry(scaled, for: frame, actionName: "Center Crop")
+        try await fixture.model.flushManualSaves()
+        let applied = try await run(.adjustFrames, [
+            "reference": fixture.reference(frame).value,
+            "geometry": .object(["crop": readCrop]),
+        ], in: fixture)
+        try #require(applied.code == nil)
+        #expect(applied.fields["outcome"] == .string("applied"))
+        #expect(fixture.model.manualAdjustments(for: frame).geometry.crop == draggedCrop)
+    }
+
     @Test(arguments: ["guided_lines", "quad"])
     func batchWarpSerializesAndClearsOnBothFrames(field: String) async throws {
         let fixture = try await BatchEditFixture.open()
