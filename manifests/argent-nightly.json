@@ -1,15 +1,15 @@
 {
-  "build_number": "5090",
+  "build_number": "5180",
   "channel": "nightly",
-  "commit": "5a94f7b",
-  "ed_signature": "q1ztmlXjxSnVTDVK+U4XHyEj51YfRPWxrJ37KYsIr3EaB8ENbL0MmOj6ZqLx/r3RQ5VLms9Gs3OYmLBWvXaGBw==",
+  "commit": "76b6173",
+  "ed_signature": "U3db1OVIZkodGXC7kIcjk/6JlTkef6w9SE8apt3eYwDOC71c9PGXy21x3nKgqm+CQkTeSe+I5tf3NXXbIFy0AQ==",
   "kind": "nightly",
-  "length": 90481976,
+  "length": 91047736,
   "min_system_version": "27.0",
-  "pub_date": "Sun, 06 Dec 2026 01:54:17 +0000",
+  "pub_date": "Sun, 06 Dec 2026 16:17:44 +0000",
   "release_notes_url": "https://github.com/CyR1en/Argent/releases/tag/nightly",
-  "short_version": "0.2.0 nightly (5a94f7b)",
-  "title": "Nightly 2026-12-06 (5a94f7b)",
+  "short_version": "0.2.0 nightly (76b6173)",
+  "title": "Nightly 2026-12-06 (76b6173)",
   "url": "https://github.com/CyR1en/Argent/releases/download/nightly/Argent-nightly.dmg",
   "version": "0.2.0"
 }
