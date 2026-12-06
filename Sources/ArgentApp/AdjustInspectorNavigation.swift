@@ -58,7 +58,7 @@ extension RollModel {
     }
 }
 
-/// One item per changed slider or distortion switch, shaped curve channel, mask and saved removal.
+/// The visible edits in each inspector section.
 struct InspectorEdits {
     let light: [ManualAdjustments.Slider]
     let curves: [ToneCurves.Channel]
@@ -66,6 +66,8 @@ struct InspectorEdits {
     let distortionChanged: Bool
     let masks: [Mask]
     let removals: [Removal]
+    let geometry: GeometrySettings
+    let geometryControls: [GeometrySettings.Control]
 
     init(_ values: ManualAdjustments) {
         light = ManualAdjustments.Control.allCases.map(ManualAdjustments.Slider.light)
@@ -79,6 +81,8 @@ struct InspectorEdits {
         distortionChanged = values.lens.distortion.isOn != LensSettings.default.distortion.isOn
         masks = values.masks.masks
         removals = values.removals
+        geometry = values.geometry
+        geometryControls = GeometrySettings.Control.allCases.filter { values.geometry.value(for: $0) != $0.defaultValue }
     }
 
     var count: Int { AdjustInspectorTab.allCases.reduce(0) { $0 + count(in: $1) } }
@@ -90,6 +94,9 @@ struct InspectorEdits {
         case .masks: masks.count
         case .lens: lens.count + (distortionChanged ? 1 : 0)
         case .remove: removals.count
+        case .crop:
+            (!geometry.crop.isFull ? 1 : 0) + (geometry.orientation != .identity ? 1 : 0)
+                + geometryControls.count + (geometry.warpMode != .sliders ? 1 : 0)
         }
     }
 
@@ -102,6 +109,7 @@ struct InspectorEdits {
         case .remove: return count == 0 ? "No removals" : RemoveCopy.count(count)
         case .light: return count == 0 ? "At starting point" : Self.editCount(count)
         case .curve: return count == 0 ? "Linear" : count == 1 ? "\(curves[0].title) shaped" : "\(count) channels"
+        case .crop: return count == 0 ? "Original" : Self.editCount(count)
         case .lens:
             if count > 0 { return Self.editCount(count) }
             return hasLensProfile.map { $0 ? "From file" : "No profile" } ?? ""

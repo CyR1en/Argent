@@ -146,7 +146,7 @@ struct AgentPasteResetTests {
         #expect(fixture.model.frameControls(target).stock == nil)
     }
 
-    @Test func pasteOnlyAllSevenPartsKeepsTheMatchingPin() async throws {
+    @Test func pasteOnlyAllEightPartsKeepsTheMatchingPin() async throws {
         let fixture = try await BatchEditFixture.openForPasteReset()
         defer { fixture.remove() }
         let source = fixture.frames[0], target = fixture.frames[1], whole = fixture.frames[2]
@@ -158,6 +158,7 @@ struct AgentPasteResetTests {
             "light": .object(["exposure": .number(0.75)]), "presence": .object(["clarity": .integer(15)]),
             "curves": .object(["tone": .object(["regions": .object(["darks": .integer(12)])])]),
             "lens": .object(["vignetting": .object(["amount": .integer(10)])]),
+            "geometry": .object(["straighten": .number(2.5)]),
             "look": .object(["rated_at": .integer(1), "halation": .integer(Int64(halation))]),
         ])
         var edit = try #require(fixture.model.manualEdits[source.url])
@@ -169,14 +170,16 @@ struct AgentPasteResetTests {
         let pin = try #require(fixture.model.manualEdits[target.url]?.baseline)
         let sourceArgument = try self.source(source, in: fixture)
         let only = try await fixture.paste(sourceArgument, to: [target], only: [
-            "light", "presence", "curves", "masks", "lens", "frame_controls", "film",
+            "light", "presence", "curves", "masks", "lens", "frame_controls", "film", "geometry",
         ])
         #expect(try fixture.pasteResetOutcomes(only, "paste_adjustments").first?["outcome"] == .string("applied"))
         #expect(fixture.model.manualEdits[target.url]?.baseline == pin)
         #expect(fixture.model.frameControls(target).ratedAt == .oneStopOver)
+        #expect(fixture.model.manualAdjustments(for: target).geometry.straighten == 2.5)
         let all = try await fixture.paste(sourceArgument, to: [whole])
         #expect(try fixture.pasteResetOutcomes(all, "paste_adjustments").first?["outcome"] == .string("applied"))
         #expect(fixture.model.manualEdits[whole.url]?.baseline.controls.ratedAt == .oneStopOver)
+        #expect(fixture.model.manualAdjustments(for: whole).geometry.straighten == 2.5)
     }
 
     @Test func maskOnlyPasteNamesTheDestinationCompilerUpdate() async throws {

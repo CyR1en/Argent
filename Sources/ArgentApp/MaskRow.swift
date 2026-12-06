@@ -309,7 +309,8 @@ struct MaskRow: View, Equatable {
     /// is being found.
     @ViewBuilder private var thumbnail: some View {
         let busy = status?.isBusy == true
-        let picture = busy ? nil : model.maskEditor.overlay.thumbnail(of: mask.components, portrait: frame.info.isPortrait)
+        let picture = busy ? nil : model.maskEditor.overlay.thumbnail(of: mask.components, portrait: frame.info.isPortrait,
+                                                                       geometry: model.geometrySettings(for: frame))
         ZStack {
             RoundedRectangle(cornerRadius: Graphite.Metric.thumbnailRadius, style: .continuous).fill(Graphite.well)
             if busy {

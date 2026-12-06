@@ -14,6 +14,8 @@ struct PreviewRequest: Equatable {
     var space: OutputSpace? = nil
     var lens: LensSettings = .default
     var developTrimGeneration = 0
+    var geometry: GeometrySettings = .identity
+    var cropped = true
 }
 
 struct FrameSourceRequest: Hashable {
@@ -40,6 +42,7 @@ struct FilmRequest: Equatable {
     /// The frame view's decode at this size has been refined (`FilmPreviews.refineFrame`).
     var refined = false
     var developTrimGeneration = 0
+    var cropped = true
 }
 
 extension RollModel {
@@ -93,6 +96,8 @@ struct FrameCell: View {
     }
 
     var body: some View {
+        let cellGeometry = model.manualAdjustments(for: frame).geometry
+        let aspect = FrameAspect.ratio(for: frame, geometry: cellGeometry)
         let isCurrent = picturesAreCurrent
         let showsPreview = isCurrent && preview != nil, showsFilm = isCurrent && film != nil, showsFailure = isCurrent && previewFailed
         // One structure whatever is up, the pictures hidden rather than left out: a recycled cell takes
@@ -103,7 +108,7 @@ struct FrameCell: View {
                 .fill(showsBed ? Graphite.well : Color.clear)
             RoundedRectangle(cornerRadius: Graphite.Metric.thumbnailRadius, style: .continuous)
                 .fill(showsFailure ? Graphite.well : Graphite.placeholder)
-                .aspectRatio(frame.info.isPortrait ? 2.0 / 3.0 : 3.0 / 2.0, contentMode: .fit)
+                .aspectRatio(aspect, contentMode: .fit)
                 .overlay {
                     if showsFailure, !showsFilm { NoPreview(width: width) }
                 }
@@ -182,7 +187,9 @@ struct FrameCell: View {
                 rendered = image
             } else {
                 let frameViewSide = followsFrameView
-                    ? model.frameLayout.map { FilmPreviews.frameDecodeSide(forPixels: $0.pixels(frame)) } : nil
+                    ? model.frameLayout.map {
+                        FilmPreviews.frameDecodeSide(forPixels: $0.pixels(frame, geometry: cellGeometry), frame: frame, geometry: cellGeometry)
+                    } : nil
                 rendered = await films.film(frame, stock: request.stock, settings: request.settings, space: request.space,
                                             maxPixelSize: request.pixelSize, priority: priority, frameViewSide: frameViewSide)
             }

@@ -62,6 +62,8 @@ public struct DevelopSettings: Sendable, Equatable, Hashable {
     }
 
     public var lens: LensSettings { manual.adjustments.lens }
+    /// Crop, rotate and warp, applied after the film model (`GeometryStage`).
+    public var geometry: GeometrySettings { manual.adjustments.geometry }
 
     package var usesCommonPrintGamut: Bool {
         guard let detail = commonPrintDetail else { return false }
@@ -76,7 +78,8 @@ public struct DevelopSettings: Sendable, Equatable, Hashable {
 
     /// Scene midtone reference in stops for scene Presence (Clarity/Texture) tone weights.
     public var presenceReferenceStops: Float {
-        manual.adjustments.isIdentity ? autoPresence.referenceStops : manual.referenceStops
+        // Geometry acts after the film model, so a frame that is only cropped keeps Auto's reference.
+        manual.adjustments.settingGeometry(.identity).isIdentity ? autoPresence.referenceStops : manual.referenceStops
     }
 
     /// Stops of extra exposure the negative receives. Rated at 200 on a 400 stock is one

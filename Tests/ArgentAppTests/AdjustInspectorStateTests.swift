@@ -6,8 +6,7 @@ import SwiftUI
 import Testing
 @testable import ArgentApp
 
-/// The Adjust inspector's model-derived words: its save line, what it waits for, and the names of
-/// its comparison and reset on its three tabs; and where its tab is kept.
+/// The Adjust inspector's save line, preparation status, comparison, resets, and stored tab.
 @MainActor @Suite(.serialized) struct AdjustInspectorStateTests {
     private func header(_ url: URL) throws {
         func u16(_ n: Int) -> [UInt8] { [UInt8(n & 255), UInt8(n >> 8 & 255)] }
@@ -105,6 +104,7 @@ import Testing
         #expect(titles(.masks) == ["Reset Masks", "—", "Reset to Current Auto"])
         #expect(titles(.lens) == ["Reset Lens", "—", "Reset to Current Auto"])
         #expect(titles(.remove) == ["Reset Removals", "—", "Reset to Current Auto"])
+        #expect(titles(.crop) == ["Reset Crop & Transform", "—", "Reset to Current Auto"])
         // With nothing of the frame's own, nothing to reset.
         #expect(InspectorMenus.resetMenu(of: .light, frame: frame, model: model).filter { !$0.isDivider }.allSatisfy { !$0.isEnabled })
         // From an Original the last row returns there, by the Frame menu's name for it.
@@ -352,6 +352,8 @@ import Testing
         values = try ManualAdjustments().settingMasks(try MaskSet(masks: [Self.mask()]))
         model.manualEdits[frame.url]?.adjustments = values
         #expect(AdjustInspectorTab.allCases.filter { model.inspectorEdits(for: frame).count(in: $0) > 0 } == [.masks])
+        model.manualEdits[frame.url]?.adjustments = ManualAdjustments.identity.settingGeometry(try GeometrySettings(straighten: 5))
+        #expect(AdjustInspectorTab.allCases.filter { model.inspectorEdits(for: frame).count(in: $0) > 0 } == [.crop])
     }
 
     @Test func sectionNavigationRestoresAllToolsAndMenuCommandsOpenTheirSection() async throws {
@@ -724,8 +726,8 @@ import Testing
 
     private func defaults() -> UserDefaults { ScratchDefaults() }
 
-    @Test func thereAreFiveTabsInTheirOrder() {
-        #expect(AdjustInspectorTab.allCases == [.light, .curve, .masks, .lens, .remove])
+    @Test func thereAreSixTabsInTheirOrder() {
+        #expect(AdjustInspectorTab.allCases == [.light, .curve, .masks, .lens, .remove, .crop])
     }
 
     @Test func theOldBoolIsReadOnceAndMoved() throws {

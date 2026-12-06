@@ -94,6 +94,9 @@ public struct ManualAdjustments: Sendable, Equatable, Hashable, Codable {
     /// `Control` cases, because a mask's adjustments are a `ManualAdjustments` and masks take no Presence.
     public private(set) var presence: Presence
     public private(set) var lens: LensSettings
+    /// Crop, rotate and warp (`GeometrySettings`), applied after the film model (`GeometryStage`). An edit like any other, so a
+    /// frame that is only cropped keeps its pin; a frame without it is written as before it existed.
+    public private(set) var geometry: GeometrySettings
 
     public enum Control: String, CaseIterable, Sendable {
         case exposure, contrast, highlights, shadows, whites, blacks
@@ -121,7 +124,7 @@ public struct ManualAdjustments: Sendable, Equatable, Hashable, Codable {
     public init(exposureEV: Float = 0, contrast: Float = 0, highlights: Float = 0,
                 shadows: Float = 0, whites: Float = 0, blacks: Float = 0, balance: PrintBalance = .neutral,
                 curves: ToneCurves = .identity, masks: MaskSet = .empty, presence: Presence = .identity,
-                lens: LensSettings = .default) throws {
+                lens: LensSettings = .default, geometry: GeometrySettings = .identity) throws {
         self.exposureEV = try Self.validated(exposureEV, for: .exposure)
         self.contrast = try Self.validated(contrast, for: .contrast)
         self.highlights = try Self.validated(highlights, for: .highlights)
@@ -139,6 +142,7 @@ public struct ManualAdjustments: Sendable, Equatable, Hashable, Codable {
         self.masks = masks
         self.presence = presence
         self.lens = lens
+        self.geometry = geometry
     }
 
     public func settingBalance(_ balance: PrintBalance) -> Self {
@@ -174,6 +178,12 @@ public struct ManualAdjustments: Sendable, Equatable, Hashable, Codable {
         return result
     }
 
+    public func settingGeometry(_ geometry: GeometrySettings) -> Self {
+        var result = self
+        result.geometry = geometry
+        return result
+    }
+
     /// The objects taken out of the frame (`LensSettings.removals`).
     public var removals: [Removal] { lens.removals }
 
@@ -189,6 +199,12 @@ public struct ManualAdjustments: Sendable, Equatable, Hashable, Codable {
         var result = self
         result.lens = lens.carryingRemovals([])
         return result
+    }
+
+    /// These values without dormant lens hue handles or the geometry's intent that no pixel depends on: what render identities
+    /// compare.
+    var ignoringInactiveState: Self {
+        settingLens(lens.ignoringInactiveHue).settingGeometry(geometry.ignoringInactiveState)
     }
 
     /// These values with masks converted for the new picture (`MaskSet.forAnotherPicture`). Removals stay with the
@@ -230,7 +246,7 @@ public struct ManualAdjustments: Sendable, Equatable, Hashable, Codable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case exposureEV, contrast, highlights, shadows, whites, blacks, balance, curves, masks, presence, lens
+        case exposureEV, contrast, highlights, shadows, whites, blacks, balance, curves, masks, presence, lens, geometry
     }
 
     public init(from decoder: any Decoder) throws {
@@ -245,7 +261,8 @@ public struct ManualAdjustments: Sendable, Equatable, Hashable, Codable {
                       curves: values.decodeIfPresent(ToneCurves.self, forKey: .curves) ?? .identity,
                       masks: values.decodeIfPresent(MaskSet.self, forKey: .masks) ?? .empty,
                       presence: values.decodeIfPresent(Presence.self, forKey: .presence) ?? .identity,
-                      lens: values.decodeIfPresent(LensSettings.self, forKey: .lens) ?? .default)
+                      lens: values.decodeIfPresent(LensSettings.self, forKey: .lens) ?? .default,
+                      geometry: values.decodeIfPresent(GeometrySettings.self, forKey: .geometry) ?? .identity)
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -260,6 +277,9 @@ public struct ManualAdjustments: Sendable, Equatable, Hashable, Codable {
         // A frame without Presence is written as before it existed (recipe version 6 and below).
         if !presence.isIdentity { try c.encode(presence, forKey: .presence) }
         if !lens.isDefault { try c.encode(lens, forKey: .lens) }
+        // A frame without geometry is written as before it existed. A kept aspect lock alone is intent, written as a lens's
+        // dormant hue handles are.
+        if geometry != .identity { try c.encode(geometry, forKey: .geometry) }
     }
 }
 
@@ -274,6 +294,7 @@ extension ManualAdjustments {
         case balance(PrintBalance.Control)
         case presence(Presence.Control)
         case lens(LensSettings.Control)
+        case geometry(GeometrySettings.Control)
 
         /// The tab's rows in order, and the order `.` and `,` walk: Light's six, then Presence's five. Derived from the two
         /// controls' own lists, never written out.
@@ -281,6 +302,7 @@ extension ManualAdjustments {
             + PrintBalance.Control.allCases.map(Slider.balance)
             + Presence.Control.allCases.map(Slider.presence)
             + LensSettings.Control.allCases.map(Slider.lens)
+            + GeometrySettings.Control.allCases.map(Slider.geometry)
 
         public var title: String {
             switch self {
@@ -288,6 +310,7 @@ extension ManualAdjustments {
             case .balance(let control): control.title
             case .presence(let control): control.title
             case .lens(let control): control.title
+            case .geometry(let control): control.title
             }
         }
         public var range: ClosedRange<Float> {
@@ -296,6 +319,7 @@ extension ManualAdjustments {
             case .balance(let control): control.range
             case .presence(let control): control.range
             case .lens(let control): control.range
+            case .geometry(let control): control.range
             }
         }
         /// The name the drive hook and the spike take: a control's `rawValue` (`exposure`, `clarity`).
@@ -305,6 +329,7 @@ extension ManualAdjustments {
             case .balance(let control): control.rawValue
             case .presence(let control): control.rawValue
             case .lens(let control): control.rawValue
+            case .geometry(let control): control.rawValue
             }
         }
         public init?(name: String) {
@@ -319,6 +344,7 @@ extension ManualAdjustments {
         case .balance(let control): balance.value(for: control)
         case .presence(let control): presence.value(for: control)
         case .lens(let control): lens.value(for: control)
+        case .geometry(let control): geometry.value(for: control)
         }
     }
 
@@ -328,6 +354,7 @@ extension ManualAdjustments {
         case .balance(let control): settingBalance(try balance.setting(control, to: value))
         case .presence(let control): settingPresence(try presence.setting(control, to: value))
         case .lens(let control): settingLens(try lens.setting(control, to: value))
+        case .geometry(let control): settingGeometry(try geometry.setting(control, to: value))
         }
     }
 
@@ -347,7 +374,9 @@ extension ManualAdjustments {
         /// What a Light-tab gesture moves (`Slider`): what the print-only lane lays over the edit and the release writes.
         public static let lens = Parts(rawValue: 1 << 3)
         public static let balance = Parts(rawValue: 1 << 4)
-        public static let sliders: Parts = [.light, .balance, .presence, .lens]
+        /// Crop, rotate and warp, the aspect lock and Constrain to Image with them.
+        public static let geometry = Parts(rawValue: 1 << 5)
+        public static let sliders: Parts = [.light, .balance, .presence, .lens, .geometry]
     }
 
     /// These values with `other`'s `parts`, each taken whole, its version with it. The print-only lane and the release
@@ -362,6 +391,7 @@ extension ManualAdjustments {
         if parts.contains(.presence) { result.presence = other.presence }
         if parts.contains(.lens) { result.lens = other.lens.carryingRemovals(lens.removals) }
         if parts.contains(.curves) { result.curves = other.curves }
+        if parts.contains(.geometry) { result.geometry = other.geometry }
         return result
     }
 
@@ -376,6 +406,7 @@ extension ManualAdjustments {
         if !presence.isIdentity { parts.insert(.presence) }
         if !lens.hasDefaultValues { parts.insert(.lens) }
         if !curves.isIdentity { parts.insert(.curves) }
+        if geometry != .identity { parts.insert(.geometry) }
         return parts
     }
 
@@ -406,6 +437,7 @@ public enum ManualDevelopmentError: Error, Sendable, LocalizedError {
     case invalidBalance(PrintBalance.Control, Float)
     case invalidPresence(Presence.Control, Float)
     case invalidLens(String)
+    case invalidGeometry(String)
     case invalidReference(Float)
     case unsupportedVersion(String)
 
@@ -418,6 +450,7 @@ public enum ManualDevelopmentError: Error, Sendable, LocalizedError {
         case .invalidPresence(let control, let value):
             return "\(control.title) value \(value) is outside its supported range."
         case .invalidLens(let reason): return reason
+        case .invalidGeometry(let reason): return reason
         case .invalidReference:
             return "The automatic tonal reference is invalid. Update Automatic Baseline to continue."
         case .unsupportedVersion(let version):
@@ -427,11 +460,15 @@ public enum ManualDevelopmentError: Error, Sendable, LocalizedError {
 }
 
 extension ManualRenderSettings {
-    /// Preserve recipe intent while omitting dormant hue handles from render identities.
+    /// Preserve recipe intent while omitting dormant hue handles, and the geometry's intent no pixel depends on (its aspect lock
+    /// and Constrain to Image), from render identities.
     public func ignoringInactiveLensHue() -> Self {
-        try! Self(recordedAdjustments: adjustments.settingLens(adjustments.lens.ignoringInactiveHue),
-                  referenceStops: referenceStops, version: version)
+        try! Self(recordedAdjustments: adjustments.ignoringInactiveState, referenceStops: referenceStops, version: version)
     }
+
+    /// Whether the film model renders this edit as it renders none: nothing but geometry, which the stage after it applies
+    /// (`GeometryStage`), so a frame that is only cropped keeps Auto's render path, its Presence reference and its version.
+    public var isFilmIdentity: Bool { adjustments.ignoringInactiveState.settingGeometry(.identity).isIdentity }
 
     /// The same settings as a develop receipt keeps them: the masks as their digest alone, which compares
     /// equal to the settings they came from and cannot be rendered.
@@ -467,7 +504,7 @@ public struct ManualRenderSettings: Sendable, Equatable, Hashable, Codable {
     public let adjustments: ManualAdjustments
     public let referenceStops: Float
     public let version: String
-    public var isIdentity: Bool { adjustments.settingLens(adjustments.lens.ignoringInactiveHue).isIdentity }
+    public var isIdentity: Bool { adjustments.ignoringInactiveState.isIdentity }
 
     public init(adjustments: ManualAdjustments, referenceStops: Float,
                 version: String = Self.currentVersion) throws {

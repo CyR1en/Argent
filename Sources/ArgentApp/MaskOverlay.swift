@@ -15,6 +15,7 @@ protocol MaskCoverageField: Sendable {
     func raster(of components: [MaskComponent], width: Int, height: Int, on frame: Frame?, lens: MaskEditor.PictureLens?) -> [UInt8]
     /// The print's own coverage over the region a settled zoom shows (`MaskOverlaySharpRequest`), or `nil` where this field cannot read it.
     func sharpRaster(of request: MaskOverlaySharpRequest) async -> RegionCoverage?
+    func raster(of request: MaskOverlayRequest) -> [UInt8]
 }
 
 extension MaskCoverageField {
@@ -23,6 +24,24 @@ extension MaskCoverageField {
     }
 
     func sharpRaster(of request: MaskOverlaySharpRequest) async -> RegionCoverage? { nil }
+
+    func raster(of request: MaskOverlayRequest) -> [UInt8] {
+        if request.geometry.isIdentity {
+            return raster(of: request.components, width: request.width, height: request.height, on: request.frame, lens: request.lens)
+        }
+        let portrait = request.sourcePortrait ?? request.frame?.info.isPortrait ?? false
+        let outputLong = max(request.width, request.height)
+        let maxSource = outputLong <= MaskOverlayRequest.draftLongSide ? 1024 : 2048
+        let sourceLong = GeometryCoverageWarp.sourceRasterLongSide(outputLongSide: outputLong, geometry: request.geometry, maximumLongSide: maxSource)
+        let (srcW, srcH) = GeometryCoverageWarp.sourceDimensions(portrait: portrait, longSide: sourceLong)
+        guard let resolved = try? ResolvedGeometry(request.geometry, sourceWidth: srcW, sourceHeight: srcH, applyCrop: true),
+              !resolved.isIdentity else {
+            return raster(of: request.components, width: request.width, height: request.height, on: request.frame, lens: request.lens)
+        }
+        let source = raster(of: request.components, width: srcW, height: srcH, on: request.frame, lens: request.lens)
+        return GeometryCoverageWarp.warp(source, sourceWidth: srcW, sourceHeight: srcH, resolved: resolved,
+                                         outputWidth: request.width, outputHeight: request.height)
+    }
 }
 
 /// The coverage engine's CPU reference (`MaskCoverage.reference(_:width:height:)`), at each pixel's centre: the
@@ -139,20 +158,31 @@ struct MaskOverlayRequest: Hashable, Sendable {
     /// The frame it is drawn over, whose decode a smart selection's refined edge is read from; told apart by its file.
     var frame: Frame?
     var lens: MaskEditor.PictureLens?
+    var geometry: GeometrySettings = .identity
+    var sourcePortrait: Bool? = nil
 
     /// `components` over a picture of `size`, `longSide` pixels on its longer side. The picture's rectangle
     /// can be a point out from 3:2 at a zoom, and rounding keeps that from asking for a new raster.
-    init(components: [MaskComponent], picture size: CGSize, longSide: Int, frame: Frame? = nil, lens: MaskEditor.PictureLens? = nil) {
+    init(components: [MaskComponent], picture size: CGSize, longSide: Int, frame: Frame? = nil,
+         lens: MaskEditor.PictureLens? = nil, geometry: GeometrySettings = .identity, sourcePortrait: Bool? = nil) {
         self.components = components
         self.frame = frame
         self.lens = lens
+        if geometry.isIdentity {
+            self.geometry = .identity
+            self.sourcePortrait = nil
+        } else {
+            self.geometry = geometry
+            self.sourcePortrait = sourcePortrait ?? frame?.info.isPortrait
+        }
         let long = max(size.width, size.height), side = CGFloat(longSide)
         width = long > 0 ? max(1, Int((size.width / long * side).rounded())) : longSide
         height = long > 0 ? max(1, Int((size.height / long * side).rounded())) : longSide
     }
 
     static func == (a: Self, b: Self) -> Bool {
-        a.components == b.components && a.width == b.width && a.height == b.height && a.frame?.url == b.frame?.url && a.lens == b.lens
+        a.components == b.components && a.width == b.width && a.height == b.height && a.frame?.url == b.frame?.url
+            && a.lens == b.lens && a.geometry == b.geometry && a.sourcePortrait == b.sourcePortrait
     }
 
     func hash(into hasher: inout Hasher) {
@@ -161,6 +191,8 @@ struct MaskOverlayRequest: Hashable, Sendable {
         hasher.combine(height)
         hasher.combine(frame?.url)
         hasher.combine(lens)
+        hasher.combine(geometry)
+        hasher.combine(sourcePortrait)
     }
 }
 
@@ -188,16 +220,18 @@ struct MaskOverlaySharpRequest: Hashable, Sendable {
     var fractions: CGRect
     var decode: MaskOverlayDecode
     var lens: MaskEditor.PictureLens? = nil
+    var geometry: GeometrySettings = .identity
 
     static func == (a: Self, b: Self) -> Bool {
         a.components == b.components && a.perPixel == b.perPixel && a.version == b.version && a.frame.url == b.frame.url
-            && a.fractions == b.fractions && a.decode == b.decode && a.lens == b.lens
+            && a.fractions == b.fractions && a.decode == b.decode && a.lens == b.lens && a.geometry == b.geometry
     }
 
     /// The same picture and shapes over the same place, on any decode of it: what the raster shows has not moved, and only the new decode's
     /// read will tell (a scaled decode becoming the refined one).
     func showsSamePlace(as other: Self) -> Bool {
-        components == other.components && perPixel == other.perPixel && version == other.version && frame.url == other.frame.url && fractions == other.fractions && lens == other.lens
+        components == other.components && perPixel == other.perPixel && version == other.version && frame.url == other.frame.url
+            && fractions == other.fractions && lens == other.lens && geometry == other.geometry
     }
 
     func hash(into hasher: inout Hasher) {
@@ -211,6 +245,7 @@ struct MaskOverlaySharpRequest: Hashable, Sendable {
         hasher.combine(fractions.height)
         hasher.combine(decode)
         hasher.combine(lens)
+        hasher.combine(geometry)
     }
 }
 
@@ -257,6 +292,13 @@ final class MaskOverlayStore {
     private struct ThumbnailKey: Hashable {
         let components: [MaskComponent]
         let portrait: Bool
+        let geometry: GeometrySettings
+
+        init(components: [MaskComponent], portrait: Bool, geometry: GeometrySettings = .identity) {
+            self.components = components
+            self.portrait = portrait
+            self.geometry = geometry
+        }
     }
     /// The thumbnails made, `nil` for one that could not be, so it is not tried again at every draw.
     @ObservationIgnored private var thumbnails: [ThumbnailKey: CGImage?] = [:]
@@ -407,8 +449,7 @@ final class MaskOverlayStore {
         let field = field
         worker = Task { [weak self] in
             let made = await Task.detached(priority: .userInitiated) {
-                Self.image(of: field.raster(of: request.components, width: request.width, height: request.height, on: request.frame, lens: request.lens),
-                           width: request.width, height: request.height)
+                Self.image(of: field.raster(of: request), width: request.width, height: request.height)
             }.value
             guard let self else { return }
             let interval = Self.publishInterval(refreshesPerSecond: self.refreshesPerSecond)
@@ -441,17 +482,18 @@ final class MaskOverlayStore {
         if kept.count > Self.keptRasters { kept.removeFirst(kept.count - Self.keptRasters) }
     }
 
-    /// A list row's small picture of `components`, 72 by 48 or its portrait. Shapes alone are made here: about a millisecond's work
+    /// A list row's small picture of `components`, 72 by 48 or its portrait at identity, fitted inside 72 by 48 after a transform.
+    /// Shapes alone are made here: about a millisecond's work
     /// at most, and a slider cannot ask for a new one, since it holds nothing but shapes. One that reads the library (a smart
     /// selection's seed, a Follow edges stroke's shape: a PNG read and checked, 4 to 23 ms each when the session's loader does not
     /// already hold it) is made off the main actor, as the overlay's rasters are, since a row's body asks: `nil` until it lands,
     /// a moment later, when the row draws again (`thumbnailsArrived`).
-    func thumbnail(of components: [MaskComponent], portrait: Bool) -> CGImage? {
-        let key = ThumbnailKey(components: components, portrait: portrait)
+    func thumbnail(of components: [MaskComponent], portrait: Bool, geometry: GeometrySettings = .identity) -> CGImage? {
+        let key = ThumbnailKey(components: components, portrait: portrait, geometry: geometry)
         if let kept = thumbnails[key] { return kept }
-        let width = portrait ? 48 : 72, height = portrait ? 72 : 48, field = field
+        let field = field
         guard Self.readsLibrary(components) else {
-            let made = Self.image(of: field.raster(of: components, width: width, height: height), width: width, height: height)
+            let made = Self.thumbnailImage(of: components, portrait: portrait, geometry: geometry, field: field)
             keep(thumbnail: made, for: key)
             return made
         }
@@ -459,7 +501,7 @@ final class MaskOverlayStore {
         guard thumbnailTasks[key] == nil else { return nil }
         thumbnailTasks[key] = Task { [weak self] in
             let made = await Task.detached(priority: .userInitiated) {
-                Self.image(of: field.raster(of: components, width: width, height: height), width: width, height: height)
+                Self.thumbnailImage(of: components, portrait: portrait, geometry: geometry, field: field)
             }.value
             guard let self else { return }
             self.thumbnailTasks[key] = nil
@@ -467,6 +509,30 @@ final class MaskOverlayStore {
             self.thumbnailsArrived += 1
         }
         return nil
+    }
+
+    nonisolated private static func thumbnailImage(of components: [MaskComponent], portrait: Bool, geometry: GeometrySettings,
+                                                   field: any MaskCoverageField) -> CGImage? {
+        let (srcW, srcH) = portrait ? (96, 144) : (144, 96)
+        guard !geometry.isIdentity,
+              let resolved = try? ResolvedGeometry(geometry, sourceWidth: srcW, sourceHeight: srcH, applyCrop: true),
+              !resolved.isIdentity else {
+            let width = portrait ? 48 : 72, height = portrait ? 72 : 48
+            return Self.image(of: field.raster(of: components, width: width, height: height), width: width, height: height)
+        }
+        let aspect = CGFloat(resolved.outputWidth) / CGFloat(resolved.outputHeight)
+        let outW: Int, outH: Int
+        if aspect >= 72.0 / 48.0 {
+            outW = 72
+            outH = max(1, Int((72.0 / aspect).rounded()))
+        } else {
+            outW = max(1, Int((48.0 * aspect).rounded()))
+            outH = 48
+        }
+        let source = field.raster(of: components, width: srcW, height: srcH)
+        let warped = GeometryCoverageWarp.warp(source, sourceWidth: srcW, sourceHeight: srcH, resolved: resolved,
+                                               outputWidth: outW, outputHeight: outH)
+        return Self.image(of: warped, width: outW, height: outH)
     }
 
     private func keep(thumbnail: CGImage?, for key: ThumbnailKey) {
@@ -521,12 +587,14 @@ struct MaskOverlayView: View {
     var body: some View {
         let editor = model.maskEditor, store = editor.overlay
         let components = model.overlayComponents(for: frame)
+        let overlayGeometry = geometry.resolvedGeometry == nil ? GeometrySettings.identity : model.geometrySettings(for: frame)
         let request = components.map {
             MaskOverlayRequest(components: $0, picture: geometry.picture.size,
                                longSide: editor.isPlacing ? MaskOverlayRequest.draftLongSide : MaskOverlayRequest.settledLongSide,
-                               frame: frame, lens: editor.pictureLens(on: frame))
+                               frame: frame, lens: editor.pictureLens(on: frame), geometry: overlayGeometry,
+                               sourcePortrait: frame.info.isPortrait)
         }
-        let wantedSharp = sharpRequest(components: components, editor: editor, isLive: store.isLive)
+        let wantedSharp = sharpRequest(components: components, editor: editor, isLive: store.isLive, overlayGeometry: overlayGeometry)
         Color.clear
             .overlay {
                 if request != nil || store.isLive, let image = store.image {
@@ -549,12 +617,13 @@ struct MaskOverlayView: View {
 
     /// The sharp raster this view wants of `components`, or nil: only over a zoomed picture at rest, and never while the pointer shapes a mask
     /// or paints (which keep the coarse raster), during a stroke's own pictures, or during a develop, whose memory gate does not count it.
-    private func sharpRequest(components: [MaskComponent]?, editor: MaskEditor, isLive: Bool) -> MaskOverlaySharpRequest? {
+    private func sharpRequest(components: [MaskComponent]?, editor: MaskEditor, isLive: Bool,
+                              overlayGeometry: GeometrySettings) -> MaskOverlaySharpRequest? {
         guard let components, !isLive, !editor.isPlacing, !model.isDeveloping, model.frameZoom.isZoomed, decode.pixels != nil,
               let fractions = geometry.visibleFractions else { return nil }
         return MaskOverlaySharpRequest(components: components, perPixel: model.overlayReadsPerPixel(for: frame),
                                        version: model.manualAdjustments(for: frame).masks.version, frame: frame,
-                                       fractions: fractions, decode: decode, lens: editor.pictureLens(on: frame))
+                                       fractions: fractions, decode: decode, lens: editor.pictureLens(on: frame), geometry: overlayGeometry)
     }
 
     /// The overlay's picture over the picture's rectangle: the sharp raster where it holds, the coarse one otherwise, tinted and clipped to

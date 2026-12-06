@@ -55,7 +55,7 @@ enum AgentFrameLook {
         )
         if startingPoint || exposure != nil {
             var adjustments = settings.manual.adjustments
-            if startingPoint { adjustments = .identity.setting(.lens, from: adjustments) }
+            if startingPoint { adjustments = .identity.setting([.lens, .geometry], from: adjustments) }
             if let exposure { adjustments = try adjustments.setting(.exposure, to: exposure) }
             settings.manual = try ManualRenderSettings(adjustments: adjustments,
                                                        referenceStops: edit?.baseline.aim.level ?? aim.level,

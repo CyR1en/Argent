@@ -613,7 +613,16 @@ extension RollModel {
               let face = removalRuns.facts[removal.patch.id]?.face, face.count == 4, face.allSatisfy(\.isFinite) else { return }
         // Actual Size, with the face's middle in the area's: the picture's centre moves the other way by the face's distance from it.
         var zoom = frameZoom.actualSize(around: CGPoint(x: room.area.width / 2, y: room.area.height / 2), in: room)
-        let x = CGFloat(face[0] + face[2] / 2) - 0.5, y = CGFloat(face[1] + face[3] / 2) - 0.5
+        var center = CGPoint(x: CGFloat(face[0] + face[2] / 2), y: CGFloat(face[1] + face[3] / 2))
+        let geometry = geometrySettings(for: frame)
+        if !geometry.isIdentity {
+            let (width, height) = FrameAspect.sourceDimensions(for: frame)
+            if let resolved = try? ResolvedGeometry(geometry, sourceWidth: width, sourceHeight: height, applyCrop: true), !resolved.isIdentity {
+                let mapped = GeometryCoverageWarp.outputNormalized(forSourceNormalized: center, resolved: resolved)
+                if mapped.x.isFinite && mapped.y.isFinite { center = mapped }
+            }
+        }
+        let x = center.x - 0.5, y = center.y - 0.5
         zoom.offset = CGSize(width: -x * room.fitted.width * zoom.scale, height: -y * room.fitted.height * zoom.scale)
         zoom = zoom.clamped(in: room).settled(in: room)
         withAnimation(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : Graphite.Motion.glide) { frameZoom = zoom }

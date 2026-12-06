@@ -709,8 +709,9 @@ public struct MaskSet: Sendable, Equatable, Hashable, Codable {
             guard MaskBalance.range.contains(mask.balance.warmth), MaskBalance.range.contains(mask.balance.magenta) else {
                 throw MaskError.invalid("a mask's balance is -100 to 100")
             }
-            guard mask.adjustments.masks.isEmpty, mask.adjustments.curves.isIdentity, mask.adjustments.presence.isIdentity, mask.adjustments.lens.isDefault else {
-                throw MaskError.invalid("a mask's own adjustments hold no masks, no curves, no Presence and no Lens settings")
+            guard mask.adjustments.masks.isEmpty, mask.adjustments.curves.isIdentity, mask.adjustments.presence.isIdentity,
+                  mask.adjustments.lens.isDefault, mask.adjustments.geometry == .identity else {
+                throw MaskError.invalid("a mask's own adjustments hold no masks, no curves, no Presence, no Lens and no Geometry settings")
             }
             var points = 0
             for component in mask.components {

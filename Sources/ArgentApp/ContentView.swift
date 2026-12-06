@@ -321,7 +321,8 @@ private struct RollWorkspace: View {
                                cell: Metrics.thumbnailWidths[model.sizeStep],
                                sheetTop: Self.sheetTop + SheetFilterBar.height + noticesRoom - ContactSheet.Spacing.topOverlap,
                                sheetBottom: Graphite.Metric.dockTop, room: sheetRoom),
-            isPortrait: frame.info.isPortrait)
+            isPortrait: frame.info.isPortrait,
+            aspectRatio: FrameAspect.ratio(for: frame, geometry: model.geometrySettings(for: frame), showingUncropped: model.isCropTabShown))
     }
 
     @ViewBuilder private var pictures: some View {
@@ -422,14 +423,16 @@ struct FrameHero: Transition {
     var from = Well()
     var to = Well()
     let isPortrait: Bool
+    var aspectRatio: CGFloat? = nil
 
     func body(content: Content, phase: TransitionPhase) -> some View {
-        let well = phase == .willAppear ? from : to, isPortrait = isPortrait, isOpen = phase.isIdentity
+        let well = phase == .willAppear ? from : to, isOpen = phase.isIdentity
+        let aspect = aspectRatio ?? (isPortrait ? 2.0 / 3.0 : 3.0 / 2.0)
         content
             .visualEffect { view, proxy in
                 let size = proxy.size, origin = proxy.frame(in: .global).origin
                 let move = isOpen ? nil : well.rect.map {
-                    Self.move(to: $0.offsetBy(dx: -origin.x, dy: -origin.y), in: size, isPortrait: isPortrait)
+                    Self.move(to: $0.offsetBy(dx: -origin.x, dy: -origin.y), in: size, aspectRatio: aspect)
                 }
                 return view
                     .scaleEffect(move?.scale ?? 1, anchor: .topLeading)
@@ -453,16 +456,19 @@ struct FrameHero: Transition {
         }
     }
 
-    /// The scale, about the frame view's top left, and the offset that put the fitted picture of a frame view `size`
-    /// large on the picture in `well`, in the frame view's own points: upright in the middle of the well for a portrait
-    /// frame, as `FrameCell` draws it. The frame view fits its picture in its room above the dock's band (`FrameLayout`).
     nonisolated static func move(to well: CGRect, in size: CGSize, isPortrait: Bool) -> (scale: CGFloat, offset: CGSize) {
+        move(to: well, in: size, aspectRatio: isPortrait ? 2.0 / 3.0 : 3.0 / 2.0)
+    }
+
+    /// Positions the fitted picture over the thumbnail, with scaling anchored at the frame view's top left.
+    nonisolated static func move(to well: CGRect, in size: CGSize, aspectRatio: CGFloat) -> (scale: CGFloat, offset: CGSize) {
         let area = CGSize(width: size.width, height: max(0, size.height - Graphite.Metric.dockBand))
-        let long = isPortrait ? min(area.height, area.width * 1.5) : min(area.width, area.height * 1.5)
-        let picture = isPortrait ? CGSize(width: long * 2 / 3, height: long) : CGSize(width: long, height: long * 2 / 3)
-        guard picture.width > 0, well.width > 0 else { return (1, .zero) }
+        let long = FrameAspect.fittedLongSide(in: area, aspectRatio: aspectRatio)
+        let picture = aspectRatio >= 1 ? CGSize(width: long, height: long / aspectRatio) : CGSize(width: long * aspectRatio, height: long)
+        guard picture.width > 0, well.width > 0, well.height > 0 else { return (1, .zero) }
         let from = CGPoint(x: (area.width - picture.width) / 2, y: (area.height - picture.height) / 2)
-        let thumbnail = isPortrait ? CGSize(width: well.height * 2 / 3, height: well.height) : well.size
+        let thumbnail = aspectRatio < well.width / well.height ? CGSize(width: well.height * aspectRatio, height: well.height)
+            : CGSize(width: well.width, height: well.width / aspectRatio)
         let to = CGPoint(x: well.midX - thumbnail.width / 2, y: well.midY - thumbnail.height / 2)
         let scale = thumbnail.width / picture.width
         return (scale, CGSize(width: to.x - scale * from.x, height: to.y - scale * from.y))

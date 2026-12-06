@@ -37,6 +37,7 @@ private enum AgentFrameReset {
             case .string("presence")?: self = .part(.presence, title: "Presence")
             case .string("curves")?: self = .part(.curves, title: "Curves")
             case .string("lens")?: self = .part(.lens, title: "Lens")
+            case .string("geometry")?: self = .part(.geometry, title: "Geometry")
             case .string("masks")?: self = .masks
             default: throw .invalidArguments
             }

@@ -511,7 +511,7 @@ import Testing
     @Test func eachTabsGroundHoldsTheFramesAdjustmentsAndItsOwnReset() async throws {
         try await withBench { bench in
             for (tab, resets) in [(AdjustInspectorTab.light, ["Reset Light", "Reset Balance", "Reset Presence"]), (.curve, ["Reset Curves"]), (.masks, ["Reset Masks"]), (.lens, ["Distortion", "—", "Reset Lens"]),
-                                  (.remove, ["Reset Removals"])] {
+                                  (.remove, ["Reset Removals"]), (.crop, ["Reset Crop & Transform"])] {
                 let ground = InspectorMenus.ground(of: tab, frame: bench.frame, model: bench.model)
                 #expect(ground.titles == ["Copy Adjustments", "Paste Adjustments", "Paste Only",
                                           "Save Look as Preset…", "Bake Frame as Stock…", "Look Presets…", "—"] + resets, "\(tab)")
@@ -550,15 +550,19 @@ import Testing
             @MainActor func enabled() -> [String: Bool] {
                 Dictionary(uniqueKeysWithValues: resets().map { ($0.title, $0.isEnabled) })
             }
-            #expect(resets().map(\.id) == ["adjust.resetLight", "adjust.resetBalance", "adjust.resetPresence", "adjust.resetCurves", "adjust.resetMasks", "adjust.resetLens"])
+            #expect(resets().map(\.id) == ["adjust.resetLight", "adjust.resetBalance", "adjust.resetPresence", "adjust.resetCurves",
+                                         "adjust.resetMasks", "adjust.resetLens", "adjust.resetGeometry"])
             // Exposure +0.5 and nothing else.
-            #expect(enabled() == ["Reset Light": true, "Reset Balance": false, "Reset Presence": false, "Reset Curves": false, "Reset Masks": false, "Reset Lens": false])
+            #expect(enabled() == ["Reset Light": true, "Reset Balance": false, "Reset Presence": false, "Reset Curves": false,
+                                  "Reset Masks": false, "Reset Lens": false, "Reset Crop & Transform": false])
 
             let curves = try ToneCurves.identity.setting(.tone, to: ToneCurves.Preset.softContrast.curve)
             bench.step { bench.model.setToneCurves(curves, for: bench.frame) }
             try bench.placeMask()
             bench.step { bench.model.moveLight(.balance(.warmth), to: -20, for: bench.frame) }
             bench.step { bench.model.moveLight(.presence(.dehaze), to: 40, for: bench.frame) }
+            let geometry = try GeometrySettings(straighten: 5)
+            bench.step { bench.model.setGeometry(geometry, for: bench.frame) }
             #expect(enabled().filter { $0.key != "Reset Lens" }.values.allSatisfy { $0 })
 
             bench.step { bench.model.moveLight(.lens(.distortion), to: 150, for: bench.frame) }
@@ -568,6 +572,13 @@ import Testing
             bench.block(true)
             #expect(enabled().values.allSatisfy { !$0 })
             bench.block(false)
+
+            let beforeGeometryReset = bench.model.manualAdjustments(for: bench.frame)
+            try bench.choose("adjust.resetGeometry", in: resets())
+            #expect(bench.model.manualAdjustments(for: bench.frame) == beforeGeometryReset.settingGeometry(.identity))
+            #expect(enabled()["Reset Crop & Transform"] == false && bench.undo.undoActionName == "Reset Crop & Transform")
+            bench.undo.undo()
+            #expect(bench.model.manualAdjustments(for: bench.frame) == beforeGeometryReset)
 
             try bench.choose("adjust.resetLight", in: resets())
             #expect(bench.model.manualAdjustments(for: bench.frame).exposureEV == 0 && bench.undo.undoActionName == "Adjust Frame")

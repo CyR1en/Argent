@@ -96,9 +96,8 @@ enum RemovalArrival {
 
 // MARK: - Where it lands
 
-/// Where the Remove tab's coverage and strokes are drawn in the frame view's area. A coverage and a stroke are in fractions of the
-/// corrected picture from its top left, which is the picture `FrameGeometry` places, so they keep with it through a zoom and a
-/// pan. Pure; `RemoveOverlayTests` holds it.
+/// Where the Remove tab's coverage and strokes are drawn in the frame view's area. Coverage is warped into output fractions
+/// before placement. Stroke points are projected from source fractions through `FrameGeometry`.
 enum RemoveOverlayGeometry {
     /// The rectangle `fractions` of the picture take in the area: a coverage's `frame`.
     static func rect(of fractions: CGRect, in geometry: FrameGeometry) -> CGRect {
@@ -109,12 +108,12 @@ enum RemoveOverlayGeometry {
 
     /// A stroke's points in the area.
     static func points(of stroke: [CGPoint], in geometry: FrameGeometry) -> [CGPoint] {
-        stroke.map(geometry.point(forNormalized:))
+        stroke.map(geometry.point(forSourceNormalized:))
     }
 
     /// How wide a stroke of a brush of `size` is drawn: the ring's diameter on the picture as drawn now.
     static func strokeWidth(size: Double, in geometry: FrameGeometry) -> CGFloat {
-        2 * RemovePhotograph.brushRadius(size: size) * geometry.longSide
+        2 * RemovePhotograph.brushRadius(size: size) * geometry.sourceLongSideScale()
     }
 
     /// The part of the picture the overlay may draw on: the whole of it, less a split comparison's neutral side on its left, which
@@ -276,7 +275,21 @@ struct RemovePicture: @unchecked Sendable {
     /// Where the coverage lies, in fractions of the picture (`RemoveCoverage.frame`).
     let frame: CGRect
 
-    static func make(_ coverage: RemoveCoverage) -> RemovePicture {
+    static func make(_ coverage: RemoveCoverage, resolved: ResolvedGeometry? = nil) -> RemovePicture {
+        if let resolved, !resolved.isIdentity {
+            let outputFrame = CGRect(x: 0, y: 0, width: 1, height: 1)
+            guard coverage.width > 0, coverage.height > 0, coverage.values.count == coverage.width * coverage.height,
+                  coverage.frame.width > 0, coverage.frame.height > 0 else {
+                return RemovePicture(tint: nil, edge: Path(), frame: outputFrame)
+            }
+            let (outW, outH) = GeometryCoverageWarp.outputDimensions(for: resolved, maxLongSide: tintLongSide)
+            let warped = GeometryCoverageWarp.warp(coverage.values, sourceWidth: coverage.width, sourceHeight: coverage.height,
+                                                   sourceFrame: coverage.frame, resolved: resolved, outputWidth: outW, outputHeight: outH)
+            let outputCoverage = RemoveCoverage(width: outW, height: outH, values: warped, frame: outputFrame)
+            let tint = MaskOverlayStore.image(of: warped, width: outW, height: outH)
+            let edge = RemoveOutline.path(of: RemoveOutline.loops(of: outputCoverage))
+            return RemovePicture(tint: tint, edge: edge, frame: outputFrame)
+        }
         guard coverage.width > 0, coverage.height > 0, coverage.values.count == coverage.width * coverage.height else {
             return RemovePicture(tint: nil, edge: Path(), frame: coverage.frame)
         }
@@ -316,10 +329,16 @@ struct RemoveOverlayView: View {
     /// How far the edge and the stroke dim, and how long each way, while the segmenter finds the object.
     static let pulseDepth = 0.4, pulseSeconds = 0.7
 
+    private struct SelectionTask: Equatable {
+        var coverage: RemoveCoverage?
+        var geometry: GeometrySettings
+    }
+
     /// The removal whose outline shows, and the patch it was read from: one made again draws its new outline.
     private struct Outlined: Equatable {
         var id: UUID?
         var patch: PatchID?
+        var geometry: GeometrySettings
     }
 
     var body: some View {
@@ -327,6 +346,8 @@ struct RemoveOverlayView: View {
         let selection = isShown ? model.remove.selection : nil
         let hovered = isShown ? model.remove.hovered : nil
         let patch = hovered.flatMap { id in model.manualAdjustments(for: frame).removals.first { $0.id == id }?.patch.id }
+        let overlayGeometry = geometry.resolvedGeometry == nil ? GeometrySettings.identity : model.geometrySettings(for: frame)
+        let resolved = geometry.resolvedGeometry
         let strength = contrast == .increased || reduceTransparency ? MaskOverlayColour.firmOpacity : MaskOverlayColour.opacity
         // The hovered removal's outline is kept while it fades, so it is drawn for as long as there is one.
         let outline = isShown ? outlined : nil
@@ -349,21 +370,21 @@ struct RemoveOverlayView: View {
             }
             .allowsHitTesting(false)
             .accessibilityHidden(true)
-            .task(id: selection?.coverage) {
+            .task(id: SelectionTask(coverage: selection?.coverage, geometry: overlayGeometry)) {
                 guard let coverage = selection?.coverage else {
                     selected = nil
                     return
                 }
-                let made = await Task.detached(priority: .userInitiated) { RemovePicture.make(coverage) }.value
+                let made = await Task.detached(priority: .userInitiated) { RemovePicture.make(coverage, resolved: resolved) }.value
                 guard !Task.isCancelled else { return }
                 withAnimation(reduceMotion ? nil : Graphite.Motion.quick) { selected = made }
             }
-            .task(id: Outlined(id: hovered, patch: patch)) {
+            .task(id: Outlined(id: hovered, patch: patch, geometry: overlayGeometry)) {
                 guard let hovered, let coverage = model.removalOutline(hovered, on: frame) else {
                     withAnimation(reduceMotion ? nil : Graphite.Motion.quick) { outlined = nil }
                     return
                 }
-                let made = await Task.detached(priority: .userInitiated) { RemovePicture.make(coverage) }.value
+                let made = await Task.detached(priority: .userInitiated) { RemovePicture.make(coverage, resolved: resolved) }.value
                 guard !Task.isCancelled else { return }
                 withAnimation(reduceMotion ? nil : Graphite.Motion.quick) { outlined = made }
             }

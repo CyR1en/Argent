@@ -200,15 +200,19 @@ final class SkylessSmartEngine: SmartMaskEngine, @unchecked Sendable {
             let strong = try ToneCurves(tone: ToneCurves.Preset.strongContrast.curve, version: "2026-10-09-curves-1")
             let givenBalance = PrintBalance(warmth: -24, magenta: 8), keptBalance = PrintBalance(warmth: 15, magenta: -6)
             let given = try Presence([.clarity: 30, .dehaze: 15]), kept = try Presence([.texture: -20])
+            let givenGeometry = try GeometrySettings(straighten: 2.5)
+            let keptGeometry = try GeometrySettings(orientation: .init(quarterTurns: 1))
             try await edit(model, source, try ManualAdjustments(exposureEV: 0.7, shadows: 20, balance: givenBalance, curves: soft, masks: try MaskSet(masks: [theirs]),
-                                                                presence: given, lens: LensSettings(arguments: "distortion-amount=150")), notes: named([theirs], ["Theirs"]))
+                                                                presence: given, lens: LensSettings(arguments: "distortion-amount=150"),
+                                                                geometry: givenGeometry), notes: named([theirs], ["Theirs"]))
             model.setRatedAt(.oneStopOver, for: source)
             let grain: OutputSettings.Grain = model.output.grain == .natural ? .off : .natural
             model.setGrain(grain, for: source)
             let halation = model.output.halation == 150 ? 50 : 150
             model.setHalation(halation, for: source)
             try await edit(model, frame, try ManualAdjustments(exposureEV: -0.4, highlights: -30, balance: keptBalance, curves: strong, masks: try MaskSet(masks: [ours]),
-                                                               presence: kept, lens: LensSettings(arguments: "distortion=off")), notes: named([ours], ["Ours"]))
+                                                               presence: kept, lens: LensSettings(arguments: "distortion=off"),
+                                                               geometry: keptGeometry), notes: named([ours], ["Ours"]))
             model.setLabBalance(.warm, for: frame)
             let other = try #require(model.films?.stocks.indices.first { $0 != model.stockIndex })
             model.setStock(other, for: frame)
@@ -228,6 +232,7 @@ final class SkylessSmartEngine: SmartMaskEngine, @unchecked Sendable {
             #expect(values.curves.tone == (part == .curve ? soft.tone : strong.tone) && values.curves.version == strong.version)
             #expect(values.presence == (part == .presence ? given : kept))
             #expect(values.lens == (part == .lens ? model.manualAdjustments(for: source).lens : before.adjustments.lens))
+            #expect(values.geometry == (part == .geometry ? givenGeometry : keptGeometry))
             if part == .masks {
                 let expected = try expectedPaste(theirs, on: frame, model: model)
                 #expect(values.masks.count == 1 && values.masks.masks[0].id != theirs.id && values.masks.masks[0].coverage == expected.coverage)

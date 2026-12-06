@@ -225,7 +225,8 @@ final class MaskCanvasView: NSView {
         self.pointer = point
         // The ring first: it lands at the next refresh, whatever the stroke's own work costs.
         updateRing()
-        let step = MaskCanvasEvent(phase: phase, fractions: geometry.normalized(point), point: point,
+        let fractions = removePress == nil ? geometry.normalized(point) : geometry.sourceNormalized(point)
+        let step = MaskCanvasEvent(phase: phase, fractions: fractions, point: point,
                                    modifiers: event.modifierFlags, clickCount: event.clickCount, time: event.timestamp)
         if let removePress {
             if removePress.isSent { sendRemove(step, on: removePress.frame) }
@@ -292,7 +293,7 @@ final class MaskCanvasView: NSView {
                 ring.hide()
                 return
             }
-            let radius = RemovePhotograph.brushRadius(size: model.remove.brushSize) * geometry.longSide
+            let radius = RemovePhotograph.brushRadius(size: model.remove.brushSize) * geometry.sourceLongSideScale(at: pointer)
             ring.show(at: pointer, outer: radius, inner: 0, erase: removePress?.subtracts ?? modifiers.contains(.option))
             return
         }
@@ -303,7 +304,8 @@ final class MaskCanvasView: NSView {
             return
         }
         let brush = editor.brush.settings, profile = brush.profile
-        ring.show(at: pointer, outer: CGFloat(profile.outer) * geometry.longSide, inner: CGFloat(profile.inner) * geometry.longSide,
+        let scale = geometry.sourceLongSideScale(at: pointer)
+        ring.show(at: pointer, outer: CGFloat(profile.outer) * scale, inner: CGFloat(profile.inner) * scale,
                   erase: brush.erase != modifiers.contains(.option))
     }
 

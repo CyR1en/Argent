@@ -1,3 +1,4 @@
+import ArgentCore
 import ArgentRoll
 import SwiftUI
 
@@ -15,6 +16,8 @@ struct FrameGeometry: Equatable {
     /// Where the film side begins in the area while Compare splits the picture, the divider's x (`SplitGeometry.dividerX`); nil
     /// with no split up. Set only on the geometry the canvas reads afresh at each event (`FramePicture.liveGeometry`).
     var filmEdge: CGFloat?
+    /// The active post-film geometry when displaying a cropped/rotated/warped frame; `nil` at identity or when showing uncropped on the Crop tab.
+    var resolvedGeometry: ResolvedGeometry? = nil
 
     /// The picture's centre, where `FramePicture` positions its pictures.
     var center: CGPoint { CGPoint(x: picture.midX, y: picture.midY) }
@@ -44,8 +47,9 @@ struct FrameGeometry: Equatable {
 
     /// The pictures' longer side in pixels: the fitted frame's, or the settled zoom's. A develop's
     /// memory gate does not count a larger decode, so meanwhile the fitted render is scaled instead.
-    static func renderPixels(layout: FrameLayout, zoom: FrameZoom, room: FrameZoom.Room, frame: Frame, isDeveloping: Bool) -> Int {
-        isDeveloping ? layout.pixels(frame) : zoom.pixels(in: room)
+    static func renderPixels(layout: FrameLayout, zoom: FrameZoom, room: FrameZoom.Room, frame: Frame, isDeveloping: Bool,
+                             geometry: GeometrySettings = .identity, showingUncropped: Bool = false) -> Int {
+        isDeveloping ? layout.pixels(frame, geometry: geometry, showingUncropped: showingUncropped) : zoom.pixels(in: room)
     }
 
     /// The rectangle `FramePicture` draws. `rendered` is the film's and the neutral raw's sizes in
@@ -54,20 +58,31 @@ struct FrameGeometry: Equatable {
     /// last one during a live resize or a zoom, is scaled to fit the box. The box is then scaled from
     /// the zoom its pictures are rendered for to the zoom now: the box itself once the zoom settles.
     static func make(layout: FrameLayout, zoom: FrameZoom, room: FrameZoom.Room, frame: Frame, isDeveloping: Bool,
-                     rendered: [CGSize] = []) -> FrameGeometry {
-        let pixels = renderPixels(layout: layout, zoom: zoom, room: room, frame: frame, isDeveloping: isDeveloping)
-        var box = layout.box(frame, pixels: pixels)
+                     rendered: [CGSize] = [], geometry: GeometrySettings = .identity, showingUncropped: Bool = false,
+                     nativeLongSide: Int? = nil) -> FrameGeometry {
+        let pixels = renderPixels(layout: layout, zoom: zoom, room: room, frame: frame, isDeveloping: isDeveloping,
+                                  geometry: geometry, showingUncropped: showingUncropped)
+        var box = layout.box(frame, pixels: pixels, geometry: geometry, showingUncropped: showingUncropped)
         if let shown = rendered.first(where: { Int(max($0.width, $0.height)) == pixels }) {
             box = CGSize(width: shown.width / layout.displayScale, height: shown.height / layout.displayScale)
         }
-        let scale = zoom.scale / (CGFloat(pixels) / CGFloat(layout.pixels(frame)))
+        let fitPixels = layout.pixels(frame, geometry: geometry, showingUncropped: showingUncropped)
+        let scale = zoom.scale / (CGFloat(pixels) / CGFloat(fitPixels))
         let size = CGSize(width: box.width * scale, height: box.height * scale)
         let fitted = layout.center(of: size)
         let center = CGPoint(x: fitted.x + zoom.offset.width, y: fitted.y + zoom.offset.height)
-        return FrameGeometry(area: layout.area,
-                             picture: CGRect(x: center.x - size.width / 2, y: center.y - size.height / 2,
-                                             width: size.width, height: size.height),
-                             displayScale: layout.displayScale)
+        var result = FrameGeometry(area: layout.area,
+                                   picture: CGRect(x: center.x - size.width / 2, y: center.y - size.height / 2,
+                                                   width: size.width, height: size.height),
+                                   displayScale: layout.displayScale)
+        if !showingUncropped, !geometry.isIdentity {
+            let (sourceWidth, sourceHeight) = FrameAspect.sourceDimensions(for: frame, nativeLongSide: nativeLongSide)
+            if let resolved = try? ResolvedGeometry(geometry, sourceWidth: sourceWidth, sourceHeight: sourceHeight, applyCrop: true),
+               !resolved.isIdentity {
+                result.resolvedGeometry = resolved
+            }
+        }
+        return result
     }
 
     /// An area point as fractions of the whole picture, upright, from its top left: 0 to 1 across it

@@ -25,25 +25,30 @@ struct RenderedImageKey: Hashable, Sendable {
     var refined = false
     /// The decode identity before the settings-dependent scene suffix.
     var familyDecode: String? = nil
+    var geometry: GeometrySettings = .identity
+    var cropped: Bool = true
 
     static func film(_ decode: String, stock: Int, stockID: String, stockDigest: String? = nil, settings: DevelopSettings, space: OutputSpace,
-                     pixels: Int, frameSized: Bool = false, refined: Bool = false, familyDecode: String? = nil) -> Self {
+                     pixels: Int, frameSized: Bool = false, refined: Bool = false, cropped: Bool = true, familyDecode: String? = nil) -> Self {
         var settings = settings
         settings.manual = settings.manual.ignoringInactiveLensHue()
         return Self(decode: decode, stock: stock, stockID: stockID, stockDigest: stockDigest, settings: settings, space: space, pixels: pixels,
-             frameSized: frameSized, renderVersion: RenderGraph.version(for: settings), refined: refined, familyDecode: familyDecode)
+                    frameSized: frameSized, renderVersion: RenderGraph.version(for: settings), refined: refined,
+                    familyDecode: familyDecode, geometry: .identity, cropped: cropped)
     }
 
-    static func neutral(_ decode: String, space: OutputSpace, pixels: Int, refined: Bool = false, familyDecode: String? = nil) -> Self {
+    static func neutral(_ decode: String, space: OutputSpace, pixels: Int, refined: Bool = false,
+                        geometry: GeometrySettings = .identity, cropped: Bool = true, familyDecode: String? = nil) -> Self {
         Self(decode: decode, stock: nil, stockID: nil, stockDigest: nil, settings: nil, space: space, pixels: pixels,
-             frameSized: true, renderVersion: nil, refined: refined, familyDecode: familyDecode)
+             frameSized: true, renderVersion: nil, refined: refined, familyDecode: familyDecode,
+             geometry: geometry.ignoringInactiveState, cropped: cropped)
     }
 
-    var isManual: Bool { settings?.manual.adjustments.clearing(.lens).isIdentity == false }
+    var isManual: Bool { settings?.manual.adjustments.clearing([.lens, .geometry]).isIdentity == false }
     var family: Family {
         Family(decode: familyDecode ?? decode, stock: stock, stockID: stockID, stockDigest: stockDigest, pixels: pixels, frameSized: frameSized)
     }
-    var slot: Slot { Slot(family: family, manual: isManual) }
+    var slot: Slot { Slot(family: family, manual: isManual, cropped: cropped) }
 
     struct Family: Hashable, Sendable {
         let decode: String
@@ -58,6 +63,7 @@ struct RenderedImageKey: Hashable, Sendable {
     struct Slot: Hashable, Sendable {
         let family: Family
         let manual: Bool
+        let cropped: Bool
     }
 }
 
