@@ -27,7 +27,7 @@ public final class GeometryStage {
     private struct WarpParameters {
         var row0: SIMD4<Float>, row1: SIMD4<Float>, row2: SIMD4<Float>
         var limit: Float, threshold: Float
-        var firstRow: UInt32, pad: UInt32 = 0
+        var firstRow: UInt32, clampEdge: UInt32 = 0
     }
 
     private let gpu: GPU
@@ -84,7 +84,8 @@ public final class GeometryStage {
             func row(_ r: Int) -> SIMD4<Float> { SIMD4(m[0][r], m[1][r], m[2][r], 0) }
             var parameters = WarpParameters(row0: row(0), row1: row(1), row2: row(2),
                                             limit: (Self.limiterRatio - 1) / (Self.limiterRatio + 1),
-                                            threshold: Self.supersampleThreshold, firstRow: 0)
+                                            threshold: Self.supersampleThreshold, firstRow: 0,
+                                            clampEdge: resolved.clampEdgeCoverage ? 1 : 0)
             for first in stride(from: 0, to: height, by: bandRows) {
                 parameters.firstRow = UInt32(first)
                 encoder.setBytes(&parameters, length: MemoryLayout<WarpParameters>.stride, index: 0)

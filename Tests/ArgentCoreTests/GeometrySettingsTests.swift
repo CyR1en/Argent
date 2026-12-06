@@ -345,19 +345,36 @@ import Testing
                                                    sourceWidth: 6000, sourceHeight: 4000, applyCrop: false)
         #expect(resolvedTapered.containsCrop(.full))
 
-        // Devin R5/R6: a crop outside the geometric warped edge must be rejected even if native rounding pulls it inward,
-        // and reduced-resolution preview renders with snapConstrainedToCoverage keep full coverage at any decode size.
+        // Devin R7: Float origin + extent rounding slightly above 1.0 (e.g., 0.15 + 0.85) must not fail geometric bounds.
+        let nativeIdentity = try ResolvedGeometry(.identity, sourceWidth: 6000, sourceHeight: 4000, applyCrop: false)
+        #expect(nativeIdentity.containsCrop(try G.CropRect(x: 0.15, y: 0, width: 0.85, height: 1)))
+        #expect(nativeIdentity.containsCrop(try G.CropRect(x: 0, y: 0.15, width: 1, height: 0.85)))
+
+        // Devin R5/R7: a crop outside the geometric warped edge must be rejected even if native rounding pulls it inward;
+        // reduced preview renders use clampConstrainedEdges to keep full coverage without shifting crop origin or tool geometry.
         let shiftedHalf = try G(perspective: .init(scale: 50, offsetX: -1.8), constrainToImage: true)
         let native7008 = try ResolvedGeometry(shiftedHalf, sourceWidth: 7008, sourceHeight: 4672, applyCrop: false)
         let pastGeometric = try G.CropRect(x: 0.240939, y: 0.4, width: 0.2, height: 0.2)
         let atGeometric = try G.CropRect(x: 0.241, y: 0.4, width: 0.2, height: 0.2)
         #expect(!native7008.containsCrop(pastGeometric))
         #expect(native7008.containsCrop(atGeometric))
-        for (w, h) in [(7008, 4672), (4912, 3275), (2560, 1707), (1400, 933)] {
+        for (w, h) in [(7008, 4672), (4912, 3275), (4840, 3227), (2560, 1707), (1400, 933)] {
+            let unsnapped = try ResolvedGeometry(shiftedHalf.settingCrop(atGeometric), sourceWidth: w, sourceHeight: h, applyCrop: true)
             let preview = try ResolvedGeometry(shiftedHalf.settingCrop(atGeometric), sourceWidth: w, sourceHeight: h,
-                                               applyCrop: true, snapConstrainedToCoverage: true)
-            #expect(preview.resolvedSamplingOverflow == 0, "reduced \(w)×\(h) lost coverage")
+                                               applyCrop: true, clampConstrainedEdges: true)
+            #expect(preview.cropOriginX == unsnapped.cropOriginX && preview.cropOriginY == unsnapped.cropOriginY)
+            #expect(preview.outputWidth == unsnapped.outputWidth && preview.outputHeight == unsnapped.outputHeight)
+            #expect(preview.inverseHomography == unsnapped.inverseHomography && preview.clampEdgeCoverage)
         }
+        // Uncropped previews, unconstrained crops, and genuinely overhanging crops never clamp edge coverage.
+        #expect(!(try ResolvedGeometry(shiftedHalf.settingCrop(atGeometric), sourceWidth: 1400, sourceHeight: 933,
+                                       applyCrop: false, clampConstrainedEdges: true)).clampEdgeCoverage)
+        let unconstrained = try G(crop: atGeometric, perspective: .init(scale: 50, offsetX: -1.8), constrainToImage: false)
+        #expect(!(try ResolvedGeometry(unconstrained, sourceWidth: 1400, sourceHeight: 933,
+                                       applyCrop: true, clampConstrainedEdges: true)).clampEdgeCoverage)
+        let overhanging = shiftedHalf.settingCrop(try G.CropRect(x: 0.2, y: 0.4, width: 0.2, height: 0.2))
+        #expect(!(try ResolvedGeometry(overhanging, sourceWidth: 1400, sourceHeight: 933,
+                                       applyCrop: true, clampConstrainedEdges: true)).clampEdgeCoverage)
 
         // Minimum-extent clamping in constrainedCrop re-centers inside the warped polygon when feasible.
         let skinny = try G(crop: .init(x: 0.24, y: 0.1, width: 0.05, height: 0.8), aspectLock: .free,

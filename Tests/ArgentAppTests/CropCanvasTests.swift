@@ -773,7 +773,8 @@ import Testing
                                                      constrainCoverage: { halfResolved.cropCoverage($0) })
         #expect(abs(pushedLeft.x - overhangTopAndLeft.x) < 1e-6)
 
-        // Devin R5: edge drag on 7008×4672 stays inside the geometric boundary and retains full coverage at 7008, 4912, and 1400.
+        // Devin R5/R7: edge drag on 7008×4672 stays inside the geometric boundary, keeps full coverage at 7008 and 4912,
+        // and reduced preview renders keep identical crop framing/coordinates while enabling edge coverage clamping.
         let offsetSettings = try GeometrySettings(crop: .init(x: 0.4, y: 0.4, width: 0.2, height: 0.2),
                                                   perspective: .init(scale: 50, offsetX: -1.8), constrainToImage: true)
         let native7008 = try ResolvedGeometry(offsetSettings, sourceWidth: 7008, sourceHeight: 4672, applyCrop: false)
@@ -781,21 +782,30 @@ import Testing
                                                  constrainCoverage: { native7008.cropCoverage($0) })
         #expect(dragged.x >= 0.241 - 1e-6)
         #expect(native7008.containsCrop(dragged))
-        for (w, h) in [(7008, 4672), (4912, 3275), (2560, 1707), (1400, 933)] {
+        #expect((try ResolvedGeometry(offsetSettings.settingCrop(dragged), sourceWidth: 7008, sourceHeight: 4672, applyCrop: true)).resolvedSamplingOverflow == 0)
+        #expect((try ResolvedGeometry(offsetSettings.settingCrop(dragged), sourceWidth: 4912, sourceHeight: 3275, applyCrop: true)).resolvedSamplingOverflow == 0)
+        for (w, h) in [(4840, 3227), (2560, 1707), (1400, 933)] {
+            let unsnapped = try ResolvedGeometry(offsetSettings.settingCrop(dragged), sourceWidth: w, sourceHeight: h, applyCrop: true)
             let rendered = try ResolvedGeometry(offsetSettings.settingCrop(dragged), sourceWidth: w, sourceHeight: h,
-                                                applyCrop: true, snapConstrainedToCoverage: true)
-            #expect(rendered.resolvedSamplingOverflow == 0, "\(w)×\(h) lost coverage after edge drag")
+                                                applyCrop: true, clampConstrainedEdges: true)
+            #expect(rendered.cropOriginX == unsnapped.cropOriginX && rendered.cropOriginY == unsnapped.cropOriginY)
+            #expect(rendered.outputWidth == unsnapped.outputWidth && rendered.outputHeight == unsnapped.outputHeight)
+            #expect(rendered.clampEdgeCoverage)
+            let sample = CGPoint(x: 0.25, y: 0.5)
+            #expect(rendered.outputToSource(sample) == unsnapped.outputToSource(sample))
         }
-        // Straightened top-edge drag retains full coverage even when reduced decode height rounds aspect slightly.
+        // Straightened top-edge drag also enables edge clamping even when reduced decode height rounds aspect slightly.
         let tiltedSettings = try GeometrySettings(crop: .init(x: 0.4, y: 0.4, width: 0.2, height: 0.2),
                                                   straighten: 10, constrainToImage: true)
         let nativeTilted = try ResolvedGeometry(tiltedSettings, sourceWidth: 7008, sourceHeight: 4672, applyCrop: false)
         let draggedTop = CropInteraction.pannedCrop(from: tiltedSettings.crop, deltaNormalized: CGSize(width: 0, height: -0.5),
                                                     constrainCoverage: { nativeTilted.cropCoverage($0) })
         for (w, h) in [(7008, 4672), (4912, 3275), (1400, 933)] {
+            let unsnapped = try ResolvedGeometry(tiltedSettings.settingCrop(draggedTop), sourceWidth: w, sourceHeight: h, applyCrop: true)
             let rendered = try ResolvedGeometry(tiltedSettings.settingCrop(draggedTop), sourceWidth: w, sourceHeight: h,
-                                                applyCrop: true, snapConstrainedToCoverage: true)
-            #expect(rendered.resolvedSamplingOverflow == 0, "tilted \(w)×\(h) lost coverage after top-edge drag")
+                                                applyCrop: true, clampConstrainedEdges: true)
+            #expect(rendered.cropOriginX == unsnapped.cropOriginX && rendered.cropOriginY == unsnapped.cropOriginY)
+            #expect(rendered.clampEdgeCoverage)
         }
     }
 }

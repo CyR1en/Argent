@@ -1687,7 +1687,7 @@ public final class FilmPreviews: @unchecked Sendable {
     private func applyGeometry(_ image: PooledTexture, geometry: GeometrySettings, applyCrop: Bool) throws -> PooledTexture {
         guard !geometry.isIdentity else { return image }
         let resolved = try ResolvedGeometry(geometry, sourceWidth: image.width, sourceHeight: image.height,
-                                            applyCrop: applyCrop, snapConstrainedToCoverage: true)
+                                            applyCrop: applyCrop, clampConstrainedEdges: true)
         return try geometryStage.apply(image, resolved: resolved)
     }
 

@@ -14,7 +14,7 @@ extension ShaderSource {
     struct GeometryWarpParams {
         float4 row0, row1, row2;
         float limit, threshold;
-        uint firstRow, pad;
+        uint firstRow, clampEdge;
     };
 
     kernel void geometry_copy(texture2d<half, access::read> frame [[texture(0)]],
@@ -34,13 +34,16 @@ extension ShaderSource {
     }
 
     // One sample at source texel coordinates `p` (texel centres at integers): the clamped Catmull-Rom, its limiter, and the
-    // coverage of the source there, which falls from 1 at the edge texels' centres to 0 a texel past them.
-    static inline float3 gw_sample(texture2d<half, access::read> frame, float2 p, float limit) {
+    // coverage of the source there, which falls from 1 at the edge texels' centres to 0 a texel past them unless `clampEdge`
+    // clamps reduced-preview border rounding within the small edge margin to full coverage.
+    static inline float3 gw_sample(texture2d<half, access::read> frame, float2 p, float limit, bool clampEdge) {
         const float2 last(float(frame.get_width()) - 1.0f, float(frame.get_height()) - 1.0f);
         const float2 outside = max(-p, p - last);
-        const float coverage = clamp(1.0f - max(outside.x, outside.y), 0.0f, 1.0f);
+        const float maxOutside = max(outside.x, outside.y);
+        const bool clamped = clampEdge && maxOutside <= 3.5f;
+        const float coverage = clamped ? 1.0f : clamp(1.0f - maxOutside, 0.0f, 1.0f);
         if (coverage <= 0.0f) { return float3(0.0f); }
-        const float2 c = clamp(p, float2(-1.0f), last + 1.0f);
+        const float2 c = clamped ? clamp(p, float2(0.0f), last) : clamp(p, float2(-1.0f), last + 1.0f);
         const float2 base = floor(c);
         const float4 wx = gw_weights(c.x - base.x), wy = gw_weights(c.y - base.y);
         const int2 edge(int(last.x), int(last.y));
@@ -80,14 +83,15 @@ extension ShaderSource {
         const float2 dy = (float2(P.row0.y, P.row1.y) - p * P.row2.y) / h.z;
         const float largest = 0.5f * (length(float2(dx.x + dy.y, dx.y - dy.x))
                                       + length(float2(dx.x - dy.y, dx.y + dy.x)));
+        const bool clampEdge = P.clampEdge != 0u;
         float3 value;
         if (largest > P.threshold) {
-            value = 0.25f * (gw_sample(frame, gw_map(P, o + float2(-0.25f, -0.25f)), P.limit)
-                             + gw_sample(frame, gw_map(P, o + float2(0.25f, -0.25f)), P.limit)
-                             + gw_sample(frame, gw_map(P, o + float2(-0.25f, 0.25f)), P.limit)
-                             + gw_sample(frame, gw_map(P, o + float2(0.25f, 0.25f)), P.limit));
+            value = 0.25f * (gw_sample(frame, gw_map(P, o + float2(-0.25f, -0.25f)), P.limit, clampEdge)
+                             + gw_sample(frame, gw_map(P, o + float2(0.25f, -0.25f)), P.limit, clampEdge)
+                             + gw_sample(frame, gw_map(P, o + float2(-0.25f, 0.25f)), P.limit, clampEdge)
+                             + gw_sample(frame, gw_map(P, o + float2(0.25f, 0.25f)), P.limit, clampEdge));
         } else {
-            value = gw_sample(frame, p - 0.5f, P.limit);
+            value = gw_sample(frame, p - 0.5f, P.limit, clampEdge);
         }
         out.write(half4(half3(value), 1.0h), q);
     }

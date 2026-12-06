@@ -284,8 +284,8 @@ enum CropInteraction {
             if start.isCovered {
                 return { constrainCoverage($0).isCovered }
             }
-            let startLeft = Double(startCrop.x), startRight = startLeft + Double(startCrop.width)
-            let startTop = Double(startCrop.y), startBottom = startTop + Double(startCrop.height)
+            let startLeft = Double(startCrop.x), startRight = min(1, startLeft + Double(startCrop.width))
+            let startTop = Double(startCrop.y), startBottom = min(1, startTop + Double(startCrop.height))
             let eps = 1e-9
             return { rect in
                 let candidate = constrainCoverage(rect)
@@ -298,8 +298,8 @@ enum CropInteraction {
                     if sampS[i] > startSampS[i] + eps { return false }
                 }
                 if isPan { return true }
-                let left = Double(rect.x), right = left + Double(rect.width)
-                let top = Double(rect.y), bottom = top + Double(rect.height)
+                let left = Double(rect.x), right = min(1, left + Double(rect.width))
+                let top = Double(rect.y), bottom = min(1, top + Double(rect.height))
                 let movedOutward = [left < startLeft - eps, right > startRight + eps,
                                     top < startTop - eps, bottom > startBottom + eps]
                 let geoE = candidate.geometric.cropEdges, startGeoE = start.geometric.cropEdges

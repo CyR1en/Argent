@@ -26,6 +26,10 @@ public struct ResolvedGeometry: Sendable, Equatable {
     public let isIdentity: Bool
     /// Whether every output pixel is one source pixel, or black outside it: a crop, quarter turns and flips.
     public let isExactPixelMap: Bool
+    /// Whether `GeometryStage` clamps reduced-preview border taps within the edge fade margin to full coverage instead of
+    /// darkening outer pixels when a reduced decode grid rounds a constrained crop outward. Keeps crop framing and tool
+    /// coordinates unshifted, and stays `false` for native exports, uncropped previews, and unconstrained/overhanging crops.
+    public let clampEdgeCoverage: Bool
     /// Output texture coordinates to source texture coordinates (texel centres at +0.5).
     public let inverseHomography: simd_float3x3
     /// Source texture coordinates to output texture coordinates.
@@ -78,10 +82,11 @@ public struct ResolvedGeometry: Sendable, Equatable {
     }
 
     /// `applyCrop: false` resolves the whole warped canvas, for the Crop tab, which shows what lies outside the crop.
-    /// `snapConstrainedToCoverage: true` nudges a geometrically inside constrained crop inward by whole pixels when a reduced
-    /// render grid would otherwise round an outer edge past full source coverage.
+    /// `clampConstrainedEdges: true` asks `GeometryStage` to clamp outer border taps of a geometrically inside constrained crop
+    /// to edge texels at full coverage, preventing darkened 1-px preview borders from reduced-grid rounding without shifting
+    /// crop origin, dimensions, or overlay/stroke coordinates.
     public init(_ settings: GeometrySettings, sourceWidth: Int, sourceHeight: Int,
-                applyCrop: Bool = true, snapConstrainedToCoverage: Bool = false) throws {
+                applyCrop: Bool = true, clampConstrainedEdges: Bool = false) throws {
         guard sourceWidth > 0, sourceHeight > 0 else { throw ManualDevelopmentError.invalidGeometry("A frame has a size.") }
         self.sourceWidth = sourceWidth
         self.sourceHeight = sourceHeight
@@ -102,28 +107,10 @@ public struct ResolvedGeometry: Sendable, Equatable {
         if applyCrop {
             let crop = settings.crop
             let minW = min(16, canvasWidth), minH = min(16, canvasHeight)
-            var outW = min(canvasWidth, max(minW, Int((Wo * Double(crop.width)).rounded())))
-            var outH = min(canvasHeight, max(minH, Int((Ho * Double(crop.height)).rounded())))
-            var ox = min(max(Int((Wo * Double(crop.x)).rounded()), 0), max(0, canvasWidth - outW))
-            var oy = min(max(Int((Ho * Double(crop.y)).rounded()), 0), max(0, canvasHeight - outH))
-            if snapConstrainedToCoverage, settings.constrainToImage, !settings.isExactPixelMap {
-                let geometric = Self.geometricOverflow(crop, sourceWidth: sourceWidth, sourceHeight: sourceHeight,
-                                                       canvasWidth: canvasWidth, canvasHeight: canvasHeight,
-                                                       inverseTransform: inverseTransform)
-                // Allow a small geometric margin (<= 2 source px) for aspect-ratio rounding of downscaled preview dimensions.
-                if geometric.maximum <= 2.0 {
-                    (ox, oy, outW, outH) = Self.snappedBoxToCoverage(
-                        x0: ox, y0: oy, x1: ox + outW, y1: oy + outH, minW: minW, minH: minH,
-                        sourceWidth: sourceWidth, sourceHeight: sourceHeight,
-                        canvasWidth: canvasWidth, canvasHeight: canvasHeight,
-                        inverseTransform: inverseTransform
-                    )
-                }
-            }
-            outputWidth = outW
-            outputHeight = outH
-            cropOriginX = ox
-            cropOriginY = oy
+            outputWidth = min(canvasWidth, max(minW, Int((Wo * Double(crop.width)).rounded())))
+            outputHeight = min(canvasHeight, max(minH, Int((Ho * Double(crop.height)).rounded())))
+            cropOriginX = min(max(Int((Wo * Double(crop.x)).rounded()), 0), max(0, canvasWidth - outputWidth))
+            cropOriginY = min(max(Int((Ho * Double(crop.y)).rounded()), 0), max(0, canvasHeight - outputHeight))
         } else {
             outputWidth = canvasWidth
             outputHeight = canvasHeight
@@ -158,6 +145,10 @@ public struct ResolvedGeometry: Sendable, Equatable {
 
         pixelMap = settings.isExactPixelMap ? GeometrySolver.pixelMap(inverseTex) : nil
         isExactPixelMap = pixelMap != nil
+        clampEdgeCoverage = clampConstrainedEdges && applyCrop && settings.constrainToImage && !isExactPixelMap
+            && Self.geometricOverflow(settings.crop, sourceWidth: sourceWidth, sourceHeight: sourceHeight,
+                                      canvasWidth: canvasWidth, canvasHeight: canvasHeight,
+                                      inverseTransform: inverseTransform).maximum <= 2.0
         isIdentity = settings.isExactPixelMap && settings.orientation == .identity
             && outputWidth == sourceWidth && outputHeight == sourceHeight && cropOriginX == 0 && cropOriginY == 0
     }
@@ -240,8 +231,10 @@ public struct ResolvedGeometry: Sendable, Equatable {
             let sy = p.y / p.z * L + H / 2
             return SIMD4(max(0, minX - sx), max(0, sx - maxX), max(0, minY - sy), max(0, sy - maxY))
         }
-        let x0 = Double(crop.x) * Wo, y0 = Double(crop.y) * Ho
-        let x1 = (Double(crop.x) + Double(crop.width)) * Wo, y1 = (Double(crop.y) + Double(crop.height)) * Ho
+        let x0 = min(max(Double(crop.x) * Wo, 0), Wo)
+        let y0 = min(max(Double(crop.y) * Ho, 0), Ho)
+        let x1 = min(max((Double(crop.x) + Double(crop.width)) * Wo, 0), Wo)
+        let y1 = min(max((Double(crop.y) + Double(crop.height)) * Ho, 0), Ho)
         let tl = sides(x0, y0), tr = sides(x1, y0), br = sides(x1, y1), bl = sides(x0, y1)
         let sourceSides = simd_max(simd_max(tl, tr), simd_max(br, bl))
         let cropEdges = SIMD4(max(maxComponent(tl), maxComponent(bl)),
@@ -421,72 +414,6 @@ public struct ResolvedGeometry: Sendable, Equatable {
                                             (r, Double(y1) - 0.25), (l, Double(y1) - 0.25)]
                                 })
         return finish()
-    }
-
-    private static func snappedBoxToCoverage(x0: Int, y0: Int, x1: Int, y1: Int, minW: Int, minH: Int,
-                                             sourceWidth: Int, sourceHeight: Int,
-                                             canvasWidth: Int, canvasHeight: Int,
-                                             inverseTransform: simd_double3x3) -> (Int, Int, Int, Int) {
-        var bx0 = x0, by0 = y0, bx1 = x1, by1 = y1
-        func measure(_ lx0: Int, _ ly0: Int, _ lx1: Int, _ ly1: Int) -> CropEdgeOverflow {
-            boxSamplingOverflow(x0: lx0, y0: ly0, x1: lx1, y1: ly1,
-                                sourceWidth: sourceWidth, sourceHeight: sourceHeight,
-                                canvasWidth: canvasWidth, canvasHeight: canvasHeight,
-                                inverseTransform: inverseTransform, isExactPixelMap: false)
-        }
-        func edgeSum(_ o: CropEdgeOverflow) -> Double {
-            o.cropEdges.x + o.cropEdges.y + o.cropEdges.z + o.cropEdges.w
-        }
-        for _ in 0..<12 {
-            let current = measure(bx0, by0, bx1, by1)
-            if current.isCovered { break }
-            let curMax = current.maximum, curSum = edgeSum(current)
-            var candidates: [(Int, Int, Int, Int, Bool)] = []
-            if current.cropEdges.x > 0 {
-                if bx1 < canvasWidth { candidates.append((bx0 + 1, by0, bx1 + 1, by1, true)) }
-                if bx1 - bx0 > minW { candidates.append((bx0 + 1, by0, bx1, by1, false)) }
-            }
-            if current.cropEdges.y > 0 {
-                if bx0 > 0 { candidates.append((bx0 - 1, by0, bx1 - 1, by1, true)) }
-                if bx1 - bx0 > minW { candidates.append((bx0, by0, bx1 - 1, by1, false)) }
-            }
-            if current.cropEdges.z > 0 {
-                if by1 < canvasHeight { candidates.append((bx0, by0 + 1, bx1, by1 + 1, true)) }
-                if by1 - by0 > minH { candidates.append((bx0, by0 + 1, bx1, by1, false)) }
-            }
-            if current.cropEdges.w > 0 {
-                if by0 > 0 { candidates.append((bx0, by0 - 1, bx1, by1 - 1, true)) }
-                if by1 - by0 > minH { candidates.append((bx0, by0, bx1, by1 - 1, false)) }
-            }
-            var best: (box: (Int, Int, Int, Int), overflow: CropEdgeOverflow, sum: Double, isShift: Bool)?
-            for (cx0, cy0, cx1, cy1, isShift) in candidates {
-                let overflow = measure(cx0, cy0, cx1, cy1)
-                let sum = edgeSum(overflow)
-                let improves = overflow.isCovered
-                    || overflow.maximum < curMax - 1e-9
-                    || (overflow.maximum <= curMax + 1e-9 && sum < curSum - 1e-9)
-                guard improves else { continue }
-                if let existing = best {
-                    let better: Bool
-                    if overflow.isCovered != existing.overflow.isCovered {
-                        better = overflow.isCovered
-                    } else if overflow.isCovered {
-                        better = isShift && !existing.isShift
-                    } else if abs(overflow.maximum - existing.overflow.maximum) > 1e-9 {
-                        better = overflow.maximum < existing.overflow.maximum
-                    } else if abs(sum - existing.sum) > 1e-9 {
-                        better = sum < existing.sum
-                    } else {
-                        better = isShift && !existing.isShift
-                    }
-                    if !better { continue }
-                }
-                best = ((cx0, cy0, cx1, cy1), overflow, sum, isShift)
-            }
-            guard let best else { break }
-            (bx0, by0, bx1, by1) = best.box
-        }
-        return (bx0, by0, bx1 - bx0, by1 - by0)
     }
 
     /// The source point (in its `MaskSpace`) shown at `normalizedOutput`, `[0, 1]` from the output's top left.

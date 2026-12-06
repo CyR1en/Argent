@@ -374,6 +374,19 @@ struct AgentGeometryTests {
         ], in: fixture)
         try #require(acceptedTapered.code == nil)
         #expect(fixture.model.manualAdjustments(for: frame).geometry.crop == .full)
+
+        // Devin R7: an exact edge-aligned crop whose Float origin + extent sums slightly above 1.0 in Double is accepted.
+        fixture.model.setGeometry(.identity, for: frame, actionName: "Reset Geometry")
+        try await fixture.model.flushManualSaves()
+        let edgeAligned = try await run(.adjustFrames, [
+            "reference": fixture.reference(frame).value,
+            "geometry": .object([
+                "crop": crop(x: 0.15, y: 0, width: 0.85, height: 1),
+                "constrain_to_image": .bool(true),
+            ]),
+        ], in: fixture)
+        try #require(edgeAligned.code == nil)
+        #expect(fixture.model.manualAdjustments(for: frame).geometry.crop == (try GeometrySettings.CropRect(x: 0.15, y: 0, width: 0.85, height: 1)))
     }
 
     @Test(arguments: ["guided_lines", "quad"])

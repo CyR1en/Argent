@@ -498,15 +498,33 @@ import Testing
         for i in taperedPixels.indices where i % 4 != 3 { taperedMin = min(taperedMin, Float(taperedPixels[i])) }
         #expect(taperedMin >= 0.999, "tapered quad darkened to \(taperedMin)")
 
-        let previewWhite = try texture(gpu, width: 1400, height: 933) { _, _ in SIMD4(1, 1, 1, 1) }
+        // Reduced preview renders with clampConstrainedEdges retain 100% GPU coverage without shifting crop origin/dimensions.
         let edgeCrop = try G(crop: .init(x: 0.241, y: 0.4, width: 0.2, height: 0.2),
                              perspective: .init(scale: 50, offsetX: -1.8), constrainToImage: true)
-        let snappedPreview = try ResolvedGeometry(edgeCrop, sourceWidth: 1400, sourceHeight: 933,
-                                                  applyCrop: true, snapConstrainedToCoverage: true)
-        let previewPixels = ExposureAnalyzer.pixels(of: try stage.apply(previewWhite, resolved: snappedPreview).texture)
-        var previewMin: Float = 1
-        for i in previewPixels.indices where i % 4 != 3 { previewMin = min(previewMin, Float(previewPixels[i])) }
-        #expect(previewMin >= 0.999, "reduced preview edge darkened to \(previewMin)")
+        for (pw, ph) in [(4840, 3227), (1400, 933)] {
+            let previewWhite = try texture(gpu, width: pw, height: ph) { _, _ in SIMD4(1, 1, 1, 1) }
+            let unsnapped = try ResolvedGeometry(edgeCrop, sourceWidth: pw, sourceHeight: ph, applyCrop: true)
+            let clampedPreview = try ResolvedGeometry(edgeCrop, sourceWidth: pw, sourceHeight: ph,
+                                                      applyCrop: true, clampConstrainedEdges: true)
+            #expect(clampedPreview.cropOriginX == unsnapped.cropOriginX && clampedPreview.cropOriginY == unsnapped.cropOriginY)
+            #expect(clampedPreview.outputWidth == unsnapped.outputWidth && clampedPreview.outputHeight == unsnapped.outputHeight)
+            #expect(clampedPreview.clampEdgeCoverage)
+            let previewPixels = ExposureAnalyzer.pixels(of: try stage.apply(previewWhite, resolved: clampedPreview).texture)
+            var previewMin: Float = 1
+            for i in previewPixels.indices where i % 4 != 3 { previewMin = min(previewMin, Float(previewPixels[i])) }
+            #expect(previewMin >= 0.999, "reduced \(pw)×\(ph) preview edge darkened to \(previewMin)")
+        }
+        // Genuinely overhanging crops do not clamp edges and still fade to black outside the warped image.
+        let smallWhite = try texture(gpu, width: 120, height: 80) { _, _ in SIMD4(1, 1, 1, 1) }
+        let overhang = try G(crop: .init(x: 0.15, y: 0.4, width: 0.2, height: 0.2),
+                             perspective: .init(scale: 50, offsetX: -1.8), constrainToImage: true)
+        let overhangResolved = try ResolvedGeometry(overhang, sourceWidth: 120, sourceHeight: 80,
+                                                    applyCrop: true, clampConstrainedEdges: true)
+        #expect(!overhangResolved.clampEdgeCoverage)
+        let overhangPixels = ExposureAnalyzer.pixels(of: try stage.apply(smallWhite, resolved: overhangResolved).texture)
+        var overhangMin: Float = 1
+        for i in overhangPixels.indices where i % 4 != 3 { overhangMin = min(overhangMin, Float(overhangPixels[i])) }
+        #expect(overhangMin < 0.01)
     }
 
     @Test func multiBandCopyWarpAndMixedParityAreExact() throws {

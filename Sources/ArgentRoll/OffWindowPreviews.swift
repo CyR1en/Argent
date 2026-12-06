@@ -246,7 +246,7 @@ extension OffWindowPreviews {
                 if !settings.geometry.isIdentity {
                     try check()
                     let resolved = try ResolvedGeometry(settings.geometry, sourceWidth: rendered.width, sourceHeight: rendered.height,
-                                                        snapConstrainedToCoverage: true)
+                                                        clampConstrainedEdges: true)
                     texture = try GeometryStage(gpu: gpu).apply(rendered, resolved: resolved)
                 } else {
                     texture = rendered
