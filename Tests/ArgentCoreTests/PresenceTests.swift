@@ -10,7 +10,8 @@ import Testing
     }
 
     @Test func theLightTabsSlidersComeFromTheTwoLists() {
-        #expect(ManualAdjustments.Slider.allCases.count == ManualAdjustments.Control.allCases.count + Presence.Control.allCases.count + LensSettings.Control.allCases.count)
+        #expect(ManualAdjustments.Slider.allCases.count == ManualAdjustments.Control.allCases.count + PrintBalance.Control.allCases.count
+            + Presence.Control.allCases.count + LensSettings.Control.allCases.count + GeometrySettings.Control.allCases.count)
         #expect(Presence.Control.allCases.map(\.flag) == ["--texture", "--clarity", "--dehaze", "--vibrance", "--saturation"])
         for slider in ManualAdjustments.Slider.allCases { #expect(ManualAdjustments.Slider(name: slider.name) == slider) }
     }
@@ -19,7 +20,8 @@ import Testing
     @Test func theControlListIsTheOneSource() throws {
         let names = Presence.Control.allCases.map(\.rawValue)
         #expect(names == ["texture", "clarity", "dehaze", "vibrance", "saturation"])
-        #expect(ManualAdjustments.Slider.allCases.dropLast(LensSettings.Control.allCases.count).suffix(names.count).map(\.name) == names, "the rows after Light's six")
+        #expect(ManualAdjustments.Slider.allCases.dropLast(LensSettings.Control.allCases.count + GeometrySettings.Control.allCases.count)
+                    .suffix(names.count).map(\.name) == names, "the rows after Light's six")
         for control in Presence.Control.allCases {
             #expect(Presence.Control(flag: control.flag) == control && Presence.Control(rawValue: control.rawValue) == control)
             #expect(ManualAdjustments.Slider(name: control.rawValue) == .presence(control))
@@ -95,7 +97,7 @@ import Testing
     @Test func aMaskHoldingPresenceIsRefused() throws {
         let presence = try ManualAdjustments(exposureEV: 1, presence: Presence([.texture: 20]))
         let mask = Mask(components: [Self.gradient], adjustments: presence)
-        #expect(throws: MaskError.invalid("a mask's own adjustments hold no masks, no curves, no Presence and no Lens settings")) { try MaskSet(masks: [mask]) }
+        #expect(throws: MaskError.invalid("a mask's own adjustments hold no masks, no curves, no Presence, no Lens and no Geometry settings")) { try MaskSet(masks: [mask]) }
         #expect(try MaskSet(masks: [Mask(components: [Self.gradient], adjustments: presence.settingPresence(.identity))]).masks.count == 1)
     }
 
@@ -108,7 +110,7 @@ import Testing
         let presence = String(decoding: try encoder.encode(try Presence([.texture: 20])), as: UTF8.self)
         let changed = text.replacingOccurrences(of: "\"exposureEV\":1", with: "\"exposureEV\":1,\"presence\":\(presence)")
         #expect(changed != text)
-        #expect(throws: MaskError.invalid("a mask's own adjustments hold no masks, no curves, no Presence and no Lens settings")) {
+        #expect(throws: MaskError.invalid("a mask's own adjustments hold no masks, no curves, no Presence, no Lens and no Geometry settings")) {
             try JSONDecoder().decode(MaskSet.self, from: Data(changed.utf8))
         }
     }

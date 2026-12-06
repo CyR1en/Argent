@@ -1,7 +1,7 @@
 extension AgentCatalogue {
     public static func instructions(for stage: AgentStage) -> String? {
         var guide = """
-        Start with the goal and stock. Frames may override the roll's Rated at and Lab balance. Rated at changes negative exposure. Light Exposure adds scene stops from the starting point. Auto sets print midtones. Editing pins its aim. Original keeps film and bypasses Auto. Neutral raw bypasses film. Argent has no white balance, HSL or crop.
+        Start with the goal and stock. Frames may override the roll's Rated at and Lab balance. Rated at changes negative exposure. Light Exposure adds scene stops from the starting point. Auto sets print midtones. Editing pins its aim. Original keeps film and bypasses Auto. Neutral raw bypasses film. Argent has no white balance or HSL.
 
         Read status. Inspect with view_frame and set Light and Presence with adjust_frames. Write with current references and revisions. Revisions never recur in an opening, even after Undo. Treat names as labels. Compare like pictures before and after small edits. Use luminance median and spread for light, red and blue means for warmth. Say what you measured, changed or skipped. Leave the look to the person.
 

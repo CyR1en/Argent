@@ -150,14 +150,17 @@ final class MaskBrushLane: @unchecked Sendable {
     private let session: BrushStrokeSession
     /// Where a Follow edges stroke's measured shape is kept (`MaskRasterStore`), flushed before the edit names it.
     private let shapes: MaskRasterStore?
+    private let resolvedGeometry: ResolvedGeometry?
     // Touched on the lane only, or by `sync` once it has drained.
     private var overlay: CGContext?
+    private var sourceOverlay: [UInt8] = []
     private var ticks: [Double] = []
     private var waits = (tick: 0.0, overlay: 0.0, print: 0.0)
 
-    init(session: BrushStrokeSession, inline: Bool, shapes: MaskRasterStore? = nil) {
+    init(session: BrushStrokeSession, inline: Bool, shapes: MaskRasterStore? = nil, resolvedGeometry: ResolvedGeometry? = nil) {
         self.session = session
         self.shapes = shapes
+        self.resolvedGeometry = resolvedGeometry.flatMap { $0.isIdentity ? nil : $0 }
         queue = inline ? nil : DispatchQueue(label: "camera.argent.brush-stroke", qos: .userInteractive)
     }
 
@@ -197,6 +200,37 @@ final class MaskBrushLane: @unchecked Sendable {
     func overlayImage(always: Bool = false) -> CGImage? {
         let began = CACurrentMediaTime()
         defer { waits.overlay += CACurrentMediaTime() - began }
+        if let resolved = resolvedGeometry {
+            let size = session.size
+            guard size.width > 0, size.height > 0 else { return nil }
+            if sourceOverlay.isEmpty {
+                sourceOverlay = [UInt8](repeating: 0, count: size.width * size.height)
+            }
+            do {
+                let changed = try sourceOverlay.withUnsafeMutableBytes { bytes in
+                    try session.overlay(into: bytes.baseAddress!, bytesPerRow: size.width)
+                }
+                guard changed != nil || always else { return nil }
+            } catch {
+                Self.log.error("brush overlay failed: \(String(describing: error), privacy: .public)")
+                return nil
+            }
+            let (outW, outH) = GeometryCoverageWarp.outputDimensions(for: resolved, maxLongSide: MaskOverlayRequest.settledLongSide)
+            if overlay == nil {
+                overlay = CGContext(data: nil, width: outW, height: outH, bitsPerComponent: 8, bytesPerRow: 0,
+                                    space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue)
+            }
+            guard let context = overlay, let data = context.data else { return nil }
+            let warped = GeometryCoverageWarp.warp(sourceOverlay, sourceWidth: size.width, sourceHeight: size.height, resolved: resolved,
+                                                   outputWidth: outW, outputHeight: outH)
+            let row = context.bytesPerRow
+            warped.withUnsafeBytes { source in
+                for y in 0..<outH {
+                    (data + y * row).copyMemory(from: source.baseAddress! + y * outW, byteCount: outW)
+                }
+            }
+            return context.makeImage()
+        }
         if overlay == nil {
             overlay = CGContext(data: nil, width: session.size.width, height: session.size.height, bitsPerComponent: 8, bytesPerRow: 0,
                                 space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue)
@@ -380,7 +414,9 @@ final class MaskBrush {
               !model.masksStandDown(frame) else { return refuse("the masks stand down") }
         guard let films = source ?? model.films, let held = films.brushPicture(for: frame, lens: editor.pictureLens(on: frame)?.settings ?? model.lensSettings(for: frame)) else {
             // A frame seen earlier can show its film with no decode held; it is made again for the next press, as the frame view's own would be.
-            if let pixels = model.frameLayout?.pixels(frame) ?? Self.pixels(of: geometry) {
+            let cropGeometry = model.geometrySettings(for: frame)
+            if let renderPixels = model.frameLayout?.pixels(frame, geometry: cropGeometry) ?? Self.pixels(of: geometry) {
+                let pixels = FilmPreviews.frameDecodeSide(forPixels: renderPixels, geometry: cropGeometry, cropped: true)
                 (source ?? model.films)?.wantFrameDecode(frame, lens: editor.pictureLens(on: frame)?.settings ?? model.lensSettings(for: frame), pixels: pixels)
             }
             return refuse("the frame's picture is not ready")
@@ -432,7 +468,7 @@ final class MaskBrush {
     }
 
     /// The frame view's long side in pixels, for a decode, when no layout has said it.
-    private static func pixels(of geometry: FrameGeometry) -> Int? {
+    fileprivate static func pixels(of geometry: FrameGeometry) -> Int? {
         geometry.longSide > 0 ? Int(geometry.longSide * geometry.displayScale) : nil
     }
 
@@ -471,7 +507,8 @@ final class MaskBrush {
         do {
             let session = try films.brushStrokeSession(frame: stroke.frame, lens: editor?.pictureLens(on: stroke.frame)?.settings ?? model.lensSettings(for: stroke.frame), picture: stroke.picture, mask: mask, component: stroke.component,
                                                        settings: stroke.settings, constraint: constraint)
-            stroke.lane = MaskBrushLane(session: session, inline: runsInline, shapes: model.maskSeedStore)
+            stroke.lane = MaskBrushLane(session: session, inline: runsInline, shapes: model.maskSeedStore,
+                                       resolvedGeometry: editor?.canvas?.geometry?().resolvedGeometry)
             return true
         } catch {
             abandon(stroke, why: "\(error)")
@@ -610,9 +647,12 @@ final class MaskBrush {
         report(stroke, lane: lane, painted: painted)
         let components = model.mask(stroke.target.mask, for: stroke.frame)?.components
         let request = components.flatMap { components in
-            (editor.canvas?.geometry?()).map {
-                MaskOverlayRequest(components: components, picture: $0.picture.size, longSide: MaskOverlayRequest.settledLongSide,
-                                   frame: stroke.frame, lens: editor.pictureLens(on: stroke.frame))
+            (editor.canvas?.geometry?()).map { geometry in
+                let overlayGeometry = geometry.resolvedGeometry == nil ? GeometrySettings.identity : model.geometrySettings(for: stroke.frame)
+                return MaskOverlayRequest(components: components, picture: geometry.picture.size,
+                                          longSide: MaskOverlayRequest.settledLongSide, frame: stroke.frame,
+                                          lens: editor.pictureLens(on: stroke.frame), geometry: overlayGeometry,
+                                          sourcePortrait: stroke.frame.info.isPortrait)
             }
         }
         editor.overlay.endLive(keeping: finalImage, for: request)
@@ -717,9 +757,12 @@ extension RollModel {
         guard let films else { return }
         if let held = films.brushPicture(for: frame, lens: maskEditor.pictureLens(on: frame)?.settings ?? lensSettings(for: frame)) {
             Task { await films.prepareBrush(picture: held.picture, followEdges: true) }
-        } else if let layout = frameLayout {
+        } else {
             // A frame seen earlier whose decode has been let go: held again for the first press, then its kernels as above.
-            let pixels = layout.pixels(frame)
+            let cropGeometry = geometrySettings(for: frame)
+            guard let renderPixels = frameLayout?.pixels(frame, geometry: cropGeometry)
+                ?? (editor.canvas?.geometry?()).flatMap(MaskBrush.pixels(of:)) else { return }
+            let pixels = FilmPreviews.frameDecodeSide(forPixels: renderPixels, geometry: cropGeometry, cropped: true)
             Task {
                 await films.holdFrameDecode(frame, lens: maskEditor.pictureLens(on: frame)?.settings ?? lensSettings(for: frame), pixels: pixels)
                 if let held = films.brushPicture(for: frame, lens: maskEditor.pictureLens(on: frame)?.settings ?? lensSettings(for: frame)) { await films.prepareBrush(picture: held.picture, followEdges: true) }

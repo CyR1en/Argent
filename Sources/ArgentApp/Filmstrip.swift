@@ -1,3 +1,4 @@
+import ArgentCore
 import ArgentRoll
 import SwiftUI
 
@@ -238,14 +239,12 @@ private struct FilmstripThumbnail: View {
             }
     }
 
-    /// A merged frame's mark, the sheet's pill's symbol on a small tile (docs/bracket-merge-plan.md, 4.3), in from the bed
-    /// as the flag is on a portrait frame.
-    @ViewBuilder private var mergedMark: some View {
+    /// A merged frame's mark, the sheet's pill's symbol on a small tile (docs/bracket-merge-plan.md, 4.3), on the picture.
+    @ViewBuilder private func mergedMark(insets: (horizontal: CGFloat, vertical: CGFloat)) -> some View {
         if frame.isMerged {
-            let inset = frame.info.isPortrait ? ((FilmstripWindow.thumbnail - FilmstripWindow.thumbnail * 4 / 9) / 2).rounded() : 0
             MergedFrameTile()
-                .padding(.trailing, 3 + inset)
-                .padding(.top, 3)
+                .padding(.trailing, 3 + insets.horizontal)
+                .padding(.top, 3 + insets.vertical)
         }
     }
 
@@ -259,6 +258,8 @@ private struct FilmstripThumbnail: View {
 
     var body: some View {
         let isFlagged = model.isFlagged(frame), hasOwn = model.hasFrameEdits(frame)
+        let insets = FrameAspect.wellInsets(aspectRatio: FrameAspect.ratio(for: frame, geometry: model.manualAdjustments(for: frame).geometry),
+                                           wellWidth: FilmstripWindow.thumbnail)
         let ring = RoundedRectangle(cornerRadius: Metrics.cornerRadius + 2, style: .continuous)
         Button { open() } label: {
             picture
@@ -272,18 +273,15 @@ private struct FilmstripThumbnail: View {
                     }
                 }
                 .overlay(alignment: .topLeading) {
-                    // The sheet's flag badge, small, on the picture: a portrait frame's sits in from
-                    // the well's bed, as on the sheet.
+                    // The sheet's flag badge, small, on the picture.
                     if isFlagged {
-                        let inset = frame.info.isPortrait
-                            ? ((FilmstripWindow.thumbnail - FilmstripWindow.thumbnail * 4 / 9) / 2).rounded() : 0
                         FlagBadge(side: 9)
-                            .padding(.leading, 3 + inset)
-                            .padding(.top, 3)
+                            .padding(.leading, 3 + insets.horizontal)
+                            .padding(.top, 3 + insets.vertical)
                             .transition(.lands)
                     }
                 }
-                .overlay(alignment: .topTrailing) { mergedMark }
+                .overlay(alignment: .topTrailing) { mergedMark(insets: insets) }
                 .overlay {
                     // Not on the open frame, which the strip's own ring is round.
                     ring.strokeBorder(ringColor, lineWidth: 1)

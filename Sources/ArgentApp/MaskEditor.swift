@@ -778,13 +778,22 @@ final class MaskEditor {
         let handled = shapeUnderHandles(in: frame) != nil
         return anchors.map { entry in
             let selected = selection?.mask == entry.mask.id
-            let gradient = switch entry.mask.components[entry.component].shape {
+            let shape = entry.mask.components[entry.component].shape
+            let gradient = switch shape {
             case .linear, .radial: true
             case .brush, .smart: false
             }
-            let at = entry.anchor.point(in: geometry)
-            let remap = lens(on: frame)?.toPicture(entry.mask.components[entry.component].shape)
-            return MaskPin(id: entry.mask.id, point: remap.map { geometry.point(for: $0.point(geometry.maskPoint(at))) } ?? at, component: entry.component, isSelected: selected,
+            let point: CGPoint
+            if let remap = lens(on: frame)?.toPicture(shape) {
+                let sourcePoint: MaskPoint = switch entry.anchor {
+                case .space(let position): position
+                case .fractions(let fractions): geometry.maskPoint(forSourceNormalized: fractions)
+                }
+                point = geometry.point(for: remap.point(sourcePoint))
+            } else {
+                point = entry.anchor.point(in: geometry)
+            }
+            return MaskPin(id: entry.mask.id, point: point, component: entry.component, isSelected: selected,
                            isHovered: hoveredPin == entry.mask.id, isEnabled: entry.mask.isEnabled,
                            isOnHandle: selected && handled && gradient && entry.component == componentIndex,
                            isPressed: isPressing(pinOf: entry.mask.id))
@@ -807,7 +816,7 @@ final class MaskEditor {
         guard MaskPinVisibility.isShown(pinInputs(on: frame)) else { return [] }
         let reach = MaskPinModel.selectedDiameter
         let area = CGRect(origin: .zero, size: geometry.area).insetBy(dx: -reach, dy: -reach)
-        return pins(on: frame, geometry: geometry).filter { area.contains($0.point) }
+        return pins(on: frame, geometry: geometry).filter { $0.point.x.isFinite && $0.point.y.isFinite && area.contains($0.point) }
     }
 
     /// The pin at area point `point` on the frame shown, while pins take the pointer: the one on top for hovering, and for a press the

@@ -69,6 +69,10 @@ struct FrameZoom: Equatable {
         return max(layout.cropSize.width, layout.cropSize.height)
     }
 
+    static func outputFullPixels(nativeLongSide: Int, frame: Frame, geometry: GeometrySettings, showingUncropped: Bool = false) -> Int {
+        FrameAspect.outputLongSide(nativeLongSide: nativeLongSide, frame: frame, geometry: geometry, showingUncropped: showingUncropped)
+    }
+
     /// The render's requested longer side: the fitted picture's at `renderedScale`. Settled zooms
     /// stop at the raw's own pixels; Fit can request a larger size and the view scales the raw to fit.
     func pixels(in room: Room) -> Int {

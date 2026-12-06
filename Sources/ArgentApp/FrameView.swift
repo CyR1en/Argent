@@ -3,7 +3,7 @@ import ArgentRoll
 import SwiftUI
 
 /// Where a frame sits in the frame view: as large as the workspace allows above the dock's band,
-/// with no margin of its own, 3:2 or upright 2:3, a whole number of device pixels each way and with its corner
+/// with no margin of its own, a whole number of device pixels each way and with its corner
 /// on one, so the screen shows the render one to one.
 struct FrameLayout: Equatable {
     /// The workspace above the dock's band, in points: the frame view's own bounds.
@@ -14,30 +14,36 @@ struct FrameLayout: Equatable {
 
     /// The picture's longer side in pixels, the size the frame view renders at: as long as the
     /// area allows, to the nearest pixel.
-    func pixels(_ frame: Frame) -> Int {
-        let long = frame.info.isPortrait ? min(area.height, area.width * 1.5) : min(area.width, area.height * 1.5)
-        // Three warm comparisons fit inside the shared 256 MiB render budget even
-        // on a very large display; 4912 x 3275 RGBA8 is less than 64 MiB per image.
+    func pixels(_ frame: Frame, geometry: GeometrySettings = .identity, showingUncropped: Bool = false) -> Int {
+        let aspect = FrameAspect.ratio(for: frame, geometry: geometry, showingUncropped: showingUncropped)
+        let long = FrameAspect.fittedLongSide(in: area, aspectRatio: aspect)
         return min(4912, max(1, Int((long * displayScale).rounded())))
     }
 
-    /// The picture's size in points: `pixels` on its longer side and two thirds of them on the
-    /// shorter, rounded up as Apple's decoder rounds a 3:2 raw's shorter side.
-    func box(_ frame: Frame) -> CGSize { box(frame, pixels: pixels(frame)) }
+    /// The fitted picture's size in points, rounded to device pixels.
+    func box(_ frame: Frame, geometry: GeometrySettings = .identity, showingUncropped: Bool = false) -> CGSize {
+        box(frame, pixels: pixels(frame, geometry: geometry, showingUncropped: showingUncropped),
+            geometry: geometry, showingUncropped: showingUncropped)
+    }
 
     /// The same for a picture rendered `long` pixels on its longer side, as a zoomed one is.
-    func box(_ frame: Frame, pixels long: Int) -> CGSize {
-        let short = (2 * long + 2) / 3
-        let size = frame.info.isPortrait ? CGSize(width: short, height: long) : CGSize(width: long, height: short)
+    func box(_ frame: Frame, pixels long: Int, geometry: GeometrySettings = .identity, showingUncropped: Bool = false) -> CGSize {
+        let aspect = FrameAspect.ratio(for: frame, geometry: geometry, showingUncropped: showingUncropped)
+        let size = FrameAspect.pixelSize(longSide: long, aspectRatio: aspect)
         return CGSize(width: size.width / displayScale, height: size.height / displayScale)
     }
 
     /// What zooming into `frame` works within, the raw `fullPixels` on its longer side; one not yet
     /// known is taken as the fitted render's.
-    func zoomRoom(_ frame: Frame, fullPixels: Int?) -> FrameZoom.Room {
-        let fit = pixels(frame)
-        return FrameZoom.Room(area: area, fitted: box(frame), fitPixels: fit, fullPixels: fullPixels ?? fit,
-                              displayScale: displayScale, fullPixelsKnown: fullPixels != nil)
+    func zoomRoom(_ frame: Frame, fullPixels: Int?, geometry: GeometrySettings = .identity,
+                  showingUncropped: Bool = false) -> FrameZoom.Room {
+        let fit = pixels(frame, geometry: geometry, showingUncropped: showingUncropped)
+        let effectiveFull = fullPixels.map {
+            FrameZoom.outputFullPixels(nativeLongSide: $0, frame: frame, geometry: geometry, showingUncropped: showingUncropped)
+        }
+        return FrameZoom.Room(area: area, fitted: box(frame, geometry: geometry, showingUncropped: showingUncropped),
+                              fitPixels: fit, fullPixels: effectiveFull ?? fit, displayScale: displayScale,
+                              fullPixelsKnown: effectiveFull != nil)
     }
 
     /// The point in the area to centre a picture of `size` on, so it sits in the middle with its
@@ -54,8 +60,8 @@ struct FrameLayout: Equatable {
 }
 
 /// One frame as large as the workspace above the dock's band allows, in place of the contact sheet:
-/// the camera's full-size JPEG at once, then the film render from the raw. It is fitted, never
-/// cropped, with no margin of its own and nothing over it: its title and actions are in the title
+/// the camera's full-size JPEG at once, then the film render from the raw. It is fitted with no
+/// margin of its own: its title and actions are in the title
 /// strip above the workspace, and the dock keeps its band, so the frame's bottom edge always shows at fit.
 /// A zoomed frame runs on under the dock to the workspace's rounded edges, and pans no further
 /// than brings each of its edges into the area. Hold space for the neutral raw and release for
@@ -76,14 +82,15 @@ struct FrameView: View {
     @State private var fullPixels: FrameNativeSize?
     /// A drag's movement so far, while one moves the zoomed frame.
     @State private var dragged: CGSize?
-    /// The drag under way is not the frame view's to pan with: it began as a press the mask canvas took, or as a Control-click,
+    /// The drag under way began as a press a canvas took, or as a Control-click,
     /// which is the photograph's menu. Decided once at its first movement.
     @State private var dragIsCanvasPress: Bool?
 
-    /// Whether a press at `point` is the canvas's: a mask tool's, a handle's or a pin's, or the Remove brush's while its tab
-    /// shows. The canvas's own rule, which its hit test asks too (`MaskCanvasView.takesPress`).
+    /// The active canvas's hit test, shared with the photograph's pan and double-click gestures.
     private func canvasTakesPress(at point: CGPoint) -> Bool {
-        let editor = model.maskEditor, command = MaskEditor.isCommandHeld
+        let command = MaskEditor.isCommandHeld
+        if model.cropEditor.canvas?.takesPress(at: point, command: command) == true { return true }
+        let editor = model.maskEditor
         return editor.canvas?.takesPress(at: point, command: command) ?? editor.canvasTakesPress(at: point, command: command)
     }
 
@@ -103,13 +110,17 @@ struct FrameView: View {
 
     var body: some View {
         let request = FrameSourceRequest(frame: frame.url, source: model.sourceStamp(for: frame))
+        let cropGeometry = model.geometrySettings(for: frame)
+        let showingUncropped = model.isCropTabShown && model.shownFrame?.url == frame.url
         GeometryReader { geometry in
             let layout = FrameLayout(area: geometry.size, origin: origin ?? geometry.frame(in: .global).origin,
                                      displayScale: displayScale)
-            let room = layout.zoomRoom(frame, fullPixels: fullPixels?.pixels(for: request))
+            let nativeLongSide = fullPixels?.pixels(for: request)
+            let room = layout.zoomRoom(frame, fullPixels: nativeLongSide, geometry: cropGeometry, showingUncropped: showingUncropped)
             // A press on the canvas leaves the keyboard with the photograph: arrows, Space and Escape
             // keep working after it, whichever control had the keyboard before.
-            FramePicture(frame: frame, layout: layout, zoom: model.frameZoom, room: room, onCanvasPress: { focused = true })
+            FramePicture(frame: frame, layout: layout, zoom: model.frameZoom, room: room, cropGeometry: cropGeometry,
+                         showingUncropped: showingUncropped, nativeLongSide: nativeLongSide, onCanvasPress: { focused = true })
                 .id(request)
                 .onChange(of: layout, initial: true) { publish(layout, room) }
                 .onChange(of: room) { publish(layout, room) }
@@ -181,6 +192,7 @@ struct FrameView: View {
         }
         .onKeyPress(.escape) {
             guard !model.isSheetShown else { return .ignored }
+            if CropKeys.handleEscape(for: frame, model: model) { return .handled }
             // The press under way, the tool in hand and the selection go before the frame does; on the Remove tab, what is being
             // selected and then the newest run.
             if !model.maskEditor.escape(), !RemovePhotograph.escape(model) { model.closeFrame() }
@@ -190,11 +202,27 @@ struct FrameView: View {
         // selected, as the tab's button does.
         .onKeyPress(.return) {
             guard !model.isSheetShown else { return .ignored }
+            if CropKeys.handleReturn(for: frame, model: model) { return .handled }
             if let frame = RemovePhotograph.frame(model), RemovePhotograph.canRemove(on: frame, model: model) {
                 model.commitRemoval(on: frame)
                 return .handled
             }
             return model.placeArmedGradient() ? .handled : .ignored
+        }
+        .onKeyPress(keys: [KeyEquivalent(CropKeys.toggleCrop.key), KeyEquivalent(CropKeys.swapOrientation.key),
+                           KeyEquivalent(CropKeys.cycleGrid.key)]) { press in
+            guard !model.isSheetShown, press.modifiers.isDisjoint(with: [.command, .control, .option]) else { return .ignored }
+            switch press.key {
+            case KeyEquivalent(CropKeys.toggleCrop.key):
+                if model.isCropTabShown { model.exitCropTab(for: frame) }
+                else { model.showInspector(tab: .crop) }
+            case KeyEquivalent(CropKeys.swapOrientation.key) where model.isCropTabShown:
+                model.swapCropOrientation(for: frame, nativeLongSide: fullPixels?.pixels(for: request))
+            case KeyEquivalent(CropKeys.cycleGrid.key) where model.isCropTabShown:
+                model.cropEditor.cycleGrid()
+            default: return .ignored
+            }
+            return .handled
         }
         // The Remove brush's size, by the masks' brush's own keys. Their menu items are the masks' brush's and are disabled here,
         // and a disabled item passes its key on (measured, P0-S2), so the photograph takes it.
@@ -265,12 +293,26 @@ private struct RefineRequest: Equatable {
     var developing: Bool
     var decodeKept: Bool
     var refined: Bool
+    var geometry: GeometrySettings
+    var cropped: Bool
 }
 
 /// Lightroom's clipping view of one film image, while a Light slider asks for one.
 private struct ClippingPicture {
     var kind: LightClipping
     var image: CGImage
+}
+
+private struct NeutralPicture {
+    let image: CGImage
+    let geometry: GeometrySettings
+    let cropped: Bool
+}
+
+private struct FilmPrint {
+    let id = UUID()
+    let settings: DevelopSettings
+    let cropped: Bool
 }
 
 /// What the clipping view is made from: the view asked for and the film on screen.
@@ -296,7 +338,10 @@ private struct FramePicture: View {
     let layout: FrameLayout
     let zoom: FrameZoom
     let room: FrameZoom.Room
-    /// The mask canvas took a press.
+    let cropGeometry: GeometrySettings
+    let showingUncropped: Bool
+    let nativeLongSide: Int?
+    /// A canvas took a press.
     let onCanvasPress: @MainActor () -> Void
 
     @Environment(RollModel.self) private var model
@@ -306,6 +351,7 @@ private struct FramePicture: View {
     @State private var film: CGImage?
     /// The size `film` was rendered at, so only a resize waits before rendering again.
     @State private var filmPixels: Int?
+    @State private var filmCropped = true
     /// The settings `film` was rendered with. During a drag the model is often a step ahead of the
     /// film on screen, and the clipping view must judge the film against its own print's ends.
     @State private var filmSettings: DevelopSettings?
@@ -317,7 +363,7 @@ private struct FramePicture: View {
     /// drag that changes the settings at each step does not cancel each render before it is shown; the next render takes
     /// the settings as they are by then. Unpaced, once a step no longer cost the main thread a refresh, a Light slider's drag
     /// put up 1 to 4 films in 8 s (T9).
-    @State private var printing: DevelopSettings?
+    @State private var printing: FilmPrint?
     /// The picture a new film replaces, held opaque under it until the film is fully in. Two
     /// pictures fading across each other let the placeholder through, a quarter of it halfway, a
     /// blink each time a zoom or a refinement brought a new render.
@@ -327,7 +373,7 @@ private struct FramePicture: View {
     @State private var clipping: ClippingPicture?
     /// The print's ends last found for this frame's histogram, measured with until this film's own come.
     @State private var histogramLimits: PrintLimits?
-    @State private var neutral: CGImage?
+    @State private var neutral: NeutralPicture?
     @State private var automatic: CGImage?
     @State private var automaticRequest: FilmRequest?
     /// The size whose decode has been refined, the develop's own decode area-resized
@@ -341,14 +387,19 @@ private struct FramePicture: View {
     /// How much of this frame's pictures shows over `leaving`.
     @State private var arrival = 1.0
 
-    private var fitPixels: Int { layout.pixels(frame) }
+    private var cropped: Bool { !showingUncropped }
+    private var aspectRatio: CGFloat {
+        FrameAspect.ratio(for: frame, geometry: cropGeometry, showingUncropped: showingUncropped)
+    }
+    private var fitPixels: Int { layout.pixels(frame, geometry: cropGeometry, showingUncropped: showingUncropped) }
     /// The pictures' longer side (`FrameGeometry.renderPixels`).
     private var pixels: Int {
-        FrameGeometry.renderPixels(layout: layout, zoom: zoom, room: room, frame: frame, isDeveloping: model.isDeveloping)
+        FrameGeometry.renderPixels(layout: layout, zoom: zoom, room: room, frame: frame, isDeveloping: model.isDeveloping,
+                                   geometry: cropGeometry, showingUncropped: showingUncropped)
     }
     private var refined: Bool { refinedPixels == pixels }
     /// The embedded JPEG decodes at the fitted raw decode's size.
-    private var previewPixels: Int { FilmPreviews.frameDecodeSide(forPixels: fitPixels) }
+    private var previewPixels: Int { FilmPreviews.frameDecodeSide(forPixels: fitPixels, geometry: cropGeometry, cropped: cropped) }
 
     private var stock: Int? { model.films == nil ? nil : model.stockIndex(for: frame) }
 
@@ -356,20 +407,42 @@ private struct FramePicture: View {
         stock.map { FilmRequest(frame: frame.url, stock: $0, stockKey: model.filmStockKey(at: $0),
             settings: model.automaticSettings(for: frame, stock: $0),
             space: model.output.space, pixelSize: pixels, analyzed: model.analysis(for: frame) != nil, source: model.sourceStamp(for: frame),
-            refined: refined) }
+            refined: refined, cropped: cropped) }
+    }
+
+    private func matchesAspect(of settings: GeometrySettings) -> Bool {
+        let renderedAspect = FrameAspect.ratio(for: frame, geometry: settings, showingUncropped: showingUncropped)
+        return abs(renderedAspect - aspectRatio) < 1e-6
+    }
+
+    private func matchesNeutralGeometry(of settings: GeometrySettings) -> Bool {
+        if cropped { return settings == pictureGeometrySettings }
+        return settings.orientation == pictureGeometrySettings.orientation
+            && settings.straighten == pictureGeometrySettings.straighten
+            && settings.perspective == pictureGeometrySettings.perspective
+            && settings.warpMode == pictureGeometrySettings.warpMode
+    }
+
+    private var visibleNeutral: CGImage? {
+        guard let neutral, neutral.cropped == cropped, matchesNeutralGeometry(of: neutral.geometry) else { return nil }
+        return neutral.image
     }
 
     /// The film's and the neutral raw's sizes in pixels, those on screen (`FrameGeometry.make`).
     private var renderedSizes: [CGSize] {
-        [film, neutral].compactMap { $0 }.map { CGSize(width: $0.width, height: $0.height) }
+        let fittedFilm = filmCropped == cropped && filmSettings.map({ matchesAspect(of: $0.geometry) }) == true ? film : nil
+        return [fittedFilm, visibleNeutral].compactMap { $0 }.map { CGSize(width: $0.width, height: $0.height) }
     }
 
     /// The picture's rectangle as the mask canvas needs it: afresh from the model at each event, since
     /// a scroll the window's monitor handled a moment ago has moved `frameZoom` before SwiftUI draws it.
     private var liveGeometry: @MainActor () -> FrameGeometry {
-        { [model, frame, layout, room, rendered = renderedSizes, neutralUp = neutral != nil] in
+        { [model, frame, layout, room, nativeLongSide, rendered = renderedSizes, neutralUp = visibleNeutral != nil] in
+            let settings = model.geometrySettings(for: frame)
+            let uncropped = model.isCropTabShown && model.shownFrame?.url == frame.url
             var live = FrameGeometry.make(layout: model.frameLayout ?? layout, zoom: model.frameZoom, room: model.frameZoomRoom ?? room,
-                                          frame: frame, isDeveloping: model.isDeveloping, rendered: rendered)
+                                          frame: frame, isDeveloping: model.isDeveloping, rendered: rendered,
+                                          geometry: settings, showingUncropped: uncropped, nativeLongSide: nativeLongSide)
             // What `splits` says in the body, for the event in hand: the neutral side is not a tool's.
             if neutralUp, model.isSplitComparing, !model.isComparing { live.filmEdge = SplitGeometry(live).dividerX(at: model.splitPosition) }
             return live
@@ -390,7 +463,7 @@ private struct FramePicture: View {
     private var compareTags: CompareTags {
         guard model.films != nil else { return .none }
         return CompareTags.shown(splitting: model.isSplitComparing, holdingSpace: model.isComparing,
-                                 neutralReady: neutral != nil,
+                                 neutralReady: visibleNeutral != nil,
                                  startingPoint: model.isComparingAuto ? (model.startingPoint(for: frame) == .original ? "Original" : "Auto") : nil,
                                  startingPointReady: showsAutomatic,
                                  filmName: film != nil ? (model.stockName(for: frame) ?? "Film") : "Camera preview")
@@ -441,18 +514,20 @@ private struct FramePicture: View {
     }
 
     var body: some View {
-        let showsNeutral = model.isComparing && neutral != nil, isFlagged = model.isFlagged(frame)
+        let showsNeutral = model.isComparing && visibleNeutral != nil, isFlagged = model.isFlagged(frame)
         // Split: the neutral raw left of the divider, while Space does not show the whole of it.
-        let isSplit = model.isSplitComparing && neutral != nil
+        let isSplit = model.isSplitComparing && visibleNeutral != nil
         let splits = isSplit && !model.isComparing
         let geometry = FrameGeometry.make(layout: layout, zoom: zoom, room: room, frame: frame,
-                                          isDeveloping: model.isDeveloping, rendered: renderedSizes)
+                                          isDeveloping: model.isDeveloping, rendered: renderedSizes,
+                                          geometry: cropGeometry, showingUncropped: showingUncropped, nativeLongSide: nativeLongSide)
         let shown = geometry.picture.size
         // While rubber-band pinching below the minimum scale, keep the ambient colour field anchored
         // to the settled box so the surround stays calm instead of pumping during the spring bounce.
         let surroundPhotoRect: CGRect = if zoom.scale < room.minimumScale {
             FrameGeometry.make(layout: layout, zoom: zoom.settled(in: room), room: room, frame: frame,
-                               isDeveloping: model.isDeveloping, rendered: renderedSizes).picture
+                               isDeveloping: model.isDeveloping, rendered: renderedSizes,
+                               geometry: cropGeometry, showingUncropped: showingUncropped, nativeLongSide: nativeLongSide).picture
         } else {
             geometry.picture
         }
@@ -468,7 +543,7 @@ private struct FramePicture: View {
         ZStack {
             if let shadowRect {
                 let shadowOpacity: Double = if let leaving {
-                    (leaving.height > leaving.width) == frame.info.isPortrait ? 1 : 0
+                    (leaving.height > leaving.width) == (aspectRatio < 1) ? 1 : 0
                 } else {
                     1
                 }
@@ -500,7 +575,8 @@ private struct FramePicture: View {
                                 + (isFlagged ? ", flagged" : ""))
             .accessibilityValue(accessibilityValue(showsNeutral: showsNeutral, splits: splits))
             .accessibilityAddTraits(.isImage)
-            .accessibilityHint("Hold Space for the whole neutral RAW. Left and right arrows move through the frames shown. Escape returns to the contact sheet.")
+            .accessibilityHint(showingUncropped ? "Press Return to finish cropping. Press Escape to cancel a drag or leave the Crop tab."
+                : "Hold Space for the whole neutral RAW. Left and right arrows move through the frames shown. Escape returns to the contact sheet.")
             .accessibilityAdjustableAction { direction in
                 switch direction {
                 case .increment: model.moveSelection(by: 1)
@@ -515,7 +591,7 @@ private struct FramePicture: View {
             // drag draws the picture again.
             .accessibilityAction(named: "Copy Adjustments") { PhotographMenu.copyForVoiceOver(frame, model: model) }
             .accessibilityAction(named: "Paste Adjustments") { PhotographMenu.pasteForVoiceOver(frame, model: model) }
-            .accessibilityAction(.escape) { model.closeFrame() }
+            .accessibilityAction(.escape) { if !CropKeys.handleEscape(for: frame, model: model) { model.closeFrame() } }
             // A zoomed picture runs on to the workspace's rounded edges, which cut it; the frame
             // with its own settings is marked on the filmstrip, as on the sheet, not under it.
             .position(geometry.center)
@@ -530,6 +606,16 @@ private struct FramePicture: View {
             MaskCanvas(editor: model.maskEditor, geometry: liveGeometry, onPress: onCanvasPress)
                 .frame(width: layout.area.width, height: layout.area.height)
                 .accessibilityHidden(true)
+            if showingUncropped {
+                CropOverlayView(frame: frame, geometry: geometry, image: film ?? preview)
+                CropCanvas(editor: model.cropEditor, model: model, frame: frame, geometry: liveGeometry,
+                           nativeLongSide: nativeLongSide, onPress: onCanvasPress)
+                    .frame(width: layout.area.width, height: layout.area.height)
+                    .accessibilityHidden(true)
+                    .onChange(of: model.cropEditor.activeTool) {
+                        if let canvas = model.cropEditor.canvas { canvas.window?.invalidateCursorRects(for: canvas) }
+                    }
+            }
             Animated(value: isSplit ? 1 : 0) { reveal in
                 ZStack {
                     if wipes(reveal) {
@@ -553,7 +639,7 @@ private struct FramePicture: View {
 
     /// Whether the split shows, `reveal` of the way in: not while Space shows the whole neutral raw, which is at once.
     private func wipes(_ reveal: CGFloat) -> Bool {
-        reveal > 0.001 && !model.isComparing && neutral != nil
+        reveal > 0.001 && !model.isComparing && visibleNeutral != nil
     }
 
     /// Where the divider is drawn `reveal` of the way in: from the picture's left edge to where it stands.
@@ -604,9 +690,9 @@ private struct FramePicture: View {
                 }
             }
             // Compare is instant: no fade between film and the neutral raw.
-            if showsNeutral, let neutral {
+            if showsNeutral, let neutral = visibleNeutral {
                 picture(neutral)
-            } else if let neutralWidth, let neutral {
+            } else if let neutralWidth, let neutral = visibleNeutral {
                 picture(neutral)
                     .mask(alignment: .leading) { Rectangle().frame(width: neutralWidth) }
             }
@@ -618,7 +704,7 @@ private struct FramePicture: View {
     /// Split, the kind is the right side's, after "split-": the neutral raw is only part of the top.
     private func noteDisplayed(showsNeutral: Bool, splits: Bool) {
         let clipped = shownClipping.map { ("clipping-\($0.kind == .highlights ? "highlights" : "shadows")", Optional($0.image)) }
-        let top: (String, CGImage?) = showsNeutral ? ("neutral", neutral) : showsAutomatic ? ("automatic", automatic)
+        let top: (String, CGImage?) = showsNeutral ? ("neutral", visibleNeutral) : showsAutomatic ? ("automatic", automatic)
             : clipped ?? (film != nil ? ("film", film) : preview != nil ? ("preview", preview) : ("placeholder", nil))
         FrameShowProbe.displayed = (frame.url, splits ? "split-" + top.0 : top.0, top.1)
     }
@@ -636,23 +722,27 @@ private struct FramePicture: View {
                 .onChange(of: showsNeutral, initial: true) { model.isNeutralShown = showsNeutral }
                 .task(id: PreviewRequest(frame: frame.url, pixelSize: view.previewPixels, source: model.sourceStamp(for: frame))) { await view.loadPreview() }
                 .task(id: view.stock.map { FilmRequest(frame: frame.url, stock: $0, stockKey: model.filmStockKey(at: $0),
-                                                       settings: view.printing ?? model.printSettings(for: frame, stock: $0),
+                                                       settings: view.printSettings(stock: $0),
                                                        space: model.output.space, pixelSize: view.pixels, analyzed: model.isMeasured(frame),
                                                        source: model.sourceStamp(for: frame), refined: view.refined,
-                                                       developTrimGeneration: model.developTrimGeneration) }) { await view.loadFilm() }
+                                                       developTrimGeneration: model.developTrimGeneration, cropped: view.cropped) }) { await view.loadFilm() }
                 .task(id: PreviewRequest(frame: frame.url, pixelSize: view.pixels, source: model.sourceStamp(for: frame),
                                          refined: view.refined, space: model.output.space, lens: view.pictureLensSettings,
-                                         developTrimGeneration: model.developTrimGeneration)) { await view.loadNeutral() }
+                                         developTrimGeneration: model.developTrimGeneration,
+                                         geometry: view.pictureGeometrySettings, cropped: view.cropped)) { await view.loadNeutral() }
                 .task(id: RefineRequest(frame: frame.url, pixelSize: view.pixels, source: model.sourceStamp(for: frame),
-                                        filmShown: view.film != nil && view.filmPixels == view.pixels,
+                                        filmShown: view.film != nil && view.filmPixels == view.pixels && view.filmCropped == view.cropped,
                                         developing: model.isDeveloping,
-                                        decodeKept: model.films?.keepsFrameDecode(frame, lens: view.pictureLensSettings, pixels: view.pixels) == true,
-                                        refined: view.refined)) { await view.refine() }
+                                        decodeKept: model.films?.keepsFrameDecode(frame, lens: view.pictureLensSettings,
+                                                                                 pixels: view.decodePixels) == true,
+                                        refined: view.refined, geometry: view.pictureGeometrySettings,
+                                        cropped: view.cropped)) { await view.refine() }
                 // A decode for another size starts scaled again.
-                .onChange(of: view.pixels) { view.refinedPixels = nil }
+                .onChange(of: view.decodePixels) { view.refinedPixels = nil }
                 // A memory setting change that switches RAW 9's develop tile drops kept RAW 9 refinements.
                 .onChange(of: model.developMemory.choice) {
-                    if model.films?.isFrameDecodeRefined(frame, lens: view.pictureLensSettings, pixels: view.pixels) != true {
+                    if model.films?.isFrameDecodeRefined(frame, lens: view.pictureLensSettings, pixels: view.pixels,
+                                                        geometry: view.pictureGeometrySettings, cropped: view.cropped) != true {
                         view.refinedPixels = nil
                     }
                 }
@@ -695,17 +785,31 @@ private struct FramePicture: View {
         model.isSplitComparing ? model.lensSettings(for: frame) : model.manualAdjustments(for: frame).lens
     }
 
+    private var pictureGeometrySettings: GeometrySettings { cropGeometry }
+    private var decodePixels: Int {
+        FilmPreviews.frameDecodeSide(forPixels: pixels, geometry: pictureGeometrySettings, cropped: cropped)
+    }
+
+    private func printSettings(stock: Int) -> DevelopSettings {
+        if let printing, printing.cropped == cropped { return printing.settings }
+        return model.printSettings(for: frame, stock: stock)
+    }
+
     /// The best pictures already in memory: the film and neutral, else the JPEG or largest thumbnail.
     private func takeCached() {
         guard SourceStamp.of(frame.url) == model.sourceStamp(for: frame) else { return }
         if let films = model.films, let stock {
             let settings = model.printSettings(for: frame, stock: stock), space = model.output.space
-            film = films.cachedFrameFilm(frame, stock: stock, settings: settings, space: space, pixels: pixels)
+            film = films.cachedFrameFilm(frame, stock: stock, settings: settings, space: space, pixels: pixels, cropped: cropped)
+            filmCropped = cropped
             filmPixels = film == nil ? nil : pixels
             filmSettings = film == nil ? nil : settings
             filmSpace = film == nil ? nil : space
             if film != nil { model.maskEditor.pictureShown(for: frame, settings: settings) }
-            neutral = films.cachedFrameNeutral(frame, lens: settings.lens, space: space, pixels: pixels)
+            neutral = films.cachedFrameNeutral(frame, lens: pictureLensSettings, space: space, pixels: pixels,
+                                               geometry: pictureGeometrySettings, cropped: cropped).map {
+                NeutralPicture(image: $0, geometry: pictureGeometrySettings, cropped: cropped)
+            }
         }
         if film == nil {
             preview = model.thumbnails.cachedFullSize(frame, maxPixelSize: previewPixels) ?? largestThumbnail()
@@ -794,32 +898,35 @@ private struct FramePicture: View {
         let fromRefined = refined
         // During a live resize the old render stays up; render the new size once it
         // settles. Cached choices still pass through frameFilm to cancel obsolete work.
-        if films.cachedFrameFilm(frame, stock: stock, settings: settings, space: space, pixels: size) == nil,
-           film != nil, filmPixels != size {
+        if film != nil, filmCropped == cropped, filmPixels != size,
+           films.cachedFrameFilm(frame, stock: stock, settings: settings, space: space, pixels: size, cropped: cropped) == nil {
             do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
         }
         // One render at a time: the request holds these settings until this one ends (`printing`), and a film of settings the
         // model has moved past since is shown all the same, as the step on the way that it is.
-        printing = settings
-        defer { if printing == settings { printing = nil } }
+        let print = FilmPrint(settings: settings, cropped: cropped)
+        printing = print
+        defer { if printing?.id == print.id { printing = nil } }
         let requested = CACurrentMediaTime()
-        guard let image = await films.frameFilm(frame, stock: stock, settings: settings, space: space, pixels: size),
+        guard let image = await films.frameFilm(frame, stock: stock, settings: settings, space: space, pixels: size, cropped: cropped),
               !Task.isCancelled, SourceStamp.of(frame.url) == source, model.output.space == space,
               model.filmStockKey(at: stock) == stockKey else { return }
         show(image, at: size, settings: settings, space: space)
         // What the print cost, for the ceiling on a moving gradient's next flushes.
         model.maskEditor.filmShown(for: frame, settings: settings, renderedIn: CACurrentMediaTime() - requested)
         // A develop lets the decodes go; the one made again is scaled until refined in its turn.
-        if fromRefined, !films.isFrameDecodeRefined(frame, lens: settings.lens, pixels: size) { refinedPixels = nil }
+        if fromRefined, !films.isFrameDecodeRefined(frame, lens: settings.lens, pixels: size,
+                                                  geometry: settings.geometry, cropped: cropped) { refinedPixels = nil }
         #if DEBUG
         FrameShowProbe.film = (settings, CACurrentMediaTime())
         FrameShowProbe.lastFilm = (frame.url, ObjectIdentifier(image), image.width, image.height, CACurrentMediaTime())
         FrameShowProbe.record(frame.url, refined: films.isRefinedFrameFilm(image, frame: frame, stock: stock, settings: settings,
-                                                                           space: space, pixels: size),
+                                                                           space: space, pixels: size, cropped: cropped),
                               side: max(image.width, image.height), seconds: CACurrentMediaTime() - requested)
         #endif
         if let image = film,
-           let request = currentAutomaticRequest, request.settings == settings, request.space == space, request.pixelSize == size {
+           let request = currentAutomaticRequest, request.settings == settings, request.space == space,
+           request.pixelSize == size, request.cropped == cropped {
             automatic = image
             automaticRequest = request
             model.isAutoComparisonReady = true
@@ -829,12 +936,13 @@ private struct FramePicture: View {
     }
 
     private func show(_ image: CGImage, at size: Int, settings: DevelopSettings, space: OutputSpace) {
-        guard image !== film else { return }
         // A removal's change of the picture, against the film on screen: the object is seen to go, or to come back.
         let removalArrives = film != nil && RemovalArrival.isOne(from: filmSettings, to: settings)
+        filmCropped = cropped
         filmPixels = size
         filmSettings = settings
         filmSpace = space
+        guard image !== film else { return }
         // The JPEG or the last film stays under the new film until it is fully in.
         let replaced = film ?? preview
         preview = nil
@@ -864,7 +972,7 @@ private struct FramePicture: View {
               let films = model.films, model.manualIssue(for: frame) == nil else { return }
         model.isAutoComparisonReady = automaticRequest == request
         guard let image = await films.frameFilm(frame, stock: request.stock, settings: request.settings, space: request.space,
-                                                pixels: request.pixelSize),
+                                                pixels: request.pixelSize, cropped: request.cropped),
               !Task.isCancelled, SourceStamp.of(frame.url) == request.source,
               request == currentAutomaticRequest else { return }
         automatic = image
@@ -924,22 +1032,26 @@ private struct FramePicture: View {
     /// frame view's decode replaced by the develop's own, so the pictures show what a develop resized
     /// to them shows. Never during a develop, whose memory gate does not count it.
     private func refine() async {
-        guard let films = model.films, film != nil, filmPixels == pixels, !refined, !model.isDeveloping else { return }
+        guard let films = model.films, film != nil, filmPixels == pixels, filmCropped == cropped,
+              !refined, !model.isDeveloping else { return }
         let size = pixels
         do { try await Task.sleep(for: FilmPreviews.refineSettle) } catch { return }
-        guard await films.refineFrame(frame, lens: pictureLensSettings, pixels: size), !Task.isCancelled, size == pixels else { return }
+        guard await films.refineFrame(frame, lens: pictureLensSettings, pixels: size,
+                                      geometry: pictureGeometrySettings, cropped: cropped),
+              !Task.isCancelled, size == pixels else { return }
         refinedPixels = size
     }
 
     private func loadNeutral() async {
         guard let films = model.films else { return }
         let source = model.sourceStamp(for: frame)
-        if neutral != nil {
+        if cropped, visibleNeutral != nil {
             do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
         }
-        guard let image = await films.frameNeutral(frame, lens: pictureLensSettings, space: model.output.space, pixels: pixels), !Task.isCancelled,
+        guard let image = await films.frameNeutral(frame, lens: pictureLensSettings, space: model.output.space, pixels: pixels,
+                                                    geometry: pictureGeometrySettings, cropped: cropped), !Task.isCancelled,
               SourceStamp.of(frame.url) == source else { return }
-        neutral = image
+        neutral = NeutralPicture(image: image, geometry: pictureGeometrySettings, cropped: cropped)
     }
 
     /// With this frame on screen, gets the next one in the direction of travel ready to show
@@ -954,8 +1066,10 @@ private struct FramePicture: View {
         for case let (neighbour?, withFilm) in [(ahead, true), (behind, false)] { jobs.append((neighbour, withFilm)) }
         await withTaskGroup(of: Void.self) { group in
             for job in jobs {
-                let neighbour = job.neighbour, pixels = layout.pixels(neighbour)
-                let side = FilmPreviews.frameDecodeSide(forPixels: pixels)
+                let neighbour = job.neighbour
+                let neighbourGeometry = model.manualAdjustments(for: neighbour).geometry
+                let pixels = layout.pixels(neighbour, geometry: neighbourGeometry)
+                let side = FilmPreviews.frameDecodeSide(forPixels: pixels, geometry: neighbourGeometry)
                 group.addTask { _ = await thumbnails.fullSize(for: neighbour, maxPixelSize: side, priority: .low) }
                 guard job.withFilm, !model.isDeveloping else { continue }
                 let measured = model.isMeasured(neighbour), stock = model.stockIndex(for: neighbour)

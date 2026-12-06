@@ -154,20 +154,23 @@ struct EditedAdjustmentsView: View {
             }
         case .curve:
             ForEach(edits.curves, id: \.self) { channel in
-                objectRow("\(channel.title) curve", detail: curveDetail(channel)) { drillIn(.curve(channel)) }
+                EditedAdjustmentLink(title: "\(channel.title) curve", detail: curveDetail(channel)) { drillIn(.curve(channel)) }
             }
         case .masks:
             ForEach(edits.masks) { mask in
-                objectRow(model.maskName(mask.id, for: frame),
-                          detail: mask.isEnabled ? MaskSummary.line(for: mask) : "Off") { drillIn(.mask(mask.id)) }
+                EditedAdjustmentLink(title: model.maskName(mask.id, for: frame),
+                                     detail: mask.isEnabled ? MaskSummary.line(for: mask) : "Off") { drillIn(.mask(mask.id)) }
             }
         case .lens:
             EditedLensControls(frame: frame, file: lensFile, controls: edits.lens, distortionChanged: edits.distortionChanged)
                 .disabled(!model.canAdjust(frame))
         case .remove:
             ForEach(model.removalRows(for: frame).filter { !$0.isPending }) { row in
-                objectRow(row.title, detail: row.isOn ? row.caption?.text : "Off") { drillIn(.removal(row.id)) }
+                EditedAdjustmentLink(title: row.title, detail: row.isOn ? row.caption?.text : "Off") { drillIn(.removal(row.id)) }
             }
+        case .crop:
+            EditedGeometryControls(frame: frame, geometry: edits.geometry, controls: edits.geometryControls)
+                .disabled(!model.canAdjust(frame))
         }
     }
 
@@ -177,8 +180,14 @@ struct EditedAdjustmentsView: View {
         if !curve.regions.isIdentity { return "Regions adjusted" }
         return nil
     }
+}
 
-    private func objectRow(_ title: String, detail: String?, action: @escaping () -> Void) -> some View {
+struct EditedAdjustmentLink: View {
+    let title: String
+    let detail: String?
+    let action: () -> Void
+
+    var body: some View {
         Button(action: action) {
             HStack(spacing: 8) {
                 Text(verbatim: title)

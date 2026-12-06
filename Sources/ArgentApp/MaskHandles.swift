@@ -2,27 +2,6 @@ import AppKit
 import ArgentCore
 import SwiftUI
 
-extension FrameGeometry {
-    /// An area point in `MaskSpace`: long sides from the picture's top left, y down, whatever the zoom or
-    /// the display's scale, so a mask drawn at fit lands on the same part of the photograph at 100.
-    /// Never fractions of each side, which would turn a circle into an ellipse on a 3:2 frame.
-    func maskPoint(_ point: CGPoint) -> MaskPoint {
-        guard longSide > 0 else { return MaskPoint(x: 0, y: 0) }
-        return MaskPoint(x: Float((point.x - picture.minX) / longSide), y: Float((point.y - picture.minY) / longSide))
-    }
-
-    /// The area point of a place in `MaskSpace`, on or off the picture.
-    func point(for position: MaskPoint) -> CGPoint {
-        CGPoint(x: picture.minX + CGFloat(position.x) * longSide, y: picture.minY + CGFloat(position.y) * longSide)
-    }
-
-    /// The picture's bottom right corner in `MaskSpace`: `(W/L, H/L)`.
-    var maskExtent: MaskPoint {
-        guard longSide > 0 else { return MaskPoint(x: 1, y: 1) }
-        return MaskPoint(x: Float(picture.width / longSide), y: Float(picture.height / longSide))
-    }
-}
-
 /// A place on a gradient that the pointer can take hold of.
 enum MaskHandle: Hashable, Sendable {
     /// A linear gradient's Full and Zero points, and the point between them that moves it whole.
@@ -69,12 +48,27 @@ enum MaskHandleModel {
         case .radial(let g):
             let center = geometry.point(for: g.center), a = axisA(g), b = axisB(g)
             let outline = geometry.point(for: MaskPoint(x: g.center.x - b.x * g.semiAxisB, y: g.center.y - b.y * g.semiAxisB))
+            let rotation: CGPoint
+            if geometry.resolvedGeometry != nil {
+                var dx = outline.x - center.x, dy = outline.y - center.y
+                var len = hypot(dx, dy)
+                if len <= 1e-4 {
+                    let probe = geometry.point(for: MaskPoint(x: g.center.x - b.x * 0.01, y: g.center.y - b.y * 0.01))
+                    dx = probe.x - center.x
+                    dy = probe.y - center.y
+                    len = hypot(dx, dy)
+                }
+                let (ux, uy) = len > 1e-4 && len.isFinite ? (dx / len, dy / len) : (-CGFloat(b.x), -CGFloat(b.y))
+                rotation = CGPoint(x: outline.x + ux * rotationReach, y: outline.y + uy * rotationReach)
+            } else {
+                rotation = CGPoint(x: outline.x - CGFloat(b.x) * rotationReach, y: outline.y - CGFloat(b.y) * rotationReach)
+            }
             let n = featherPosition(g.feather)
             return [(.center, center),
                     (.axisA, geometry.point(for: MaskPoint(x: g.center.x + a.x * g.semiAxisA, y: g.center.y + a.y * g.semiAxisA))),
                     (.axisB, geometry.point(for: MaskPoint(x: g.center.x + b.x * g.semiAxisB, y: g.center.y + b.y * g.semiAxisB))),
                     (.feather, geometry.point(for: MaskPoint(x: g.center.x - a.x * g.semiAxisA * n, y: g.center.y - a.y * g.semiAxisA * n))),
-                    (.rotation, CGPoint(x: outline.x - CGFloat(b.x) * rotationReach, y: outline.y - CGFloat(b.y) * rotationReach))]
+                    (.rotation, rotation)]
         case .brush, .smart:
             return []
         }
@@ -161,6 +155,33 @@ enum MaskHandleModel {
             return .linear(.init(full: MaskPoint(x: extent.x / 2, y: 0), zero: MaskPoint(x: extent.x / 2, y: extent.y / 2)))
         case .radial:
             return .radial(.init(center: MaskPoint(x: extent.x / 2, y: extent.y / 2), semiAxisA: extent.x / 4, semiAxisB: extent.y / 4))
+        case .brush:
+            return nil
+        }
+    }
+
+    static func placed(_ tool: MaskEditor.Tool, extent: MaskPoint, resolved: ResolvedGeometry?) -> MaskShape? {
+        guard let resolved, !resolved.isIdentity else { return placed(tool, extent: extent) }
+        switch tool {
+        case .linear:
+            let full = clampedPosition(resolved.outputToSource(CGPoint(x: 0.5, y: 0)))
+            let zero = placed(resolved.outputToSource(CGPoint(x: 0.5, y: 0.5)), from: full, constrain: false)
+            guard full.x.isFinite, full.y.isFinite, zero.x.isFinite, zero.y.isFinite else {
+                return placed(tool, extent: extent)
+            }
+            return .linear(.init(full: full, zero: zero))
+        case .radial:
+            let center = clampedPosition(resolved.outputToSource(CGPoint(x: 0.5, y: 0.5)))
+            let right = resolved.outputToSource(CGPoint(x: 0.75, y: 0.5))
+            let down = resolved.outputToSource(CGPoint(x: 0.5, y: 0.75))
+            guard center.x.isFinite, center.y.isFinite, right.x.isFinite, right.y.isFinite, down.x.isFinite, down.y.isFinite else {
+                return placed(tool, extent: extent)
+            }
+            let vx = right.x - center.x, vy = right.y - center.y
+            let ux = down.x - center.x, uy = down.y - center.y
+            let semiA = clampedSemiAxis(hypot(vx, vy)), semiB = clampedSemiAxis(hypot(ux, uy))
+            let angle = hypot(vx, vy) > 1e-5 ? normalizedAngle(atan2(vy, vx)) : 0
+            return .radial(.init(center: center, semiAxisA: semiA, semiAxisB: semiB, angle: angle))
         case .brush:
             return nil
         }
@@ -390,17 +411,20 @@ struct MaskHandlesView: View, Equatable {
 
     var body: some View {
         let dark = Color.black.opacity(MaskOnPicture.hairline(increased: contrast == .increased))
+        let resolvedGeometry = geometry.resolvedGeometry
+        let lines = HandleLines(shape: shape, resolvedGeometry: resolvedGeometry)
+        let stems = HandleStems(shape: shape, resolvedGeometry: resolvedGeometry)
         ZStack {
             // The lines stop at the picture; a handle may stand off it, and stays in reach there.
-            HandleLines(shape: shape)
+            lines
                 .stroke(dark, style: StrokeStyle(lineWidth: 2.25, lineCap: .round))
-                .overlay { HandleLines(shape: shape).stroke(Color.white, style: StrokeStyle(lineWidth: 1, lineCap: .round)) }
+                .overlay { lines.stroke(Color.white, style: StrokeStyle(lineWidth: 1, lineCap: .round)) }
                 .clipped()
-            HandleStems(shape: shape)
+            stems
                 .stroke(dark, lineWidth: 2.25)
-                .overlay { HandleStems(shape: shape).stroke(Color.white, lineWidth: 1) }
-            HandleDots(shape: shape, filled: false).fill(dark)
-            HandleDots(shape: shape, filled: true).fill(Color.white, style: FillStyle(eoFill: true))
+                .overlay { stems.stroke(Color.white, lineWidth: 1) }
+            HandleDots(shape: shape, filled: false, resolvedGeometry: resolvedGeometry).fill(dark)
+            HandleDots(shape: shape, filled: true, resolvedGeometry: resolvedGeometry).fill(Color.white, style: FillStyle(eoFill: true))
         }
         .frame(width: geometry.picture.width, height: geometry.picture.height)
         .position(geometry.center)
@@ -410,17 +434,19 @@ struct MaskHandlesView: View, Equatable {
 
     /// A rectangle a shape is drawn in as the picture: the handle model's arithmetic in its own points. Plain arithmetic on its
     /// argument, for the shapes' `path(in:)`, which SwiftUI calls off the main actor.
-    nonisolated fileprivate static func geometry(in rect: CGRect) -> FrameGeometry {
-        FrameGeometry(area: rect.size, picture: CGRect(origin: .zero, size: rect.size), displayScale: 1)
+    nonisolated fileprivate static func geometry(in rect: CGRect, resolvedGeometry: ResolvedGeometry? = nil) -> FrameGeometry {
+        FrameGeometry(area: rect.size, picture: CGRect(origin: .zero, size: rect.size), displayScale: 1, resolvedGeometry: resolvedGeometry)
     }
 
     /// A linear's lines: where it is full and where it reaches zero, across the picture, and the line it
     /// is moved by between them. A radial's: its outline and its inner edge.
     private struct HandleLines: Shape {
         let shape: MaskShape
+        let resolvedGeometry: ResolvedGeometry?
 
         func path(in rect: CGRect) -> Path {
-            let geometry = MaskHandlesView.geometry(in: rect)
+            let geometry = MaskHandlesView.geometry(in: rect, resolvedGeometry: resolvedGeometry)
+            if resolvedGeometry != nil { return projectedPath(in: rect, geometry: geometry) }
             var path = Path()
             switch shape {
             case .linear(let g):
@@ -445,27 +471,78 @@ struct MaskHandlesView: View, Equatable {
             }
             return path
         }
+
+        private func projectedPath(in rect: CGRect, geometry: FrameGeometry) -> Path {
+            var path = Path()
+            switch shape {
+            case .linear(let g):
+                let sdx = g.zero.x - g.full.x, sdy = g.zero.y - g.full.y, slen = max(hypot(sdx, sdy), 1e-5)
+                let perp = MaskPoint(x: -sdy / slen, y: sdx / slen)
+                let middle = MaskPoint(x: (g.full.x + g.zero.x) / 2, y: (g.full.y + g.zero.y) / 2)
+                let reach = (rect.width + rect.height) * 2
+                for anchor in [g.full, middle, g.zero] {
+                    let center = geometry.point(for: anchor)
+                    let p0 = geometry.point(for: MaskPoint(x: anchor.x - perp.x * 0.05, y: anchor.y - perp.y * 0.05))
+                    let p1 = geometry.point(for: MaskPoint(x: anchor.x + perp.x * 0.05, y: anchor.y + perp.y * 0.05))
+                    guard center.x.isFinite, center.y.isFinite, p0.x.isFinite, p0.y.isFinite, p1.x.isFinite, p1.y.isFinite else { continue }
+                    let dx = p1.x - p0.x, dy = p1.y - p0.y, length = hypot(dx, dy)
+                    guard length > 1e-5, length.isFinite else { continue }
+                    let ux = dx / length * reach, uy = dy / length * reach
+                    path.move(to: CGPoint(x: center.x - ux, y: center.y - uy))
+                    path.addLine(to: CGPoint(x: center.x + ux, y: center.y + uy))
+                }
+            case .radial(let g):
+                func addWarpedEllipse(radiusA: Float, radiusB: Float) {
+                    let a = MaskHandleModel.axisA(g), b = MaskHandleModel.axisB(g)
+                    let steps = 96
+                    let points = (0..<steps).compactMap { i -> CGPoint? in
+                        let theta = Float(i) * (2 * .pi / Float(steps))
+                        let ca = cos(theta) * radiusA, sb = sin(theta) * radiusB
+                        let source = MaskPoint(x: g.center.x + a.x * ca + b.x * sb, y: g.center.y + a.y * ca + b.y * sb)
+                        let point = geometry.point(for: source)
+                        return point.x.isFinite && point.y.isFinite ? point : nil
+                    }
+                    guard points.count >= 3, let first = points.first else { return }
+                    path.move(to: first)
+                    for point in points.dropFirst() { path.addLine(to: point) }
+                    path.closeSubpath()
+                }
+                addWarpedEllipse(radiusA: g.semiAxisA, radiusB: g.semiAxisB)
+                if g.feather > 0 {
+                    let n = MaskHandleModel.featherPosition(g.feather)
+                    addWarpedEllipse(radiusA: g.semiAxisA * n, radiusB: g.semiAxisB * n)
+                }
+            case .brush, .smart:
+                break
+            }
+            return path
+        }
     }
 
     /// What ties a handle standing clear of its gradient to it: the stem up to the handle that turns a
     /// radial, and a linear's Full to its Zero.
     private struct HandleStems: Shape {
         let shape: MaskShape
+        let resolvedGeometry: ResolvedGeometry?
 
         func path(in rect: CGRect) -> Path {
-            let geometry = MaskHandlesView.geometry(in: rect)
+            let geometry = MaskHandlesView.geometry(in: rect, resolvedGeometry: resolvedGeometry)
             var path = Path()
             switch shape {
             case .linear(let g):
-                path.move(to: geometry.point(for: g.full))
-                path.addLine(to: geometry.point(for: g.zero))
+                let full = geometry.point(for: g.full), zero = geometry.point(for: g.zero)
+                if full.x.isFinite, full.y.isFinite, zero.x.isFinite, zero.y.isFinite {
+                    path.move(to: full)
+                    path.addLine(to: zero)
+                }
             case .radial(let g):
-                let handles = MaskHandleModel.handles(of: .radial(g), in: geometry)
                 let b = MaskHandleModel.axisB(g)
-                if let rotation = handles.first(where: { $0.handle == .rotation })?.point {
-                    path.move(to: rotation)
-                    path.addLine(to: CGPoint(x: rotation.x + CGFloat(b.x) * MaskHandleModel.rotationReach,
-                                             y: rotation.y + CGFloat(b.y) * MaskHandleModel.rotationReach))
+                let outline = geometry.point(for: MaskPoint(x: g.center.x - b.x * g.semiAxisB, y: g.center.y - b.y * g.semiAxisB))
+                let handles = MaskHandleModel.handles(of: .radial(g), in: geometry)
+                if let rotation = handles.first(where: { $0.handle == .rotation })?.point,
+                   outline.x.isFinite, outline.y.isFinite, rotation.x.isFinite, rotation.y.isFinite {
+                    path.move(to: outline)
+                    path.addLine(to: rotation)
                 }
             case .brush, .smart:
                 break
@@ -479,10 +556,13 @@ struct MaskHandlesView: View, Equatable {
     private struct HandleDots: Shape {
         let shape: MaskShape
         let filled: Bool
+        let resolvedGeometry: ResolvedGeometry?
 
         func path(in rect: CGRect) -> Path {
+            let geometry = MaskHandlesView.geometry(in: rect, resolvedGeometry: resolvedGeometry)
             var path = Path()
-            for (handle, point) in MaskHandleModel.handles(of: shape, in: MaskHandlesView.geometry(in: rect)) {
+            for (handle, point) in MaskHandleModel.handles(of: shape, in: geometry) {
+                guard point.x.isFinite, point.y.isFinite else { continue }
                 let radius: CGFloat = handle.movesWhole ? 5 : 4
                 let outer = radius + (filled ? 0 : 1)
                 path.addEllipse(in: CGRect(x: point.x - outer, y: point.y - outer, width: 2 * outer, height: 2 * outer))

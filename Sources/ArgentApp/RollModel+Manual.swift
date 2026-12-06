@@ -44,6 +44,19 @@ private extension ManualEdit {
         for slider in ManualAdjustments.Slider.allCases where adjustments.value(for: slider) != before.value(for: slider) {
             values = (try? values.setting(slider, to: adjustments.value(for: slider))) ?? values
         }
+        if adjustments.geometry != before.geometry {
+            let live = adjustments.geometry, old = before.geometry, restored = values.geometry
+            if let merged = try? GeometrySettings(
+                crop: live.crop != old.crop ? live.crop : restored.crop,
+                aspectLock: live.aspectLock != old.aspectLock ? live.aspectLock : restored.aspectLock,
+                orientation: live.orientation != old.orientation ? live.orientation : restored.orientation,
+                straighten: restored.straighten, perspective: restored.perspective,
+                warpMode: live.warpMode != old.warpMode ? live.warpMode : restored.warpMode,
+                constrainToImage: live.constrainToImage != old.constrainToImage ? live.constrainToImage : restored.constrainToImage
+            ) {
+                values = values.settingGeometry(merged)
+            }
+        }
         if adjustments.presence.version != before.presence.version {
             values = (try? values.keepingVersions(.presence, of: adjustments)) ?? values
         }
@@ -293,7 +306,7 @@ extension RollModel {
 
     func automaticSettings(for frame: Frame, stock: Int) -> DevelopSettings {
         var settings = settings(for: frame, stock: stock)
-        settings.manual = (try? ManualRenderSettings(adjustments: .identity.setting(.lens, from: settings.manual.adjustments),
+        settings.manual = (try? ManualRenderSettings(adjustments: .identity.setting([.lens, .geometry], from: settings.manual.adjustments),
                                                     referenceStops: settings.manual.referenceStops, version: settings.manual.version)) ?? .identity
         return settings
     }
@@ -508,17 +521,24 @@ extension RollModel {
 
     func resetLens(for frame: Frame) { reset(.lens, for: frame) }
 
+    func resetGeometry(for frame: Frame) {
+        reset(.geometry, for: frame, actionName: "Reset Crop & Transform")
+        cropEditor.pendingFirstGuide = nil
+        cropEditor.validationMessage = nil
+        cropEditor.activeTool = .crop
+    }
+
     /// A group reset. A Light-tab drag held on the frame is ended first and opened again after, as a paste ends and resumes one
     /// (`suspendLightAdjusting`): its pending values reach the edit before the reset rather than over it, and what it sets after the
     /// reset is printed from the cleared edit and written at its release (docs/presence-plan.md, section 3).
-    private func reset(_ parts: ManualAdjustments.Parts, for frame: Frame) {
+    private func reset(_ parts: ManualAdjustments.Parts, for frame: Frame, actionName: String = "Adjust Frame") {
         let held = suspendLightAdjusting(on: [frame.url])
         defer { resumeLightAdjusting(on: held) }
         let values = manualAdjustments(for: frame), cleared = values.clearing(parts)
         guard cleared != values, canAdjust(frame) else { return }
         beginManualGesture(for: frame)
         setManualAdjustments(cleared, for: frame)
-        endManualGesture(for: frame)
+        endManualGesture(for: frame, actionName: actionName)
         if manualEdits[frame.url] == nil { isComparingAuto = false }
     }
 
@@ -683,6 +703,7 @@ extension RollModel {
         // back with the step, unwritten, and goes on from what the undo leaves; the undo opens this frame, so a drag on another is
         // left behind too.
         maskEditor.cancelPress()
+        cropEditor.canvas?.cancelDrag()
         let held = suspendLightAdjusting(on: Set(roll?.frames.map(\.url) ?? []), writing: false)
         defer { resumeLightAdjusting(on: held) }
         registerManualUndo(undoState(for: current), for: current, actionName: actionName)
@@ -770,6 +791,7 @@ extension RollModel {
             held = nil
         } else {
             maskEditor.cancelPress()
+            cropEditor.canvas?.cancelDrag()
             suspendHalationAdjusting(writing: true)
             held = suspendLightAdjusting(on: reveal ? Set(current.keys) : Set(frames.map(\.1.url)), writing: false)
         }
@@ -1334,6 +1356,110 @@ extension RollModel {
         setManualAdjustments(manualAdjustments(for: frame).settingLens(lensSettings(for: frame).settingDistortion(isOn: isOn)), for: frame)
     }
 
+    func geometrySettings(for frame: Frame) -> GeometrySettings { printedEdit(for: frame)?.adjustments.geometry ?? .identity }
+
+    func beginCropAdjusting(for frame: Frame) { beginLightAdjusting(for: frame) }
+
+    func endCropAdjusting(for frame: Frame, actionName: String = "Crop & Transform") {
+        endLightAdjusting(for: frame, actionName: actionName)
+    }
+
+    func cancelCropAdjusting(for frame: Frame) { cancelManualGesture(for: frame) }
+
+    func moveGeometrySlider(_ control: GeometrySettings.Control, to value: Float, for frame: Frame, nativeLongSide: Int? = nil) {
+        let (width, height) = FrameAspect.sourceDimensions(for: frame, nativeLongSide: nativeLongSide)
+        do {
+            var next = try geometrySettings(for: frame).setting(control, to: value)
+            if next.constrainToImage { next = next.constrained(sourceWidth: width, sourceHeight: height) }
+            _ = try ResolvedGeometry(next, sourceWidth: width, sourceHeight: height, applyCrop: false)
+            cropEditor.validationMessage = nil
+            moveGeometry(next, for: frame)
+        } catch {
+            cropEditor.validationMessage = error.localizedDescription
+        }
+    }
+
+    func setGeometry(_ geometry: GeometrySettings, for frame: Frame, actionName: String = "Crop & Transform") {
+        guard canAdjust(frame) else { return }
+        let held = suspendLightAdjusting(on: [frame.url])
+        defer { resumeLightAdjusting(on: held) }
+        beginManualGesture(for: frame)
+        setManualAdjustments(manualAdjustments(for: frame).settingGeometry(geometry), for: frame)
+        endManualGesture(for: frame, actionName: actionName)
+    }
+
+    func rotateCropClockwise(for frame: Frame) {
+        let current = geometrySettings(for: frame)
+        setGeometry(current.settingOrientation(current.orientation.rotatedClockwise()), for: frame, actionName: "Rotate Right")
+    }
+
+    func rotateCropCounterClockwise(for frame: Frame) {
+        let current = geometrySettings(for: frame)
+        setGeometry(current.settingOrientation(current.orientation.rotatedCounterClockwise()), for: frame, actionName: "Rotate Left")
+    }
+
+    func flipCropHorizontal(for frame: Frame) {
+        let current = geometrySettings(for: frame)
+        setGeometry(current.settingOrientation(current.orientation.flippedHorizontally()), for: frame, actionName: "Flip Horizontal")
+    }
+
+    func flipCropVertical(for frame: Frame) {
+        let current = geometrySettings(for: frame)
+        setGeometry(current.settingOrientation(current.orientation.flippedVertically()), for: frame, actionName: "Flip Vertical")
+    }
+
+    func setCropAspectLock(_ ratio: GeometrySettings.AspectRatio, for frame: Frame, nativeLongSide: Int? = nil) {
+        guard var next = try? geometrySettings(for: frame).settingAspectLock(ratio) else { return }
+        let (width, height) = FrameAspect.sourceDimensions(for: frame, nativeLongSide: nativeLongSide)
+        let (canvasWidth, canvasHeight) = next.orientation.swapsAxes ? (height, width) : (width, height)
+        if let target = ratio.ratio(canvasWidth: canvasWidth, canvasHeight: canvasHeight) {
+            let crop = CropInteraction.fittedCrop(for: target, around: next.crop, canvasWidth: canvasWidth, canvasHeight: canvasHeight)
+            next = next.settingCrop(crop).constrained(sourceWidth: width, sourceHeight: height)
+        }
+        setGeometry(next, for: frame, actionName: "Aspect Ratio")
+    }
+
+    func swapCropOrientation(for frame: Frame, nativeLongSide: Int? = nil) {
+        let current = geometrySettings(for: frame)
+        let (width, height) = FrameAspect.sourceDimensions(for: frame, nativeLongSide: nativeLongSide)
+        let (canvasWidth, canvasHeight) = current.orientation.swapsAxes ? (height, width) : (width, height)
+        let physicalWidth = Double(current.crop.width) * Double(canvasWidth)
+        let physicalHeight = Double(current.crop.height) * Double(canvasHeight)
+        let swappedLock: GeometrySettings.AspectRatio
+        switch current.aspectLock {
+        case .original:
+            let g = Self.gcd(canvasWidth, canvasHeight)
+            swappedLock = .custom(width: max(1, canvasHeight / g), height: max(1, canvasWidth / g))
+        case .free, .custom:
+            swappedLock = current.aspectLock.swapped
+        }
+        let crop = CropInteraction.fittedCrop(for: physicalHeight / physicalWidth, around: current.crop,
+                                               canvasWidth: canvasWidth, canvasHeight: canvasHeight)
+        guard let next = try? current.settingCrop(crop).settingAspectLock(swappedLock)
+            .constrained(sourceWidth: width, sourceHeight: height) else { return }
+        setGeometry(next, for: frame, actionName: "Swap Crop Orientation")
+    }
+
+    private static func gcd(_ a: Int, _ b: Int) -> Int {
+        var x = abs(a), y = abs(b)
+        while y != 0 { (x, y) = (y, x % y) }
+        return max(1, x)
+    }
+
+    func setConstrainToImage(_ constrain: Bool, for frame: Frame, nativeLongSide: Int? = nil) {
+        var next = geometrySettings(for: frame).settingConstrainToImage(constrain)
+        if constrain {
+            let (width, height) = FrameAspect.sourceDimensions(for: frame, nativeLongSide: nativeLongSide)
+            next = next.constrained(sourceWidth: width, sourceHeight: height)
+        }
+        setGeometry(next, for: frame, actionName: "Constrain to Image")
+    }
+
+    func exitCropTab(for frame: Frame) {
+        endCropAdjusting(for: frame)
+        if openAdjustSection == .crop { toggleInspectorSection(.crop, for: frame) }
+    }
+
     func maskLens(for frame: Frame, settings: LensSettings) -> MaskLens? {
         films?.lensCorrection(for: frame, settings: settings).map { MaskLens($0, extent: maskExtent(for: frame)) }
     }
@@ -1361,7 +1487,15 @@ extension RollModel {
 
     /// The gradient Return would place on `frame`, which a shape's number resets to.
     func placedShape(_ tool: MaskEditor.Tool, for frame: Frame) -> MaskShape? {
-        MaskHandleModel.placed(tool, extent: maskExtent(for: frame))
+        let geometry = geometrySettings(for: frame)
+        let resolved: ResolvedGeometry?
+        if !geometry.isIdentity {
+            let (width, height) = FrameAspect.sourceDimensions(for: frame)
+            resolved = try? ResolvedGeometry(geometry, sourceWidth: width, sourceHeight: height, applyCrop: true)
+        } else {
+            resolved = nil
+        }
+        return MaskHandleModel.placed(tool, extent: maskExtent(for: frame), resolved: resolved)
     }
 
     /// A tile, or M or Shift-M: the tab comes up, and a tool is in hand if the frame can take a mask. With

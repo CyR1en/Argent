@@ -54,6 +54,30 @@ final class MaskSeedCoverage: MaskCoverageField, @unchecked Sendable {
         var adjustments = ManualAdjustments.identity
         // Tier 2 is decided by Exposure alone, and only the tier comes of it here: the bake reads no slider (rule 2).
         if request.perPixel, let exposed = try? ManualAdjustments(exposureEV: 1) { adjustments = exposed }
+        if !request.geometry.isIdentity {
+            let (srcW, srcH) = GeometryCoverageWarp.sourceDimensions(portrait: request.frame.info.isPortrait, longSide: 6000)
+            if let resolved = try? ResolvedGeometry(request.geometry, sourceWidth: srcW, sourceHeight: srcH, applyCrop: true),
+               !resolved.isIdentity {
+                guard let sourceFractions = GeometryCoverageWarp.sourceFractions(for: request.fractions, resolved: resolved) else { return nil }
+                let decodePixels = FilmPreviews.frameDecodeSide(forPixels: pixels, geometry: request.geometry, cropped: true)
+                guard let sourceRegion = await refined?.regionCoverage(of: Mask(components: components, adjustments: adjustments),
+                                                                       version: request.version, on: request.frame,
+                                                                       lens: request.lens?.settings ?? .default,
+                                                                       pixels: decodePixels, fractions: sourceFractions) else { return nil }
+                let outputAspect = CGFloat(resolved.outputWidth) / CGFloat(resolved.outputHeight)
+                let fullOutput = FrameAspect.pixelSize(longSide: pixels, aspectRatio: outputAspect)
+                let rawW = max(1, Int((fullOutput.width * request.fractions.width).rounded()))
+                let rawH = max(1, Int((fullOutput.height * request.fractions.height).rounded()))
+                let rawLong = max(rawW, rawH)
+                let scale = rawLong > MaskRegion.maximumLongSide ? Double(MaskRegion.maximumLongSide) / Double(rawLong) : 1.0
+                let outW = max(1, Int((Double(rawW) * scale).rounded()))
+                let outH = max(1, Int((Double(rawH) * scale).rounded()))
+                let warped = GeometryCoverageWarp.warp(sourceRegion.values, sourceWidth: sourceRegion.width, sourceHeight: sourceRegion.height,
+                                                       sourceFrame: sourceRegion.fractions, resolved: resolved, outputWidth: outW, outputHeight: outH,
+                                                       outputFrame: request.fractions)
+                return RegionCoverage(values: warped, width: outW, height: outH, fractions: request.fractions)
+            }
+        }
         return await refined?.regionCoverage(of: Mask(components: components, adjustments: adjustments), version: request.version, on: request.frame, lens: request.lens?.settings ?? .default,
                                              pixels: pixels, fractions: request.fractions)
     }

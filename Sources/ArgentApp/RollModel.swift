@@ -24,6 +24,7 @@ final class RollModel {
                 if inspectorNavigation.destination != nil { inspectorNavigation.clearDestination() }
                 if frameZoom != FrameZoom() { frameZoom = FrameZoom() }
                 maskEditor.reset()
+                clearCropSession()
                 // A selection painted on one frame is never another's.
                 if remove.frame != nil { removeTabHidden() }
             }
@@ -255,6 +256,7 @@ final class RollModel {
             lightClipping = nil
             curveGraphFocusRequest = nil
             maskEditor.reset()
+            if oldValue.openSection == .crop { clearCropSession() }
             if oldValue.openSection == .remove, remove.frame != nil { removeTabHidden() }
         }
     }
@@ -267,8 +269,11 @@ final class RollModel {
     var isInspectorBalanceExpanded = false
     var isInspectorPresenceExpanded = false
     var isInspectorDefringeExpanded = false
+    var isInspectorTransformExpanded = true
+    var isInspectorWarpExpanded = false
     /// The masks tool's interface state: its own object, so its changes reach only what reads them.
     let maskEditor = MaskEditor()
+    let cropEditor = CropEditor()
     /// Smart masks' selections under way and what they came to (`RollModel+SmartMasks`).
     let smartMasks = SmartMasks()
     /// The mask models' licence screen and download (`MaskModelsSheet`).
@@ -1233,9 +1238,16 @@ final class RollModel {
     private(set) var lightGestureGeneration = 0
 
     func endInspectorInteraction() {
+        clearCropSession()
         if let url = lightAdjusting, let frame = selectedFrame, frame.url == url { endLightAdjusting(for: frame) }
         histogramZone = nil
         curveGraphFocusRequest = nil
+    }
+
+    private func clearCropSession() {
+        cropEditor.canvas?.cancelDrag()
+        cropEditor.reset()
+        films?.clearCropSession()
     }
 
     /// A Light row's gesture began: one edit gesture, and one undo step, whose steps go to the print (`moveLight`).
@@ -1261,10 +1273,21 @@ final class RollModel {
         if bufferedLight != moved { bufferedLight = moved }
     }
 
+    func moveGeometry(_ geometry: GeometrySettings, for frame: Frame) {
+        guard lightAdjusting == frame.url, manualGestures[frame.url] != nil, let edit = manualEdits[frame.url] else {
+            setManualAdjustments(manualAdjustments(for: frame).settingGeometry(geometry), for: frame)
+            return
+        }
+        let current = printedLight.flatMap { $0.frame == frame.url ? $0.values : nil } ?? edit.adjustments
+        guard canAdjust(frame), let source = manualReadySources[frame.url]?.source else { return }
+        let moved = PrintedLight(frame: frame.url, source: source, session: manualGeneration, values: current.settingGeometry(geometry))
+        if bufferedLight != moved { bufferedLight = moved }
+    }
+
     /// The Light row's gesture ended: the edit takes what the print took (`endManualGesture` writes it first), then the one step.
-    func endLightAdjusting(for frame: Frame) {
+    func endLightAdjusting(for frame: Frame, actionName: String = "Adjust Frame") {
         if lightAdjusting == frame.url { lightAdjusting = nil }
-        endManualGesture(for: frame)
+        endManualGesture(for: frame, actionName: actionName)
     }
 
     /// Ends the Light row's gesture open on one of these frames before a write that replaces it, returning its frame's URL or nil when
@@ -1982,6 +2005,8 @@ final class RollModel {
     /// The frame the frame view shows, while it is open.
     var shownFrame: Frame? { isFrameOpen ? selectedFrame : nil }
 
+    var isCropTabShown: Bool { workspacePage == .roll && shownFrame != nil && isAdjustmentsShown && openAdjustSection == .crop }
+
     /// `menuState` as the App's body reads it: a stored copy, set only when the menus would change
     /// (`followMenuState`). Reading `menuState` there observed the edit itself, so each write of a slider's
     /// or a handle's drag re-evaluated the App's body, and SwiftUI then rebuilt the window's root view and
@@ -2011,6 +2036,7 @@ final class RollModel {
                          // The edit's own value, not the print's: the menus take a row's gesture once, as it ends.
                          isDistortionOn: open.map { manualAdjustments(for: $0).lens.distortion.isOn } ?? false,
                          canResetLens: open.map { InspectorMenus.canReset(.lens, $0, model: self) } == true,
+                         canResetGeometry: open.map { InspectorMenus.canReset(.geometry, $0, model: self) } == true,
                          canResetToOriginal: open.map(canStartFromOriginal) == true,
                          canOpenFrame: canOpenFrame,
                          canFlag: selected.isKnown && canChangeFlags, isFlagged: selected.isFlagged,
@@ -2029,6 +2055,7 @@ final class RollModel {
                          selectedComponent: maskEditor.selection?.component,
                          selectedSmartActions: open.flatMap { frame in selectedMask(for: frame).flatMap { smartStatus(of: $0, for: frame)?.actions } } ?? [],
                          showsRemoveTab: removalRuns.showsTab, isRemoveTabShown: isRemoveTabShown,
+                         isCropTabShown: isCropTabShown,
                          canRemoveObject: open != nil && remove.frame == open?.url && removalRuns.canRemove,
                          canCancelRemoval: open.map { removalRuns.busyFrames.contains($0.url) } == true,
                          canCopyAdjustments: selected.canCopy, canPasteAdjustments: selected.canPaste,

@@ -24,8 +24,8 @@ extension AgentCatalogue {
             for (name, schema) in group { fields[name] = maskField(schema, required: false) }
         }
         return ToolSchema(["type": .string("object"), "additionalProperties": .bool(false)], properties: fields,
-            alternatives: ["oneOf": [maskAddSchema(["linear"], fields: linear),
-                                     maskAddSchema(["radial"], fields: radial, optional: radialOptions),
+            alternatives: ["oneOf": [maskAddSchema(["linear"], fields: Array(linear.keys)),
+                                     maskAddSchema(["radial"], fields: Array(radial.keys), optional: Array(radialOptions.keys)),
                                      maskAddSchema(smartKinds)]])
     }()
 
@@ -34,13 +34,14 @@ extension AgentCatalogue {
         return MCPValidation.validate(.object(arguments), against: descriptor.inputSchema.json(at: .three))?.result
     }
 
-    private static func maskAddSchema(_ kinds: [String], fields: [String: ToolSchema] = [:],
-                                      optional: [String: ToolSchema] = [:]) -> ToolSchema {
-        var properties = maskPatchFields
-        properties["reference"] = maskField(maskReference)
+    private static func maskAddSchema(_ kinds: [String], fields: [String] = [],
+                                      optional: [String] = []) -> ToolSchema {
+        func ref(_ name: String) -> ToolSchema { ToolSchema(["$ref": .string("#/properties/\(name)")]) }
+        var properties = Dictionary(uniqueKeysWithValues: maskPatchFields.keys.map { ($0, maskField(ref($0), required: false)) })
+        properties["reference"] = maskField(ref("reference"))
         properties["kind"] = maskField(maskChoice(kinds))
-        for (name, schema) in fields { properties[name] = maskField(schema) }
-        for (name, schema) in optional { properties[name] = maskField(schema, required: false) }
+        for name in fields { properties[name] = maskField(ref(name)) }
+        for name in optional { properties[name] = maskField(ref(name), required: false) }
         return .object(properties)
     }
 

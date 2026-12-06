@@ -235,8 +235,8 @@ struct AgentReadTests {
             let fields = try await read("get_frame", ["frame": reference.value], service: service, connection: connection)
             print("get_frame edited monochrome", try wireJSON(fields))
             #expect(Set(fields.keys) == [
-                "reference", "name", "look", "auto", "starting_point", "light", "presence", "curves", "lens", "masks",
-                "can_adjust", "merged_from",
+                "reference", "name", "look", "auto", "starting_point", "light", "presence", "curves", "lens", "geometry",
+                "output_dimensions", "masks", "can_adjust", "merged_from",
             ])
             #expect(fields["merged_from"] == .array([]))
             #expect(fields["reference"] == item["reference"])

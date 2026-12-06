@@ -17,7 +17,7 @@ extension AgentToolHandler {
                 needsSettledAuto: { request.editsAdjustments && model.manualEdits[$0.url] == nil },
                 validate: { try request.checkStock(in: model) },
                 plan: { frame in
-                    let values = try request.applying(to: model.manualAdjustments(for: frame))
+                    let values = try request.applying(to: model.manualAdjustments(for: frame), for: frame)
                     let own = try request.look(for: frame, in: model)
                     return try model.agentFrameEdit(for: frame, values: values, own: own)
                 })
@@ -27,9 +27,13 @@ extension AgentToolHandler {
     }
 
     private static func adjustOpenFrame(_ call: AgentCall, _ context: AgentToolContext) async throws -> AgentToolResult {
+        if context.stage >= .two, call.arguments["geometry"] != nil,
+           let issue = AgentCatalogue.batchAdjustmentInputError(call.arguments, stage: context.stage) { return issue }
         let request: OpenFrameAdjustment
         do {
-            request = try OpenFrameAdjustment(call.arguments)
+            request = try OpenFrameAdjustment(call.arguments, stage: context.stage)
+        } catch let refusal as AgentFrameEditRefusal {
+            return refusal.result
         } catch let violation as OpenFrameAdjustment.RangeViolation {
             var fields = AgentResultBuilder.error(.outOfRange).fields
             fields["field"] = .string(violation.field)
@@ -69,7 +73,7 @@ extension AgentToolHandler {
         }, commit: { frame in
             guard model.canAdjust(frame) else { throw AgentCode.notReady }
             let before = model.manualAdjustments(for: frame)
-            let after = try request.applying(to: before)
+            let after = try request.applying(to: before, for: frame)
             guard before != after else { return request.result(values: before, reference: request.reference, step: nil) }
 
             let id = UUID(), actionName = request.actionName
@@ -140,16 +144,19 @@ private struct OpenFrameAdjustment {
     let reference: AgentFrameReference
     let light: [String: Float]
     let presence: [String: Float]
+    let geometry: AgentGeometryPatch?
 
-    init(_ arguments: AgentObject) throws {
-        guard arguments.keys.allSatisfy({ ["reference", "light", "presence"].contains($0) }),
+    init(_ arguments: AgentObject, stage: AgentStage) throws {
+        let allowed = stage >= .two ? ["reference", "light", "presence", "geometry"] : ["reference", "light", "presence"]
+        guard arguments.keys.allSatisfy(allowed.contains),
               let value = arguments["reference"], case .object(let fields) = value, fields.count == 3
         else { throw AgentCode.invalidArguments }
         reference = try AgentFrameReference(value)
         guard reference.revision != nil else { throw AgentCode.invalidArguments }
         light = try Self.values(in: arguments, group: "light", limits: AgentCatalogue.lightLimits)
         presence = try Self.values(in: arguments, group: "presence", limits: AgentCatalogue.presenceLimits)
-        guard !light.isEmpty || !presence.isEmpty else { throw AgentCode.invalidArguments }
+        geometry = try (arguments["geometry"]?.editObject).map(AgentGeometryPatch.init)
+        guard !light.isEmpty || !presence.isEmpty || geometry != nil else { throw AgentCode.invalidArguments }
     }
 
     private static func values(in arguments: AgentObject, group: String, limits: [String: Int64]) throws -> [String: Float] {
@@ -172,7 +179,7 @@ private struct OpenFrameAdjustment {
         return values
     }
 
-    func applying(to current: ManualAdjustments) throws -> ManualAdjustments {
+    func applying(to current: ManualAdjustments, for frame: Frame) throws -> ManualAdjustments {
         var values = current
         for control in ManualAdjustments.Control.allCases {
             if let value = light[control.rawValue] { values = try values.setting(control, to: value) }
@@ -182,10 +189,14 @@ private struct OpenFrameAdjustment {
                 values = values.settingPresence(try values.presence.setting(control, to: value))
             }
         }
+        if let geometry { values = values.settingGeometry(try geometry.applying(to: current.geometry, for: frame)) }
         return values
     }
 
     var actionName: String {
+        if geometry != nil {
+            return light.isEmpty && presence.isEmpty ? "Agent: Geometry on 1 Frame" : "Agent: Adjustments on 1 Frame"
+        }
         let lightControl = ManualAdjustments.Control.allCases.first { light[$0.rawValue] != nil }
         let presenceControl = Presence.Control.allCases.first { presence[$0.rawValue] != nil }
         let group: String
@@ -209,6 +220,7 @@ private struct OpenFrameAdjustment {
             "presence": .object(AgentObject(uniqueKeysWithValues: presence)),
         ]
         fields["step_id"] = step.map { .string($0.uuidString) }
+        if geometry != nil { fields["geometry"] = AgentGeometryCodec.encode(values.geometry) }
         return AgentToolResult(fields: fields)
     }
 }
@@ -221,6 +233,7 @@ private struct BatchFrameAdjustment {
     private let presenceOffset: AgentObject
     private let curves: [ToneCurves.Channel: CurvePatch]
     private let lens: LensPatch
+    private let geometry: AgentGeometryPatch?
     private let own: AgentObject
 
     init(_ arguments: AgentObject) throws {
@@ -238,6 +251,7 @@ private struct BatchFrameAdjustment {
             return (channel, try CurvePatch(patch, path: "arguments.curves.\(channel.rawValue).points"))
         })
         lens = try LensPatch(arguments["lens"]?.editObject ?? [:])
+        geometry = try (arguments["geometry"]?.editObject).map(AgentGeometryPatch.init)
         own = arguments["look"]?.editObject ?? [:]
         guard Set(light.keys).isDisjoint(with: lightOffset.keys), Set(presence.keys).isDisjoint(with: presenceOffset.keys) else {
             throw AgentCode.invalidArguments
@@ -245,7 +259,8 @@ private struct BatchFrameAdjustment {
     }
 
     var editsAdjustments: Bool {
-        !light.isEmpty || !lightOffset.isEmpty || !presence.isEmpty || !presenceOffset.isEmpty || !curves.isEmpty || !lens.isEmpty
+        !light.isEmpty || !lightOffset.isEmpty || !presence.isEmpty || !presenceOffset.isEmpty
+            || !curves.isEmpty || !lens.isEmpty || geometry != nil
     }
 
     var changesAutomaticControls: Bool {
@@ -267,12 +282,13 @@ private struct BatchFrameAdjustment {
         }
         if !curves.isEmpty { groups.append("Curve") }
         if !lens.isEmpty { groups.append("Lens") }
+        if geometry != nil { groups.append("Geometry") }
         if !own.isEmpty { groups.append("Look") }
         let label = groups.count == 1 ? groups[0] : "Adjustments"
         return "Agent: \(label) on \(count) \(count == 1 ? "Frame" : "Frames")"
     }
 
-    func applying(to current: ManualAdjustments) throws -> ManualAdjustments {
+    func applying(to current: ManualAdjustments, for frame: Frame) throws -> ManualAdjustments {
         var values = current
         for control in ManualAdjustments.Control.allCases {
             if let move = try Self.value(control.rawValue, absolute: light, offset: lightOffset,
@@ -294,6 +310,7 @@ private struct BatchFrameAdjustment {
             values = values.settingCurves(next)
         }
         if !lens.isEmpty { values = values.settingLens(try lens.applying(to: current.lens)) }
+        if let geometry { values = values.settingGeometry(try geometry.applying(to: current.geometry, for: frame)) }
         return values
     }
 

@@ -183,7 +183,7 @@ public struct OutputSettings: Sendable, Equatable, Hashable, Codable {
 public struct Recipe: Sendable, Equatable, Codable {
     public static let fileExtension = "argent"
     public static let formatName = "camera.argent.recipe"
-    public static let currentVersion = 22
+    public static let currentVersion = 23
     /// Develops kept in the record, newest last.
     public static let keptDevelops = 20
 
@@ -675,7 +675,8 @@ public struct Recipe: Sendable, Equatable, Codable {
                 : "monochrome controls require recipe version 15"
             let version21Reason = hasNonNeutralBalance ? "Balance requires recipe version 21"
                 : "indoor balance requires recipe version 21"
-            throw ReadFailure.invalid(requiredVersion == 22 ? "a merged frame requires recipe version 22"
+            throw ReadFailure.invalid(requiredVersion == 23 ? "Crop and Transform requires recipe version 23"
+                                      : requiredVersion == 22 ? "a merged frame requires recipe version 22"
                                       : requiredVersion == 21 ? version21Reason
                                       : requiredVersion == 20 ? "material print requires recipe version 20"
                                       : requiredVersion == 19 ? "common print gamut protection requires recipe version 19"
@@ -753,10 +754,18 @@ public struct Recipe: Sendable, Equatable, Codable {
     /// amount written out as 1 is the stock's own, and requires nothing. A merged frame's, whose source is a merge document
     /// (`MergeDocument`), requires v22: an older build would take the document for a raw it cannot read, and could save
     /// the recipe back without what it does not know (docs/bracket-merge-plan.md, section 3.5).
+    /// Crop and Transform (`geometry`) requires v23 so an older build cannot silently drop it.
     private var hasNonNeutralBalance: Bool {
         let balances = [manual?.adjustments.balance, heldManual?.adjustments.balance].compactMap { $0 }
             + versionedRenders.compactMap { $0.manual?.adjustments.balance }
         return balances.contains(where: { !$0.isNeutral })
+    }
+
+    private var hasGeometry: Bool {
+        let geometries = [manual?.adjustments.geometry, heldManual?.adjustments.geometry].compactMap { $0 }
+            + versionedRenders.compactMap { $0.manual?.adjustments.geometry }
+        return geometries.contains(where: { $0 != .identity })
+            || develops.contains(where: { $0.renderVersion?.contains("+geometry-") == true })
     }
 
     private var hasIndoorBalanceIntent: Bool {
@@ -766,6 +775,7 @@ public struct Recipe: Sendable, Equatable, Codable {
     }
 
     public var requiredVersion: Int {
+        if hasGeometry { return 23 }
         if isMergedFrame { return 22 }
         let renders = versionedRenders
         let controls = [roll, manual?.baseline.controls, heldManual?.baseline.controls].compactMap { $0 }

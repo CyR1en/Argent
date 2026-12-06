@@ -172,7 +172,7 @@ import Testing
             try await edit(model, destination, try ManualAdjustments(exposureEV: -0.5))
             model.copyAdjustments(from: source)
             #expect(model.adjustmentsClipboard?.parts == [.light, .lens])
-            #expect(AdjustmentParts.each.map(\.name) == ["light", "presence", "curve", "masks", "lens", "frameControls", "film"])
+            #expect(AdjustmentParts.each.map(\.name) == ["light", "balance", "presence", "curve", "masks", "lens", "geometry", "frameControls", "film"])
             model.pasteAdjustments(to: destination, parts: .lens)
             _ = try #require(await model.pasteTask?.value)
             #expect(model.lensSettings(for: destination) == lens && model.manualAdjustments(for: destination).exposureEV == -0.5)

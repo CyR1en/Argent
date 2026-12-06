@@ -21,7 +21,7 @@ enum MaskPinAnchor: Equatable, Sendable {
     func point(in geometry: FrameGeometry) -> CGPoint {
         switch self {
         case .space(let position): geometry.point(for: position)
-        case .fractions(let fractions): geometry.point(forNormalized: fractions)
+        case .fractions(let fractions): geometry.point(forSourceNormalized: fractions)
         }
     }
 }

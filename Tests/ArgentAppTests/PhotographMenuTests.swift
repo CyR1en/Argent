@@ -115,7 +115,7 @@ import Testing
             #expect(menu.titles == ["Flag", "—", "Copy Adjustments", "Paste Adjustments", "Paste Only", "Save Look as Preset…", "Bake Frame as Stock…", "Look Presets…", "—",
                                     "Split Compare", "Zoom to Fit", "Actual Size", "—", "New Mask", "—", "Reset", "—",
                                     "Develop This Frame…", "Show RAW in Finder", "Show Developed File in Finder"])
-            #expect(menu.entry("frame.pasteOnly")?.children.titles == ["Light", "Balance", "Presence", "Curve", "Masks", "Lens", "Rated At and Lab Balance",
+            #expect(menu.entry("frame.pasteOnly")?.children.titles == ["Light", "Balance", "Presence", "Curve", "Masks", "Lens", "Crop & Transform", "Rated At and Lab Balance",
                                                                          "Film Stock, Grain and Halation"])
             #expect(menu.entry("photograph.newMask")?.children.titles == ["Brush", "Linear Gradient", "Radial Gradient", "—",
                                                                          "Subject", "Sky", "Person", "Background"])

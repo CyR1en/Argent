@@ -1,0 +1,311 @@
+import Foundation
+import Testing
+@testable import ArgentCore
+
+@Suite struct GeometrySettingsTests {
+    private typealias G = GeometrySettings
+
+    private func json<T: Encodable>(_ value: T) throws -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        return String(decoding: try encoder.encode(value), as: UTF8.self)
+    }
+
+    private func roundTrip<T: Codable & Equatable>(_ value: T) throws -> T {
+        try JSONDecoder().decode(T.self, from: JSONEncoder().encode(value))
+    }
+
+    // MARK: Values
+
+    @Test func cropRectValidatesAndCanonicalizes() throws {
+        #expect(throws: ManualDevelopmentError.self) { try G.CropRect(x: .nan) }
+        #expect(throws: ManualDevelopmentError.self) { try G.CropRect(width: .infinity) }
+        #expect(throws: ManualDevelopmentError.self) { try G.CropRect(width: 0.049) }
+        #expect(throws: ManualDevelopmentError.self) { try G.CropRect(height: 0.01) }
+        #expect(throws: ManualDevelopmentError.self) { try G.CropRect(x: -0.01, width: 0.5) }
+        #expect(throws: ManualDevelopmentError.self) { try G.CropRect(x: 0.6, width: 0.5) }
+        #expect(throws: ManualDevelopmentError.self) { try G.CropRect(y: 0.6, height: 0.5) }
+        // Rounding within the tolerance lands on the edge.
+        let rounded = try G.CropRect(x: 0.5, y: -0.000_001, width: 0.500_004, height: 1)
+        #expect(rounded.x + rounded.width <= 1)
+        #expect(rounded.y == 0)
+        let negativeZero = try G.CropRect(x: -0.0, y: -0.0, width: 1, height: 1)
+        #expect(negativeZero == .full)
+        #expect(negativeZero.x.sign == .plus && negativeZero.y.sign == .plus)
+        #expect(G.CropRect.full.isFull)
+        #expect(try G.CropRect(x: 0.1, y: 0.2, width: 0.5, height: 0.6).midX == 0.35)
+        // Tolerance clamping at the upper edge must never shrink extent below minimumExtent or fail JSON round-trip.
+        let rightEdge = try G.CropRect(x: 0.950_005, y: 0, width: 0.05, height: 1)
+        #expect(rightEdge.width >= G.CropRect.minimumExtent)
+        #expect(rightEdge.x + rightEdge.width <= 1)
+        #expect(try roundTrip(rightEdge) == rightEdge)
+    }
+
+    @Test func aspectRatioPresetsAndSwap() throws {
+        #expect(G.AspectRatio.square == .custom(width: 1, height: 1))
+        #expect(G.AspectRatio.fourByFive.swapped == .custom(width: 5, height: 4))
+        #expect(G.AspectRatio.xpan == .custom(width: 65, height: 24))
+        #expect(G.AspectRatio.original.swapped == .original)
+        #expect(G.AspectRatio.free.swapped == .free)
+        #expect(G.AspectRatio.presets.count == 7)
+        #expect(G.AspectRatio.original.ratio(canvasWidth: 600, canvasHeight: 400) == 1.5)
+        #expect(G.AspectRatio.free.ratio(canvasWidth: 600, canvasHeight: 400) == nil)
+        #expect(G.AspectRatio.sixteenByNine.ratio(canvasWidth: 1, canvasHeight: 1) == 16.0 / 9)
+        #expect(throws: ManualDevelopmentError.self) { try G(aspectLock: .custom(width: 0, height: 3)) }
+        #expect(throws: ManualDevelopmentError.self) { try G.identity.settingAspectLock(.custom(width: 4, height: -5)) }
+        for ratio: G.AspectRatio in [.original, .free, .xpan] { #expect(try roundTrip(ratio) == ratio) }
+        #expect(try json(G.AspectRatio.fourByFive) == #"{"custom":{"height":5,"width":4}}"#)
+        #expect(throws: (any Error).self) {
+            try JSONDecoder().decode(G.AspectRatio.self, from: Data(#"{"custom":{"width":0,"height":5}}"#.utf8))
+        }
+    }
+
+    @Test func orientationIsTheDihedralGroup() {
+        let o = G.Orientation.identity
+        #expect(!o.swapsAxes)
+        #expect(o.rotatedClockwise().swapsAxes)
+        #expect(o.rotatedClockwise().rotatedClockwise().rotatedClockwise().rotatedClockwise() == o)
+        #expect(o.rotatedClockwise().rotatedCounterClockwise() == o)
+        #expect(o.flippedHorizontally().flippedHorizontally() == o)
+        #expect(o.flippedHorizontally().flippedVertically() == G.Orientation(quarterTurns: 2))
+        #expect(G.Orientation(quarterTurns: 2, flipHorizontal: true, flipVertical: true) == .identity)
+        #expect(G.Orientation(quarterTurns: -1) == G.Orientation(quarterTurns: 3))
+        // A mirror turned a quarter is a mirror the other way.
+        #expect(o.flippedHorizontally().rotatedClockwise() == G.Orientation(quarterTurns: 1, flipVertical: true))
+        // Every orientation's map is the composite of its parts, and rotation four times returns to it.
+        for turns in 0..<4 {
+            for flip in [false, true] {
+                let start = G.Orientation(quarterTurns: turns, flipHorizontal: flip)
+                var turned = start
+                for _ in 0..<4 { turned = turned.rotatedClockwise() }
+                #expect(turned == start)
+                #expect(start.isMirrored == flip)
+            }
+        }
+    }
+
+    @Test func perspectiveValidatesRanges() throws {
+        #expect(throws: ManualDevelopmentError.self) { try G.Perspective(vertical: 101) }
+        #expect(throws: ManualDevelopmentError.self) { try G.Perspective(horizontal: -.infinity) }
+        #expect(throws: ManualDevelopmentError.self) { try G.Perspective(scale: 49) }
+        #expect(throws: ManualDevelopmentError.self) { try G.Perspective(scale: .nan) }
+        #expect(throws: ManualDevelopmentError.self) { try G.Perspective(offsetY: 100.5) }
+        let p = try G.Perspective(vertical: -0.0, horizontal: -100, aspect: 100, scale: 200, offsetX: -100, offsetY: 100)
+        #expect(p.vertical.sign == .plus)
+        #expect(try G.Perspective(vertical: -0.0) == .identity)
+        #expect(try roundTrip(p) == p)
+        #expect(try json(G.Perspective(vertical: -18)) == #"{"vertical":-18}"#)
+    }
+
+    @Test func guidesAndQuadsValidate() throws {
+        #expect(throws: ManualDevelopmentError.self) {
+            try G.GuideLine(axis: .vertical, start: MaskPoint(x: 0.2, y: 0.2), end: MaskPoint(x: 0.2, y: 0.2005))
+        }
+        #expect(throws: ManualDevelopmentError.self) {
+            try G.GuideLine(axis: .vertical, start: MaskPoint(x: .nan, y: 0.2), end: MaskPoint(x: 0.2, y: 0.8))
+        }
+        #expect(throws: ManualDevelopmentError.self) {
+            try G.GuideLine(axis: .vertical, start: MaskPoint(x: 17, y: 0.2), end: MaskPoint(x: 0.2, y: 0.8))
+        }
+        let guide = try G.GuideLine(axis: .horizontal, start: MaskPoint(x: 0.1, y: 0.5), end: MaskPoint(x: 0.9, y: 0.55))
+        #expect(try roundTrip(guide) == guide)
+
+        let square = try G.CornerQuad(topLeft: MaskPoint(x: 0, y: 0), topRight: MaskPoint(x: 1, y: 0),
+                                      bottomRight: MaskPoint(x: 1, y: 1), bottomLeft: MaskPoint(x: 0, y: 1))
+        #expect(try roundTrip(square) == square)
+        // Labels that mirror the picture, a bow tie, a sliver and a non-convex shape are refused.
+        #expect(throws: ManualDevelopmentError.self) {
+            try G.CornerQuad(topLeft: MaskPoint(x: 1, y: 0), topRight: MaskPoint(x: 0, y: 0),
+                             bottomRight: MaskPoint(x: 0, y: 1), bottomLeft: MaskPoint(x: 1, y: 1))
+        }
+        #expect(throws: ManualDevelopmentError.self) {
+            try G.CornerQuad(topLeft: MaskPoint(x: 0, y: 0), topRight: MaskPoint(x: 1, y: 1),
+                             bottomRight: MaskPoint(x: 1, y: 0), bottomLeft: MaskPoint(x: 0, y: 1))
+        }
+        #expect(throws: ManualDevelopmentError.self) {
+            try G.CornerQuad(topLeft: MaskPoint(x: 0, y: 0), topRight: MaskPoint(x: 0.09, y: 0),
+                             bottomRight: MaskPoint(x: 0.09, y: 0.09), bottomLeft: MaskPoint(x: 0, y: 0.09))
+        }
+        #expect(throws: ManualDevelopmentError.self) {
+            try G.CornerQuad(topLeft: MaskPoint(x: 0, y: 0), topRight: MaskPoint(x: 1, y: 0),
+                             bottomRight: MaskPoint(x: 0.3, y: 0.3), bottomLeft: MaskPoint(x: 0, y: 1))
+        }
+        // Two to four guides.
+        #expect(throws: ManualDevelopmentError.self) { try G(warpMode: .guided([guide])) }
+        #expect(throws: ManualDevelopmentError.self) { try G.identity.settingWarpMode(.guided(Array(repeating: guide, count: 5))) }
+        let guided = try G(warpMode: .guided([guide, guide]))
+        #expect(try roundTrip(guided) == guided)
+        #expect(throws: (any Error).self) {
+            try JSONDecoder().decode(G.self, from: Data(#"{"warpMode":{"guided":[]}}"#.utf8))
+        }
+    }
+
+    @Test func controlsSetAndRead() throws {
+        #expect(G.Control.allCases.map(\.rawValue) == ["straighten", "vertical", "horizontal", "aspect", "scale", "offset-x", "offset-y"])
+        #expect(G.Control.straighten.range == -45...45 && G.Control.straighten.step == 0.01)
+        #expect(G.Control.scale.range == 50...200 && G.Control.scale.defaultValue == 100)
+        #expect(G.Control.offsetY.range == -100...100 && G.Control.offsetY.defaultValue == 0)
+        var g = G.identity
+        for control in G.Control.allCases {
+            let value: Float = control == .scale ? 150 : 12.5
+            g = try g.setting(control, to: value)
+            #expect(g.value(for: control) == value)
+            #expect(throws: ManualDevelopmentError.self) { try g.setting(control, to: control.range.upperBound + 1) }
+            #expect(throws: ManualDevelopmentError.self) { try g.setting(control, to: .nan) }
+        }
+        #expect(g.perspective == (try G.Perspective(vertical: 12.5, horizontal: 12.5, aspect: 12.5, scale: 150, offsetX: 12.5, offsetY: 12.5)))
+        #expect(try G.identity.setting(.straighten, to: -0.0).straighten.sign == .plus)
+    }
+
+    @Test func identityIgnoresIntentAndExactMapsAreCropsAndTurns() throws {
+        #expect(G.identity.isIdentity && G.identity.isExactPixelMap)
+        let intentOnly = try G(aspectLock: .square, constrainToImage: false)
+        #expect(intentOnly.isIdentity)
+        #expect(intentOnly != .identity)
+        #expect(intentOnly.ignoringInactiveState == .identity)
+        let cropped = G.identity.settingCrop(try G.CropRect(x: 0.1, y: 0.1, width: 0.5, height: 0.5))
+        #expect(!cropped.isIdentity && cropped.isExactPixelMap)
+        let turned = try G(orientation: G.Orientation(quarterTurns: 1, flipHorizontal: true))
+        #expect(!turned.isIdentity && turned.isExactPixelMap)
+        let straightened = try G(straighten: 0.5)
+        #expect(!straightened.isIdentity && !straightened.isExactPixelMap)
+        let keystoned = G.identity.settingPerspective(try G.Perspective(scale: 101))
+        #expect(!keystoned.isIdentity && !keystoned.isExactPixelMap)
+    }
+
+    @Test func codingOmitsDefaults() throws {
+        #expect(try json(G.identity) == "{}")
+        #expect(try JSONDecoder().decode(G.self, from: Data("{}".utf8)) == .identity)
+        let g = try G(crop: G.CropRect(x: 0.148, y: 0.06, width: 0.704, height: 0.88), aspectLock: .fourByFive,
+                      orientation: G.Orientation(quarterTurns: 1), straighten: 1.45,
+                      perspective: G.Perspective(vertical: -18), constrainToImage: false)
+        #expect(try json(g) == #"{"aspectLock":{"custom":{"height":5,"width":4}},"constrainToImage":false,"#
+                + #""crop":{"height":0.88,"width":0.704,"x":0.148,"y":0.06},"orientation":{"quarterTurns":1},"#
+                + #""perspective":{"vertical":-18},"straighten":1.45}"#)
+        #expect(try roundTrip(g) == g)
+        let quad = try G(warpMode: .quad(G.CornerQuad(topLeft: MaskPoint(x: 0.05, y: 0.02), topRight: MaskPoint(x: 0.95, y: 0.04),
+                                                      bottomRight: MaskPoint(x: 0.98, y: 0.98), bottomLeft: MaskPoint(x: 0.02, y: 0.96))))
+        #expect(try roundTrip(quad) == quad)
+        #expect(throws: (any Error).self) { try JSONDecoder().decode(G.self, from: Data(#"{"straighten":46}"#.utf8)) }
+        #expect(throws: (any Error).self) { try JSONDecoder().decode(G.self, from: Data(#"{"orientation":{"quarterTurns":4}}"#.utf8)) }
+        #expect(throws: (any Error).self) { try JSONDecoder().decode(G.self, from: Data(#"{"crop":{"width":0.01}}"#.utf8)) }
+    }
+
+    @Test func turningCarriesTheCropAndWarp() throws {
+        let crop = try G.CropRect(x: 0.1, y: 0.2, width: 0.3, height: 0.4)
+        let quad = try G.CornerQuad(topLeft: MaskPoint(x: 0.1, y: 0.1), topRight: MaskPoint(x: 0.9, y: 0.05),
+                                    bottomRight: MaskPoint(x: 0.95, y: 0.9), bottomLeft: MaskPoint(x: 0.05, y: 0.95))
+        let g = try G(crop: crop, straighten: 3, warpMode: .quad(quad))
+        let turned = g.settingOrientation(g.orientation.rotatedClockwise())
+        // A clockwise quarter turn takes (x, y) to (1 - y, x).
+        #expect(abs(turned.crop.x - 0.4) < 1e-6 && abs(turned.crop.y - 0.1) < 1e-6)
+        #expect(abs(turned.crop.width - 0.4) < 1e-6 && abs(turned.crop.height - 0.3) < 1e-6)
+        #expect(turned.straighten == 3)
+        guard case .quad(let moved) = turned.warpMode else { Issue.record("the quad is kept"); return }
+        // The old bottom left, turned, is the new top left.
+        #expect(abs(moved.topLeft.x - 0.05) < 1e-6 && abs(moved.topLeft.y - 0.05) < 1e-6)
+        let back = turned.settingOrientation(turned.orientation.rotatedCounterClockwise())
+        #expect(back.orientation == .identity)
+        #expect(abs(back.crop.x - crop.x) < 1e-6 && abs(back.crop.height - crop.height) < 1e-6)
+        let mirrored = g.settingOrientation(g.orientation.flippedHorizontally())
+        #expect(mirrored.straighten == -3)
+        #expect(abs(mirrored.crop.x - 0.6) < 1e-6)
+        // Quarter turns swap aspectLock and preserve minimum-width crops without silent fallback across float rounding.
+        let locked = try G(crop: G.CropRect(x: 0.1, y: 0.2, width: 0.3, height: 0.4), aspectLock: .fourByFive)
+        let turnedLock = locked.settingOrientation(locked.orientation.rotatedClockwise())
+        #expect(turnedLock.aspectLock == .custom(width: 5, height: 4))
+        #expect(locked.settingOrientation(locked.orientation.flippedHorizontally()).aspectLock == .fourByFive)
+        for step in 0...19 {
+            let x = Float(step) * 0.05
+            let sliver = try G(crop: G.CropRect(x: x, y: 0.25, width: G.CropRect.minimumExtent, height: 0.5))
+            let rotated = sliver.settingOrientation(sliver.orientation.rotatedClockwise())
+            #expect(abs(rotated.crop.width - 0.5) < 1e-6 && abs(rotated.crop.height - G.CropRect.minimumExtent) < 1e-6)
+            #expect(abs(rotated.crop.y - x) < 1e-5)
+        }
+    }
+
+    // MARK: In the edit
+
+    @Test func manualAdjustmentsWriteNoGeometryWhenThereIsNone() throws {
+        let before = #"{"blacks":0,"contrast":12,"exposureEV":0.5,"highlights":0,"shadows":0,"whites":0}"#
+        let decoded = try JSONDecoder().decode(ManualAdjustments.self, from: Data(before.utf8))
+        #expect(decoded.geometry == .identity)
+        #expect(try json(decoded) == before)
+        #expect(try json(ManualAdjustments.identity).contains("geometry") == false)
+
+        let geometry = try G(orientation: G.Orientation(quarterTurns: 3), straighten: -2)
+        let edited = decoded.settingGeometry(geometry)
+        #expect(try json(edited).contains(#""geometry":{"orientation":{"quarterTurns":3},"straighten":-2}"#))
+        #expect(try roundTrip(edited) == edited)
+        #expect(try ManualAdjustments(contrast: 12, geometry: geometry).geometry == geometry)
+        // The aspect lock alone is kept intent.
+        let lockOnly = ManualAdjustments.identity.settingGeometry(try G(aspectLock: .square))
+        #expect(!lockOnly.isIdentity)
+        #expect(try roundTrip(lockOnly) == lockOnly)
+    }
+
+    @Test func geometryIsAPartAndASlider() throws {
+        let geometry = try G(straighten: 4)
+        let edited = ManualAdjustments.identity.settingGeometry(geometry)
+        #expect(edited.heldParts == .geometry)
+        #expect(ManualAdjustments.identity.heldParts.isEmpty)
+        #expect(ManualAdjustments.Parts.sliders.contains(.geometry))
+        #expect(ManualAdjustments.identity.setting(.geometry, from: edited).geometry == geometry)
+        #expect(ManualAdjustments.identity.setting(.light, from: edited).geometry == .identity)
+        #expect(edited.clearing(.geometry) == .identity)
+        #expect(edited.clearing(.light).geometry == geometry)
+
+        let slider = ManualAdjustments.Slider.geometry(.straighten)
+        #expect(ManualAdjustments.Slider(name: "straighten") == slider)
+        #expect(ManualAdjustments.Slider(name: "offset-x") == .geometry(.offsetX))
+        #expect(ManualAdjustments.Slider.allCases.contains(.geometry(.scale)))
+        #expect(Set(ManualAdjustments.Slider.allCases.map(\.name)).count == ManualAdjustments.Slider.allCases.count)
+        #expect(slider.title == "Straighten" && slider.range == -45...45)
+        let moved = try ManualAdjustments.identity.setting(slider, to: -7.5)
+        #expect(moved.value(for: slider) == -7.5)
+        #expect(moved.geometry.straighten == -7.5)
+        #expect(throws: ManualDevelopmentError.self) { try ManualAdjustments.identity.setting(.geometry(.scale), to: 10) }
+    }
+
+    @Test func renderIdentityAndVersion() throws {
+        let cropped = ManualAdjustments.identity.settingGeometry(G.identity.settingCrop(try G.CropRect(width: 0.5)))
+        let manual = try ManualRenderSettings(adjustments: cropped, referenceStops: 0.3)
+        #expect(!manual.isIdentity)
+        #expect(manual.isFilmIdentity)
+        var settings = DevelopSettings(manual: manual)
+        #expect(settings.geometry == cropped.geometry)
+        // A frame that is only cropped keeps Auto's film version and adds the stage's.
+        #expect(RenderGraph.version(for: settings) == RenderGraph.version + "+geometry-" + GeometryStage.version)
+        settings.manual = .identity
+        #expect(!RenderGraph.version(for: settings).contains("+geometry-"))
+
+        let lockOnly = try ManualRenderSettings(adjustments: ManualAdjustments.identity.settingGeometry(try G(aspectLock: .xpan)),
+                                                referenceStops: 0.3)
+        #expect(lockOnly.isIdentity)
+        #expect(lockOnly.ignoringInactiveLensHue().adjustments.geometry == .identity)
+        #expect(!RenderGraph.version(for: DevelopSettings(manual: lockOnly)).contains("+geometry-"))
+
+        let both = try ManualRenderSettings(adjustments: cropped.setting(.contrast, to: 10), referenceStops: 0.3)
+        #expect(!both.isFilmIdentity)
+        #expect(RenderGraph.version(for: DevelopSettings(manual: both)).contains("+manual-"))
+        #expect(RenderGraph.version(for: DevelopSettings(manual: both)).hasSuffix("+geometry-" + GeometryStage.version))
+    }
+
+    @Test func aMaskHoldingGeometryIsRefused() throws {
+        let gradient = MaskComponent(shape: .linear(.init(full: MaskPoint(x: 0.5, y: 0.2), zero: MaskPoint(x: 0.5, y: 0.6))))
+        let adjustments = try ManualAdjustments(exposureEV: 0.5, geometry: G(straighten: 2))
+        let mask = Mask(components: [gradient], adjustments: adjustments)
+        #expect(throws: MaskError.invalid("a mask's own adjustments hold no masks, no curves, no Presence, no Lens and no Geometry settings")) {
+            try MaskSet(masks: [mask])
+        }
+        // JSON decode refuses a mask with geometry as well.
+        let clean = try MaskSet(masks: [Mask(components: [gradient], adjustments: try ManualAdjustments(exposureEV: 0.5))])
+        let text = try json(clean)
+        let geomJSON = try json(G(straighten: 2))
+        let injected = text.replacingOccurrences(of: "\"exposureEV\":0.5", with: "\"exposureEV\":0.5,\"geometry\":\(geomJSON)")
+        #expect(injected != text)
+        #expect(throws: MaskError.invalid("a mask's own adjustments hold no masks, no curves, no Presence, no Lens and no Geometry settings")) {
+            try JSONDecoder().decode(MaskSet.self, from: Data(injected.utf8))
+        }
+    }
+}

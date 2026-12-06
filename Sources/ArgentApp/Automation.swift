@@ -2782,6 +2782,8 @@ enum Automation {
                 let low = Int((try? start.lens.setting(control, to: control.range.lowerBound))?.value(for: control) ?? control.range.lowerBound)
                 let high = Int((try? start.lens.setting(control, to: control.range.upperBound))?.value(for: control) ?? control.range.upperBound)
                 value = Float(low + (Int(start.value(for: slider)) - low + index + 1) % (high - low + 1))
+            case .geometry(let control):
+                value = min(max(start.value(for: slider) + Float(index + 1) * control.step, control.range.lowerBound), control.range.upperBound)
             case .light, .balance, .presence: value = start.exposureEV + Float(index + 1) * (start.exposureEV > 1 ? -0.05 : 0.05)
             }
             guard (try? start.setting(slider, to: value)) != nil else { return "slider out of range" }

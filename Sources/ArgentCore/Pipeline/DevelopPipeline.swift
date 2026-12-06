@@ -34,6 +34,7 @@ public final class DevelopPipeline {
     public let decoder: RawDecoder
     public let encoder: ImageEncoder
     private let lensStage: LensStage
+    private let geometryStage: GeometryStage
     private let look: Look
 
     private enum Look {
@@ -48,6 +49,7 @@ public final class DevelopPipeline {
         self.decoder = decoder
         self.encoder = try ImageEncoder(gpu: gpu)
         self.lensStage = try LensStage(gpu: gpu)
+        self.geometryStage = try GeometryStage(gpu: gpu)
         self.look = .singleLUT(try LUTPass(gpu: gpu), lut: try lut.makeTexture(device: gpu.device), params: lut.params)
     }
 
@@ -56,6 +58,7 @@ public final class DevelopPipeline {
         self.decoder = decoder
         self.encoder = try ImageEncoder(gpu: gpu)
         self.lensStage = try LensStage(gpu: gpu)
+        self.geometryStage = try GeometryStage(gpu: gpu)
         self.look = .stock(try FilmRenderer(gpu: gpu, stock: stock), settings)
     }
 
@@ -107,8 +110,16 @@ public final class DevelopPipeline {
                 (rendered, gpuSeconds) = try pass.run(input: frame.texture, lut: lut, params: params)
                 encodedSpace = gpu.outputColorSpace
             case .stock(let renderer, let stored):
-                let result = try renderer.render(frame, settings: settings ?? stored, densities: spare)
-                rendered = result.image
+                let activeSettings = settings ?? stored
+                let result = try renderer.render(frame, settings: activeSettings, densities: spare)
+                // Crop, rotate and warp after the film model; the uncropped render goes back to the pool before the encode.
+                if !activeSettings.geometry.isIdentity {
+                    let resolved = try ResolvedGeometry(activeSettings.geometry, sourceWidth: result.image.width,
+                                                        sourceHeight: result.image.height)
+                    rendered = try geometryStage.apply(result.image, resolved: resolved)
+                } else {
+                    rendered = result.image
+                }
                 gpuSeconds = result.gpuSeconds
                 encodedSpace = gpu.workingColorSpace
             }
