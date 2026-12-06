@@ -480,7 +480,7 @@ import Testing
         #expect(region.fractions == outputFractions)
         #expect(region.width > 0 && region.height > 0 && region.values.count == region.width * region.height)
         let captured = stub.lastRequest
-        #expect(captured.pixels == FilmPreviews.frameDecodeSide(forPixels: renderPixels, geometry: settings, cropped: true))
+        #expect(captured.pixels == FilmPreviews.frameDecodeSide(forPixels: renderPixels, frame: frame, geometry: settings, cropped: true))
         let requestedSource = try #require(captured.fractions)
         #expect(requestedSource.width < 1 && requestedSource.height < 1)
         // Top-left source quadrant after 90° CW + 50% crop occupies the top-right of the output; inside the centered 2× zoom,

@@ -373,13 +373,29 @@ public final class FilmPreviews: @unchecked Sendable {
     /// to 0.87 of the develop's amplitude in the finest detail (docs/M3-auto.md, section 11).
     public static func frameDecodeSide(forPixels pixels: Int) -> Int { max(1, pixels) }
 
-    public static func frameDecodeSide(forPixels pixels: Int, geometry: GeometrySettings, cropped: Bool = true) -> Int {
+    public static func frameDecodeSide(forPixels pixels: Int, geometry: GeometrySettings, cropped: Bool = true,
+                                       sourceAspect: Double = 1.5, maximumSide: Int = maximumInteractiveCropDecodeSide) -> Int {
         let requested = max(1, pixels)
-        guard cropped, !geometry.crop.isFull, requested < maximumInteractiveCropDecodeSide else { return requested }
-        let fraction = Double(max(geometry.crop.width, geometry.crop.height))
+        let cap = max(requested, maximumSide)
+        guard cropped, !geometry.crop.isFull, requested < cap else { return requested }
+        let aspect = sourceAspect.isFinite && sourceAspect > 0 ? sourceAspect : 1.5
+        let canvasAspect = geometry.orientation.swapsAxes ? 1 / aspect : aspect
+        let wo = canvasAspect >= 1 ? 1 : canvasAspect
+        let ho = canvasAspect >= 1 ? 1 / canvasAspect : 1
+        let fraction = max(Double(geometry.crop.width) * wo, Double(geometry.crop.height) * ho)
         guard fraction > 0, fraction < 1 else { return requested }
-        let scaled = Int(ceil(Double(requested) / fraction))
-        return max(requested, min(scaled, maximumInteractiveCropDecodeSide))
+        let scaled = Int(exactly: ceil(Double(requested) / fraction)) ?? cap
+        return max(requested, min(scaled, cap))
+    }
+
+    public static func sourceAspect(for frame: Frame) -> Double {
+        frame.info.isPortrait ? 2.0 / 3.0 : 3.0 / 2.0
+    }
+
+    public static func frameDecodeSide(forPixels pixels: Int, frame: Frame, geometry: GeometrySettings, cropped: Bool = true,
+                                       maximumSide: Int = maximumInteractiveCropDecodeSide) -> Int {
+        frameDecodeSide(forPixels: pixels, geometry: geometry, cropped: cropped,
+                        sourceAspect: sourceAspect(for: frame), maximumSide: maximumSide)
     }
 
     /// The frame view's decode of a frame `longSide` pixels long. It fills them: a lossless S
@@ -579,7 +595,7 @@ public final class FilmPreviews: @unchecked Sendable {
     public func uninstalledStockPreview(_ frame: Frame, stock: Stock, settings: DevelopSettings,
                                          space: OutputSpace, pixels: Int) async throws -> CGImage? {
         let generation = lock.withLock { decodeGeneration }
-        let decodeSide = Self.frameDecodeSide(forPixels: pixels, geometry: settings.geometry, cropped: true)
+        let decodeSide = Self.frameDecodeSide(forPixels: pixels, frame: frame, geometry: settings.geometry)
         guard let entry = await frameDecode(frame, lens: settings.lens, longSide: decodeSide,
                                            priority: .high, generation: generation),
               !Task.isCancelled, isCurrentDecode(generation) else { return nil }
@@ -770,24 +786,30 @@ public final class FilmPreviews: @unchecked Sendable {
     /// Whether the frame view's decode of `frame` for `pixels` is the refined one, the develop's own
     /// decode area-resized (`refineFrame`).
     public func isFrameDecodeRefined(_ frame: Frame, lens: LensSettings, pixels: Int,
-                                     geometry: GeometrySettings = .identity, cropped: Bool = true) -> Bool {
+                                     geometry: GeometrySettings = .identity, cropped: Bool = true,
+                                     maximumDecodeSide: Int? = nil) -> Bool {
         guard let entry = peekFrameEntry(cachedKey(frame, lens: lens)) else { return false }
-        return entry.refined && entry.fits(Self.frameDecodeSide(forPixels: pixels, geometry: geometry, cropped: cropped))
+        let decodeSide = Self.frameDecodeSide(forPixels: pixels, frame: frame, geometry: geometry, cropped: cropped,
+                                              maximumSide: maximumDecodeSide ?? Self.maximumInteractiveCropDecodeSide)
+        return entry.refined && entry.fits(decodeSide)
     }
 
     /// The frame for the frame view: through `stocks[stock]` with `settings`, upright, its
     /// longer side `pixels` or the raw's own if that is smaller, in `space`, the colour space a
     /// develop is to write. `nil` when the raw cannot be decoded or the task was cancelled first.
     public func frameFilm(_ frame: Frame, stock: Int, settings: DevelopSettings, space: OutputSpace, pixels: Int,
-                          priority: Operation.QueuePriority = .veryHigh, cropped: Bool = true) async -> CGImage? {
+                          priority: Operation.QueuePriority = .veryHigh, cropped: Bool = true,
+                          maximumDecodeSide: Int? = nil) async -> CGImage? {
         guard !Task.isCancelled, let stockInfo = stockEntry(stock) else { return nil }
         let interactive = priority.rawValue >= Operation.QueuePriority.high.rawValue
         if interactive { offWindowLane.beginWindowWork() }
         defer { if interactive { offWindowLane.endWindowWork() } }
         let (generation, tileGeneration) = lock.withLock { (decodeGeneration, learnedTileGeneration) }
-        let decodeSide = Self.frameDecodeSide(forPixels: pixels, geometry: settings.geometry, cropped: cropped)
+        let decodeSide = Self.frameDecodeSide(forPixels: pixels, frame: frame, geometry: settings.geometry, cropped: cropped,
+                                              maximumSide: maximumDecodeSide ?? Self.maximumInteractiveCropDecodeSide)
         let decode = cachedKey(frame, lens: settings.lens)
-        let refined = isFrameDecodeRefined(frame, lens: settings.lens, pixels: pixels, geometry: settings.geometry, cropped: cropped)
+        let refined = isFrameDecodeRefined(frame, lens: settings.lens, pixels: pixels, geometry: settings.geometry,
+                                           cropped: cropped, maximumDecodeSide: maximumDecodeSide)
         // A refined render outlives its decode; looked for before the request, which would let it go.
         if !refined, let kept = renderedImages.image(for: filmKey(decode, stock, stockInfo, settings, space, pixels,
                                                                  frameSized: true, refined: true, cropped: cropped)) {
@@ -844,15 +866,17 @@ public final class FilmPreviews: @unchecked Sendable {
     /// shows what the film does and no difference between colour spaces.
     public func frameNeutral(_ frame: Frame, lens: LensSettings, space: OutputSpace, pixels: Int,
                              priority: Operation.QueuePriority = .veryHigh, geometry: GeometrySettings = .identity,
-                             cropped: Bool = true) async -> CGImage? {
+                             cropped: Bool = true, maximumDecodeSide: Int? = nil) async -> CGImage? {
         guard !Task.isCancelled else { return nil }
         let interactive = priority.rawValue >= Operation.QueuePriority.high.rawValue
         if interactive { offWindowLane.beginWindowWork() }
         defer { if interactive { offWindowLane.endWindowWork() } }
         let (generation, tileGeneration) = lock.withLock { (decodeGeneration, learnedTileGeneration) }
-        let decodeSide = Self.frameDecodeSide(forPixels: pixels, geometry: geometry, cropped: cropped)
+        let decodeSide = Self.frameDecodeSide(forPixels: pixels, frame: frame, geometry: geometry, cropped: cropped,
+                                              maximumSide: maximumDecodeSide ?? Self.maximumInteractiveCropDecodeSide)
         let decode = cachedKey(frame, lens: lens)
-        let refined = isFrameDecodeRefined(frame, lens: lens, pixels: pixels, geometry: geometry, cropped: cropped)
+        let refined = isFrameDecodeRefined(frame, lens: lens, pixels: pixels, geometry: geometry, cropped: cropped,
+                                           maximumDecodeSide: maximumDecodeSide)
         if !refined, let kept = renderedImages.image(for: neutralKey(decode, space: space, pixels: pixels,
                                                                     refined: true, geometry: geometry, cropped: cropped)) {
             return lock.withLock {
@@ -1000,9 +1024,11 @@ public final class FilmPreviews: @unchecked Sendable {
     /// view's decode for `pixels` is the refined one, now or already; renders made from the scaled
     /// decode give way to the refined ones in the rendered-image budget.
     public func refineFrame(_ frame: Frame, lens: LensSettings, pixels: Int,
-                            geometry: GeometrySettings = .identity, cropped: Bool = true) async -> Bool {
+                            geometry: GeometrySettings = .identity, cropped: Bool = true,
+                            maximumDecodeSide: Int? = nil) async -> Bool {
         guard !Task.isCancelled else { return false }
-        let longSide = Self.frameDecodeSide(forPixels: pixels, geometry: geometry, cropped: cropped)
+        let longSide = Self.frameDecodeSide(forPixels: pixels, frame: frame, geometry: geometry, cropped: cropped,
+                                            maximumSide: maximumDecodeSide ?? Self.maximumInteractiveCropDecodeSide)
         let (generation, learnedTile, tileGeneration) = lock.withLock { (decodeGeneration, _learnedDecodeTile, learnedTileGeneration) }
         let entryKey = cachedKey(frame, lens: lens)
         guard let base = peekFrameEntry(entryKey), base.fits(longSide) else { return false }

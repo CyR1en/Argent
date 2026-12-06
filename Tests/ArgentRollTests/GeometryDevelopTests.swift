@@ -237,6 +237,25 @@ struct GeometryDevelopTests {
         #expect(FilmPreviews.frameDecodeSide(forPixels: 7008, geometry: crop) == 7008)
     }
 
+    @Test func frameDecodeSideAccountsForCanvasAspectAndActualSize() throws {
+        let url = URL(fileURLWithPath: "/fixture.ARW")
+        let landscape = Frame(id: 0, url: url, info: .init(orientation: .up))
+        let portrait = Frame(id: 1, url: url, info: .init(orientation: .right))
+        let square = try GeometrySettings(crop: .init(width: 2 / 3))
+        let fourByFive = try GeometrySettings(crop: .init(width: 8 / 15))
+        let turnedSquare = try GeometrySettings(crop: .init(height: 2 / 3), orientation: .init(quarterTurns: 1))
+        let sixteenByNine = try GeometrySettings(crop: .init(height: 3 / 8))
+
+        #expect(FilmPreviews.sourceAspect(for: landscape) == 3.0 / 2.0)
+        #expect(FilmPreviews.sourceAspect(for: portrait) == 2.0 / 3.0)
+        #expect(FilmPreviews.frameDecodeSide(forPixels: 2560, frame: landscape, geometry: square) == 3840)
+        #expect(FilmPreviews.frameDecodeSide(forPixels: 2560, frame: landscape, geometry: fourByFive) == 3840)
+        #expect(FilmPreviews.frameDecodeSide(forPixels: 2560, frame: landscape, geometry: turnedSquare) == 3840)
+        #expect(FilmPreviews.frameDecodeSide(forPixels: 2560, frame: portrait, geometry: sixteenByNine) == 3840)
+        #expect(FilmPreviews.frameDecodeSide(forPixels: 4672, frame: landscape, geometry: square) == 4912)
+        #expect(FilmPreviews.frameDecodeSide(forPixels: 4672, frame: landscape, geometry: square, maximumSide: 7008) == 7008)
+    }
+
     @Test func cacheKeysSeparateCroppedCanvasesAndIgnoreNeutralEditingIntent() throws {
         let geometry = try GeometrySettings(crop: halfCrop())
         let settings = try settings(geometry)
@@ -255,6 +274,49 @@ struct GeometryDevelopTests {
                        try GeometrySettings(crop: geometry.crop, constrainToImage: false)] {
             #expect(RenderedImageKey.neutral("raw", space: .sRGB, pixels: 160, geometry: intent) == neutral)
         }
+    }
+
+    @Test func croppedFilmEditAndAutomaticComparisonCanRenderTogether() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let films = try fixture.previews()
+        let geometry = try GeometrySettings(crop: halfCrop())
+        let cropOnly = try settings(geometry)
+        var edited = cropOnly
+        edited.manual = try ManualRenderSettings(adjustments: cropOnly.manual.adjustments.setting(.exposure, to: 0.75),
+                                                 referenceStops: cropOnly.manual.referenceStops)
+
+        func automatic(_ settings: DevelopSettings) throws -> DevelopSettings {
+            var automatic = settings
+            automatic.manual = try ManualRenderSettings(
+                adjustments: .identity.setting([.lens, .geometry], from: settings.manual.adjustments),
+                referenceStops: settings.manual.referenceStops, version: settings.manual.version)
+            return automatic
+        }
+
+        func key(_ settings: DevelopSettings) -> RenderedImageKey {
+            RenderedImageKey.film("raw", stock: 0, stockID: fixture.stock.id, settings: settings,
+                                  space: .sRGB, pixels: 160, frameSized: true)
+        }
+
+        let comparison = try automatic(edited)
+        let editedKey = key(edited), comparisonKey = key(comparison)
+        #expect(editedKey.isManual)
+        #expect(!comparisonKey.isManual)
+        #expect(editedKey.family == comparisonKey.family && editedKey.slot != comparisonKey.slot)
+        let cropOnlyKey = key(cropOnly), cropOnlyComparisonKey = key(try automatic(cropOnly))
+        #expect(cropOnlyKey == cropOnlyComparisonKey && cropOnlyKey.slot == cropOnlyComparisonKey.slot)
+
+        async let editedRender = films.frameFilm(fixture.frame, stock: 0, settings: edited, space: .sRGB, pixels: 160)
+        async let comparisonRender = films.frameFilm(fixture.frame, stock: 0, settings: comparison, space: .sRGB, pixels: 160)
+        let (editedImage, comparisonImage) = await (editedRender, comparisonRender)
+        let editedPicture = try #require(editedImage)
+        let comparisonPicture = try #require(comparisonImage)
+        #expect(editedPicture !== comparisonPicture)
+        #expect(try #require(editedPicture.dataProvider?.data) as Data != #require(comparisonPicture.dataProvider?.data) as Data)
+
+        let cropOnlyImage = await films.frameFilm(fixture.frame, stock: 0, settings: cropOnly, space: .sRGB, pixels: 160)
+        #expect(cropOnlyImage === comparisonPicture)
     }
 
     @Test func cropSessionReusesFilmWhileGeometryChangesAndReleasesItOnClearOrTrim() async throws {

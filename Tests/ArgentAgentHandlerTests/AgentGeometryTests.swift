@@ -130,6 +130,98 @@ struct AgentGeometryTests {
         }
     }
 
+    @Test func explicitCropOutsideStraightenedImageRequiresDisablingConstraint() async throws {
+        let fixture = try await openRollWithRawLayout()
+        defer { fixture.remove() }
+        let frame = fixture.frames[0]
+        let seed = try await fixture.adjust([fixture.reference(frame)], ["light": .object(["exposure": .number(0.5)])])
+        try requireApplied(seed)
+        try await fixture.openInspector(on: frame)
+        let before = try #require(fixture.model.manualEdits[frame.url])
+        let reference = try fixture.reference(frame)
+        let sidecarURL = RecipeStore.besideRaw(frame.url)
+        let committedRecipe = try Data(contentsOf: sidecarURL)
+
+        var patch: AgentObject = ["crop": crop(x: 0, y: 0, width: 1, height: 1), "straighten": .number(15)]
+        let refused = try await run(.adjustFrames, ["reference": reference.value, "geometry": .object(patch)], in: fixture)
+        #expect(refused.code == .outOfRange)
+        #expect(refused.fields["field"] == .string("arguments.geometry.crop"))
+        #expect((try? agentTestString(refused.fields["next"]))?.isEmpty == false)
+        #expect(fixture.model.manualEdits[frame.url] == before)
+        #expect(try fixture.reference(frame) == reference)
+        #expect(try Data(contentsOf: sidecarURL) == committedRecipe)
+
+        patch["constrain_to_image"] = .bool(false)
+        let applied = try await run(.adjustFrames, [
+            "reference": fixture.reference(frame).value, "geometry": .object(patch),
+        ], in: fixture)
+        try #require(applied.code == nil)
+        #expect(applied.fields["outcome"] == .string("applied"))
+        #expect(applied.fields["save"] == .string("saved"))
+        let saved = try Recipe.decodeStrict(Data(contentsOf: sidecarURL))
+        let geometry = try #require(saved.manual?.adjustments.geometry)
+        #expect(geometry.crop == .full)
+        #expect(geometry.straighten == 15)
+        #expect(!geometry.constrainToImage)
+    }
+
+    @Test func cropOnlyEditCannotExtendPastCommittedStraighten() async throws {
+        let fixture = try await openRollWithRawLayout()
+        defer { fixture.remove() }
+        let frame = fixture.frames[0]
+        try await fixture.openInspector(on: frame)
+        let patch: AgentObject = [
+            "crop": crop(x: 0.25, y: 0.25, width: 0.5, height: 0.5), "straighten": .number(15),
+            "aspect_lock": .string("4:5"), "constrain_to_image": .bool(true),
+        ]
+        let applied = try await run(.adjustFrames, [
+            "reference": fixture.reference(frame).value, "geometry": .object(patch),
+        ], in: fixture)
+        try #require(applied.code == nil)
+        #expect(applied.fields["outcome"] == .string("applied"))
+        #expect(applied.fields["save"] == .string("saved"))
+        let before = try #require(fixture.model.manualEdits[frame.url])
+        let requested = try GeometrySettings.CropRect(x: 0.25, y: 0.25, width: 0.5, height: 0.5)
+        #expect(before.adjustments.geometry.crop == requested)
+        #expect(before.adjustments.geometry.straighten == 15)
+        #expect(before.adjustments.geometry.constrainToImage)
+
+        let refused = try await run(.adjustFrames, [
+            "reference": fixture.reference(frame).value,
+            "geometry": .object(["crop": crop(x: 0, y: 0, width: 1, height: 1)]),
+        ], in: fixture)
+        #expect(refused.code == .outOfRange)
+        #expect(refused.fields["field"] == .string("arguments.geometry.crop"))
+        #expect(fixture.model.manualEdits[frame.url] == before)
+    }
+
+    @Test func flippingAnOffsetFrameConstrainsItsImplicitCrop() async throws {
+        let fixture = try await openRollWithRawLayout()
+        defer { fixture.remove() }
+        let frame = fixture.frames[0]
+        try await fixture.openInspector(on: frame)
+        let offset = try await run(.adjustFrames, [
+            "reference": fixture.reference(frame).value,
+            "geometry": .object([
+                "perspective": .object(["scale": .number(50), "offset_x": .number(100)]),
+                "constrain_to_image": .bool(true),
+            ]),
+        ], in: fixture)
+        try #require(offset.code == nil)
+        try #require(offset.fields["outcome"] == .string("applied"))
+
+        let flipped = try await run(.adjustFrames, [
+            "reference": fixture.reference(frame).value,
+            "geometry": .object(["flip_horizontal": .bool(true)]),
+        ], in: fixture)
+        try #require(flipped.code == nil)
+        #expect(flipped.fields["outcome"] == .string("applied"))
+        let updated = fixture.model.manualAdjustments(for: frame).geometry
+        #expect(updated.orientation.flipHorizontal)
+        let resolved = try ResolvedGeometry(updated, sourceWidth: 6000, sourceHeight: 4000, applyCrop: false)
+        #expect(resolved.containsCrop(updated.crop))
+    }
+
     @Test(arguments: ["guided_lines", "quad"])
     func batchWarpSerializesAndClearsOnBothFrames(field: String) async throws {
         let fixture = try await BatchEditFixture.open()

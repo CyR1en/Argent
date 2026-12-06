@@ -416,7 +416,7 @@ final class MaskBrush {
             // A frame seen earlier can show its film with no decode held; it is made again for the next press, as the frame view's own would be.
             let cropGeometry = model.geometrySettings(for: frame)
             if let renderPixels = model.frameLayout?.pixels(frame, geometry: cropGeometry) ?? Self.pixels(of: geometry) {
-                let pixels = FilmPreviews.frameDecodeSide(forPixels: renderPixels, geometry: cropGeometry, cropped: true)
+                let pixels = FilmPreviews.frameDecodeSide(forPixels: renderPixels, frame: frame, geometry: cropGeometry, cropped: true)
                 (source ?? model.films)?.wantFrameDecode(frame, lens: editor.pictureLens(on: frame)?.settings ?? model.lensSettings(for: frame), pixels: pixels)
             }
             return refuse("the frame's picture is not ready")
@@ -762,7 +762,7 @@ extension RollModel {
             let cropGeometry = geometrySettings(for: frame)
             guard let renderPixels = frameLayout?.pixels(frame, geometry: cropGeometry)
                 ?? (editor.canvas?.geometry?()).flatMap(MaskBrush.pixels(of:)) else { return }
-            let pixels = FilmPreviews.frameDecodeSide(forPixels: renderPixels, geometry: cropGeometry, cropped: true)
+            let pixels = FilmPreviews.frameDecodeSide(forPixels: renderPixels, frame: frame, geometry: cropGeometry, cropped: true)
             Task {
                 await films.holdFrameDecode(frame, lens: maskEditor.pictureLens(on: frame)?.settings ?? lensSettings(for: frame), pixels: pixels)
                 if let held = films.brushPicture(for: frame, lens: maskEditor.pictureLens(on: frame)?.settings ?? lensSettings(for: frame)) { await films.prepareBrush(picture: held.picture, followEdges: true) }

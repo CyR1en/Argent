@@ -54,6 +54,7 @@ final class CropCanvasView: NSView {
         let startNormalized: CGPoint
         let sourceWidth: Int
         let sourceHeight: Int
+        let resolved: ResolvedGeometry?
         let constraint: [SIMD2<Double>]?
         let guides: [GeometrySettings.GuideLine]
         let pendingFirstGuide: GeometrySettings.GuideLine?
@@ -89,12 +90,22 @@ final class CropCanvasView: NSView {
         if drag != nil { return true }
         guard !command, let geometry = geometry?(), let model, let frame = targetFrame,
               model.isCropTabShown, model.shownFrame?.url == frame.url, model.canAdjust(frame) else { return false }
-        if editor.activeTool == .level || editor.activeTool == .guided {
-            let radius = CropInteraction.handleHitRadius
-            return geometry.picture.insetBy(dx: -radius, dy: -radius).contains(point)
+        let tool = editor.activeTool
+        let radius = CropInteraction.handleHitRadius
+        let nearPicture = geometry.picture.insetBy(dx: -radius, dy: -radius).contains(point)
+        if tool == .level { return nearPicture }
+        let settings = model.geometrySettings(for: frame)
+        let (width, height) = FrameAspect.sourceDimensions(for: frame, nativeLongSide: nativeLongSide)
+        let resolved = tool == .guided ? try? ResolvedGeometry(settings, sourceWidth: width, sourceHeight: height, applyCrop: false) : nil
+        let handle = CropInteraction.hitTest(point: point, picture: geometry.picture, settings: settings, tool: tool,
+                                             pendingFirstGuide: editor.pendingFirstGuide, resolved: resolved)
+        if tool == .guided {
+            switch handle {
+            case .guideStart, .guideEnd: return true
+            default: return nearPicture
+            }
         }
-        return CropInteraction.hitTest(point: point, picture: geometry.picture, settings: model.geometrySettings(for: frame),
-                                       tool: editor.activeTool, pendingFirstGuide: editor.pendingFirstGuide) != nil
+        return handle != nil
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
@@ -134,21 +145,21 @@ final class CropCanvasView: NSView {
         onPress?()
         let settings = model.geometrySettings(for: frame)
         let guides = currentGuides(in: settings)
-        let handle = CropInteraction.hitTest(point: point, picture: geometry.picture, settings: settings,
-                                             tool: editor.activeTool, pendingFirstGuide: editor.pendingFirstGuide)
-        guard let gesture = gesture(for: handle, guideCount: guides.count) else { return }
         let (width, height) = FrameAspect.sourceDimensions(for: frame, nativeLongSide: nativeLongSide)
+        let resolved = try? ResolvedGeometry(settings, sourceWidth: width, sourceHeight: height, applyCrop: false)
+        let handle = CropInteraction.hitTest(point: point, picture: geometry.picture, settings: settings,
+                                             tool: editor.activeTool, pendingFirstGuide: editor.pendingFirstGuide, resolved: resolved)
+        guard let gesture = gesture(for: handle, guideCount: guides.count) else { return }
         let constraint: [SIMD2<Double>]?
         switch gesture {
         case .resize where settings.constrainToImage, .pan where settings.constrainToImage:
-            constraint = (try? ResolvedGeometry(settings, sourceWidth: width, sourceHeight: height, applyCrop: false))?
-                .orientedQuadInCanvas.map { SIMD2(Double($0.x), Double($0.y)) }
+            constraint = resolved?.orientedQuadInCanvas.map { SIMD2(Double($0.x), Double($0.y)) }
         default:
             constraint = nil
         }
         let start = geometry.normalized(point)
         drag = Drag(gesture: gesture, frame: frame, settings: settings, geometry: geometry, start: point,
-                    startNormalized: start, sourceWidth: width, sourceHeight: height, constraint: constraint,
+                    startNormalized: start, sourceWidth: width, sourceHeight: height, resolved: resolved, constraint: constraint,
                     guides: guides, pendingFirstGuide: editor.pendingFirstGuide)
         model.beginCropAdjusting(for: frame)
         editor.isDragging = true
@@ -165,7 +176,8 @@ final class CropCanvasView: NSView {
             guard guides.indices.contains(index) else { return }
             let line = guides[index]
             let end = isStart ? line.start : line.end
-            editor.loupePoint = CGPoint(x: CGFloat(end.x), y: CGFloat(end.y))
+            let display = resolved?.orientedToCanvas(end) ?? end
+            editor.loupePoint = CGPoint(x: CGFloat(display.x), y: CGFloat(display.y))
         default:
             break
         }
@@ -283,10 +295,20 @@ final class CropCanvasView: NSView {
     }
 
     private func finishGuide(_ drag: Drag, at end: CGPoint) {
-        let start = guidePoint(drag.startNormalized), end = guidePoint(end)
-        let axis = CropInteraction.guideAxis(from: start, to: end, canvasAspect: drag.canvasAspect)
+        let displayStart = guidePoint(drag.startNormalized), displayEnd = guidePoint(end)
+        let start: MaskPoint, orientedEnd: MaskPoint
+        if let resolved = drag.resolved {
+            guard let mappedStart = resolved.canvasToOriented(drag.startNormalized), let mappedEnd = resolved.canvasToOriented(end) else {
+                editor.validationMessage = "Draw guides inside the visible photograph."
+                return
+            }
+            (start, orientedEnd) = (mappedStart, mappedEnd)
+        } else {
+            (start, orientedEnd) = (displayStart, displayEnd)
+        }
+        let axis = CropInteraction.guideAxis(from: displayStart, to: displayEnd, canvasAspect: drag.canvasAspect)
         do {
-            let guide = try GeometrySettings.GuideLine(axis: axis, start: start, end: end)
+            let guide = try GeometrySettings.GuideLine(axis: axis, start: start, end: orientedEnd)
             if drag.guides.isEmpty {
                 editor.pendingFirstGuide = guide
                 editor.selectedGuide = 0
@@ -303,8 +325,19 @@ final class CropCanvasView: NSView {
         guard drag.guides.indices.contains(index) else { return }
         var guides = drag.guides
         let line = guides[index], original = isStart ? line.start : line.end
-        let moved = MaskPoint(x: original.x + Float(delta.width), y: original.y + Float(delta.height))
-        editor.loupePoint = CGPoint(x: CGFloat(moved.x), y: CGFloat(moved.y))
+        let displayStart = drag.resolved?.orientedToCanvas(original) ?? original
+        let displayTarget = CGPoint(x: CGFloat(displayStart.x) + delta.width, y: CGFloat(displayStart.y) + delta.height)
+        let moved: MaskPoint
+        if let resolved = drag.resolved {
+            guard let orientedTarget = resolved.canvasToOriented(displayTarget) else {
+                editor.validationMessage = "Keep guide handles inside the visible photograph."
+                return
+            }
+            moved = orientedTarget
+        } else {
+            moved = guidePoint(displayTarget)
+        }
+        editor.loupePoint = displayTarget
         do {
             guides[index] = try GeometrySettings.GuideLine(axis: line.axis, start: isStart ? moved : line.start,
                                                            end: isStart ? line.end : moved)
@@ -375,19 +408,26 @@ final class CropCanvasView: NSView {
         let settings = model.geometrySettings(for: frame)
         let radius = CropInteraction.handleHitRadius
         switch editor.activeTool {
-        case .crop, .quad:
+        case .crop:
             let band = CropInteraction.outerRotateBand
             addCursor(geometry.picture.insetBy(dx: -band, dy: -band), .crosshair)
             addCropCursors(CropInteraction.cropRectInArea(settings.crop, picture: geometry.picture))
-            if editor.activeTool == .quad, case .quad(let quad) = settings.warpMode {
+        case .quad:
+            if case .quad(let quad) = settings.warpMode {
                 for corner in quad.corners { addHandleCursor(corner, geometry: geometry, cursor: .openHand) }
             }
         case .level, .guided:
             addCursor(geometry.picture.insetBy(dx: -radius, dy: -radius), .crosshair)
             if editor.activeTool == .guided {
+                let (width, height) = FrameAspect.sourceDimensions(for: frame, nativeLongSide: nativeLongSide)
+                let resolved = try? ResolvedGeometry(settings, sourceWidth: width, sourceHeight: height, applyCrop: false)
                 for guide in currentGuides(in: settings) {
-                    addHandleCursor(guide.start, geometry: geometry, cursor: .openHand)
-                    addHandleCursor(guide.end, geometry: geometry, cursor: .openHand)
+                    if let start = CropInteraction.displayGuidePoint(guide.start, resolved: resolved) {
+                        addHandleCursor(start, geometry: geometry, cursor: .openHand)
+                    }
+                    if let end = CropInteraction.displayGuidePoint(guide.end, resolved: resolved) {
+                        addHandleCursor(end, geometry: geometry, cursor: .openHand)
+                    }
                 }
             }
         }

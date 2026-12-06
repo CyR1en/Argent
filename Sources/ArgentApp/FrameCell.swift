@@ -188,7 +188,7 @@ struct FrameCell: View {
             } else {
                 let frameViewSide = followsFrameView
                     ? model.frameLayout.map {
-                        FilmPreviews.frameDecodeSide(forPixels: $0.pixels(frame, geometry: cellGeometry), geometry: cellGeometry)
+                        FilmPreviews.frameDecodeSide(forPixels: $0.pixels(frame, geometry: cellGeometry), frame: frame, geometry: cellGeometry)
                     } : nil
                 rendered = await films.film(frame, stock: request.stock, settings: request.settings, space: request.space,
                                             maxPixelSize: request.pixelSize, priority: priority, frameViewSide: frameViewSide)

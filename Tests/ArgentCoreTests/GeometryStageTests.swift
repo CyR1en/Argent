@@ -42,6 +42,31 @@ import Testing
 
     // MARK: The exact path
 
+    @Test func ephemeralGPUsReuseBothGeometryPipelines() throws {
+        let firstGPU = try GPU(maxIdlePoolBytes: 0)
+        let secondGPU = try GPU(maxIdlePoolBytes: 0)
+        #expect(firstGPU !== secondGPU)
+        try #require(firstGPU.device === secondGPU.device)
+
+        let first = try GeometryStage(gpu: firstGPU)
+        let countAfterFirst = GeometryStage.pipelineCompileCount
+        let second = try GeometryStage(gpu: secondGPU)
+        #expect(countAfterFirst == 1)
+        #expect(GeometryStage.pipelineCompileCount == countAfterFirst)
+
+        let width = 41, height = 29
+        func pixel(_ x: Int, _ y: Int) -> SIMD4<Float> { SIMD4(Float(x) / 40, Float(y) / 28, 0.5, 1) }
+        let firstInput = try texture(firstGPU, width: width, height: height, pixel)
+        let secondInput = try texture(secondGPU, width: width, height: height, pixel)
+        let turn = G.Orientation(quarterTurns: 1)
+        for settings in [try G(orientation: turn), try G(orientation: turn, straighten: 7)] {
+            let resolved = try ResolvedGeometry(settings, sourceWidth: width, sourceHeight: height, applyCrop: false)
+            let firstOutput = try first.apply(firstInput, resolved: resolved)
+            let secondOutput = try second.apply(secondInput, resolved: resolved)
+            #expect(picture(firstOutput.texture) == picture(secondOutput.texture))
+        }
+    }
+
     @Test func identityHandsTheInputBack() throws {
         let gpu = try GPU(), stage = try GeometryStage(gpu: gpu)
         let input = try texture(gpu, width: 20, height: 18) { x, y in SIMD4(Float(x), Float(y), 0, 1) }

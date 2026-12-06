@@ -227,7 +227,7 @@ extension OffWindowPreviews {
             let decodeSide: Int
             switch request.picture {
             case .film(_, let settings):
-                decodeSide = FilmPreviews.frameDecodeSide(forPixels: request.pixels, geometry: settings.geometry)
+                decodeSide = FilmPreviews.frameDecodeSide(forPixels: request.pixels, frame: request.frame, geometry: settings.geometry)
             case .neutral:
                 decodeSide = request.pixels
             }

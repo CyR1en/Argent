@@ -74,22 +74,25 @@ enum CropInteraction {
     }
 
     static func hitTest(point: CGPoint, picture: CGRect, settings: GeometrySettings, tool: CropTool,
-                        pendingFirstGuide: GeometrySettings.GuideLine? = nil) -> CropHandle? {
+                        pendingFirstGuide: GeometrySettings.GuideLine? = nil, resolved: ResolvedGeometry? = nil) -> CropHandle? {
         guard tool != .level else { return nil }
         func near(_ target: CGPoint) -> Bool { hypot(point.x - target.x, point.y - target.y) <= handleHitRadius }
         func inPicture(_ target: MaskPoint) -> CGPoint {
             CGPoint(x: picture.minX + CGFloat(target.x) * picture.width, y: picture.minY + CGFloat(target.y) * picture.height)
         }
-        if tool == .quad, case .quad(let quad) = settings.warpMode {
-            for (index, corner) in quad.corners.enumerated() where near(inPicture(corner)) { return .quadCorner(index) }
+        if tool == .quad {
+            if case .quad(let quad) = settings.warpMode {
+                for (index, corner) in quad.corners.enumerated() where near(inPicture(corner)) { return .quadCorner(index) }
+            }
+            return nil
         }
         if tool == .guided {
             let guides: [GeometrySettings.GuideLine]
             if case .guided(let lines) = settings.warpMode { guides = lines }
             else { guides = pendingFirstGuide.map { [$0] } ?? [] }
             for (index, guide) in guides.enumerated() {
-                if near(inPicture(guide.start)) { return .guideStart(index) }
-                if near(inPicture(guide.end)) { return .guideEnd(index) }
+                if let start = displayGuidePoint(guide.start, resolved: resolved), near(inPicture(start)) { return .guideStart(index) }
+                if let end = displayGuidePoint(guide.end, resolved: resolved), near(inPicture(end)) { return .guideEnd(index) }
             }
         }
         let crop = cropRectInArea(settings.crop, picture: picture)
@@ -105,6 +108,11 @@ enum CropInteraction {
         if crop.insetBy(dx: -outerRotateBand, dy: -outerRotateBand).contains(point)
             || picture.insetBy(dx: -outerRotateBand, dy: -outerRotateBand).contains(point) { return .rotate }
         return nil
+    }
+
+    static func displayGuidePoint(_ point: MaskPoint, resolved: ResolvedGeometry?) -> MaskPoint? {
+        guard let resolved else { return point }
+        return resolved.orientedToCanvas(point)
     }
 
     static func defaultQuad() -> GeometrySettings.CornerQuad {

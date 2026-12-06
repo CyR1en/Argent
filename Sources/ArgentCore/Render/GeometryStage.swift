@@ -13,6 +13,12 @@ public final class GeometryStage {
     static let supersampleThreshold: Float = 1.5
     var bandRows = 512
 
+    private static let pipelineLock = NSLock()
+    nonisolated(unsafe) private static var pipelinesByDevice: [ObjectIdentifier: (copy: MTLComputePipelineState, warp: MTLComputePipelineState)] = [:]
+    nonisolated(unsafe) private static var compiledLibraries = 0
+
+    static var pipelineCompileCount: Int { pipelineLock.withLock { compiledLibraries } }
+
     private struct CopyParameters {
         var m00: Int32, m01: Int32, m10: Int32, m11: Int32, ox: Int32, oy: Int32
         var firstRow: UInt32, pad: UInt32 = 0
@@ -29,13 +35,22 @@ public final class GeometryStage {
     private let warpPipeline: MTLComputePipelineState
 
     public init(gpu: GPU) throws {
-        let library = try gpu.device.makeLibrary(source: ShaderSource.geometryStage, options: nil)
-        func pipeline(_ name: String) throws -> MTLComputePipelineState {
-            guard let function = library.makeFunction(name: name) else { throw GPUError.shaderFunctionMissing(name) }
-            return try gpu.device.makeComputePipelineState(function: function)
+        let device = gpu.device
+        let key = ObjectIdentifier(device)
+        let pipelines = try Self.pipelineLock.withLock {
+            if let cached = Self.pipelinesByDevice[key] { return cached }
+            let library = try device.makeLibrary(source: ShaderSource.geometryStage, options: nil)
+            Self.compiledLibraries += 1
+            func pipeline(_ name: String) throws -> MTLComputePipelineState {
+                guard let function = library.makeFunction(name: name) else { throw GPUError.shaderFunctionMissing(name) }
+                return try device.makeComputePipelineState(function: function)
+            }
+            let made = (copy: try pipeline("geometry_copy"), warp: try pipeline("geometry_warp"))
+            Self.pipelinesByDevice[key] = made
+            return made
         }
-        copyPipeline = try pipeline("geometry_copy")
-        warpPipeline = try pipeline("geometry_warp")
+        copyPipeline = pipelines.copy
+        warpPipeline = pipelines.warp
         self.gpu = gpu
     }
 

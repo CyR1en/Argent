@@ -171,7 +171,7 @@ struct CropTransformView: View {
                     toolButton(isActive: editor.activeTool == .guided, action: { toggleTool(.guided) }) {
                         Text("Guided Upright").frame(maxWidth: .infinity)
                     }
-                    toolButton(isActive: editor.activeTool == .quad, action: activateQuad) {
+                    toolButton(isActive: editor.activeTool == .quad, action: { Self.activateQuad(for: frame, model: model) }) {
                         Text("4-Corner").frame(maxWidth: .infinity)
                     }
                 }
@@ -211,7 +211,11 @@ struct CropTransformView: View {
         model.cropEditor.activeTool = model.cropEditor.activeTool == tool ? .crop : tool
     }
 
-    private func activateQuad() {
+    static func activateQuad(for frame: Frame, model: RollModel) {
+        if model.cropEditor.activeTool == .quad {
+            model.cropEditor.activeTool = .crop
+            return
+        }
         let current = model.geometrySettings(for: frame)
         switch current.warpMode {
         case .quad: break

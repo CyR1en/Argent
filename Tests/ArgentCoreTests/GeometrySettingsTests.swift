@@ -224,6 +224,83 @@ import Testing
         }
     }
 
+    @Test func orientedCanvasCoordinatesRoundTripThroughEveryWarpMode() throws {
+        let guides = [
+            try G.GuideLine(axis: .vertical, start: MaskPoint(x: 0.3, y: 0.2), end: MaskPoint(x: 0.17, y: 0.8)),
+            try G.GuideLine(axis: .vertical, start: MaskPoint(x: 0.7, y: 0.2), end: MaskPoint(x: 0.83, y: 0.8)),
+            try G.GuideLine(axis: .horizontal, start: MaskPoint(x: 0.3, y: 0.2), end: MaskPoint(x: 0.7, y: 0.2)),
+            try G.GuideLine(axis: .horizontal, start: MaskPoint(x: 0.17, y: 0.8), end: MaskPoint(x: 0.83, y: 0.8)),
+        ]
+        let quad = try G.CornerQuad(topLeft: MaskPoint(x: 0.12, y: 0.15), topRight: MaskPoint(x: 0.88, y: 0.09),
+                                    bottomRight: MaskPoint(x: 0.91, y: 0.87), bottomLeft: MaskPoint(x: 0.08, y: 0.91))
+        let keystone = try G.Perspective(vertical: -20, horizontal: 25)
+        let refinement = try G.Perspective(aspect: 17, scale: 110, offsetX: 6, offsetY: -7)
+        let warps: [(G.WarpMode, Float, G.Perspective)] = [
+            (.sliders, 0, .identity), (.sliders, -11, keystone),
+            (.guided(guides), 0, .identity), (.guided(guides), 6, refinement), (.quad(quad), -5, refinement),
+        ]
+        let crop = try G.CropRect(x: 0.2, y: 0.1, width: 0.6, height: 0.7)
+        let points = [MaskPoint(x: 0, y: 0), MaskPoint(x: 0.31, y: 0.64), MaskPoint(x: 0.5, y: 0.5), MaskPoint(x: 1, y: 1)]
+        for turns in 0..<4 {
+            for mirrored in [false, true] {
+                let orientation = G.Orientation(quarterTurns: turns, flipHorizontal: mirrored)
+                let o = orientation.linear
+                for (mode, straighten, perspective) in warps {
+                    let settings = try G(crop: crop, orientation: orientation, straighten: straighten, perspective: perspective, warpMode: mode)
+                    let resolved = try ResolvedGeometry(settings, sourceWidth: 1500, sourceHeight: 1000, applyCrop: false)
+                    for point in points {
+                        let x = point.x - 0.5, y = point.y - 0.5
+                        let oriented = MaskPoint(x: Float(o.xx) * x + Float(o.xy) * y + 0.5,
+                                                 y: Float(o.yx) * x + Float(o.yy) * y + 0.5)
+                        let mapped = try #require(resolved.orientedToCanvas(oriented))
+                        let displayed = CGPoint(x: CGFloat(mapped.x), y: CGFloat(mapped.y))
+                        let unmapped = try #require(resolved.canvasToOriented(displayed))
+                        #expect(abs(oriented.x - unmapped.x) < 1e-5 && abs(oriented.y - unmapped.y) < 1e-5)
+
+                        let source = MaskPoint(x: point.x, y: point.y * 2 / 3)
+                        let output = resolved.sourceToOutput(source)
+                        let back = resolved.outputToSource(displayed)
+                        #expect(abs(output.x - displayed.x) < 1e-5 && abs(output.y - displayed.y) < 1e-5)
+                        #expect(abs(source.x - back.x) < 1e-5 && abs(source.y - back.y) < 1e-5)
+                        if case .sliders = mode, straighten == 0 {
+                            #expect(abs(oriented.x - mapped.x) < 1e-5 && abs(oriented.y - mapped.y) < 1e-5)
+                        }
+                    }
+                    if case .guided = mode, straighten == 0 {
+                        for guide in guides {
+                            let a = try #require(resolved.orientedToCanvas(guide.start))
+                            let b = try #require(resolved.orientedToCanvas(guide.end))
+                            let drift = guide.axis == .vertical ? a.x - b.x : a.y - b.y
+                            #expect(abs(drift) < 1e-5)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test func containsCropChecksWarpedEdgesWithEitherWinding() throws {
+        let inside = try G.CropRect(x: 0.4, y: 0.4, width: 0.2, height: 0.2)
+        let beyondCorner = try G.CropRect(width: 0.15, height: 0.15)
+        let identity = try ResolvedGeometry(.identity, sourceWidth: 1500, sourceHeight: 1000)
+        #expect(identity.containsCrop(.full))
+
+        let perspective = try G.Perspective(vertical: -30, horizontal: 20)
+        for flipped in [false, true] {
+            let orientation = G.Orientation(quarterTurns: 1, flipHorizontal: flipped)
+            let warped = try ResolvedGeometry(try G(orientation: orientation, straighten: 20, perspective: perspective),
+                                              sourceWidth: 1500, sourceHeight: 1000, applyCrop: false)
+            #expect(warped.containsCrop(inside))
+            #expect(!warped.containsCrop(beyondCorner))
+        }
+
+        let offset = try G(orientation: .init(flipHorizontal: true), perspective: .init(scale: 80, offsetX: 50))
+        let shifted = try ResolvedGeometry(offset, sourceWidth: 1500, sourceHeight: 1000, applyCrop: false)
+        let overLeftEdge = try G.CropRect(x: 0.3, y: 0.4, width: 0.3, height: 0.2)
+        #expect(shifted.containsCrop(inside))
+        #expect(!shifted.containsCrop(overLeftEdge))
+    }
+
     // MARK: In the edit
 
     @Test func manualAdjustmentsWriteNoGeometryWhenThereIsNone() throws {

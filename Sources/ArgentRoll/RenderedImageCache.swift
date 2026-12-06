@@ -44,7 +44,7 @@ struct RenderedImageKey: Hashable, Sendable {
              geometry: geometry.ignoringInactiveState, cropped: cropped)
     }
 
-    var isManual: Bool { settings?.manual.adjustments.clearing(.lens).isIdentity == false }
+    var isManual: Bool { settings?.manual.adjustments.clearing([.lens, .geometry]).isIdentity == false }
     var family: Family {
         Family(decode: familyDecode ?? decode, stock: stock, stockID: stockID, stockDigest: stockDigest, pixels: pixels, frameSized: frameSized)
     }

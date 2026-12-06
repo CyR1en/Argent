@@ -6,6 +6,7 @@ import simd
 struct CropOverlayView: View {
     let frame: Frame
     let geometry: FrameGeometry
+    let nativeLongSide: Int?
     var image: CGImage? = nil
     @Environment(RollModel.self) private var model
 
@@ -17,8 +18,14 @@ struct CropOverlayView: View {
         let grid: CropGridMode = editor.gridMode == .off && editor.isDragging ? .thirds : editor.gridMode
         let tool = editor.activeTool, levelLine = editor.levelLine, selectedGuide = editor.selectedGuide
         let pendingGuide = editor.pendingFirstGuide, draftGuide = editor.draftGuide
+        let (sourceWidth, sourceHeight) = FrameAspect.sourceDimensions(for: frame, nativeLongSide: nativeLongSide)
+        let resolved = try? ResolvedGeometry(settings, sourceWidth: sourceWidth, sourceHeight: sourceHeight, applyCrop: false)
         ZStack {
             Canvas { context, size in
+                if tool == .quad {
+                    if case .quad(let quad) = settings.warpMode { drawQuad(quad, context: context) }
+                    return
+                }
                 var scrim = Path(CGRect(origin: .zero, size: size))
                 scrim.addRect(crop)
                 context.fill(scrim, with: .color(.black.opacity(0.55)), style: FillStyle(eoFill: true))
@@ -31,20 +38,17 @@ struct CropOverlayView: View {
                 }
                 if case .guided(let guides) = settings.warpMode {
                     for (index, guide) in guides.enumerated() {
-                        drawGuide(guide, selected: selectedGuide == index, context: context)
+                        drawGuide(guide, selected: selectedGuide == index, resolved: resolved, context: context)
                     }
                 } else if tool == .guided, let guide = pendingGuide {
-                    drawGuide(guide, selected: selectedGuide == 0, context: context)
+                    drawGuide(guide, selected: selectedGuide == 0, resolved: resolved, context: context)
                 }
                 if tool == .guided, let draft = draftGuide {
                     drawLine(from: areaPoint(draft.start), to: areaPoint(draft.end), color: .accentColor,
                              handleSize: 9, context: context)
                 }
-                if tool == .quad, case .quad(let quad) = settings.warpMode {
-                    drawQuad(quad, context: context)
-                }
             }
-            if let angle = editor.straightenAnglePill, !visibleCrop.isNull {
+            if tool != .quad, let angle = editor.straightenAnglePill, !visibleCrop.isNull {
                 Text(String(format: "%+.2f°", Double(angle)))
                     .font(Graphite.Typeface.number)
                     .foregroundStyle(.white)
@@ -137,8 +141,10 @@ struct CropOverlayView: View {
         geometry.point(forNormalized: CGPoint(x: CGFloat(point.x), y: CGFloat(point.y)))
     }
 
-    private func drawGuide(_ guide: GeometrySettings.GuideLine, selected: Bool, context: GraphicsContext) {
-        drawLine(from: areaPoint(guide.start), to: areaPoint(guide.end), color: selected ? .accentColor : .white,
+    private func drawGuide(_ guide: GeometrySettings.GuideLine, selected: Bool, resolved: ResolvedGeometry?, context: GraphicsContext) {
+        guard let start = CropInteraction.displayGuidePoint(guide.start, resolved: resolved),
+              let end = CropInteraction.displayGuidePoint(guide.end, resolved: resolved) else { return }
+        drawLine(from: areaPoint(start), to: areaPoint(end), color: selected ? .accentColor : .white,
                  handleSize: 9, context: context)
     }
 
@@ -179,18 +185,25 @@ struct CropOverlayView: View {
         let points = quad.corners.map { SIMD3(Double($0.x), Double($0.y), 1) }
         let top = cross(points[0], points[1]), bottom = cross(points[3], points[2])
         let left = cross(points[0], points[3]), right = cross(points[1], points[2])
-        let center = cross(cross(points[0], points[2]), cross(points[1], points[3]))
-        // Work in homogeneous coordinates so parallel sides can meet at infinity.
-        let row = cross(center, cross(top, bottom)), column = cross(center, cross(left, right))
+        let horizontal = cross(top, bottom), vertical = cross(left, right)
+        let horizon = normalize(cross(horizontal, vertical))
+        // Interpolate thirds in rectified space using the endpoints' projective depths.
+        func division(_ fraction: Double, from start: SIMD3<Double>, to end: SIMD3<Double>) -> SIMD3<Double> {
+            start * ((1 - fraction) * dot(horizon, end)) + end * (fraction * dot(horizon, start))
+        }
         func location(_ point: SIMD3<Double>) -> CGPoint {
             guard abs(point.z) > 1e-9 else { return .zero }
             return geometry.point(forNormalized: CGPoint(x: point.x / point.z, y: point.y / point.z))
         }
         var grid = Path()
-        grid.move(to: location(cross(row, left)))
-        grid.addLine(to: location(cross(row, right)))
-        grid.move(to: location(cross(column, top)))
-        grid.addLine(to: location(cross(column, bottom)))
+        for fraction in [1.0 / 3, 2.0 / 3] {
+            let row = cross(division(fraction, from: points[0], to: points[3]), horizontal)
+            let column = cross(division(fraction, from: points[0], to: points[1]), vertical)
+            grid.move(to: location(cross(row, left)))
+            grid.addLine(to: location(cross(row, right)))
+            grid.move(to: location(cross(column, top)))
+            grid.addLine(to: location(cross(column, bottom)))
+        }
         return grid
     }
 

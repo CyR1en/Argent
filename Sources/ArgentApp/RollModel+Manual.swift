@@ -1389,23 +1389,36 @@ extension RollModel {
     }
 
     func rotateCropClockwise(for frame: Frame) {
-        let current = geometrySettings(for: frame)
-        setGeometry(current.settingOrientation(current.orientation.rotatedClockwise()), for: frame, actionName: "Rotate Right")
+        setOrientedGeometry(geometrySettings(for: frame).orientation.rotatedClockwise(), for: frame, actionName: "Rotate Right")
     }
 
     func rotateCropCounterClockwise(for frame: Frame) {
-        let current = geometrySettings(for: frame)
-        setGeometry(current.settingOrientation(current.orientation.rotatedCounterClockwise()), for: frame, actionName: "Rotate Left")
+        setOrientedGeometry(geometrySettings(for: frame).orientation.rotatedCounterClockwise(), for: frame, actionName: "Rotate Left")
     }
 
     func flipCropHorizontal(for frame: Frame) {
-        let current = geometrySettings(for: frame)
-        setGeometry(current.settingOrientation(current.orientation.flippedHorizontally()), for: frame, actionName: "Flip Horizontal")
+        setOrientedGeometry(geometrySettings(for: frame).orientation.flippedHorizontally(), for: frame, actionName: "Flip Horizontal")
     }
 
     func flipCropVertical(for frame: Frame) {
+        setOrientedGeometry(geometrySettings(for: frame).orientation.flippedVertically(), for: frame, actionName: "Flip Vertical")
+    }
+
+    private func setOrientedGeometry(_ orientation: GeometrySettings.Orientation, for frame: Frame, actionName: String) {
         let current = geometrySettings(for: frame)
-        setGeometry(current.settingOrientation(current.orientation.flippedVertically()), for: frame, actionName: "Flip Vertical")
+        let (width, height) = FrameAspect.sourceDimensions(for: frame)
+        var next = current.settingOrientation(orientation)
+        do {
+            let uncropped = try ResolvedGeometry(next, sourceWidth: width, sourceHeight: height, applyCrop: false)
+            if next.constrainToImage, !uncropped.containsCrop(next.crop) {
+                next = next.constrained(sourceWidth: width, sourceHeight: height)
+            }
+            _ = try ResolvedGeometry(next, sourceWidth: width, sourceHeight: height, applyCrop: true)
+            cropEditor.validationMessage = nil
+            setGeometry(next, for: frame, actionName: actionName)
+        } catch {
+            cropEditor.validationMessage = error.localizedDescription
+        }
     }
 
     func setCropAspectLock(_ ratio: GeometrySettings.AspectRatio, for frame: Frame, nativeLongSide: Int? = nil) {

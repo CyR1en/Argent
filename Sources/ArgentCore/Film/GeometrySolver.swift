@@ -37,6 +37,7 @@ public struct ResolvedGeometry: Sendable, Equatable {
     /// Source centred coordinates to canvas centred coordinates, and back.
     let transform: simd_double3x3
     let inverseTransform: simd_double3x3
+    private let orientationMatrix: simd_double3x3
     /// Output texture coordinates to source texture coordinates, at full precision.
     let inverseTexture: simd_double3x3
     /// The integer map an exact pixel map copies through.
@@ -59,7 +60,10 @@ public struct ResolvedGeometry: Sendable, Equatable {
         let Wo = Double(canvasWidth), Ho = Double(canvasHeight)
         let w = W / L, h = H / L, wo = Wo / L, ho = Ho / L
 
-        let M = try GeometrySolver.transform(settings, sourceExtent: SIMD2(w, h), canvasExtent: SIMD2(wo, ho))
+        let o = settings.orientation.linear
+        orientationMatrix = simd_double3x3(rows: [SIMD3(Double(o.xx), Double(o.xy), 0),
+                                                  SIMD3(Double(o.yx), Double(o.yy), 0), SIMD3(0, 0, 1)])
+        let M = try GeometrySolver.transform(settings, sourceExtent: SIMD2(w, h), canvasExtent: SIMD2(wo, ho), orientation: orientationMatrix)
         transform = M
         inverseTransform = M.inverse
 
@@ -110,6 +114,50 @@ public struct ResolvedGeometry: Sendable, Equatable {
 
     private var longSide: Double { Double(max(sourceWidth, sourceHeight)) }
 
+    /// Maps a point from the pre-warp oriented canvas to the warped, uncropped canvas, both normalized from the top left.
+    public func orientedToCanvas(_ point: MaskPoint) -> MaskPoint? {
+        let wo = Double(canvasWidth) / longSide, ho = Double(canvasHeight) / longSide
+        let p = SIMD3((Double(point.x) - 0.5) * wo, (Double(point.y) - 0.5) * ho, 1)
+        let q = transform * (orientationMatrix.transpose * p)
+        guard q.z > GeometrySolver.minimumDepth, q.allFinite else { return nil }
+        return MaskPoint(x: Float(q.x / q.z / wo + 0.5), y: Float(q.y / q.z / ho + 0.5))
+    }
+
+    /// Maps a point from the warped, uncropped canvas back to the pre-warp oriented canvas.
+    public func canvasToOriented(_ point: CGPoint) -> MaskPoint? {
+        let wo = Double(canvasWidth) / longSide, ho = Double(canvasHeight) / longSide
+        let p = SIMD3((Double(point.x) - 0.5) * wo, (Double(point.y) - 0.5) * ho, 1)
+        let r = orientationMatrix * (inverseTransform * p)
+        guard r.z > GeometrySolver.minimumDepth, r.allFinite else { return nil }
+        return MaskPoint(x: Float(r.x / r.z / wo + 0.5), y: Float(r.y / r.z / ho + 0.5))
+    }
+
+    /// Whether all four corners of a crop on the uncropped canvas lie inside the warped source image.
+    public func containsCrop(_ crop: GeometrySettings.CropRect) -> Bool {
+        let polygon = orientedQuadInCanvas.map { SIMD2<Double>($0) }
+        let edges = zip(polygon, polygon.dropFirst() + [polygon[0]])
+        let area = edges.reduce(0.0) { sum, edge in
+            let (a, b) = edge
+            return sum + a.x * b.y - a.y * b.x
+        }
+        guard area.isFinite, area != 0 else { return false }
+        let winding = area > 0 ? 1.0 : -1.0
+        let tolerance = 1e-5
+        let wo = Double(canvasWidth) / longSide, ho = Double(canvasHeight) / longSide
+        let x0 = Double(crop.x), y0 = Double(crop.y)
+        let x1 = x0 + Double(crop.width), y1 = y0 + Double(crop.height)
+        for corner in [SIMD2(x0, y0), SIMD2(x1, y0), SIMD2(x1, y1), SIMD2(x0, y1)] {
+            let p = inverseTransform * SIMD3((corner.x - 0.5) * wo, (corner.y - 0.5) * ho, 1)
+            guard p.z > GeometrySolver.minimumDepth, p.allFinite else { return false }
+            for (a, b) in edges {
+                let edge = b - a, offset = corner - a
+                let side = edge.x * offset.y - edge.y * offset.x
+                guard winding * side >= -tolerance * simd.length(edge) else { return false }
+            }
+        }
+        return true
+    }
+
     /// The source point (in its `MaskSpace`) shown at `normalizedOutput`, `[0, 1]` from the output's top left.
     public func outputToSource(_ normalizedOutput: CGPoint) -> MaskPoint {
         let L = longSide
@@ -149,10 +197,8 @@ enum GeometrySolver {
 
     /// `M = R(straighten) · H_warp · O` from source centred coordinates to canvas centred coordinates, scaled so the source corners'
     /// mean depth is 1. Throws when the map is singular or a source corner lies on or behind the horizon.
-    static func transform(_ settings: GeometrySettings, sourceExtent: SIMD2<Double>, canvasExtent: SIMD2<Double>) throws
-        -> simd_double3x3 {
-        let o = settings.orientation.linear
-        let orientation = simd_double3x3(rows: [SIMD3(Double(o.xx), Double(o.xy), 0), SIMD3(Double(o.yx), Double(o.yy), 0), SIMD3(0, 0, 1)])
+    static func transform(_ settings: GeometrySettings, sourceExtent: SIMD2<Double>, canvasExtent: SIMD2<Double>,
+                          orientation: simd_double3x3) throws -> simd_double3x3 {
         let warp = try self.warp(settings, canvasExtent: canvasExtent)
         var m = rotation(degrees: Double(settings.straighten)) * warp * orientation
 

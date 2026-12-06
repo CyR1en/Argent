@@ -155,8 +155,9 @@ struct AgentGeometryPatch {
             }
         }
 
+        let orientationChanged = quarterTurns != nil || flipHorizontal != nil || flipVertical != nil
         var next = current
-        if quarterTurns != nil || flipHorizontal != nil || flipVertical != nil {
+        if orientationChanged {
             let orientation = current.orientation
             next = next.settingOrientation(.init(quarterTurns: quarterTurns ?? orientation.quarterTurns,
                                                 flipHorizontal: flipHorizontal ?? orientation.flipHorizontal,
@@ -175,7 +176,20 @@ struct AgentGeometryPatch {
         if let warp { next = try next.settingWarpMode(warp.mode) }
         if let crop {
             next = next.settingCrop(crop)
-        } else if next.constrainToImage && (straighten != nil || !perspective.isEmpty || warp != nil || constrainToImage == true) {
+            if next.constrainToImage {
+                let resolved: ResolvedGeometry
+                do {
+                    resolved = try ResolvedGeometry(next, sourceWidth: width, sourceHeight: height, applyCrop: false)
+                } catch {
+                    throw invalidGeometryRefusal()
+                }
+                guard resolved.containsCrop(crop) else {
+                    throw Self.refusal(.outOfRange, field: "crop",
+                        next: "Keep crop inside the transformed image, omit crop to auto-constrain, or set constrain_to_image to false.")
+                }
+            }
+        } else if next.constrainToImage && (orientationChanged || straighten != nil || !perspective.isEmpty
+                   || warp != nil || constrainToImage == true) {
             // The crop solver keeps the previous crop when it cannot resolve a warp.
             try validate(next, applyCrop: false)
             next = next.constrained(sourceWidth: width, sourceHeight: height)

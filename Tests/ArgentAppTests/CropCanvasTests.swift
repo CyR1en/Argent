@@ -65,6 +65,21 @@ import Testing
         try body()
     }
 
+    private func cropCanvas(_ model: RollModel, frame: Frame, geometry: FrameGeometry) -> CropCanvasView {
+        let canvas = CropCanvasView(editor: model.cropEditor)
+        canvas.frame = CGRect(origin: .zero, size: geometry.area)
+        canvas.model = model
+        canvas.targetFrame = frame
+        canvas.geometry = { geometry }
+        return canvas
+    }
+
+    private func mouse(_ type: NSEvent.EventType, on canvas: CropCanvasView, at point: CGPoint) throws -> NSEvent {
+        try #require(NSEvent.mouseEvent(with: type, location: canvas.convert(point, to: nil), modifierFlags: [], timestamp: 0,
+                                        windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1,
+                                        pressure: type == .leftMouseUp ? 0 : 1))
+    }
+
     @Test func layoutUsesTheCropShapeAndTheUncroppedCanvasKeepsItsOrientation() throws {
         let landscape = sourceFrame(), portrait = sourceFrame(portrait: true)
         let rotated = try GeometrySettings(orientation: .init(quarterTurns: 1))
@@ -171,6 +186,121 @@ import Testing
         #expect(CropInteraction.hitTest(point: corners[3], picture: picture, settings: .identity,
                                         tool: .guided, pendingFirstGuide: left) == .guideEnd(0))
         #expect(CropInteraction.hitTest(point: CGPoint(x: 230, y: 160), picture: picture, settings: guided, tool: .level) == nil)
+    }
+
+    @Test func guidedHandlesAndGesturesFollowTheWarpedPhotograph() async throws {
+        try await withRoll { model, frames, _ in
+            let frame = frames[0]
+            try withOpenCrop(model, frame: frame) {
+                let left = try GeometrySettings.GuideLine(axis: .vertical, start: .init(x: 0.35, y: 0.23), end: .init(x: 0.24, y: 0.72))
+                let right = try GeometrySettings.GuideLine(axis: .vertical, start: .init(x: 0.65, y: 0.23), end: .init(x: 0.76, y: 0.72))
+                let initial = try GeometrySettings(warpMode: .guided([left, right]), constrainToImage: false)
+                model.setGeometry(initial, for: frame)
+                model.cropEditor.activeTool = .guided
+                let (width, height) = FrameAspect.sourceDimensions(for: frame)
+                let resolved = try ResolvedGeometry(initial, sourceWidth: width, sourceHeight: height, applyCrop: false)
+                let view = FrameGeometry(area: CGSize(width: 940, height: 640),
+                                         picture: CGRect(x: 20, y: 20, width: 900, height: 600), displayScale: 1)
+                let canvas = cropCanvas(model, frame: frame, geometry: view)
+                defer { canvas.teardown() }
+                func normalized(_ point: MaskPoint) -> CGPoint { CGPoint(x: CGFloat(point.x), y: CGFloat(point.y)) }
+                func matchesSource(_ stored: MaskPoint, under display: CGPoint, in warp: ResolvedGeometry) -> Bool {
+                    let source = warp.outputToSource(display)
+                    return abs(Double(stored.x - source.x) * Double(width)) < 0.01
+                        && abs(Double(stored.y) * Double(height) - Double(source.y) * Double(width)) < 0.01
+                }
+
+                for (index, guide) in [left, right].enumerated() {
+                    let start = try #require(resolved.orientedToCanvas(guide.start))
+                    let end = try #require(resolved.orientedToCanvas(guide.end))
+                    for (raw, projected, handle) in [(guide.start, start, CropHandle.guideStart(index)), (guide.end, end, .guideEnd(index))] {
+                        let display = view.point(forNormalized: normalized(projected))
+                        let stale = view.point(forNormalized: normalized(raw))
+                        #expect(CropInteraction.hitTest(point: display, picture: view.picture, settings: initial,
+                                                        tool: .guided, resolved: resolved) == handle)
+                        if hypot(display.x - stale.x, display.y - stale.y) > CropInteraction.handleHitRadius {
+                            #expect(CropInteraction.hitTest(point: stale, picture: view.picture, settings: initial,
+                                                            tool: .guided, resolved: resolved) != handle)
+                        }
+                    }
+                }
+                let projectedStart = try #require(resolved.orientedToCanvas(left.start))
+                #expect(abs(projectedStart.x - left.start.x) * Float(view.picture.width) > Float(CropInteraction.handleHitRadius))
+
+                let drawStart = CGPoint(x: 0.28, y: 0.45), drawEnd = CGPoint(x: 0.72, y: 0.45)
+                canvas.mouseDown(with: try mouse(.leftMouseDown, on: canvas, at: view.point(forNormalized: drawStart)))
+                canvas.mouseUp(with: try mouse(.leftMouseUp, on: canvas, at: view.point(forNormalized: drawEnd)))
+                let afterDraw = model.geometrySettings(for: frame)
+                guard case .guided(let guides) = afterDraw.warpMode else {
+                    Issue.record("Expected saved guides")
+                    return
+                }
+                try #require(guides.count == 3)
+                #expect(guides[2].axis == .horizontal)
+                #expect(matchesSource(guides[2].start, under: drawStart, in: resolved))
+                #expect(matchesSource(guides[2].end, under: drawEnd, in: resolved))
+
+                let beforeDrag = try ResolvedGeometry(afterDraw, sourceWidth: width, sourceHeight: height, applyCrop: false)
+                let handleStart = normalized(try #require(beforeDrag.orientedToCanvas(left.start)))
+                let midway = CGPoint(x: handleStart.x + 0.025, y: handleStart.y + 0.02)
+                let target = CGPoint(x: handleStart.x + 0.05, y: handleStart.y + 0.04)
+                canvas.mouseDown(with: try mouse(.leftMouseDown, on: canvas, at: view.point(forNormalized: handleStart)))
+                #expect(model.cropEditor.activeHandle == .guideStart(0))
+                #expect(model.cropEditor.loupePoint == handleStart)
+                canvas.mouseDragged(with: try mouse(.leftMouseDragged, on: canvas, at: view.point(forNormalized: midway)))
+                #expect(model.geometrySettings(for: frame) != afterDraw)
+                canvas.mouseUp(with: try mouse(.leftMouseUp, on: canvas, at: view.point(forNormalized: target)))
+                guard case .guided(let moved) = model.geometrySettings(for: frame).warpMode else {
+                    Issue.record("Expected moved guides")
+                    return
+                }
+                #expect(matchesSource(moved[0].start, under: target, in: beforeDrag))
+                #expect(moved[0].end == left.end)
+            }
+        }
+    }
+
+    @Test func quadCornersStayInOrientedCoordinatesAcrossDragsAndTheToolTogglesOff() async throws {
+        try await withRoll { model, frames, _ in
+            let frame = frames[0]
+            try withOpenCrop(model, frame: frame) {
+                let quad = try GeometrySettings.CornerQuad(topLeft: .init(x: 0.0625, y: 0.0625), topRight: .init(x: 0.875, y: 0.125),
+                                                          bottomRight: .init(x: 0.9375, y: 0.9375), bottomLeft: .init(x: 0.125, y: 0.875))
+                let initial = try GeometrySettings(crop: .init(x: 0.25, y: 0.25, width: 0.5, height: 0.5),
+                                                   orientation: .init(quarterTurns: 1), warpMode: .quad(quad), constrainToImage: false)
+                model.setGeometry(initial, for: frame)
+                CropTransformView.activateQuad(for: frame, model: model)
+                #expect(model.cropEditor.activeTool == .quad)
+                let view = FrameGeometry(area: CGSize(width: 640, height: 940),
+                                         picture: CGRect(x: 20, y: 20, width: 600, height: 900), displayScale: 1)
+                let canvas = cropCanvas(model, frame: frame, geometry: view)
+                defer { canvas.teardown() }
+                let cropCorner = view.point(forNormalized: CGPoint(x: 0.25, y: 0.25))
+                #expect(CropInteraction.hitTest(point: cropCorner, picture: view.picture, settings: initial, tool: .quad) == nil)
+                #expect(!canvas.takesPress(at: cropCorner, command: false))
+
+                let targets = [MaskPoint(x: 0.125, y: 0.1875), MaskPoint(x: 0.8125, y: 0.0625)]
+                for (index, target) in targets.enumerated() {
+                    let original = quad.corners[index]
+                    let start = view.point(forNormalized: CGPoint(x: CGFloat(original.x), y: CGFloat(original.y)))
+                    let end = view.point(forNormalized: CGPoint(x: CGFloat(target.x), y: CGFloat(target.y)))
+                    canvas.mouseDown(with: try mouse(.leftMouseDown, on: canvas, at: start))
+                    #expect(model.cropEditor.activeHandle == .quadCorner(index))
+                    canvas.mouseUp(with: try mouse(.leftMouseUp, on: canvas, at: end))
+                    guard case .quad(let moved) = model.geometrySettings(for: frame).warpMode else {
+                        Issue.record("Expected a saved quad")
+                        return
+                    }
+                    #expect(moved.corners[index] == target)
+                    #expect(moved.topLeft == targets[0])
+                }
+                let edited = model.geometrySettings(for: frame)
+                CropTransformView.activateQuad(for: frame, model: model)
+                #expect(model.cropEditor.activeTool == .crop)
+                #expect(model.geometrySettings(for: frame) == edited)
+                #expect(canvas.takesPress(at: cropCorner, command: false))
+            }
+        }
     }
 
     @Test func clampedCornerAndEdgeDragsKeepTheLockedPixelAspect() throws {
@@ -350,6 +480,39 @@ import Testing
                 model.manualEdits[frame.url]?.adjustments = seeded
                 let changed = checkUndoAndRedo(name, model: model, frame: frame, undo: undo, change: change)
                 #expect(changed == initial.settingOrientation(orientation))
+            }
+        }
+    }
+
+    @Test func orientationChangesKeepAScaledAndShiftedCropInsideTheSource() async throws {
+        try await withRoll { model, frames, _ in
+            let frame = frames[0]
+            let initial = try GeometrySettings(crop: .init(x: 0.625, y: 0.625, width: 0.125, height: 0.125), aspectLock: .free,
+                                               perspective: .init(scale: 50, offsetX: 100, offsetY: 100), constrainToImage: true)
+            let (width, height) = FrameAspect.sourceDimensions(for: frame)
+            let sourceBottom = Float(height) / Float(width)
+            let actions: [(GeometrySettings.Orientation, (Frame) -> Void)] = [
+                (.init(quarterTurns: 1), model.rotateCropClockwise),
+                (.init(quarterTurns: 3), model.rotateCropCounterClockwise),
+                (.init(flipHorizontal: true), model.flipCropHorizontal),
+                (.init(flipVertical: true), model.flipCropVertical),
+            ]
+            for (orientation, change) in actions {
+                model.setGeometry(initial, for: frame)
+                let turned = initial.settingOrientation(orientation)
+                let uncroppedTurn = try ResolvedGeometry(turned, sourceWidth: width, sourceHeight: height, applyCrop: false)
+                #expect(!uncroppedTurn.containsCrop(turned.crop))
+                change(frame)
+
+                let updated = model.geometrySettings(for: frame)
+                #expect(updated.orientation == orientation)
+                let uncropped = try ResolvedGeometry(updated, sourceWidth: width, sourceHeight: height, applyCrop: false)
+                #expect(uncropped.containsCrop(updated.crop))
+                let cropped = try ResolvedGeometry(updated, sourceWidth: width, sourceHeight: height, applyCrop: true)
+                for corner in [CGPoint.zero, CGPoint(x: 1, y: 0), CGPoint(x: 1, y: 1), CGPoint(x: 0, y: 1)] {
+                    let source = cropped.outputToSource(corner)
+                    #expect((0...1).contains(source.x) && (0...sourceBottom).contains(source.y))
+                }
             }
         }
     }
