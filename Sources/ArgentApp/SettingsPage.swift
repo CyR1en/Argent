@@ -8,7 +8,6 @@ struct SettingsPage: View {
 
     @Environment(RollModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var pictures: [CGImage?] = []
     @State private var isConfirmingModelRemoval = false
     @State private var isConfirmingRemoveModelRemoval = false
 
@@ -20,7 +19,7 @@ struct SettingsPage: View {
                     PageHeading(title: "Settings", subtitle: "Changes are saved automatically")
                     sectionHeading("Appearance")
                         .id(SettingsSection.appearance)
-                    SettingsAppearance(settings: settings, pictures: pictures)
+                    SettingsAppearance(settings: settings)
                     sectionHeading("Window shell", reset: InspectorReset(
                         title: "Reset window shell", help: "Restore the default window shell settings",
                         isEnabled: !settings.shellIsAtDefaults, action: settings.resetShell))
@@ -28,7 +27,7 @@ struct SettingsPage: View {
                     sectionHeading("Frame view", reset: InspectorReset(
                         title: "Reset frame view", help: "Restore the default surround, intensity and edge shadow",
                         isEnabled: !settings.frameSurroundIsAtDefaults, action: settings.resetFrameSurround))
-                    FrameSurroundCard(settings: settings, picture: pictures.first ?? nil)
+                    FrameSurroundCard(settings: settings)
                     sectionHeading("Rolls")
                     RollsBackdropCard(settings: settings)
                     sectionHeading("Mask models")
@@ -84,7 +83,6 @@ struct SettingsPage: View {
                 Text("Deletes what is on disk of the downloaded model and the copies compiled of it for this Mac. Removals already made stay. Remove will offer the download again.")
             }
         }
-        .task(id: model.roll?.folder) { await loadPictures() }
         .onAppear {
             model.maskModels.markStatusSeen()
             model.removeModel.markStatusSeen()
@@ -108,17 +106,6 @@ struct SettingsPage: View {
             .frame(height: 20)
             .padding(.top, 30)
             .padding(.bottom, 14)
-    }
-
-    private func loadPictures() async {
-        pictures = []
-        var loaded: [CGImage?] = []
-        for (index, frame) in (model.roll?.frames.prefix(9) ?? []).enumerated() {
-            let image = await model.thumbnails.thumbnail(for: frame, maxPixelSize: index == 0 ? 256 : 128)
-            if Task.isCancelled { return }
-            loaded.append(image)
-        }
-        pictures = loaded
     }
 }
 
@@ -223,7 +210,6 @@ private struct WindowShellCard: View {
 
 private struct FrameSurroundCard: View {
     @Bindable var settings: AppearanceSettings
-    let picture: CGImage?
     @Environment(\.colorSchemeContrast) private var contrast
     private static let specimenFraction = 0.34
 
@@ -234,7 +220,7 @@ private struct FrameSurroundCard: View {
         let showsSurround = Binding(get: { settings.showsAmbientSurround }, set: { settings.setShowsAmbientSurround($0) })
         VStack(alignment: .leading, spacing: Graphite.Metric.m) {
             SplitCardLayout(leadingFraction: Self.specimenFraction) {
-                FrameSurroundSpecimen(picture: picture, palette: settings.palette, ambient: ambientActive,
+                FrameSurroundSpecimen(palette: settings.palette, ambient: ambientActive,
                                       intensity: settings.ambientSurroundIntensity,
                                       showsShadow: ambientActive && settings.showsAmbientSurroundShadow)
                     .overlay(alignment: .trailing) { Graphite.hairline.frame(width: 1) }

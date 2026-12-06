@@ -439,6 +439,16 @@ import Testing
         #expect(settings.ambientSurroundIntensity == 0.55)
     }
 
+    @Test func developProofLoadsNineBundledSamplePhotographs() throws {
+        let photographs = DevelopProof.samplePhotographs
+        #expect(photographs.count == 9)
+        for (index, sample) in photographs.enumerated() {
+            let photograph = try #require(sample, "Missing sample photograph at index \(index)")
+            #expect(photograph.width == 360)
+            #expect(photograph.height == 240)
+        }
+    }
+
     @Test func frameSurroundSpecimenLoadsBundledReferencePhotograph() throws {
         let image = try #require(FrameSurroundSpecimen.standIn)
         #expect(image.width == 512)

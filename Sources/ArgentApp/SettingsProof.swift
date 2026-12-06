@@ -6,8 +6,13 @@ import SwiftUI
 struct DevelopProof: View {
     static let size = CGSize(width: 760, height: 452)
 
+    static let samplePhotographs: [CGImage?] = [
+        "AlpineLake", "Oranges", "Portrait",
+        "TrainWindow", "NightDiner", "CliffCoast",
+        "DesertRoad", "WindowLight", "Sailboat",
+    ].map { bundledProofPhotograph($0, subdirectory: "Resources/AppearanceSamples") }
+
     let palette: ThemePalette
-    let pictures: [CGImage?]
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
 
@@ -118,8 +123,9 @@ struct DevelopProof: View {
     private func frame(_ index: Int) -> some View {
         let shape = RoundedRectangle(cornerRadius: Graphite.Metric.thumbnailRadius)
         return VStack(spacing: 5) {
-            ProofPhotograph(picture: pictures.indices.contains(index) ? pictures[index] : nil, index: index)
+            ProofPhotograph(picture: Self.samplePhotographs[index])
                 .aspectRatio(3.0 / 2, contentMode: .fit)
+                .background(colors.well)
                 .overlay(alignment: .bottomTrailing) {
                     Image(systemName: "checkmark")
                         .font(Graphite.Typeface.pill)
@@ -287,7 +293,6 @@ struct DevelopProof: View {
 
 /// The Settings specimen has its own controller so it cannot replace the open frame's sample or listener.
 struct FrameSurroundSpecimen: View {
-    let picture: CGImage?
     let palette: ThemePalette
     let ambient: Bool
     let intensity: Double
@@ -295,24 +300,13 @@ struct FrameSurroundSpecimen: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var controller = FrameSurroundController()
     private static let sampleID = URL(fileURLWithPath: "/FrameSurroundSpecimen")
-    static let standIn: CGImage? = {
-        if let url = Bundle.module.url(forResource: "FrameSurroundSpecimen", withExtension: "jpg",
-                                       subdirectory: "Resources"),
-           let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-           let image = CGImageSourceCreateImageAtIndex(source, 0, nil) {
-            return image
-        }
-        let renderer = ImageRenderer(content: ProofPhotograph(picture: nil, index: 0))
-        renderer.proposedSize = ProposedViewSize(width: 112, height: 168)
-        return renderer.cgImage
-    }()
+    static let standIn = bundledProofPhotograph("FrameSurroundSpecimen", subdirectory: "Resources")
 
     var body: some View {
         GeometryReader { geometry in
             let height = geometry.size.height * 0.78
             let width = height * 2 / 3
-            let displayed = picture ?? Self.standIn
-            let image = ambient ? displayed : nil
+            let image = ambient ? Self.standIn : nil
             ZStack {
                 GraphiteColors(palette).photoSurround
                 if ambient {
@@ -320,7 +314,7 @@ struct FrameSurroundSpecimen: View {
                                       outputSpace: .sRGB, intensity: intensity, reduceMotion: reduceMotion,
                                       fallbackImage: image.map { (Self.sampleID, $0) })
                 }
-                ProofPhotograph(picture: displayed, index: 0)
+                ProofPhotograph(picture: Self.standIn)
                     .frame(width: width, height: height)
                     .shadow(color: Graphite.shadow.opacity(showsShadow ? 0.87 : 0), radius: 2, y: 1)
                     .shadow(color: Graphite.shadow.opacity(showsShadow ? 1 : 0), radius: 10, y: 7)
@@ -343,7 +337,6 @@ struct FrameSurroundSpecimen: View {
 
 private struct ProofPhotograph: View {
     let picture: CGImage?
-    let index: Int
 
     var body: some View {
         GeometryReader { geometry in
@@ -354,68 +347,13 @@ private struct ProofPhotograph: View {
                     .scaledToFill()
                     .frame(width: geometry.size.width, height: geometry.size.height)
                     .clipped()
-            } else {
-                Self.standInFrame(index)
             }
         }
     }
+}
 
-    private typealias Artwork = Graphite.ProofArtwork
-
-    private static func standInFrame(_ index: Int) -> some View {
-        horizon(Artwork.scenes[index])
-            .overlay {
-                switch index {
-                case 1:
-                    HStack(alignment: .bottom, spacing: 7) {
-                        ForEach([0.8, 0.6, 1.0], id: \.self) { height in
-                            Ellipse().fill(sampleColor(Artwork.trees))
-                                .frame(width: 18, height: 32 * height)
-                        }
-                    }
-                    .blur(radius: 2)
-                    .frame(maxHeight: .infinity, alignment: .bottom)
-                case 2:
-                    Silhouette().fill(sampleColor(Artwork.figure))
-                        .frame(width: 26, height: 50)
-                        .blur(radius: 1)
-                        .frame(maxHeight: .infinity, alignment: .bottom)
-                case 4:
-                    HStack(spacing: 12) {
-                        ForEach(Artwork.streetlights, id: \.self) { tone in
-                            Circle().fill(sampleColor(tone)).frame(width: 7, height: 7)
-                        }
-                    }
-                    .blur(radius: 2.5)
-                case 7:
-                    Circle().fill(sampleColor(Artwork.moon))
-                        .frame(width: 24, height: 24)
-                        .blur(radius: 7)
-                        .offset(x: 9, y: -4)
-                default:
-                    EmptyView()
-                }
-            }
-    }
-
-    private struct Silhouette: Shape {
-        func path(in rect: CGRect) -> Path {
-            Path { path in
-                path.addEllipse(in: CGRect(x: rect.minX + rect.width * 0.21, y: rect.minY,
-                                           width: rect.width * 0.58, height: rect.height * 0.26))
-                path.addEllipse(in: CGRect(x: rect.minX, y: rect.minY + rect.height * 0.32,
-                                           width: rect.width, height: rect.height * 0.68))
-            }
-        }
-    }
-
-    private static func horizon(_ tones: [UInt32]) -> LinearGradient {
-        LinearGradient(stops: zip(tones, [0, 0.49, 0.56, 1]).map { .init(color: sampleColor($0), location: $1) },
-                       startPoint: .top, endPoint: .bottom)
-    }
-
-    private static func sampleColor(_ hex: UInt32) -> Color {
-        Color(.sRGB, red: Double((hex >> 16) & 255) / 255, green: Double((hex >> 8) & 255) / 255,
-              blue: Double(hex & 255) / 255)
-    }
+private func bundledProofPhotograph(_ name: String, subdirectory: String) -> CGImage? {
+    guard let url = Bundle.module.url(forResource: name, withExtension: "jpg", subdirectory: subdirectory),
+          let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+    return CGImageSourceCreateImageAtIndex(source, 0, nil)
 }

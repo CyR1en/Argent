@@ -33,7 +33,7 @@ import Testing
     func workspaceShadowDarkensTheChromeAlongTheLeadingAndTopEdges(isDark: Bool) throws {
         let theme = ThemeCatalog.theme(id: "graphite")
         let palette = try #require(isDark ? theme.dark.first?.palette : theme.light?.palette)
-        let view = DevelopProof(palette: palette, pictures: [])
+        let view = DevelopProof(palette: palette)
             .frame(width: DevelopProof.size.width, height: DevelopProof.size.height)
 
         let renderer = ImageRenderer(content: view)
@@ -120,7 +120,7 @@ import Testing
     func theProofsPanelShadowStaysOffItsWorkspace(isDark: Bool) throws {
         let theme = ThemeCatalog.theme(id: "graphite")
         let palette = try #require(isDark ? theme.dark.first?.palette : theme.light?.palette)
-        let view = DevelopProof(palette: palette, pictures: [])
+        let view = DevelopProof(palette: palette)
             .frame(width: DevelopProof.size.width, height: DevelopProof.size.height)
         let renderer = ImageRenderer(content: view)
         renderer.scale = 2
