@@ -136,6 +136,12 @@ public struct ResolvedGeometry: Sendable, Equatable {
     /// (exact texel bounds for exact pixel maps; `[0.5, W - 0.5] × [0.5, H - 0.5]` at every corner pixel center or 2 × 2
     /// supersample tap for resampled warps).
     public func containsCrop(_ crop: GeometrySettings.CropRect) -> Bool {
+        cropSamplingOverflow(crop) == 0
+    }
+
+    /// Maximum source-pixel distance by which any sampled corner texel of `crop` extends past full source coverage
+    /// (`0` when fully covered, `.infinity` if a sampled corner crosses behind the horizon).
+    public func cropSamplingOverflow(_ crop: GeometrySettings.CropRect) -> Double {
         let W = Double(sourceWidth), H = Double(sourceHeight), L = longSide
         let Wo = Double(canvasWidth), Ho = Double(canvasHeight)
         let minW = min(16, canvasWidth), minH = min(16, canvasHeight)
@@ -150,42 +156,50 @@ public struct ResolvedGeometry: Sendable, Equatable {
         let minY = margin - tolerance, maxY = H - margin + tolerance
         let supersampleThreshold = Double(GeometryStage.supersampleThreshold) - 1e-3
 
-        func mapsInside(_ cx: Double, _ cy: Double) -> Bool {
+        func sampleOverflow(_ cx: Double, _ cy: Double) -> Double {
             let p = inverseTransform * SIMD3((cx - Wo / 2) / L, (cy - Ho / 2) / L, 1)
-            guard p.z > GeometrySolver.minimumDepth, p.allFinite else { return false }
+            guard p.z > GeometrySolver.minimumDepth, p.allFinite else { return .infinity }
             let sx = p.x / p.z * L + W / 2
             let sy = p.y / p.z * L + H / 2
-            return sx >= minX && sx <= maxX && sy >= minY && sy <= maxY
+            return max(0, max(minX - sx, sx - maxX), max(minY - sy, sy - maxY))
         }
 
-        let corners = [
+        let centerCorners = [
             (Double(ox) + 0.5, Double(oy) + 0.5),
             (Double(ox + outW) - 0.5, Double(oy) + 0.5),
             (Double(ox + outW) - 0.5, Double(oy + outH) - 0.5),
             (Double(ox) + 0.5, Double(oy + outH) - 0.5),
         ]
-        for (cx, cy) in corners {
+        var maxNumeratorNorm = 0.0
+        var minDepth = Double.infinity
+        for (cx, cy) in centerCorners {
             let p = inverseTransform * SIMD3((cx - Wo / 2) / L, (cy - Ho / 2) / L, 1)
-            guard p.z > GeometrySolver.minimumDepth, p.allFinite else { return false }
-            if isExactPixelMap {
-                guard mapsInside(cx, cy) else { return false }
-                continue
-            }
-            let u = p.x / p.z, v = p.y / p.z
-            let dx = SIMD2(inverseTransform[0].x - u * inverseTransform[0].z,
-                           inverseTransform[0].y - v * inverseTransform[0].z) / p.z
-            let dy = SIMD2(inverseTransform[1].x - u * inverseTransform[1].z,
-                           inverseTransform[1].y - v * inverseTransform[1].z) / p.z
-            let largest = 0.5 * (hypot(dx.x + dy.y, dx.y - dy.x) + hypot(dx.x - dy.y, dx.y + dy.x))
-            if largest > supersampleThreshold {
-                for (oxSub, oySub) in [(-0.25, -0.25), (0.25, -0.25), (-0.25, 0.25), (0.25, 0.25)] {
-                    guard mapsInside(cx + oxSub, cy + oySub) else { return false }
-                }
-            } else {
-                guard mapsInside(cx, cy) else { return false }
+            guard p.z > GeometrySolver.minimumDepth, p.allFinite else { return .infinity }
+            minDepth = min(minDepth, p.z)
+            if !isExactPixelMap {
+                // N(x) = p.z * A - p.xy * g^T is affine in canvas coordinates, so ||N||_2 is convex on the crop rectangle
+                // and min(p.z) is attained at a corner; max(||N||_2) / min(p.z)^2 upper-bounds ||J||_2 over every pixel.
+                let nx = SIMD2(p.z * inverseTransform[0].x - p.x * inverseTransform[0].z,
+                               p.z * inverseTransform[0].y - p.y * inverseTransform[0].z)
+                let ny = SIMD2(p.z * inverseTransform[1].x - p.x * inverseTransform[1].z,
+                               p.z * inverseTransform[1].y - p.y * inverseTransform[1].z)
+                let numeratorNorm = 0.5 * (hypot(nx.x + ny.y, nx.y - ny.x) + hypot(nx.x - ny.y, nx.y + ny.x))
+                maxNumeratorNorm = max(maxNumeratorNorm, numeratorNorm)
             }
         }
-        return true
+        let canSupersample = !isExactPixelMap && (maxNumeratorNorm / (minDepth * minDepth)) > supersampleThreshold
+        let sampleInset = canSupersample ? 0.25 : 0.5
+        let sampleCorners = [
+            (Double(ox) + sampleInset, Double(oy) + sampleInset),
+            (Double(ox + outW) - sampleInset, Double(oy) + sampleInset),
+            (Double(ox + outW) - sampleInset, Double(oy + outH) - sampleInset),
+            (Double(ox) + sampleInset, Double(oy + outH) - sampleInset),
+        ]
+        var worst = 0.0
+        for (cx, cy) in sampleCorners {
+            worst = max(worst, sampleOverflow(cx, cy))
+        }
+        return worst
     }
 
     /// The source point (in its `MaskSpace`) shown at `normalizedOutput`, `[0, 1]` from the output's top left.

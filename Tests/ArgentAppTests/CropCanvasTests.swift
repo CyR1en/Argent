@@ -716,4 +716,31 @@ import Testing
             model.endCropAdjusting(for: frame, actionName: "Straighten")
         }
     }
+
+    @Test func constrainedPanAndResizeFromAnOutOfBoundsStartAllowMovingBackInButNeverFartherOut() throws {
+        let settings = try GeometrySettings(perspective: .init(scale: 62.5, offsetX: 25), constrainToImage: true)
+        let resolved = try ResolvedGeometry(settings, sourceWidth: 6000, sourceHeight: 4000, applyCrop: false)
+        // Starts slightly past the sampling boundary (left edge flush at geometric boundary 0.3125).
+        let edgeStart = try GeometrySettings.CropRect(x: 0.3125, y: 0.375, width: 0.1875, height: 0.25)
+        #expect(!resolved.containsCrop(edgeStart))
+        let startOverflow = resolved.cropSamplingOverflow(edgeStart)
+        #expect(startOverflow > 0)
+
+        // Panning or resizing farther left must not increase overflow.
+        let pannedOut = CropInteraction.pannedCrop(from: edgeStart, deltaNormalized: CGSize(width: -0.1, height: 0),
+                                                   constrainOverflow: { resolved.cropSamplingOverflow($0) })
+        #expect(resolved.cropSamplingOverflow(pannedOut) <= startOverflow)
+        #expect(pannedOut.x >= edgeStart.x - 1e-6)
+
+        let resizedOut = CropInteraction.resizedCrop(from: edgeStart, handle: .left, deltaNormalized: CGSize(width: -0.1, height: 0),
+                                                     aspectRatio: nil, symmetric: false, canvasWidth: 6000, canvasHeight: 4000,
+                                                     constrainOverflow: { resolved.cropSamplingOverflow($0) })
+        #expect(resolved.cropSamplingOverflow(resizedOut) <= startOverflow)
+        #expect(resizedOut.x >= edgeStart.x - 1e-6)
+
+        // Moving back right into full coverage is allowed cleanly.
+        let pannedIn = CropInteraction.pannedCrop(from: edgeStart, deltaNormalized: CGSize(width: 0.05, height: 0),
+                                                  constrainOverflow: { resolved.cropSamplingOverflow($0) })
+        #expect(resolved.containsCrop(pannedIn) && pannedIn.x > edgeStart.x)
+    }
 }

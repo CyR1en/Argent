@@ -342,6 +342,21 @@ struct AgentGeometryTests {
         try #require(applied.code == nil)
         #expect(applied.fields["outcome"] == .string("applied"))
         #expect(fixture.model.manualAdjustments(for: frame).geometry.crop == draggedCrop)
+
+        // Devin R5: a quad whose corners pass individual center checks but switches to 2x2 supersampling along an edge is refused.
+        let switchingQuad = quad(
+            topLeft: point(-0.00003, 0.3125), topRight: point(0.845, 0.375),
+            bottomRight: point(0.947, 0.5525), bottomLeft: point(0.00016, 0.638)
+        )
+        let refusedSwitch = try await run(.adjustFrames, [
+            "reference": fixture.reference(frame).value,
+            "geometry": .object([
+                "quad": switchingQuad, "crop": crop(x: 0, y: 0, width: 1, height: 1),
+                "constrain_to_image": .bool(true),
+            ]),
+        ], in: fixture)
+        #expect(refusedSwitch.code == .outOfRange)
+        #expect(refusedSwitch.fields["field"] == .string("arguments.geometry.crop"))
     }
 
     @Test(arguments: ["guided_lines", "quad"])

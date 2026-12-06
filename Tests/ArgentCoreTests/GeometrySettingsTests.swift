@@ -313,6 +313,16 @@ import Testing
         let resolvedShift = try ResolvedGeometry(horizontalShift, sourceWidth: 6000, sourceHeight: 4000, applyCrop: false)
         let fullHeight = try G.CropRect(x: 0.2, y: 0, width: 0.6, height: 1)
         #expect(resolvedShift.containsCrop(fullHeight))
+
+        // A perspective warp that crosses the supersampling threshold partway along an edge must validate the expanded tap
+        // footprint so intermediate supersampled edge pixels cannot lose coverage.
+        let switchingQuad = try G.CornerQuad(
+            topLeft: MaskPoint(x: -0.00003, y: 0.3125), topRight: MaskPoint(x: 0.845, y: 0.375),
+            bottomRight: MaskPoint(x: 0.947, y: 0.5525), bottomLeft: MaskPoint(x: 0.00016, y: 0.638)
+        )
+        let switching = try G(warpMode: .quad(switchingQuad))
+        let resolvedSwitch = try ResolvedGeometry(switching, sourceWidth: 6000, sourceHeight: 4000, applyCrop: false)
+        #expect(!resolvedSwitch.containsCrop(.full))
     }
 
     // MARK: In the edit
