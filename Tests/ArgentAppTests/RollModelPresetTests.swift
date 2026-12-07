@@ -474,21 +474,36 @@ import Testing
 
     @Test func firstPasteOntoSceneMatchedFramePreservesMatchedColor() async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
+            var negLUT = LUT3D.identity(size: 17)
+            negLUT.values = negLUT.values.map { pow(max(0, min(1, $0)), 0.75) }
+            let curved = Stock(id: "curved", displayName: "Curved", status: "synthetic", boxSpeed: 400,
+                               densityRange: 1.5, exposurePerUnit: SIMD3(repeating: 0.35),
+                               negative: negLUT, print: LUT3D.identity(size: 2))
+            try curved.write(to: fixture.stocks.appendingPathComponent("curved"))
+
             let model = fixture.model(), gate = MeasurementGate()
             var a0 = ExposureAnalysis(meanStops: -0.6, validWeight: 1, grayEstimate: [0.18, 0, -0.18])
             a0.histogram = (0..<ExposureAnalysis.histogramBins).map { $0 == 8 ? 1 : 0 }
-            var a1 = ExposureAnalysis(meanStops: 0.6, validWeight: 1, grayEstimate: [0.36, 0, -0.36])
+            var a1 = ExposureAnalysis(meanStops: -0.4, validWeight: 1, grayEstimate: [0.36, 0, -0.36])
             a1.histogram = (0..<ExposureAnalysis.histogramBins).map { $0 == 12 ? 1 : 0 }
+            var a2 = ExposureAnalysis(meanStops: 0.6, validWeight: 1, grayEstimate: [0.36, 0, -0.36])
+            a2.histogram = (0..<ExposureAnalysis.histogramBins).map { $0 == 12 ? 1 : 0 }
             gate.analyses[AutoDecisionStateTests.names[0]] = a0
             gate.analyses[AutoDecisionStateTests.names[1]] = a1
-            for name in AutoDecisionStateTests.names.dropFirst(2) {
+            gate.analyses[AutoDecisionStateTests.names[2]] = a2
+            for name in AutoDecisionStateTests.names.dropFirst(3) {
                 gate.analyses[name] = ExposureAnalysis(meanStops: 0, validWeight: 1, grayEstimate: [0, 0, 0])
             }
             try await AutoDecisionStateTests.open(fixture, in: model, through: gate)
             defer { AutoDecisionStateTests.close(model, gate) }
+            model.stockIndex = try #require(model.films?.stocks.firstIndex { $0.id == "curved" })
             let frames = try #require(model.roll?.frames)
-            for frame in frames {
-                model.descriptors[frame.url] = SequenceDescriptor(grid: ExposureAnalyzer.grid(pixels: [], width: 0, height: 0))
+            let warmTint = SIMD3<Float>(exp2(0.27), 1, exp2(-0.27))
+            model.descriptors[frames[0].url] = Self.texturedDescriptor(seed: 11)
+            model.descriptors[frames[1].url] = Self.texturedDescriptor(seed: 44, tint: warmTint)
+            model.descriptors[frames[2].url] = Self.texturedDescriptor(seed: 44, tint: warmTint)
+            for frame in frames.dropFirst(3) {
+                model.descriptors[frame.url] = Self.texturedDescriptor(seed: UInt64(frame.id + 70))
             }
             gate.openAll(frames)
             let settled = try #require(await model.settledDecision())
@@ -509,13 +524,15 @@ import Testing
             #expect(report0.pasted == [frames[0].url])
             #expect(model.manualEdits[frames[0].url]?.baseline.aim.cast == matchedAim0.cast)
 
-            // Path 2: Recomputed Auto aims (when a neighbor changes rating) still apply a valid scene match.
+            // Path 2: Changing linked neighbor frame 2's rating recomputes frame 1's Hybrid level while keeping its valid scene match cast.
             let changedAim = model.autoAims(
-                applying: [frames[0].url: FrameControls(ratedAt: .oneStopOver),
+                applying: [frames[2].url: FrameControls(ratedAt: .oneStopOver),
                            frames[1].url: model.frameControls(frames[1])],
                 pinning: [frames[1].url]
             )
-            #expect(changedAim[frames[1].url]?.cast == matchedAim1.cast)
+            let recomputed1 = try #require(changedAim[frames[1].url])
+            #expect(recomputed1.level != matchedAim1.level)
+            #expect(recomputed1.cast == matchedAim1.cast)
             try await model.flushManualSaves()
         }
     }
@@ -602,5 +619,46 @@ import Testing
             #expect(model.manualEdits[survivor.url]?.baseline.aim == preservedAim)
             try await model.flushManualSaves()
         }
+    }
+
+    private static func texturedDescriptor(seed: UInt64, tint: SIMD3<Float> = SIMD3(repeating: 1)) -> SequenceDescriptor {
+        func lattice(_ i: Int, _ j: Int, _ s: UInt64) -> Float {
+            var h = UInt64(bitPattern: Int64(i)) &* 0x9E37_79B9_7F4A_7C15 ^ UInt64(bitPattern: Int64(j)) &* 0xC2B2_AE3D_27D4_EB4F
+                ^ (s &+ 1) &* 0x1656_67B1_9E37_79F9
+            h ^= h >> 33; h &*= 0xFF51_AFD7_ED55_8CCD; h ^= h >> 33; h &*= 0xC4CE_B9FE_1A85_EC53; h ^= h >> 33
+            return Float(h >> 40) / Float(1 << 24) * 2 - 1
+        }
+        func noise(_ p: SIMD2<Float>, _ s: UInt64) -> Float {
+            let x0 = p.x.rounded(.down), y0 = p.y.rounded(.down), fx = p.x - x0, fy = p.y - y0
+            let sx = fx * fx * (3 - 2 * fx), sy = fy * fy * (3 - 2 * fy), i = Int(x0), j = Int(y0)
+            let bottom = lattice(i, j, s) * (1 - sx) + lattice(i + 1, j, s) * sx
+            let top = lattice(i, j + 1, s) * (1 - sx) + lattice(i + 1, j + 1, s) * sx
+            return bottom * (1 - sy) + top * sy
+        }
+        func value(_ p: SIMD2<Float>) -> Float {
+            noise(p / 12, seed) + 0.7 * noise(p / 5, seed &+ 1) + 0.45 * noise(p / 2, seed &+ 2) + 0.3 * noise(p / 0.7, seed &+ 3)
+        }
+        let w = 64, h = 43
+        var d = SequenceDescriptor(grid: ExposureAnalyzer.grid(pixels: [], width: 0, height: 0))
+        d.width = w; d.height = h
+        let floor = 0.18 * exp2(ExposureAnalyzer.floorStops)
+        for v in 0..<h {
+            for u in 0..<w {
+                var sum = SIMD3<Float>(repeating: 0), logs: [Float] = []
+                for j in 0..<4 {
+                    for i in 0..<4 {
+                        let p = SIMD2(Float(u) + (Float(i) + 0.5) / 4, Float(v) + (Float(j) + 0.5) / 4)
+                        let rgb = 0.18 * exp2(value(p)) * tint
+                        sum += rgb
+                        logs.append(log2(max((rgb * Rec2020.luma).sum(), floor)))
+                    }
+                }
+                let mean = sum / 16, logMean = logs.reduce(0, +) / 16
+                d.rgb += [mean.x, mean.y, mean.z]
+                d.unclipped.append(1)
+                d.detail.append((logs.map { ($0 - logMean) * ($0 - logMean) }.reduce(0, +) / 16).squareRoot())
+            }
+        }
+        return d
     }
 }
