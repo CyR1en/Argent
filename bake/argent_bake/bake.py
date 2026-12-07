@@ -97,7 +97,16 @@ def _stock_output(out: Path):
             if previous.is_file():
                 try:
                     prior = json.loads(previous.read_text())
-                    generated.update(prior.get("assets", {}))
+                    assets = prior.get("assets") if isinstance(prior, dict) else None
+                    if isinstance(assets, dict):
+                        # Only variant LUT names that this baker generates can extend the fixed stock file set.
+                        generated.update(
+                            name for name in assets
+                            if isinstance(name, str)
+                            and "/" not in name and "\\" not in name
+                            and name.startswith(("negative-", "print-"))
+                            and name.endswith(".lut3d")
+                        )
                 except (ValueError, UnicodeError, AttributeError):
                     pass
             for entry in out.iterdir():
@@ -148,15 +157,41 @@ def bake_stock(profile: StockProfile, paper: PaperModel, out_dir, size: int = 65
     if target.exists() and Path.cwd().resolve().is_relative_to(target):
         raise ValueError(f"refusing to rebake {target}: it is the current working directory or contains it")
 
+    from tempfile import TemporaryFile
+    from types import SimpleNamespace
+
     encoding = encoding if encoding is not None else encoding_for(profile)
     negative = bake_negative(profile, size, encoding)
-    processes = [(p, bake_negative(p, size)) for p in profile.processes]
     # Process and paper selectors can be combined, so their LUTs share physical dye units.
-    family_range = max([negative.density_range] +
-                       [density_range_for(float(n.lut.max()) * n.density_range) for _, n in processes])
-    def family_scale(n):
-        return replace(n, lut=n.lut * (n.density_range / family_range), density_range=family_range)
-    negative = family_scale(negative)
+    # Spool process grids to disk while computing family_range so only one process grid is resident at a time.
+    def spool_processes(initial_range):
+        if not profile.processes:
+            yield initial_range
+            return
+        with TemporaryFile() as spool:
+            records = []
+            current_range = initial_range
+            for process in profile.processes:
+                baked = bake_negative(process, size)
+                peak = float(baked.lut.max()) * baked.density_range
+                current_range = max(current_range, density_range_for(peak))
+                offset = spool.tell()
+                np.save(spool, baked.lut, allow_pickle=False)
+                records.append((process, (spool, offset, baked.density_range)))
+                del baked
+            yield current_range
+            yield from records
+
+    processes = spool_processes(negative.density_range)
+    family_range = next(processes)
+    def family_scale(record):
+        spool, offset, density_range = record
+        spool.seek(offset)
+        lut = np.load(spool, allow_pickle=False)
+        lut *= density_range / family_range
+        return SimpleNamespace(lut=lut, density_range=family_range)
+    negative = replace(negative, lut=negative.lut * (negative.density_range / family_range),
+                       density_range=family_range)
     printer = Printer(paper, profile.dyes, profile.base, stage=stage_for(profile, paper))
     gray_amounts = dye_amounts(profile, profile.native_reference_gray * MID_GRAY)
     filtration = calibrate(printer, gray_amounts)
@@ -249,48 +284,51 @@ def bake_stock(profile: StockProfile, paper: PaperModel, out_dir, size: int = 65
     if paper.lab_aim_density is not None:
         manifest["bake"]["labAimDensity"] = {"statusA": _rounded(paper.lab_aim_density)}
         manifest["modelledPrint"] = paper.display_name
-    with _stock_output(target) as staging:
-        write_cube(str(staging / NEGATIVE_FILE), size, f"Argent {profile.id} negative", negative_rows, domain=domain)
-        write_binary(str(staging / NEGATIVE_BINARY), size, negative_rows, domain=domain)
-        write_cube(str(staging / PRINT_FILE), size, f"Argent {profile.id} print", print_rows)
-        write_binary(str(staging / PRINT_BINARY), size, print_rows)
-        if profile.print_media:
-            manifest["printMedia"] = []
-            for item in profile.print_media:
-                alt_paper = paper_named(item["paper"])
-                alt_stage = medium_stage(profile, alt_paper, item["stage"])
-                record = _variant_print(staging, item["id"], profile, alt_paper, alt_stage,
-                                        negative.density_range, min(size, item["size"]))
-                manifest["printMedia"].append(dict(id=item["id"], displayName=item["displayName"],
-                       modelledPrint=alt_paper.display_name, medium="projection" if alt_paper.medium == "transmission" else "reflection", **record))
-        if profile.processes:
-            manifest["processes"] = []
-            for process, process_negative in processes:
-                pid = process.process_id
-                process_negative = family_scale(process_negative)
-                binary = f"negative-{pid}.lut3d"
-                write_binary(str(staging / binary), size, process_negative.lut.reshape(-1,3), domain=domain)
-                record = _variant_print(staging, pid, process, paper, stage_for(process, paper),
-                                        process_negative.density_range, size)
-                manifest["processes"].append(dict(id=pid, displayName=process.process_name,
-                    provenance="Kodak E-4040 p. 4, shared absolute log-H axis", boxSpeed=process.box_speed,
-                    negative=dict(binary=binary, file=binary, size=size), print=record, exposurePerUnit=record["exposurePerUnit"],
-                    densityRange=process_negative.density_range, grain=grain_table(process, process_negative.density_range)))
-        if "processes" in manifest:
-            manifest["processVariants"] = manifest["processes"]
-        if "printMedia" in manifest:
-            manifest["printVariants"] = manifest["printMedia"]
-        for filename, source in (shared_binaries or {}).items():
-            target_file = staging / filename
-            if source.is_file() and target_file.read_bytes() == source.read_bytes():
-                # link-and-replace inside staging, after verifying identical serialized LUTs
-                link = staging / (filename + ".shared")
-                try:
-                    os.link(source, link)
-                except OSError as error:
-                    if error.errno not in (errno.EXDEV, errno.ENOTSUP, errno.EPERM):
-                        raise
-                else:
-                    link.replace(target_file)
-        write_manifest(staging, manifest)
+    try:
+        with _stock_output(target) as staging:
+            write_cube(str(staging / NEGATIVE_FILE), size, f"Argent {profile.id} negative", negative_rows, domain=domain)
+            write_binary(str(staging / NEGATIVE_BINARY), size, negative_rows, domain=domain)
+            write_cube(str(staging / PRINT_FILE), size, f"Argent {profile.id} print", print_rows)
+            write_binary(str(staging / PRINT_BINARY), size, print_rows)
+            if profile.print_media:
+                manifest["printMedia"] = []
+                for item in profile.print_media:
+                    alt_paper = paper_named(item["paper"])
+                    alt_stage = medium_stage(profile, alt_paper, item["stage"])
+                    record = _variant_print(staging, item["id"], profile, alt_paper, alt_stage,
+                                            negative.density_range, min(size, item["size"]))
+                    manifest["printMedia"].append(dict(id=item["id"], displayName=item["displayName"],
+                           modelledPrint=alt_paper.display_name, medium="projection" if alt_paper.medium == "transmission" else "reflection", **record))
+            if profile.processes:
+                manifest["processes"] = []
+                for process, process_negative in processes:
+                    pid = process.process_id
+                    process_negative = family_scale(process_negative)
+                    binary = f"negative-{pid}.lut3d"
+                    write_binary(str(staging / binary), size, process_negative.lut.reshape(-1,3), domain=domain)
+                    record = _variant_print(staging, pid, process, paper, stage_for(process, paper),
+                                            process_negative.density_range, size)
+                    manifest["processes"].append(dict(id=pid, displayName=process.process_name,
+                        provenance="Kodak E-4040 p. 4, shared absolute log-H axis", boxSpeed=process.box_speed,
+                        negative=dict(binary=binary, file=binary, size=size), print=record, exposurePerUnit=record["exposurePerUnit"],
+                        densityRange=process_negative.density_range, grain=grain_table(process, process_negative.density_range)))
+            if "processes" in manifest:
+                manifest["processVariants"] = manifest["processes"]
+            if "printMedia" in manifest:
+                manifest["printVariants"] = manifest["printMedia"]
+            for filename, source in (shared_binaries or {}).items():
+                target_file = staging / filename
+                if source.is_file() and target_file.read_bytes() == source.read_bytes():
+                    # link-and-replace inside staging, after verifying identical serialized LUTs
+                    link = staging / (filename + ".shared")
+                    try:
+                        os.link(source, link)
+                    except OSError as error:
+                        if error.errno not in (errno.EXDEV, errno.ENOTSUP, errno.EPERM):
+                            raise
+                    else:
+                        link.replace(target_file)
+            write_manifest(staging, manifest)
+    finally:
+        processes.close()
     return BakeResult(out, size, negative.density_range, filtration, per_unit)

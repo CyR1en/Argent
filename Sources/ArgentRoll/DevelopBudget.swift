@@ -289,7 +289,8 @@ public enum DevelopBudget {
         return sigmasUm.flatMap { [$0.x, $0.y, $0.z] }.map { sigma -> Int in
             let pixels = sigma / pitch
             guard pixels.isFinite, pixels > 0 else { return 0 }
-            return pixels < 0.8 ? 1 : Int((4 * pixels).rounded(.up))
+            // Match EmulsionFilter.taps's allocated halo for every positive sigma.
+            return Int((4 * pixels).rounded(.up))
         }.max() ?? 0
     }
 

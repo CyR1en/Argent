@@ -17,6 +17,7 @@ struct FilmLookSchemaTests {
             ["film_format": .string("35mm")], ["film_format": .string("120")],
             ["capture_illuminant_id": .string("tungsten-3200")], ["capture_illuminant_id": .null],
             ["spatial_optics": .bool(true)], ["spatial_optics": .bool(false)],
+            ["paper_grade": .integer(-1)], ["paper_grade": .integer(5)],
             ["process_id": .string("push1"), "print_medium_id": .null, "film_format": .string("120"),
              "capture_illuminant_id": .string("tungsten-3200"), "spatial_optics": .bool(true),
              "stock": .object(["id": .string("fixture-colour"), "revision": revision])],
@@ -32,6 +33,10 @@ struct FilmLookSchemaTests {
         for fields in invalid {
             #expect(MCPValidation.validate(.object(base.merging(fields) { $1 }), against: schema)?.code == .invalidArguments,
                     "\(fields)")
+        }
+        for grade in [-2, 6] {
+            let args: AgentObject = base.merging(["paper_grade": .integer(Int64(grade))]) { $1 }
+            #expect(MCPValidation.validate(.object(args), against: schema)?.code == .outOfRange, "grade \(grade)")
         }
     }
 

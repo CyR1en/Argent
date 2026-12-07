@@ -16,11 +16,12 @@ from profile_fields import write_field
 
 def wratten85b(pdf):
     # Kodak WRATTEN2 Conversion 85 Series. Blue legend/trace = No 85B.
-    page = pymupdf.open(pdf)[0]
-    path = page.get_drawings()[7]
-    if len(path["items"]) != 30 or "No 85B" not in page.get_text():
-        raise ValueError("Expected Kodak Conversion 85 Series spectral transmittance chart")
-    points = [item[1] for item in path["items"]] + [path["items"][-1][2]]
+    with pymupdf.open(pdf) as doc:
+        page = doc[0]
+        path = page.get_drawings()[7]
+        if len(path["items"]) != 30 or "No 85B" not in page.get_text():
+            raise ValueError("Expected Kodak Conversion 85 Series spectral transmittance chart")
+        points = [item[1] for item in path["items"]] + [path["items"][-1][2]]
     density = (475.57 - np.array([pt.y for pt in points])) / 114.39
     return 10.**-np.interp(spectral.WAVELENGTHS, np.arange(400, 701, 10), density)
 

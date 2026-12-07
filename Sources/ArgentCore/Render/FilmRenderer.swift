@@ -195,7 +195,8 @@ public final class FilmRenderer {
 
     public init(gpu: GPU, stock: Stock, splitPrints: [String:SplitOpticalPrint] = [:]) throws {
         self.splitPrints = splitPrints
-        if let id=stock.resolvedPrintMediumID, let split=splitPrints[id],
+        if let id=stock.resolvedPrintMediumID,
+           let split=splitPrints[id] ?? stock.printVariant(id)?.splitPrint,
            let glare=stock.printVariant(id)?.enlargerGlare, glare>0 {
             self.splitPaper = try SplitOpticalPrint.Prepared(split,glare:glare,device:gpu.device)
         } else {
@@ -306,8 +307,6 @@ public final class FilmRenderer {
                                            seeds: seeds, presence: given, densities: densities, grainWindow: grainWindow)
             }
         }
-        if settings.spatialOptics, let id=stock.resolvedPrintMediumID, let glare=stock.printVariant(id)?.enlargerGlare,
-           glare>0, splitPaper == nil { throw StockError.badValue("Optical glare for \(id) requires its split paper exposure and development tables") }
         try settings.manual.validateSupportedVersion()
         if inPlace { clearToneBase() }
         let scratch = Self.densityScratch(densities, for: input)

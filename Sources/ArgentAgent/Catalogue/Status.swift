@@ -125,7 +125,7 @@ extension AgentCatalogue {
                     "grain": required(choice(["off", "natural"])),
                     "halation": required(ToolSchema(["type": .string("integer"), "minimum": .integer(0), "maximum": .integer(200)])),
                     "monochrome_filter": required(nullable(choice(["none", "yellow", "orange", "red"]))),
-                    "paper_grade": required(nullable(ToolSchema(["type": .string("integer"), "minimum": .integer(0), "maximum": .integer(5)]))),
+                    "paper_grade": required(nullable(ToolSchema(["type": .string("integer"), "minimum": .integer(-1), "maximum": .integer(5)]))),
                 ])),
             ])),
             "open_frame": required(nullable(.object([

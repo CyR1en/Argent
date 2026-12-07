@@ -344,7 +344,15 @@ def load_profile(source) -> StockProfile:
         raise ProfileError(f"profile {name}: couplers.interLayer is missing or not numeric") from error
     inhibitor = data.get("inhibitorLayer")
     if inhibitor is not None:
-        row = np.array(inhibitor["exposureRow"], dtype=float)
+        if not isinstance(inhibitor, dict):
+            raise ProfileError(f"profile {name}: inhibitorLayer must be an object")
+        raw_row = inhibitor.get("exposureRow")
+        if raw_row is None:
+            raise ProfileError(f"profile {name}: inhibitorLayer.exposureRow is required")
+        try:
+            row = np.array(raw_row, dtype=float)
+        except (TypeError, ValueError, OverflowError) as error:
+            raise ProfileError(f"profile {name}: inhibitorLayer.exposureRow must be numeric") from error
         if row.shape != (3,) or not np.isfinite(row).all() or abs(row.sum() - 1) > 1e-7:
             raise ProfileError(f"profile {name}: invalid inhibitor exposure row")
     if couplers.shape != (3, 4 if inhibitor is not None else 3) or not np.all(np.isfinite(couplers)):

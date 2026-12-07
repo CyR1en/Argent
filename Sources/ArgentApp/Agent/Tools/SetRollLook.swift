@@ -132,7 +132,7 @@ private struct RollLookRequest {
         let balanceChoice: AgentLabBalance? = try Self.stringChoice(arguments["lab_balance"], key: "lab_balance")
         balance = balanceChoice.map(RollControls.LabBalance.init)
         filter = try Self.stringChoice(arguments["monochrome_filter"], key: "monochrome_filter")
-        grade = try Self.integerChoice(arguments["paper_grade"], key: "paper_grade", range: 0...5)
+        grade = try Self.integerChoice(arguments["paper_grade"], key: "paper_grade", range: -1...5)
         process = try Self.nullableID(arguments["process_id"], key: "process_id")
         printMedium = try Self.nullableID(arguments["print_medium_id"], key: "print_medium_id")
         format = try Self.stringChoice(arguments["film_format"], key: "film_format")

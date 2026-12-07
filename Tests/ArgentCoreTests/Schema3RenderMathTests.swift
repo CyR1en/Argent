@@ -6,14 +6,31 @@ import simd
 @testable import ArgentCore
 
 @Suite(.serialized) struct Schema3RenderMathTests {
-    private func stock(_ id: String) throws -> Stock {
+    private static let requiredRealStocks = ["kodak-portra-400", "kodak-vision3-500t", "cinestill-800t", "fujifilm-pro-400h"]
+
+    private static func stockDirectory(_ id: String) -> URL? {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent()
-        let primary = root.appendingPathComponent("build/stocks/\(id)")
-        if FileManager.default.fileExists(atPath: primary.appendingPathComponent(Stock.manifestName).path) {
-            return try Stock.load(from: primary)
+        for relative in ["build/stocks/\(id)", "bake/.build/schema3-stocks/\(id)"] {
+            let candidate = root.appendingPathComponent(relative)
+            let manifest = candidate.appendingPathComponent(Stock.manifestName)
+            guard let data = try? Data(contentsOf: manifest),
+                  let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  (object["schema"] as? Int) == 3 else { continue }
+            return candidate
         }
-        return try Stock.load(from: root.appendingPathComponent("bake/.build/schema3-stocks/\(id)"))
+        return nil
+    }
+
+    private static var hasBakedSchema3Stocks: Bool {
+        requiredRealStocks.allSatisfy { stockDirectory($0) != nil }
+    }
+
+    private func stock(_ id: String) throws -> Stock {
+        guard let directory = Self.stockDirectory(id) else {
+            throw StockError.badValue("baked Schema 3 stock \(id) is not present")
+        }
+        return try Stock.load(from: directory)
     }
 
     private func frame(
@@ -83,7 +100,7 @@ import simd
         #expect(v[1] == v[0])
     }
 
-    @Test(arguments: ["kodak-portra-400", "kodak-vision3-500t"])
+    @Test(.enabled(if: Self.hasBakedSchema3Stocks), arguments: ["kodak-portra-400", "kodak-vision3-500t"])
     func nativeAndCaptureRayAndRealPrint(_ id: String) throws {
         let s = try stock(id)
         let gpu = try GPU()
@@ -102,7 +119,7 @@ import simd
         }
     }
 
-    @Test func overflowAndFlatHalationOnRealNegative() throws {
+    @Test(.enabled(if: Self.hasBakedSchema3Stocks)) func overflowAndFlatHalationOnRealNegative() throws {
         let s = try stock("kodak-portra-400")
         let gpu = try GPU()
         let r = try FilmRenderer(gpu: gpu, stock: s)
@@ -134,7 +151,7 @@ import simd
         }
     }
 
-    @Test func adjointHalationConservesEdgeImpulseAndDCOnOddPyramid() throws {
+    @Test(.enabled(if: Self.hasBakedSchema3Stocks)) func adjointHalationConservesEdgeImpulseAndDCOnOddPyramid() throws {
         let gpu = try GPU()
         let field = try HalationField(gpu: gpu)
         let w = 1024
@@ -236,7 +253,7 @@ import simd
         print("gamma means=\(mean) variances=\(variance) maxJoinDelta=\(jump)")
     }
 
-    @Test func aperiodicPrintedGrainAndPreviewRMS() throws {
+    @Test(.enabled(if: Self.hasBakedSchema3Stocks)) func aperiodicPrintedGrainAndPreviewRMS() throws {
         let s = try stock("kodak-portra-400")
         let gpu = try GPU()
         let r = try FilmRenderer(gpu: gpu, stock: s)
@@ -273,7 +290,7 @@ import simd
         #expect((0.955...1.047).contains(ratio))
     }
 
-    @Test func opticalFIRTransferAndBoundedAdjacency() throws {
+    @Test(.enabled(if: Self.hasBakedSchema3Stocks)) func opticalFIRTransferAndBoundedAdjacency() throws {
         let gpu = try GPU()
         let o = try stock("kodak-portra-400").optics!
         let w = 1024
@@ -320,7 +337,7 @@ import simd
         #expect(dyes[0].max() < dyes.last!.min())
     }
 
-    @Test func warmShadowGrainOn120MatchesFractionallyResizedPrint() throws {
+    @Test(.enabled(if: Self.hasBakedSchema3Stocks)) func warmShadowGrainOn120MatchesFractionallyResizedPrint() throws {
         let gpu = try GPU()
         let renderer = try FilmRenderer(gpu: gpu, stock: stock("fujifilm-pro-400h"))
         let w = 901
@@ -359,7 +376,7 @@ import simd
         #expect((0.955...1.047).contains(prms / rms) && abs(m - p) < 0.01)
     }
 
-    @Test func combinedTransferAgainstPortraDatasheetGratings() throws {
+    @Test(.enabled(if: Self.hasBakedSchema3Stocks)) func combinedTransferAgainstPortraDatasheetGratings() throws {
         let gpu = try GPU()
         let optics = try stock("kodak-portra-400").optics!
         // Kodak E-4050 p.4, digitized from the RGB curves at 12.5, 25, and 50 cycles/mm.
@@ -473,7 +490,7 @@ import simd
         }
     }
 
-    @Test func splitPaperExposesBeforeGlareAndCompensatesAfterwards() throws {
+    @Test(.enabled(if: Self.hasBakedSchema3Stocks)) func splitPaperExposesBeforeGlareAndCompensatesAfterwards() throws {
         let gpu = try GPU()
         let dyeToPaper = try LUT3D(size: 2, values: LUT3D.gridValues(size: 2) { SIMD3(repeating: 6) - $0 })
         let paper = try LUT3D.parseCube(
@@ -500,7 +517,7 @@ import simd
         #expect(simd_abs(split.compensationStops(boxDye: .zero, shiftedDye: .one) + 1 / log10(Float(2))).max() < 1e-5)
     }
 
-    @Test func croppedFilmPlaneMatchesWholePrintedFrame() throws {
+    @Test(.enabled(if: Self.hasBakedSchema3Stocks)) func croppedFilmPlaneMatchesWholePrintedFrame() throws {
         let gpu = try GPU()
         let r = try FilmRenderer(gpu: gpu, stock: stock("kodak-portra-400"))
         let settings = DevelopSettings(grain: 1, grainSeed: 1957)
@@ -517,7 +534,7 @@ import simd
         #expect(simd_abs(integrated - SIMD3<Float>(reference)).max() < 0.0006)
     }
 
-    @Test func captureDetailIsContinuousAsGrainTurnsOn() throws {
+    @Test(.enabled(if: Self.hasBakedSchema3Stocks)) func captureDetailIsContinuousAsGrainTurnsOn() throws {
         let gpu = try GPU(), renderer = try FilmRenderer(gpu: gpu, stock: stock("kodak-portra-400"))
         let edge = try frame(gpu, 61, 17) { x, _ in SIMD3(repeating: x < 30 ? 0.06 : 0.48) }
         var settings = DevelopSettings(sharpen: true)
@@ -530,7 +547,7 @@ import simd
         #expect(zip(soft, cloud).contains { simd_abs($0-$1).max() > 0.01 })
     }
 
-    @Test func twoBandBrickStaysWithinNativeMemoryBudget() throws {
+    @Test(.enabled(if: Self.hasBakedSchema3Stocks)) func twoBandBrickStaysWithinNativeMemoryBudget() throws {
         let gpu = try GPU()
         let stock = try stock("kodak-portra-400")
         let region = try FilmGrainWindow(x: 4311, y: 2034, width: 512, height: 512, fullLongSide: 9504)
@@ -589,5 +606,48 @@ import simd
         #expect(simd_distance(wrong, .one) > 0.05)
         #expect(
             try C(first: first, second: .init(kelvin: 4500, colorMatrix: matrix_identity_double3x3)).secondWeight == 1)
+    }
+
+    @Test func reviewHardeningPaperGradesSilverTablesHalationBoundsAndGlareFallback() throws {
+        // Every PaperGrade including grade 00 (-1) maps safely to a unique non-empty title.
+        let titles = PaperGrade.allCases.map(\.title)
+        #expect(titles.count == 7 && Set(titles).count == 7 && titles.allSatisfy { !$0.isEmpty })
+        #expect(PaperGrade.doubleZero.title.hasPrefix("00"))
+
+        // ManualToneTables follows BWPaper.light for silver paper variants instead of the fallback print LUT.
+        let triX = MonochromeFilm.triX.stock()
+        var gradeSettings = DevelopSettings(paperGrade: .extraHard)
+        gradeSettings.printMediumID = BWPaper.fbClassic.rawValue
+        let hard = ManualToneTables(adjustments: try ManualAdjustments(contrast: 50), referenceStops: 0,
+                                    stock: triX, settings: gradeSettings)
+        gradeSettings.paperGrade = .doubleZero
+        let soft = ManualToneTables(adjustments: try ManualAdjustments(contrast: 50), referenceStops: 0,
+                                    stock: triX, settings: gradeSettings)
+        #expect(hard.transfer != soft.transfer)
+
+        // HalationField rejects adversarial huge radii before allocating stencils.
+        let gpu = try GPU()
+        let field = try HalationField(gpu: gpu)
+        let f = try frame(gpu, 128, 128) { _, _ in SIMD3(repeating: 1.0) }
+        let huge = Stock.Halation(strength: 0.2, greenShare: 0.3, radiusMicrometres: 50_000, thresholdStops: 2)
+        let cb = try #require(gpu.queue.makeCommandBuffer())
+        #expect(throws: StockError.self) {
+            _ = try field.returnedExposure(from: f.texture, scale: 1, gate: 36_000, halation: huge, into: cb)
+        }
+
+        // A print variant declaring enlargerGlare without split tables falls back cleanly instead of throwing.
+        let variant = PrintMediumVariant(
+            id: "optical", displayName: "Optical", medium: .reflection, print: .identity(size: 2),
+            exposurePerUnit: .one, enlargerGlare: 0.003)
+        let glareStock = Stock(
+            id: "glare-fallback", displayName: "Glare", status: "fixture", boxSpeed: 400, densityRange: 1,
+            negative: .identity(size: 2), print: .identity(size: 2),
+            manifestSchema: 3, emulationRevision: "test", printVariants: [variant])
+        let renderer = try FilmRenderer(gpu: gpu, stock: glareStock)
+        var settings = DevelopSettings()
+        settings.printMediumID = "optical"
+        settings.spatialOptics = true
+        let rendered = try renderer.render(f, settings: settings)
+        #expect(rendered.image.width == 128 && rendered.image.height == 128)
     }
 }

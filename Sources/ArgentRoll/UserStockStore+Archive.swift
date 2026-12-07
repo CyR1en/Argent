@@ -103,7 +103,9 @@ extension UserStockStore {
             try fm.copyItem(at: source.appendingPathComponent(Stock.manifestName),
                             to: contents.appendingPathComponent(Stock.manifestName))
             for name in stock.declaredAssetFiles where fm.fileExists(atPath: source.appendingPathComponent(name).path) {
-                guard Self.isSafeEntryName(name), Self.isStockFile(name) else { throw ArchiveError.invalidPackage }
+                guard Self.isSafeEntryName(name), stock.manifestSchema >= 3 || Self.isStockFile(name) else {
+                    throw ArchiveError.invalidPackage
+                }
                 try fm.copyItem(at: source.appendingPathComponent(name), to: contents.appendingPathComponent(name))
                 entries.append(name)
             }
@@ -124,6 +126,46 @@ extension UserStockStore {
     private static func isStockFile(_ name: String) -> Bool {
         name == Stock.manifestName || name == Stock.specFileName
             || name.lowercased().hasSuffix(".lut3d") || name.lowercased().hasSuffix(".cube")
+    }
+
+    /// Declared Schema 3 asset filenames read from a manifest before staging, so any declared asset passes staging
+    /// while preserving safe-filename and size validation.
+    private static func declaredSchema3Files(from manifestData: Data) -> Set<String> {
+        guard let object = try? JSONSerialization.jsonObject(with: manifestData) as? [String: Any],
+              (object["schema"] as? Int) == 3 else { return [] }
+        var names = Set<String>()
+        func add(_ value: Any?) {
+            guard let name = value as? String, isSafeEntryName(name), name != Stock.manifestName, name != Stock.specFileName else {
+                return
+            }
+            names.insert(name)
+        }
+        if let assets = object["assets"] as? [String: Any] {
+            for key in assets.keys { add(key) }
+        }
+        for key in ["negative", "print"] {
+            if let section = object[key] as? [String: Any] {
+                add(section["file"])
+                add(section["binary"])
+            }
+        }
+        if let processes = object["processVariants"] as? [[String: Any]] {
+            for entry in processes {
+                for key in ["negative", "print"] {
+                    if let section = entry[key] as? [String: Any] {
+                        add(section["file"])
+                        add(section["binary"])
+                    }
+                }
+            }
+        }
+        if let prints = object["printVariants"] as? [[String: Any]] {
+            for entry in prints {
+                add(entry["file"])
+                add(entry["binary"])
+            }
+        }
+        return names
     }
 
     /// A name `zip` and `unzip` take literally: no option prefix, no wildcard, no control character, no path.
@@ -179,11 +221,18 @@ extension UserStockStore {
     private static func stageFolder(_ folder: URL, in contents: URL) throws -> [String] {
         let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]
         let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: Array(keys))
+        var declared = Set<String>()
+        if let manifestFile = files.first(where: { $0.lastPathComponent == Stock.manifestName }) {
+            let resource = try manifestFile.resourceValues(forKeys: keys)
+            guard resource.isRegularFile == true, resource.isSymbolicLink != true else { throw ArchiveError.invalidPackage }
+            guard let size = resource.fileSize, size <= fileLimit else { throw ArchiveError.tooLarge }
+            declared = declaredSchema3Files(from: try Data(contentsOf: manifestFile))
+        }
         var remaining = packageLimit
         var extras: [String] = []
         for file in files {
             let name = file.lastPathComponent
-            guard isStockFile(name) else {
+            guard isStockFile(name) || declared.contains(name) else {
                 if !isIncidental(name) { extras.append(name) }
                 continue
             }
@@ -208,6 +257,14 @@ extension UserStockStore {
         guard manifests.count == 1, let manifest = manifests.first else { throw ArchiveError.invalidPackage }
         let prefix = String(manifest.dropLast(Stock.manifestName.count))
         guard prefix.isEmpty || prefix.dropLast().contains("/") == false else { throw ArchiveError.invalidPackage }
+        guard manifest.split(separator: "/").allSatisfy({ part in
+            !part.hasPrefix("-") && part != "." && part != ".."
+                && part.rangeOfCharacter(from: CharacterSet.controlCharacters.union(CharacterSet(charactersIn: "*?[]\\"))) == nil
+        }), !manifest.hasPrefix("/") else { throw ArchiveError.invalidPackage }
+
+        // Read the manifest first so Schema 3 packages can stage any declared safe asset filename.
+        let manifestData = try runZipTool("unzip", ["-p", zip.path, manifest], limit: min(fileLimit, packageLimit))
+        let declared = declaredSchema3Files(from: manifestData)
 
         // Stream named members only; the ZIP never controls a filesystem extraction path.
         var names = Set<String>()
@@ -219,7 +276,7 @@ extension UserStockStore {
                 continue
             }
             let name = String(path.dropFirst(prefix.count))
-            guard !name.contains("/"), isStockFile(name) else {
+            guard !name.contains("/"), isStockFile(name) || declared.contains(name) else {
                 if !isIncidental(path) { extras.append(path) }
                 continue
             }
@@ -227,7 +284,13 @@ extension UserStockStore {
                 !part.hasPrefix("-") && part != "." && part != ".."
                     && part.rangeOfCharacter(from: CharacterSet.controlCharacters.union(CharacterSet(charactersIn: "*?[]\\"))) == nil
             }), !path.hasPrefix("/") else { throw ArchiveError.invalidPackage }
-            let data = try runZipTool("unzip", ["-p", zip.path, path], limit: min(fileLimit, remaining))
+            let data: Data
+            if path == manifest {
+                guard manifestData.count <= min(fileLimit, remaining) else { throw ArchiveError.tooLarge }
+                data = manifestData
+            } else {
+                data = try runZipTool("unzip", ["-p", zip.path, path], limit: min(fileLimit, remaining))
+            }
             remaining -= data.count
             try data.write(to: contents.appendingPathComponent(name))
         }

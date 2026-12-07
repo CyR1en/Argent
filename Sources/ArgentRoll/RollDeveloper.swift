@@ -138,6 +138,8 @@ public final class RollDeveloper: @unchecked Sendable {
     /// digest of the look it resolves to and the render graph, never by its id alone: an archived revision, or a process
     /// or print medium of the same stock, is other tables.
     private var renderers: [RendererKey: FilmRenderer] = [:]
+    private var rendererOrder: [RendererKey] = []
+    private static let maxCachedRenderers = 12
     private let renderersLock = NSLock()
 
     private struct StockRevision: Hashable {
@@ -263,15 +265,32 @@ public final class RollDeveloper: @unchecked Sendable {
         return .failure(stocks[id] == nil ? .notInstalled : .changed(hasArchive: !archive.roots.isEmpty))
     }
 
+    /// The stock with `id` at the revision whose digest is `digest`, resolved from the installed stocks or archive, or `nil`.
+    public func archivedStock(id: String, digest: String) -> Stock? {
+        if case .success(let found) = stock(id: id, digest: digest) { return found }
+        return nil
+    }
+
     /// The film passes for `stock` resolved by `settings` (its process and print medium), made on first use and kept by
-    /// `(id, resolved digest, render graph)`.
+    /// `(id, resolved digest, render graph)` up to `maxCachedRenderers`.
     func renderer(for stock: Stock, settings: DevelopSettings) throws -> FilmRenderer {
         let resolved = try stock.resolved(processID: settings.processID, printMediumID: settings.printMediumID)
         let key = RendererKey(stockID: stock.id, resolvedDigest: resolved.digest, renderGraphVersion: RenderGraph.version)
         return try renderersLock.withLock {
-            if let made = renderers[key] { return made }
+            if let made = renderers[key] {
+                if let index = rendererOrder.firstIndex(of: key) {
+                    rendererOrder.remove(at: index)
+                    rendererOrder.append(key)
+                }
+                return made
+            }
             let made = try FilmRenderer(gpu: gpu, stock: resolved)
+            if renderers.count >= Self.maxCachedRenderers, !rendererOrder.isEmpty {
+                let evicted = rendererOrder.removeFirst()
+                renderers.removeValue(forKey: evicted)
+            }
             renderers[key] = made
+            rendererOrder.append(key)
             return made
         }
     }
@@ -306,9 +325,13 @@ public final class RollDeveloper: @unchecked Sendable {
             + " (\(gpu.maskFields.statistics.allocations) made), patches \(patches.residentBytes >> 20) MB"
     }
 
-    /// Frees the full-size textures, the decoders' buffers and the removals' patches kept for reuse, once a develop is over.
+    /// Frees the full-size textures, cached film renderers, the decoders' buffers and the removals' patches kept for reuse, once a develop is over.
     public func trim() {
         gpu.texturePool.trim()
+        renderersLock.withLock {
+            renderers.removeAll()
+            rendererOrder.removeAll()
+        }
         decoder.trim()
         patches.trim()
     }

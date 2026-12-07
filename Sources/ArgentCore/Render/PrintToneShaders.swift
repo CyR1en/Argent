@@ -184,7 +184,8 @@ extension ShaderSource {
         }
         float3 f=sqrt(share)*p.ratios.x, g=sqrt(1.f-share)*p.ratios.y;
         float3 rms=sqrt(f*f+g*g);
-        int2 l=id*p.full,r=l+p.full, lo=l/p.outputSize, hi=(r+p.outputSize-1)/p.outputSize;
+        long2 l=long2(id)*long2(p.full),r=l+long2(p.full),outSz=long2(p.outputSize);
+        int2 lo=int2(l/outSz),hi=int2((r+outSz-1)/outSz);
         lo=max(lo,p.fineOrigin); hi=min(hi,p.fineLimit);
         uint index=gid.y*p.tileWidth+gid.x;
         float3 rgb=p.first ? float3(0.f) : partial[index].rgb;
@@ -199,7 +200,7 @@ extension ShaderSource {
             for(int c=0;c<3;c++) amount[c]=cloud_positive(pixel[c],sigma[c]*rms[c],z[c]);
             float3 d=saturate(amount+offset);
             float3 light=paper_light(unit_lut_domain(d,print.domainMin.xyz,print.domainMax.xyz),lut,print);
-            int2 overlap=min((cell+1)*p.outputSize,r)-max(cell*p.outputSize,l);
+            long2 overlap=min((long2(cell)+1)*outSz,r)-max(long2(cell)*outSz,l);
             float2 weight=float2(overlap)/float2(p.full);
             rgb+=light*(weight.x*weight.y);
         }

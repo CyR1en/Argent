@@ -355,7 +355,13 @@ import Testing
             return
         }
         let encoding = stock.negative.encoding
-        let densities = stock.negative.sample(encoded: SIMD3<Float>(repeating: encoding.encode(encoding.midGray)))
+        let densities: SIMD3<Float>
+        if stock.negativeCoordinateSpace == .layerLog {
+            let gray = stock.exposureTransform?.nativeReferenceGray ?? SIMD3<Float>(repeating: 1)
+            densities = stock.sampleNegative(scene: gray * encoding.midGray, settings: DevelopSettings())
+        } else {
+            densities = stock.negative.sample(encoded: SIMD3<Float>(repeating: encoding.encode(encoding.midGray)))
+        }
         #expect(densities.min() > 0 && densities.max() <= 1, sourceLocation: sourceLocation)
         let printed = stock.print.sample(encoded: densities)
         for channel in 0..<3 {

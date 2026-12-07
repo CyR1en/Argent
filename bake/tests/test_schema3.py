@@ -188,3 +188,33 @@ def test_halation_polarized_indices_discrete_ring_and_multibounce_tails(stocks):
     tails = 1-halation.mixture_cdf(cuts, np.array(h["ringWeights"]), h["radiusMicrometres"])
     np.testing.assert_allclose(tails, halation.multibounce_tails(cuts), atol=1e-8)
     np.testing.assert_allclose(100*tails, [5.430,.681,.170], atol=.002)
+
+
+def test_malformed_inhibitor_raises_profile_error(tmp_path):
+    from argent_bake.profile import ProfileError, load_profile
+    data = json.loads((STOCKS / "pro400h.json").read_text())
+    for bad in ("not-a-dict", {}, {"exposureRow": ["a", "b", "c"]}):
+        broken = dict(data, inhibitorLayer=bad)
+        path = tmp_path / "bad.json"
+        path.write_text(json.dumps(broken))
+        with pytest.raises(ProfileError):
+            load_profile(path)
+
+
+def test_rebake_preserves_unrelated_files_even_if_prior_assets_lists_them_or_is_null(tmp_path):
+    from argent_bake.bake import _stock_output, MANIFEST_FILE
+    out = tmp_path / "stock"
+    out.mkdir()
+    keep = out / "notes.txt"
+    keep.write_text("keep me")
+    (out / "negative-push1.lut3d").write_bytes(b"old")
+    (out / MANIFEST_FILE).write_text(json.dumps({"assets": {"notes.txt": "0"*64, "negative-push1.lut3d": "0"*64}}))
+    with _stock_output(out) as staging:
+        (staging / "stock.json").write_text("{}")
+    assert keep.read_text() == "keep me"
+    assert not (out / "negative-push1.lut3d").exists()
+
+    (out / MANIFEST_FILE).write_text(json.dumps({"assets": None}))
+    with _stock_output(out) as staging:
+        (staging / "stock.json").write_text("{}")
+    assert keep.read_text() == "keep me"

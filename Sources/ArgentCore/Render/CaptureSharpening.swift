@@ -182,10 +182,17 @@ enum EmulsionFilter {
             pitch: pitch, to: surface, gpu: gpu, into: cb)
     }
 
+    static let maxPixelHalo = 512
+
     static func apply(
         narrow: SIMD3<Float>, wide: SIMD3<Float>, mixture: SIMD4<Float>, pitch: Float,
         to surface: MTLTexture, gpu: GPU, into cb: MTLCommandBuffer
     ) throws {
+        guard pitch.isFinite, pitch > 0 else { throw StockError.badValue("optics pixel pitch must be positive") }
+        let maxSigma = max(narrow.max(), wide.max()) / pitch
+        guard maxSigma.isFinite, maxSigma >= 0, Int(ceil(4 * Double(maxSigma))) <= maxPixelHalo else {
+            throw StockError.badValue("optics kernel exceeds supported pixel radius of \(maxPixelHalo)")
+        }
         let channels = [narrow, wide].flatMap { s in (0..<3).map { taps(sigma: s[$0] / pitch) } }
         let count = channels.map(\.count).max()!
         let packed = (0..<2 * count).map { i -> SIMD4<Float> in

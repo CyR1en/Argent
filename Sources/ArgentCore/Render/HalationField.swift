@@ -249,6 +249,15 @@ extension HalationField {
             guard pair != .zero else { continue }
             let radius = Double(h.radiusMicrometres / gate) * Double(max(w, hh))
             let sigma = radius * pow(2, Double(lobe - 1))
+            let maxStencilRadius = 32
+            guard sigma.isFinite, sigma >= 0, sigma <= Double(maxStencilRadius) / 4 else {
+                throw StockError.badValue("halation stencil exceeds the supported radius of \(maxStencilRadius) field pixels")
+            }
+            let side = 2 * Int(ceil(4 * sigma)) + 1
+            let maxTapVisits = 1 << 28
+            guard side > 0, w * hh <= maxTapVisits / (side * side) else {
+                throw StockError.badValue("halation stencil exceeds the scatter work limit for this field size")
+            }
             let stencil = Self.stencil(sigma: SIMD2(sigma * 0.5, sigma), weights: pair)
             guard let k = cb.makeComputeCommandEncoder() else { throw GPUError.noEncoder }
             k.setComputePipelineState(pipeline.scatterLayer)

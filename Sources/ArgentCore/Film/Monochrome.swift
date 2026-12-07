@@ -17,6 +17,18 @@ public enum MonochromeFilter: String, CaseIterable, Codable, Sendable {
 public enum PaperGrade: Int, CaseIterable, Codable, Sendable {
     case doubleZero = -1, soft = 0, mediumSoft, normal, mediumHard, hard, extraHard
 
+    public var title: String {
+        switch self {
+        case .doubleZero: return "00 · Extra soft"
+        case .soft: return "0 · Soft"
+        case .mediumSoft: return "1 · Medium soft"
+        case .normal: return "2 · Normal"
+        case .mediumHard: return "3 · Medium hard"
+        case .hard: return "4 · Hard"
+        case .extraHard: return "5 · Extra hard"
+        }
+    }
+
     var contrast: Float {
         switch self {
         case .doubleZero: return 90 / 160
@@ -31,7 +43,7 @@ public enum PaperGrade: Int, CaseIterable, Codable, Sendable {
 }
 
 /// One silver image, represented as equal channels at the boundary of the shared print graph.
-public enum MonochromeFilm: String, Sendable, CaseIterable {
+public enum MonochromeFilm: String, Sendable, CaseIterable, Codable {
     case triX, hp5
 
     private var sensitivity: [SIMD3<Float>] {

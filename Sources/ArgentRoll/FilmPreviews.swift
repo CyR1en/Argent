@@ -1,6 +1,7 @@
 import ArgentCore
 import CoreGraphics
 import CoreImage
+import CryptoKit
 import Foundation
 import Metal
 import QuartzCore
@@ -56,10 +57,53 @@ public final class FilmPreviews: @unchecked Sendable {
     /// about half a gigabyte, however small the decode.
     public static let inHouseDecodesAtOnce: Int? = 1
 
-    /// An installed stock by its id and its own digest (`Stock.digest`).
+    /// An installed stock by its id, its own digest (`Stock.digest`), and a revision digest covering every selectable
+    /// capture transform and film-look metadata so reloads invalidate stale non-native transforms too.
     private struct StockRenderKey: Hashable, Sendable {
         let id: String
         let digest: String
+        let revision: String
+    }
+
+    private static func stockRevisionDigest(_ stock: Stock, baseDigest: String) -> String {
+        var hasher = SHA256()
+        hasher.update(data: Data(baseDigest.utf8))
+        func feed(_ text: String) {
+            var count = UInt32(text.utf8.count).littleEndian
+            withUnsafeBytes(of: &count) { hasher.update(bufferPointer: $0) }
+            hasher.update(data: Data(text.utf8))
+        }
+        func feedFloats(_ values: [Float]) {
+            var count = UInt32(values.count).littleEndian
+            withUnsafeBytes(of: &count) { hasher.update(bufferPointer: $0) }
+            for value in values {
+                var bits = (value == 0 ? Float(0) : value).bitPattern.littleEndian
+                withUnsafeBytes(of: &bits) { hasher.update(bufferPointer: $0) }
+            }
+        }
+        if let capture = stock.captureResponse {
+            feed(capture.nativeIlluminant)
+            for key in capture.illuminants.keys.sorted() {
+                if let entry = capture.illuminants[key] {
+                    feed(key)
+                    let t = entry.matrix.transpose
+                    feedFloats([t[0].x, t[0].y, t[0].z, t[1].x, t[1].y, t[1].z, t[2].x, t[2].y, t[2].z,
+                                entry.targetGain.x, entry.targetGain.y, entry.targetGain.z,
+                                entry.cameraGray.x, entry.cameraGray.y, entry.cameraGray.z])
+                }
+            }
+        }
+        if let optics = stock.optics {
+            let t = optics.turbidity, a = optics.adjacency
+            feedFloats([t.sigmaUm.x, t.sigmaUm.y, t.sigmaUm.z, t.wideWeight.x, t.wideWeight.y, t.wideWeight.z,
+                        t.wideRatio, a.gain.x, a.gain.y, a.gain.z, a.radiusUm.x, a.radiusUm.y, a.radiusUm.z, a.narrowRatio])
+        }
+        for variant in stock.processVariants { feed("p:" + variant.id) }
+        for variant in stock.printVariants {
+            feed("m:" + variant.id)
+            if let glare = variant.enlargerGlare { feedFloats([glare]) }
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
     /// A stock's film passes: the installed stock (`stock`), the digest of the look they were made for, its process and
@@ -89,6 +133,7 @@ public final class FilmPreviews: @unchecked Sendable {
 
     private var _stocks: [Stock]
     private var _stockDigests: [String]
+    private var _stockRevisions: [String]
     /// The stocks currently loaded in this preview session. Updated dynamically via `reloadStocks(_:)`.
     public var stocks: [Stock] { renderersLock.withLock { _stocks } }
 
@@ -303,7 +348,9 @@ public final class FilmPreviews: @unchecked Sendable {
                 patches: (any RemovalPatchSource)? = nil,
                 learnedDecodeTile: Int? = RollDeveloper.learnedDecodeTile) throws {
         self._stocks = stocks
-        self._stockDigests = stocks.map(\.digest)
+        let stockDigests = stocks.map(\.digest)
+        self._stockDigests = stockDigests
+        self._stockRevisions = zip(stocks, stockDigests).map { Self.stockRevisionDigest($0, baseDigest: $1) }
         self.diskCache = diskCache
         self.digests = digests
         self.patches = patches
@@ -506,23 +553,26 @@ public final class FilmPreviews: @unchecked Sendable {
     /// are dropped; decoded linear RAWs, measurements, and unchanged stocks' GPU resources stay warm.
     public func reloadStocks(_ newStocks: [Stock]) {
         let newDigests = newStocks.map(\.digest)
-        let newKeys = Set(zip(newStocks, newDigests).map { StockRenderKey(id: $0.id, digest: $1) })
+        let newRevisions = zip(newStocks, newDigests).map { Self.stockRevisionDigest($0, baseDigest: $1) }
+        let newKeys = Set(zip(newStocks, zip(newDigests, newRevisions)).map {
+            StockRenderKey(id: $0.0.id, digest: $0.1.0, revision: $0.1.1)
+        })
         let newIndexByID = Dictionary(uniqueKeysWithValues: newStocks.enumerated().map { ($0.element.id, $0.offset) })
         let invalidatedIDs: Set<String> = renderersLock.withLock {
             var staleIDs: Set<String> = []
             for (oldIndex, oldStock) in _stocks.enumerated() {
-                let oldKey = StockRenderKey(id: oldStock.id, digest: _stockDigests[oldIndex])
+                let oldKey = StockRenderKey(id: oldStock.id, digest: _stockDigests[oldIndex], revision: _stockRevisions[oldIndex])
                 if !newKeys.contains(oldKey) || newIndexByID[oldStock.id] != oldIndex {
                     staleIDs.insert(oldStock.id)
                 }
             }
             _stocks = newStocks
             _stockDigests = newDigests
+            _stockRevisions = newRevisions
             renderers = renderers.filter { newKeys.contains($0.key.stock) }
             resolvedStocks = resolvedStocks.filter { newKeys.contains($0.key.stock) }
-            printLimitsMade = printLimitsMade.filter {
-                newKeys.contains(StockRenderKey(id: $0.key.stockID, digest: $0.key.stockDigest))
-            }
+            let retainedIDs = Set(newStocks.map(\.id)).subtracting(staleIDs)
+            printLimitsMade = printLimitsMade.filter { retainedIDs.contains($0.key.stockID) }
             return staleIDs
         }
         renderedImages.removeImages(forStockIDs: invalidatedIDs)
@@ -1342,10 +1392,15 @@ public final class FilmPreviews: @unchecked Sendable {
 
     /// `entry`'s stock resolved to the process and print medium `settings` choose, with the digest of that look; the
     /// installed stock and its own digest for settings that choose neither, or a variant the stock does not offer.
+    private func stockRenderKey(for entry: (stock: Stock, digest: String)) -> StockRenderKey {
+        StockRenderKey(id: entry.stock.id, digest: entry.digest,
+                       revision: Self.stockRevisionDigest(entry.stock, baseDigest: entry.digest))
+    }
+
     private func resolvedStock(for entry: (stock: Stock, digest: String), settings: DevelopSettings?)
         -> (stock: Stock, digest: String) {
         guard let settings, settings.processID != nil || settings.printMediumID != nil else { return entry }
-        let key = VariantKey(stock: StockRenderKey(id: entry.stock.id, digest: entry.digest),
+        let key = VariantKey(stock: stockRenderKey(for: entry),
                              processID: settings.processID, printMediumID: settings.printMediumID)
         if let made = renderersLock.withLock({ resolvedStocks[key] }) { return made }
         guard let resolved = try? entry.stock.resolved(processID: settings.processID, printMediumID: settings.printMediumID)
@@ -1359,7 +1414,7 @@ public final class FilmPreviews: @unchecked Sendable {
     /// `(stock.id, resolved digest, render graph)` with the installed stock's digest, made on first use.
     private func renderer(for entry: (stock: Stock, digest: String), settings: DevelopSettings?) throws -> FilmRenderer {
         let resolved = resolvedStock(for: entry, settings: settings)
-        let key = RendererKey(stock: StockRenderKey(id: entry.stock.id, digest: entry.digest),
+        let key = RendererKey(stock: stockRenderKey(for: entry),
                               resolvedDigest: resolved.digest, renderGraphVersion: RenderGraph.version)
         return try renderersLock.withLock {
             if let made = renderers[key] { return made }

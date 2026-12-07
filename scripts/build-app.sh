@@ -124,14 +124,20 @@ done
   --platform macosx --minimum-deployment-target 27.0 --target-device mac \
   --output-partial-info-plist "$PWD/build/icon-partial.plist" --errors --warnings --output-format human-readable-text
 [[ -f $app/Contents/Resources/Assets.car ]] || { echo "error: actool did not compile App/Argent.icon" >&2; exit 1; }
+# Provision released legacy stock revisions outside the disposable build/stocks tree
+# so rebakes and clean release checkouts keep every archived revision available.
+scripts/archive-legacy-stocks.sh
 for stock in build/stocks/*(/N); do
   [[ ${stock:t} == Archive || ${stock:t} == LegacyStocks ]] && continue
   mkdir -p "$app/Contents/Resources/Stocks/${stock:t}"
   cp "$stock"/stock.json "$stock"/*.lut3d "$app/Contents/Resources/Stocks/${stock:t}/"
 done
-for archive in build/stocks/Archive build/stocks/LegacyStocks; do
-  if [[ -d $archive ]]; then
-    cp -R "$archive" "$app/Contents/Resources/Stocks/${archive:t}"
+archive_base="${ARGENT_STOCK_ARCHIVE_DIR:-build/stock-archives}"
+for archive_name in Archive LegacyStocks; do
+  if [[ -d "$archive_base/$archive_name" ]]; then
+    cp -R "$archive_base/$archive_name" "$app/Contents/Resources/Stocks/$archive_name"
+  elif [[ -d "build/stocks/$archive_name" ]]; then
+    cp -R "build/stocks/$archive_name" "$app/Contents/Resources/Stocks/$archive_name"
   fi
 done
 # The smart masks' models (docs/masking-plan.md section 7), built once by scripts/convert-da3-sky.zsh, scripts/convert-eomt.zsh,

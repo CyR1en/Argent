@@ -1,4 +1,5 @@
 import CryptoKit
+import Darwin
 import Foundation
 import simd
 
@@ -146,15 +147,23 @@ public struct EmulsionOptics: Sendable, Equatable, Codable {
         self.adjacency = adjacency
     }
 
+    public static let maxTurbiditySigmaUm: Float = 100
+    public static let maxTurbidityWideRatio: Float = 20
+    public static let maxWideRadiusUm: Float = 300
+    public static let maxAdjacencyGain: Float = 4
+
     func validate() throws {
         let t = turbidity, a = adjacency
-        guard t.sigmaUm.isPositiveFinite, t.wideWeight.isFinite, t.wideWeight.min() >= 0, t.wideWeight.max() <= 1,
-              t.wideRatio.isFinite, t.wideRatio >= 1 else {
-            throw StockError.badValue("optics.turbidity needs positive sigmaUm, wideWeight in 0...1 and wideRatio >= 1")
+        guard t.sigmaUm.isPositiveFinite, t.sigmaUm.max() <= Self.maxTurbiditySigmaUm,
+              t.wideWeight.isFinite, t.wideWeight.min() >= 0, t.wideWeight.max() <= 1,
+              t.wideRatio.isFinite, t.wideRatio >= 1, t.wideRatio <= Self.maxTurbidityWideRatio,
+              (t.sigmaUm * t.wideRatio).max() <= Self.maxWideRadiusUm else {
+            throw StockError.badValue("optics.turbidity needs bounded positive sigmaUm, wideWeight in 0...1 and wideRatio in 1...\(Int(Self.maxTurbidityWideRatio))")
         }
-        guard a.gain.isFinite, a.gain.min() >= 0, a.radiusUm.isPositiveFinite,
+        guard a.gain.isFinite, a.gain.min() >= 0, a.gain.max() <= Self.maxAdjacencyGain,
+              a.radiusUm.isPositiveFinite, a.radiusUm.max() <= Self.maxWideRadiusUm,
               a.narrowRatio.isFinite, a.narrowRatio > 0, a.narrowRatio < 1 else {
-            throw StockError.badValue("optics.adjacency needs non-negative gain, positive radiusUm and narrowRatio in (0, 1)")
+            throw StockError.badValue("optics.adjacency needs bounded non-negative gain, positive radiusUm <= \(Int(Self.maxWideRadiusUm)) and narrowRatio in (0, 1)")
         }
     }
 }
@@ -282,11 +291,14 @@ public struct PrintMediumVariant: Sendable {
     public let exposurePerUnit: SIMD3<Float>
     /// The split optical route's enlarger glare `epsilon`, when the medium is printed optically.
     public let enlargerGlare: Float?
+    /// Optional split optical print tables (negative dye → log10 paper exposure, log10 paper exposure → linear Rec. 2020).
+    public let splitPrint: SplitOpticalPrint?
     public let file: String
     public let binary: String?
 
     public init(id: String, displayName: String, medium: PrintMedium, modelledPrint: String? = nil, print: LUT3D,
-                exposurePerUnit: SIMD3<Float>, enlargerGlare: Float? = nil, file: String? = nil, binary: String? = nil) {
+                exposurePerUnit: SIMD3<Float>, enlargerGlare: Float? = nil, splitPrint: SplitOpticalPrint? = nil,
+                file: String? = nil, binary: String? = nil) {
         self.id = id
         self.displayName = displayName
         self.medium = medium
@@ -294,6 +306,7 @@ public struct PrintMediumVariant: Sendable {
         self.print = print
         self.exposurePerUnit = exposurePerUnit
         self.enlargerGlare = enlargerGlare
+        self.splitPrint = splitPrint
         self.file = file ?? "print-\(id).cube"
         self.binary = binary
     }
@@ -749,18 +762,54 @@ public struct Stock: Sendable {
     /// file that is there but will not parse is an error, not a reason to read the `.cube`:
     /// the two are meant to hold the same table, and a broken one says the bake went wrong.
     /// With `assets`, the file read must be declared there and hold the bytes it declares.
+    /// Opens `name` directly inside `directory` without following symlinks and requires a regular file.
+    private static func readRegularFileData(named name: String, in directory: URL) throws -> Data {
+        _ = try url(for: name, in: directory)
+        let dirFD = open(directory.path, O_RDONLY | O_DIRECTORY)
+        guard dirFD >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .ENOENT) }
+        defer { close(dirFD) }
+        let fd = openat(dirFD, name, O_RDONLY | O_NOFOLLOW)
+        guard fd >= 0 else {
+            if errno == ELOOP {
+                throw StockError.badValue("\(name) must be a regular file inside the stock folder, not a symbolic link")
+            }
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .ENOENT)
+        }
+        defer { close(fd) }
+        var st = stat()
+        guard fstat(fd, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else {
+            throw StockError.badValue("\(name) must be a regular file inside the stock folder")
+        }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: false)
+        return try handle.readToEnd() ?? Data()
+    }
+
+    /// Checks whether `name` exists directly inside `directory` without following symlinks; rejects symlinks.
+    private static func hasRegularFile(named name: String, in directory: URL) throws -> Bool {
+        _ = try url(for: name, in: directory)
+        let dirFD = open(directory.path, O_RDONLY | O_DIRECTORY)
+        guard dirFD >= 0 else { return false }
+        defer { close(dirFD) }
+        var st = stat()
+        guard fstatat(dirFD, name, &st, AT_SYMLINK_NOFOLLOW) == 0 else { return false }
+        if (st.st_mode & S_IFMT) == S_IFLNK {
+            throw StockError.badValue("\(name) must be a regular file inside the stock folder, not a symbolic link")
+        }
+        return (st.st_mode & S_IFMT) == S_IFREG
+    }
+
     private static func loadLUT(cube: String, binary: String?, size: Int, encoding: LogEncoding,
                                 in directory: URL, assets: [String: String] = [:]) throws -> LUT3D {
         // Both names are checked whichever one is read: a manifest that points outside its
         // folder is not a stock even when the other file would do.
-        let cubeURL = try url(for: cube, in: directory)
-        let binaryURL = try binary.map { try url(for: $0, in: directory) }
+        _ = try url(for: cube, in: directory)
+        if let binary { _ = try url(for: binary, in: directory) }
         let lut: LUT3D
         let file: String
-        if let binary, let binaryURL, FileManager.default.fileExists(atPath: binaryURL.path) {
+        if let binary, try hasRegularFile(named: binary, in: directory) {
             file = binary
             do {
-                let data = try Data(contentsOf: binaryURL)
+                let data = try readRegularFileData(named: binary, in: directory)
                 try verify(data, file: binary, assets: assets)
                 lut = try LUT3D.parseBinary(data, encoding: encoding)
             } catch let error as StockError {
@@ -771,16 +820,12 @@ public struct Stock: Sendable {
         } else {
             file = cube
             do {
-                if assets.isEmpty {
-                    lut = try LUT3D.parseCube(String(contentsOf: cubeURL, encoding: .utf8), encoding: encoding)
-                } else {
-                    let data = try Data(contentsOf: cubeURL)
-                    try verify(data, file: cube, assets: assets)
-                    guard let text = String(data: data, encoding: .utf8) else {
-                        throw StockError.unreadableCube(cube, reason: "not UTF-8 text")
-                    }
-                    lut = try LUT3D.parseCube(text, encoding: encoding)
+                let data = try readRegularFileData(named: cube, in: directory)
+                try verify(data, file: cube, assets: assets)
+                guard let text = String(data: data, encoding: .utf8) else {
+                    throw StockError.unreadableCube(cube, reason: "not UTF-8 text")
                 }
+                lut = try LUT3D.parseCube(text, encoding: encoding)
             } catch let error as StockError {
                 throw error
             } catch {
@@ -950,6 +995,7 @@ extension Stock {
         var print: Print
         var grain: Manifest.Grain?
         var halation: HalationEntry?
+        var monochrome: MonochromeFilm?
         var monochromeGrain: Bool?
         var scenePresence: Presence?
         var scenePresenceReference: Float?
@@ -1038,7 +1084,11 @@ extension Stock {
             exposureTransform = nil
         }
 
+        var negativeCache: [String: LUT3D] = [:]
+        var printCache: [String: LUT3D] = [:]
         func negativeLUT(_ file: String, _ binary: String?, size: Int) throws -> LUT3D {
+            let key = "\(file)\0\(binary ?? "")\0\(size)"
+            if let cached = negativeCache[key] { return cached }
             let lut = try loadLUT(cube: file, binary: binary, size: size, encoding: encoding, in: directory, assets: assets)
             if space == .layerLog {
                 // Addressed once through the v2 trailer, in raw stops: the trailer must hold the declared domain.
@@ -1049,10 +1099,15 @@ extension Stock {
                     throw StockError.badValue("\(binary ?? file) needs an ARGLUT3D v2 domain of [-\(encoding.stopsBelowMidGray), +\(encoding.stopsAboveMidGray)] stops")
                 }
             }
+            negativeCache[key] = lut
             return lut
         }
         func printLUT(_ file: String, _ binary: String?, size: Int) throws -> LUT3D {
-            try loadLUT(cube: file, binary: binary, size: size, encoding: LogEncoding(), in: directory, assets: assets)
+            let key = "\(file)\0\(binary ?? "")\0\(size)"
+            if let cached = printCache[key] { return cached }
+            let lut = try loadLUT(cube: file, binary: binary, size: size, encoding: LogEncoding(), in: directory, assets: assets)
+            printCache[key] = lut
+            return lut
         }
 
         let exposurePerUnit = try positiveTriple(manifest.print.exposurePerUnit, "print.exposurePerUnit")
@@ -1089,6 +1144,9 @@ extension Stock {
 
         let captureResponse: CaptureResponse?
         if let capture = manifest.captureResponse {
+            guard space == .layerLog else {
+                throw StockError.badValue("captureResponse applies only to a layerLog negative")
+            }
             guard !capture.illuminants.isEmpty, capture.illuminants[capture.nativeIlluminant] != nil else {
                 throw StockError.badValue("captureResponse.nativeIlluminant must name one of its illuminants")
             }
@@ -1169,7 +1227,7 @@ extension Stock {
             boxSpeed: manifest.boxSpeed, densityRange: manifest.densityRange, exposurePerUnit: exposurePerUnit,
             negative: try negativeLUT(manifest.negative.file, manifest.negative.binary, size: manifest.negative.size),
             print: try printLUT(manifest.print.file, manifest.print.binary, size: manifest.print.size),
-            grain: grain, halation: halation, modelledPrint: modelledPrint, origin: origin,
+            grain: grain, halation: halation, modelledPrint: modelledPrint, monochrome: manifest.monochrome, origin: origin,
             canisterColor: try manifest.canisterColor.map(canisterColor(_:)), characterLine: characterLine,
             hasSpec: FileManager.default.fileExists(atPath: directory.appendingPathComponent(specFileName).path),
             monochromeGrain: manifest.monochromeGrain ?? false,
@@ -1246,7 +1304,7 @@ extension Stock {
                       greenShareMode: $0.greenShareMode, thresholdStops: $0.thresholdStops,
                       ringWeights: $0.ringWeights, baseThicknessMicrometres: $0.baseThicknessMicrometres)
             },
-            monochromeGrain: monochromeGrain ? true : nil, scenePresence: scenePresence,
+            monochrome: monochrome, monochromeGrain: monochromeGrain ? true : nil, scenePresence: scenePresence,
             scenePresenceReference: scenePresenceReference,
             bake: captureIlluminantKelvin.map { .init(captureIlluminantKelvin: $0) },
             optics: optics, structuralGrain: structuralGrain,

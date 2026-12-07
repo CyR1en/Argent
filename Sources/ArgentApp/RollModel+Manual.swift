@@ -269,8 +269,9 @@ extension RollModel {
         if let issue { return issue }
         if let error = manualPreparationErrors[frame.url] { return error }
         guard let edit, let stock = films?.stocks[safe: stockIndex] else { return nil }
+        let (resolvedStock, resolvedDigest) = archivedBaselineStock(for: edit, installed: stock, digest: stockDigests[stockIndex])
         do {
-            _ = try DevelopmentResolver.resolve(stock: stock, stockDigest: stockDigests[stockIndex],
+            _ = try DevelopmentResolver.resolve(stock: resolvedStock, stockDigest: resolvedDigest,
                 controls: controls, aim: printAim(for: frame), manual: edit,
                 grain: grain.amount, grainSeed: frame.grainSeed, sharpen: true)
             return nil

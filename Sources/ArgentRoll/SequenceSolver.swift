@@ -332,16 +332,16 @@ extension SequenceAims {
             let edge = edges[k]
             edges[k].weight /= max(1, degree[edge.i], degree[edge.j])
         }
+        let p0 = prior.map { Double($0 ?? 0) }
+        let bounds = original.map { value -> ClosedRange<Double> in
+            let p = Double(value ?? 0), cap = Double(min(max(0, move), 0.75))
+            return max(-1.5, p - cap)...min(1.5, p + cap)
+        }
+        var p = original.map { Double($0 ?? 0) }
         for members in groups(edges.map { $0.rendered.link }, count: prior.count) {
             // Stable identities also resolve ties when a roll is supplied in reverse order.
             let group = members.sorted { keys[$0] < keys[$1] }
             let indices = Set(group.flatMap { touching[$0] }).sorted()
-            let p0 = prior.map { Double($0 ?? 0) }
-            let bounds = original.map { value -> ClosedRange<Double> in
-                let p = Double(value ?? 0), cap = Double(min(max(0, move), 0.75))
-                return max(-1.5, p - cap)...min(1.5, p + cap)
-            }
-            var p = original.map { Double($0 ?? 0) }
             for i in group { p[i] = min(bounds[i].upperBound, max(bounds[i].lowerBound, p0[i])) }
             func total(_ offset: Double = 0) -> Double {
                 var sum = 0.0

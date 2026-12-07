@@ -108,7 +108,7 @@ extension AgentCatalogue {
     private static let rollLookInputBalance = rollLookChoice(AgentLabBalance.rollInputCases.map(\.rawValue))
     private static let rollLookBalance = rollLookChoice(AgentLabBalance.allCases.map(\.rawValue))
     private static let rollLookFilter = rollLookChoice(["none", "yellow", "orange", "red"])
-    private static let rollLookGrade = rollLookInteger(0, 5)
+    private static let rollLookGrade = rollLookInteger(-1, 5)
     private static let rollLookFormat = rollLookChoice(["35mm", "120"])
     private static let rollLookBoolean = ToolSchema(["type": .string("boolean")])
     /// The film look's IDs as a call sends them, kept to the type alone for the catalogue's budget: the handler refuses an

@@ -844,4 +844,80 @@ extension Schema3AndArchiveTests {
             #expect(FilmFormat.mm35.longEdgeMicrometres == 36_000 && FilmFormat.mm120.longEdgeMicrometres == 56_000)
         }
     }
+
+    @Suite struct ReviewSecurityAndRoundTripTests {
+        @Test func rejectsUnboundedOpticsSceneLogCaptureResponseAndSymlinkedLUTs() throws {
+            let root = try scratch("review-sec")
+            defer { try? FileManager.default.removeItem(at: root) }
+
+            // Oversized optics radii are rejected at load time.
+            let badOptics = try Schema3Fixture.write(to: root.appendingPathComponent("bad-optics")) { manifest in
+                manifest["optics"] = [
+                    "turbidity": ["sigmaUm": [500.0, 500.0, 500.0], "wideWeight": [0.5, 0.5, 0.5], "wideRatio": 2.0],
+                    "adjacency": ["gain": [0.2, 0.2, 0.2], "radiusUm": [20.0, 20.0, 20.0], "narrowRatio": 0.4],
+                ]
+            }
+            #expect(throws: StockError.self) { try Stock.load(from: badOptics) }
+
+            // sceneLog stocks cannot declare captureResponse that rendering would ignore.
+            let sceneCapture = try Schema3Fixture.write(to: root.appendingPathComponent("scene-capture")) { manifest in
+                var negative = manifest["negative"] as! [String: Any]
+                negative["coordinateSpace"] = "sceneLog"
+                negative["exposureTransform"] = nil
+                negative["exposureEncoding"] = nil
+                negative["logEncoding"] = ["stopsBelowMidGray": 8.0, "stopsAboveMidGray": 5.0, "midGray": 0.18]
+                manifest["negative"] = negative
+            }
+            #expect(throws: StockError.self) { try Stock.load(from: sceneCapture) }
+
+            // Symlinked LUT files pointing outside the stock directory are rejected.
+            let symlinked = try Schema3Fixture.write(to: root.appendingPathComponent("symlinked"))
+            let outside = root.appendingPathComponent("outside.lut3d")
+            let target = symlinked.appendingPathComponent("negative.lut3d")
+            try FileManager.default.moveItem(at: target, to: outside)
+            try FileManager.default.createSymbolicLink(at: target, withDestinationURL: outside)
+            #expect(throws: StockError.self) { try Stock.load(from: symlinked) }
+        }
+
+        @Test func monochromeFilmRoundTripsThroughSchema3Manifest() throws {
+            let root = try scratch("mono-roundtrip")
+            defer { try? FileManager.default.removeItem(at: root) }
+            let triX = MonochromeFilm.triX.stock()
+            let folder = root.appendingPathComponent("trix")
+            try triX.write(to: folder)
+            let reloaded = try Stock.load(from: folder)
+            #expect(reloaded.monochrome == .triX)
+            #expect(reloaded.printMedium == .silver)
+        }
+
+        @Test func importAcceptsDeclaredSchema3AssetsBeyondLegacyExtensions() throws {
+            let root = try scratch("declared-asset")
+            defer { try? FileManager.default.removeItem(at: root) }
+            let extraData = Data("calibrated-table-payload".utf8)
+            let folder = try Schema3Fixture.write(to: root.appendingPathComponent("pkg")) { manifest in
+                var assets = manifest["assets"] as! [String: String]
+                assets["profile.bin"] = Stock.sha256Hex(extraData)
+                manifest["assets"] = assets
+            }
+            try extraData.write(to: folder.appendingPathComponent("profile.bin"))
+            let store = UserStockStore(folder: root.appendingPathComponent("store"))
+            let imported = try store.importStock(from: folder)
+            #expect(imported.declaredAssetFiles.contains("profile.bin"))
+            let exported = root.appendingPathComponent("exported.zip")
+            try store.exportStock(id: imported.id, to: exported)
+            let reimported = try store.importStock(from: exported)
+            #expect(reimported.digest == imported.digest)
+        }
+
+        @Test func developerTrimClearsCachedRenderers() throws {
+            let root = try scratch("dev-trim")
+            defer { try? FileManager.default.removeItem(at: root) }
+            let stock = try Stock.load(from: try Schema3Fixture.write(to: root.appendingPathComponent("s")))
+            let developer = try RollDeveloper(stocks: [stock], software: "test", library: root.appendingPathComponent("lib"))
+            _ = try developer.renderer(for: stock, settings: DevelopSettings())
+            #expect(developer.rendererKeys.count == 1)
+            developer.trim()
+            #expect(developer.rendererKeys.isEmpty)
+        }
+    }
 }

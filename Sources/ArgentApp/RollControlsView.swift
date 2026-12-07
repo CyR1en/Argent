@@ -48,9 +48,8 @@ struct RollControlsView: View {
                                    roll: \.monochromeFilter, own: \.monochromeFilter, field: .monochromeFilter) { titles[$0] ?? "" }
                     }
                     setting("Paper grade") {
-                        let titles = ["0 · Soft", "1 · Medium soft", "2 · Normal", "3 · Medium hard", "4 · Hard", "5 · Extra hard"]
                         filmChoice("Paper grade", values: PaperGrade.allCases, defaultValue: .normal,
-                                   roll: \.paperGrade, own: \.paperGrade, field: .paperGrade) { titles[$0.rawValue] }
+                                   roll: \.paperGrade, own: \.paperGrade, field: .paperGrade) { $0.title }
                     }
                 }
                 if frame.map({ model.stock(for: $0)?.monochrome == nil }) ?? !model.rollUsesOnlyMonochrome {

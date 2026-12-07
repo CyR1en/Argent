@@ -279,7 +279,7 @@ extension AgentCatalogue {
                 "grain": adjustmentChoice(["natural", "off"]),
                 "halation": adjustmentNumber(0, 200, integer: true),
                 "monochrome_filter": adjustmentChoice(["none", "yellow", "orange", "red"]),
-                "paper_grade": adjustmentNumber(0, 5, integer: true),
+                "paper_grade": adjustmentNumber(-1, 5, integer: true),
             ].mapValues { adjustmentField(inherited($0), required: false) })
     }()
 

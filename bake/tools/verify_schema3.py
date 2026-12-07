@@ -91,14 +91,15 @@ def measure(path, bundles, reflectances=None):
         ray = compress(.18*rgb*np.exp2(np.linspace(-8, 8, 257))[:, None])
         x = np.vstack((x, *(ray*2.**ev for ev in (-2, -1, 0, 1))))
     mid = neg.mid_gray_log_exposure(p.box_speed)
-    address = (neg.log_exposure(p,x)-mid)/np.log10(2.)
-    layers = neg.layer_amounts(p,mid+np.log10(2.)*address)
     if manifest["schema"] < 3:
         # Schema 2 stored the scene address; compare inside its supported scene interval.
         # The legacy oracle receives the same independently clamped encoded scene as the LUT.
         x = np.clip(x,.18/256,.18*256)
         address = (np.log2(x/.18)+8)/16
         layers = neg.dye_amounts(p,x)
+    else:
+        address = (neg.log_exposure(p,x)-mid)/np.log10(2.)
+        layers = neg.layer_amounts(p,mid+np.log10(2.)*address)
     lut = binary(folder/"negative.lut3d")
     normalized = tetra(lut,address).astype("f2").astype("f4")
     def errors(printed, oracle):
@@ -166,8 +167,11 @@ if __name__ == "__main__":
     if args.morimoto:
         from fit_exposure_matrix import permitted_sets
         reflectances = permitted_sets(args.morimoto, args.nist)
+    profiles = sorted(args.stocks.glob("*.json"))
+    if not profiles:
+        parser.error(f"No JSON stock profiles found in {args.stocks}")
     failed = []
-    for path in sorted(args.stocks.glob("*.json")):
+    for path in profiles:
         result = measure(path, args.bundles, reflectances)
         print(json.dumps(result, allow_nan=False), flush=True)
         pairs = [result["p99_max_de00"], *result["media"].values(), *result["processes"].values()]

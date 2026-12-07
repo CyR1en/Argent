@@ -1328,11 +1328,16 @@ extension SequenceEvidence {
                     guard let a = sides[i] else { return nil }
                     return (i, seed, rescuePriority(a,b) + (seed == nil ? 0 : 3))
                 }
-                guard let (i, seed, _) = ranked.max(by: { ($0.2,$0.0) < ($1.2,$1.0) }), let a = sides[i] else { continue }
+                guard !ranked.isEmpty, let y = window.entry(j, load: { load(frame) }) else { continue }
+                var selected: (Int, Warp?, Side, SparseWindow.Entry)? = nil
+                for (i, seed, _) in ranked.sorted(by: { ($0.2, $0.0) > ($1.2, $1.0) }) {
+                    guard let a = sides[i], let x = window.entry(i, load: { load(frames[i]) }) else { continue }
+                    selected = (i, seed, a, x)
+                    break
+                }
+                guard let (i, seed, a, x) = selected else { continue }
                 if isSkip { skipUsed.formUnion([i,j]) } else { localUsed.formUnion([i,j]) }
-                guard let x = window.entry(i, load: { load(frames[i]) }),
-                      let y = window.entry(j, load: { load(frame) }),
-                      let r = sparseRegistration(x, y, zoom: focalRatio(a.info, b.info), seed: seed, window: &window),
+                guard let r = sparseRegistration(x, y, zoom: focalRatio(a.info, b.info), seed: seed, window: &window),
                       let edge = verified(r, a: a, b: b, sizeA: x.raster.size, sizeB: y.raster.size, limit: parameters.maximumSamples)
                 else { continue }
                 links.append(edge)

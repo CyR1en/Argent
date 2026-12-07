@@ -196,7 +196,9 @@ import Testing
         // The turbidity's 5.65 micrometre wide Gaussian reads 5 rows, a sub-0.8-pixel sigma one, none none.
         let turbidity = DevelopBudget.opticsPassStripBytes(Self.pro400H, adjacency: false, filmFormat: .mm35, width: 7008, height: 4672)
         #expect(turbidity == 2 * 7008 * (128 + 2 * 5) * 8)
-        #expect(DevelopBudget.stripHaloRows(sigmasUm: [SIMD3(repeating: 2)], filmFormat: .mm35, longSide: 7008) == 1)
+        #expect(DevelopBudget.stripHaloRows(sigmasUm: [SIMD3(repeating: 2)], filmFormat: .mm35, longSide: 7008) == 2)
+        // At 0.75 px sigma (3.85 um on 35 mm / 7008 px), EmulsionFilter allocates 3 halo rows.
+        #expect(DevelopBudget.stripHaloRows(sigmasUm: [SIMD3(repeating: 0.75 * 36_000 / 7008)], filmFormat: .mm35, longSide: 7008) == 3)
         #expect(DevelopBudget.stripHaloRows(sigmasUm: [.zero], filmFormat: .mm35, longSide: 7008) == 0)
         // Both passes' strips are held by the one command buffer; a short picture holds no more rows than it has.
         #expect(DevelopBudget.opticsStripBytes(Self.pro400H, filmFormat: .mm35, width: 7008, height: 4672) == adjacency + turbidity)
