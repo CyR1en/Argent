@@ -1357,8 +1357,8 @@ final class RollModel {
         return digest == installedDigest ? nil : (resolved, digest)
     }
 
-    private func settings(for frame: Frame, stock: Stock, digest: String, manual: ManualEdit?,
-                          recordedRender: Recipe.Render?) -> DevelopSettings {
+    func settings(for frame: Frame, stock: Stock, digest: String, manual: ManualEdit?,
+                  recordedRender: Recipe.Render?) -> DevelopSettings {
         let (resolvedStock, resolvedDigest) = archivedBaselineStock(for: manual, installed: stock, digest: digest)
         let aim = printAim(for: frame, stock: resolvedStock, digest: resolvedDigest)
         do {

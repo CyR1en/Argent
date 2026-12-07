@@ -403,6 +403,24 @@ import Testing
             #expect(saved.stock.id == legacy.id && saved.stock.digest == legacyDigest)
             #expect(saved.manual?.baseline.stockDigest == legacyDigest)
             #expect(saved.manual?.adjustments.contrast == 25)
+
+            // Merge preview drops the archived stock pin when removal stripping empties an Auto edit,
+            // and retains the archived stock pin when non-removal adjustments remain.
+            let patchID = try #require(PatchID(hex: String(repeating: "a", count: 64)))
+            let removal = Removal(patch: try PatchRef(id: patchID, width: 16, height: 16))
+            let removalOnly = ManualEdit(adjustments: try ManualAdjustments.identity.settingRemovals([removal]), baseline: baseline)
+            model.manualEdits[frame.url] = removalOnly
+            let strippedLook = try #require(model.mergeLook(base: frame.url))
+            #expect(strippedLook.stock.digest == upgraded.digest)
+            #expect(strippedLook.key.contains(upgraded.digest))
+
+            let mixed = ManualEdit(adjustments: try ManualAdjustments(contrast: 25).settingRemovals([removal]), baseline: baseline)
+            model.manualEdits[frame.url] = mixed
+            let keptLook = try #require(model.mergeLook(base: frame.url))
+            #expect(keptLook.stock.digest == legacyDigest)
+            #expect(keptLook.key.contains(legacyDigest))
+            #expect(keptLook.settings.manual.adjustments.contrast == 25)
+            #expect(keptLook.settings.manual.adjustments.lens.removals.isEmpty)
         }
     }
 }

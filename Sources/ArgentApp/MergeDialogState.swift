@@ -364,17 +364,15 @@ extension RollModel {
         guard let frame, let films else { return nil }
         let index = stockIndex(for: frame)
         guard let installed = films.stocks[safe: index] else { return nil }
-        let archived = previewStock(for: frame, stock: index)
-        let stock = archived?.stock ?? installed
-        let digest = archived?.digest ?? stockDigests[safe: index] ?? installed.digest
-        var settings = settings(for: frame, stock: index)
-        if !keepsRemovals {
-            let manual = settings.manual
-            if let without = try? ManualRenderSettings(adjustments: manual.adjustments.withoutRemovals, referenceStops: manual.referenceStops,
-                                                       version: manual.version) {
-                settings.manual = without
-            }
+        let installedDigest = stockDigests[safe: index] ?? installed.digest
+        var effectiveManual = manualEdits[frame.url]
+        if !keepsRemovals, var manual = effectiveManual {
+            manual.adjustments = manual.adjustments.withoutRemovals
+            effectiveManual = manual.isEmpty ? nil : manual
         }
+        let (stock, digest) = archivedBaselineStock(for: effectiveManual, installed: installed, digest: installedDigest)
+        let settings = settings(for: frame, stock: stock, digest: digest, manual: effectiveManual,
+                                recordedRender: effectiveManual == nil ? nil : manualRecipes[frame.url]?.render)
         let key = "\(frame.url.lastPathComponent)|\(url.lastPathComponent)|\(index)|\(digest)|\(settings.hashValue)|\(output.space.rawValue)"
         return MergeLook(stock: stock, settings: settings, space: output.space, key: key)
     }

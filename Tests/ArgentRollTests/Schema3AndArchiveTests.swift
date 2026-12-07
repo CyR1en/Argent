@@ -927,17 +927,43 @@ extension Schema3AndArchiveTests {
             let digests = Set(films.rendererKeys.map { $0[1] })
             #expect(digests.contains(installed.digest) && digests.contains(archived.digest))
 
-            // Many distinct archived revisions stay bounded by the archived LRU cache while keeping installed stocks.
-            for step in 0..<12 {
-                let rev = Stock(
+            // Verify distinct insertion, LRU touch survival (not FIFO), and bounded archived cache size.
+            let archivedCapacity = 8
+            let revisions = (0..<12).map { step in
+                Stock(
                     id: installed.id, displayName: "Archived \(step)", status: "fixture",
                     boxSpeed: Float(100 + step * 50), densityRange: 2.5,
                     negative: .identity(size: 2), print: .identity(size: 2))
+            }
+            var seenDigests = digests
+            let touchSettings = DevelopSettings(ratedAt: 200)
+            for (step, rev) in revisions.enumerated() {
+                let isDistinct = seenDigests.insert(rev.digest).inserted
+                try #require(isDistinct)
+
+                // The original archived revision plus seven new ones fill the archived cache.
+                let testsEviction = step == archivedCapacity - 1
+                if testsEviction {
+                    let beforeTouch = Set(films.rendererKeys.map { $0[1] })
+                    try #require(beforeTouch.contains(archived.digest))
+                    try #require(beforeTouch.contains(revisions[0].digest))
+                    // Use distinct probe settings so printLimitsMade misses and renderer(for:settings:) touches the LRU.
+                    _ = await films.printLimits(stock: 0, stockOverride: (archived, archived.digest),
+                                                settings: touchSettings, space: .displayP3)
+                }
+
                 _ = await films.printLimits(stock: 0, stockOverride: (rev, rev.digest), settings: settings, space: .displayP3)
+                let cachedDigests = Set(films.rendererKeys.map { $0[1] })
+                try #require(cachedDigests.contains(rev.digest))
+                if testsEviction {
+                    // FIFO would evict `archived.digest` despite the touch; LRU keeps it and evicts `revisions[0].digest`.
+                    #expect(cachedDigests.contains(archived.digest))
+                    #expect(!cachedDigests.contains(revisions[0].digest))
+                }
             }
             let afterDigests = Set(films.rendererKeys.map { $0[1] })
             #expect(afterDigests.contains(installed.digest))
-            #expect(afterDigests.count <= 9)
+            #expect(afterDigests.count <= archivedCapacity + 1)
         }
 
         @Test func developerTrimClearsCachedRenderers() throws {
