@@ -101,6 +101,7 @@ public struct ManualToneTables: Sendable, Equatable {
         let regularized: [Float]
 
         init(referenceStops: Float, stock: Stock, settings: DevelopSettings) {
+            let stock = (try? stock.resolved(processID: settings.processID, printMediumID: settings.printMediumID)) ?? stock
             let count = ManualToneTables.sampleCount
             let encoding = stock.negative.encoding
             let rated = settings.exposureStops(boxSpeed: stock.boxSpeed)
@@ -115,8 +116,13 @@ public struct ManualToneTables: Sendable, Equatable {
             self.xs = xs
 
             let transfer = xs.map { x in
-                let encoded = min(max((x - shift + encoding.stopsBelowMidGray) / encoding.range, 0), 1)
-                let negative = stock.negative.sample(encoded: SIMD3(repeating: encoded))
+                let negative: SIMD3<Float>
+                if stock.negativeCoordinateSpace == .layerLog {
+                    negative = stock.sampleNegative(scene: SIMD3(repeating: 0.18 * exp2(x - referenceStops)), settings: settings)
+                } else {
+                    let encoded = min(max((x - shift + encoding.stopsBelowMidGray) / encoding.range, 0), 1)
+                    negative = stock.negative.sample(encoded: SIMD3(repeating: encoded))
+                }
                 let density = stock.paperAmounts(negative + offset, grade: settings.paperGrade)
                     .clamped(lowerBound: .zero, upperBound: SIMD3(repeating: 1))
                 return ManualToneTables.lightness(ManualRenderSettings.luminance(stock.print.sample(encoded: density)))

@@ -321,42 +321,89 @@ import Testing
     }
 }
 
-/// A stock baked by `argent-bake`, found through `ARGENT_BAKED_STOCK`. Baking the synthetic
-/// stock locally and pointing here (bake/README.md) keeps the Python and Swift halves honest
-/// about the format, the LUT domains, and the mid-gray calibration.
+/// The baked-stock contract between `argent-bake` and the Swift loader and renderer: the format, the LUT domains, and the
+/// mid-gray calibration, which depends on the print medium. A reflection paper prints scene mid-gray at 0.18; a projection
+/// print film is timed to its Laboratory Aim Density, `kodak-vision-2383`'s LAD `(0.112, 0.115, 0.120)`, and is never held
+/// to 0.18. Synthetic fixtures run every time; a stock baked locally and named by `ARGENT_BAKED_STOCK` (bake/README.md)
+/// runs the same checks against the bake itself.
 @Suite struct BakedStockContractTests {
     private static let path = ProcessInfo.processInfo.environment["ARGENT_BAKED_STOCK"]
 
-    @Test(.enabled(if: BakedStockContractTests.path != nil))
-    func loadsAndPrintsMidGrayAsNeutralMidGray() throws {
-        let stock = try Stock.load(from: URL(fileURLWithPath: try #require(Self.path)))
-        #expect(stock.negative.size >= 9 && stock.print.size >= 9)
+    /// Where scene mid-gray prints, per medium.
+    static let reflectionMidGray = SIMD3<Float>(repeating: 0.18)
+    static let vision2383LAD = SIMD3<Float>(0.112, 0.115, 0.120)
+    static let anchorTolerance: Float = 0.01
 
-        let encoding = stock.negative.encoding
-        let midGray = SIMD3<Float>(repeating: encoding.encode(encoding.midGray))
-        let densities = stock.negative.sample(encoded: midGray)
-        #expect(densities.min() > 0 && densities.max() <= 1)
+    /// A `.cube` holds six decimals of the bake's float64 and the `.lut3d` its float32: rounding to six decimals (0.5e-6)
+    /// plus two float32 half-ULPs. Staged Portra 400 measures 5.364418e-7.
+    static let cubeTolerance: Float = 5.5e-7
+    static let stagedPortra400CubeDifference: Float = 5.364418e-7
 
-        // The bake calibrates the daylight reference: scene mid-gray at box speed, no lab
-        // balance, prints as a neutral 18 percent gray.
-        let printed = stock.print.sample(encoded: densities)
-        for channel in [printed.x, printed.y, printed.z] {
-            #expect(abs(channel - 0.18) < 0.01, "mid-gray printed as \(printed)")
+    static func midGrayAnchor(for stock: Stock) -> SIMD3<Float>? {
+        switch stock.printMedium {
+        case .reflection: return reflectionMidGray
+        // The only projection print film Argent models.
+        case .projection: return stock.modelledPrint?.contains("2383") == true ? vision2383LAD : nil
+        case .silver: return nil
         }
-
-        // Denser negatives print lighter, so paper black is at density zero and white at one.
-        let black = stock.print.sample(encoded: SIMD3<Float>(repeating: 0))
-        let white = stock.print.sample(encoded: SIMD3<Float>(repeating: 1))
-        #expect(black.max() < 0.05)
-        #expect(white.min() > 0.8)
     }
 
-    @Test(.enabled(if: BakedStockContractTests.path != nil))
-    func rendersMidGrayOnTheGPU() throws {
-        let gpu = try GPU()
-        let stock = try Stock.load(from: URL(fileURLWithPath: try #require(Self.path)))
-        let renderer = try FilmRenderer(gpu: gpu, stock: stock)
+    /// Scene mid-gray at box speed with no lab balance prints at the medium's anchor, and denser negatives print lighter.
+    static func checkMidGrayContract(_ stock: Stock, sourceLocation: SourceLocation = #_sourceLocation) {
+        guard let anchor = midGrayAnchor(for: stock) else {
+            Issue.record("no mid-gray anchor for \(stock.id) on \(stock.printMedium)", sourceLocation: sourceLocation)
+            return
+        }
+        let encoding = stock.negative.encoding
+        let densities = stock.negative.sample(encoded: SIMD3<Float>(repeating: encoding.encode(encoding.midGray)))
+        #expect(densities.min() > 0 && densities.max() <= 1, sourceLocation: sourceLocation)
+        let printed = stock.print.sample(encoded: densities)
+        for channel in 0..<3 {
+            #expect(abs(printed[channel] - anchor[channel]) < anchorTolerance,
+                    "\(stock.id) mid-gray printed as \(printed), anchor \(anchor)", sourceLocation: sourceLocation)
+        }
+        let black = stock.print.sample(encoded: SIMD3<Float>(repeating: 0))
+        let white = stock.print.sample(encoded: SIMD3<Float>(repeating: 1))
+        #expect(black.max() < 0.05, sourceLocation: sourceLocation)
+        #expect(white.min() > 2 * anchor.max(), sourceLocation: sourceLocation)
+    }
 
+    /// The largest difference between a `.cube` and its `.lut3d`, and the largest by which any value exceeds its own bound,
+    /// six-decimal rounding plus two half-ULPs of the binary value (one ULP).
+    static func cubeDifference(_ cube: LUT3D, _ binary: LUT3D) -> (max: Float, excess: Float) {
+        var largest: Float = 0, excess = -Float.infinity
+        for (c, b) in zip(cube.values, binary.values) {
+            let difference = abs(c - b)
+            largest = max(largest, difference)
+            excess = max(excess, difference - (0.5e-6 + b.ulp))
+        }
+        return (largest, excess)
+    }
+
+    /// A size-9 stock whose negative is the identity on a log encoding with mid-gray on the middle node, and whose print
+    /// sends that node to `anchor`, so the contract is checked exactly, off the GPU and on it.
+    static func anchoredStock(id: String, anchor: SIMD3<Float>, modelledPrint: String?) throws -> Stock {
+        let size = 9
+        let encoding = LogEncoding(stopsBelowMidGray: 8, stopsAboveMidGray: 8, midGray: 0.18)
+        var values: [Float] = []
+        for b in 0..<size {
+            for g in 0..<size {
+                for r in 0..<size {
+                    let d = SIMD3<Float>(Float(r), Float(g), Float(b)) / Float(size - 1)
+                    let out = anchor * SIMD3<Float>(pow(d.x / 0.5, 2.5), pow(d.y / 0.5, 2.5), pow(d.z / 0.5, 2.5))
+                    values += [out.x, out.y, out.z]
+                }
+            }
+        }
+        return Stock(id: id, displayName: id, modelledFilm: "Synthetic", status: "synthetic", boxSpeed: 400, densityRange: 2,
+                     exposurePerUnit: SIMD3(0.9, 0.83, 0.82), negative: LUT3D.identity(size: size, encoding: encoding),
+                     print: try LUT3D(size: size, values: values), modelledPrint: modelledPrint)
+    }
+
+    /// Renders a 2 by 2 frame of scene mid-gray through `stock` at default settings.
+    static func renderedMidGray(_ stock: Stock) throws -> SIMD3<Float> {
+        let gpu = try GPU()
+        let renderer = try FilmRenderer(gpu: gpu, stock: stock)
         let texture = try gpu.makeTexture(width: 2, height: 2)
         var halves = [Float16](repeating: 1, count: 2 * 2 * 4)
         for i in 0..<4 {
@@ -370,14 +417,161 @@ import Testing
         }
         let frame = LinearFrame(image: PooledTexture(unpooled: texture), decoderVersion: "test", scale: 1)
         let rendered = try renderer.render(frame, settings: DevelopSettings())
-
         var out = [Float16](repeating: 0, count: 2 * 2 * 4)
         out.withUnsafeMutableBytes { buffer in
             rendered.image.texture.getBytes(buffer.baseAddress!, bytesPerRow: 2 * 8,
                                             from: MTLRegionMake2D(0, 0, 2, 2), mipmapLevel: 0)
         }
+        return SIMD3<Float>(Float(out[0]), Float(out[1]), Float(out[2]))
+    }
+
+    @Test func reflectionStockPrintsMidGrayAtEighteenPercent() throws {
+        let stock = try Self.anchoredStock(id: "reflection", anchor: Self.reflectionMidGray, modelledPrint: nil)
+        #expect(stock.printMedium == .reflection)
+        Self.checkMidGrayContract(stock)
+        let rendered = try Self.renderedMidGray(stock)
+        for channel in 0..<3 { #expect(abs(rendered[channel] - 0.18) < 0.015, "channel \(channel) = \(rendered)") }
+    }
+
+    @Test func projectionStockPrintsMidGrayAtItsLaboratoryAimDensityNotEighteenPercent() throws {
+        let stock = try Self.anchoredStock(id: "projection", anchor: Self.vision2383LAD,
+                                           modelledPrint: "Kodak VISION Color Print Film 2383")
+        #expect(stock.printMedium == .projection)
+        #expect(Self.midGrayAnchor(for: stock) == Self.vision2383LAD)
+        Self.checkMidGrayContract(stock)
+        let rendered = try Self.renderedMidGray(stock)
         for channel in 0..<3 {
-            #expect(abs(Float(out[channel]) - 0.18) < 0.015, "channel \(channel) = \(out[channel])")
+            #expect(abs(rendered[channel] - Self.vision2383LAD[channel]) < 0.015, "channel \(channel) = \(rendered)")
+            // The reflection anchor would fail a correctly timed projection print.
+            #expect(abs(rendered[channel] - 0.18) > 0.05)
+        }
+    }
+
+    @Test func binaryLUTRoundTripsFloat32Exactly() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("argent-contract-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        // Values with no short decimal form, a non-unit v2 domain, and subnormal and negative-zero edge values.
+        let size = 7
+        var values = (0..<(size * size * size * 3)).map { Float(sin(Double($0) * 0.7314) * 0.49 + 0.5) }
+        values[0] = Float.leastNonzeroMagnitude
+        values[1] = -0.0
+        values[2] = Float(1.0).nextDown
+        let domained = try LUT3D.parseBinary(
+            Self.binaryV2(size: size, values: values, min: SIMD3(-12, -12, -11.5), max: SIMD3(11, 10.75, 11)))
+        #expect(domained.domainMin == SIMD3(-12, -12, -11.5) && domained.domainMax == SIMD3(11, 10.75, 11))
+        let stock = Stock(id: "binary", displayName: "Binary", status: "synthetic", boxSpeed: 400, densityRange: 2.5,
+                          exposurePerUnit: SIMD3(0.8, 0.8, 0.8), negative: domained, print: try LUT3D(size: size, values: values))
+        try stock.write(to: directory)
+        let loaded = try Stock.load(from: directory)
+        for (lut, original) in [(loaded.negative, domained), (loaded.print, stock.print)] {
+            #expect(lut.values.map(\.bitPattern) == original.values.map(\.bitPattern))
+            #expect(lut.domainMin == original.domainMin && lut.domainMax == original.domainMax)
+            #expect(lut.binaryData() == original.binaryData())
+        }
+    }
+
+    @Test func cubeMatchesTheBinaryWithinSixDecimalsAndTwoHalfULPs() throws {
+        #expect(Self.stagedPortra400CubeDifference <= Self.cubeTolerance)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("argent-contract-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        // As the bake writes them: a float64 table, "%.6f" in the `.cube` and float32 in the `.lut3d`.
+        let size = 17
+        let doubles = (0..<(size * size * size * 3)).map { index -> Double in
+            let x = Double(index) / Double(size * size * size * 3)
+            return 0.002 + 0.49 * (0.5 + 0.5 * sin(x * 97.31 + cos(x * 13.7)))
+        }
+        var cube = "TITLE \"contract\"\nLUT_3D_SIZE \(size)\n"
+        for i in stride(from: 0, to: doubles.count, by: 3) {
+            cube += String(format: "%.6f %.6f %.6f\n", doubles[i], doubles[i + 1], doubles[i + 2])
+        }
+        let binary = try LUT3D(size: size, values: doubles.map { Float($0) })
+        try cube.write(to: directory.appendingPathComponent("negative.cube"), atomically: true, encoding: .utf8)
+        try cube.write(to: directory.appendingPathComponent("print.cube"), atomically: true, encoding: .utf8)
+        try binary.binaryData().write(to: directory.appendingPathComponent("negative.lut3d"))
+        try binary.binaryData().write(to: directory.appendingPathComponent("print.lut3d"))
+        let manifest: [String: Any] = [
+            "schema": 2, "id": "contract", "displayName": "Contract", "status": "synthetic", "boxSpeed": 400,
+            "densityRange": 2.5,
+            "negative": ["file": "negative.cube", "binary": "negative.lut3d", "size": size,
+                         "logEncoding": ["stopsBelowMidGray": 8, "stopsAboveMidGray": 5, "midGray": 0.18]],
+            "print": ["file": "print.cube", "binary": "print.lut3d", "size": size, "exposurePerUnit": [0.8, 0.8, 0.8]],
+        ]
+        try JSONSerialization.data(withJSONObject: manifest).write(to: directory.appendingPathComponent(Stock.manifestName))
+        let fromBinary = try Stock.load(from: directory)
+        #expect(fromBinary.negative.values.map(\.bitPattern) == binary.values.map(\.bitPattern))
+        for name in ["negative.lut3d", "print.lut3d"] {
+            try FileManager.default.removeItem(at: directory.appendingPathComponent(name))
+        }
+        let fromCube = try Stock.load(from: directory)
+        for (cubeLUT, binaryLUT) in [(fromCube.negative, fromBinary.negative), (fromCube.print, fromBinary.print)] {
+            let difference = Self.cubeDifference(cubeLUT, binaryLUT)
+            #expect(difference.excess <= 0, "a value exceeds six-decimal rounding plus two half-ULPs by \(difference.excess)")
+            #expect(difference.max <= Self.cubeTolerance, "max .cube vs .lut3d difference \(difference.max)")
+            #expect(difference.max > 0, "the fixture should exercise the rounding")
+        }
+    }
+
+    @Test func halfFloatUploadHoldsEachValueAsItsNearestHalf() throws {
+        let gpu = try GPU()
+        let size = 5
+        let values = (0..<(size * size * size * 3)).map { Float($0 % 97) / 96 * 1.37 }
+        let lut = try LUT3D(size: size, values: values)
+        let texture = try lut.makeTexture(device: gpu.device)
+        var halves = [Float16](repeating: 0, count: size * size * size * 4)
+        halves.withUnsafeMutableBytes { buffer in
+            texture.getBytes(buffer.baseAddress!, bytesPerRow: size * 8, bytesPerImage: size * size * 8,
+                             from: MTLRegionMake3D(0, 0, 0, size, size, size), mipmapLevel: 0, slice: 0)
+        }
+        for node in 0..<(size * size * size) {
+            for channel in 0..<3 {
+                #expect(halves[node * 4 + channel] == Float16(values[node * 3 + channel]), "node \(node) channel \(channel)")
+            }
+        }
+    }
+
+    /// An `ARGLUT3D` v2 file: header, values, then the six-float domain trailer.
+    static func binaryV2(size: Int, values: [Float], min: SIMD3<Float>, max: SIMD3<Float>) -> Data {
+        var data = LUT3D.binaryMagic
+        withUnsafeBytes(of: UInt32(2).littleEndian) { data.append(contentsOf: $0) }
+        withUnsafeBytes(of: UInt32(size).littleEndian) { data.append(contentsOf: $0) }
+        for value in values + [min.x, min.y, min.z, max.x, max.y, max.z] {
+            withUnsafeBytes(of: value.bitPattern.littleEndian) { data.append(contentsOf: $0) }
+        }
+        return data
+    }
+
+    @Test(.enabled(if: BakedStockContractTests.path != nil))
+    func loadsAndPrintsMidGrayAtItsMediumsAnchor() throws {
+        let stock = try Stock.load(from: URL(fileURLWithPath: try #require(Self.path)))
+        #expect(stock.negative.size >= 9 && stock.print.size >= 9)
+        Self.checkMidGrayContract(stock)
+    }
+
+    @Test(.enabled(if: BakedStockContractTests.path != nil))
+    func bakedCubesMatchTheirBinaries() throws {
+        let folder = URL(fileURLWithPath: try #require(Self.path))
+        let binary = try Stock.load(from: folder)
+        let copy = FileManager.default.temporaryDirectory.appendingPathComponent("argent-contract-\(UUID().uuidString)")
+        try FileManager.default.copyItem(at: folder, to: copy)
+        defer { try? FileManager.default.removeItem(at: copy) }
+        let cubes = ["negative.cube", "print.cube"].filter { FileManager.default.fileExists(atPath: copy.appendingPathComponent($0).path) }
+        try #require(cubes.count == 2, "the baked stock keeps no .cube files to compare")
+        for name in ["negative.lut3d", "print.lut3d"] { try? FileManager.default.removeItem(at: copy.appendingPathComponent(name)) }
+        let cube = try Stock.load(from: copy)
+        for (cubeLUT, binaryLUT) in [(cube.negative, binary.negative), (cube.print, binary.print)] {
+            let difference = Self.cubeDifference(cubeLUT, binaryLUT)
+            #expect(difference.max <= Self.cubeTolerance, "max .cube vs .lut3d difference \(difference.max)")
+        }
+    }
+
+    @Test(.enabled(if: BakedStockContractTests.path != nil))
+    func rendersMidGrayOnTheGPU() throws {
+        let stock = try Stock.load(from: URL(fileURLWithPath: try #require(Self.path)))
+        let anchor = try #require(Self.midGrayAnchor(for: stock))
+        let rendered = try Self.renderedMidGray(stock)
+        for channel in 0..<3 {
+            #expect(abs(rendered[channel] - anchor[channel]) < 0.015, "channel \(channel) = \(rendered), anchor \(anchor)")
         }
     }
 }

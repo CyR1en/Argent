@@ -1,5 +1,6 @@
 import ArgentCore
 import Foundation
+import simd
 
 /// A roll's two controls besides the stock, in the spec's positions, and what they mean to the
 /// render graph for a given stock.
@@ -85,13 +86,67 @@ public struct RollControls: Sendable, Equatable, Hashable, Codable {
     public var labBalance: LabBalance
     public var monochromeFilter: MonochromeFilter?
     public var paperGrade: PaperGrade?
+    /// The roll's schema 3 film look, one choice for the whole roll ("one roll, one look"): a process variant of the
+    /// stock (`Stock.processVariants`), `nil` for its own development.
+    public var processID: String? = nil
+    /// A print medium variant (`Stock.printVariants`), `nil` for the stock's own print.
+    public var printMediumID: String? = nil
+    /// The film gate the roll is printed from, which sets the film-plane scale of structural grain, layer-space
+    /// halation and emulsion optics.
+    public var filmFormat: FilmFormat = .mm35
+    /// A capture-light transform from the stock's `captureResponse`, `nil` for the stock's native light.
+    public var captureIlluminantID: String? = nil
+    /// Datasheet emulsion optics, where the stock has them (`Stock.optics`).
+    public var spatialOptics: Bool = false
 
     public init(ratedAt: RatedAt = .boxSpeed, labBalance: LabBalance = .auto,
-                monochromeFilter: MonochromeFilter? = nil, paperGrade: PaperGrade? = nil) {
+                monochromeFilter: MonochromeFilter? = nil, paperGrade: PaperGrade? = nil,
+                processID: String? = nil, printMediumID: String? = nil, filmFormat: FilmFormat = .mm35,
+                captureIlluminantID: String? = nil, spatialOptics: Bool = false) {
         self.ratedAt = ratedAt
         self.labBalance = labBalance
         self.monochromeFilter = monochromeFilter
         self.paperGrade = paperGrade
+        self.processID = processID
+        self.printMediumID = printMediumID
+        self.filmFormat = filmFormat
+        self.captureIlluminantID = captureIlluminantID
+        self.spatialOptics = spatialOptics
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case ratedAt, labBalance, monochromeFilter, paperGrade
+        case processID, printMediumID, filmFormat, captureIlluminantID, spatialOptics
+    }
+
+    /// Controls written before the film look existed read as the stock's own process and print, on 35 mm, at its native
+    /// light, without optics.
+    public init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        ratedAt = try values.decode(RatedAt.self, forKey: .ratedAt)
+        labBalance = try values.decode(LabBalance.self, forKey: .labBalance)
+        monochromeFilter = try values.decodeIfPresent(MonochromeFilter.self, forKey: .monochromeFilter)
+        paperGrade = try values.decodeIfPresent(PaperGrade.self, forKey: .paperGrade)
+        processID = try values.decodeIfPresent(String.self, forKey: .processID)
+        printMediumID = try values.decodeIfPresent(String.self, forKey: .printMediumID)
+        filmFormat = try values.decodeIfPresent(FilmFormat.self, forKey: .filmFormat) ?? .mm35
+        captureIlluminantID = try values.decodeIfPresent(String.self, forKey: .captureIlluminantID)
+        spatialOptics = try values.decodeIfPresent(Bool.self, forKey: .spatialOptics) ?? false
+    }
+
+    /// Each film look choice only where it is not the default, so controls without one keep the bytes they had before it
+    /// existed: in a recipe, a saved roll look and the agent's look revision.
+    public func encode(to encoder: any Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(ratedAt, forKey: .ratedAt)
+        try values.encode(labBalance, forKey: .labBalance)
+        try values.encodeIfPresent(monochromeFilter, forKey: .monochromeFilter)
+        try values.encodeIfPresent(paperGrade, forKey: .paperGrade)
+        try values.encodeIfPresent(processID, forKey: .processID)
+        try values.encodeIfPresent(printMediumID, forKey: .printMediumID)
+        if filmFormat != .mm35 { try values.encode(filmFormat, forKey: .filmFormat) }
+        try values.encodeIfPresent(captureIlluminantID, forKey: .captureIlluminantID)
+        if spatialOptics { try values.encode(spatialOptics, forKey: .spatialOptics) }
     }
 
     /// The render settings for `stock`, for a frame whose light auto development measured as
@@ -130,16 +185,16 @@ public struct RollControls: Sendable, Equatable, Hashable, Codable {
         settings(for: stock, aim: aim, stockDigest: digest)
     }
 
+    /// Every resolver reads the stock through the roll's film look: the choices `stock` offers (`filmLook(for:)`), with
+    /// the gray compensation and filtration measured on the process and print they resolve to (`resolvedStock(_:)`), at
+    /// the capture light they name. A schema 1 or 2 stock offers none, so it resolves exactly as it always did.
     func settings(for stock: Stock, aim: PrintAim, stockDigest: String? = nil) -> DevelopSettings {
+        let look = filmLook(for: stock)
+        let film = look.resolvedStock(stock)
+        let light = look.captureIlluminantID
         let ratedISO = stock.boxSpeed * exp2(-Float(ratedAt.stops))
-        if stock.monochrome != nil {
-            let stops = SIMD3<Float>(repeating: Float(ratedAt.stops) + aim.level)
-            return DevelopSettings(ratedAt: ratedAt == .boxSpeed ? nil : ratedISO,
-                                   labBalance: Self.grayCompensation(stock, exposureStops: stops),
-                                   tone: aim.tone, monochromeFilter: monochromeFilter ?? .none,
-                                   paperGrade: paperGrade ?? .normal)
-        }
-        let stockReference = AutoBalance.stockReferenceCast(for: stock)
+        if stock.monochrome != nil { return look.monochromeSettings(film: film, ratedISO: ratedISO, aim: aim) }
+        let stockReference = Self.referenceCast(for: film, captureIlluminantID: light)
         let rawFiltration: SIMD3<Float>
         if labBalance.base == .auto || labBalance == .warm || labBalance == .cool {
             rawFiltration = NeutralAuto.isNeutral(stock)
@@ -150,26 +205,22 @@ public struct RollControls: Sendable, Equatable, Hashable, Codable {
         }
         let filtration: SIMD3<Float>
         if labBalance.base == .auto || labBalance == .warm || labBalance == .cool, !NeutralAuto.isNeutral(stock) {
-            filtration = Self.stockSafeFiltration(stock: stock, baseLevel: Float(ratedAt.stops) + aim.level,
+            filtration = Self.stockSafeFiltration(stock: film, baseLevel: Float(ratedAt.stops) + aim.level,
                                                   rawFiltration: rawFiltration, stockReference: stockReference,
-                                                  sceneCast: aim.cast)
+                                                  sceneCast: aim.cast, captureIlluminantID: light)
         } else {
             filtration = AutoBalance.luminanceNormalized(rawFiltration)
         }
-        return resolveDevelopSettings(stock: stock, ratedISO: ratedISO, aim: aim,
-                                      filtration: filtration, stockDigest: stockDigest)
+        return look.resolveDevelopSettings(stock: film, ratedISO: ratedISO, aim: aim, filtration: filtration,
+                                           stockDigest: stockDigest, installed: stock)
     }
 
     func legacy2026_12_05_1Settings(for stock: Stock, aim: PrintAim, stockDigest: String? = nil) -> DevelopSettings {
+        let look = filmLook(for: stock)
+        let film = look.resolvedStock(stock)
         let ratedISO = stock.boxSpeed * exp2(-Float(ratedAt.stops))
-        if stock.monochrome != nil {
-            let stops = SIMD3<Float>(repeating: Float(ratedAt.stops) + aim.level)
-            return DevelopSettings(ratedAt: ratedAt == .boxSpeed ? nil : ratedISO,
-                                   labBalance: Self.grayCompensation(stock, exposureStops: stops),
-                                   tone: aim.tone, monochromeFilter: monochromeFilter ?? .none,
-                                   paperGrade: paperGrade ?? .normal)
-        }
-        let stockReference = AutoBalance.stockReferenceCast(for: stock)
+        if stock.monochrome != nil { return look.monochromeSettings(film: film, ratedISO: ratedISO, aim: aim) }
+        let stockReference = Self.referenceCast(for: film, captureIlluminantID: look.captureIlluminantID)
         let rawFiltration: SIMD3<Float>
         if labBalance.base == .auto || labBalance == .warm || labBalance == .cool {
             rawFiltration = NeutralAuto.isNeutral(stock)
@@ -179,20 +230,16 @@ public struct RollControls: Sendable, Equatable, Hashable, Codable {
             rawFiltration = stockReference
         }
         let filtration = AutoBalance.luminanceNormalized(rawFiltration)
-        return resolveDevelopSettings(stock: stock, ratedISO: ratedISO, aim: aim,
-                                      filtration: filtration, stockDigest: stockDigest)
+        return look.resolveDevelopSettings(stock: film, ratedISO: ratedISO, aim: aim, filtration: filtration,
+                                           stockDigest: stockDigest, installed: stock)
     }
 
     func legacySettings(for stock: Stock, aim: PrintAim, stockDigest: String? = nil,
                         neutralCorrection: (SIMD3<Float>) -> SIMD3<Float>) -> DevelopSettings {
+        let look = filmLook(for: stock)
+        let film = look.resolvedStock(stock)
         let ratedISO = stock.boxSpeed * exp2(-Float(ratedAt.stops))
-        if stock.monochrome != nil {
-            let stops = SIMD3<Float>(repeating: Float(ratedAt.stops) + aim.level)
-            return DevelopSettings(ratedAt: ratedAt == .boxSpeed ? nil : ratedISO,
-                                   labBalance: Self.grayCompensation(stock, exposureStops: stops),
-                                   tone: aim.tone, monochromeFilter: monochromeFilter ?? .none,
-                                   paperGrade: paperGrade ?? .normal)
-        }
+        if stock.monochrome != nil { return look.monochromeSettings(film: film, ratedISO: ratedISO, aim: aim) }
         let filtration: SIMD3<Float>
         if labBalance.base == .auto {
             filtration = NeutralAuto.isNeutral(stock)
@@ -201,30 +248,46 @@ public struct RollControls: Sendable, Equatable, Hashable, Codable {
         } else {
             filtration = .zero
         }
-        return resolveDevelopSettings(stock: stock, ratedISO: ratedISO, aim: aim,
-                                      filtration: filtration, stockDigest: stockDigest)
+        return look.resolveDevelopSettings(stock: film, ratedISO: ratedISO, aim: aim, filtration: filtration,
+                                           stockDigest: stockDigest, installed: stock)
     }
 
-    private func resolveDevelopSettings(stock: Stock, ratedISO: Float, aim: PrintAim,
-                                        filtration: SIMD3<Float>, stockDigest: String?) -> DevelopSettings {
+    /// A monochrome stock's settings: a neutral gray compensated through `film`, and the film look.
+    private func monochromeSettings(film: Stock, ratedISO: Float, aim: PrintAim) -> DevelopSettings {
+        let stops = SIMD3<Float>(repeating: Float(ratedAt.stops) + aim.level)
+        var settings = DevelopSettings(ratedAt: ratedAt == .boxSpeed ? nil : ratedISO,
+                                       labBalance: Self.grayCompensation(film, exposureStops: stops,
+                                                                         captureIlluminantID: captureIlluminantID),
+                                       tone: aim.tone, monochromeFilter: monochromeFilter ?? .none,
+                                       paperGrade: paperGrade ?? .normal)
+        applyFilmLook(to: &settings)
+        return settings
+    }
+
+    /// `stock` is the film the look resolves to and `installed` the stock as installed, whose own digest (`stockDigest`,
+    /// hashed only when a scene-color residual or a common print asks for it) those record.
+    private func resolveDevelopSettings(stock: Stock, ratedISO: Float, aim: PrintAim, filtration: SIMD3<Float>,
+                                        stockDigest: String?, installed: Stock) -> DevelopSettings {
         let exposure = SIMD3<Float>(repeating: Float(ratedAt.stops) + aim.level) + filtration
-        let balance = labBalance.printBalance + Self.grayCompensation(stock, exposureStops: exposure)
+        let balance = labBalance.printBalance
+            + Self.grayCompensation(stock, exposureStops: exposure, captureIlluminantID: captureIlluminantID)
         let residual = aim.sceneColor.flatMap { residual in
             labBalance == .autoSceneColor && ratedAt == residual.ratedAt
-                && residual.stockDigest == (stockDigest ?? stock.digest) ? residual : nil
+                && residual.stockDigest == (stockDigest ?? installed.digest) ? residual : nil
         }
         var settings = DevelopSettings(ratedAt: ratedAt == .boxSpeed ? nil : ratedISO,
                                        labBalance: residual.map { balance + $0.paperStops } ?? balance,
                                        tone: aim.tone)
         settings.localPrintCast = residual?.localPrintCast
         if let common = aim.commonPrint, labBalance.usesCommonPrint, ratedAt == common.rating,
-           common.stockDigest == (stockDigest ?? stock.digest) {
+           common.stockDigest == (stockDigest ?? installed.digest) {
             settings.commonPrintDetail = CommonPrintDetail(labBalance: settings.labBalance, tone: settings.tone)
             if labBalance == .autoMaterialPrint { settings.materialPrint = common.material }
             settings.labBalance = common.labBalance
             settings.tone = common.tone
             settings.sceneInputStops = common.inputStops == 0 ? nil : common.inputStops
         }
+        applyFilmLook(to: &settings)
         return settings
     }
 
@@ -237,21 +300,72 @@ public struct RollControls: Sendable, Equatable, Hashable, Codable {
     /// were each exposed `exposureStops` off a metered mid-gray back to a neutral mid-gray's dye
     /// amounts at box speed.
     public static func grayCompensation(_ stock: Stock, exposureStops: SIMD3<Float>) -> SIMD3<Float> {
-        guard exposureStops != .zero else { return .zero }
-        let encoding = stock.negative.encoding
-        let atBox = stock.negative.sample(encoded: SIMD3(repeating: encoding.encode(encoding.midGray)))
-        let channels = GamutCompression.compress(encoding.midGray * SIMD3(exp2(exposureStops.x), exp2(exposureStops.y), exp2(exposureStops.z)))
-        let shifted = stock.negative.sample(encoded: SIMD3(encoding.encode(channels.x), encoding.encode(channels.y),
-                                                           encoding.encode(channels.z)))
+        grayCompensation(stock, exposureStops: exposureStops, captureIlluminantID: nil)
+    }
+
+    /// `grayCompensation(_:exposureStops:)` at the capture light `captureIlluminantID` names (`nil` for the stock's
+    /// native light).
+    ///
+    /// A schema 1 or 2 (`sceneLog`) stock reads the gray through its legacy `[0, 1]` encoding, from the daylight
+    /// reference mid-gray, as it always did. A schema 3 `layerLog` stock reads it as the Negative pass does: the gray
+    /// through the stock's exposure transform and soft floor, addressed once at raw `log2(max(E, f0) / g)` on the LUT's
+    /// own domain, never through the legacy encoding; and its reference is the layer-neutral gray, `E = (g, g, g)`, at
+    /// box speed. A native-reference tungsten stock's 3200 K gray already exposes its layers there, so the D55-only offset
+    /// a `sceneLog` tungsten stock needs (`AutoBalance.stockReferenceCast`) is not added again (`referenceCast`).
+    public static func grayCompensation(_ stock: Stock, exposureStops: SIMD3<Float>,
+                                        captureIlluminantID: String?) -> SIMD3<Float> {
+        let atBox: SIMD3<Float>
+        if let layer = LayerExposure(stock: stock, captureIlluminantID: captureIlluminantID) {
+            atBox = stock.negative.sample(encoded: layer.address(SIMD3(repeating: LayerExposure.midGray), lut: stock.negative))
+        } else {
+            guard exposureStops != .zero else { return .zero }
+            let encoding = stock.negative.encoding
+            atBox = stock.negative.sample(encoded: SIMD3(repeating: encoding.encode(encoding.midGray)))
+        }
+        let shifted = negativeDye(stock, exposureStops: exposureStops, captureIlluminantID: captureIlluminantID)
         // The Print LUT reads dye amounts plus an offset of stops * log10(2) / (perUnit * range)
         // (DevelopSettings.printOffset); more dye means a lighter print, so cancelling the extra
         // dye takes the negative of it in those units.
         return -(shifted - atBox) * stock.exposurePerUnit * stock.densityRange / Float(log10(2.0))
     }
 
+    /// The dye amounts `stock`'s Negative LUT gives a gray whose channels were exposed `exposureStops` off a metered
+    /// mid-gray: through the legacy encoding on a `sceneLog` stock, through the exposure transform at
+    /// `captureIlluminantID` on a `layerLog` one.
+    static func negativeDye(_ stock: Stock, exposureStops: SIMD3<Float>, captureIlluminantID: String?) -> SIMD3<Float> {
+        if let layer = LayerExposure(stock: stock, captureIlluminantID: captureIlluminantID) {
+            let scene = GamutCompression.compress(LayerExposure.midGray * SIMD3(exp2(exposureStops.x), exp2(exposureStops.y),
+                                                                                exp2(exposureStops.z)))
+            return stock.negative.sample(encoded: layer.address(layer.exposure(scene), lut: stock.negative))
+        }
+        let encoding = stock.negative.encoding
+        let channels = GamutCompression.compress(encoding.midGray * SIMD3(exp2(exposureStops.x), exp2(exposureStops.y), exp2(exposureStops.z)))
+        return stock.negative.sample(encoded: SIMD3(encoding.encode(channels.x), encoding.encode(channels.y),
+                                                    encoding.encode(channels.z)))
+    }
+
+    /// The cast, red, green and blue stops summing to zero against the daylight-pinned decode, of the gray the stock is
+    /// timed to print neutral: Auto's filtration corrects a frame's cast around it, and Neutral prints it.
+    ///
+    /// A `sceneLog` stock's is `AutoBalance.stockReferenceCast`, from its capture Kelvin: none for daylight, the 3200 K
+    /// cast for tungsten. A `layerLog` stock's comes from its exposure transform alone, never from that Kelvin offset
+    /// too: the scene gray `g' * K^-1 (1 / h)` whose layer exposure is neutral, which at the stock's native light is its
+    /// `nativeReferenceGray` (none for daylight, the exact 3200 K camera gray for tungsten), and under a capture light
+    /// the gray that exposes the layers as the native one would, so that light keeps its cast on Neutral.
+    public static func referenceCast(for stock: Stock, captureIlluminantID: String? = nil) -> SIMD3<Float> {
+        guard let layer = LayerExposure(stock: stock, captureIlluminantID: captureIlluminantID) else {
+            return AutoBalance.stockReferenceCast(for: stock)
+        }
+        var gray = layer.cameraGray * (layer.matrix.inverse * (SIMD3<Float>(repeating: 1) / layer.targetGain))
+        if !(gray.min() > 0 && gray.x.isFinite && gray.y.isFinite && gray.z.isFinite) { gray = layer.cameraGray }
+        let stops = SIMD3(log2(gray.x), log2(gray.y), log2(gray.z))
+        let cast = stops - SIMD3(repeating: stops.sum() / 3)
+        return simd_abs(cast).max() < 1e-6 ? .zero : cast
+    }
+
     static func stockSafeFiltration(stock: Stock, baseLevel: Float,
                                     rawFiltration: SIMD3<Float>, stockReference: SIMD3<Float>,
-                                    sceneCast: SIMD3<Float>) -> SIMD3<Float> {
+                                    sceneCast: SIMD3<Float>, captureIlluminantID: String? = nil) -> SIMD3<Float> {
         let (rb, gm) = AutoBalance.axes(rawFiltration)
         let floorRB = max(stockReference.x - stockReference.z, AutoBalance.redBlueLimit)
         guard rb > floorRB else { return AutoBalance.luminanceNormalized(rawFiltration) }
@@ -261,15 +375,13 @@ public struct RollControls: Sendable, Equatable, Hashable, Codable {
         func scaled(_ scale: Float) -> SIMD3<Float> {
             AutoBalance.luminanceNormalized(AutoBalance.cast(redBlue: rb * scale, greenMagenta: locusShare * scale + duv))
         }
-        let encoding = stock.negative.encoding
         let units = DevelopSettings.printUnits(densityRange: stock.densityRange, exposurePerUnit: stock.exposurePerUnit)
         func printed(_ exposure: SIMD3<Float>, labBalance: SIMD3<Float>) -> SIMD3<Float> {
-            let compressed = GamutCompression.compress(encoding.midGray * SIMD3(exp2(exposure.x), exp2(exposure.y), exp2(exposure.z)))
-            let neg = stock.negative.sample(encoded: SIMD3(encoding.encode(compressed.x), encoding.encode(compressed.y), encoding.encode(compressed.z)))
+            let neg = negativeDye(stock, exposureStops: exposure, captureIlluminantID: captureIlluminantID)
             return stock.print.sample(encoded: (neg + labBalance * units).clamped(lowerBound: .zero, upperBound: SIMD3(repeating: 1)))
         }
         let baseVec = SIMD3<Float>(repeating: baseLevel)
-        let baseBalance = grayCompensation(stock, exposureStops: baseVec)
+        let baseBalance = grayCompensation(stock, exposureStops: baseVec, captureIlluminantID: captureIlluminantID)
         let baseBlack = printed(baseVec - SIMD3(repeating: 4.5), labBalance: baseBalance)
         let orangeOffset = SIMD3<Float>(0.8, -0.2, -2.5)
         let baseOrange = printed(baseVec + orangeOffset, labBalance: baseBalance)
@@ -277,7 +389,7 @@ public struct RollControls: Sendable, Equatable, Hashable, Codable {
         let sceneWarm = AutoBalance.luminanceNormalized(AutoBalance.axes(sceneCast).redBlue > rb ? sceneCast : rawFiltration)
         func isSafe(_ scale: Float) -> Bool {
             let filt = scaled(scale)
-            let balance = grayCompensation(stock, exposureStops: baseVec + filt)
+            let balance = grayCompensation(stock, exposureStops: baseVec + filt, captureIlluminantID: captureIlluminantID)
             let shadow = printed(baseVec - SIMD3(repeating: 4.5) + sceneWarm, labBalance: balance)
             if shadow.z > baseBlack.z + 0.016 || shadow.z - max(shadow.x, shadow.y) > 0.016 { return false }
             let orange = printed(baseVec + sceneWarm + orangeOffset, labBalance: balance)
@@ -291,6 +403,118 @@ public struct RollControls: Sendable, Equatable, Hashable, Codable {
             if isSafe(mid) { lo = mid } else { hi = mid }
         }
         return scaled(lo)
+    }
+}
+
+// MARK: The roll's film look
+
+extension RollControls {
+    /// Whether the controls choose anything a schema 3 film look adds: a process, print medium, film format, capture
+    /// light or emulsion optics.
+    public var choosesFilmLook: Bool {
+        processID != nil || printMediumID != nil || filmFormat != .mm35 || captureIlluminantID != nil || spatialOptics
+    }
+
+    /// The film gates whose scale `stock` renders: 35 mm always, and 120 where its structural grain, its emulsion
+    /// optics or its layer-space halation scale with the gate. A schema 1 or 2 stock renders the same from either.
+    public static func filmFormats(for stock: Stock) -> [FilmFormat] {
+        let scales = stock.structuralGrain != nil || offersOptics(stock)
+            || (stock.negativeCoordinateSpace == .layerLog && stock.halation != nil)
+        return scales ? FilmFormat.allCases : [.mm35]
+    }
+
+    /// Whether `stock` has emulsion optics the render applies: datasheet optics on a layer-log negative.
+    public static func offersOptics(_ stock: Stock) -> Bool {
+        stock.optics != nil && stock.negativeCoordinateSpace == .layerLog
+    }
+
+    /// The capture lights `stock` offers besides its native one, by id, in display order.
+    public static func captureIlluminants(for stock: Stock) -> [(id: String, displayName: String)] {
+        guard let response = stock.captureResponse else { return [] }
+        return response.illuminants.filter { $0.key != response.nativeIlluminant }
+            .map { (id: $0.key, displayName: $0.value.displayName) }
+            .sorted { ($0.displayName, $0.id) < ($1.displayName, $1.id) }
+    }
+
+    /// Whether `stock` offers any film look choice beyond its own: a process, a print medium, a capture light, 120 or optics.
+    public static func offersFilmLook(_ stock: Stock) -> Bool {
+        !stock.processVariants.isEmpty || !stock.printVariants.isEmpty || stock.captureResponse != nil
+            || filmFormats(for: stock).count > 1 || offersOptics(stock)
+    }
+
+    /// The controls with each film look choice `stock` does not offer put back to the stock's own: an unknown process,
+    /// print medium or capture light to `nil`, a film format it does not scale to 35 mm, and optics off where it has none.
+    /// Every other control is kept, so switching stock keeps the roll's Rated at and Lab balance and drops only what the
+    /// new stock cannot render.
+    public func filmLook(for stock: Stock) -> RollControls {
+        var look = self
+        if let id = processID, stock.processVariant(id) == nil { look.processID = nil }
+        if let id = printMediumID, stock.printVariant(id) == nil { look.printMediumID = nil }
+        if let id = captureIlluminantID, stock.captureResponse?.illuminants[id] == nil { look.captureIlluminantID = nil }
+        if !Self.filmFormats(for: stock).contains(filmFormat) { look.filmFormat = .mm35 }
+        if spatialOptics, !Self.offersOptics(stock) { look.spatialOptics = false }
+        return look
+    }
+
+    /// `stock` resolved to the controls' process and print medium (`Stock.resolved`); the stock itself for a choice it
+    /// does not offer, which `filmLook(for:)` drops.
+    public func resolvedStock(_ stock: Stock) -> Stock {
+        guard processID != nil || printMediumID != nil else { return stock }
+        return (try? stock.resolved(processID: processID, printMediumID: printMediumID)) ?? stock
+    }
+
+    /// Writes the film look into `settings`, as the render graph and the recipe's render keep it.
+    func applyFilmLook(to settings: inout DevelopSettings) {
+        settings.processID = processID
+        settings.printMediumID = printMediumID
+        settings.filmFormat = filmFormat
+        settings.captureIlluminantID = captureIlluminantID
+        settings.spatialOptics = spatialOptics
+    }
+}
+
+/// Schema 3's scene-to-layer exposure as the Negative pass applies it (`LayerExposureParameters` in the render graph), for
+/// the predictions made on the CPU: `E = h * K (v' / g')` after gamut compression, then the exact-reference `hypot` soft
+/// floor, in Float32 (docs/film-emulation-plan.md, section 2.1). `nil` for a `sceneLog` stock.
+struct LayerExposure {
+    /// `g`, the scene-linear mid-gray every layer-log domain is in stops of.
+    static let midGray: Float = 0.18
+
+    let matrix: simd_float3x3
+    let cameraGray: SIMD3<Float>
+    let targetGain: SIMD3<Float>
+    let epsilon: Float
+
+    init?(stock: Stock, captureIlluminantID: String?) {
+        guard stock.negativeCoordinateSpace == .layerLog else { return nil }
+        let native = stock.exposureTransform
+        let light = captureIlluminantID.flatMap { stock.captureResponse?.illuminants[$0] }
+        matrix = light?.matrix ?? native?.matrix ?? matrix_identity_float3x3
+        cameraGray = light?.cameraGray ?? native?.nativeReferenceGray ?? SIMD3(repeating: 1)
+        targetGain = light?.targetGain ?? SIMD3(repeating: 1)
+        epsilon = native?.softFloorEpsilon ?? 0.02
+    }
+
+    /// The layers' exposure, in scene units where the native mid-gray is `g`, of the compressed scene light `v`.
+    func exposure(_ v: SIMD3<Float>) -> SIMD3<Float> {
+        let e = targetGain * (matrix * (v / cameraGray))
+        let b = targetGain * (max(0, simd_dot(v, Rec2020.luma)) / max(simd_dot(cameraGray, Rec2020.luma), 1e-12))
+        var result = e
+        for c in 0..<3 {
+            result[c] = max(0, e[c] + hypot(e[c], epsilon * b[c])) / (1 + hypot(1, epsilon))
+        }
+        return result
+    }
+
+    /// The raw stops `log2(max(E, f0) / g)` that address `lut` on its own domain once, with the ray-preserving common
+    /// ceiling past its top.
+    func address(_ e: SIMD3<Float>, lut: LUT3D) -> SIMD3<Float> {
+        let g = Self.midGray
+        var scale: Float = 1
+        for c in 0..<3 { scale = min(scale, g * exp2(lut.domainMax[c]) / max(e[c], 1e-12)) }
+        var raw = e
+        for c in 0..<3 { raw[c] = log2(max(e[c] * scale, g * exp2(lut.domainMin[c])) / g) }
+        return raw
     }
 }
 
@@ -702,10 +926,16 @@ public struct FrameControls: Sendable, Equatable, Hashable, Codable {
         halation = held == roll ? nil : held
     }
 
-    /// What the frame develops with on a roll set to `roll`.
+    /// What the frame develops with on a roll set to `roll`: its own controls where it has them, and the roll's film
+    /// look, which is the roll's alone ("one roll, one look"); a frame on its own stock takes what of it that stock
+    /// offers (`RollControls.filmLook(for:)`).
     public func applied(to roll: RollControls) -> RollControls {
-        RollControls(ratedAt: ratedAt ?? roll.ratedAt, labBalance: labBalance ?? roll.labBalance,
-                     monochromeFilter: monochromeFilter ?? roll.monochromeFilter, paperGrade: paperGrade ?? roll.paperGrade)
+        var controls = roll
+        controls.ratedAt = ratedAt ?? roll.ratedAt
+        controls.labBalance = labBalance ?? roll.labBalance
+        controls.monochromeFilter = monochromeFilter ?? roll.monochromeFilter
+        controls.paperGrade = paperGrade ?? roll.paperGrade
+        return controls
     }
 
     /// Gives the frame its own Rated at, or follows the roll for `nil` or the roll's value.

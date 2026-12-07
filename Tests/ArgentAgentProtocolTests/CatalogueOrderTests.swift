@@ -95,6 +95,8 @@ struct CatalogueOrderTests {
                     "revision": revision, "stock_id": .string("fixture-colour"), "rendered_stock_id": .string("fixture-colour"),
                     "rated_at_stops": .integer(0), "lab_balance": .string(mode.rawValue),
                     "monochrome_filter": .null, "paper_grade": .null,
+                    "process_id": .null, "print_medium_id": .null, "film_format": .string("35mm"),
+                    "capture_illuminant_id": .null, "spatial_optics": .bool(false),
                 ]),
             ]
             #expect(MCPValidation.validate(.object(rollReply), against: rollOutputSchema) == nil, "\(mode.rawValue)")

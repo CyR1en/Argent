@@ -46,6 +46,9 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from profile_fields import write_field
+from argent_bake import spectral
+from argent_bake.gamut import compress
 from skin_locus import decode_rgb, load_nist  # noqa: E402
 
 from argent_bake.negative import REFERENCE_ILLUMINANT as D55, MID_GRAY, smooth_basis_matrix  # noqa: E402
@@ -71,8 +74,20 @@ def samples(profile, reflectance: np.ndarray):
     """(decoded colour over mid-gray, true layer exposure over mid-gray's) for reflectances (n, 81)."""
     reflectance = np.clip(reflectance, 0.0, None)
     sens = profile.sensitivity
-    exposure = ((reflectance * D55) @ sens) / ((GRAY * D55) @ sens)
-    return decode_rgb(reflectance) / MID_GRAY, exposure
+    light = native_light(profile)
+    gray = native_gray(light)
+    exposure = ((reflectance * light) @ sens) / ((GRAY * light) @ sens)
+    return compress(decode_rgb(reflectance * (light / D55))) / (MID_GRAY * gray), exposure
+
+
+def native_light(profile):
+    light = D55 if profile.capture_illuminant_kelvin is None else spectral.blackbody(profile.capture_illuminant_kelvin)
+    y = spectral.cie_1931()[:, 1]
+    return light * ((D55 @ y) / (light @ y))
+
+
+def native_gray(light):
+    return compress(decode_rgb(light / D55))
 
 
 def log_floored(pred: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -145,6 +160,7 @@ def fit_rows(rgb: np.ndarray, exposure: np.ndarray, weights: np.ndarray, start: 
 # before any candidate ran (expected print ΔE2000 under a permitted input-error model; within one JND of the
 # unregularized fit's held-out error; ties within 0.05 broken toward the smooth basis).
 REGULARIZATION = {
+    **{name: ("ridge to smooth", .003) for name in ("pro400h", "c200", "superia400", "vision3500t", "cinestill800t")},
     "portra400": ("row cap", 1.7),
     "portra160": ("ridge to smooth", 0.01),
     "portra800": ("ridge to identity", 0.003),
@@ -188,18 +204,20 @@ def folds(sets: dict, k: int = FOLDS, seed: int = SEED):
         yield train, held
 
 
-def permitted_sets(japan_csv) -> dict:
-    return {"natural objects (Morimoto et al., CC BY 4.0)": load_japan(japan_csv), "NIST forearms": load_nist(NIST)}
+def permitted_sets(japan_csv, nist_path=NIST) -> dict:
+    return {"natural objects (Morimoto et al., CC BY 4.0)": load_japan(japan_csv), "NIST forearms": load_nist(Path(nist_path))}
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("japan_csv")
+    ap.add_argument("--nist", type=Path, default=NIST)
+    ap.add_argument("--stocks", nargs="+", default=list(REGULARIZATION), choices=list(REGULARIZATION))
     ap.add_argument("--write", action="store_true")
     args = ap.parse_args()
-    sets = permitted_sets(args.japan_csv)
+    sets = permitted_sets(args.japan_csv, args.nist)
     print({n: len(r) for n, r in sets.items()})
-    for name in NAMES:
+    for name in args.stocks:
         path = STOCKS / f"{name}.json"
         profile = load_profile(path)
         family, strength = REGULARIZATION[name]
@@ -209,30 +227,13 @@ def main():
         print(np.array2string(matrix, precision=4, suppress_small=True))
         print(f"  {family} {strength}; row lengths {np.round(np.linalg.norm(matrix, axis=1), 3)}")
         if args.write:
-            write_matrix(path, matrix)
+            gray = native_gray(native_light(profile))
+            write_field(path, "nativeReferenceGray", gray.tolist())
+            write_field(path, "exposureMatrix", {"matrix": (matrix / gray).tolist(),
+                "basis": f"Morimoto 307 (CC BY 4.0) + NIST 100 (public domain), equal set weights. "
+                         f"Log-exposure fit in compressed native-gray coordinates, {family} {strength}; "
+                         "physical rows map nativeReferenceGray to unity."})
 
-
-BASIS = ("fitted (bake/tools/fit_exposure_matrix.py) by least squares on log10 layer exposure, rows summing to one "
-         "so grays stay neutral, over measured reflectances under D55: Morimoto, Zhang, Fukuda and Uchikawa's 307 "
-         "natural objects (Zenodo 5217752, CC BY 4.0) and NIST's 100 forearms (public domain), the two sets "
-         "weighted equally (docs/research/film-sim/bakelook.md section 2); regularized as REGULARIZATION names, chosen by "
-         "package G's criterion (docs/research/film-sim/matrix.md section 3)")
-
-
-def write_matrix(path: Path, matrix: np.ndarray) -> None:
-    """Put the matrix into the profile's "exposureMatrix" section, after "couplers", keeping the file's layout."""
-    text = path.read_text(encoding="utf-8")
-    rows = ", ".join("[" + ", ".join(f"{v:.6f}" for v in row) + "]" for row in matrix)
-    block = (f'  "exposureMatrix": {{\n    "matrix": [{rows}],\n    "basis": {json.dumps(BASIS)}\n  }},\n')
-    start = text.find('  "exposureMatrix": {')
-    if start >= 0:
-        end = text.index("  },\n", start) + len("  },\n")
-        text = text[:start] + block + text[end:]
-    else:
-        anchor = text.index('  "halation": {')
-        text = text[:anchor] + block + text[anchor:]
-    json.loads(text)
-    path.write_text(text, encoding="utf-8")
 
 if __name__ == "__main__":
     main()

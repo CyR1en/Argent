@@ -74,7 +74,7 @@ def test_cube_writer_rejects_arrays_without_rgb_rows(tmp_path):
 
 @pytest.mark.parametrize("corrupt, message", [
     (lambda d: b"NOTALUT3D" + d[9:], "not an ARGLUT3D"),
-    (lambda d: d[:8] + struct.pack("<II", 2, 3) + d[16:], "version 2"),
+    (lambda d: d[:8] + struct.pack("<II", 3, 3) + d[16:], "version 3"),
     (lambda d: d[:-4], "bytes"),
     (lambda d: d[:8] + struct.pack("<II", 1, 1) + d[16:], "size 1"),
 ])

@@ -61,15 +61,38 @@ struct RollControlsView: View {
                     .padding(.top, 2)
                     .padding(.bottom, 1)
                 HalationControl(frame: frame)
+                if frame == nil, let stock = filmLookStock {
+                    SectionDivider()
+                        .padding(.top, 2)
+                        .padding(.bottom, 1)
+                    RollFilmLookControls(stock: stock)
+                }
             }
             .accessibilityElement(children: .contain)
             .accessibilityLabel(ControlsScope(frame: frame).title)
+            // One roll, one look: with a frame open, the roll's film look stays the roll's, under its own heading.
+            if frame != nil, let stock = filmLookStock {
+                SectionDivider()
+                VStack(alignment: .leading, spacing: 8) {
+                    scopeHeading(.roll)
+                    RollFilmLookControls(stock: stock)
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel(ControlsScope.roll.title)
+            }
             AutoStatusLabel()
         }
         .foregroundStyle(Graphite.text)
         .frame(width: 228)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Film settings")
+    }
+
+    /// The roll's own stock, where it offers a film look beyond its own (`RollControls.offersFilmLook`); `nil` while the
+    /// roll's stock is missing, since the fallback it previews through is not the roll's.
+    private var filmLookStock: Stock? {
+        guard model.missingRollStockID == nil, let stock = model.currentStock, RollControls.offersFilmLook(stock) else { return nil }
+        return stock
     }
 
     private func scopeHeading(_ scope: ControlsScope) -> some View {
@@ -149,6 +172,115 @@ struct RollControlsView: View {
     static func ownership(_ scope: ControlsScope, isOwn: Bool) -> String {
         guard scope == .frame else { return "" }
         return isOwn ? ", this frame only" : ", same as roll"
+    }
+}
+
+/// The roll's film look, each choice only where the roll's stock offers it: its processing, the medium it prints on, the
+/// film format whose gate scales its grain, halation and optics, the light it was shot under, and its emulsion optics. They
+/// are the roll's alone: one roll, one look, and a frame that develops through another stock keeps only what that stock
+/// offers (`RollControls.filmLook(for:)`).
+struct RollFilmLookControls: View {
+    let stock: Stock
+    @Environment(RollModel.self) private var model
+
+    var body: some View {
+        let look = model.controls.filmLook(for: stock)
+        VStack(alignment: .leading, spacing: 8) {
+            if !stock.processVariants.isEmpty {
+                row("Processing") {
+                    choice("Processing", values: [nil] + stock.processVariants.map { Optional($0.id) }, selection: look.processID,
+                           title: { id in id.flatMap { stock.processVariant($0)?.displayName } ?? "Normal" }) {
+                        model.setRollControl($0, at: \.processID, field: .filmLook, actionName: "Processing")
+                    }
+                }
+            }
+            if !stock.printVariants.isEmpty {
+                row("Print") {
+                    choice("Print medium", values: [nil] + stock.printVariants.map { Optional($0.id) }, selection: look.printMediumID,
+                           title: { id in id.flatMap { stock.printVariant($0)?.displayName } ?? Self.ownPrint(stock) }) {
+                        model.setRollControl($0, at: \.printMediumID, field: .filmLook, actionName: "Print medium")
+                    }
+                }
+            }
+            let formats = RollControls.filmFormats(for: stock)
+            if formats.count > 1 {
+                row("Film format") {
+                    choice("Film format", values: formats, selection: look.filmFormat, title: Self.title(of:)) {
+                        model.setRollControl($0, at: \.filmFormat, field: .filmLook, actionName: "Film format")
+                    }
+                }
+            }
+            if let capture = stock.captureResponse {
+                let lights = RollControls.captureIlluminants(for: stock)
+                let native = capture.illuminants[capture.nativeIlluminant]?.displayName ?? "Native"
+                row("Capture light") {
+                    choice("Capture light", values: [nil] + lights.map { Optional($0.id) }, selection: look.captureIlluminantID,
+                           title: { id in id.flatMap { id in lights.first { $0.id == id }?.displayName } ?? native }) {
+                        model.setRollControl($0, at: \.captureIlluminantID, field: .filmLook, actionName: "Capture light")
+                    }
+                }
+            }
+            if RollControls.offersOptics(stock) {
+                row("Emulsion optics") {
+                    Toggle("Emulsion optics", isOn: Binding(get: { look.spatialOptics }, set: { value in
+                        model.setRollControl(value, at: \.spatialOptics, field: .filmLook, actionName: "Emulsion optics")
+                    }))
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+                    .labelsHidden()
+                    .disabled(model.roll == nil)
+                    .help("The film's own sharpness and edge effects, from its datasheet's MTF")
+                }
+            }
+        }
+    }
+
+    /// "35 mm" or "120".
+    static func title(of format: FilmFormat) -> String {
+        switch format {
+        case .mm35: "35 mm"
+        case .mm120: "120"
+        }
+    }
+
+    /// What the stock prints on before a print medium is chosen: the print it models, or its medium.
+    static func ownPrint(_ stock: Stock) -> String {
+        if let print = stock.modelledPrint { return print }
+        switch stock.printMedium {
+        case .reflection: return "Paper"
+        case .projection: return "Print film"
+        case .silver: return "Silver paper"
+        }
+    }
+
+    private func row(_ title: String, @ViewBuilder control: () -> some View) -> some View {
+        HStack(spacing: 8) {
+            Text(verbatim: title)
+                .font(Graphite.Typeface.label)
+                .foregroundStyle(Graphite.secondaryText)
+                .accessibilityHidden(true)
+            Spacer(minLength: 8)
+            control()
+        }
+    }
+
+    private func choice<Value: Hashable>(_ label: String, values: [Value], selection: Value,
+                                         title: @escaping (Value) -> String,
+                                         set: @escaping (Value) -> Void) -> some View {
+        let binding = Binding(get: { selection }, set: { if $0 != selection { set($0) } })
+        return Menu {
+            Picker(label, selection: binding) {
+                ForEach(values, id: \.self) { Text(verbatim: title($0)).tag($0) }
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+        } label: {
+            MenuFace(text: title(selection), minWidth: 100)
+        }
+        .graphiteMenu()
+        .disabled(model.roll == nil)
+        .accessibilityLabel(label)
+        .accessibilityValue(title(selection))
     }
 }
 

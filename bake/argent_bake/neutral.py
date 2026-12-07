@@ -21,7 +21,7 @@ import numpy as np
 
 from . import __version__
 from .bake import (MANIFEST_FILE, NEGATIVE_BINARY, NEGATIVE_FILE, PRINT_BINARY, PRINT_FILE, SCHEMA,
-                   BakeResult, _resolve_output, _rounded, _stock_output)
+                   BakeResult, REVISION, write_manifest, _resolve_output, _rounded, _stock_output)
 from .cube import write_binary, write_cube
 from .encoding import LogEncoding
 from .negative import FILM_LOG_ENCODING, MID_GRAY
@@ -97,7 +97,7 @@ def _decode_grid(grid: np.ndarray, encoding: LogEncoding) -> np.ndarray:
 
 
 def bake_neutral(out_dir, size: int = 65, encoding: LogEncoding | None = None) -> BakeResult:
-    """Bake the Neutral digital stock into `out_dir` using the standard schema-2 stock contract."""
+    """Bake the Neutral digital stock into `out_dir` using the schema-3 scene-log stock contract."""
     out = Path(out_dir)
     target = _resolve_output(out)
     if target.exists() and Path.cwd().resolve().is_relative_to(target):
@@ -116,7 +116,7 @@ def bake_neutral(out_dir, size: int = 65, encoding: LogEncoding | None = None) -
     print_rows = develop(_decode_grid(grid_u, encoding)).reshape(-1, 3)
 
     manifest = {
-        "schema": SCHEMA,
+        "schema": SCHEMA, "emulationRevision": REVISION,
         "id": STOCK_ID,
         "displayName": DISPLAY_NAME,
         "modelledFilm": None,
@@ -124,7 +124,7 @@ def bake_neutral(out_dir, size: int = 65, encoding: LogEncoding | None = None) -
         "boxSpeed": BOX_SPEED,
         "densityRange": density_range,
         "negative": {
-            "file": NEGATIVE_FILE,
+            "coordinateSpace": "sceneLog", "file": NEGATIVE_FILE,
             "binary": NEGATIVE_BINARY,
             "size": size,
             "logEncoding": {
@@ -134,7 +134,7 @@ def bake_neutral(out_dir, size: int = 65, encoding: LogEncoding | None = None) -
             },
         },
         "print": {
-            "file": PRINT_FILE,
+            "file": PRINT_FILE, "medium": "reflection",
             "binary": PRINT_BINARY,
             "size": size,
             "exposurePerUnit": _rounded(exposure_per_unit),
@@ -160,6 +160,6 @@ def bake_neutral(out_dir, size: int = 65, encoding: LogEncoding | None = None) -
         write_binary(str(staging / NEGATIVE_BINARY), size, negative_rows)
         write_cube(str(staging / PRINT_FILE), size, f"Argent {STOCK_ID} print", print_rows)
         write_binary(str(staging / PRINT_BINARY), size, print_rows)
-        (staging / MANIFEST_FILE).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        write_manifest(staging, manifest)
 
     return BakeResult(out, size, density_range, filtration, exposure_per_unit)

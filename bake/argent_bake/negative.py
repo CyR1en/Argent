@@ -2,18 +2,10 @@
 
 Stages, in order:
 
-1. and 2. From colour to layer exposure. The film's layers integrate the light's spectrum
-   against their sensitivities, and the LUT sees only a colour, so the exposure is guessed
-   from working-space RGB by a 3 by 3 matrix per stock, fitted to measured reflectances lit
-   by the film's reference illuminant, CIE D55: Morimoto et al.'s natural objects (CC BY
-   4.0) and NIST's forearms (`tools/fit_exposure_matrix.py`, docs/research/film-sim/
-   bakelook.md section 2). Its rows sum to one, so equal RGB gives equal exposures and a
-   neutral stays neutral at every level. A profile without a fitted matrix (the synthetic
-   one) upsamples RGB to a smooth reflectance spectrum instead and integrates that
-   (`reflectance_basis`), which loses chroma on real step-like spectra. The exposure is
-   floored where a saturated colour would take a layer below zero. Each layer's exposure
-   is divided by what a mid-gray gives it, which leaves only the layer's color response;
-   its speed and balance live in the characteristic curves.
+1. and 2. The runtime applies the physical native-reference matrix and homogeneous
+   positive soft floor to compressed, scene-linear Rec. 2020. The native daylight or
+   tungsten gray maps to equal film-record exposures. The film LUT reads their log2
+   stops relative to mid-gray. The synthetic stock retains scene-log coordinates.
 3. Placement. Mid-gray lands at 11.49 / box speed lux-seconds: a meter reading plus the
    half stop Kodak's gray-card instructions add (see `mid_gray_log_exposure`). Rated at
    is applied later, in the render graph.
@@ -44,6 +36,7 @@ import numpy as np
 
 from .densitometry import status_density, status_weights
 from .encoding import LogEncoding
+from .chemistry import LOG2, LOW_EV, HIGH_EV, EPSILON, soft_floor
 from .profile import MEASURED_STATUSES, StockProfile
 from .spectral import WAVELENGTHS, blackbody, cie_1931, daylight, rgb_to_xyz_matrix
 
@@ -70,7 +63,7 @@ GRAY_CARD_FACTOR = math.sqrt(2.0)
 
 # Layer exposure never goes below this fraction of mid-gray's. The LUT's own floor is
 # 2^-8, so this only matters where upsampling produced a negative lobe.
-RELATIVE_FLOOR = 2.0 ** -10
+RELATIVE_FLOOR = 2.0 ** LOW_EV
 
 DENSITY_RANGE_STEP = 0.5
 
@@ -144,8 +137,7 @@ def smooth_basis_matrix(profile: StockProfile) -> np.ndarray:
 
 
 def exposure_matrix(profile: StockProfile) -> np.ndarray:
-    """Relative layer exposure per unit of each Rec. 2020 primary, (3 layers, 3 primaries), rows summing
-    to one: the profile's fitted matrix, or the smooth basis's where it has none."""
+    """Physical Rec. 2020 to layer exposure. Multiplying the stock's native gray gives unity."""
     if profile.exposure_matrix is not None:
         return profile.exposure_matrix
     return smooth_basis_matrix(profile)
@@ -168,16 +160,26 @@ def mid_gray_log_exposure(box_speed: float) -> float:
 def log_exposure(profile: StockProfile, linear_rgb: np.ndarray) -> np.ndarray:
     """Per-layer log10 exposure for scene-linear Rec. 2020 RGB with shape (..., 3)."""
     matrix = exposure_matrix(profile)
-    mid_gray = MID_GRAY * matrix.sum(axis=1)
-    relative = np.maximum((linear_rgb @ matrix.T) / mid_gray, RELATIVE_FLOOR)
-    return mid_gray_log_exposure(profile.box_speed) + np.log10(relative)
+    linear_rgb = np.asarray(linear_rgb)
+    luminance = rgb_to_xyz_matrix()[1]
+    reference = np.maximum(linear_rgb @ luminance, 0.) / (profile.native_reference_gray @ luminance)
+    relative = soft_floor(linear_rgb @ matrix.T, reference[..., None]) / MID_GRAY
+    return mid_gray_log_exposure(profile.box_speed) + np.log10(np.maximum(relative, RELATIVE_FLOOR))
 
 
 def _amount(profile: StockProfile, layer: int, x: np.ndarray) -> np.ndarray:
-    """Read one dye's curve at the effective exposure after highlight roll-off."""
     if uses_modeled_shoulder(profile):
         x = shoulder_log_exposure(x, mid_gray_log_exposure(profile.box_speed))
-    return np.interp(x, profile.log_exposure, profile.amount_curves[:, layer])
+    use = profile.log_exposure <= profile.plotted_to + 1e-9
+    axis = profile.log_exposure[use]
+    amounts = profile.chemistry_curves[0][:, layer]
+    value = np.interp(x, axis, amounts)
+    slope = (amounts[-1] - amounts[-2]) / (axis[-1] - axis[-2])
+    delta = np.maximum(x - axis[-1], 0.)
+    if profile.has_published_shoulder:
+        width = 2 * LOG2
+        return value - slope * width * np.expm1(-delta / width)
+    return value + slope * delta
 
 
 def uses_modeled_shoulder(profile: StockProfile) -> bool:
@@ -213,19 +215,24 @@ def layer_amounts(profile: StockProfile, x: np.ndarray) -> np.ndarray:
 
 def coupled_exposure(profile: StockProfile, x: np.ndarray) -> np.ndarray:
     if not profile.couplers.any():
-        return x
-    own = np.stack([_amount(profile, k, x[..., k]) for k in range(3)], axis=-1)
-
-    adjusted = x.copy()
-    for j in range(3):
-        for k in range(3):
-            coupling = profile.couplers[j, k]
-            if j == k or coupling == 0:
-                continue
-            # Layer k's amount if it had been exposed like layer j, against what it got.
-            neutral = _amount(profile, k, x[..., j])
-            adjusted[..., j] -= coupling * (own[..., k] - neutral)
-    return adjusted
+        return x[..., :3]
+    if profile.inhibitor_layer is not None and x.shape[-1] == 3:
+        # Undo the common luminance-dependent soft floor in the three measured records.
+        # raw = d E / 2 - (epsilon * Y)^2 / (2 d E); Y must agree with the recovered RGB.
+        mid = mid_gray_log_exposure(profile.box_speed)
+        e = 10. ** (x - mid)
+        inverse = np.linalg.inv(exposure_matrix(profile))
+        y = rgb_to_xyz_matrix()[1]
+        weights = (y @ inverse) / (y @ profile.native_reference_gray)
+        d = 1 + np.hypot(1., EPSILON)
+        linear = (e @ weights) * d / 2
+        quadratic = (1 / e) @ weights * EPSILON**2 / (2*d)
+        luminance = 2 * linear / (1 + np.sqrt(np.maximum(0, 1 + 4*quadratic*linear)))
+        raw = (d*e - (EPSILON*luminance[..., None])**2/(d*e)) / 2
+        fourth = soft_floor(raw @ (inverse.T @ np.asarray(profile.inhibitor_layer["exposureRow"])),
+                            np.maximum(luminance, 0.))
+        x = np.concatenate((x, (mid + np.log10(np.maximum(fourth, RELATIVE_FLOOR)))[..., None]), axis=-1)
+    return profile.dir_table.inverse(x, profile.couplers)
 
 
 def gamma_ratios(profile: StockProfile, half_range: float = GAMMA_RATIO_HALF_RANGE) -> np.ndarray:
@@ -283,22 +290,27 @@ def density_range(profile: StockProfile, size: int = 65, encoding: LogEncoding |
     """
     plotted = profile.amount_curves[profile.log_exposure <= profile.plotted_to + 1e-9] if profile.plotted_to is not None \
         else profile.amount_curves
-    grid = dye_amounts(profile, input_grid(size, encoding if encoding is not None else encoding_for(profile)))
+    grid = negative_grid(profile, size, encoding)
     return density_range_for(max(float(plotted.max()), float(grid.max())))
 
 
-def lut_layer_exposure_peak(profile: StockProfile, size: int = 65, encoding: LogEncoding | None = None) -> np.ndarray:
-    """Largest effective exposure read from each curve on the Negative LUT's grid, log H."""
-    encoding = encoding if encoding is not None else encoding_for(profile)
-    x = log_exposure(profile, input_grid(size, encoding).reshape(-1, 3))
-    peak = np.maximum(x, coupled_exposure(profile, x)).max(axis=0)
+def negative_grid(profile, size, encoding=None):
+    if profile.modelled_film is None:
+        return dye_amounts(profile, input_grid(size, encoding or encoding_for(profile)))
+    axis = mid_gray_log_exposure(profile.box_speed) + LOG2 * np.linspace(LOW_EV, HIGH_EV, size)
+    b, g, r = np.meshgrid(axis, axis, axis, indexing="ij")
+    return layer_amounts(profile, np.stack((r,g,b), axis=-1))
+
+
+def lut_layer_exposure_peak(profile: StockProfile, size: int = 65, encoding=None) -> np.ndarray:
+    peak = profile.dir_table.x[-1] * np.ones(3)
     return shoulder_log_exposure(peak, mid_gray_log_exposure(profile.box_speed)) if uses_modeled_shoulder(profile) else peak
 
 
-def bake_negative(profile: StockProfile, size: int, encoding: LogEncoding | None = None) -> NegativeBake:
-    encoding = encoding if encoding is not None else encoding_for(profile)
-    grid = dye_amounts(profile, input_grid(size, encoding))
-    range_ = density_range(profile, size, encoding)
+def bake_negative(profile: StockProfile, size: int, encoding=None, density_scale=None) -> NegativeBake:
+    grid = negative_grid(profile, size, encoding)
+    plotted = profile.amount_curves[profile.log_exposure <= profile.plotted_to + 1e-9]
+    range_ = density_scale or density_range_for(max(grid.max(), plotted.max()))
     if grid.max() > range_ + 1e-9:
         raise ValueError(f"profile {profile.id}: the couplers push an amount to {grid.max():.3f}, past the density range {range_}")
     return NegativeBake(lut=grid / range_, density_range=range_)
@@ -439,14 +451,14 @@ def check_gates(profile: StockProfile) -> list:
                       f"residual {free:.1e} D where every amount is positive; {pinned} toe rows with an amount pinned "
                       f"at zero, residual {held:.1e} D there",
                       bool(free < INVERSION_TOLERANCE and held < PINNED_TOLERANCE)))
-    fall = largest_amount_fall(profile)
-    allowed = AMOUNT_FALL_TOLERANCE + largest_curve_fall(profile)
+    fitted, source_max, source_rms = profile.chemistry_curves
+    fall = max(0., -np.diff(fitted, axis=0).min())
     gates.append(Gate("monotonic amounts",
-                      f"amounts never fall by more than {fall:.4f} (allowed {allowed:.4f}, the printed curves fall by "
-                      f"{largest_curve_fall(profile):.4f}); minimum amount {profile.amount_curves.min():.4f}",
-                      bool(fall <= allowed and profile.amount_curves.min() >= 0.0)))
+                      f"joint fit largest dye fall {fall:.8f}; measured-source residual max {source_max:.6f} D, "
+                      f"RMS {source_rms:.6f} D; raw largest status fall {largest_curve_fall(profile):.4f} D",
+                      bool(fall <= 1e-12 and fitted.min() >= 0.)))
     plotted = profile.amount_curves[profile.log_exposure <= (profile.plotted_to if profile.plotted_to is not None else np.inf) + 1e-9]
-    lut_peak = float(dye_amounts(profile, input_grid(65, encoding_for(profile))).max())
+    lut_peak = float(negative_grid(profile, 65).max())
     gates.append(Gate("density range", f"largest amount {float(plotted.max()):.3f} on the plot, {lut_peak:.3f} on the "
                       f"Negative LUT's grid, densityRange {density_range(profile):.1f}", True))
     return gates

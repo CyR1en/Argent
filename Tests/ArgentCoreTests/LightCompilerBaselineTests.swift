@@ -163,6 +163,22 @@ import Testing
         "46b68f5377170d20": "800baad5d2e070117b9bcbf5b971ff425edf1ae6fa764085f88369acb567dbc5", // kodak-ultramax-400
         "d0334068916dcff7": "8df9faad3e573389f05597436b945bb68bef2d1f3f664f15b383b438fcd62901", // kodak-vision3-500t
         "712fa666980b0174": "30b44bd864823ca29a344e76521f5d365361594222768c3cbcbe28c3cd3e4601", // kodak-vision3-500t-cinema
+        // Schema 3 bake (2026-12-06)
+        "2c340db21f23e904": "5382d7a26bdf797108510297c6aece450aba98af85c285fe47f6443ed7c6e939", // argent-neutral
+        "801ecc281950f6df": "7b15c9f996a5971ee12de483c017a81f6e8074ede2d9eed902a9489276858b97", // cinestill-800t
+        "2595cd8ea60b0a39": "46bab6af5f746a8dd12b11eb2fee4240e3aad3a9fa8c5983c35bb3d4840d9c4f", // fujifilm-c200
+        "f1d02bd3453a921e": "05eeff62defed3b4a9b01040a064918d2e25e4d946496d160226dc467f04a61a", // fujifilm-pro-400h
+        "378b0e8029f41d95": "ce1d824107eaefda1c0dc81f4fe881aaf15122506b154d60b43709d7d61d65aa", // fujifilm-superia-400
+        "8227c51f3a357f7d": "3a8baf1a57eccac0bc6502e9b845a4147047d258cf9bf64f36731f7cecc7165f", // kodak-colorplus-200
+        "38973cabc8e7c560": "df7af98b70abd7336463bba1a799a9c168826fceb62700b6041e6688246da0c7", // kodak-ektar-100
+        "fe08648361866010": "a8db874f7c295f65baae593fd38586da681095b98d1e32721402fde613988d8e", // kodak-gold-200
+        "55ad79449742937e": "72f9ce40bcf4919fbce9d8f70766321ecb6ef77b3cbec5f764e41a4557612966", // kodak-portra-160
+        "74aa48ad6c948350": "087d30a6af8424c357110e2b6e4e1bf8dc96e95fcaa002bcd8e8c4491bc7d839", // kodak-portra-160-natural
+        "b8c7e2138f142b5f": "71c57f91edb7d96bae7c8ab3312d7d395bc0d5b8b52ef813fe9506c4b40dd1a8", // kodak-portra-400
+        "400e31b86b837eba": "456bf184e574dcf9e3b80d30f7ee8cd60c4f3940645b74b07ce42f6a3bc168e2", // kodak-portra-800
+        "393215fc847deb50": "e3d9e93447ee3a802f31cfe8ebfb48e5082c2fe2e067380e7ca763468750787e", // kodak-ultramax-400
+        "d98d2bd54711ead4": "a6d9b94f040a16b917cf8bcf3cea17d8df9716545f8b3e2996386be912efd25a", // kodak-vision3-500t
+        "633300ec4211c37f": "862495c2b352fdee7b1afdb9afdc011be0236a3b2d7a71acb94d201fa89224c6", // kodak-vision3-500t-cinema
     ]
 
     /// Output digests for `exposedBaseEdits()` (compiler `2026-10-29-1`) without the tone step by stock
@@ -184,6 +200,22 @@ import Testing
         "46b68f5377170d20": "cd6857b4e78c59bb38f238983c6ae82919163e3e445b50e593352366c07665e7", // kodak-ultramax-400
         "d0334068916dcff7": "51f5b7689349bf19a1d8ec34369ae2f00b9a7f88d1792c3d85bfac16d94fad31", // kodak-vision3-500t
         "712fa666980b0174": "9a297c57770a7f83deb50ab892f0f754c7dda5e516cd9d94dcfac73ed68bf52b", // kodak-vision3-500t-cinema
+        // Schema 3 bake (2026-12-06)
+        "2c340db21f23e904": "2a251b017f6d88ac18e32f786770766ead18fa59eb2dd80ebb3350e4cdec90d0", // argent-neutral
+        "801ecc281950f6df": "4b5f3b31b8f6d6e903f42b54d7d74b7b375f1baeb1ed8757464763c2977b6844", // cinestill-800t
+        "2595cd8ea60b0a39": "bb5fd4ddfb81123dc59d9bcf7d4b488c8c93c4f4008f817382c00b74e10e040c", // fujifilm-c200
+        "f1d02bd3453a921e": "100af9232eba0d9994263d9d73fb6b1ff85a61578d0665e220967fb87a0483c5", // fujifilm-pro-400h
+        "378b0e8029f41d95": "a667f9b4e8d069b69d3e3548bf7bca0300f7428059e7ccc5950ebd60fb5db072", // fujifilm-superia-400
+        "8227c51f3a357f7d": "f4d982bf918dec85cf5333b36271a311fa9bc33c5e0d68f155ee8bc7821f67d5", // kodak-colorplus-200
+        "38973cabc8e7c560": "96cfe2ca6797ff52457ff37753c0364937e529c0c2a1d217711676adba581b25", // kodak-ektar-100
+        "fe08648361866010": "ba07feb2a53504f65b7285e02d6cf03c83a192ec5c028ebf68f253ab7f234601", // kodak-gold-200
+        "55ad79449742937e": "d9f27fb928cd7ec129b76e71579131bcc1c262bb26f76667759745bdd249f222", // kodak-portra-160
+        "74aa48ad6c948350": "bee9f46961225b4f425114d9111549d96893dd234414aadf68c2d6773f8c04d6", // kodak-portra-160-natural
+        "b8c7e2138f142b5f": "69c37a5f4066d8e1c5f28e39414efcd7d2cd5beff354f4f4f956764f9a09fa11", // kodak-portra-400
+        "400e31b86b837eba": "f6eff4149ceed0a19298429eedec67ded1d68a61457e4aaff1b503dc9a8ed285", // kodak-portra-800
+        "393215fc847deb50": "e79059ec90709d3886d7311c8f8e5add416dd01f83fe4624bc7236f53f5e96a5", // kodak-ultramax-400
+        "d98d2bd54711ead4": "714fc552dd1a577cbd1ee9bc76cc89932fd061204bf68e365e8594066fbfbdd0", // kodak-vision3-500t
+        "633300ec4211c37f": "d72db80ffd9473f424d7da3167259898003679974601512df9885c8a51e35124", // kodak-vision3-500t-cinema
     ]
 
     /// Output digests for `exposedBaseEdits()` (compiler `2026-10-29-1`) with `toneStep` by stock
@@ -205,6 +237,22 @@ import Testing
         "46b68f5377170d20": "ecd55518e40be7929ecad3491845b481c3ba8df0bdf08e772dadd6a569871ff7", // kodak-ultramax-400
         "d0334068916dcff7": "3fa634f8fba2fbe99a1b534397df804fc4f997c8a597a7de8f23bba7a1ce2649", // kodak-vision3-500t
         "712fa666980b0174": "1c2189af5dbdf4bb632b8a594af5ee4664912a275c588de6289aea87e57f8a91", // kodak-vision3-500t-cinema
+        // Schema 3 bake (2026-12-06)
+        "2c340db21f23e904": "686126f31aa738969a2763a83cc4e8e8addecb34e0a34496934898b10c90c341", // argent-neutral
+        "801ecc281950f6df": "10e6165d625b44268f394196e12e1123e8c5e33a5b872065912cedfe060a3c13", // cinestill-800t
+        "2595cd8ea60b0a39": "96c7ecdcaec6ee27efa4cba15852a76e586458962bb2225cd814bd417666a5f0", // fujifilm-c200
+        "f1d02bd3453a921e": "b21e640b67d55157a16c8cda2cae6140b535cb6d6688c480a0e272b2464bf512", // fujifilm-pro-400h
+        "378b0e8029f41d95": "05fd9467d4c78f97702f620abf15d076a0c1bc30017fb4db65e0407b005b8499", // fujifilm-superia-400
+        "8227c51f3a357f7d": "bb9008444a71d26f8c4aeb71ac9830fa5873efd508312ef0633dae062cdb4c85", // kodak-colorplus-200
+        "38973cabc8e7c560": "a0a1b387fe4dcaaed58e7fa410b5b294c9d782ae775f28693b026afe54158a43", // kodak-ektar-100
+        "fe08648361866010": "5c342a7b76d0cb98c9e6abbc8056e47d91a45c499d8ec0c38af7de0b218197ae", // kodak-gold-200
+        "55ad79449742937e": "9ca86c6ca40367b44c34a69f939b956fe98737c3008a017dbf0933741a7132c3", // kodak-portra-160
+        "74aa48ad6c948350": "443384514b7c28112af309cc2ecf1ff87c82fe3306ed55121aebdf42ee2a97de", // kodak-portra-160-natural
+        "b8c7e2138f142b5f": "064968aad97d50e9c84b244ee024879430fbc2b23fdb31ca4d85282a0fe217ca", // kodak-portra-400
+        "400e31b86b837eba": "8b2e3a97a0e46a5f28dfb290f1b40fedbd878b43505230b0a95cb65d34c9898b", // kodak-portra-800
+        "393215fc847deb50": "cbd66080cded04a1fe07afad22a1ca78fd56d6dc1796e7bc68a10d5f24c43682", // kodak-ultramax-400
+        "d98d2bd54711ead4": "71d7b2bdbdb1a269a0c69fd039a7e1f3f64166833744339c07746682d380f2b1", // kodak-vision3-500t
+        "633300ec4211c37f": "6bcae1daa3d21a0bd16459d792d13ffe8d19105eb69ba0c773c18ed4e0b11399", // kodak-vision3-500t-cinema
     ]
 
     /// Output digests for `exposedBaseEdits()` with `correctedToneStep`, only where they differ from
@@ -220,6 +268,16 @@ import Testing
         "b4fa9fe6f7e0e06f": "ae1c7a8652fb689a65acf6dbd8cc90f37eeee35948a1a0772b8e4ce90415f51e", // kodak-gold-200
         "46b68f5377170d20": "8ed5dc7456afc70f4fefb31262f40a888f0268965399c8630331009385492455", // kodak-ultramax-400
         "712fa666980b0174": "425199bd3504a684831056a39c7f63e2cadddc84600e5a94fc4c52edadebc482", // kodak-vision3-500t-cinema
+        // Schema 3 bake (2026-12-06)
+        "801ecc281950f6df": "23c83d0529c7536c8f90d0937643662295d8b23b07623249a366abc809be72b3", // cinestill-800t
+        "2595cd8ea60b0a39": "11c4cc66f63886a8ed79fc0fac7290fec428a169b0445219ef62da297f11b60e", // fujifilm-c200
+        "378b0e8029f41d95": "de9ae8f87af37f87aa256744956fb06f21c46bf3ac6f274271db9675c8d27b2b", // fujifilm-superia-400
+        "8227c51f3a357f7d": "d52633052bb5e6fc8eb667836348f3c7f85c30e0f3c49f1ca4eb6def99739848", // kodak-colorplus-200
+        "38973cabc8e7c560": "c6151e3e01c8765e33e83e45000d7f06bfcd1cb7320146ac9e894a69eed8ac45", // kodak-ektar-100
+        "fe08648361866010": "1b6fe19da2cc0e2c52df0ae571e2046f292a9b76da1f0b130398f93b12a00017", // kodak-gold-200
+        "393215fc847deb50": "ba7edd959d487fc68c33418372b16a392f6f0e2a467576099961e292c91e3e77", // kodak-ultramax-400
+        "d98d2bd54711ead4": "a70165773a92db10090c3b3f86f04983327281ae0246fb79aa6fb4bb1ee3b270", // kodak-vision3-500t
+        "633300ec4211c37f": "ef7934f2d923227f7eeda93087def29d85f0883d84d1a556ce7df37efe172782", // kodak-vision3-500t-cinema
     ]
 
     /// Output digests for a frame with no edit (`.identity`) without the tone step by stock fingerprint,
@@ -241,6 +299,22 @@ import Testing
         "46b68f5377170d20": "7df152bb56b537730a598505ab125a0e6b3aea17031742d73292f41fab741f6a", // kodak-ultramax-400
         "d0334068916dcff7": "78479d7ac8bacb64b27511e1d80b3285f495c31ad6932faf6a4f3e3c6b8bb15e", // kodak-vision3-500t
         "712fa666980b0174": "ace8b5354592f4ad179050cb7e688e5653daa5f39ca276f34e6dca3e85e48b85", // kodak-vision3-500t-cinema
+        // Schema 3 bake (2026-12-06)
+        "2c340db21f23e904": "84f8edd4ac62894b9f05108568d97162a9494782c57381903714f50efca3fdb6", // argent-neutral
+        "801ecc281950f6df": "2dc0742a5ed2c32487fa99abed777fdf3bfdf58e93361c99073d57e5df124ecd", // cinestill-800t
+        "2595cd8ea60b0a39": "99913bc0c7dea8b187a5483a81eb6b930677b2633cf9ff799e4f7c42b8b151b8", // fujifilm-c200
+        "f1d02bd3453a921e": "ff97673891cad32e178707d8ba7b11b90b925b417dedb269e3fda260be8896db", // fujifilm-pro-400h
+        "378b0e8029f41d95": "61e10162179302ca11dde443b4390f7998bd4635448df623a1832db4ebd5a83e", // fujifilm-superia-400
+        "8227c51f3a357f7d": "11d3520ac82e4242516463827c5e58d201962bc92ae37a410f59aa89cfd69064", // kodak-colorplus-200
+        "38973cabc8e7c560": "6379b1d3bfc8e5507ade31bccfe26056421da909ff90b7e6f837566b5795656a", // kodak-ektar-100
+        "fe08648361866010": "62d536b083fabc9e1928493012e6763697fc0a3dc24484e1a3da2a62e96adbae", // kodak-gold-200
+        "55ad79449742937e": "97470aaf781033fd219f5d5629ec32608e6f6cc81e5f8e15bafce2855980fcaa", // kodak-portra-160
+        "74aa48ad6c948350": "9069b7705868a55cc8aaa6aefb444cf05e71fa359d6b6e820de1dd537f5a793a", // kodak-portra-160-natural
+        "b8c7e2138f142b5f": "2b5e2049dc6d363e5e3e16165a593047eff4724861cb028d8097efcb60a00cff", // kodak-portra-400
+        "400e31b86b837eba": "31c0513367d38807496287f62af9a1906b0a4d73085eb16df8be97a5b39d2d0c", // kodak-portra-800
+        "393215fc847deb50": "0f9502d84c872584ac33bae02b92e82c7947e5e5e908735f5767aa415aa7dbf4", // kodak-ultramax-400
+        "d98d2bd54711ead4": "e028b020662801eed91b8e90782b9028e15a9aa668a9359231be6efd927ae5f5", // kodak-vision3-500t
+        "633300ec4211c37f": "537152923d6a52dd03947431a8625d715885e381aaa4640798bc07baef5ba770", // kodak-vision3-500t-cinema
     ]
 
     /// Output digests for a frame with no edit (`.identity`) with `toneStep` by stock fingerprint,
@@ -262,6 +336,22 @@ import Testing
         "46b68f5377170d20": "d8b12655e10ef9456ca8c74291682861bd528bb9e1e652ae262583f50c0a52da", // kodak-ultramax-400
         "d0334068916dcff7": "8e1c838b45780c68b4ec156e57456603f0d8732c1a7e3ea41f3766b1b47eb740", // kodak-vision3-500t
         "712fa666980b0174": "6659018f6a2b5f62df04d136a980ee8170ad20ef5d3c6c7c66d232b8a31de767", // kodak-vision3-500t-cinema
+        // Schema 3 bake (2026-12-06)
+        "2c340db21f23e904": "8c31e7b16529a1d7ae24d624c3d7990d679bd19693f05277e3338d8f9ebc4036", // argent-neutral
+        "801ecc281950f6df": "947dd0e32d21ab224b9cf4d04c7235c5b549ad9468382bf55d27d25155100cce", // cinestill-800t
+        "2595cd8ea60b0a39": "6a0ee5a026f6f804d0d98a97b1630bfface9ed4cc903e1223c80761c331f3e31", // fujifilm-c200
+        "f1d02bd3453a921e": "59cbacf0de0d2b89c3713ad5659f46e6ad2e15dd3d42dd74f92dd290343759ee", // fujifilm-pro-400h
+        "378b0e8029f41d95": "9209fcf02b491445d3f7701c620c9af10962bb72fe54316fa9cb2496b20e2c00", // fujifilm-superia-400
+        "8227c51f3a357f7d": "05fdc07d765a4b8cf27130cedea2e6f08d8ab5da5f0376b91f4cd9e6a3e04dc5", // kodak-colorplus-200
+        "38973cabc8e7c560": "ace102a60181d6c0a56a6c525822abb367e5435daf6fd16f8eb8d067129c7c73", // kodak-ektar-100
+        "fe08648361866010": "0fdc44cab3ffdd6eadfd0fc86c464412a254e988f36b43e71eff5df3715532c3", // kodak-gold-200
+        "55ad79449742937e": "8a4e42ff9f0db8cc51ecd9794b5885ef728173f9ab3365cf801dac14471520dd", // kodak-portra-160
+        "74aa48ad6c948350": "247a67337a8b73676258366053e4a67126b1c96383c1bff797c9875ddb59e8f2", // kodak-portra-160-natural
+        "b8c7e2138f142b5f": "5250f5730332ea64e326990bfbe065008983809fecc44480ead5467b0057ded4", // kodak-portra-400
+        "400e31b86b837eba": "3b0d9c02fa778d008f35c65e91db3321df8eacda127b4df8c37f6ee8c2dab659", // kodak-portra-800
+        "393215fc847deb50": "e99166fefafe2bae9016d663ebfe1c478f940892f5d95fe9096d67eeaddc346f", // kodak-ultramax-400
+        "d98d2bd54711ead4": "b947ae7b72a5fcd0ea8bbd5fbdd595cb4c8a04dff1904cc958778bba74b3accf", // kodak-vision3-500t
+        "633300ec4211c37f": "89b4955fd8546e6ae637ffd119ac008a63f928f1f5f556838d010b65abf4b2d5", // kodak-vision3-500t-cinema
     ]
 
     /// Output digests for a frame with no edit with `correctedToneStep`, only where they differ from
@@ -271,6 +361,14 @@ import Testing
         "a6da1896b2b4f9b5": "39d23c5aaa370506e8763b13047c1087031046c95eb90f03fa84677866330177", // fujifilm-c200
         "ab3fc45ad153d406": "f05ff8039fcbaaf4d003ba4970b87d49a1203bb0cd4905a0e5e975a014604351", // fujifilm-pro-400h
         "034d966e7021564d": "082185cf82bad3d5dee2dc20eeb88953ca553f94b29be4cd728ff8850a5e3808", // fujifilm-superia-400
+        // Schema 3 bake (2026-12-06)
+        "801ecc281950f6df": "d0ee361d162285a3b8534899aeb3cd6bc3931bab3c4c1c6f78ddbd99e703f024", // cinestill-800t
+        "2595cd8ea60b0a39": "355c4cff4616b6b481b3e85bd646ecf0f996f101c9810eca798f35d95b5f70e1", // fujifilm-c200
+        "378b0e8029f41d95": "c7f4fb9501a655f01535d1136183e84af25f9a2641d18c1e8e01a089901d55fc", // fujifilm-superia-400
+        "fe08648361866010": "d81650255783483ad5e69d8e9619a2784380670c8325c3514eca4e7dd158bd97", // kodak-gold-200
+        "393215fc847deb50": "b91896062041184dc9ee498fdf02656e2faa0b30f2dfe56a83c407a730e9cf85", // kodak-ultramax-400
+        "d98d2bd54711ead4": "31a6aafb3bcceff2b66dc1a1c04115cf58932b61bbaf44d6e45f979291e2bd5a", // kodak-vision3-500t
+        "633300ec4211c37f": "dc14ac4375c3b998321e1867e9032fcbb76f5bdabdaa23a5ef2d3b3104974123", // kodak-vision3-500t-cinema
     ]
 
     @Test func recordedCompilerRendersTheBytesItRenderedBefore() throws {

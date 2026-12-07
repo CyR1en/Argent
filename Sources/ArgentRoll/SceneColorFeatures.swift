@@ -139,16 +139,25 @@ struct SceneColorFeatures: Sendable {
                   minimumSide: 45, limits: [76, 64, 52, 44], stopped: stopped)
     }
 
-    private init(level base: Level, minimumSide: Int, limits: [Int], stopped: () -> Bool) {
+    /// Sequence rescue shares the feature extractor with Scene Color. At 240 px the
+    /// four octave-spaced levels cover 1…4×; their budgets sum to 256 points.
+    init(sequence raster: SequenceRaster) {
+        self.init(level: Level(width: raster.width, height: raster.height, light: raster.light),
+                  minimumSide: 38, limits: [128, 64, 40, 24], shrink: 0.63, gridLimit: 4, stopped: { false })
+    }
+
+    var descriptorBytes: Int { (oriented.capacity + upright.capacity) * MemoryLayout<Float>.stride }
+
+    private init(level base: Level, minimumSide: Int, limits: [Int], shrink: Float = 0.8, gridLimit: Int = 15, stopped: () -> Bool) {
         // A progressive pyramid keeps features attached to comparable image structure at a new zoom.
         var level = base
         for (index, limit) in limits.enumerated() {
             if stopped() { return }
-            if index > 0 { level = level.smaller() }
+            if index > 0 { level = level.smaller(by: shrink) }
             guard min(level.width, level.height) >= minimumSide else { break }
             let pixelScale = SIMD2(Float(base.width) / Float(level.width), Float(base.height) / Float(level.height))
             let gradients = level.gradients()
-            for corner in level.corners(gradients, limit: limit) {
+            for corner in level.corners(gradients, limit: limit, gridLimit: gridLimit) {
                 if stopped() { return }
                 guard let angle = level.orientation(corner, gradients: gradients) else { continue }
                 let rotated = level.descriptor(corner, gradients: gradients, angle: angle)
@@ -227,8 +236,8 @@ struct SceneColorFeatures: Sendable {
         let height: Int
         let light: [Float]
 
-        func smaller() -> Self {
-            let w = width * 4 / 5, h = height * 4 / 5
+        func smaller(by factor: Float) -> Self {
+            let w = Int(Float(width) * factor), h = Int(Float(height) * factor)
             var input = light
             var blurred = [Float](repeating: 0, count: light.count)
             var output = [Float](repeating: 0, count: w * h)
@@ -262,7 +271,7 @@ struct SceneColorFeatures: Sendable {
             return values
         }
 
-        func corners(_ gradients: [SIMD2<Float>], limit: Int) -> [Int] {
+        func corners(_ gradients: [SIMD2<Float>], limit: Int, gridLimit: Int) -> [Int] {
             var rows = [SIMD3<Float>](repeating: .zero, count: light.count)
             for y in 1..<(height - 1) {
                 for x in 2..<(width - 2) {
@@ -300,7 +309,7 @@ struct SceneColorFeatures: Sendable {
             for i in candidates where !occupied[i] {
                 let x = i % width, y = i / width
                 let cell = (y * 6 / height) * 8 + x * 8 / width
-                guard grid[cell] < 15 else { continue }
+                guard grid[cell] < gridLimit else { continue }
                 grid[cell] += 1
                 for row in (y - 5)...(y + 5) {
                     for column in (x - 5)...(x + 5) { occupied[row * width + column] = true }
@@ -364,5 +373,57 @@ struct SceneColorFeatures: Sendable {
             let total = result.reduce(0, +)
             return total > 0 ? result.map { sqrt($0 / total) } : []
         }
+    }
+}
+
+/// Geometry only. All illumination and color evidence comes from fixed-neutral linear RAW cells.
+struct SequenceRaster {
+    let width: Int
+    let height: Int
+    let light: [Float]
+    var size: SIMD2<Double> { SIMD2(Double(width), Double(height)) }
+
+    init?(width: Int, height: Int, light: [Float]) {
+        guard min(width, height) >= 38, max(width, height) <= 240,
+              light.count == width * height, light.allSatisfy(\.isFinite) else { return nil }
+        self.width = width
+        self.height = height
+        self.light = light
+    }
+
+    static func preview(_ frame: Frame) -> Self? {
+        guard let range = frame.info.preview, range.length <= 8 * 1024 * 1024,
+              let image = try? EmbeddedJPEG.image(at: range, in: frame.baseURL, maxPixelSize: 240, orientation: frame.info.orientation)
+        else { return nil }
+        let w = image.width, h = image.height
+        var gray = [UInt8](repeating: 0, count: w * h)
+        let drawn = gray.withUnsafeMutableBytes { bytes -> Bool in
+            guard let context = CGContext(data: bytes.baseAddress, width: w, height: h, bitsPerComponent: 8,
+                                          bytesPerRow: w, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0) else { return false }
+            context.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+            return true
+        }
+        guard drawn else { return nil }
+        // Quartz bitmap rows start at the visual top; RAW descriptor rows start at the bottom.
+        let lut = (0...255).map { log2(max(Float($0) / 255, 1.0 / 255)) }
+        return Self(width: w, height: h, light: (0..<h).reversed().flatMap { y in gray[(y*w)..<((y+1)*w)].map { lut[Int($0)] } })
+    }
+
+    /// Sample the wide view at the tighter one's angular scale before extracting
+    /// descriptors. Pixel centers are integral in both feature and registration coordinates.
+    func projected(width w: Int, height h: Int, map: (SIMD2<Double>) -> SIMD2<Double>) -> Self? {
+        var values = [Float](repeating: 0, count: w * h)
+        for y in 0..<h {
+            for x in 0..<w {
+                let p = map(SIMD2(Double(x), Double(y)))
+                guard p.x.isFinite, p.y.isFinite else { return nil }
+                let px = min(max(p.x, 0), Double(width - 1)), py = min(max(p.y, 0), Double(height - 1))
+                let i = min(Int(px), width - 2), j = min(Int(py), height - 2)
+                let u = Float(px - Double(i)), v = Float(py - Double(j)), k = j * width + i
+                values[y * w + x] = (1-u)*(1-v)*light[k] + u*(1-v)*light[k+1]
+                    + (1-u)*v*light[k+width] + u*v*light[k+width+1]
+            }
+        }
+        return Self(width: w, height: h, light: values)
     }
 }

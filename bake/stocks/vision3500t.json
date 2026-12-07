@@ -47,18 +47,121 @@
   },
   "couplers": {
     "interLayer": [
-      [0, 0, 0],
-      [0, 0, 0],
-      [0, 0, 0]
-    ]
+      [0.0, 0.17306066870107673, 0.05768688956702557],
+      [0.19346985908130354, 0.0, 0.19346985908130354],
+      [0.03403160323853823, 0.10209480971561469, 0.0]
+    ],
+    "basis": "Conservative unmeasured motion-film prior. Joint slope-modulated DIR fit.",
+    "gammaRatios": [1.15, 1.2, 1.05]
   },
   "grayCard": null,
   "grain": {
-    "rmsGranularity48um": [0.0058, 0.007, 0.019]
+    "rmsGranularity48um": [0.0064, 0.0071, 0.0192],
+    "basis": "Vision3 500T datasheet density-1 granularity trace."
   },
   "halation": {
     "strength": 0.01,
     "greenShare": 0.15,
-    "radiusMicrometres": 180
+    "radiusMicrometres": 180,
+    "ringWeights": [-0.14285714285714285, 1.1428571428571428, 0.0, 0.0, 0.0, 0.0],
+    "greenShareMode": "returnRatio",
+    "thresholdStops": 2.5
+  },
+  "nativeReferenceGray": [1.2903513207223742, 0.9227914098321419, 0.46999293638177586],
+  "exposureMatrix": {
+    "matrix": [
+      [1.2186406026231824, -0.765524649168624, 0.28499377079580857],
+      [-0.031134354090057843, 1.0685423638176783, 0.11517734918315331],
+      [-0.017601887802338824, 0.011261280063886877, 2.1539064277425153]
+    ],
+    "basis": "Morimoto 307 (CC BY 4.0) + NIST 100 (public domain), equal set weights. Log-exposure fit in compressed native-gray coordinates, ridge to smooth 0.003; physical rows map nativeReferenceGray to unity."
+  },
+  "captureResponse": {
+    "nativeIlluminant": "tungsten-3200k",
+    "illuminants": {
+      "daylight": {
+        "displayName": "D55",
+        "matrix": [
+          [1.0, 0.0, 0.0],
+          [0.0, 0.9516388068868434, 0.048361193113156634],
+          [0.0, 0.0, 1.0]
+        ],
+        "targetGain": [0.687546867250072, 1.1258108623404146, 2.212103413700779],
+        "cameraGray": [1.0, 0.9999999999999996, 0.9999999999999999]
+      },
+      "tungsten-3200k": {
+        "displayName": "Tungsten 3200 K",
+        "matrix": [
+          [1.0, 0.0, 0.0],
+          [1.3422927938616788e-17, 0.9796624714873509, 0.020337528512649184],
+          [0.0, 0.0, 1.0]
+        ],
+        "targetGain": [1.0, 1.0, 1.0],
+        "cameraGray": [1.2903513207223742, 0.9227914098321419, 0.46999293638177586]
+      },
+      "led-warm": {
+        "displayName": "CIE LED-B1",
+        "matrix": [
+          [1.0, 0.0, 0.0],
+          [0.0, 0.9880757793282785, 0.011924220671721596],
+          [0.0, 0.0, 1.0]
+        ],
+        "targetGain": [0.888658348827095, 0.9390036372751169, 0.5410089865635875],
+        "cameraGray": [1.4126275623137372, 0.882785858957534, 0.34695525023583035]
+      },
+      "fluorescent": {
+        "displayName": "CIE FL2",
+        "matrix": [
+          [1.0, 0.0, 0.0],
+          [0.0, 0.9616362403846263, 0.03836375961537374],
+          [4.26643720570663e-20, 0.00013943105508471294, 0.9998605689449153]
+        ],
+        "targetGain": [0.4589034608125463, 1.128686592073953, 1.545223242814291],
+        "cameraGray": [1.1188004384681005, 0.9728285470369117, 0.7240459737285805]
+      },
+      "fluorescent-fl11": {
+        "displayName": "CIE FL11",
+        "matrix": [
+          [1.0, 0.0, 0.0],
+          [1.0951291612266279e-17, 0.973332609301954, 0.026667390698045985],
+          [0.0, 0.0, 1.0]
+        ],
+        "targetGain": [0.5740729698337113, 1.1933713825311683, 1.3376524921045956],
+        "cameraGray": [1.1559082584716467, 0.9604090776068203, 0.690434886509808]
+      },
+      "daylight-85b": {
+        "displayName": "D55 with Wratten 85B",
+        "matrix": [
+          [1.0, 0.0, 0.0],
+          [0.0, 0.9656257369079235, 0.03437426309207652],
+          [4.418977057916144e-19, 0.00591226132772683, 0.9940877386722732]
+        ],
+        "targetGain": [0.6027420937879858, 0.5152498029773744, 0.4166807782756807],
+        "cameraGray": [1.0, 0.9999999999999996, 0.9999999999999999]
+      }
+    },
+    "basis": "Record exposure = targetGain * (matrix @ (linearRGB / cameraGray)). Fixed D55 colorimetric decode, CIE equal-Y SPDs; 85B retains fixed-incident exposure loss. Morimoto + NIST simplex log fit with .003 ridge. Kodak Wratten2 85-series density chart, nearest measured density held outside 400–700 nm."
+  },
+  "printMedia": [
+    {
+      "id": "kodak-vision-2383",
+      "paper": "kodak-vision-2383",
+      "displayName": "Vision 2383",
+      "size": 65,
+      "stage": "optical"
+    }
+  ],
+  "optics": {
+    "turbidity": {
+      "sigmaUm": [2.16, 2.63, 3.03],
+      "wideWeight": [0.37, 0.32, 0.54],
+      "wideRatio": 2.5
+    },
+    "adjacency": {
+      "gain": [0.22, 0.21, 0.11],
+      "radiusUm": [20.67, 24.03, 53.9],
+      "narrowRatio": 0.35
+    },
+    "source": "H-1-5219t p. 3"
   }
 }

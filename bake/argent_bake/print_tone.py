@@ -113,8 +113,8 @@ def print_tone(profile: StockProfile, paper=None, stage: ToneStage | None = None
                target: float = GRAY_TARGET) -> PrintTone:
     paper = paper_named(profile.paper) if paper is None else paper
     printer = Printer(paper, profile.dyes, profile.base, stage=stage)
-    offsets = calibrate(printer, dye_amounts(profile, np.full(3, MID_GRAY)), target)
-    amounts = dye_amounts(profile, np.repeat((10.0 ** -SCENE)[:, None], 3, axis=1))
+    offsets = calibrate(printer, dye_amounts(profile, profile.native_reference_gray * MID_GRAY), target)
+    amounts = dye_amounts(profile, (10.0 ** -SCENE)[:, None] * profile.native_reference_gray)
     x = printer.log_exposure(amounts) + offsets
     if stage is not None:
         x = stage(x)

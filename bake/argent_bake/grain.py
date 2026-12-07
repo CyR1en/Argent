@@ -66,13 +66,16 @@ def amount_variances(profile: StockProfile, amounts: np.ndarray, sigma_density) 
     channel variances are (J * J) @ var. Solved and floored at zero.
     """
     j = status_jacobian(profile.base + profile.dyes @ amounts, status_weights("M"), profile.dyes)
-    return np.maximum(np.linalg.solve(j * j, np.asarray(sigma_density, dtype=float) ** 2), 0.0)
+    variances = np.linalg.solve(j * j, np.asarray(sigma_density, dtype=float) ** 2)
+    if np.any(variances < -1e-14):
+        raise ValueError(f"{profile.id}: incompatible grain covariance at {amounts}: {variances}")
+    return np.maximum(variances, 0.)
 
 
 def print_noise(profile: StockProfile, printer: Printer, filtration: np.ndarray, stops: float,
                 sigma_density) -> PrintNoise:
     """The print's noise for a neutral scene `stops` from mid-gray with per-channel density sigma `sigma_density`."""
-    amounts = dye_amounts(profile, np.full(3, MID_GRAY * 2.0 ** stops))
+    amounts = dye_amounts(profile, profile.native_reference_gray * MID_GRAY * 2.0 ** stops)
     variances = amount_variances(profile, amounts, sigma_density)
     output = printer(amounts, filtration)
     gain = jacobian(lambda a: printer(a, filtration), amounts)
@@ -109,9 +112,36 @@ def stock_sigma_density(profile: StockProfile, sigma48, stops: float, long_side:
     return np.asarray(sigma48, dtype=float) * PIXEL_RATIO[long_side] * density_response(net_density(profile, stops))
 
 
-# The manifest's grain table: a neutral sweep, in quarter stops, from eight under mid-gray to five
-# over, the Negative LUT's range.
-TABLE_STOPS = np.arange(-8.0, 5.0 + 1e-9, 0.25)
+# Quarter-stop neutral sweep over the complete layer-exposure domain.
+TABLE_STOPS = np.arange(-12.0, 11.0 + 1e-9, 0.25)
+
+
+VISUAL = np.array([.24, .67, .09])
+STRUCTURAL_GRAIN = dict(modelVersion=2, positiveToeLaw="gammaQuantile", bandCloudDiametersUm=[6.5, 15.0],
+                        fineVarianceShare48=[.20, .50, .80], densityKnotsNet=[.20, .70, 1.50], fogSigma48=[0, 0, 0])
+
+
+def visual_reference_stop(profile):
+    lo, hi = TABLE_STOPS[[0, -1]]
+    for _ in range(44):
+        ev = (lo + hi) / 2
+        if net_density(profile, ev) @ VISUAL < 1:
+            lo = ev
+        else:
+            hi = ev
+    return (lo + hi) / 2
+
+
+def calibrated_rms48(profile, ev=None):
+    if profile.visual_grain_rms is None:
+        return profile.grain_rms48
+    ev = visual_reference_stop(profile) if ev is None else ev
+    amounts = dye_amounts(profile, MID_GRAY * 2.**ev * profile.native_reference_gray)
+    sigma = profile.grain_rms48 * density_response(net_density(profile, ev))
+    variance = amount_variances(profile, amounts, sigma)
+    j = status_jacobian(profile.base + profile.dyes @ amounts, status_weights("M"), profile.dyes)
+    visual_rms = np.sqrt((VISUAL @ j)**2 @ variance)
+    return profile.grain_rms48 * (profile.visual_grain_rms / visual_rms)
 
 
 def grain_table(profile: StockProfile, density_range: float, stops: np.ndarray = TABLE_STOPS) -> dict:
@@ -125,12 +155,19 @@ def grain_table(profile: StockProfile, density_range: float, stops: np.ndarray =
     """
     if profile.grain_rms48 is None:
         return {}
+    reference_stop = visual_reference_stop(profile) if profile.visual_grain_rms is not None else None
+    if reference_stop is not None and stops[0] < reference_stop < stops[-1]:
+        stops = np.unique(np.append(stops, reference_stop))
+    rms = calibrated_rms48(profile, reference_stop)
     amounts, sigmas = [], []
     for value in stops:
-        own = dye_amounts(profile, np.full(3, MID_GRAY * 2.0 ** value))
-        sigma_density = profile.grain_rms48 * density_response(net_density(profile, value))
+        own = dye_amounts(profile, profile.native_reference_gray * MID_GRAY * 2.0 ** value)
+        sigma_density = rms * density_response(net_density(profile, value))
         amounts.append(own / density_range)
-        sigmas.append(np.sqrt(amount_variances(profile, own, sigma_density)) / density_range)
+        sigma = np.sqrt(amount_variances(profile, own, sigma_density))
+        # Zero mean with nonnegative dye implies zero variance. Taper below four sigma.
+        t = np.clip(own / np.maximum(4 * sigma, 1e-30), 0., 1.)
+        sigmas.append(sigma * (t*t*(3-2*t)) / density_range)
     amounts = np.maximum.accumulate(np.array(amounts), axis=0)  # held monotonic for lookup
     return {
         "stops": [round(float(v), 4) for v in stops],

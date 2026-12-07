@@ -55,9 +55,28 @@ public final class FilmPreviews: @unchecked Sendable {
     /// about half a gigabyte, however small the decode.
     public static let inHouseDecodesAtOnce: Int? = 1
 
+    /// An installed stock by its id and its own digest (`Stock.digest`).
     private struct StockRenderKey: Hashable, Sendable {
         let id: String
         let digest: String
+    }
+
+    /// A stock's film passes: the installed stock (`stock`), the digest of the look they were made for, its process and
+    /// print medium resolved (`Stock.resolved`), and the render graph they belong to. Switching a roll's process or print
+    /// medium makes the variant's own passes, never the installed stock's tables under another name; the film format,
+    /// the capture light and optics are per-render choices, which the rendered pictures key on through their settings.
+    private struct RendererKey: Hashable, Sendable {
+        let stock: StockRenderKey
+        let resolvedDigest: String
+        let renderGraphVersion: String
+    }
+
+    /// A process and print medium of an installed stock, which `resolvedStocks` keeps resolved with its digest so a
+    /// render does not hash its tables again.
+    private struct VariantKey: Hashable, Sendable {
+        let stock: StockRenderKey
+        let processID: String?
+        let printMediumID: String?
     }
 
     private var _stocks: [Stock]
@@ -122,7 +141,9 @@ public final class FilmPreviews: @unchecked Sendable {
     /// Each stock's film passes, keyed by `(id, digest)`, made up front so a stock switch never waits for them,
     /// let go for a develop, whose sheet makes a stock's again on first use, and made again after it: their
     /// LUTs are 12 MB on the GPU a stock.
-    private var renderers: [StockRenderKey: FilmRenderer] = [:]
+    private var renderers: [RendererKey: FilmRenderer] = [:]
+    /// Under `renderersLock`: each installed stock's process and print medium variants resolved so far, with their digests.
+    private var resolvedStocks: [VariantKey: (stock: Stock, digest: String)] = [:]
     private let renderersLock = NSLock()
     /// The latest stocks' and settings' `printLimits`, under `renderersLock`; a few dozen at most.
     private var printLimitsMade: [PrintLimitsKey: PrintLimits] = [:]
@@ -436,7 +457,8 @@ public final class FilmPreviews: @unchecked Sendable {
             }
             _stocks = newStocks
             _stockDigests = newDigests
-            renderers = renderers.filter { newKeys.contains($0.key) }
+            renderers = renderers.filter { newKeys.contains($0.key.stock) }
+            resolvedStocks = resolvedStocks.filter { newKeys.contains($0.key.stock) }
             printLimitsMade = printLimitsMade.filter {
                 newKeys.contains(StockRenderKey(id: $0.key.stockID, digest: $0.key.stockDigest))
             }
@@ -502,7 +524,7 @@ public final class FilmPreviews: @unchecked Sendable {
                 decodeTurns.endRender()
                 note("sheet-render \(frame.name) \(maxPixelSize) -")
             }
-            guard let renderer = try? renderer(for: stockInfo),
+            guard let renderer = try? renderer(for: stockInfo, settings: settings),
                   let image = try? render(preview.frame, with: renderer, settings: settings, space: space, maxPixelSize: maxPixelSize)
             else { return nil }
             guard !stopped(), isCurrentDecode(generation), renderedImages.isCurrent(ticket) else { return nil }
@@ -539,7 +561,8 @@ public final class FilmPreviews: @unchecked Sendable {
             decodeTurns.beginRender()
             defer { decodeTurns.endRender() }
             return Result {
-                let renderer = try FilmRenderer(gpu: gpu, stock: stock)
+                let film = (try? stock.resolved(processID: settings.processID, printMediumID: settings.printMediumID)) ?? stock
+                let renderer = try FilmRenderer(gpu: gpu, stock: film)
                 return try render(entry.frame, with: renderer, settings: settings, space: space, maxPixelSize: pixels)
             }
         }
@@ -762,7 +785,7 @@ public final class FilmPreviews: @unchecked Sendable {
                 decodeTurns.endRender()
                 note("frame-render \(frame.name) \(pixels) -")
             }
-            guard let renderer = try? renderer(for: stockInfo),
+            guard let renderer = try? renderer(for: stockInfo, settings: settings),
                   let image = try? render(entry.frame, with: renderer, settings: settings, space: space, maxPixelSize: pixels)
             else { return nil }
             guard !stopped(), renderedImages.isCurrent(ticket) else { return nil }
@@ -1218,18 +1241,41 @@ public final class FilmPreviews: @unchecked Sendable {
     /// Makes every stock's film passes not already made: up front, and again after a develop.
     public func prepareStocks() throws {
         let entries = renderersLock.withLock { zip(_stocks, _stockDigests).map { ($0, $1) } }
-        for entry in entries { _ = try renderer(for: entry) }
+        for entry in entries { _ = try renderer(for: entry, settings: nil) }
     }
 
-    /// The film passes for `entry`, keyed by `(stock.id, digest)`, made on first use.
-    private func renderer(for entry: (stock: Stock, digest: String)) throws -> FilmRenderer {
-        let key = StockRenderKey(id: entry.stock.id, digest: entry.digest)
+    /// `entry`'s stock resolved to the process and print medium `settings` choose, with the digest of that look; the
+    /// installed stock and its own digest for settings that choose neither, or a variant the stock does not offer.
+    private func resolvedStock(for entry: (stock: Stock, digest: String), settings: DevelopSettings?)
+        -> (stock: Stock, digest: String) {
+        guard let settings, settings.processID != nil || settings.printMediumID != nil else { return entry }
+        let key = VariantKey(stock: StockRenderKey(id: entry.stock.id, digest: entry.digest),
+                             processID: settings.processID, printMediumID: settings.printMediumID)
+        if let made = renderersLock.withLock({ resolvedStocks[key] }) { return made }
+        guard let resolved = try? entry.stock.resolved(processID: settings.processID, printMediumID: settings.printMediumID)
+        else { return entry }
+        let made = (stock: resolved, digest: resolved.digest)
+        renderersLock.withLock { resolvedStocks[key] = made }
+        return made
+    }
+
+    /// The film passes for `entry` resolved to `settings`' process and print medium, keyed by
+    /// `(stock.id, resolved digest, render graph)` with the installed stock's digest, made on first use.
+    private func renderer(for entry: (stock: Stock, digest: String), settings: DevelopSettings?) throws -> FilmRenderer {
+        let resolved = resolvedStock(for: entry, settings: settings)
+        let key = RendererKey(stock: StockRenderKey(id: entry.stock.id, digest: entry.digest),
+                              resolvedDigest: resolved.digest, renderGraphVersion: RenderGraph.version)
         return try renderersLock.withLock {
             if let made = renderers[key] { return made }
-            let made = try FilmRenderer(gpu: gpu, stock: entry.stock)
+            let made = try FilmRenderer(gpu: gpu, stock: resolved.stock)
             renderers[key] = made
             return made
         }
+    }
+
+    /// The renderers made so far, as `(stock id, resolved digest, render graph)`, for tests.
+    var rendererKeys: Set<[String]> {
+        renderersLock.withLock { Set(renderers.keys.map { [$0.stock.id, $0.resolvedDigest, $0.renderGraphVersion] }) }
     }
 
     /// The print's own white and black as the frame view's pictures show them (8-bit codes in `space`,
@@ -1245,7 +1291,7 @@ public final class FilmPreviews: @unchecked Sendable {
         let key = PrintLimitsKey(stockID: stockInfo.stock.id, stockDigest: stockInfo.digest, settings: probe, space: space)
         if let made = renderersLock.withLock({ printLimitsMade[key] }) { return made }
         let limits = await Task.detached(priority: .userInitiated) { [self] () -> PrintLimits? in
-            guard let renderer = try? renderer(for: stockInfo),
+            guard let renderer = try? renderer(for: stockInfo, settings: probe),
                   let limits = try? Self.probeLimits(renderer: renderer, settings: probe, space: space,
                                                      gpu: gpu, resize: resize,
                                                      context: decodeTurns.isDevelopRunning ? gpu.makeContext() : gpu.ciContext) else { return nil }
@@ -1356,7 +1402,7 @@ public final class FilmPreviews: @unchecked Sendable {
         // The removals' patches on the GPU, up to 64 MB, uploaded again from the store when a frame is next staged.
         lensStage.removeKeptPatches()
         gpu.renewContext()
-        renderersLock.withLock { renderers.removeAll() }
+        renderersLock.withLock { renderers.removeAll(); resolvedStocks.removeAll() }
         decodeTurns.trimmed()
     }
 
@@ -1767,7 +1813,9 @@ extension FilmPreviews {
                 let key = PrintLimitsKey(stockID: stock.stock.id, stockDigest: stock.digest, settings: probe, space: request.space)
                 return renderersLock.withLock { printLimitsMade[key] }
             }
-            return .init(source: source, generation: generation, route: route, stock: stock.stock, image: picture?.image,
+            // The film passes an off-window render makes are the look's own: its process and print medium resolved.
+            return .init(source: source, generation: generation, route: route, stock: resolvedStock(for: stock, settings: settings).stock,
+                         image: picture?.image,
                          coverScene: picture?.scene, mask: mask, coverage: coverage, probe: probe, limits: limits)
         case .neutral:
             guard request.cover == nil else { throw OffWindowPreviews.Failure.invalidRequest }
@@ -2630,7 +2678,7 @@ extension FilmPreviews {
             settings.grainSeed = frame.grainSeed
             settings.halation = stock.halation != nil
             settings.sharpen = true
-            guard let renderer = try? renderer(for: (stock, stock.digest)),
+            guard let renderer = try? renderer(for: (stock, stock.digest), settings: settings),
                   let rendered = try? renderer.render(entry.frame, settings: settings, reuseToneBase: true),
                   let resized = try? resize.resized(rendered.image.texture,
                       scale: min(1, 720.0 / Double(max(entry.frame.width, entry.frame.height)))) else { return nil }
@@ -2777,7 +2825,7 @@ extension FilmPreviews {
             settings.grainSeed = frame.grainSeed
             settings.halation = stock.halation != nil
             settings.sharpen = true
-            guard let renderer = try? renderer(for: (stock, stock.digest)),
+            guard let renderer = try? renderer(for: (stock, stock.digest), settings: settings),
                   let rendered = try? renderer.render(entry.frame, settings: settings, reuseToneBase: true),
                   let encoder = try? ImageEncoder(gpu: gpu),
                   let picture = try? encoder.picture(rendered.image.texture, colorSpace: gpu.workingColorSpace, format: .tiff16),

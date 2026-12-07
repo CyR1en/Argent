@@ -609,6 +609,9 @@ import SwiftUI
                 try await Task.detached(priority: .userInitiated) {
                     let label = String(name.prefix(100)) + "-" + UUID().uuidString.prefix(8)
                     let id = existing ?? UserStockStore.makeID(from: label, existingIDs: reserved)
+                    var recipe = recipe
+                    // The exact stock a derived recipe was made on, read here off the main actor: its digest reads every LUT.
+                    if case .derived = recipe.base, let base { recipe.foundationDigest = base.digest }
                     let stock = try CustomStockCompiler.compile(recipe, id: id, name: name, base: base)
                     let encoder = JSONEncoder()
                     encoder.outputFormatting = [.sortedKeys, .prettyPrinted]

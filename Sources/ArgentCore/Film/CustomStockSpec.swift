@@ -118,6 +118,10 @@ public struct CustomStockSpec: Codable, Equatable, Sendable {
     public var grain = Grain()
     public var halation = Halation()
     public private(set) var frameLook: FrameLook?
+    /// The `Stock.digest` of the stock a derived spec was compiled from, when its save recorded it: the exact foundation,
+    /// so a reader can tell that the stock it would now derive from is not the one it was made on. `nil` for a neutral or
+    /// monochrome base and for every spec saved before it was recorded; it plays no part in compiling.
+    public var foundationDigest: String?
 
     public init(base: Base = .neutral) { self.base = base }
 
@@ -137,6 +141,13 @@ public struct CustomStockSpec: Codable, Equatable, Sendable {
             guard let stock, stock.id == id else { return nil }
             return stock.monochrome?.weights(for: frameLook?.monochromeFilter ?? .none)
         }
+    }
+
+    /// The spec of a stock derived from `stock` as it is, recording `foundationDigest`, the digest of exactly that stock
+    /// (`Stock.digest`, which the caller computes: it reads every LUT).
+    public init(derivedFrom stock: Stock, foundationDigest: String?) {
+        self.init(derivedFrom: stock)
+        self.foundationDigest = foundationDigest
     }
 
     public init(derivedFrom stock: Stock) {

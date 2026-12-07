@@ -17,6 +17,9 @@ public enum CustomStockCompiler {
             foundation = base
         }
         let analytical = if case .derived = spec.base { false } else { true }
+        // A layer-log foundation's negative is addressed in raw layer-exposure stops on its v2 domain, through its
+        // exposure transform, never through a `[0, 1]` scene encoding (docs/film-emulation-plan.md, section 2.1).
+        let layered = foundation?.negativeCoordinateSpace == .layerLog
         let encoding = foundation?.negative.encoding ?? LogEncoding()
         let densityRange = foundation?.densityRange ?? encoding.range * log10(Float(2))
         let look = spec.frameLook
@@ -47,14 +50,20 @@ public enum CustomStockCompiler {
             let adjusted = manual.applyingScene(to: scene, baseLog2: ManualRenderSettings.guideLog2(scene),
                                                tables: tables, parameters: sceneParameters)
             let exposed = adjusted * exp2(rating)
+            if layered, let foundation {
+                return layerNegative(foundation, exposed: exposed, mixer: weights)
+            }
             if let weights {
                 let gray = (exposed * weights).sum()
                 return layer.sample(encoded: SIMD3(repeating: encoding.encode(gray)))
             }
             return layer.sample(encoded: SIMD3(encoding.encode(exposed.x), encoding.encode(exposed.y), encoding.encode(exposed.z)))
         }
-        let negative = weights != nil || sceneParameters.sceneActive != 0 || rating != 0
-            ? try makeLUT(size: size, encoding: inputEncoding, sample: negativeSample) : layer
+        // A foundation's negative is kept as it is, in its own coordinate space with its own transform and domain, unless
+        // the spec changes what reaches it; then the new negative is a scene-log one, its old one evaluated through it.
+        let rebaked = weights != nil || sceneParameters.sceneActive != 0 || rating != 0
+        let keepsLayers = layered && !rebaked
+        let negative = rebaked ? try makeLUT(size: size, encoding: inputEncoding, sample: negativeSample) : layer
         let finish = Finish(spec)
         let printSample: (SIMD3<Float>) -> SIMD3<Float> = { input in
             var dye = input + offset
@@ -75,20 +84,45 @@ public enum CustomStockCompiler {
             return finish.applying(to: paper)
         }
         let print = try makeLUT(size: size, sample: printSample)
-        let daylight = Float(0.18)
-        let mid = SIMD3<Float>(repeating: negative.encoding.encode(daylight))
-        let dye = negative.sample(encoded: mid)
-        let calibrated = analytical ? exposureCalibration(print: print, at: dye, densityRange: densityRange, sample: printSample) : exposures
+        let calibrated: SIMD3<Float>
+        if analytical {
+            let daylight = Float(0.18)
+            let dye: SIMD3<Float>
+            if keepsLayers, let foundation {
+                let gray = foundation.exposureTransform?.nativeReferenceGray ?? SIMD3(repeating: 1)
+                dye = layerNegative(foundation, exposed: gray * daylight, mixer: nil)
+            } else {
+                dye = negative.sample(encoded: SIMD3<Float>(repeating: negative.encoding.encode(daylight)))
+            }
+            calibrated = exposureCalibration(print: print, at: dye, densityRange: densityRange, sample: printSample)
+        } else {
+            calibrated = exposures
+        }
         let scenePresence = try Presence(
             [.texture: presence.texture, .clarity: presence.clarity, .dehaze: presence.dehaze], version: presence.version)
         let combinedPresence = foundation?.scenePresence?.combined(with: scenePresence) ?? scenePresence
         let color = spec.canisterColor
         let h = spec.halation
+        let compiledGrain = grain(spec.grain, inherited: foundation?.grain, silver: weights != nil)
+        var halation: Stock.Halation?
+        if h.enabled && h.strength > 0 {
+            // A kept layer-log negative keeps its foundation's halation model, the strength, green share and radius the
+            // spec's; a scene-log negative has only the legacy field's.
+            var model = keepsLayers ? foundation?.halation ?? Stock.Halation(strength: 0, greenShare: 0, radiusMicrometres: 0)
+                : Stock.Halation(strength: 0, greenShare: 0, radiusMicrometres: 0)
+            model.strength = h.strength
+            model.greenShare = h.greenShare
+            model.radiusMicrometres = h.radiusMicrometres
+            halation = model
+        }
+        // What a kept layer-log negative carries of its foundation: the transform that addresses it, the capture lights
+        // it can be shot under, its print's medium and its emulsion optics, and its structural grain where it inherits the
+        // grain. Neither process nor print variants: the stock's print is the spec's own, which a variant would replace.
+        let layers = keepsLayers ? foundation : nil
         return Stock(id: id, displayName: name, status: "custom", boxSpeed: spec.boxSpeed,
                      densityRange: densityRange, exposurePerUnit: calibrated, negative: negative, print: print,
-                     grain: grain(spec.grain, inherited: foundation?.grain, silver: weights != nil),
-                     halation: h.enabled && h.strength > 0 ? .init(strength: h.strength, greenShare: h.greenShare,
-                                                                 radiusMicrometres: h.radiusMicrometres) : nil,
+                     grain: compiledGrain,
+                     halation: halation,
                      origin: .userBuilt, canisterColor: .init(red: color[0], green: color[1], blue: color[2]),
                      characterLine: spec.characterLine, hasSpec: true,
                      monochromeGrain: spec.grain.preset == .monochrome || weights != nil
@@ -97,7 +131,27 @@ public enum CustomStockCompiler {
                      scenePresenceReference: combinedPresence.isIdentity ? nil
                         : scenePresence.isIdentity ? foundation?.scenePresenceReference
                         : look?.presenceReferenceStops ?? manual.referenceStops,
-                     captureIlluminantKelvin: look == nil ? foundation?.captureIlluminantKelvin : nil)
+                     captureIlluminantKelvin: look == nil ? foundation?.captureIlluminantKelvin : nil,
+                     manifestSchema: layers == nil ? 2 : 3,
+                     emulationRevision: layers.map { $0.emulationRevision ?? "custom" },
+                     negativeCoordinateSpace: layers == nil ? .sceneLog : .layerLog,
+                     exposureTransform: layers?.exposureTransform,
+                     printMedium: layers?.printMedium,
+                     optics: layers?.optics,
+                     structuralGrain: spec.grain.preset == .inherited && compiledGrain != nil ? layers?.structuralGrain : nil,
+                     captureResponse: layers?.captureResponse)
+    }
+
+    /// A layer-log foundation's normalized dye amounts for the rated, gamut-compressed scene light `exposed`, through its
+    /// exposure transform at its native light and onto its negative's v2 domain once (`Stock.negativeAmounts`). A monochrome mix makes the light the foundation's own
+    /// neutral, its reference gray scaled to the mix's level, before the transform.
+    private static func layerNegative(_ foundation: Stock, exposed: SIMD3<Float>, mixer: SIMD3<Float>?) -> SIMD3<Float> {
+        var light = exposed
+        if let mixer {
+            let gray = foundation.exposureTransform?.nativeReferenceGray ?? SIMD3(repeating: 1)
+            light = gray * ((light * mixer).sum() / max((gray * mixer).sum(), 1e-12))
+        }
+        return foundation.negativeAmounts(exposed: light, filter: .none, illuminantID: nil)
     }
 
     private static let luma = SIMD3<Float>(0.2627, 0.6780, 0.0593)

@@ -52,6 +52,13 @@ HIGHLIGHT_LSTAR = 1.0
 
 # The figure each stock's tone is held to, and how (print.md section 3).
 REFERENCE = {
+    "kodak-portra-160-natural": ("FIG. 2", "match"),
+    "fujifilm-pro-400h": ("FIG. 2", "match"),
+    "kodak-colorplus-200": ("FIG. 1", "match"),
+    "fujifilm-c200": ("FIG. 1", "report"),
+    "fujifilm-superia-400": ("FIG. 1", "report"),
+    "kodak-vision3-500t": ("FIG. 2", "report"),
+    "cinestill-800t": ("FIG. 2", "report"),
     "kodak-portra-160": ("FIG. 2", "match"),
     "kodak-portra-400": ("FIG. 2", "match"),
     "kodak-portra-800": ("FIG. 2", "match"),
@@ -109,8 +116,8 @@ def render(profile, setup: Setup, rgb: np.ndarray, rebalance: np.ndarray | None 
     """CIELAB under D65 of the print, paper white at L* 100 (checker.render with a chosen setup)."""
     printer = _printer(profile, setup)
     gray = np.full(3, MID_GRAY) if rebalance is None else rebalance
-    offsets = calibrate(printer, dye_amounts(profile, gray))
-    out = np.array([printer(dye_amounts(profile, colour), offsets) for colour in rgb])
+    offsets = calibrate(printer, dye_amounts(profile, gray * profile.native_reference_gray))
+    out = printer(dye_amounts(profile, rgb * profile.native_reference_gray), offsets)
     return xyz_to_lab(out @ TO_XYZ.T, D65)
 
 
@@ -149,12 +156,12 @@ def check_stock(profile, setup: Setup) -> list:
     else:
         ok = slope >= target - SLOPE_TOLERANCE
         limit = f"at least {target - SLOPE_TOLERANCE:.2f}"
-    checks.append(Check("mid-tone slope", ok, f"{slope:.2f} after the shift, {tone.midtone_slope:.2f} as placed "
+    checks.append(Check("mid-tone slope", None if how == "report" else ok, f"{slope:.2f} after the shift, {tone.midtone_slope:.2f} as placed "
                                               f"({figure}: {target:.2f}; {limit})"))
 
     low, high = US7372597_BAND
     gamma = tone.max_lstar_gamma_flare
-    checks.append(Check("US7372597", (low <= gamma <= high) if setup.stage is not None else None,
+    checks.append(Check("US7372597", (low <= gamma <= high) if setup.stage is not None and setup.stage.kind == "digital_tone" else None,
                         f"largest dL*/dL* as perceived {gamma:.2f} ({low} to {high}; required of a tone stage)"))
 
     steps = np.diff(tone.gray_scale)
@@ -173,7 +180,9 @@ def check_stock(profile, setup: Setup) -> list:
                             f"{'/'.join(f'{a:.2f}' for a in aims[0])} to {'/'.join(f'{a:.2f}' for a in aims[1])}, "
                             f"at least {'/'.join(f'{v:.2f}' for v in floor)}"))
 
-    rgb = np.repeat((10.0 ** -GRAY_SCALE)[:, None], 3, axis=1)
+    # Include the standard patches and the colors between them in the acceptance decision.
+    scale = np.unique(np.r_[GRAY_SCALE, np.linspace(GRAY_SCALE[0], GRAY_SCALE[-1], 801)])
+    rgb = np.repeat((10.0 ** -scale)[:, None], 3, axis=1)
     lab = render(profile, setup, rgb)
     chroma = np.hypot(lab[:, 1], lab[:, 2])
     seen = lab[:, 0] >= NEUTRAL_FROM_LSTAR

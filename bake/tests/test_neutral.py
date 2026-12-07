@@ -108,7 +108,7 @@ def test_baked_neutral_manifest_and_luts(baked_neutral):
         "negative.cube", "negative.lut3d", "print.cube", "print.lut3d", "stock.json"
     ]
     manifest = json.loads((out / "stock.json").read_text())
-    assert manifest["schema"] == 2
+    assert manifest["schema"] == 3 and manifest["negative"]["coordinateSpace"] == "sceneLog"
     assert manifest["id"] == "argent-neutral"
     assert manifest["displayName"] == "Neutral"
     assert manifest["modelledFilm"] is None

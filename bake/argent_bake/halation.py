@@ -40,24 +40,72 @@ MIXTURE = np.array([0.30, 0.70, 0.0, 0.0, 0.0, 0.0])
 UNDERCOAT_RANGE = (0.13, 0.49)
 
 
-def fresnel(n1: float, n2: float, cos_i: np.ndarray) -> np.ndarray:
-    """Unpolarized reflectance from n1 into n2; 1 past the critical angle."""
-    sin_t = n1 / n2 * np.sqrt(np.maximum(0.0, 1.0 - cos_i ** 2))
-    cos_t = np.sqrt(np.maximum(0.0, 1.0 - sin_t ** 2))
-    rs = ((n1 * cos_i - n2 * cos_t) / (n1 * cos_i + n2 * cos_t)) ** 2
-    rp = ((n1 * cos_t - n2 * cos_i) / (n1 * cos_t + n2 * cos_i)) ** 2
-    return np.where(sin_t >= 1.0, 1.0, 0.5 * (rs + rp))
+def polarized_reflection(n1, n2, c1, c2):
+    return np.stack((((n1*c1-n2*c2)/(n1*c1+n2*c2))**2,
+                     ((n2*c1-n1*c2)/(n2*c1+n1*c2))**2))
+
+
+def fresnel(n1, n2, cos_i):
+    sin_t2 = (n1/n2)**2 * (1-cos_i**2)
+    return polarized_reflection(n1, n2, cos_i, np.sqrt(np.maximum(0, 1-sin_t2))).mean(axis=0)
+
+
+def slab_returns(undercoat, base_dye, base_index, samples, thickness):
+    # Uniform midpoints in u² carry equal Lambertian flux. Exclude launch TIR first.
+    u = np.sqrt((np.arange(samples)+.5)/samples)
+    u = u[u < min(1., base_index/GELATIN)]
+    s = GELATIN*u/base_index
+    cg, cb = np.sqrt(1-u*u), np.sqrt((1-s)*(1+s))
+    r1 = polarized_reflection(GELATIN, base_index, cg, cb)
+    r2 = polarized_reflection(base_index, 1., cb, np.sqrt(np.maximum(0, 1-(GELATIN*u)**2)))
+    survival = 10.**(-2*base_dye/cb)
+    first = (1-r1)**2 * r2 * survival * 10.**(-2*undercoat/cg) / samples
+    return 2*thickness*s/cb, first, r1*r2*survival
 
 
 def returned(undercoat: float, base_dye: float = 0.0, base_index: float = 1.65, samples: int = 200_000):
-    """(radius in micrometres, share of the downward light returned there) over the gelatin's angles."""
-    theta = (np.arange(samples) + 0.5) / samples * (np.pi / 2)
-    flux = np.sin(2 * theta) * (np.pi / 2) / samples  # Lambertian: 2 sin cos d(theta), sums to 1
-    sin_b = GELATIN * np.sin(theta) / base_index
-    cos_b = np.sqrt(1.0 - sin_b ** 2)
-    transmitted = 10.0 ** (-2 * undercoat / np.cos(theta)) * 10.0 ** (-2 * base_dye / cos_b)
-    radius = 2 * BASE_UM * sin_b / cos_b
-    return radius, flux * fresnel(base_index, 1.0, cos_b) * transmitted
+    """First round-trip radius and polarized, incoherently averaged transmitted flux."""
+    radius, first, _ = slab_returns(undercoat, base_dye, base_index, samples, BASE_UM)
+    return radius, first.mean(axis=0)
+
+
+def multibounce_tails(cuts=(1000., 2000., 3000.), *, base_index=1.49, thickness=125., base_dye=.025):
+    radius, first, repeat = slab_returns(0., base_dye, base_index, 200_000, thickness)
+    total = first/(1-repeat)
+    return np.array([(total * repeat**np.floor(cut/radius)).sum()/total.sum() for cut in cuts])
+
+
+def ring_weights(radius, clear_base=False):
+    # A narrow negative Gaussian carves a central dip into the broader Gaussian.
+    # With cell-integrated Gaussians G1/G0 >= 1/4 pointwise for the 2:1 scale ratio.
+    # A 1/8 subtraction retains a positive margin after coefficient quantization.
+    ratio = .125
+    ring = np.array([-ratio, 1., 0., 0., 0., 0.]) / (1-ratio)
+    if not clear_base:
+        return ring
+    cuts = np.array([1000., 2000., 3000.])
+    tails = np.exp(-.5*(cuts[:,None]/(radius*SCALES))**2)
+    system = np.vstack((np.ones(4), np.column_stack((tails @ ring, tails[:, 2:5]))))
+    mixture = np.linalg.solve(system, np.r_[1., multibounce_tails(cuts)])
+    if np.min(mixture) < 0:
+        raise ValueError("Fresnel tails require a wider Gaussian basis")
+    weights = mixture[0]*ring
+    weights[2:5] = mixture[1:]
+    return weights
+
+
+def cell_integrated_ring(pitch_um, radius, weights):
+    """Normalized discrete stencil for the six Gaussian bands on a square pixel lattice."""
+    from math import erf
+    support = int(np.ceil(6 * radius * SCALES[np.flatnonzero(weights)[-1]] / pitch_um))
+    edges = np.arange(-support-.5, support+1.5)*pitch_um
+    kernel = np.zeros((edges.size-1, edges.size-1))
+    for scale, weight in zip(SCALES, weights):
+        if weight:
+            cdf = np.array([.5*erf(z) for z in edges/(np.sqrt(2)*radius*scale)])
+            mass = np.diff(cdf)
+            kernel += weight*np.outer(mass, mass)
+    return (kernel/kernel.sum()).astype(np.float32)
 
 
 def cdf_on(grid: np.ndarray, radius: np.ndarray, energy: np.ndarray) -> np.ndarray:

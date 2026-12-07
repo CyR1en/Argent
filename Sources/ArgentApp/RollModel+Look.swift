@@ -14,7 +14,10 @@ struct RollLook: Codable, Equatable, Sendable {
         static let labBalance = Self(rawValue: 1 << 2)
         static let monochromeFilter = Self(rawValue: 1 << 3)
         static let paperGrade = Self(rawValue: 1 << 4)
-        static let controls: Self = [.ratedAt, .labBalance, .monochromeFilter, .paperGrade]
+        /// The roll's film look: its process, print medium, film format, capture light and emulsion optics, which a roll
+        /// has and a frame never does.
+        static let filmLook = Self(rawValue: 1 << 5)
+        static let controls: Self = [.ratedAt, .labBalance, .monochromeFilter, .paperGrade, .filmLook]
     }
 
     func changedFields(from before: Self) -> Fields {
@@ -24,6 +27,7 @@ struct RollLook: Codable, Equatable, Sendable {
         if controls.labBalance != before.controls.labBalance { fields.insert(.labBalance) }
         if controls.monochromeFilter != before.controls.monochromeFilter { fields.insert(.monochromeFilter) }
         if controls.paperGrade != before.controls.paperGrade { fields.insert(.paperGrade) }
+        if !controls.sameFilmLook(as: before.controls) { fields.insert(.filmLook) }
         return fields
     }
 
@@ -36,6 +40,23 @@ struct RollLook: Codable, Equatable, Sendable {
         if fields.contains(.labBalance) { controls.labBalance = look.controls.labBalance }
         if fields.contains(.monochromeFilter) { controls.monochromeFilter = look.controls.monochromeFilter }
         if fields.contains(.paperGrade) { controls.paperGrade = look.controls.paperGrade }
+        if fields.contains(.filmLook) { controls.takeFilmLook(from: look.controls) }
+    }
+}
+
+extension RollControls {
+    /// Whether the two choose the same film look: process, print medium, film format, capture light and optics.
+    func sameFilmLook(as other: Self) -> Bool {
+        processID == other.processID && printMediumID == other.printMediumID && filmFormat == other.filmFormat
+            && captureIlluminantID == other.captureIlluminantID && spatialOptics == other.spatialOptics
+    }
+
+    mutating func takeFilmLook(from other: Self) {
+        processID = other.processID
+        printMediumID = other.printMediumID
+        filmFormat = other.filmFormat
+        captureIlluminantID = other.captureIlluminantID
+        spatialOptics = other.spatialOptics
     }
 }
 
@@ -170,6 +191,11 @@ extension RollModel {
             after.stockDisplayName = stock.displayName
         }
         if let controls { after.controls = controls }
+        // A new stock keeps the roll's film look only where it offers it: an unknown process, print medium or capture
+        // light goes back to the stock's own, a format it does not scale to 35 mm, and optics off where it has none.
+        if let stockID, stockID != before.stockID, let stock = installedStocks.first(where: { $0.id == stockID }) {
+            after.controls = after.controls.filmLook(for: stock)
+        }
         let changed = after.changedFields(from: before)
         var requested = selecting ?? (controls == nil ? [] : .controls)
         if stockID != nil { requested.insert(.stock) }
@@ -198,6 +224,7 @@ extension RollModel {
             (value.labBalance != before.labBalance, "Lab balance"),
             (value.monochromeFilter != before.monochromeFilter, "Lens filter"),
             (value.paperGrade != before.paperGrade, "Paper grade"),
+            (!value.sameFilmLook(as: before), "Film options"),
         ].filter(\.0)
         let actionName = fields.count == 1 ? fields[0].1 : "Roll Look"
         _ = try? setRollLook(for: folder, controls: value, actionName: actionName, selecting: [])

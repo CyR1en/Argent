@@ -1,26 +1,13 @@
-"""Bake a stock profile into the two LUTs and the manifest the app loads.
-
-The output folder is the contract with `Stock.load` in ArgentCore, manifest schema 2:
-
-    stock.json       manifest: identity (the stock's own name and the film it models), box
-                     speed, density range, LUT files, log encoding, exposure per unit dye, and
-                     the bake's provenance
-    negative.cube    log-encoded scene-linear Rec. 2020 RGB to dye amounts / density range
-    negative.lut3d   the same table in the binary format
-    print.cube       dye amounts / density range to display-linear Rec. 2020 RGB
-    print.lut3d      the same table in the binary format
-
-Scene mid-gray at the box speed prints as a neutral 0.18 with no lab balance. That is
-the daylight reference, and the Swift tests check it on whatever this writes.
-"""
+"""Bake schema-3 stock manifests and the spectral negative and print lookup tables."""
 
 import ctypes
 import errno
 import json
+import hashlib
 import os
 import sys
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from shutil import copy2, copymode, copytree, rmtree
 from uuid import uuid4
@@ -30,15 +17,18 @@ import numpy as np
 from . import __version__
 from .cube import write_binary, write_cube
 from .encoding import LogEncoding
-from .grain import grain_table
-from .negative import (MID_GRAY, SHOULDER_START_STOPS, SHOULDER_WIDTH_STOPS, bake_negative, dye_amounts,
-                       encoding_for, gray_card_red_density, iso5800_speed, mid_gray_log_exposure, uses_modeled_shoulder)
+from .grain import grain_table, STRUCTURAL_GRAIN
+from .chemistry import DOMAIN, EPSILON, HIGH_EV, LOW_EV
+from .negative import exposure_matrix
+from .negative import (MID_GRAY, SHOULDER_START_STOPS, SHOULDER_WIDTH_STOPS, bake_negative, density_range_for, dye_amounts,
+                       encoding_for, gray_card_red_density, inversion_residuals, iso5800_speed, mid_gray_log_exposure, uses_modeled_shoulder)
 from .paper import paper_named  # noqa: F401  (re-exported: the command line and the tests look it up here)
-from .print_stage import stage_for
+from .print_stage import medium_stage, stage_for
 from .printing import PaperModel, Printer, bake_print, calibrate, exposure_per_unit
 from .profile import MEASURED_STATUSES, StockProfile
 
-SCHEMA = 2
+SCHEMA = 3
+REVISION = "2026-12-06-schema3"
 NEGATIVE_FILE = "negative.cube"
 NEGATIVE_BINARY = "negative.lut3d"
 PRINT_FILE = "print.cube"
@@ -101,8 +91,17 @@ def _stock_output(out: Path):
     staging.mkdir()
     try:
         if out.exists():
+            # Discard outputs owned by a previous bake. Preserve unrelated files.
+            previous = out / MANIFEST_FILE
+            generated = set(_STOCK_FILES)
+            if previous.is_file():
+                try:
+                    prior = json.loads(previous.read_text())
+                    generated.update(prior.get("assets", {}))
+                except (ValueError, UnicodeError, AttributeError):
+                    pass
             for entry in out.iterdir():
-                if entry.name in _STOCK_FILES:
+                if entry.name in generated:
                     if entry.is_dir():
                         raise IsADirectoryError(f"stock file is a directory: {entry}")
                     continue
@@ -122,8 +121,25 @@ def _stock_output(out: Path):
         rmtree(staging, ignore_errors=True)
 
 
+def write_manifest(staging, manifest):
+    manifest["assets"] = {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
+                          for p in sorted(staging.glob("*.lut3d"))}
+    (staging / MANIFEST_FILE).write_text(json.dumps(manifest, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+
+
+def _variant_print(staging, variant_id, profile, paper, stage, density_range, size):
+    printer = Printer(paper, profile.dyes, profile.base, stage)
+    gray = dye_amounts(profile, profile.native_reference_gray * MID_GRAY)
+    offsets = calibrate(printer, gray)
+    lut = bake_print(printer, size, density_range, offsets)
+    binary = f"print-{variant_id}.lut3d"
+    write_binary(str(staging/binary), size, lut.reshape(-1, 3))
+    return dict(binary=binary, file=binary, size=size, exposurePerUnit=_rounded(exposure_per_unit(printer, gray)),
+                filtration=_rounded(offsets))
+
+
 def bake_stock(profile: StockProfile, paper: PaperModel, out_dir, size: int = 65,
-               encoding: LogEncoding | None = None) -> BakeResult:
+               encoding: LogEncoding | None = None, *, shared_binaries=None) -> BakeResult:
     if profile.paper != paper.name:
         raise ValueError(f"profile {profile.id} prints onto {profile.paper!r}, not {paper.name!r}")
 
@@ -134,8 +150,15 @@ def bake_stock(profile: StockProfile, paper: PaperModel, out_dir, size: int = 65
 
     encoding = encoding if encoding is not None else encoding_for(profile)
     negative = bake_negative(profile, size, encoding)
+    processes = [(p, bake_negative(p, size)) for p in profile.processes]
+    # Process and paper selectors can be combined, so their LUTs share physical dye units.
+    family_range = max([negative.density_range] +
+                       [density_range_for(float(n.lut.max()) * n.density_range) for _, n in processes])
+    def family_scale(n):
+        return replace(n, lut=n.lut * (n.density_range / family_range), density_range=family_range)
+    negative = family_scale(negative)
     printer = Printer(paper, profile.dyes, profile.base, stage=stage_for(profile, paper))
-    gray_amounts = dye_amounts(profile, np.full(3, MID_GRAY))
+    gray_amounts = dye_amounts(profile, profile.native_reference_gray * MID_GRAY)
     filtration = calibrate(printer, gray_amounts)
     per_unit = exposure_per_unit(printer, gray_amounts)
     print_lut = bake_print(printer, size, negative.density_range, filtration)
@@ -143,8 +166,11 @@ def bake_stock(profile: StockProfile, paper: PaperModel, out_dir, size: int = 65
     negative_rows = negative.lut.reshape(-1, 3)
     print_rows = print_lut.reshape(-1, 3)
 
+    free, pinned, count = inversion_residuals(profile)
+    observed = profile.curves[profile.log_exposure <= profile.plotted_to + 1e-9]
+    toe_bound = float((np.maximum.accumulate(observed, axis=0) - observed).max() / 2)
     manifest = {
-        "schema": SCHEMA,
+        "schema": SCHEMA, "emulationRevision": REVISION,
         "id": profile.id,
         "displayName": profile.display_name,
         "modelledFilm": profile.modelled_film,
@@ -152,6 +178,7 @@ def bake_stock(profile: StockProfile, paper: PaperModel, out_dir, size: int = 65
         "boxSpeed": profile.box_speed,
         "densityRange": negative.density_range,
         "negative": {
+            "coordinateSpace": "layerLog" if profile.modelled_film else "sceneLog",
             "file": NEGATIVE_FILE,
             "binary": NEGATIVE_BINARY,
             "size": size,
@@ -162,7 +189,7 @@ def bake_stock(profile: StockProfile, paper: PaperModel, out_dir, size: int = 65
             },
         },
         "print": {
-            "file": PRINT_FILE,
+            "file": PRINT_FILE, "medium": "projection" if paper.medium == "transmission" else "reflection",
             "binary": PRINT_BINARY,
             "size": size,
             "exposurePerUnit": _rounded(per_unit),
@@ -183,12 +210,36 @@ def bake_stock(profile: StockProfile, paper: PaperModel, out_dir, size: int = 65
             "midGrayAmounts": _rounded(gray_amounts),
             "negativeModel": {
                 **(profile.negative_model or {}),
+                "monotoneSourceResidualMax": profile.chemistry_curves[1],
+                "monotoneSourceResidualLowerBound": toe_bound,
+                "freeRowInversionResidual": free,
+                "pinnedRowInversionResidual": pinned,
+                "pinnedRows": count,
+                "monotoneSourceResidualRms": profile.chemistry_curves[2],
                 "inversionResidual": float(f"{profile.inversion_residual:.3e}"),
                 "units": "the Negative LUT holds amounts of three unit-peak dyes divided by densityRange; "
                          "the base and mask spectrum is applied in the Print LUT",
             },
         },
     }
+    domain = DOMAIN if profile.modelled_film else None
+    if domain:
+        manifest["negative"].update(exposureMatrix=exposure_matrix(profile).tolist(),
+                                    exposureEncoding=dict(stopsBelowMidGray=-LOW_EV, stopsAboveMidGray=HIGH_EV,
+                                                          midGray=MID_GRAY), softFloorEpsilon=EPSILON,
+                                    nativeReferenceGray=profile.native_reference_gray.tolist())
+        # The nested Swift representation applies the native-gray division before its unit-row matrix.
+        manifest["negative"]["exposureTransform"] = dict(
+            matrix=(exposure_matrix(profile) * profile.native_reference_gray).tolist(),
+            nativeReferenceGray=profile.native_reference_gray.tolist(), softFloorEpsilon=EPSILON)
+    for key, value in [("optics", profile.optics), ("captureResponse", profile.capture_response),
+                       ("structuralGrain", STRUCTURAL_GRAIN if profile.modelled_film and manifest["grain"] else None)]:
+        if value is not None:
+            manifest[key] = value
+    if printer.stage:
+        manifest["bake"]["toneStageKind"] = printer.stage.kind
+        if printer.stage.kind == "optical_neutral_shrink":
+            manifest["bake"]["neutralShrinkAlpha"] = printer.stage.alpha
     if uses_modeled_shoulder(profile):
         manifest["bake"]["highlightShoulder"] = {"startStops": SHOULDER_START_STOPS, "widthStops": SHOULDER_WIDTH_STOPS}
     elif profile.has_published_shoulder:
@@ -199,9 +250,47 @@ def bake_stock(profile: StockProfile, paper: PaperModel, out_dir, size: int = 65
         manifest["bake"]["labAimDensity"] = {"statusA": _rounded(paper.lab_aim_density)}
         manifest["modelledPrint"] = paper.display_name
     with _stock_output(target) as staging:
-        write_cube(str(staging / NEGATIVE_FILE), size, f"Argent {profile.id} negative", negative_rows)
-        write_binary(str(staging / NEGATIVE_BINARY), size, negative_rows)
+        write_cube(str(staging / NEGATIVE_FILE), size, f"Argent {profile.id} negative", negative_rows, domain=domain)
+        write_binary(str(staging / NEGATIVE_BINARY), size, negative_rows, domain=domain)
         write_cube(str(staging / PRINT_FILE), size, f"Argent {profile.id} print", print_rows)
         write_binary(str(staging / PRINT_BINARY), size, print_rows)
-        (staging / MANIFEST_FILE).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        if profile.print_media:
+            manifest["printMedia"] = []
+            for item in profile.print_media:
+                alt_paper = paper_named(item["paper"])
+                alt_stage = medium_stage(profile, alt_paper, item["stage"])
+                record = _variant_print(staging, item["id"], profile, alt_paper, alt_stage,
+                                        negative.density_range, min(size, item["size"]))
+                manifest["printMedia"].append(dict(id=item["id"], displayName=item["displayName"],
+                       modelledPrint=alt_paper.display_name, medium="projection" if alt_paper.medium == "transmission" else "reflection", **record))
+        if profile.processes:
+            manifest["processes"] = []
+            for process, process_negative in processes:
+                pid = process.process_id
+                process_negative = family_scale(process_negative)
+                binary = f"negative-{pid}.lut3d"
+                write_binary(str(staging / binary), size, process_negative.lut.reshape(-1,3), domain=domain)
+                record = _variant_print(staging, pid, process, paper, stage_for(process, paper),
+                                        process_negative.density_range, size)
+                manifest["processes"].append(dict(id=pid, displayName=process.process_name,
+                    provenance="Kodak E-4040 p. 4, shared absolute log-H axis", boxSpeed=process.box_speed,
+                    negative=dict(binary=binary, file=binary, size=size), print=record, exposurePerUnit=record["exposurePerUnit"],
+                    densityRange=process_negative.density_range, grain=grain_table(process, process_negative.density_range)))
+        if "processes" in manifest:
+            manifest["processVariants"] = manifest["processes"]
+        if "printMedia" in manifest:
+            manifest["printVariants"] = manifest["printMedia"]
+        for filename, source in (shared_binaries or {}).items():
+            target_file = staging / filename
+            if source.is_file() and target_file.read_bytes() == source.read_bytes():
+                # link-and-replace inside staging, after verifying identical serialized LUTs
+                link = staging / (filename + ".shared")
+                try:
+                    os.link(source, link)
+                except OSError as error:
+                    if error.errno not in (errno.EXDEV, errno.ENOTSUP, errno.EPERM):
+                        raise
+                else:
+                    link.replace(target_file)
+        write_manifest(staging, manifest)
     return BakeResult(out, size, negative.density_range, filtration, per_unit)

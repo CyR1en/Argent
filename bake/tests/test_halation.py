@@ -21,8 +21,8 @@ def test_total_internal_reflection_starts_where_the_base_puts_it():
     ring = 2 * BASE_UM / np.sqrt(1.65 ** 2 - 1)
     assert ring == pytest.approx(152, abs=1)
     assert energy[radius >= ring].sum() / energy.sum() > 0.9
-    # With no undercoat a Lambertian source gets 1 - 1/n_g^2 back by total reflection, plus Fresnel.
-    assert energy.sum() == pytest.approx(1 - 1 / 1.54 ** 2 + 0.05, abs=0.01)
+    # Independent angle quadrature with polarized launch/exit transmittances, n_g=1.54.
+    assert energy.sum() == pytest.approx(0.59343, abs=.0001)
 
 
 def test_a_denser_undercoat_returns_less_and_closer_in():

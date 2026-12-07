@@ -245,6 +245,143 @@ public enum DevelopBudget {
         return pixels * 8 + pixels * (format == .tiff16 ? 8 : 4)
     }
 
+    // MARK: The film look's spatial passes
+
+    /// The legacy halation field a schema 1 or 2 stock renders through: eight 1024 × 683 half-float textures, 42.69 MiB of
+    /// payload and 44.25 MiB as the M5 Pro allocates them (docs/film-emulation-plan.md, sections 1.2 and 3.3).
+    public static let legacyHalationFieldBytes = 46_399_488
+    /// A layer-log stock's halation pyramid, the area-weighted odd-size dyadic field of rated layer exposure: at most
+    /// 18.5 MiB as the M5 Pro allocates it, the plan's gate (13.01 to 18.54 MiB measured; docs/film-emulation-plan.md,
+    /// section 3.3).
+    public static let layerHalationFieldBytes = 19_398_656
+    /// The legacy grain tile pair, 1024² and 1021² half-float RGBA: 15.95 MiB.
+    public static let legacyGrainTileBytes = (1024 * 1024 + 1021 * 1021) * 8
+    /// Structural grain's film-plane hash brick pair, 288² half-float RGBA each: 1.27 MiB.
+    public static let structuralGrainBrickBytes = 2 * 288 * 288 * 8
+    /// The rows an emulsion optics strip renders, before its halo above and below.
+    public static let opticsStripRows = 128
+
+    /// What a frame's film look holds beside its film passes while they run, by the path the frame takes: its halation
+    /// field, its grain tiles or bricks, and its emulsion optics strips.
+    public struct FilmLookWorking: Sendable, Equatable {
+        public var halationField: Int
+        public var grainBricks: Int
+        public var opticsStrips: Int
+
+        public init(halationField: Int = 0, grainBricks: Int = 0, opticsStrips: Int = 0) {
+            self.halationField = halationField
+            self.grainBricks = grainBricks
+            self.opticsStrips = opticsStrips
+        }
+
+        public var total: Int { halationField + grainBricks + opticsStrips }
+    }
+
+    /// The rows of halo an optics strip reads above and below its 128, as `EmulsionFilter` sizes them: `ceil(4 sigma /
+    /// pitch)` for the widest of the pass's Gaussians, a sub-0.8-pixel sigma's two taps reading one and a zero sigma none.
+    /// The pitch is the film format's long edge over the picture's long side (docs/film-emulation-plan.md, section 2.6), so
+    /// the halo is never a fixed count: Pro 400H's adjacency reads 47 rows at 7008 pixels on 35 mm and 30 on 120.
+    public static func stripHaloRows(sigmasUm: [SIMD3<Float>], filmFormat: FilmFormat, longSide: Int) -> Int {
+        guard longSide > 0 else { return 0 }
+        let pitch = filmFormat.longEdgeMicrometres / Float(longSide)
+        return sigmasUm.flatMap { [$0.x, $0.y, $0.z] }.map { sigma -> Int in
+            let pixels = sigma / pitch
+            guard pixels.isFinite, pixels > 0 else { return 0 }
+            return pixels < 0.8 ? 1 : Int((4 * pixels).rounded(.up))
+        }.max() ?? 0
+    }
+
+    /// The two half-float strips one optics pass renders through, `2 * width * (128 + 2 * halo) * 8` bytes, the strip's
+    /// rows held to the picture's height.
+    public static func stripBytes(haloRows: Int, width: Int, height: Int) -> Int {
+        2 * width * min(height, opticsStripRows + 2 * haloRows) * 8
+    }
+
+    /// One emulsion optics pass's strips: the turbidity's narrow and wide Gaussians, or the adjacency's. Pro 400H's
+    /// adjacency takes 23.74 MiB at 7008 pixels on 35 mm.
+    public static func opticsPassStripBytes(_ optics: EmulsionOptics, adjacency: Bool, filmFormat: FilmFormat,
+                                            width: Int, height: Int) -> Int {
+        let t = optics.turbidity, a = optics.adjacency
+        let sigmas = adjacency ? [a.radiusUm * a.narrowRatio, a.radiusUm] : [t.sigmaUm, t.sigmaUm * t.wideRatio]
+        return stripBytes(haloRows: stripHaloRows(sigmasUm: sigmas, filmFormat: filmFormat, longSide: max(width, height)),
+                          width: width, height: height)
+    }
+
+    /// The enlarger glare's 250 micrometre Gaussian on a split optical print (`SplitOpticalPrint`).
+    public static let enlargerGlareSigmaUm: Float = 250
+
+    /// Every optics strip a frame's film passes hold at once: the turbidity's and the adjacency's, and an optically
+    /// printed medium's enlarger glare. They are encoded into the one command buffer, which keeps each pass's strips until
+    /// it completes, so they add rather than overlap.
+    public static func opticsStripBytes(_ optics: EmulsionOptics, enlargerGlare: Bool = false, filmFormat: FilmFormat,
+                                        width: Int, height: Int) -> Int {
+        var bytes = opticsPassStripBytes(optics, adjacency: false, filmFormat: filmFormat, width: width, height: height)
+            + opticsPassStripBytes(optics, adjacency: true, filmFormat: filmFormat, width: width, height: height)
+        if enlargerGlare {
+            let halo = stripHaloRows(sigmasUm: [SIMD3(repeating: enlargerGlareSigmaUm)], filmFormat: filmFormat,
+                                     longSide: max(width, height))
+            bytes += stripBytes(haloRows: halo, width: width, height: height)
+        }
+        return bytes
+    }
+
+    /// What `stock`'s film look holds while a frame of `width` by `height` renders with `settings`, by the path it takes
+    /// (docs/film-emulation-plan.md, section 3.3): a layer-log stock's halation pyramid or the legacy field, where the
+    /// frame has halation; structural grain's hash bricks or the legacy tile pair, where it has grain; and the optics
+    /// strips, where the roll turned optics on and the stock renders them. The stock is resolved to the settings' process and
+    /// print medium first, as the renderer resolves it.
+    public static func filmLookWorking(stock: Stock, settings: DevelopSettings, width: Int, height: Int) -> FilmLookWorking {
+        let stock = (try? stock.resolved(processID: settings.processID, printMediumID: settings.printMediumID)) ?? stock
+        var working = FilmLookWorking()
+        if settings.halation, settings.halationAmount > 0, stock.halation != nil {
+            working.halationField = stock.negativeCoordinateSpace == .layerLog ? layerHalationFieldBytes : legacyHalationFieldBytes
+        }
+        if settings.grain > 0, stock.grain != nil {
+            working.grainBricks = stock.structuralGrain != nil ? structuralGrainBrickBytes : legacyGrainTileBytes
+        }
+        if settings.spatialOptics, stock.negativeCoordinateSpace == .layerLog, let optics = stock.optics {
+            let glare = stock.resolvedPrintMediumID.flatMap { stock.printVariant($0)?.enlargerGlare } ?? 0
+            working.opticsStrips = opticsStripBytes(optics, enlargerGlare: glare > 0, filmFormat: settings.filmFormat,
+                                                    width: width, height: height)
+        }
+        return working
+    }
+
+    /// What the HEAD develop's measured peak already holds of a frame's film look, under its 150 MiB margin: the legacy
+    /// halation field and grain tile pair, where the frame has them. Every develop the margin was set on rendered through
+    /// these, so they are not charged again.
+    public static func legacyFilmLookWorking(stock: Stock, settings: DevelopSettings) -> FilmLookWorking {
+        FilmLookWorking(
+            halationField: settings.halation && settings.halationAmount > 0 && stock.halation != nil ? legacyHalationFieldBytes : 0,
+            grainBricks: settings.grain > 0 && stock.grain != nil ? legacyGrainTileBytes : 0)
+    }
+
+    /// What a frame's film look adds beyond what the margin was measured on, weighed with the frame in every format, as
+    /// its masks are (`MemoryGate.admit`'s `masks`): its film look's working memory (`filmLookWorking`) less the legacy
+    /// field and tiles the margin already holds (`legacyFilmLookWorking`), never below nothing. A schema 1 or 2 stock adds
+    /// nothing, so its develops are admitted exactly as before; a layer-log stock's smaller pyramid and bricks leave room
+    /// its optics strips take first, and only what they need past that is charged.
+    public static func filmLookCost(stock: Stock, settings: DevelopSettings, width: Int, height: Int) -> Int {
+        max(0, filmLookWorking(stock: stock, settings: settings, width: width, height: height).total
+            - legacyFilmLookWorking(stock: stock, settings: settings).total)
+    }
+
+    /// How a frame's film passes are weighed for admission, in `format`: `filmPasses`, its second frame and its picture,
+    /// as HEIC's two frames in flight need beside another's decode (`filmPassesCost`; JPEG stays far under the target and
+    /// counting 16-bit TIFF's halved its speed), and `everyFormat`, its film look's working memory past the margin
+    /// (`filmLookCost`), which JPEG, HEIC and 16-bit TIFF all charge, beside the frame's masks.
+    public struct FilmPassAdmission: Sendable, Equatable {
+        public var filmPasses: Int
+        public var everyFormat: Int
+    }
+
+    /// The admission for a frame of `width` by `height` through `stock` with `settings`, to `format`; see `FilmPassAdmission`.
+    public static func filmPassAdmission(format: OutputSettings.Format, width: Int, height: Int, stock: Stock,
+                                         settings: DevelopSettings) -> FilmPassAdmission {
+        FilmPassAdmission(filmPasses: format == .heic ? filmPassesCost(width: width, height: height, format: format) : 0,
+                          everyFormat: filmLookCost(stock: stock, settings: settings, width: width, height: height))
+    }
+
     /// What a frame's masks add to its film passes, in every format: their coverage array, the slices the frame's masks take at 2048
     /// pixels on the picture's long side, eight bytes a texel and four masks a slice (21 MB for 1 to 4 masks on a 3:2 frame, 85 MB for
     /// 13 to 16, 32 MB a slice on a square one), baked into an array of its own as the frame renders and let go with its render, since a

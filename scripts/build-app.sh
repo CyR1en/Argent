@@ -125,8 +125,14 @@ done
   --output-partial-info-plist "$PWD/build/icon-partial.plist" --errors --warnings --output-format human-readable-text
 [[ -f $app/Contents/Resources/Assets.car ]] || { echo "error: actool did not compile App/Argent.icon" >&2; exit 1; }
 for stock in build/stocks/*(/N); do
+  [[ ${stock:t} == Archive || ${stock:t} == LegacyStocks ]] && continue
   mkdir -p "$app/Contents/Resources/Stocks/${stock:t}"
   cp "$stock"/stock.json "$stock"/*.lut3d "$app/Contents/Resources/Stocks/${stock:t}/"
+done
+for archive in build/stocks/Archive build/stocks/LegacyStocks; do
+  if [[ -d $archive ]]; then
+    cp -R "$archive" "$app/Contents/Resources/Stocks/${archive:t}"
+  fi
 done
 # The smart masks' models (docs/masking-plan.md section 7), built once by scripts/convert-da3-sky.zsh, scripts/convert-eomt.zsh,
 # scripts/convert-s3od.zsh and scripts/convert-vitmatte.zsh into build/models, never in Git, and cloned here: cp -c shares the

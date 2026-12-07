@@ -30,6 +30,13 @@ def fit_weights(grid: np.ndarray, target: np.ndarray, iterations: int = 50_000) 
 
 
 def main() -> None:
+    from argent_bake.halation import cell_integrated_ring, multibounce_tails, ring_weights
+    weights = ring_weights(270., clear_base=True)
+    print("CineStill multi-bounce tails beyond 1, 2, 3 mm (%)", 100 * multibounce_tails())
+    for gate in (36, 56, 70):
+        stencil = cell_integrated_ring(gate*1000/1024, 270., weights)
+        print("gate mm / minimum stencil coefficient", gate, stencil.min())
+        assert stencil.min() >= 0
     grid = np.linspace(0.0, 32 * RADIUS_UM, 8000)
     for index in (1.50, 1.65):
         print(f"base index {index}: total internal reflection from r = "

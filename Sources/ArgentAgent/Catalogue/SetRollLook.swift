@@ -1,7 +1,7 @@
 extension AgentCatalogue {
     package static let setRollLook = ToolDescriptor(
         "set_roll_look", stage: .two,
-        description: "Set the open roll's look in one Undo step. Take opening_id and the look revision from status. To set Stock, send its id and revision from list_stocks. Send only the controls to change. Lens filter and Paper grade require a monochrome stock. Each frame keeps its own overrides. The save outcome refers to the roll's look record.",
+        description: "Set the open roll's look in one Undo step. Take opening_id and the look revision from status. To set Stock, send its id and revision from list_stocks. Send only the controls to change. Lens filter and Paper grade require a monochrome stock. list_stocks gives film look IDs. Each frame keeps its own overrides. The save outcome refers to the roll's look record.",
         readOnly: false,
         inputSchema: ToolSchema(
             ["type": .string("object"), "additionalProperties": .bool(false), "minProperties": .integer(3)],
@@ -16,6 +16,11 @@ extension AgentCatalogue {
                 "lab_balance": rollLookField(rollLookInputBalance, required: false),
                 "monochrome_filter": rollLookField(rollLookFilter, required: false),
                 "paper_grade": rollLookField(rollLookGrade, required: false),
+                "process_id": rollLookField(rollLookNullable(rollLookString), required: false),
+                "print_medium_id": rollLookField(rollLookNullable(rollLookString), required: false),
+                "film_format": rollLookField(rollLookFormat, required: false),
+                "capture_illuminant_id": rollLookField(rollLookNullable(rollLookString), required: false),
+                "spatial_optics": rollLookField(rollLookBoolean, required: false),
             ]
         ),
         outputSchema: ToolSchema(alternatives: ["oneOf": [
@@ -41,6 +46,8 @@ extension AgentCatalogue {
                     "stock_id": stock, "rendered_stock_id": stock,
                     "rated_at_stops": .integer(-1), "lab_balance": .string("warm"),
                     "monochrome_filter": .null, "paper_grade": .null,
+                    "process_id": .null, "print_medium_id": .null, "film_format": .string("35mm"),
+                    "capture_illuminant_id": .null, "spatial_optics": .bool(false),
                 ]),
                 "step_id": .string("22222222-2222-4222-8222-222222222222"), "save": .string("saved"),
             ]
@@ -75,6 +82,11 @@ extension AgentCatalogue {
                 "lab_balance": rollLookField(rollLookBalance),
                 "monochrome_filter": rollLookField(rollLookNullable(rollLookFilter)),
                 "paper_grade": rollLookField(rollLookNullable(rollLookGrade)),
+                "process_id": rollLookField(rollLookNullable(rollLookStockID)),
+                "print_medium_id": rollLookField(rollLookNullable(rollLookStockID)),
+                "film_format": rollLookField(rollLookFormat),
+                "capture_illuminant_id": rollLookField(rollLookNullable(rollLookStockID)),
+                "spatial_optics": rollLookField(rollLookBoolean),
             ])),
         ]
         // Keep the branches distinct when the result builder drops unknown fields.
@@ -97,6 +109,11 @@ extension AgentCatalogue {
     private static let rollLookBalance = rollLookChoice(AgentLabBalance.allCases.map(\.rawValue))
     private static let rollLookFilter = rollLookChoice(["none", "yellow", "orange", "red"])
     private static let rollLookGrade = rollLookInteger(0, 5)
+    private static let rollLookFormat = rollLookChoice(["35mm", "120"])
+    private static let rollLookBoolean = ToolSchema(["type": .string("boolean")])
+    /// The film look's IDs as a call sends them, kept to the type alone for the catalogue's budget: the handler refuses an
+    /// empty one, or one the stock does not list, naming its field.
+    private static let rollLookString = ToolSchema(["type": .string("string")])
 
     private static func rollLookField(_ schema: ToolSchema, required: Bool = true) -> ToolField {
         ToolField(schema, stage: .two, required: required)

@@ -179,6 +179,7 @@ public struct PrintTone: Sendable, Equatable, Hashable {
     /// `table`, and for each entry whether it kept the answer below it at the paper's white.
     func solved(stock: Stock, settings: DevelopSettings) throws -> (values: [SIMD4<Float>], heldAtWhite: [Bool]) {
         guard burn.isFinite, dodge.isFinite, referenceStops.isFinite, burn >= 0, dodge >= 0 else { throw PrintToneError.invalidValues }
+        let stock = (try? stock.resolved(processID: settings.processID, printMediumID: settings.printMediumID)) ?? stock
         let rated = settings.exposureStops(boxSpeed: stock.boxSpeed)
         let units = DevelopSettings.printUnits(densityRange: stock.densityRange, exposurePerUnit: stock.exposurePerUnit)
         let encoding = stock.negative.encoding
@@ -212,7 +213,10 @@ public struct PrintTone: Sendable, Equatable, Hashable {
             let stopsHere = try stops(baseLog2: log2(Float(0.18)) + scene, ratedStops: rated)
             guard stopsHere != 0 else { values.append(.zero); answered = nil; continue }
             let colourShare = stock.monochrome == nil ? min(max(-stopsHere, 0) * burnColour, 1) : 0
-            let film = stock.negative.sample(encoded: SIMD3(repeating: encoding.encode(encoding.midGray * exp2(scene + rated)))) + offset
+            let negative = stock.negativeCoordinateSpace == .layerLog
+                ? stock.sampleNegative(scene: SIMD3(repeating: encoding.midGray * exp2(scene)), settings: settings)
+                : stock.negative.sample(encoded: SIMD3(repeating: encoding.encode(encoding.midGray * exp2(scene + rated))))
+            let film = negative + offset
             let plain = stopsHere * units
             guard holdsColour, stock.monochrome == nil else { values.append(SIMD4(plain, colourShare)); continue }
             let unmoved = printed(film)

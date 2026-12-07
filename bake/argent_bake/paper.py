@@ -206,7 +206,7 @@ def load_paper(source) -> PaperModel:
         inversion_residual=float(np.max(np.abs(residuals))),
         display_name=data.get("displayName", name),
         status=status,
-        medium=medium,
+        medium=medium, writer=data.get("writer"),
         lab_aim_density=aim,
     )
 

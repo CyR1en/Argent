@@ -40,6 +40,16 @@ public struct DevelopSettings: Sendable, Equatable, Hashable {
     /// The target's own Detail print controls before applying Common Print.
     package var commonPrintDetail: CommonPrintDetail?
     package var materialPrint: MaterialPrint?
+    /// A schema 3 stock's process variant (`Stock.processVariants`); `nil` is the stock's own development.
+    public var processID: String? = nil
+    /// A schema 3 stock's print medium variant (`Stock.printVariants`); `nil` is the stock's own print.
+    public var printMediumID: String? = nil
+    /// The film gate the frame is printed from, which scales grain, halation and optics on the film plane.
+    public var filmFormat: FilmFormat = .mm35
+    /// A capture-light transform from the stock's `captureResponse`; `nil` is the stock's native light.
+    public var captureIlluminantID: String? = nil
+    /// Phase 3's datasheet emulsion optics and enlarger glare, where the stock has them.
+    public var spatialOptics: Bool = false
 
     public init(ratedAt: Float? = nil, labBalance: SIMD3<Float> = .zero, printExposure: Float = 0,
                 grain: Float = 0, grainSeed: UInt32 = 0, halation: Bool = false, halationAmount: Float = 1,
@@ -62,6 +72,12 @@ public struct DevelopSettings: Sendable, Equatable, Hashable {
     }
 
     public var lens: LensSettings { manual.adjustments.lens }
+
+    /// Whether the settings choose anything a schema 3 stock adds: a process, print medium, film format, capture light or
+    /// spatial optics. Settings that do not render exactly as every schema 1 and 2 stock did.
+    public var choosesFilmLook: Bool {
+        processID != nil || printMediumID != nil || filmFormat != .mm35 || captureIlluminantID != nil || spatialOptics
+    }
 
     package var usesCommonPrintGamut: Bool {
         guard let detail = commonPrintDetail else { return false }

@@ -172,3 +172,29 @@ public enum GrainModel {
         return UInt32(truncatingIfNeeded: hash ^ (hash >> 32))
     }
 }
+
+extension GrainModel {
+    /// Integral of the isotropic Gaussian power spectrum against the squared transform of a
+    /// 48 µm circular microdensitometer aperture. Dimensionless radial substitution makes the
+    /// tail exp(-36) for every diameter.
+    static func diskVariance(diameter: Double) -> Double {
+        let k = 4.082*diameter*diameter, n = 1024
+        let step = 6.0/Double(n)
+        var total = 0.0
+        for i in 1...n {
+            let u = Double(i)*step, x = .pi*48*u/sqrt(k)
+            let aperture = 2*j1(x)/x
+            total += Double(i == n ? 1 : i.isMultiple(of: 2) ? 2 : 4)*u*exp(-u*u)*aperture*aperture
+        }
+        return 2 * .pi/k * step/3 * total
+    }
+
+    /// The square aperture factors into two 1-D Gaussian covariance integrals against a
+    /// triangle. The small-argument series retains the point-aperture limit.
+    static func apertureRatio(diameter: Double, pitch: Double) -> Double {
+        let k = 4.082*diameter*diameter, t = .pi*pitch/sqrt(k)
+        let factor = t < 1e-3 ? 1-t*t/6+pow(t,4)/30
+            : sqrt(.pi)*erf(t)/t + expm1(-t*t)/(t*t)
+        return sqrt(.pi/k/diskVariance(diameter: diameter))*factor
+    }
+}

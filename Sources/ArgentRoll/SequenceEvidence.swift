@@ -1,5 +1,6 @@
 import ArgentCore
 import Foundation
+import simd
 
 /// Which nearby frames of a roll show the same subject in the same light, and the regions that
 /// show it (docs/research/auto/sequence-consistency.md, section 3, "Shared evidence").
@@ -416,8 +417,8 @@ public enum SequenceEvidence {
 
     /// The score of `alignment` on `level`: the source's cells there against the target read
     /// bilinearly at the matching level; `nil` when too little is shared.
-    static func evaluate(_ alignment: Alignment, source: Pyramid, target: Pyramid, level: Int, minimumOverlap: Float) -> Double? {
-        guard alignment.scale >= 0.99, alignment.scale <= 2.1,
+    static func evaluate(_ alignment: Alignment, source: Pyramid, target: Pyramid, level: Int, minimumOverlap: Float, maximumScale: Float = 2.1) -> Double? {
+        guard alignment.scale >= 0.99, alignment.scale <= maximumScale,
               alignment.overlap(source: (source.width, source.height), target: (target.width, target.height)) >= minimumOverlap
         else { return nil }
         let l = Self.level(for: alignment.scale, in: target, above: level)
@@ -435,10 +436,10 @@ public enum SequenceEvidence {
     /// and its scale a 16th of an octave while the score rises; on level 0 half a cell and a 32nd,
     /// then a quarter of a cell and a 64th.
     static func refine(_ alignment: Alignment, source: Pyramid, target: Pyramid, from level: Int,
-                       minimumOverlap: Float) -> (Alignment, Double)? {
+                       minimumOverlap: Float, maximumScale: Float = 2.1) -> (Alignment, Double)? {
         var best = alignment, bestScore = -Double.infinity
         for l in stride(from: max(level - 1, 0), through: 0, by: -1) {
-            bestScore = evaluate(best, source: source, target: target, level: l, minimumOverlap: minimumOverlap) ?? -.infinity
+            bestScore = evaluate(best, source: source, target: target, level: l, minimumOverlap: minimumOverlap, maximumScale: maximumScale) ?? -.infinity
             let steps: [(Float, Float)] = l == 0 ? [(0.5, 1.0 / 32), (0.25, 1.0 / 64)] : [(0.5, 1.0 / 16)]
             for (fraction, octave) in steps {
                 let move = fraction * Float(1 << l) * best.scale
@@ -449,7 +450,7 @@ public enum SequenceEvidence {
                         var a = best
                         a.centre += SIMD2(trial.x, trial.y)
                         a.scale *= exp2(trial.z)
-                        if let s = evaluate(a, source: source, target: target, level: l, minimumOverlap: minimumOverlap), s > nextScore {
+                        if let s = evaluate(a, source: source, target: target, level: l, minimumOverlap: minimumOverlap, maximumScale: maximumScale), s > nextScore {
                             next = a
                             nextScore = s
                         }
@@ -486,7 +487,7 @@ public enum SequenceEvidence {
     }
 
     /// The earlier and later frames aligned and verified, or `nil` when they do not show one subject.
-    static func match(_ earlier: Pyramid, _ later: Pyramid, parameters: SequenceAims.Parameters, tuning: Tuning) -> Match? {
+    static func match(_ earlier: Pyramid, _ later: Pyramid, parameters: SequenceAims.Parameters, tuning: Tuning, focalRatio: Float? = nil) -> Match? {
         // The coarse level: cells four wide while the frames stay twelve cells long.
         var level = 0
         while level < 2, level + 1 < min(earlier.levels.count, later.levels.count),
@@ -499,6 +500,16 @@ public enum SequenceEvidence {
                earlierIsSource: true, into: &candidates)
         coarse(later, onto: earlier, level: level, turns: turns, ks: 1...8, minimumOverlap: parameters.minimumOverlap,
                earlierIsSource: false, into: &candidates)
+        if let ratio = focalRatio, ratio.isFinite, ratio > 0 {
+            let zoom = max(ratio, 1 / ratio)
+            if zoom > 1.9 {
+                let k = Int((8 * log2(min(4, zoom))).rounded())
+                let forward = ratio >= 1
+                coarse(forward ? earlier : later, onto: forward ? later : earlier, level: max(0, level - 1),
+                       turns: turns, ks: max(8, k - 1)...min(16, k + 1), minimumOverlap: parameters.minimumOverlap,
+                       earlierIsSource: forward, into: &candidates)
+            }
+        }
         candidates.sort { $0.score > $1.score || ($0.score == $1.score && ($0.k, $0.alignment.centre.x, $0.alignment.centre.y)
             < ($1.k, $1.alignment.centre.x, $1.alignment.centre.y)) }
         // The best alignments some distance apart.
@@ -516,7 +527,7 @@ public enum SequenceEvidence {
         for candidate in kept {
             let (source, target) = candidate.earlierIsSource ? (earlier, later) : (later, earlier)
             guard let (alignment, _) = refine(candidate.alignment, source: source, target: target, from: level,
-                                              minimumOverlap: parameters.minimumOverlap),
+                                              minimumOverlap: parameters.minimumOverlap, maximumScale: focalRatio == nil ? 2.1 : 4.01),
                   let match = verify(alignment, source: source, target: target, earlierIsSource: candidate.earlierIsSource,
                                      parameters: parameters, tuning: tuning) else { continue }
             if best.map({ (match.agreeingBlocks, match.correlation) > ($0.agreeingBlocks, $0.correlation) }) ?? true { best = match }
@@ -627,18 +638,23 @@ public enum SequenceEvidence {
         // The matched cells' correlation, and the light's colour.
         var sums = (n: 0.0, x: 0.0, y: 0.0, xx: 0.0, yy: 0.0, xy: 0.0)
         var redBlue: [Float] = [], greenMagenta: [Float] = [], weights: [Float] = []
+        var chromaTiles = Set<Int>()
         for (k, weight) in matched {
             add(Double(a[k]), Double(b[k]), to: &sums)
             let p = base.rgb[cells[k]], q = sampledLight(map, level: l, at: points[k])
-            guard p.min() > 0, q.min() > 0 else { continue }
+            guard p.min() > 0, q.min() > 0, p.max().isFinite, q.max().isFinite else { continue }
             let d = SIMD3(log2(q.x), log2(q.y), log2(q.z)) - SIMD3(log2(p.x), log2(p.y), log2(p.z))
+            let point = points[k]
+            let col = min(3, Int(4 * point.x / Float(target.width)))
+            let row = min(3, Int(4 * point.y / Float(target.height)))
+            chromaTiles.insert(4 * row + col)
             redBlue.append(d.x - d.z)
             greenMagenta.append(d.y - (d.x + d.z) / 2)
             weights.append(weight)
         }
         let sign: Float = earlierIsSource ? 1 : -1
-        let colour = redBlue.isEmpty ? SIMD2<Float>(0, 0)
-            : SIMD2(weightedMedian(redBlue, weights), weightedMedian(greenMagenta, weights)) * sign
+        guard chromaTiles.count >= 2 else { return nil }
+        let colour = SIMD2(weightedMedian(redBlue, weights), weightedMedian(greenMagenta, weights)) * sign
         return Match(alignment: alignment, earlierIsSource: earlierIsSource, overlap: min(overlap, 1), shift: region * sign,
                      correlation: correlation(sums), structuredBlocks: structured.count, agreeingBlocks: agreeing,
                      detailCorrelation: detailCorrelation, colour: colour,
@@ -753,5 +769,575 @@ public enum SequenceEvidence {
         guard limit > 0, count > 0 else { return [] }
         guard count > limit else { return Array(0..<count) }
         return (0..<limit).map { (2 * $0 + 1) * count / (2 * limit) }
+    }
+}
+
+extension SequenceEvidence {
+    typealias XY = SIMD2<Double>
+    typealias Warp = BracketRegistration.Homography
+    typealias Correspondence = (a: XY, b: XY)
+
+    static func focalRatio(_ a: ARWFrameInfo, _ b: ARWFrameInfo) -> Float? {
+        func effective(_ frame: ARWFrameInfo) -> Double? {
+            guard let f = frame.lensMetadata.focalLength, f.isFinite, f > 0 else { return nil }
+            return f * (frame.lensMetadata.crop == .apsC ? 1.5 : 1)
+        }
+        guard let x = effective(a), let y = effective(b) else { return nil }
+        return Float(y / x)
+    }
+
+    static func captureBoundary(_ a: Frame, _ b: Frame, confirmed: Set<URL>) -> Bool {
+        if a.isMerged || b.isMerged || confirmed.contains(a.url) || confirmed.contains(b.url)
+            || a.info.flashFired == true || b.info.flashFired == true { return true }
+        if let x = a.info.exposureBias, let y = b.info.exposureBias, abs(x - y) > 0.01 { return true }
+        return false
+    }
+
+    /// No metadata-derived shift enters a cycle. Without a fourth independent
+    /// observation the inconsistent member of a triangle cannot be identified.
+    static func cycleChecked(_ links: [SequenceAims.Link]) -> [SequenceAims.Link] {
+        var outgoing: [Int: [Int: Int]] = [:]
+        for (k, e) in links.enumerated() { outgoing[e.earlier, default: [:]][e.later] = k }
+        var rejected = Set<Int>()
+        for (ab, e) in links.enumerated() {
+            guard let acs = outgoing[e.earlier], let bcs = outgoing[e.later] else { continue }
+            for (c, bc) in bcs {
+                if let ac = acs[c], abs(links[ab].shift + links[bc].shift - links[ac].shift) > 0.20 {
+                    rejected.formUnion([ab, bc, ac])
+                }
+            }
+        }
+        return links.indices.compactMap { rejected.contains($0) ? nil : links[$0] }
+    }
+
+    static func tile(_ p: XY, size: XY) -> Int {
+        let t = simd_clamp((p + 0.5) / size * 4, .zero, XY(repeating: 3.99999))
+        return 4 * Int(t.y) + Int(t.x)
+    }
+
+    static func area(_ polygon: [XY]) -> Double {
+        guard polygon.count >= 3 else { return 0 }
+        var twice = 0.0
+        for i in polygon.indices {
+            let p = polygon[i], q = polygon[(i + 1) % polygon.count]
+            twice += p.x * q.y - p.y * q.x
+        }
+        return abs(twice) / 2
+    }
+
+    static func hull(_ points: [XY]) -> [XY] {
+        let sorted = points.sorted { ($0.x, $0.y) < ($1.x, $1.y) }
+        func chain(_ points: [XY]) -> [XY] {
+            var stack: [XY] = []
+            for p in points {
+                while stack.count >= 2 {
+                    let q = stack[stack.count - 2], u = stack.last! - q, v = p - q
+                    if u.x * v.y > u.y * v.x { break }
+                    stack.removeLast()
+                }
+                stack.append(p)
+            }
+            return stack
+        }
+        return Array(chain(sorted).dropLast()) + chain(Array(sorted.reversed())).dropLast()
+    }
+
+    /// Intersection area in B, divided by the area of the tighter projected view.
+    static func coverage(_ warp: Warp, a: XY, b: XY) -> (overlap: Double, tightB: Bool, tightArea: Double)? {
+        let corners: [XY] = [.zero, XY(a.x, 0), a, XY(0, a.y)].map { $0 - 0.5 }
+        let depths = corners.map { (warp.m * SIMD3($0.x, $0.y, 1)).z }
+        guard depths.allSatisfy({ $0 > 1e-8 }) || depths.allSatisfy({ $0 < -1e-8 }) else { return nil }
+        var polygon = corners.map(warp.apply)
+        let projected = area(polygon), full = b.x * b.y
+        guard projected.isFinite, projected > 0 else { return nil }
+        for axis in 0..<2 {
+            for sign in [-1.0, 1.0] {
+                guard var previous = polygon.last else { return nil }
+                let bound = sign < 0 ? -0.5 : b[axis] - 0.5
+                var clipped: [XY] = []
+                for next in polygon {
+                    let inside = sign * (next[axis] - bound) <= 0
+                    if inside != (sign * (previous[axis] - bound) <= 0) {
+                        clipped.append(previous + (next - previous) * ((bound - previous[axis]) / (next[axis] - previous[axis])))
+                    }
+                    if inside { clipped.append(next) }
+                    previous = next
+                }
+                polygon = clipped
+            }
+        }
+        return (area(polygon) / min(projected, full), full <= projected, min(projected, full))
+    }
+
+    /// Center and scale both point sets before least squares to keep the
+    /// projective terms comparable to translation at 240 px.
+    static func fit(_ pairs: [Correspondence], projective: Bool) -> Warp? {
+        guard pairs.count >= (projective ? 4 : 3) else { return nil }
+        func normalization(_ p: [XY]) -> simd_double3x3? {
+            let mean = p.reduce(.zero, +) / Double(p.count)
+            let radius = p.reduce(0) { $0 + simd_length_squared($1 - mean) } / Double(p.count)
+            guard radius > 1e-8 else { return nil }
+            let s = sqrt(2 / radius)
+            return simd_double3x3(rows: [SIMD3(s, 0, -mean.x*s), SIMD3(0, s, -mean.y*s), SIMD3(0, 0, 1)])
+        }
+        guard let a = normalization(pairs.map(\.a)), let b = normalization(pairs.map(\.b)) else { return nil }
+        let n = projective ? 8 : 6
+        var normal = [Double](repeating: 0, count: n*n), rhs = [Double](repeating: 0, count: n)
+        func add(_ row: [Double], _ value: Double) {
+            for j in 0..<n {
+                rhs[j] += row[j] * value
+                for k in 0..<n { normal[j*n+k] += row[j] * row[k] }
+            }
+        }
+        for (p, q) in pairs {
+            let x = a * SIMD3(p.x, p.y, 1), y = b * SIMD3(q.x, q.y, 1)
+            add([x.x,x.y,1,0,0,0,-y.x*x.x,-y.x*x.y], y.x)
+            add([0,0,0,x.x,x.y,1,-y.y*x.x,-y.y*x.y], y.y)
+        }
+        guard let c = BracketRegistration.solve(normal, rhs), c.allSatisfy(\.isFinite) else { return nil }
+        let h = simd_double3x3(rows: [SIMD3(c[0],c[1],c[2]), SIMD3(c[3],c[4],c[5]),
+                                      SIMD3(projective ? c[6] : 0, projective ? c[7] : 0, 1)])
+        let m = b.inverse * h * a
+        return abs(m.determinant) > 1e-8 ? Warp(m) : nil
+    }
+
+    struct Registration {
+        let warp: Warp
+        let overlap: Float
+        let confidence: Float
+        let tightB: Bool
+    }
+
+    static func registration(_ pairs: [Correspondence], sizeA: XY, sizeB: XY, seed: Warp? = nil) -> Registration? {
+        guard pairs.count >= 12 else { return nil }
+        func similarity(_ ps: [Correspondence]) -> Warp? {
+            BracketRegistration.Similarity(ps.map { (SIMD2<Float>($0.a), SIMD2<Float>($0.b)) })
+                .map { Warp(similarity: $0, scale: 1) }
+        }
+        func errors(_ warp: Warp, _ ps: [Correspondence]) -> [Double] {
+            let inv = Warp(warp.m.inverse)
+            return ps.map { p, q in
+                sqrt(0.5 * (simd_distance_squared(warp.apply(p), q) + simd_distance_squared(inv.apply(q), p)))
+            }
+        }
+        var best: [Correspondence] = [], bestCost = Double.infinity
+        // Each held-out tile is wholly absent from model fitting and RANSAC.
+        let preliminary = seed ?? similarity(pairs)
+        let tightB = preliminary.flatMap { coverage($0, a: sizeA, b: sizeB)?.tightB } ?? true
+        func region(_ pair: Correspondence) -> Int { tile(tightB ? pair.b : pair.a, size: tightB ? sizeB : sizeA) }
+        let tiles = Set(pairs.map(region)).sorted(), holdout = Set(tiles.enumerated().compactMap { $0.offset % 3 == 0 ? $0.element : nil })
+        let train = pairs.filter { !holdout.contains(region($0)) }, valid = pairs.filter { holdout.contains(region($0)) }
+        guard train.count >= 4, valid.count >= 3 else { return nil }
+        func consider(_ model: Warp) {
+            let e = errors(model, train)
+            let inliers = train.indices.filter { e[$0] <= 6 }
+            let cost = inliers.reduce(0.0) { $0 + e[$1] }
+            if inliers.count > best.count || (inliers.count == best.count && cost < bestCost) {
+                best = inliers.map { train[$0] }; bestCost = cost
+            }
+        }
+        if let seed { consider(seed) }
+        for i in 0..<min(24, train.count) {
+            for j in (i+1)..<min(32, train.count) where simd_distance(train[i].a, train[j].a) > 5 {
+                if let model = similarity([train[i], train[j]]) { consider(model) }
+            }
+        }
+        guard best.count >= 4, var model = similarity(best) else { return nil }
+        enum Model { case similarity, affine, projective }
+        var kind = Model.similarity
+        func score(_ m: Warp) -> Double {
+            let sorted = errors(m, valid).sorted()
+            return sorted[sorted.count/2]
+        }
+        for projective in [false, true] {
+            guard let candidate = fit(best, projective: projective) else { continue }
+            let baseline = score(model)
+            if baseline > 1e-5, score(candidate) <= 0.75 * baseline {
+                model = candidate
+                kind = projective ? .projective : .affine
+                best = zip(train, errors(model, train)).compactMap { $1 <= 6 ? $0 : nil }
+            }
+        }
+        let support = zip(pairs, errors(model, pairs)).compactMap { $1 <= 3 ? $0 : nil }
+        guard support.count >= 12 else { return nil }
+        let refit: Warp?
+        switch kind {
+        case .similarity: refit = similarity(support)
+        case .affine: refit = fit(support, projective: false)
+        case .projective: refit = fit(support, projective: true)
+        }
+        guard let refit, let footprint = coverage(refit, a: sizeA, b: sizeB), footprint.overlap >= 0.4 else { return nil }
+        let error = errors(refit, pairs), ids = error.indices.filter { error[$0] <= 3 }
+        let ratio = Float(ids.count) / Float(pairs.count)
+        guard ids.count >= 12, ratio >= 0.55 else { return nil }
+        let sorted = ids.map { error[$0] }.sorted()
+        guard sorted[sorted.count/2] <= 1.25, sorted[Int(ceil(0.9 * Double(sorted.count))) - 1] <= 2.5 else { return nil }
+        let points = ids.map { footprint.tightB ? pairs[$0].b : pairs[$0].a }, size = footprint.tightB ? sizeB : sizeA
+        let projectedHull = hull(ids.map { pairs[$0].b })
+        guard Set(points.map { tile($0, size: size) }).count >= 4,
+              area(projectedHull) >= 0.18 * footprint.tightArea else { return nil }
+        return Registration(warp: refit, overlap: Float(footprint.overlap), confidence: ratio, tightB: footprint.tightB)
+    }
+}
+
+extension SequenceEvidence {
+    static func rasterSize(_ p: Pyramid) -> XY {
+        XY(Double(p.width), Double(p.height)) * (240 / Double(max(p.width, p.height)))
+    }
+
+    /// Sparse and dense correspondences use the same upright 240 px coordinates.
+    static func warp(_ match: Match, a: Pyramid, b: Pyramid) -> Warp {
+        let (s, t) = match.earlierIsSource ? (a, b) : (b, a)
+        let ks = Double(max(s.width, s.height)) / 240, kt = 240 / Double(max(t.width, t.height))
+        func point(_ p: XY) -> XY {
+            XY(match.alignment.map(SIMD2<Float>((p + 0.5) * ks), width: s.width, height: s.height)) * kt - 0.5
+        }
+        let o = point(.zero), x = point(XY(1, 0)) - o, y = point(XY(0, 1)) - o
+        let m = simd_double3x3(columns: (SIMD3(x.x,x.y,0), SIMD3(y.x,y.y,0), SIMD3(o.x,o.y,1)))
+        return Warp(match.earlierIsSource ? m : m.inverse)
+    }
+
+    /// Independently localize curvature extrema on each pyramid. The proposed warp
+    /// limits the descriptor search radius; neither endpoint is generated by that warp.
+    private static func corners(_ level: Pyramid.Level, unit: Float) -> [SIMD2<Float>] {
+        let w = level.width, h = level.height
+        guard w >= 5, h >= 5 else { return [] }
+        var strength = [Float](repeating: 0, count: w*h)
+        for y in 1..<(h-1) {
+            for x in 1..<(w-1) {
+                let i = y*w+x, z = level.log[i]
+                let xx = level.log[i+1] + level.log[i-1] - 2*z
+                let yy = level.log[i+w] + level.log[i-w] - 2*z
+                let xy = (level.log[i+w+1] + level.log[i-w-1] - level.log[i+w-1] - level.log[i-w+1]) / 4
+                let determinant = xx*yy - xy*xy
+                if determinant.isFinite && determinant > 0.0001 { strength[i] = determinant }
+            }
+        }
+        var result: [SIMD2<Float>] = []
+        for y in 2..<(h-2) {
+            for x in 2..<(w-2) {
+                let i = y*w+x, value = strength[i]
+                guard value > 0 else { continue }
+                let neighbors = [-w-1,-w,-w+1,-1,1,w-1,w,w+1]
+                guard neighbors.allSatisfy({ strength[i+$0] < value }) else { continue }
+                func peak(_ step: Int) -> Float {
+                    let lo = strength[i-step], hi = strength[i+step]
+                    return (lo - hi) / (2 * (lo + hi - 2*value))
+                }
+                result.append((SIMD2(Float(x),Float(y)) + 0.5 + SIMD2(peak(1),peak(w))) * unit)
+            }
+        }
+        return result
+    }
+
+    static func denseRegistration(_ match: Match, a: Pyramid, b: Pyramid) -> Registration? {
+        let (s, t) = match.earlierIsSource ? (a, b) : (b, a)
+        let base = s.levels[0], target = t.levels[match.targetLevel], alignment = match.alignment
+        let sScale = 240 / Double(max(s.width, s.height)), tScale = 240 / Double(max(t.width, t.height))
+        typealias P = SIMD2<Float>
+        typealias Feature = (at: P, descriptor: [Float])
+        func features(_ level: Pyramid.Level, at l: Int, onTarget: Bool) -> [Feature] {
+            corners(level, unit: Float(1 << l)).compactMap { p in
+                var sample: [Float] = []
+                for y in -2...2 {
+                    for x in -2...2 {
+                        let delta = P(Float(x),Float(y))
+                        let offset = onTarget ? Alignment.turned(delta, turns: alignment.turns, size: .zero) * alignment.scale : delta
+                        guard let v = sampledLog(level, level: l, at: p + offset) else { return nil }
+                        sample.append(v)
+                    }
+                }
+                let mean = sample.reduce(0,+) / Float(sample.count)
+                sample = sample.map { $0 - mean }
+                let norm = sqrt(sample.reduce(0) { $0 + $1*$1 })
+                guard norm > 0.15 else { return nil }
+                return (p,sample.map { $0 / norm })
+            }
+        }
+        let first = features(base, at: 0, onTarget: false)
+        let second = features(target, at: match.targetLevel, onTarget: true)
+        struct Choice {
+            var best = -1, distance = Float.infinity, runnerUp = Float.infinity
+            mutating func offer(_ i: Int, _ d: Float) {
+                if d < distance { runnerUp = distance; best = i; distance = d }
+                else if d < runnerUp { runnerUp = d }
+            }
+            var distinct: Bool { best >= 0 && distance < 0.15 && distance < 0.75*runnerUp }
+        }
+        var forward = [Choice](repeating: Choice(), count: first.count)
+        var backward = [Choice](repeating: Choice(), count: second.count)
+        let radius = 4 * alignment.scale
+        for (i, f) in first.enumerated() {
+            let at = alignment.map(f.at, width: s.width, height: s.height)
+            for (j, g) in second.enumerated() where simd_distance_squared(at,g.at) < radius*radius {
+                let distance = max(0, 1 - zip(f.descriptor,g.descriptor).reduce(0) { $0 + $1.0 * $1.1 })
+                forward[i].offer(j,distance)
+                backward[j].offer(i,distance)
+            }
+        }
+        let pairs: [Correspondence] = forward.indices.compactMap { i in
+            let choice = forward[i], j = choice.best
+            guard choice.distinct, backward[j].distinct, backward[j].best == i else { return nil }
+            let p = XY(first[i].at) * sScale - 0.5, q = XY(second[j].at) * tScale - 0.5
+            return match.earlierIsSource ? (p,q) : (q,p)
+        }
+        return registration(pairs, sizeA: rasterSize(a), sizeB: rasterSize(b), seed: warp(match, a: a, b: b))
+    }
+
+    struct Patches {
+        var a: [SIMD3<Float>] = []
+        var b: [SIMD3<Float>] = []
+        var tiles: [Int] = []
+        var basesA: [Float] = []
+        var basesB: [Float] = []
+    }
+
+    /// Walk the wider view once at its native photometric pitch. The tighter
+    /// view is area-averaged to the same pitch before bilinear sampling.
+    static func patches(_ r: Registration, _ a: Pyramid, _ b: Pyramid, sizeA: XY, sizeB: XY) -> Patches {
+        let (s, t) = r.tightB ? (a, b) : (b, a)
+        let (ss, ts) = r.tightB ? (sizeA, sizeB) : (sizeB, sizeA)
+        let w = r.tightB ? r.warp : Warp(r.warp.m.inverse)
+        let sg = XY(Double(s.width), Double(s.height)), tg = XY(Double(t.width), Double(t.height))
+        let middle = ss / 2 - 0.5, o = w.apply(middle)
+        let zoom = simd_distance(o, w.apply(middle + XY(ss.x / sg.x, 0))) * tg.x / ts.x
+        guard zoom.isFinite, zoom >= 0.5, zoom <= 4.2 else { return Patches() }
+        let l = level(for: Float(zoom), in: t, above: 0)
+        // Approximate the renderer’s guided base at descriptor pitch. Average local
+        // log luminance, attenuating neighbors across an exposure edge.
+        func localBase(_ level: Pyramid.Level, _ i: Int) -> Float {
+            let center = level.log[i]
+            var sum = center, weight: Float = 1
+            let x = i % level.width, y = i / level.width
+            for (dx,dy) in [(-1,0),(1,0),(0,-1),(0,1)] where (0..<level.width).contains(x+dx) && (0..<level.height).contains(y+dy) {
+                let v = level.log[(y+dy)*level.width+x+dx]
+                guard v.isFinite else { continue }
+                let delta = v - center, w = 1 / (1 + 4*delta*delta)
+                sum += w*v
+                weight += w
+            }
+            return sum/weight - log2(0.18)
+        }
+        var result = Patches()
+        for cell in s.levels[0].cells {
+            let p = XY(cell.point) / sg * ss - 0.5, q = w.apply(p)
+            guard q.x.isFinite, q.y.isFinite, q.min() >= 0, (ts - q).min() > 1 else { continue }
+            let target = SIMD2<Float>((q + 0.5) / ts * tg)
+            guard sampledLog(t.levels[l], level: l, at: target) != nil else { continue }
+            let x = s.levels[0].rgb[cell.index], y = sampledLight(t.levels[l], level: l, at: target)
+            result.a.append(r.tightB ? x : y)
+            result.b.append(r.tightB ? y : x)
+            result.tiles.append(tile(q, size: ts))
+            let pbase = localBase(s.levels[0], cell.index)
+            let targetLevel = t.levels[l], unit = Float(1 << l)
+            let tx = min(targetLevel.width-1, Int(target.x/unit)), ty = min(targetLevel.height-1, Int(target.y/unit))
+            let qbase = localBase(targetLevel, ty*targetLevel.width+tx)
+            result.basesA.append(r.tightB ? pbase : qbase)
+            result.basesB.append(r.tightB ? qbase : pbase)
+        }
+        return result
+    }
+
+    /// Check every supported tile before selecting response samples. Rejecting
+    /// individual residuals first would hide both localized light changes and dispersion.
+    static func measuredShift(_ samples: Patches, expected: Float) -> Float? {
+        var residuals = [[Float]](repeating: [], count: 16), red = residuals, green = residuals
+        for i in samples.tiles.indices {
+            let t = samples.tiles[i], a = samples.a[i], b = samples.b[i]
+            let ya = simd_dot(a, Rec2020.luma), yb = simd_dot(b, Rec2020.luma)
+            guard ya > 0, yb > 0, ya.isFinite, yb.isFinite else { continue }
+            residuals[t].append(log2(yb) - log2(ya) - expected)
+            guard a.min() > 0, b.min() > 0, a.max().isFinite, b.max().isFinite else { continue }
+            let d = SIMD3(log2(b.x)-log2(a.x), log2(b.y)-log2(a.y), log2(b.z)-log2(a.z))
+            red[t].append(d.x - d.z)
+            green[t].append(d.y - (d.x + d.z) / 2)
+        }
+        let tiles = residuals.indices.filter { residuals[$0].count >= 4 }
+        guard tiles.count >= 4 else { return nil }
+        let shifts = tiles.map { median(residuals[$0]) }
+        let middle = median(shifts)
+        guard abs(middle) <= 1.0/3, shifts.allSatisfy({ abs($0) <= 0.33 }) else { return nil }
+        func p80(_ values: [Float]) -> Float {
+            let sorted = values.sorted()
+            return sorted[Int(ceil(0.8 * Double(sorted.count))) - 1]
+        }
+        for t in tiles {
+            guard p80(residuals[t].map { abs($0 - middle) }) <= 0.33 else { return nil }
+        }
+        let chromatic = tiles.filter { red[$0].count >= 4 }
+        guard chromatic.count >= 4 else { return nil }
+        let rs = chromatic.map { median(red[$0]) }, gs = chromatic.map { median(green[$0]) }
+        let rb = median(rs), gm = median(gs)
+        guard abs(rb) <= 0.20, abs(gm) <= 0.15,
+              rs.allSatisfy({ abs($0 - rb) <= 0.12 && abs($0) <= 0.12 }),
+              gs.allSatisfy({ abs($0 - gm) <= 0.10 && abs($0) <= 0.10 }) else { return nil }
+        return middle + expected
+    }
+
+    static func verified(_ r: Registration, a: Side, b: Side, sizeA: XY, sizeB: XY, limit: Int) -> SequenceAims.Link? {
+        guard let ei = a.info.sceneEV100, let ej = b.info.sceneEV100, ei.isFinite, ej.isFinite else { return nil }
+        let expected = Float(ei - ej)
+        let samples = patches(r, a.pyramid, b.pyramid, sizeA: sizeA, sizeB: sizeB)
+        guard let shift = measuredShift(samples, expected: expected), limit > 0 else { return nil }
+        let ids = spread(samples.tiles.count, limit)
+        var link = SequenceAims.Link(earlier: a.index, later: b.index, shift: shift, lightChange: shift - expected,
+                                     confidence: r.confidence, overlap: r.overlap, correlation: r.confidence,
+                                     earlierSamples: ids.map { samples.a[$0] }, laterSamples: ids.map { samples.b[$0] },
+                                     weights: ids.map { _ in 1 })
+        link.regions = ids.map { samples.tiles[$0] }
+        link.earlierBaseStops = ids.map { samples.basesA[$0] }
+        link.laterBaseStops = ids.map { samples.basesB[$0] }
+        return link
+    }
+}
+
+extension SequenceEvidence {
+    struct SparseWindow {
+        static let reach = 12
+        struct Entry {
+            let raster: SequenceRaster
+            let features: SceneColorFeatures
+        }
+        private var entries: [Int: Entry] = [:]
+        private var absent = Set<Int>()
+        private(set) var peakBytes = 0
+        private(set) var peakFrames = 0
+
+        mutating func advance(to index: Int) {
+            entries = entries.filter { $0.key >= index - Self.reach }
+            absent = absent.filter { $0 >= index - Self.reach }
+        }
+
+        mutating func entry(_ i: Int, load: () -> SequenceRaster?) -> Entry? {
+            if let existing = entries[i] { return existing }
+            guard !absent.contains(i), let raster = load() else { absent.insert(i); return nil }
+            let entry = Entry(raster: raster, features: SceneColorFeatures(sequence: raster))
+            entries[i] = entry
+            account()
+            return entry
+        }
+
+        mutating func account(temporary: Int = 0) {
+            peakBytes = max(peakBytes, temporary + entries.values.reduce(0) { $0 + $1.features.descriptorBytes })
+            peakFrames = max(peakFrames, entries.count)
+        }
+    }
+
+    static func sparseRegistration(_ a: SparseWindow.Entry, _ b: SparseWindow.Entry, zoom: Float?,
+                                   seed: Warp?, window: inout SparseWindow) -> Registration? {
+        let x = a.raster, y = b.raster
+        if let zoom, zoom.isFinite, zoom >= 0.249, zoom <= 4.01, max(zoom, 1 / zoom) > 1.6 {
+            let forward = zoom >= 1
+            let (wide, tight) = forward ? (x, y) : (y, x)
+            let scale = Double(forward ? zoom : 1 / zoom)
+            let fromWide = seed.map { forward ? $0 : Warp($0.m.inverse) }
+            let inverse = fromWide.map { Warp($0.m.inverse) }
+            func toWide(_ p: XY) -> XY {
+                inverse?.apply(p) ?? ((p + 0.5 - tight.size / 2) / scale + wide.size / 2 - 0.5)
+            }
+            if let expanded = wide.projected(width: tight.width, height: tight.height, map: toWide) {
+                let features = SceneColorFeatures(sequence: expanded)
+                window.account(temporary: features.descriptorBytes)
+                let matches = features.matches(forward ? b.features : a.features, ratio: 0.84)
+                let pairs: [Correspondence] = matches.map {
+                    let p = toWide(XY($0.a.position)), q = XY($0.b.position)
+                    return forward ? (p, q) : (q, p)
+                }
+                if let found = registration(pairs, sizeA: x.size, sizeB: y.size, seed: seed) { return found }
+            }
+        }
+        let matches = a.features.matches(b.features, ratio: 0.84)
+        return registration(matches.map { (XY($0.a.position), XY($0.b.position)) }, sizeA: x.size, sizeB: y.size, seed: seed)
+    }
+
+    static func consistentLinks(_ input: SequenceAims.Input, parameters: SequenceAims.Parameters) -> [SequenceAims.Link] {
+        var window = SparseWindow()
+        return consistentLinks(input, parameters: parameters, load: SequenceRaster.preview, window: &window)
+    }
+
+    /// Rank rescue candidates by low-frequency structure in their predicted common
+    /// field. This cheap proposal never contributes photometric or geometric votes.
+    private static func rescuePriority(_ a: Side, _ b: Side) -> Float {
+        let ratio = focalRatio(a.info, b.info) ?? 1
+        guard ratio.isFinite, ratio > 0 else { return -1 }
+        let sa = SIMD2(Float(a.pyramid.width),Float(a.pyramid.height))
+        let sb = SIMD2(Float(b.pyramid.width),Float(b.pyramid.height))
+        let scale = min(4,max(0.25,ratio))
+        let la = min(1,a.pyramid.levels.count-1), lb = min(1,b.pyramid.levels.count-1)
+        var sums = (n: 0.0,x: 0.0,y: 0.0,xx: 0.0,yy: 0.0,xy: 0.0)
+        for row in 0..<4 {
+            for col in 0..<6 {
+                let uv = SIMD2((Float(col)+0.5)/6-0.5,(Float(row)+0.5)/4-0.5)
+                let p = sa * (0.5 + uv/max(1,scale))
+                let q = sb * (0.5 + uv*min(1,scale))
+                if let x = sampledLog(a.pyramid.levels[la],level: la,at: p),
+                   let y = sampledLog(b.pyramid.levels[lb],level: lb,at: q) { add(Double(x),Double(y),to: &sums) }
+            }
+        }
+        return sums.n >= 12 ? correlation(sums) : -1
+    }
+
+    static func consistentLinks(_ input: SequenceAims.Input, parameters: SequenceAims.Parameters,
+                                load: (Frame) -> SequenceRaster?, window: inout SparseWindow) -> [SequenceAims.Link] {
+        let frames = input.frames
+        var links: [SequenceAims.Link] = [], sides: [Int: Side] = [:]
+        var localUsed = Set<Int>(), skipUsed = Set<Int>(), segment = 0
+        var lastBias: Double?
+        for j in frames.indices {
+            window.advance(to: j)
+            sides[j - SparseWindow.reach - 1] = nil
+            let frame = frames[j]
+            if j > 0, captureBoundary(frames[j-1], frame, confirmed: input.confirmedBracketMembers) { segment = j }
+            if let bias = frame.info.exposureBias, bias.isFinite {
+                if let previous = lastBias, abs(bias - previous) > 0.01 { segment = j }
+                lastBias = bias
+            }
+            guard let end = frame.info.captureDate, frame.info.sceneEV100?.isFinite == true,
+                  let analysis = input.analyses[frame.url], let d = input.descriptors[frame.url],
+                  let pyramid = Pyramid(d, minimumDetail: parameters.minimumDetail) else { continue }
+            let b: Side = (j, frame.info, analysis, pyramid)
+            sides[j] = b
+            guard j > segment else { continue }
+            var local: [(Int, Warp?)] = [], skip: [(Int, Warp?)] = []
+            let start = max(segment, j - SparseWindow.reach)
+            for i in (start..<j).reversed() {
+                guard let a = sides[i], let date = a.info.captureDate,
+                      !captureBoundary(frames[i], frame, confirmed: input.confirmedBracketMembers) else { continue }
+                let gap = abs(end.timeIntervalSince(date))
+                if j-i > 6 {
+                    if gap <= 120 && !skipUsed.contains(i) { skip.append((i, nil)) }
+                    continue
+                }
+                guard gap <= min(600, parameters.maximumGap) else { continue }
+                let ratio = focalRatio(a.info, b.info)
+                let candidate = match(a.pyramid, b.pyramid, parameters: parameters, tuning: .standard, focalRatio: ratio)
+                if let candidate, let r = denseRegistration(candidate, a: a.pyramid, b: b.pyramid),
+                   let edge = verified(r, a: a, b: b, sizeA: rasterSize(a.pyramid), sizeB: rasterSize(b.pyramid),
+                                       limit: parameters.maximumSamples) {
+                    links.append(edge)
+                } else if !localUsed.contains(i) {
+                    local.append((i, candidate.map { warp($0, a: a.pyramid, b: b.pyramid) }))
+                }
+            }
+            // A structural proposal wins first, then correlated coarse structure.
+            // Each endpoint has one independent slot for each range.
+            for isSkip in [false, true] {
+                let candidates = isSkip ? skip : local
+                guard !(isSkip ? skipUsed : localUsed).contains(j) else { continue }
+                let ranked = candidates.compactMap { (i, seed) -> (Int, Warp?, Float)? in
+                    guard let a = sides[i] else { return nil }
+                    return (i, seed, rescuePriority(a,b) + (seed == nil ? 0 : 3))
+                }
+                guard let (i, seed, _) = ranked.max(by: { ($0.2,$0.0) < ($1.2,$1.0) }), let a = sides[i] else { continue }
+                if isSkip { skipUsed.formUnion([i,j]) } else { localUsed.formUnion([i,j]) }
+                guard let x = window.entry(i, load: { load(frames[i]) }),
+                      let y = window.entry(j, load: { load(frame) }),
+                      let r = sparseRegistration(x, y, zoom: focalRatio(a.info, b.info), seed: seed, window: &window),
+                      let edge = verified(r, a: a, b: b, sizeA: x.raster.size, sizeB: y.raster.size, limit: parameters.maximumSamples)
+                else { continue }
+                links.append(edge)
+            }
+        }
+        return cycleChecked(links).sorted(by: SequenceAims.precedes)
     }
 }

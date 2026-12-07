@@ -67,6 +67,11 @@ public final class HalationField {
 
     func field(for frame: LinearFrame, exposureStops: Float, halation: Stock.Halation,
                scene: ManualSceneInputs) throws -> PooledTexture {
+        try timedField(for: frame, exposureStops: exposureStops, halation: halation, scene: scene).texture
+    }
+
+    func timedField(for frame: LinearFrame, exposureStops: Float, halation: Stock.Halation,
+                    scene: ManualSceneInputs) throws -> (texture: PooledTexture, seconds: Double) {
         var refinements = scene.parameters
         let longSide = max(frame.width, frame.height)
         let fieldLong = min(Self.fieldLongSide, longSide)
@@ -121,7 +126,7 @@ public final class HalationField {
         commandBuffer.commit()
         withExtendedLifetime((frame, sourceTexture, blurred)) { commandBuffer.waitUntilCompleted() }
         if let error = commandBuffer.error { throw error }
-        return output
+        return (output, commandBuffer.gpuEndTime-commandBuffer.gpuStartTime)
     }
 
     /// The stops the source is stored under. Scene EV can move a finite half-float sample past the source texture's range. Store the
@@ -142,5 +147,126 @@ public final class HalationField {
         }
         let light = scene.parameters.sceneActive == 0 ? 0 : sceneStops
         return ceil(max(0, exposureStops + max(0, a.exposureEV) + light + presence))
+    }
+}
+
+extension HalationField {
+    struct ReturnedExposure {
+        let texture: MTLTexture
+        let transport: SIMD4<Float>
+        let allocatedBytes: Int
+    }
+
+    /// U transposed times the current cell areas. The 2-D weights factor into these two axes.
+    static func areas(_ fine: [Float], count: Int) -> [Float] {
+        var coarse = [Double](repeating: 0, count: count)
+        for (i, w) in fine.enumerated() {
+            let p = (Double(i) + 0.5) * Double(count) / Double(fine.count) - 0.5
+            let lo = Int(floor(p)), f = p - Double(lo)
+            coarse[max(0, lo)] += Double(w) * (1 - f)
+            coarse[min(count - 1, lo + 1)] += Double(w) * f
+        }
+        return coarse.map(Float.init)
+    }
+
+    /// Form the annulus on the actual discrete lattice, before convolution. The least
+    /// wide/narrow ratio occurs at the center for these nested Gaussians.
+    static func stencil(sigma: SIMD2<Double>, weights: SIMD2<Double>) -> (radius: Int, taps: [Float]) {
+        let r = Int(ceil(4 * sigma.max()))
+        func gaussian(_ s: Double) -> [Double] {
+            let row = (-r...r).map { exp(-0.5 * pow(Double($0) / max(s, 1e-8), 2)) }
+            let mass = row.reduce(0, +)
+            return row.map { $0 / mass }
+        }
+        let a = gaussian(sigma.x), b = gaussian(sigma.y)
+        let mass = weights.x + weights.y
+        var w = weights
+        if w.x < 0 {
+            let ratio = min(-w.x / w.y, pow(b[r] / a[r], 2), 1 - 1e-10)
+            w.y = mass / (1 - ratio)
+            w.x = mass - w.y
+        }
+        var taps = [Float]()
+        for j in a.indices {
+            for i in a.indices {
+                taps.append(Float(max(0, w.x * a[i] * a[j] + w.y * b[i] * b[j])))
+            }
+        }
+        return (r, taps)
+    }
+
+    func returnedExposure(
+        from input: MTLTexture, scale: Float, gate: Float, halation h: Stock.Halation,
+        into cb: MTLCommandBuffer
+    ) throws -> ReturnedExposure {
+        let pipeline = try gpu.filmPipelines()
+        let authored = h.ringWeights ?? Self.mixture.map(\.weight)
+        let mass = authored.reduce(0, +)
+        guard authored.count == 6, mass.isFinite, mass > 0, authored.dropFirst().allSatisfy({ $0 >= 0 }),
+            authored[0] >= 0 || authored[0] + authored[1] > 0
+        else {
+            throw StockError.badValue("halation ring needs positive mass and a nonnegative realizable annulus")
+        }
+        let weights = authored.map { $0 / mass }
+        let threshold = 0.18 * exp2(h.thresholdStops)
+        let beta = h.strength / (1 + h.strength), sg = h.strength * h.greenShare
+        let transport = SIMD4(
+            beta, h.greenShareMode == .returnRatio ? sg / (1 + sg) : beta * h.greenShare, 0, threshold)
+        var finest = input
+        var wx = [Float](repeating: 1, count: input.width), wy = [Float](repeating: 1, count: input.height)
+        var levels: [(texture: MTLTexture, hasScatter: Bool)] = []
+        var allocated = 0
+        func buffer(_ values: [Float]) throws -> MTLBuffer {
+            guard let b = gpu.device.makeBuffer(bytes: values, length: values.count * 4) else {
+                throw GPUError.textureAllocation
+            }
+            allocated += b.allocatedSize
+            return b
+        }
+        func field(_ w: Int, _ h: Int) throws -> MTLTexture {
+            let t = try GPU.makeTexture(
+                device: gpu.device, width: w, height: h, usage: [.shaderRead, .shaderWrite], pixelFormat: .rg32Float)
+            allocated += t.allocatedSize
+            return t
+        }
+        let last = max(1, weights.lastIndex(where: { $0 != 0 }) ?? 1)
+        let firstFactor = max(2, Int(ceil(Double(max(input.width, input.height)) / Double(Self.fieldLongSide))))
+        for lobe in 1...last {
+            let factor = lobe == 1 ? firstFactor : 2
+            let w = (finest.width + factor - 1) / factor, hh = (finest.height + factor - 1) / factor
+            let down = try field(w, hh), result = try field(w, hh)
+            var source = lobe == 1 ? SIMD2(threshold, 1 / scale) : .zero
+            guard let d = cb.makeComputeCommandEncoder() else { throw GPUError.noEncoder }
+            d.setComputePipelineState(pipeline.restrictLayer)
+            d.setTexture(finest, index: 0); d.setTexture(down, index: 1)
+            d.setBuffer(try buffer(wx), offset: 0, index: 0); d.setBuffer(try buffer(wy), offset: 0, index: 1)
+            d.setBytes(&source, length: 8, index: 2)
+            d.dispatchPixels(pipeline.restrictLayer, width: w, height: hh); d.endEncoding()
+            wx = Self.areas(wx, count: w); wy = Self.areas(wy, count: hh)
+            let pair = SIMD2(lobe == 1 ? Double(weights[0]) : 0, Double(weights[lobe]))
+            levels.append((result, pair != .zero))
+            finest = down
+            guard pair != .zero else { continue }
+            let radius = Double(h.radiusMicrometres / gate) * Double(max(w, hh))
+            let sigma = radius * pow(2, Double(lobe - 1))
+            let stencil = Self.stencil(sigma: SIMD2(sigma * 0.5, sigma), weights: pair)
+            guard let k = cb.makeComputeCommandEncoder() else { throw GPUError.noEncoder }
+            k.setComputePipelineState(pipeline.scatterLayer)
+            k.setTexture(down, index: 0); k.setTexture(result, index: 1)
+            var r = Int32(stencil.0)
+            k.setBuffer(try buffer(stencil.1), offset: 0, index: 0); k.setBytes(&r, length: 4, index: 1)
+            k.setBuffer(try buffer(wx), offset: 0, index: 2); k.setBuffer(try buffer(wy), offset: 0, index: 3)
+            k.dispatchPixels(pipeline.scatterLayer, width: w, height: hh); k.endEncoding()
+        }
+        for i in levels.indices.dropFirst().reversed() {
+            let (out, hasScatter) = levels[i - 1]
+            var accumulate: UInt32 = hasScatter ? 1 : 0
+            guard let u = cb.makeComputeCommandEncoder() else { throw GPUError.noEncoder }
+            u.setComputePipelineState(pipeline.accumulateLayer)
+            u.setTexture(levels[i].texture, index: 0); u.setTexture(out, index: 1)
+            u.setBytes(&accumulate, length: 4, index: 0)
+            u.dispatchPixels(pipeline.accumulateLayer, width: out.width, height: out.height); u.endEncoding()
+        }
+        return ReturnedExposure(texture: levels[0].texture, transport: transport, allocatedBytes: allocated)
     }
 }

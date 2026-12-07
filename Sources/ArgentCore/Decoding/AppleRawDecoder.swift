@@ -57,6 +57,11 @@ public final class AppleRawDecoder: RawDecoder {
         filter.supportedDecoderVersions.contains(version.coreImage)
     }
 
+    /// Reads dual-illuminant DNG 1.7.1 calibration tags pinned to Argent's fixed CIE D55 white when the file carries them.
+    public static func dngCalibration(for url: URL) -> DNGColorCalibration? {
+        try? DNGColorCalibration(contentsOf: url)
+    }
+
     private let gpu: GPU
     /// Whether each decode gets a Core Image context of its own (`init`). A frame view decode leaves 0.3
     /// to 0.84 GB in a shared context for 1 to 2 s, and in one of its own gives it back within 0.1 s

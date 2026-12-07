@@ -126,10 +126,29 @@ public final class RollDeveloper: @unchecked Sendable {
     /// here by its own type so `trim` can empty it. It holds nothing until a frame with a removal develops.
     private let patches: PatchStore.Cache
     private let stocks: [String: (stock: Stock, digest: String)]
+    /// Released revisions of the stocks, for a recipe that names a digest the installed stock no longer has.
+    public let archive: StockArchive
+    /// Under `archivedLock`: the archived revisions looked up so far by `(id, digest)`, a miss included, so a roll of
+    /// frames on one old revision reads it from disk once.
+    private var archived: [StockRevision: Stock?] = [:]
+    private let archivedLock = NSLock()
     /// Each stock's film passes, made the first time a develop uses the stock: each holds its two
-    /// LUTs on the GPU, 12 MB, so a develop of one stock does not carry the five others'.
-    private var renderers: [String: FilmRenderer] = [:]
+    /// LUTs on the GPU, 12 MB, so a develop of one stock does not carry the five others'. Kept by the stock's id, the
+    /// digest of the look it resolves to and the render graph, never by its id alone: an archived revision, or a process
+    /// or print medium of the same stock, is other tables.
+    private var renderers: [RendererKey: FilmRenderer] = [:]
     private let renderersLock = NSLock()
+
+    private struct StockRevision: Hashable {
+        let id: String
+        let digest: String
+    }
+
+    struct RendererKey: Hashable {
+        let stockID: String
+        let resolvedDigest: String
+        let renderGraphVersion: String
+    }
     /// The default footprint a develop keeps the app under when `develop(...)` is not given one; see `DevelopBudget`.
     public let memoryTarget: Int
     /// The turns its frames take with the previews' decodes, the previews' own (`DecodeTurns`).
@@ -170,7 +189,7 @@ public final class RollDeveloper: @unchecked Sendable {
                 decoderChoices: DecoderChoices = DecoderChoices(),
                 inHouseDecodesAtOnce: Int? = RollDeveloper.inHouseDecodesAtOnce,
                 memoryTarget: Int = DevelopBudget.target(), recipeWriter: RecipeWriter = .shared,
-                decodeTurns: DecodeTurns = DecodeTurns()) throws {
+                decodeTurns: DecodeTurns = DecodeTurns(), archive: StockArchive? = nil) throws {
         self.software = software
         self.memoryTarget = memoryTarget
         self.decodeTurns = decodeTurns
@@ -206,6 +225,8 @@ public final class RollDeveloper: @unchecked Sendable {
         patches = PatchStore.Cache(PatchStore(library: library))
         lensStage = try LensStage(gpu: gpu, patches: patches)
         self.stocks = Dictionary(stocks.map { ($0.id, ($0, $0.digest)) }, uniquingKeysWith: { first, _ in first })
+        // Without one given, the archive beside the bundled stocks' own folder.
+        self.archive = archive ?? StockArchive.inferred(from: stocks)
         laneQueue.maxConcurrentOperationCount = lanes
         laneQueue.qualityOfService = .userInitiated
         laneQueue.name = "Argent develop: decode and render"
@@ -217,16 +238,44 @@ public final class RollDeveloper: @unchecked Sendable {
     /// The digest a recipe records for the stock with `id`, if it is installed.
     public func digest(ofStock id: String) -> String? { stocks[id]?.digest }
 
-    /// The film passes for the stock with `id`, made on first use; `nil` when it is not installed.
-    private func renderer(_ id: String) throws -> FilmRenderer? {
-        try renderersLock.withLock {
-            if let made = renderers[id] { return made }
-            guard let stock = stocks[id]?.stock else { return nil }
-            let made = try FilmRenderer(gpu: gpu, stock: stock)
-            renderers[id] = made
+    /// Why a recipe's stock cannot be developed, worded for the frame's failure.
+    enum StockResolution: Error, Equatable {
+        case notInstalled
+        /// The installed stock has another digest and no archive root holds the one the recipe names; `hasArchive` when
+        /// there was an archive to look in.
+        case changed(hasArchive: Bool)
+    }
+
+    /// The stock with `id` at the revision whose digest is `digest`: the installed stock when it is that revision, else
+    /// the archived one (`StockArchive`).
+    func stock(id: String, digest: String) -> Result<Stock, StockResolution> {
+        if let installed = stocks[id], installed.digest == digest { return .success(installed.stock) }
+        let key = StockRevision(id: id, digest: digest)
+        let found: Stock? = archivedLock.withLock {
+            if let cached = archived[key] { return cached }
+            let loaded = archive.revision(id: id, digest: digest)
+            archived[key] = loaded
+            return loaded
+        }
+        if let found { return .success(found) }
+        return .failure(stocks[id] == nil ? .notInstalled : .changed(hasArchive: !archive.roots.isEmpty))
+    }
+
+    /// The film passes for `stock` resolved by `settings` (its process and print medium), made on first use and kept by
+    /// `(id, resolved digest, render graph)`.
+    func renderer(for stock: Stock, settings: DevelopSettings) throws -> FilmRenderer {
+        let resolved = try stock.resolved(processID: settings.processID, printMediumID: settings.printMediumID)
+        let key = RendererKey(stockID: stock.id, resolvedDigest: resolved.digest, renderGraphVersion: RenderGraph.version)
+        return try renderersLock.withLock {
+            if let made = renderers[key] { return made }
+            let made = try FilmRenderer(gpu: gpu, stock: resolved)
+            renderers[key] = made
             return made
         }
     }
+
+    /// The renderers made so far, by key, for tests.
+    var rendererKeys: Set<RendererKey> { renderersLock.withLock { Set(renderers.keys) } }
 
     /// The pixels of the raw at `url` as its header gives them, or a full-frame a7 IV's when it
     /// cannot be read, the largest the app opens. A merged frame's are its base's (`Frame.baseURL`).
@@ -630,13 +679,19 @@ public final class RollDeveloper: @unchecked Sendable {
             finish(.failed("\(job.frame.name): the raw changed after it was checked; develop again to read it again"))
             return
         }
-        guard let stockDigest = stocks[recipe.stock.id]?.digest else {
+        // The stock by the id and digest the recipe names: the installed one, or the revision the archive keeps.
+        let stockDigest = recipe.stock.digest
+        let stock: Stock
+        switch self.stock(id: recipe.stock.id, digest: stockDigest) {
+        case .success(let found):
+            stock = found
+        case .failure(.notInstalled):
             finish(.failed("\(job.frame.name): the stock \(recipe.stock.displayName) is not installed"))
             return
-        }
-        guard recipe.stock.digest == stockDigest else {
+        case .failure(.changed(let hasArchive)):
             let recovery = recipe.manual != nil ? "update the automatic baseline first" : "develop again to use its current version"
-            finish(.failed("\(job.frame.name): the stock changed; \(recovery)"))
+            let missing = hasArchive ? " and the revision it was made with (\(stockDigest.prefix(StockArchive.minimumPrefix))) is not archived" : ""
+            finish(.failed("\(job.frame.name): the stock changed\(missing); \(recovery)"))
             return
         }
         // Skipped only if the decoder the frame goes to now made it, or failed on it last time.
@@ -647,7 +702,7 @@ public final class RollDeveloper: @unchecked Sendable {
         // document's SHA-256 is the one its check read.
         let mergeReceipt = job.frame.merge.map { Recipe.MergeReceipt($0.document, sha256: recipe.raw.sha256 ?? "") }
         if recipe.lastDevelopMatches(file: file, output: output, decoderVersion: meant, autoRevision: job.autoRevision, lens: lens,
-                                     merge: mergeReceipt),
+                                     merge: mergeReceipt, stock: stock),
            FileManager.default.fileExists(atPath: file.path) {
             if remembersDestination, var receipt = recipe.develops.last, receipt.remembersDestination == false {
                 receipt.date = Date()
@@ -691,11 +746,7 @@ public final class RollDeveloper: @unchecked Sendable {
         }
         let renderer: FilmRenderer
         do {
-            guard let made = try self.renderer(recipe.stock.id) else {
-                finish(.failed("\(job.frame.name): the stock \(recipe.stock.displayName) is not installed"))
-                return
-            }
-            renderer = made
+            renderer = try self.renderer(for: stock, settings: recipe.render.settings)
         } catch {
             finish(.failed("\(job.frame.name): \(error)"))
             return
@@ -714,8 +765,9 @@ public final class RollDeveloper: @unchecked Sendable {
         // HEIC's two frames in flight peak as one's film passes meet the other's decode. JPEG's
         // develops stay far under the target, and counting 16-bit TIFF's film passes halved its speed
         // (docs/manual-development-validation.md, "fix⁗").
-        let filmPasses = output.format == .heic
-            ? DevelopBudget.filmPassesCost(width: size.width, height: size.height, format: output.format) : 0
+        let film = DevelopBudget.filmPassAdmission(format: output.format, width: size.width, height: size.height,
+                                                   stock: stock, settings: recipe.render.settings)
+        let filmPasses = film.filmPasses
         // A frame's masks in every format: the margin was set on frames without them.
         let masks = DevelopBudget.maskCost(settings: recipe.render.settings, width: size.width, height: size.height)
         // Presence's analysis is made and let go inside the film passes, as the masks' coverage is, so it is weighed with them.
@@ -730,7 +782,7 @@ public final class RollDeveloper: @unchecked Sendable {
         let patchesNeeded = removals.filter(\.isOn).patches
         let patchBytes = min(patchesNeeded.reduce(0) { $0 + PatchStore.byteCount(of: $1) }, patches.maximumBytes)
         observe?(index, .admit, true)
-        let admitted = gate.admit(decode: decodeCost, filmPasses: filmPasses, masks: masks + presence + cast + commonPrint + patchBytes, frame: index,
+        let admitted = gate.admit(decode: decodeCost, filmPasses: filmPasses, masks: masks + presence + cast + commonPrint + patchBytes + film.everyFormat, frame: index,
                                   showsOver: choice == .raw9 ? DevelopBudget.learnedShowsOver : nil, runsAlone: job.frame.isMerged,
                                   stopped: stopped)
         observe?(index, .admit, false)
@@ -881,7 +933,7 @@ public final class RollDeveloper: @unchecked Sendable {
                 written.develops.append(Recipe.Develop(
                     date: Date(), software: software, output: output, file: file.path,
                     width: picture.width, height: picture.height, render: recipe.render, decode: pins, readback: readback,
-                    stockDigest: stockDigest, renderVersion: RenderGraph.version(for: recipe.render.settings, lens: lens),
+                    stockDigest: stockDigest, renderVersion: RenderGraph.version(for: recipe.render.settings, stock: stock, lens: lens),
                     fallbackFrom: decodedBy == meant ? nil : meant, outputSource: SourceStamp.of(file),
                     autoRevision: job.autoRevision, sceneRepeats: job.sceneRepeats.isEmpty ? nil : job.sceneRepeats,
                     rawFile: job.frame.url.path, rawSource: source,

@@ -17,9 +17,11 @@ FIG. 2 (or FIG. 1), a curve published as numbers in a drawing:
 
 import numpy as np
 
+from .chemistry import isotonic
+from .checker import xyz_to_lab, TO_XYZ, D65
 from .negative import MID_GRAY, dye_amounts
 from .print_tone import FIGURE_SCENE, FIGURES, SCENE
-from .printing import GRAY_TARGET, Printer, ToneStage
+from .printing import GRAY_TARGET, Printer, ToneStage, calibrate
 from .spectral import cie_1931
 
 
@@ -72,7 +74,7 @@ def figure_stage(profile, paper, figure: str = "FIG. 2", target: float = GRAY_TA
     visual = np.clip(visual, white + 1e-4, black - 0.01)  # just inside what the paper can print as a neutral
     levels = 10.0 ** -(visual - white)
 
-    amounts = dye_amounts(profile, np.repeat((10.0 ** -scene)[:, None], 3, axis=1))
+    amounts = dye_amounts(profile, (10.0 ** -scene)[:, None] * profile.native_reference_gray)
     printing = printer.log_exposure(amounts)  # the negative's printing density, no filtration
     order = np.argsort(np.abs(scene - (-np.log10(MID_GRAY))))  # solve outward from mid-gray
     exposures = np.empty_like(printing)
@@ -91,8 +93,81 @@ def figure_stage(profile, paper, figure: str = "FIG. 2", target: float = GRAY_TA
     return ToneStage(knots_in, np.maximum.accumulate(exposures, axis=0), f"tone stage from US5300381 {figure}")
 
 
+def neutral_shrink(profile, paper):
+    """Solve the smallest channel correction on a native, densely sampled neutral wedge."""
+    printer = Printer(paper, profile.dyes, profile.base)
+    gray = MID_GRAY * profile.native_reference_gray
+    offsets = calibrate(printer, dye_amounts(profile, gray))
+    stops = np.unique(np.r_[np.linspace(11., -12., 1105), 0.])[::-1]
+    wedge = printer.log_exposure(dye_amounts(profile, gray * 2.**stops[:, None])) + offsets
+    levels = _paper_rgb(printer, wedge) @ TO_XYZ[1]
+    # Continue from the actual exposure at each step. Batch the independent Newton solves.
+    x = wedge.copy()
+    for _ in range(60):
+        rgb = _paper_rgb(printer, x)
+        residual = levels[:, None] - rgb
+        jac = np.stack([(_paper_rgb(printer, x + 1e-5*d) - rgb)/1e-5 for d in np.eye(3)], axis=-1)
+        jt = jac.transpose(0, 2, 1)
+        step = np.linalg.solve(jt @ jac + 1e-8*np.eye(3), jt @ residual[..., None])[..., 0]
+        x = np.clip(x + np.clip(step, -.2, .2), paper.log_exposure[0], paper.log_exposure[-1])
+        if np.max(abs(step)) < 1e-9:
+            break
+    reachable = np.max(abs(_paper_rgb(printer, x) - levels[:, None]), axis=1) < 1e-7
+    inputs, targets = wedge[reachable], x[reachable]
+    unique = np.r_[True, np.all(np.diff(inputs, axis=0) > 1e-12, axis=1)]
+    inputs, targets = inputs[unique], targets[unique]
+    targets = np.column_stack([isotonic(col) for col in targets.T])
+    neutral = ToneStage(inputs, targets, kind="optical_neutral_shrink")
+    # Include the L*=20 boundary even when it falls between sampled wedge steps.
+    probe_stops = np.linspace(-12., 11., 4601)
+    probe = printer.log_exposure(dye_amounts(profile, gray * 2.**probe_stops[:, None])) + offsets
+    correction = neutral(probe) - probe
+
+    def peak(alpha):
+        lab = xyz_to_lab(_paper_rgb(printer, probe + alpha*correction) @ TO_XYZ.T, D65)
+        visible = lab[:, 0] >= 20
+        index = np.argmax(visible)
+        peak = np.linalg.norm(lab[visible, 1:], axis=1).max()
+        if index:
+            lo, hi = probe_stops[index-1:index+1]
+            for _ in range(25):
+                ev = (lo + hi)/2
+                raw = printer.log_exposure(dye_amounts(profile, gray * 2.**ev)) + offsets
+                color = _paper_rgb(printer, raw + alpha*(neutral(raw)-raw))
+                boundary = xyz_to_lab(color[None, :] @ TO_XYZ.T, D65)[0]
+                if boundary[0] >= 20:
+                    hi = ev
+                else:
+                    lo = ev
+            peak = max(peak, np.linalg.norm(boundary[1:]))
+        return peak
+
+    lo, hi = 0., 1.
+    if peak(lo) <= 1.95:
+        hi = 0.
+    elif peak(hi) > 1.95:
+        raise ValueError(f"{profile.id}: neutral solutions cannot reach the 1.95 C*ab gate")
+    else:
+        for _ in range(32):
+            mid = (lo+hi)/2
+            if peak(mid) <= 1.95:
+                hi = mid
+            else:
+                lo = mid
+    return ToneStage(inputs, inputs + hi*(targets-inputs), "native neutral wedge", "optical_neutral_shrink", hi)
+
+
+def medium_stage(profile, paper, treatment):
+    if treatment == "native":
+        return stage_for(profile, paper)
+    if treatment == "neutral":
+        return neutral_shrink(profile, paper)
+    return None
+
+
 def stage_for(profile, paper) -> ToneStage | None:
-    """The tone stage a profile names (its `printStage`), built for its own negative on `paper`; None if none."""
-    if not getattr(profile, "print_stage", None):
-        return None
-    return figure_stage(profile, paper, profile.print_stage.replace("US5300381 ", ""))
+    if profile.print_stage:
+        return figure_stage(profile, paper, profile.print_stage.replace("US5300381 ", ""))
+    if profile.modelled_film and paper.medium == "reflection":
+        return neutral_shrink(profile, paper)
+    return None
