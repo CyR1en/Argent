@@ -232,6 +232,16 @@ extension RollModel {
         agentEdits.part(AgentChoiceSaves.self, make: AgentChoiceSaves.init)
     }
 
+    func canCommitAgentOwnChange(for frame: Frame, edit: ManualEdit?, own: FrameControls) -> Bool {
+        guard own != frameControls(frame) else { return true }
+        let index = stockIndex(own: own)
+        guard let stock = installedStocks[safe: index], let digest = stockDigests[safe: index] else { return false }
+        guard let edit else { return true }
+        return (try? DevelopmentResolver.resolve(stock: stock, stockDigest: digest,
+            controls: own.applied(to: controls), aim: edit.baseline.aim, manual: edit,
+            grain: (own.grain ?? output.grain).amount, grainSeed: frame.grainSeed)) != nil
+    }
+
     func agentFrameEdit(for frame: Frame, values: ManualAdjustments, own: FrameControls,
                         autoAim: PrintAim? = nil) throws -> FrameEditWrite {
         var edit = manualEdits[frame.url]
@@ -515,9 +525,7 @@ extension AgentEditTransaction {
                     }
                     if !describing.isEmpty, !Task.isCancelled {
                         await model.prepareAutoDescriptors(for: describing, generation: model.balanceGeneration)
-                    }
-                    if needsAutoDescriptors, !Task.isCancelled {
-                        await model.prepareAutoLinks()
+                        if !Task.isCancelled { await model.prepareAutoLinks() }
                     }
                     descriptorsReady = true
                 }

@@ -1389,11 +1389,19 @@ final class RollModel {
     }
 
     private func printAim(for frame: Frame, stock: Stock, digest: String) -> PrintAim {
-        let aim = printAims[frame.url] ?? PrintAim(), own = frameControls(frame)
+        applyingSceneColorMatch(printAims[frame.url] ?? PrintAim(), for: frame, own: frameControls(frame),
+                                stock: stock, digest: digest)
+    }
+
+    func applyingSceneColorMatch(_ aim: PrintAim, for frame: Frame, own: FrameControls,
+                                 stock: Stock? = nil, digest: String? = nil) -> PrintAim {
+        let index = stockIndex(own: own)
         guard own.sceneColorMatch != nil, let films,
+              let resolvedStock = stock ?? films.stocks[safe: index],
+              let resolvedDigest = digest ?? stockDigests[safe: index],
               let verified = manualReadySources[frame.url] ?? SourceDigests.shared.known(frame.url),
               verified.source == SourceStamp.of(frame.url) else { return aim }
-        return own.matchingSceneColor(aim, stock: stock, digest: digest, roll: controls,
+        return own.matchingSceneColor(aim, stock: resolvedStock, digest: resolvedDigest, roll: controls,
             decoderVersion: films.decoderChoices.decoderVersion(for: frame), sha256: verified.sha256)
     }
 

@@ -32,6 +32,12 @@ extension AgentToolHandler {
                                   let targetValues = try? request.applying(to: model.manualAdjustments(for: target), for: target),
                                   let targetOwn = try? request.look(for: target, in: model)
                             else { continue }
+                            let proposedEdit: ManualEdit? = if var existing = model.manualEdits[target.url] {
+                                { existing.adjustments = targetValues; return existing.isEmpty ? nil : existing }()
+                            } else {
+                                nil
+                            }
+                            guard model.canCommitAgentOwnChange(for: target, edit: proposedEdit, own: targetOwn) else { continue }
                             proposedControls[target.url] = targetOwn
                             if model.manualEdits[target.url] == nil, !targetValues.isIdentity {
                                 pinningTargets.insert(target.url)

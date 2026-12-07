@@ -162,7 +162,9 @@ private struct AgentPasteRequest {
                     return target
                 }
                 let draft = model.preflightPaste(clipboard, carried: carried, masks: masks,
-                                                 isWholePaste: isWholePaste, on: targets)
+                                                 isWholePaste: isWholePaste, on: targets) { frame, edit, own in
+                    model.canCommitAgentOwnChange(for: frame, edit: edit, own: own)
+                }
                 aims = draft.pinningTargets.isEmpty
                     ? [:]
                     : model.autoAims(applying: draft.proposedControls, pinning: draft.pinningTargets)

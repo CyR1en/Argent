@@ -471,4 +471,136 @@ import Testing
             try await model.flushManualSaves()
         }
     }
+
+    @Test func firstPasteOntoSceneMatchedFramePreservesMatchedColor() async throws {
+        try await AutoDecisionStateTests.withRoll { fixture in
+            let model = fixture.model(), gate = MeasurementGate()
+            var a0 = ExposureAnalysis(meanStops: -0.6, validWeight: 1, grayEstimate: [0.18, 0, -0.18])
+            a0.histogram = (0..<ExposureAnalysis.histogramBins).map { $0 == 8 ? 1 : 0 }
+            var a1 = ExposureAnalysis(meanStops: 0.6, validWeight: 1, grayEstimate: [0.36, 0, -0.36])
+            a1.histogram = (0..<ExposureAnalysis.histogramBins).map { $0 == 12 ? 1 : 0 }
+            gate.analyses[AutoDecisionStateTests.names[0]] = a0
+            gate.analyses[AutoDecisionStateTests.names[1]] = a1
+            for name in AutoDecisionStateTests.names.dropFirst(2) {
+                gate.analyses[name] = ExposureAnalysis(meanStops: 0, validWeight: 1, grayEstimate: [0, 0, 0])
+            }
+            try await AutoDecisionStateTests.open(fixture, in: model, through: gate)
+            defer { AutoDecisionStateTests.close(model, gate) }
+            let frames = try #require(model.roll?.frames)
+            for frame in frames {
+                model.descriptors[frame.url] = SequenceDescriptor(grid: ExposureAnalyzer.grid(pixels: [], width: 0, height: 0))
+            }
+            gate.openAll(frames)
+            let settled = try #require(await model.settledDecision())
+
+            // Match Scene Color across frames 0 and 1 via the real user action (leaving both without manual edits).
+            await model.matchSceneColor([frames[0], frames[1]])?.value
+            let matchedAim0 = model.printAim(for: frames[0])
+            let matchedAim1 = model.printAim(for: frames[1])
+            #expect(model.frameControls(frames[0]).sceneColorMatch != nil)
+            #expect(model.frameControls(frames[1]).sceneColorMatch != nil)
+            #expect(matchedAim0.cast != settled.aims[frames[0].url]?.cast)
+            #expect(matchedAim0.cast == matchedAim1.cast)
+
+            // Path 1: Light-only paste onto a scene-matched frame without an edit preserves its matched cast.
+            let lightOnly = UserPreset(name: "Light Only", includedParts: [.light],
+                                       adjustments: try ManualAdjustments(exposureEV: 0.25))
+            let report0 = try #require(await model.applyPreset(lightOnly, to: frames[0])?.value)
+            #expect(report0.pasted == [frames[0].url])
+            #expect(model.manualEdits[frames[0].url]?.baseline.aim.cast == matchedAim0.cast)
+
+            // Path 2: Recomputed Auto aims (when a neighbor changes rating) still apply a valid scene match.
+            let changedAim = model.autoAims(
+                applying: [frames[0].url: FrameControls(ratedAt: .oneStopOver),
+                           frames[1].url: model.frameControls(frames[1])],
+                pinning: [frames[1].url]
+            )
+            #expect(changedAim[frames[1].url]?.cast == matchedAim1.cast)
+            try await model.flushManualSaves()
+        }
+    }
+
+    @Test func grainPastePreservesCulledSurvivorsAutoBaseline() async throws {
+        try await AutoDecisionStateTests.withRoll { fixture in
+            let model = fixture.model(), gate = MeasurementGate()
+            var a0 = ExposureAnalysis(meanStops: -0.6, validWeight: 1, grayEstimate: [0.18, 0, -0.18])
+            a0.histogram = (0..<ExposureAnalysis.histogramBins).map { $0 == 8 ? 1 : 0 }
+            var a1 = ExposureAnalysis(meanStops: 0.6, validWeight: 1, grayEstimate: [0.36, 0, -0.36])
+            a1.histogram = (0..<ExposureAnalysis.histogramBins).map { $0 == 12 ? 1 : 0 }
+            gate.analyses[AutoDecisionStateTests.names[0]] = a0
+            gate.analyses[AutoDecisionStateTests.names[1]] = a1
+            for name in AutoDecisionStateTests.names.dropFirst(2) {
+                gate.analyses[name] = ExposureAnalysis(meanStops: 0, validWeight: 1, grayEstimate: [0, 0, 0])
+            }
+            try await AutoDecisionStateTests.open(fixture, in: model, through: gate)
+            defer { AutoDecisionStateTests.close(model, gate) }
+            let frames = try #require(model.roll?.frames)
+            func texturedDescriptor(seed: UInt64, tint: SIMD3<Float> = SIMD3(repeating: 1)) -> SequenceDescriptor {
+                func lattice(_ i: Int, _ j: Int, _ s: UInt64) -> Float {
+                    var h = UInt64(bitPattern: Int64(i)) &* 0x9E37_79B9_7F4A_7C15 ^ UInt64(bitPattern: Int64(j)) &* 0xC2B2_AE3D_27D4_EB4F
+                        ^ (s &+ 1) &* 0x1656_67B1_9E37_79F9
+                    h ^= h >> 33; h &*= 0xFF51_AFD7_ED55_8CCD; h ^= h >> 33; h &*= 0xC4CE_B9FE_1A85_EC53; h ^= h >> 33
+                    return Float(h >> 40) / Float(1 << 24) * 2 - 1
+                }
+                func noise(_ p: SIMD2<Float>, _ s: UInt64) -> Float {
+                    let x0 = p.x.rounded(.down), y0 = p.y.rounded(.down), fx = p.x - x0, fy = p.y - y0
+                    let sx = fx * fx * (3 - 2 * fx), sy = fy * fy * (3 - 2 * fy), i = Int(x0), j = Int(y0)
+                    let bottom = lattice(i, j, s) * (1 - sx) + lattice(i + 1, j, s) * sx
+                    let top = lattice(i, j + 1, s) * (1 - sx) + lattice(i + 1, j + 1, s) * sx
+                    return bottom * (1 - sy) + top * sy
+                }
+                func value(_ p: SIMD2<Float>) -> Float {
+                    noise(p / 12, seed) + 0.7 * noise(p / 5, seed &+ 1) + 0.45 * noise(p / 2, seed &+ 2) + 0.3 * noise(p / 0.7, seed &+ 3)
+                }
+                let w = 64, h = 43
+                var d = SequenceDescriptor(grid: ExposureAnalyzer.grid(pixels: [], width: 0, height: 0))
+                d.width = w; d.height = h
+                let floor = 0.18 * exp2(ExposureAnalyzer.floorStops)
+                for v in 0..<h {
+                    for u in 0..<w {
+                        var sum = SIMD3<Float>(repeating: 0), logs: [Float] = []
+                        for j in 0..<4 {
+                            for i in 0..<4 {
+                                let p = SIMD2(Float(u) + (Float(i) + 0.5) / 4, Float(v) + (Float(j) + 0.5) / 4)
+                                let rgb = 0.18 * exp2(value(p)) * tint
+                                sum += rgb
+                                logs.append(log2(max((rgb * Rec2020.luma).sum(), floor)))
+                            }
+                        }
+                        let mean = sum / 16, logMean = logs.reduce(0, +) / 16
+                        d.rgb += [mean.x, mean.y, mean.z]
+                        d.unclipped.append(1)
+                        d.detail.append((logs.map { ($0 - logMean) * ($0 - logMean) }.reduce(0, +) / 16).squareRoot())
+                    }
+                }
+                return d
+            }
+            let warmTint = SIMD3<Float>(exp2(0.27), 1, exp2(-0.27))
+            model.descriptors[frames[0].url] = texturedDescriptor(seed: 44, tint: warmTint)
+            model.descriptors[frames[1].url] = texturedDescriptor(seed: 44, tint: warmTint)
+            for frame in frames.dropFirst(2) {
+                model.descriptors[frame.url] = texturedDescriptor(seed: UInt64(frame.id + 70))
+            }
+            gate.openAll(frames)
+            let settled = try #require(await model.settledDecision())
+            let survivor = frames[1]
+            let preservedAim = try #require(settled.aims[survivor.url])
+
+            // Cull frame 0 while preserving the survivor's settled Auto decision.
+            try FileManager.default.removeItem(at: frames[0].url)
+            #expect(model.forgetChangedSources())
+            #expect(model.isBalanced && model.printAim(for: survivor) == preservedAim)
+
+            // Pasting Light + grain only (no stock, rating, or balance change) must keep the preserved aim.
+            let clipboard = AdjustmentsClipboard(source: survivor.url, sourceName: survivor.name, origin: .auto,
+                                                 adjustments: try ManualAdjustments(exposureEV: 0.25),
+                                                 maskNotes: MaskNotes(),
+                                                 frameControls: FrameControls(grain: .off))
+            let report = try #require(await model.paste(clipboard, parts: [.filmSettings, .light],
+                                                        to: [survivor], batch: false)?.value)
+            #expect(report.pasted == [survivor.url])
+            #expect(model.manualEdits[survivor.url]?.baseline.aim == preservedAim)
+            try await model.flushManualSaves()
+        }
+    }
 }
