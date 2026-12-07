@@ -175,6 +175,7 @@ public enum DevelopmentResolver {
     public enum Failure: Error, LocalizedError, Equatable {
         case unsupportedResolver(String)
         case stockChanged(String)
+        case retiredBaseline
         case invalidBaseline
 
         public var errorDescription: String? {
@@ -183,6 +184,8 @@ public enum DevelopmentResolver {
                 return "This edit needs automatic resolver \(version). Update Automatic Baseline to use the current resolver."
             case .stockChanged(let stock):
                 return "The \(stock) stock has changed since editing began. Update Automatic Baseline before changing this edit."
+            case .retiredBaseline:
+                return "This edit was pinned to a retired lab-balance correction. Update Automatic Baseline to use current Auto."
             case .invalidBaseline:
                 return "This edit's automatic baseline is invalid. Update Automatic Baseline to continue."
             }
@@ -202,6 +205,9 @@ public enum DevelopmentResolver {
                   baseline.aim.cast.z.isFinite, baseline.isConsistent, baseline.baseRender.labBalance.count == 3,
                   baseline.baseRender.labBalance.allSatisfy(\.isFinite), baseline.baseRender.printExposure.isFinite else {
                 throw Failure.invalidBaseline
+            }
+            if baseline.baseRender.hasRetiredPrintCorrections {
+                throw Failure.retiredBaseline
             }
             if baseline.stockID == stock.id && baseline.stockDigest != stockDigest {
                 throw Failure.stockChanged(stock.displayName)

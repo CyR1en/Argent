@@ -530,11 +530,15 @@ public struct AutoDecisionStore: Sendable {
     public enum Stored: Sendable, Equatable {
         case none
         case record(AutoDecisions.Record)
+        /// A well-formed decision written by a retired Auto method: never restored, and safe to replace.
+        case retired
         /// Not a decision this build can read: another format, damaged, or inaccessible.
         case unreadable
         /// A decision in a later layout than `AutoDecisions.Record.currentVersion`.
         case future(Int)
     }
+
+    private static let retiredMethods: Set<String> = ["sceneColor", "commonPrint", "materialPrint"]
 
     /// The recipe library the decisions are kept in; tests give their own.
     public let library: URL
@@ -564,10 +568,22 @@ public struct AutoDecisionStore: Sendable {
         guard let header = try? JSONDecoder().decode(Header.self, from: data), header.format == AutoDecisions.Record.formatName
         else { return .unreadable }
         guard header.version <= AutoDecisions.Record.currentVersion else { return .future(header.version) }
-        guard let record = try? JSONDecoder().decode(AutoDecisions.Record.self, from: data), record.version >= 1,
-              record.revision.count == 64, record.revision.allSatisfy(\.isHexDigit)
-        else { return .unreadable }
-        return .record(record)
+        if let record = try? JSONDecoder().decode(AutoDecisions.Record.self, from: data), record.version >= 1,
+           record.revision.count == 64, record.revision.allSatisfy(\.isHexDigit) {
+            return .record(record)
+        }
+        struct RetiredRecord: Decodable {
+            var version: Int
+            var method: String
+            var revision: String
+            var frames: [AutoDecisions.Record.Member]
+        }
+        if let retired = try? JSONDecoder().decode(RetiredRecord.self, from: data), retired.version >= 1,
+           Self.retiredMethods.contains(retired.method),
+           retired.revision.count == 64, retired.revision.allSatisfy(\.isHexDigit) {
+            return .retired
+        }
+        return .unreadable
     }
 
     /// The decision kept for `roll`, when there is one this build can read.
@@ -582,7 +598,7 @@ public struct AutoDecisionStore: Sendable {
     public func save(_ record: AutoDecisions.Record, for roll: URL) throws -> Bool {
         switch stored(for: roll) {
         case .unreadable, .future: return false
-        case .none, .record: break
+        case .none, .record, .retired: break
         }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]

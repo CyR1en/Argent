@@ -96,19 +96,91 @@ import Testing
     @Test func legacyRecipesWithRetiredLabBalancesAndRenderFieldsDecodeCleanly() throws {
         let input = Self.input(for: SIMD3(repeating: 1))
         let frame = input.frames[0], stock = input.stock
+        let edit = ManualEdit(
+            adjustments: try ManualAdjustments(exposureEV: 0.25),
+            baseline: AutomaticBaseline(sourceSHA256: String(repeating: "a", count: 64),
+                                        stockID: stock.id, stockDigest: stock.digest,
+                                        controls: RollControls(labBalance: .auto), aim: PrintAim(),
+                                        analysisVersion: ExposureAnalysis.currentVersion,
+                                        baseRender: Recipe.Render(settings: DevelopSettings(), grain: .off))
+        )
         var recipe = try Recipe.make(frame: frame, byteCount: 1, stock: stock, stockDigest: stock.digest,
                                      roll: RollControls(labBalance: .auto), own: FrameControls(),
-                                     aim: PrintAim(), grain: .off)
+                                     aim: PrintAim(), grain: .off, manual: edit)
         recipe.version = 20
-        let baseText = try String(decoding: recipe.encoded(), as: UTF8.self)
+        let baseObject = try #require(JSONSerialization.jsonObject(with: recipe.encoded()) as? [String: Any])
         for legacy in ["autoSceneColor", "autoCommonPrint", "autoMaterialPrint"] {
-            let mutated = baseText
-                .replacingOccurrences(of: "\"labBalance\" : \"auto\"", with: "\"labBalance\" : \"\(legacy)\"")
-                .replacingOccurrences(of: "\"printExposure\" : 0",
-                                      with: "\"printExposure\" : 0, \"sceneInputStops\" : -0.5, \"localPrintCast\" : { \"paperStops\" : [0.02, 0, -0.02] }")
-            let decoded = try Recipe.decodeStrict(Data(mutated.utf8))
+            var json = baseObject
+            var roll = try #require(json["roll"] as? [String: Any])
+            roll["labBalance"] = legacy
+            json["roll"] = roll
+            var render = try #require(json["render"] as? [String: Any])
+            render["sceneInputStops"] = -0.5
+            render["localPrintCast"] = ["paperStops": [0.02, 0.0, -0.02]]
+            json["render"] = render
+            var manual = try #require(json["manual"] as? [String: Any])
+            var baseline = try #require(manual["baseline"] as? [String: Any])
+            var baseRender = try #require(baseline["baseRender"] as? [String: Any])
+            baseRender["sceneInputStops"] = -0.5
+            baseRender["localPrintCast"] = ["paperStops": [0.02, 0.0, -0.02]]
+            baseline["baseRender"] = baseRender
+            manual["baseline"] = baseline
+            json["manual"] = manual
+
+            let mutated = try JSONSerialization.data(withJSONObject: json)
+            let decoded = try Recipe.decodeStrict(mutated)
             #expect(decoded.roll.labBalance == .auto)
+            #expect(decoded.render.retiredPrintCorrections?.sceneInputStops == .number(-0.5))
+            #expect(decoded.render.retiredPrintCorrections?.localPrintCast != nil)
+            #expect(decoded.manual?.baseline.baseRender.retiredPrintCorrections?.sceneInputStops == .number(-0.5))
+            #expect(decoded.manual?.baseline.baseRender.retiredPrintCorrections?.localPrintCast != nil)
+
+            // Re-encoding preserves retired print corrections rather than stripping them.
+            let roundTripped = try Recipe.decodeStrict(decoded.encoded())
+            #expect(roundTripped.render.retiredPrintCorrections == decoded.render.retiredPrintCorrections)
+            #expect(roundTripped.manual?.baseline.baseRender.retiredPrintCorrections
+                    == decoded.manual?.baseline.baseRender.retiredPrintCorrections)
+
+            // Pinned edits referencing retired corrections fail explicitly instead of silently changing render output.
+            #expect(throws: DevelopmentResolver.Failure.retiredBaseline) {
+                _ = try DevelopmentResolver.resolve(stock: stock, stockDigest: stock.digest,
+                                                    controls: RollControls(labBalance: .auto), aim: PrintAim(),
+                                                    manual: decoded.manual, grain: 0, grainSeed: frame.grainSeed)
+            }
         }
+    }
+
+    @Test func hybridKeepsVerifiedOverlapWhenRollSmoothingShiftsLevel() throws {
+        // Two verified overlapping frames sit in the same RollSmoothing cluster alongside a brighter
+        // third frame, so RollSmoothing shifts frame 0's level by > 0.25 stops from its original level.
+        let baseTime = Date(timeIntervalSince1970: 1_792_000_000)
+        let frames = [
+            Frame(id: 0, url: URL(fileURLWithPath: "/hybrid-shift/0.ARW"),
+                  info: ARWFrameInfo(captureDate: baseTime, exposureTime: 1 / 250, fNumber: 4, iso: 100, flashFired: false)),
+            Frame(id: 1, url: URL(fileURLWithPath: "/hybrid-shift/1.ARW"),
+                  info: ARWFrameInfo(captureDate: baseTime.addingTimeInterval(2), exposureTime: 1 / 250, fNumber: 4, iso: 100, flashFired: false)),
+            Frame(id: 2, url: URL(fileURLWithPath: "/hybrid-shift/2.ARW"),
+                  info: ARWFrameInfo(captureDate: baseTime.addingTimeInterval(4), exposureTime: 1 / 250, fNumber: 4, iso: 100, flashFired: false)),
+        ]
+        let analyses: [URL: ExposureAnalysis] = [
+            frames[0].url: ExposureAnalysis(meanStops: -1.4, validWeight: 1, grayEstimate: [0.1, 0, -0.1]),
+            frames[1].url: ExposureAnalysis(meanStops: 1.4, validWeight: 1, grayEstimate: [0.1, 0, -0.1]),
+            frames[2].url: ExposureAnalysis(meanStops: 1.4, validWeight: 1, grayEstimate: [0.1, 0, -0.1]),
+        ]
+        let smoothed = RollSmoothing.aims(frames, analyses: analyses)
+        let original0 = AutoPrint.levelStops(analyses[frames[0].url])
+        let smoothed0 = try #require(smoothed[frames[0].url]?.level)
+        #expect(abs(smoothed0 - original0) >= 0.25)
+
+        let descriptors: [URL: SequenceDescriptor] = [
+            frames[0].url: SequenceScenes.descriptor(stops: SequenceScenes.texture(44)),
+            frames[1].url: SequenceScenes.descriptor(stops: SequenceScenes.texture(44)),
+            frames[2].url: SequenceScenes.descriptor(stops: SequenceScenes.texture(99)),
+        ]
+        let roll = SequenceAims.Input(frames: frames, analyses: analyses, descriptors: descriptors,
+                                      stock: Self.stock, controls: RollControls(labBalance: .auto))
+        let hybrid = SequenceAims.resolve(roll, method: .hybrid, parameters: .frozenRender)
+        #expect(hybrid.links.contains(where: { $0.earlier == 0 && $0.later == 1 }))
     }
 
     @Test func hybridPreservesRollSmoothingForUnlinkedFramesAndSolvesVerifiedOverlaps() throws {
@@ -153,13 +225,31 @@ import Testing
         #expect(hybrid.aims[frames[0].url]?.cast == hybrid.aims[frames[1].url]?.cast)
 
         // Overlapping frames 2 & 3 link across the histogram split, sharing uniform cast and converging in printed lightness.
-        #expect(hybrid.links.contains(where: { $0.earlier == 2 && $0.later == 3 }))
+        let link = try #require(hybrid.links.first(where: { $0.earlier == 2 && $0.later == 3 }))
         let aim2 = try #require(hybrid.aims[frames[2].url])
         let aim3 = try #require(hybrid.aims[frames[3].url])
         #expect(aim2.cast == aim3.cast)
         #expect(detail.aims[frames[2].url]?.cast != detail.aims[frames[3].url]?.cast)
-        let detailGap = abs((detail.aims[frames[3].url]!.level - detail.aims[frames[2].url]!.level) - 1)
-        let hybridGap = abs((aim3.level - aim2.level) - 1)
+
+        func printedLightnessGap(_ a: PrintAim, _ b: PrintAim) throws -> Float {
+            let patchA = try PrintPatchResponse(stock: Self.stock, settings: roll.controls.settings(for: Self.stock, aim: a))
+            let patchB = try PrintPatchResponse(stock: Self.stock, settings: roll.controls.settings(for: Self.stock, aim: b))
+            var sumA: Float = 0, sumB: Float = 0, weight: Float = 0
+            for k in link.weights.indices {
+                let w = link.weights[k]
+                let rgbA = link.earlierSamples[k], rgbB = link.laterSamples[k]
+                let baseA = k < link.earlierBaseStops.count ? link.earlierBaseStops[k]
+                    : log2(max(exp2(ExposureAnalyzer.floorStops), (rgbA * Rec2020.luma).sum() / 0.18))
+                let baseB = k < link.laterBaseStops.count ? link.laterBaseStops[k]
+                    : log2(max(exp2(ExposureAnalyzer.floorStops), (rgbB * Rec2020.luma).sum() / 0.18))
+                sumA += w * SequenceAims.lightness((patchA.sample(rgbA, baseStops: baseA).rgb * Rec2020.luma).sum())
+                sumB += w * SequenceAims.lightness((patchB.sample(rgbB, baseStops: baseB).rgb * Rec2020.luma).sum())
+                weight += w
+            }
+            return abs(sumB - sumA) / weight
+        }
+        let detailGap = try printedLightnessGap(try #require(detail.aims[frames[2].url]), try #require(detail.aims[frames[3].url]))
+        let hybridGap = try printedLightnessGap(aim2, aim3)
         #expect(hybridGap < detailGap)
     }
 }

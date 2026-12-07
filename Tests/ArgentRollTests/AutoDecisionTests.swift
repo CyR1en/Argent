@@ -326,5 +326,16 @@ import Testing
             #expect(try !store.save(record, for: roll))
             #expect(try Data(contentsOf: file) == unreadable)
         }
+
+        // Well-formed decisions from retired Auto methods are never restored, and migrate on save.
+        let validBytes = try JSONEncoder().encode(record)
+        for retired in ["sceneColor", "commonPrint", "materialPrint"] {
+            var json = try #require(JSONSerialization.jsonObject(with: validBytes) as? [String: Any])
+            json["method"] = retired
+            try JSONSerialization.data(withJSONObject: json).write(to: file)
+            #expect(store.stored(for: roll) == .retired && store.record(for: roll) == nil)
+            #expect(try store.save(record, for: roll))
+            #expect(store.record(for: roll) == record)
+        }
     }
 }

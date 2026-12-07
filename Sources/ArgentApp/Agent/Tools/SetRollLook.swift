@@ -308,7 +308,7 @@ private struct RollLookRequest {
                     grain: (own.grain ?? model.output.grain).amount, grainSeed: frame.grainSeed)
             } catch {
                 switch error {
-                case DevelopmentResolver.Failure.stockChanged: break
+                case DevelopmentResolver.Failure.stockChanged, DevelopmentResolver.Failure.retiredBaseline: break
                 default: allBaselinesOutdated = false
                 }
                 frameCount += 1

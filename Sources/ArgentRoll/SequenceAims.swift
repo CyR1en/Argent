@@ -241,7 +241,7 @@ public enum SequenceAims {
     /// Control is `RollSmoothing.aims` exactly and reads no link. A candidate starts each measured
     /// frame from its own level (`ownLevel`), moves only frames that a usable link joins
     /// (`usableLinks`; for B, also with a point to print) and gives every frame roll smoothing's cast.
-    static func resolve(_ input: Input, links: [Link], method: Method, parameters: Parameters) -> Result {
+    package static func resolve(_ input: Input, links: [Link], method: Method, parameters: Parameters) -> Result {
         if method == .sequenceConsistent { return consistent(input, links: links, parameters: parameters) }
         if method == .hybrid { return hybrid(input, links: links, parameters: parameters) }
         var smoothed = RollSmoothing.aims(input.frames, analyses: input.analyses)
@@ -471,7 +471,11 @@ extension SequenceAims {
         var aims = baseline, edges: [BalancedEdge] = []
         while !links.isEmpty {
             aims = sharedColor(input, links: links, own: baseline)
-            edges = renderedLinks(input, links: links, aims: aims, maximumMove: move).compactMap {
+            var responseAims = aims
+            for (frame, level) in zip(frames, original) {
+                if let level { responseAims[frame.url]?.level = level }
+            }
+            edges = renderedLinks(input, links: links, aims: responseAims, maximumMove: move).compactMap {
                 BalancedEdge($0, exposure: ev, prior: original, move: move)
             }
             if edges.count == links.count { break }

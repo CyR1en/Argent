@@ -660,6 +660,9 @@ public final class RollDeveloper: @unchecked Sendable {
         }
         do { try job.recipe.validate() }
         catch { return .failed("\(job.frame.name): \(error.localizedDescription)") }
+        if job.recipe.render.hasRetiredPrintCorrections || job.recipe.manual?.baseline.baseRender.hasRetiredPrintCorrections == true {
+            return .failed("\(job.frame.name): \(DevelopmentResolver.Failure.retiredBaseline.localizedDescription)")
+        }
         if let manual = job.recipe.manual, manual.baseline.sourceSHA256 != now.sha256 {
             return .failed("\(job.frame.name): the raw changed after its adjustments were made; reapply adjustments first")
         }

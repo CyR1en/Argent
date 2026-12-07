@@ -1284,6 +1284,7 @@ extension SequenceEvidence {
         var localUsed = Set<Int>(), skipUsed = Set<Int>(), segment = 0
         var lastBias: Double?
         for j in frames.indices {
+            if Task.isCancelled { return [] }
             window.advance(to: j)
             sides[j - SparseWindow.reach - 1] = nil
             let frame = frames[j]
@@ -1301,6 +1302,7 @@ extension SequenceEvidence {
             var local: [(Int, Warp?)] = [], skip: [(Int, Warp?)] = []
             let start = max(segment, j - SparseWindow.reach)
             for i in (start..<j).reversed() {
+                if Task.isCancelled { return [] }
                 guard let a = sides[i], let date = a.info.captureDate,
                       !captureBoundary(frames[i], frame, confirmed: input.confirmedBracketMembers) else { continue }
                 let gap = abs(end.timeIntervalSince(date))
@@ -1322,6 +1324,7 @@ extension SequenceEvidence {
             // A structural proposal wins first, then correlated coarse structure.
             // Each endpoint has one independent slot for each range.
             for isSkip in [false, true] {
+                if Task.isCancelled { return [] }
                 let candidates = isSkip ? skip : local
                 guard !(isSkip ? skipUsed : localUsed).contains(j) else { continue }
                 let ranked = candidates.compactMap { (i, seed) -> (Int, Warp?, Float)? in
