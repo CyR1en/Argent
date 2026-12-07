@@ -224,7 +224,14 @@ extension OffWindowPreviews {
         var cover = plan.coverage
         var decoded: LinearFrame?
         if image == nil {
-            let input = try decode(request.frame, route: plan.route, sampling: .scaled(side: request.pixels, fillsSide: true),
+            let decodeSide: Int
+            switch request.picture {
+            case .film(_, let settings):
+                decodeSide = FilmPreviews.frameDecodeSide(forPixels: request.pixels, frame: request.frame, geometry: settings.geometry)
+            case .neutral:
+                decodeSide = request.pixels
+            }
+            let input = try decode(request.frame, route: plan.route, sampling: .scaled(side: decodeSide, fillsSide: true),
                                    gpu: gpu, resize: resize, check: check)
             try check()
             let lens = LensResolver.resolve(LensFile(reading: request.frame.baseURL), settings: request.picture.lens)
@@ -235,7 +242,15 @@ extension OffWindowPreviews {
             switch request.picture {
             case .film(_, let settings):
                 guard let renderer else { throw Failure.invalidRequest }
-                texture = try renderer.render(scene, settings: settings).image
+                let rendered = try renderer.render(scene, settings: settings).image
+                if !settings.geometry.isIdentity {
+                    try check()
+                    let resolved = try ResolvedGeometry(settings.geometry, sourceWidth: rendered.width, sourceHeight: rendered.height,
+                                                        clampConstrainedEdges: true)
+                    texture = try GeometryStage(gpu: gpu).apply(rendered, resolved: resolved)
+                } else {
+                    texture = rendered
+                }
             case .neutral:
                 texture = scene.image
             }

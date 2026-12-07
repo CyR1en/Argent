@@ -26,16 +26,17 @@ struct AdjustmentParts: OptionSet, Hashable, Sendable {
     static let stock = AdjustmentParts(rawValue: 1 << 7)
     static let filmSettings = AdjustmentParts(rawValue: 1 << 8)
     static let balance = AdjustmentParts(rawValue: 1 << 9)
+    static let geometry = AdjustmentParts(rawValue: 1 << 10)
 
-    static let all: AdjustmentParts = [.light, .balance, .presence, .curve, .masks, .lens, .frameControls, .film]
+    static let all: AdjustmentParts = [.light, .balance, .presence, .curve, .masks, .lens, .geometry, .frameControls, .film]
     /// One at a time, in the order Paste Only lists them, Presence after Light as the Light tab shows them.
-    static let each: [AdjustmentParts] = [.light, .balance, .presence, .curve, .masks, .lens, .frameControls, .film]
+    static let each: [AdjustmentParts] = [.light, .balance, .presence, .curve, .masks, .lens, .geometry, .frameControls, .film]
 
     /// The parts that are parts of the values, each beside the `ManualAdjustments.Parts` it is. What a copy holds and what a paste
     /// writes both read it, so no part can be offered by one and dropped by the other. The masks and the frame's own controls are
     /// carried otherwise.
     private static let valueParts: [(part: AdjustmentParts, values: ManualAdjustments.Parts)] =
-        [(.light, .light), (.balance, .balance), (.presence, .presence), (.curve, .curves), (.lens, .lens)]
+        [(.light, .light), (.balance, .balance), (.presence, .presence), (.curve, .curves), (.lens, .lens), (.geometry, .geometry)]
 
     /// The parts of `ManualAdjustments` these carry, each taken whole (`ManualAdjustments.setting(_:from:)`).
     var values: ManualAdjustments.Parts {
@@ -56,13 +57,14 @@ struct AdjustmentParts: OptionSet, Hashable, Sendable {
         case .curve: "Curve"
         case .masks: "Masks"
         case .lens: "Lens"
+        case .geometry: "Crop & Transform"
         case .frameControls: "Rated At and Lab Balance"
         case .film: "Film Stock, Grain and Halation"
         default: "Adjustments"
         }
     }
 
-    /// A single part's id in a menu table: "light", "presence", "curve", "masks", "lens", "frameControls", "film".
+    /// A single part's id in a menu table.
     var name: String {
         switch self {
         case .light: "light"
@@ -71,6 +73,7 @@ struct AdjustmentParts: OptionSet, Hashable, Sendable {
         case .curve: "curve"
         case .masks: "masks"
         case .lens: "lens"
+        case .geometry: "geometry"
         case .frameControls: "frameControls"
         case .film: "film"
         default: "all"

@@ -240,6 +240,8 @@ public enum DevelopBudget {
     /// What a frame's film passes add beside its decoded frame until it hands the frame back: a second
     /// frame-sized texture in half floats and the picture, 8 bits a channel or 16 for 16-bit TIFF; 394 MB
     /// at 33 MP to HEIC, 524 to 16-bit TIFF. The lens stage adds no texture: the decode becomes the film's densities.
+    /// `GeometryStage` stays within the two-texture peak by running after the decode and densities are released.
+    /// The uncropped render is released before `ImageEncoder.picture` allocates its output.
     public static func filmPassesCost(width: Int, height: Int, format: OutputSettings.Format) -> Int {
         let pixels = width * height
         return pixels * 8 + pixels * (format == .tiff16 ? 8 : 4)
@@ -420,6 +422,15 @@ public enum DevelopBudget {
     public static func presenceCost(settings: DevelopSettings, width: Int, height: Int, stockPresence: Presence? = nil) -> Int {
         PresenceAnalyses.developBytes(stockPresence?.combined(with: settings.effectivePresence) ?? settings.effectivePresence,
                                       width: width, height: height)
+    }
+
+    /// What a frame's crop, rotate and warp (`GeometryStage`) adds above `filmPassesCost`: nothing.
+    /// `RollDeveloper` releases `decoded` and the film densities before running `GeometryStage`, so only the uncropped
+    /// render and the transformed output (`<= width × height`, half floats) overlap briefly (at most two frame-sized textures,
+    /// matching `FilmRenderer`'s peak), and releases the uncropped render before `ImageEncoder.picture` allocates its output.
+    public static func geometryCost(settings: DevelopSettings, width: Int, height: Int) -> Int {
+        _ = (settings, width, height)
+        return 0
     }
 
     /// The process's footprint now, as Activity Monitor and `footprint` report it.

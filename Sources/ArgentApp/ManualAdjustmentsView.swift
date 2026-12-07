@@ -3,16 +3,14 @@ import ArgentCore
 import ArgentRoll
 import SwiftUI
 
-/// The Adjust inspector's five tabs (`RollModel.adjustTab`). Masks is a tab and not a rail item: one
-/// inspector, with one Start from, save line and Compare, and a second door would lead to the same panel.
-/// Remove is the fifth (docs/remove-plan.md), for the same reason.
+/// The Adjust inspector's tabs (`RollModel.adjustTab`) share one starting point, save line and Compare action.
 enum AdjustInspectorTab: String, CaseIterable, Sendable {
-    case light, curve, masks, lens, remove
+    case light, curve, masks, lens, remove, crop
 
     /// Whether the strip has its fifth segment: the one switch that takes Remove out of the interface again.
     static let showsRemove = true
     /// The tabs the strip shows, in its order.
-    static var allCases: [AdjustInspectorTab] { [.light, .curve, .masks, .lens] + (showsRemove ? [.remove] : []) }
+    static var allCases: [AdjustInspectorTab] { [.light, .curve, .masks, .lens] + (showsRemove ? [.remove] : []) + [.crop] }
 
     /// Where the tab is kept across launches.
     static let storageKey = "adjustInspectorTab"
@@ -177,6 +175,7 @@ struct ManualAdjustmentsView: View {
         case .masks: MasksInspector(frame: frame)
         case .lens: LensAdjustmentsView(frame: frame, file: lens?.file)
         case .remove: RemoveInspector(frame: frame, initialRemoval: destination?.removal)
+        case .crop: CropTransformView(frame: frame).id(frame.url)
         }
     }
 }
@@ -487,6 +486,7 @@ extension AdjustInspectorTab {
         case .masks: "Masks"
         case .lens: "Lens"
         case .remove: "Remove"
+        case .crop: "Crop"
         }
     }
 
@@ -498,6 +498,7 @@ extension AdjustInspectorTab {
         case .masks: "Mask adjustments"
         case .lens: "Lens adjustments"
         case .remove: "Remove objects"
+        case .crop: "Crop and Transform"
         }
     }
 
@@ -509,6 +510,7 @@ extension AdjustInspectorTab {
         case .masks: "Change one part of this frame (\(MaskKeys.masksTab.chord?.symbols ?? ""), \(MaskKeys.masksTabView.chord?.symbols ?? ""))"
         case .lens: "Lens corrections (⌥⌘4)"
         case .remove: "Remove an object from this frame (\(Self.removeKey.symbols))"
+        case .crop: "Crop, rotate, straighten and perspective transform (⌥⌘6, R)"
         }
     }
 
@@ -523,6 +525,7 @@ extension AdjustInspectorTab {
         case .masks: "circle.dashed"
         case .lens: "camera.aperture"
         case .remove: "eraser"
+        case .crop: "crop.rotate"
         }
     }
 }
@@ -1184,6 +1187,16 @@ extension ManualAdjustments.Slider {
             case .greenAmount: "Remove green fringes along edges; higher amounts reach farther from clean colour."
             case .greenHueLow: "Set the low end of the green fringe hues; it stops 10 below the high end."
             case .greenHueHigh: "Set the high end of the green fringe hues; it stops 10 above the low end."
+            }
+        case .geometry(let control):
+            switch control {
+            case .straighten: "Rotate the picture to level its horizon, clockwise for positive values."
+            case .vertical: "Correct verticals that converge, as if the camera were tilted up or down."
+            case .horizontal: "Correct horizontals that converge, as if the camera were turned left or right."
+            case .aspect: "Stretch the picture wider or taller after the perspective correction."
+            case .scale: "Enlarge or shrink the corrected picture."
+            case .offsetX: "Move the corrected picture left or right."
+            case .offsetY: "Move the corrected picture up or down."
             }
         }
     }

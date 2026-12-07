@@ -306,6 +306,7 @@ struct SheetCell: View {
         #endif
         let isOverridden = model.hasFrameEdits(frame)
         let isAdjusted = model.hasManualAdjustments(frame)
+        let insets = Self.pictureInsets(frame, geometry: model.manualAdjustments(for: frame).geometry, width: width)
         // A merged frame is a bracket in one cell, between the same marks (docs/bracket-merge-plan.md, 4.3).
         let bracket = frame.merge.map { SheetBracketMark(leading: true, trailing: true, count: $0.members.count) } ?? bracket
         VStack(alignment: .leading, spacing: SheetGeometry.labelGap) {
@@ -315,7 +316,7 @@ struct SheetCell: View {
                     if isFlagged {
                         FlagBadge(side: FlagBadge.side(forWell: width))
                             .padding(FlagBadge.side(forWell: width) / 3)
-                            .offset(x: Self.pictureInset(frame, width: width))
+                            .offset(x: insets.horizontal, y: insets.vertical)
                             .transition(.lands)
                     }
                 }
@@ -323,7 +324,7 @@ struct SheetCell: View {
                     if let mark {
                         DevelopMarkBadge(mark: mark, side: FlagBadge.side(forWell: width))
                             .padding(FlagBadge.side(forWell: width) / 3)
-                            .offset(x: -Self.pictureInset(frame, width: width))
+                            .offset(x: -insets.horizontal, y: -insets.vertical)
                             .transition(.lands)
                     }
                 }
@@ -332,7 +333,7 @@ struct SheetCell: View {
                     if let merge = frame.merge {
                         MergedFramePill(count: merge.members.count)
                             .padding(MergedFramePill.inset)
-                            .offset(x: Self.pictureInset(frame, width: width))
+                            .offset(x: insets.horizontal, y: -insets.vertical)
                     }
                 }
                 .animation(lands ? Graphite.Motion.land : nil, value: isFlagged)
@@ -400,12 +401,13 @@ struct SheetCell: View {
         .padding(.horizontal, 2)
     }
 
-    /// How far a portrait frame's picture sits in from its well's leading edge, upright in the 3:2
-    /// well as `FrameCell` draws it, so the badge stays on the picture rather than the bed.
+    /// How far the picture sits in from the well's edges, so each badge stays on the picture.
+    static func pictureInsets(_ frame: Frame, geometry: GeometrySettings = .identity, width: CGFloat) -> (horizontal: CGFloat, vertical: CGFloat) {
+        FrameAspect.wellInsets(aspectRatio: FrameAspect.ratio(for: frame, geometry: geometry), wellWidth: width)
+    }
+
     static func pictureInset(_ frame: Frame, width: CGFloat) -> CGFloat {
-        guard frame.info.isPortrait else { return 0 }
-        let height = width * 2 / 3
-        return ((width - height * 2 / 3) / 2).rounded()
+        pictureInsets(frame, width: width).horizontal
     }
 }
 

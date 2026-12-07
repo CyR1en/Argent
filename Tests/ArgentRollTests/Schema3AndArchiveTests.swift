@@ -756,16 +756,16 @@ extension Schema3AndArchiveTests {
                 edit(&recipe)
                 return recipe.requiredVersion
             }
-            #expect(required { $0.render.processID = "push1" } == 23)
-            #expect(required { $0.render.printMediumID = "endura" } == 23)
-            #expect(required { $0.render.filmFormat = .mm120 } == 23)
+            #expect(required { $0.render.processID = "push1" } == 24)
+            #expect(required { $0.render.printMediumID = "endura" } == 24)
+            #expect(required { $0.render.filmFormat = .mm120 } == 24)
             #expect(required { $0.render.filmFormat = .mm35 } == base.requiredVersion)
-            #expect(required { $0.render.optics = "on" } == 24)
-            #expect(required { $0.render.captureIlluminantID = "tungsten-3200" } == 25)
+            #expect(required { $0.render.optics = "on" } == 25)
+            #expect(required { $0.render.captureIlluminantID = "tungsten-3200" } == 26)
             #expect(required {
                 $0.render.processID = "push1"
                 $0.render.optics = "on"
-            } == 24)
+            } == 25)
 
             // A develop receipt's render counts.
             var receiptRender = base.render
@@ -774,7 +774,7 @@ extension Schema3AndArchiveTests {
                 $0.develops = [Recipe.Develop(date: Date(timeIntervalSince1970: 1_700_000_000), software: "Argent test",
                                               output: OutputSettings(), file: "/tmp/a.jpg", width: 1, height: 1,
                                               render: receiptRender, decode: nil, readback: nil, stockDigest: "x")]
-            } == 24)
+            } == 25)
 
             // A held manual baseline's render counts.
             var heldRender = base.render
@@ -783,46 +783,46 @@ extension Schema3AndArchiveTests {
                                              stockDigest: Self.legacyStock.digest, controls: RollControls(), aim: PrintAim(),
                                              analysisVersion: ExposureAnalysis.currentVersion, baseRender: heldRender)
             let held = ManualEdit(adjustments: try ManualAdjustments(exposureEV: 0.7), baseline: baseline)
-            #expect(required { $0.heldManual = held } == 25)
+            #expect(required { $0.heldManual = held } == 26)
 
             // A merged frame stays 22 until it chooses a film look.
             var merged = Self.recipe(fileName: "DSC04101-merged.argentmerge")
             #expect(merged.requiredVersion == 22)
             merged.render.printMediumID = "endura"
-            #expect(merged.requiredVersion == 23)
+            #expect(merged.requiredVersion == 24)
 
-            // A schema 3 stock records its revision, which requires v23 with no choice made.
+            // A schema 3 stock records its revision, which requires v24 with no choice made.
             let folder = try Schema3Fixture.write(to: try scratch("recipe-stock"))
             defer { try? FileManager.default.removeItem(at: folder) }
             let schema3 = Self.recipe(stock: try Stock.load(from: folder))
-            #expect(schema3.stock.emulationRevision == "2026-12-06-1" && schema3.requiredVersion == 23 && schema3.version == 23)
+            #expect(schema3.stock.emulationRevision == "2026-12-06-1" && schema3.requiredVersion == 24 && schema3.version == 24)
             #expect(base.stock.emulationRevision == nil)
         }
 
         @Test func aRecordBelowItsFilmLookVersionIsRefusedAndAnOlderReaderPreservesIt() throws {
             var recipe = Self.recipe()
             recipe.render.captureIlluminantID = "tungsten-3200"
-            recipe.version = 24
-            #expect(throws: Recipe.ReadFailure.invalid("a capture light requires recipe version 25")) { try recipe.validate() }
+            recipe.version = 25
+            #expect(throws: Recipe.ReadFailure.invalid("a capture light requires recipe version 26")) { try recipe.validate() }
             recipe.render.captureIlluminantID = nil
             recipe.render.optics = "on"
-            recipe.version = 23
-            #expect(throws: Recipe.ReadFailure.invalid("emulsion optics require recipe version 24")) { try recipe.validate() }
+            recipe.version = 24
+            #expect(throws: Recipe.ReadFailure.invalid("emulsion optics require recipe version 25")) { try recipe.validate() }
             recipe.render.optics = nil
             recipe.render.processID = "push1"
-            recipe.version = 22
-            #expect(throws: Recipe.ReadFailure.invalid("a schema 3 film look requires recipe version 23")) { try recipe.validate() }
             recipe.version = 23
+            #expect(throws: Recipe.ReadFailure.invalid("a schema 3 film look requires recipe version 24")) { try recipe.validate() }
+            recipe.version = 24
             try recipe.validate()
             let bytes = try recipe.encoded()
-            #expect(throws: Recipe.ReadFailure.unsupportedVersion(23)) { try Recipe.decodeStrict(bytes, readerVersion: 22) }
+            #expect(throws: Recipe.ReadFailure.unsupportedVersion(24)) { try Recipe.decodeStrict(bytes, readerVersion: 23) }
             #expect(try Recipe.decodeStrict(bytes).render.processID == "push1")
 
             recipe.render.processID = "../push1"
             #expect(throws: Recipe.ReadFailure.invalid("invalid film look choice")) { try recipe.validate() }
             recipe.render.processID = nil
             recipe.render.optics = "yes"
-            recipe.version = 24
+            recipe.version = 25
             #expect(throws: Recipe.ReadFailure.invalid("invalid film look choice")) { try recipe.validate() }
         }
 

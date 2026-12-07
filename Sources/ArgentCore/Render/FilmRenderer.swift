@@ -28,7 +28,7 @@ public enum RenderGraph {
     /// A bypassed extension must not invalidate an unchanged automatic develop.
     public static func version(for settings: DevelopSettings, lens: ResolvedLensCorrection? = nil) -> String {
         var base = settings.tone.isActive ? version + "+tone-" + settings.tone.version : version
-        if !settings.manual.isIdentity {
+        if !settings.manual.isFilmIdentity {
             let manual = base + "+manual-" + settings.manual.version
             let curved = settings.manual.adjustments.curves.isIdentity ? manual
                 : manual + "+" + settings.manual.adjustments.curves.version
@@ -42,6 +42,7 @@ public enum RenderGraph {
         if settings.sceneInputStops != nil { base += "+scene-input-" + CommonRecipePass.scaleVersion }
         if settings.usesCommonPrintGamut { base += "+common-print-gamut-" + CommonPrintGamut.version }
         if settings.materialPrint != nil { base += "+material-print-" + MaterialPrint.version }
+        if !settings.geometry.isIdentity { base += "+geometry-" + GeometryStage.version }
         return lens.map { base + "+lens-" + $0.digest } ?? base
     }
 

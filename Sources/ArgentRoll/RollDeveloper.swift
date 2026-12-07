@@ -122,6 +122,7 @@ public final class RollDeveloper: @unchecked Sendable {
     public let decoderChoices: DecoderChoices
     private let encoder: ImageEncoder
     private let lensStage: LensStage
+    private let geometryStage: GeometryStage
     /// Where the lens stage reads a frame's removals' patches: the library's store behind its cache (`PatchStore.source`), kept
     /// here by its own type so `trim` can empty it. It holds nothing until a frame with a removal develops.
     private let patches: PatchStore.Cache
@@ -224,6 +225,7 @@ public final class RollDeveloper: @unchecked Sendable {
         // The patches come from the library the seeds are in, so a test's develop reads its own.
         patches = PatchStore.Cache(PatchStore(library: library))
         lensStage = try LensStage(gpu: gpu, patches: patches)
+        geometryStage = try GeometryStage(gpu: gpu)
         self.stocks = Dictionary(stocks.map { ($0.id, ($0, $0.digest)) }, uniquingKeysWith: { first, _ in first })
         // Without one given, the archive beside the bundled stocks' own folder.
         self.archive = archive ?? StockArchive.inferred(from: stocks)
@@ -874,15 +876,21 @@ public final class RollDeveloper: @unchecked Sendable {
             defer { observe?(index, .render, false) }
             picture = try renderLock.withLock {
                 // The scene takes the decode's place; its texture becomes the film's densities, keeping two frame-sized textures.
-                let rendered: RenderedFrame
+                let settings = recipe.render.settings
+                var rendered: PooledTexture
                 do {
                     let (scene, spare) = try lensStage.correct(decoded, with: lens, reusingDecode: true)
-                    rendered = try renderer.render(scene, settings: recipe.render.settings, inPlace: true, seeds: seeds,
-                                                   densities: spare)
+                    rendered = try renderer.render(scene, settings: settings, inPlace: true, seeds: seeds,
+                                                   densities: spare).image
                 }
-                // The render waited for the GPU; return its densities before making the picture.
+                // The render waited for the GPU; return its densities before GeometryStage or making the picture.
                 decoded = nil
-                return try encoder.picture(rendered.image.texture, colorSpace: gpu.workingColorSpace, format: format,
+                if !settings.geometry.isIdentity {
+                    let resolved = try ResolvedGeometry(settings.geometry, sourceWidth: rendered.width,
+                                                        sourceHeight: rendered.height)
+                    rendered = try geometryStage.apply(rendered, resolved: resolved)
+                }
+                return try encoder.picture(rendered.texture, colorSpace: gpu.workingColorSpace, format: format,
                                            space: output.space, longEdge: output.size.longEdge)
             }
         } catch {

@@ -10,6 +10,7 @@ enum AdjustmentSliderGroup: Hashable, Sendable {
     /// The Light tab's eleven: Light's six, then Presence's five.
     case light
     case lens
+    case crop
     /// A selected mask's Amount and its six.
     case mask
     /// The brush's Size, Feather and Flow, while it is in hand.
@@ -111,6 +112,8 @@ struct AdjustmentSliderSpec: Equatable, Sendable {
         case .lens(let control):
             AdjustmentSliderSpec(title: control.title, range: control.range, step: 1, defaultValue: control.defaultValue, arrowStep: 1,
                                  smallKeyStep: 5, largeKeyStep: 20)
+        case .geometry(let control):
+            geometry(control)
         case .presence(let control):
             AdjustmentSliderSpec(title: control.title, range: control.range, step: control.step, arrowStep: 1, smallKeyStep: 5,
                                  largeKeyStep: 20)
@@ -137,6 +140,15 @@ struct AdjustmentSliderSpec: Equatable, Sendable {
                              polarity: control == .vignette ? .bipolar : .unipolar,
                              arrowStep: 1, smallKeyStep: 5, largeKeyStep: 20, group: .lens,
                              order: LensSettings.Control.allCases.firstIndex(of: control) ?? 0)
+    }
+
+    static func geometry(_ control: GeometrySettings.Control) -> AdjustmentSliderSpec {
+        AdjustmentSliderSpec(title: control.title, range: control.range, step: control.step, defaultValue: control.defaultValue,
+                             polarity: control == .scale ? .unipolar : .bipolar,
+                             arrowStep: control == .straighten ? 0.1 : 1,
+                             smallKeyStep: control == .straighten ? 0.1 : 5, largeKeyStep: control == .straighten ? 1 : 20,
+                             fractionDigits: control == .straighten ? 2 : 0, unit: control == .straighten ? "°" : "",
+                             group: .crop, order: GeometrySettings.Control.allCases.firstIndex(of: control) ?? 0)
     }
 
     /// A mask's Warmth or Magenta: from zero either way, after the six Light rows in a mask's group.
@@ -691,7 +703,7 @@ final class AdjustmentSliderControl: NSSlider {
         if editedFocus != nil {
             sliders = Self.editedSliders(in: content)
         } else {
-            sliders = Self.sliders(in: group, under: content)
+            sliders = Self.sliders(in: group, under: content).filter(\.isEnabled)
         }
         guard let index = sliders.firstIndex(where: { $0 === self }) else { return }
         let slider = sliders[(index + offset + sliders.count) % sliders.count]
@@ -710,8 +722,9 @@ final class AdjustmentSliderControl: NSSlider {
             let remaining = Self.editedSliders(in: content)
             guard !remaining.contains(where: { $0 === self }),
                   !(window.firstResponder is AdjustmentSliderControl) || window.firstResponder === self else { return }
+            let laterGroups = Self.editedGroups.drop(while: { $0 != group }).dropFirst()
             let next = remaining.first { slider in
-                (slider.spec.group == group && slider.spec.order > order) || (group == .light && slider.spec.group == .lens)
+                (slider.spec.group == group && slider.spec.order > order) || laterGroups.contains { $0 == slider.spec.group }
             } ?? remaining.first
             if let next, window.makeFirstResponder(next) {
                 next.scrollToVisible(next.bounds)
@@ -721,8 +734,10 @@ final class AdjustmentSliderControl: NSSlider {
         }
     }
 
+    private static let editedGroups: [AdjustmentSliderGroup] = [.light, .lens, .crop]
+
     private static func editedSliders(in content: NSView) -> [AdjustmentSliderControl] {
-        [.light, .lens].flatMap { sliders(in: $0, under: content) }
+        editedGroups.flatMap { sliders(in: $0, under: content) }
             .filter { $0.editedFocus != nil && $0.isEnabled }
     }
 

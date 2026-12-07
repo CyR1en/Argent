@@ -28,9 +28,10 @@ extension AgentCatalogue {
         var fields = singleAdjustmentFields.merging(batchFields) { _, new in new }
         fields["reference"] = adjustmentField(adjustmentReference, required: false)
         fields["references"] = batchField(adjustmentReferences)
+        fields["geometry"] = batchField(geometryInputSchema)
         return ToolDescriptor(
             "adjust_frames", stage: .two,
-            description: "Set Light, Presence, Curve, Lens, or frame look on up to \(adjustmentBatchLimit) frames in one Undo step. Take references with revisions from list_frames or get_frame. Use offsets only for Light and Presence. Exposure is in EV.",
+            description: "Set Light, Presence, Curve, Lens, Geometry, or frame look on up to \(adjustmentBatchLimit) frames in one Undo step. Take references with revisions from list_frames or get_frame. Use offsets only for Light and Presence. Exposure is in EV.",
             readOnly: false,
             inputSchema: ToolSchema(adjustmentInputKeywords, properties: fields, alternatives: ["oneOf": [single, batch]]),
             outputSchema: ToolSchema(alternatives: ["oneOf": [adjustmentResult(applied: false), adjustmentResult(applied: true), batchAdjustmentResult]]),
@@ -54,6 +55,7 @@ extension AgentCatalogue {
             "reference": adjustmentField(adjustmentReference),
             "light": adjustmentField(adjustmentControls(lightLimits, required: true)),
             "presence": adjustmentField(adjustmentControls(presenceLimits, required: true)),
+            "geometry": ToolField(geometryOutputSchema, stage: .two, required: false),
         ]
         if applied {
             fields["step_id"] = adjustmentField(adjustmentID)
@@ -156,6 +158,109 @@ extension AgentCatalogue {
             "vignetting": adjustmentPatch(["amount": adjustmentNumber(-100, 100), "midpoint": adjustmentNumber(0, 100)]),
         ])
     }()
+
+    static let geometryPointSchema: ToolSchema = .object([
+        "x": ToolField(adjustmentNumber(-16, 16), stage: .two, required: true),
+        "y": ToolField(adjustmentNumber(-16, 16), stage: .two, required: true),
+    ])
+
+    static let geometryCropSchema: ToolSchema = .object([
+        "x": ToolField(ToolSchema(["type": .string("number"), "minimum": .integer(0), "maximum": .number(0.95)]),
+                       stage: .two, required: true),
+        "y": ToolField(ToolSchema(["type": .string("number"), "minimum": .integer(0), "maximum": .number(0.95)]),
+                       stage: .two, required: true),
+        "width": ToolField(ToolSchema(["type": .string("number"), "minimum": .number(0.05), "maximum": .integer(1)]),
+                           stage: .two, required: true),
+        "height": ToolField(ToolSchema(["type": .string("number"), "minimum": .number(0.05), "maximum": .integer(1)]),
+                            stage: .two, required: true),
+    ])
+
+    static let geometryAspectLockSchema: ToolSchema = ToolSchema([
+        "type": .string("string"), "pattern": .string("^(original|free|[1-9][0-9]*:[1-9][0-9]*)$"), "maxLength": .integer(24),
+    ])
+
+    static let geometryGuideLineSchema: ToolSchema = .object([
+        "axis": ToolField(adjustmentChoice(["vertical", "horizontal"]), stage: .two, required: true),
+        "start": ToolField(geometryPointSchema, stage: .two, required: true),
+        "end": ToolField(geometryPointSchema, stage: .two, required: true),
+    ])
+
+    static let geometryGuidedLinesArraySchema: ToolSchema = ToolSchema([
+        "type": .string("array"), "minItems": .integer(2), "maxItems": .integer(4),
+    ], subschemas: ["items": geometryGuideLineSchema])
+
+    static let geometryQuadSchema: ToolSchema = .object([
+        "top_left": ToolField(geometryPointSchema, stage: .two, required: true),
+        "top_right": ToolField(geometryPointSchema, stage: .two, required: true),
+        "bottom_right": ToolField(geometryPointSchema, stage: .two, required: true),
+        "bottom_left": ToolField(geometryPointSchema, stage: .two, required: true),
+    ])
+
+    static func geometryNullable(_ schema: ToolSchema) -> ToolSchema {
+        ToolSchema(alternatives: ["anyOf": [schema, ToolSchema(["type": .string("null")])]])
+    }
+
+    private static func geometryPerspectiveSchema(required: Bool) -> ToolSchema {
+        let fields = [
+            "vertical": adjustmentNumber(-100, 100),
+            "horizontal": adjustmentNumber(-100, 100),
+            "aspect": adjustmentNumber(-100, 100),
+            "scale": adjustmentNumber(50, 200),
+            "offset_x": adjustmentNumber(-100, 100),
+            "offset_y": adjustmentNumber(-100, 100),
+        ].mapValues { ToolField($0, stage: .two, required: required) }
+        if required { return .object(fields) }
+        return ToolSchema(["type": .string("object"), "additionalProperties": .bool(false), "minProperties": .integer(1)],
+                          properties: fields)
+    }
+
+    static let geometryInputSchema: ToolSchema = ToolSchema(
+        ["type": .string("object"), "additionalProperties": .bool(false), "minProperties": .integer(1)],
+        properties: [
+            "crop": batchField(geometryCropSchema),
+            "aspect_lock": batchField(geometryAspectLockSchema),
+            "quarter_turns": batchField(adjustmentNumber(0, 3, integer: true)),
+            "flip_horizontal": batchField(ToolSchema(["type": .string("boolean")])),
+            "flip_vertical": batchField(ToolSchema(["type": .string("boolean")])),
+            "straighten": batchField(adjustmentNumber(-45, 45)),
+            "constrain_to_image": batchField(ToolSchema(["type": .string("boolean")])),
+            "perspective": batchField(geometryPerspectiveSchema(required: false)),
+            "guided_lines": batchField(geometryNullable(geometryGuidedLinesArraySchema)),
+            "quad": batchField(geometryNullable(geometryQuadSchema)),
+        ],
+        subschemas: ["not": ToolSchema(["required": .array([.string("guided_lines"), .string("quad")])])]
+    )
+
+    static let geometryOutputSchema: ToolSchema = .object([
+        "crop": geometryCropSchema,
+        "aspect_lock": geometryAspectLockSchema,
+        "quarter_turns": adjustmentNumber(0, 3, integer: true),
+        "flip_horizontal": ToolSchema(["type": .string("boolean")]),
+        "flip_vertical": ToolSchema(["type": .string("boolean")]),
+        "straighten": adjustmentNumber(-45, 45),
+        "constrain_to_image": ToolSchema(["type": .string("boolean")]),
+        "perspective": geometryPerspectiveSchema(required: true),
+        "warp_mode": adjustmentChoice(["sliders", "guided", "quad"]),
+        "guided_lines": geometryNullable(geometryGuidedLinesArraySchema),
+        "quad": geometryNullable(geometryQuadSchema),
+    ].mapValues { ToolField($0, stage: .two, required: true) })
+
+    static let geometryExampleValue: AgentValue = .object([
+        "crop": .object(["x": .integer(0), "y": .integer(0), "width": .integer(1), "height": .integer(1)]),
+        "aspect_lock": .string("original"),
+        "quarter_turns": .integer(0),
+        "flip_horizontal": .bool(false),
+        "flip_vertical": .bool(false),
+        "straighten": .integer(0),
+        "constrain_to_image": .bool(true),
+        "perspective": .object([
+            "vertical": .integer(0), "horizontal": .integer(0), "aspect": .integer(0),
+            "scale": .integer(100), "offset_x": .integer(0), "offset_y": .integer(0),
+        ]),
+        "warp_mode": .string("sliders"),
+        "guided_lines": .null,
+        "quad": .null,
+    ])
 
     private static let adjustmentLook: ToolSchema = {
         func inherited(_ value: ToolSchema) -> ToolSchema {

@@ -72,6 +72,8 @@ public struct DevelopSettings: Sendable, Equatable, Hashable {
     }
 
     public var lens: LensSettings { manual.adjustments.lens }
+    /// Crop, rotate and warp, applied after the film model (`GeometryStage`).
+    public var geometry: GeometrySettings { manual.adjustments.geometry }
 
     /// Whether the settings choose anything a schema 3 stock adds: a process, print medium, film format, capture light or
     /// spatial optics. Settings that do not render exactly as every schema 1 and 2 stock did.
@@ -92,7 +94,8 @@ public struct DevelopSettings: Sendable, Equatable, Hashable {
 
     /// Scene midtone reference in stops for scene Presence (Clarity/Texture) tone weights.
     public var presenceReferenceStops: Float {
-        manual.adjustments.isIdentity ? autoPresence.referenceStops : manual.referenceStops
+        // Geometry acts after the film model, so a frame that is only cropped keeps Auto's reference.
+        manual.adjustments.settingGeometry(.identity).isIdentity ? autoPresence.referenceStops : manual.referenceStops
     }
 
     /// Stops of extra exposure the negative receives. Rated at 200 on a 400 stock is one

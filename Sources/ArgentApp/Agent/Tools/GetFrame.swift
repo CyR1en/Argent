@@ -16,10 +16,16 @@ extension AgentToolHandler {
         } catch {
             return AgentToolResult(fields: ["reference": supplied.value], code: error)
         }
-        guard let reference = references.reference(for: frame, in: model) else { throw AgentCode.internalError }
+        guard let roll = model.roll, let reference = references.reference(for: frame, in: model) else {
+            throw AgentCode.internalError
+        }
 
         let edit = AgentReferences.committedEdit(for: frame, in: model)
         let adjustments = edit?.adjustments ?? .identity
+        let rollPath = roll.folder.canonicalPath
+        let outputDimensions = frame.baseURL.canonicalPath.hasPrefix(rollPath == "/" ? rollPath : rollPath + "/")
+            ? AgentGeometryCodec.outputDimensions(for: frame, geometry: adjustments.geometry)
+            : .null
         let auto = model.printAims[frame.url]
         let autoState: String
         if model.measurementFailures[frame.url] != nil { autoState = "unavailable" }
@@ -53,6 +59,8 @@ extension AgentToolHandler {
                 ]))
             })),
             "lens": frameReadLens(adjustments.lens),
+            "geometry": AgentGeometryCodec.encode(adjustments.geometry),
+            "output_dimensions": outputDimensions,
             "masks": .array(adjustments.masks.masks.map { mask in
                 model.agentMaskRecord(mask, name: edit?.maskNotes.names[mask.id.uuidString] ?? "Mask",
                                       for: frame, stage: context.stage)

@@ -14,10 +14,10 @@ import Testing
 
     // MARK: The strip
 
-    @Test func theStripHasFiveTabsInTheirOrderAndRemoveSaysItsKey() {
+    @Test func theStripHasSixTabsInTheirOrderAndRemoveSaysItsKey() {
         #expect(AdjustInspectorTab.showsRemove)
-        #expect(AdjustInspectorTab.allCases == [.light, .curve, .masks, .lens, .remove])
-        #expect(AdjustInspectorTab.allCases.map(\.title) == ["Light", "Curve", "Masks", "Lens", "Remove"])
+        #expect(AdjustInspectorTab.allCases == [.light, .curve, .masks, .lens, .remove, .crop])
+        #expect(AdjustInspectorTab.allCases.map(\.title) == ["Light", "Curve", "Masks", "Lens", "Remove", "Crop"])
         #expect(AdjustInspectorTab.remove.accessibilityLabel == "Remove objects")
         #expect(AdjustInspectorTab.remove.help == "Remove an object from this frame (Q)")
         // The others say what they said.

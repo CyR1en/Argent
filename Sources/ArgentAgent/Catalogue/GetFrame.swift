@@ -49,6 +49,11 @@ extension AgentCatalogue {
                 "vignette-midpoint": readRequired(readNumber(0, 100)),
                 "has_removals": readRequired(readBoolean),
             ])),
+            "geometry": readRequired(geometryOutputSchema),
+            "output_dimensions": readRequired(readNullable(.object([
+                "width": readRequired(readInteger(1)),
+                "height": readRequired(readInteger(1)),
+            ]))),
             "masks": readRequired(readArray(.object([
                 "id": readRequired(readUUID),
                 "name": readRequired(resultLabelSchema),
@@ -94,6 +99,8 @@ extension AgentCatalogue {
                 "vignette": .number(0), "vignette-midpoint": .number(50),
                 "has_removals": .bool(false),
             ]),
+            "geometry": geometryExampleValue,
+            "output_dimensions": .object(["width": .integer(6000), "height": .integer(4000)]),
             "masks": .array([]),
             "can_adjust": .bool(false),
             "merged_from": .array([]),

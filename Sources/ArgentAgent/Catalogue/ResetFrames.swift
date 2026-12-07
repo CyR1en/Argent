@@ -1,7 +1,7 @@
 extension AgentCatalogue {
     static let resetFrames = ToolDescriptor(
         "reset_frames", stage: .two,
-        description: "Reset up to \(adjustmentBatchLimit) named frames in one Undo step. Use references with revisions from list_frames or get_frame. Current Auto clears the manual edit and releases its pin. Original clears the manual edit and starts from Original. Both keep film overrides and skip frames with removals. Same as roll clears film overrides and keeps the manual edit. Part clears just Light, Presence, Curves, Lens or Masks and keeps removals.",
+        description: "Reset up to \(adjustmentBatchLimit) named frames in one Undo step. Use references with revisions from list_frames or get_frame. Current Auto clears the manual edit and releases its pin. Original clears the manual edit and starts from Original. Both keep film overrides and skip frames with removals. Same as roll clears film overrides and keeps the manual edit. Part clears just Light, Presence, Curves, Lens, Masks or Geometry and keeps removals.",
         readOnly: false,
         inputSchema: ToolSchema(
             ["type": .string("object"), "additionalProperties": .bool(false)],
@@ -9,7 +9,7 @@ extension AgentCatalogue {
                 "references": .init(PasteResetSchema.references, stage: .two, required: true),
                 "mode": .init(PasteResetSchema.choice(["current_auto", "original", "same_as_roll", "part"]),
                               stage: .two, required: true),
-                "part": .init(PasteResetSchema.choice(["light", "presence", "curves", "lens", "masks"]), stage: .two),
+                "part": .init(PasteResetSchema.choice(["light", "presence", "curves", "lens", "masks", "geometry"]), stage: .two),
             ],
             subschemas: [
                 "if": PasteResetSchema.whenMode("part"),

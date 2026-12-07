@@ -1,7 +1,7 @@
 extension AgentCatalogue {
     static let pasteAdjustments = ToolDescriptor(
         "paste_adjustments", stage: .two,
-        description: "Paste one frame or preset to up to \(adjustmentBatchLimit) other named frames in one Undo step. Use references with revisions from list_frames, get_frame or list_presets. All from a frame clears absent parts and pins the edit anew. Only carries the named parts the source holds and retains the pin when the starting point matches. A preset replaces just its saved parts, including saved empty values. For a frame use light, presence, curves, masks, lens, frame_controls (Rated at and Lab balance), or film (stock, grain, halation and monochrome controls). For a preset use its listed parts, including stock and film_controls. Light carries the starting point. Copied smart masks fill again on each frame. The source frame cannot be a target.",
+        description: "Paste one frame or preset to up to \(adjustmentBatchLimit) other named frames in one Undo step. Use references with revisions from list_frames, get_frame or list_presets. All from a frame clears absent parts and pins the edit anew. Only carries the named parts the source holds and retains the pin when the starting point matches. A preset replaces just its saved parts, including saved empty values. For a frame use light, presence, curves, masks, lens, geometry, frame_controls (Rated at and Lab balance), or film (stock, grain, halation and monochrome controls). For a preset use its listed parts, including stock and film_controls. Light carries the starting point. Copied smart masks fill again on each frame. The source frame cannot be a target.",
         readOnly: false,
         inputSchema: ToolSchema(
             ["type": .string("object"), "additionalProperties": .bool(false)],
@@ -30,7 +30,7 @@ extension AgentCatalogue {
     )
 
     private static let pastePartNames = [
-        "light", "presence", "curves", "masks", "lens", "frame_controls", "film", "stock", "film_controls",
+        "light", "presence", "curves", "masks", "lens", "geometry", "frame_controls", "film", "stock", "film_controls",
     ]
 
     private static let pasteSource = ToolSchema(alternatives: ["oneOf": [

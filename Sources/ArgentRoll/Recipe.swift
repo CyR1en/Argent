@@ -184,9 +184,9 @@ public struct Recipe: Sendable, Equatable, Codable {
     public static let fileExtension = "argent"
     public static let formatName = "camera.argent.recipe"
     /// The newest version this build reads and writes. A record is written at the version its content requires
-    /// (`requiredVersion`), never this one for its own sake: a v22 sidecar opens and saves as v22 until it chooses a
-    /// schema 3 film look (v23), emulsion optics or glare (v24), or a capture light (v25).
-    public static let currentVersion = 25
+    /// (`requiredVersion`), never this one for its own sake: a v22 sidecar opens and saves as v22 until it chooses
+    /// Crop and Transform (v23), a schema 3 film look (v24), emulsion optics or glare (v25), or a capture light (v26).
+    public static let currentVersion = 26
     /// Develops kept in the record, newest last.
     public static let keptDevelops = 20
 
@@ -708,9 +708,10 @@ public struct Recipe: Sendable, Equatable, Codable {
                 : "monochrome controls require recipe version 15"
             let version21Reason = hasNonNeutralBalance ? "Balance requires recipe version 21"
                 : "indoor balance requires recipe version 21"
-            throw ReadFailure.invalid(requiredVersion == 25 ? "a capture light requires recipe version 25"
-                                      : requiredVersion == 24 ? "emulsion optics require recipe version 24"
-                                      : requiredVersion == 23 ? "a schema 3 film look requires recipe version 23"
+            throw ReadFailure.invalid(requiredVersion == 26 ? "a capture light requires recipe version 26"
+                                      : requiredVersion == 25 ? "emulsion optics require recipe version 25"
+                                      : requiredVersion == 24 ? "a schema 3 film look requires recipe version 24"
+                                      : requiredVersion == 23 ? "Crop and Transform requires recipe version 23"
                                       : requiredVersion == 22 ? "a merged frame requires recipe version 22"
                                       : requiredVersion == 21 ? version21Reason
                                       : requiredVersion == 20 ? "material print requires recipe version 20"
@@ -793,10 +794,18 @@ public struct Recipe: Sendable, Equatable, Codable {
     /// amount written out as 1 is the stock's own, and requires nothing. A merged frame's, whose source is a merge document
     /// (`MergeDocument`), requires v22: an older build would take the document for a raw it cannot read, and could save
     /// the recipe back without what it does not know (docs/bracket-merge-plan.md, section 3.5).
+    /// Crop and Transform (`geometry`) requires v23 so an older build cannot silently drop it.
     private var hasNonNeutralBalance: Bool {
         let balances = [manual?.adjustments.balance, heldManual?.adjustments.balance].compactMap { $0 }
             + versionedRenders.compactMap { $0.manual?.adjustments.balance }
         return balances.contains(where: { !$0.isNeutral })
+    }
+
+    private var hasGeometry: Bool {
+        let geometries = [manual?.adjustments.geometry, heldManual?.adjustments.geometry].compactMap { $0 }
+            + versionedRenders.compactMap { $0.manual?.adjustments.geometry }
+        return geometries.contains(where: { $0 != .identity })
+            || develops.contains(where: { $0.renderVersion?.contains("+geometry-") == true })
     }
 
     private var hasIndoorBalanceIntent: Bool {
@@ -806,17 +815,17 @@ public struct Recipe: Sendable, Equatable, Codable {
     }
 
     /// What a schema 3 film look adds, above every earlier feature: a schema 3 stock or any process, print medium or
-    /// film format choice v23, emulsion optics or glare v24, a capture light v25. Each counts wherever a render is kept:
+    /// film format choice v24, emulsion optics or glare v25, a capture light v26. Each counts wherever a render is kept:
     /// the frame's, a manual or held baseline's, and every develop receipt's; 0 where none is.
     private var filmLookVersion: Int {
         let renders = versionedRenders
-        if roll.captureIlluminantID != nil || renders.contains(where: { $0.captureIlluminantID != nil }) { return 25 }
-        if roll.spatialOptics || renders.contains(where: { $0.optics != nil }) { return 24 }
+        if roll.captureIlluminantID != nil || renders.contains(where: { $0.captureIlluminantID != nil }) { return 26 }
+        if roll.spatialOptics || renders.contains(where: { $0.optics != nil }) { return 25 }
         if stock.emulationRevision != nil
             || roll.processID != nil || roll.printMediumID != nil || roll.filmFormat != .mm35
             || renders.contains(where: {
                 $0.processID != nil || $0.printMediumID != nil || ($0.filmFormat ?? .mm35) != .mm35
-            }) { return 23 }
+            }) { return 24 }
         return 0
     }
 
@@ -830,6 +839,7 @@ public struct Recipe: Sendable, Equatable, Codable {
 
     /// The version every feature before schema 3 requires.
     private var featureVersion: Int {
+        if hasGeometry { return 23 }
         if isMergedFrame { return 22 }
         let renders = versionedRenders
         let controls = [roll, manual?.baseline.controls, heldManual?.baseline.controls].compactMap { $0 }

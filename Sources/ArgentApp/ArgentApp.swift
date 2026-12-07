@@ -129,6 +129,7 @@ struct MenuState: Equatable {
     var canSetDistortion = false
     var isDistortionOn = false
     var canResetLens = false
+    var canResetGeometry = false
     /// Frame > Reset to Original: the open frame can start from its Original (`canStartFromOriginal`).
     var canResetToOriginal = false
     /// Frame > Open Frame: a frame is selected, or the sheet shows one to open.
@@ -179,6 +180,7 @@ struct MenuState: Equatable {
     /// begins or ends, never at a stroke's points (`RemovalRuns.canRemove`).
     var showsRemoveTab = false
     var isRemoveTabShown = false
+    var isCropTabShown = false
     var canRemoveObject = false
     var canCancelRemoval = false
     /// Edit's Copy and Paste Adjustments and the Frame menu's files, for the frame open in the frame view or selected on the sheet.
@@ -526,6 +528,18 @@ struct ArgentCommands: Commands {
             .disabled(!state.canSetDistortion || !state.actsOnRoll)
             Button("Reset Lens") { model.shownFrame.map { InspectorMenus.resetLens($0, model: model).choose() } }
                 .disabled(!state.canResetLens || !state.actsOnRoll)
+            Button("Rotate Left") { model.shownFrame.map(model.rotateCropCounterClockwise) }
+                .keyboardShortcut("[", modifiers: .command)
+                .disabled(state.openFrame == nil || !state.actsOnRoll)
+            Button("Rotate Right") { model.shownFrame.map(model.rotateCropClockwise) }
+                .keyboardShortcut("]", modifiers: .command)
+                .disabled(state.openFrame == nil || !state.actsOnRoll)
+            Button("Flip Horizontal") { model.shownFrame.map(model.flipCropHorizontal) }
+                .disabled(state.openFrame == nil || !state.actsOnRoll)
+            Button("Flip Vertical") { model.shownFrame.map(model.flipCropVertical) }
+                .disabled(state.openFrame == nil || !state.actsOnRoll)
+            Button("Reset Crop & Transform") { model.shownFrame.map { InspectorMenus.resetGeometry($0, model: model).choose() } }
+                .disabled(!state.canResetGeometry || !state.actsOnRoll)
             Divider()
             // Remove's tab, Return and Escape (`RemoveKeys`), once the inspector has the tab.
             RemoveMenuItems(model: model, state: state)
@@ -609,7 +623,7 @@ struct ArgentCommands: Commands {
             Toggle("Adjustments", isOn: Binding(get: { model.isAdjustmentsShown }, set: { model.isAdjustmentsShown = $0 }))
                 .keyboardShortcut("a", modifiers: [.command, .shift])
                 .disabled(state.openFrame == nil || !state.actsOnRoll)
-            // The inspector's four tabs, for a keyboard that Tab cannot take to its buttons.
+            // The inspector's tabs, for a keyboard that Tab cannot take to its buttons.
             Button("Light Adjustments") { model.showInspector(tab: .light) }
                 .keyboardShortcut("1", modifiers: [.command, .option])
                 .disabled(state.openFrame == nil || !state.actsOnRoll)
@@ -621,6 +635,9 @@ struct ArgentCommands: Commands {
                 .keyboardShortcut("4", modifiers: [.command, .option])
                 .disabled(state.openFrame == nil || !state.actsOnRoll)
             if state.showsRemoveTab { RemoveKeys.tabView.menuItem(model: model, state: state) }
+            Button("Crop & Transform") { model.showInspector(tab: .crop) }
+                .keyboardShortcut("6", modifiers: [.command, .option])
+                .disabled(state.openFrame == nil || !state.actsOnRoll)
             Toggle("Gray Surround", isOn: Binding(get: { model.graySurround }, set: { model.graySurround = $0 }))
                 .keyboardShortcut("g", modifiers: [.command, .shift])
                 .disabled(state.isShowingOnboarding)

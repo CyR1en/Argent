@@ -115,6 +115,8 @@ import SwiftUI
             [.action("adjust.resetCurves", "Reset Curves", isEnabled: canReset(.curves, frame, model: model)) { model.resetToneCurves(for: frame) }]
         case .lens:
             [resetLens(frame, model: model)]
+        case .crop:
+            [resetGeometry(frame, model: model)]
         case .masks:
             [.action("adjust.resetMasks", "Reset Masks", isEnabled: canResetMasks(frame, model: model)) { model.resetMasks(for: frame) }]
         case .remove:
@@ -175,6 +177,10 @@ import SwiftUI
 
     static func resetLens(_ frame: Frame, model: RollModel) -> MenuEntry {
         .action("adjust.resetLens", "Reset Lens", isEnabled: canReset(.lens, frame, model: model)) { model.resetLens(for: frame) }
+    }
+
+    static func resetGeometry(_ frame: Frame, model: RollModel) -> MenuEntry {
+        .action("adjust.resetGeometry", "Reset Crop & Transform", isEnabled: canReset(.geometry, frame, model: model)) { model.resetGeometry(for: frame) }
     }
 
     static func lensDistortion(_ frame: Frame, model: RollModel) -> MenuEntry {
