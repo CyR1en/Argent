@@ -421,6 +421,29 @@ import Testing
             #expect(keptLook.key.contains(legacyDigest))
             #expect(keptLook.settings.manual.adjustments.contrast == 25)
             #expect(keptLook.settings.manual.adjustments.lens.removals.isEmpty)
+
+            // Even when the pinned revision is unavailable and settings falls back to the saved render,
+            // a merge that discards removals strips them from the fallback render too.
+            let missingBaseline = AutomaticBaseline(
+                sourceSHA256: verified.sha256, stockID: legacy.id, stockDigest: String(repeating: "f", count: 64),
+                controls: model.controls, aim: PrintAim(), analysisVersion: ExposureAnalysis.currentVersion,
+                resolverVersion: DevelopmentResolver.currentVersion,
+                baseRender: Recipe.Render(settings: baseRender, grain: model.output.grain))
+            let missingMixed = ManualEdit(adjustments: try ManualAdjustments(contrast: 25).settingRemovals([removal]),
+                                          baseline: missingBaseline)
+            var recordedSettings = baseRender
+            recordedSettings.manual = try ManualRenderSettings(adjustments: missingMixed.adjustments,
+                                                               referenceStops: 0, version: missingMixed.curveVersion)
+            let recordedRecipe = Recipe(
+                frame: frame, byteCount: RecipeStore.byteCount(of: frame.url), stock: legacy,
+                stockDigest: missingBaseline.stockDigest, roll: model.controls, own: FrameControls(),
+                rollStock: legacy.id, analysis: nil, aim: PrintAim(), grain: model.output.grain,
+                halation: model.output.halation, sharpen: true, manual: missingMixed, resolved: recordedSettings)
+            model.manualEdits[frame.url] = missingMixed
+            model.manualRecipes[frame.url] = recordedRecipe
+            let fallbackLook = try #require(model.mergeLook(base: frame.url))
+            #expect(fallbackLook.settings.manual.adjustments.contrast == 25)
+            #expect(fallbackLook.settings.manual.adjustments.lens.removals.isEmpty)
         }
     }
 }
