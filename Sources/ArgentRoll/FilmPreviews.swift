@@ -195,8 +195,13 @@ public final class FilmPreviews: @unchecked Sendable {
     /// let go for a develop, whose sheet makes a stock's again on first use, and made again after it: their
     /// LUTs are 12 MB on the GPU a stock.
     private var renderers: [RendererKey: FilmRenderer] = [:]
+    /// Under `renderersLock`: LRU order for archived (non-installed) renderers so historical revisions stay bounded.
+    private var archivedRendererOrder: [RendererKey] = []
+    private static let maxArchivedRenderers = 8
     /// Under `renderersLock`: each installed stock's process and print medium variants resolved so far, with their digests.
     private var resolvedStocks: [VariantKey: (stock: Stock, digest: String)] = [:]
+    private var archivedResolvedOrder: [VariantKey] = []
+    private static let maxArchivedResolvedStocks = 16
     private let renderersLock = NSLock()
     /// The latest stocks' and settings' `printLimits`, under `renderersLock`; a few dozen at most.
     private var printLimitsMade: [PrintLimitsKey: PrintLimits] = [:]
@@ -570,7 +575,9 @@ public final class FilmPreviews: @unchecked Sendable {
             _stockDigests = newDigests
             _stockRevisions = newRevisions
             renderers = renderers.filter { newKeys.contains($0.key.stock) }
+            archivedRendererOrder.removeAll()
             resolvedStocks = resolvedStocks.filter { newKeys.contains($0.key.stock) }
+            archivedResolvedOrder.removeAll()
             let retainedIDs = Set(newStocks.map(\.id)).subtracting(staleIDs)
             printLimitsMade = printLimitsMade.filter { retainedIDs.contains($0.key.stockID) }
             return staleIDs
@@ -1402,16 +1409,41 @@ public final class FilmPreviews: @unchecked Sendable {
                        revision: Self.stockRevisionDigest(entry.stock, baseDigest: entry.digest))
     }
 
+    private func isInstalledStockKey(_ key: StockRenderKey) -> Bool {
+        zip(_stocks, zip(_stockDigests, _stockRevisions)).contains {
+            $0.0.id == key.id && $0.1.0 == key.digest && $0.1.1 == key.revision
+        }
+    }
+
     private func resolvedStock(for entry: (stock: Stock, digest: String), settings: DevelopSettings?)
         -> (stock: Stock, digest: String) {
         guard let settings, settings.processID != nil || settings.printMediumID != nil else { return entry }
-        let key = VariantKey(stock: stockRenderKey(for: entry),
+        let stockKey = stockRenderKey(for: entry)
+        let key = VariantKey(stock: stockKey,
                              processID: settings.processID, printMediumID: settings.printMediumID)
-        if let made = renderersLock.withLock({ resolvedStocks[key] }) { return made }
+        if let made = renderersLock.withLock({ () -> (stock: Stock, digest: String)? in
+            guard let cached = resolvedStocks[key] else { return nil }
+            if let index = archivedResolvedOrder.firstIndex(of: key) {
+                archivedResolvedOrder.remove(at: index)
+                archivedResolvedOrder.append(key)
+            }
+            return cached
+        }) { return made }
         guard let resolved = try? entry.stock.resolved(processID: settings.processID, printMediumID: settings.printMediumID)
         else { return entry }
         let made = (stock: resolved, digest: resolved.digest)
-        renderersLock.withLock { resolvedStocks[key] = made }
+        renderersLock.withLock {
+            if !isInstalledStockKey(stockKey) {
+                if let index = archivedResolvedOrder.firstIndex(of: key) {
+                    archivedResolvedOrder.remove(at: index)
+                } else if archivedResolvedOrder.count >= Self.maxArchivedResolvedStocks {
+                    let evicted = archivedResolvedOrder.removeFirst()
+                    resolvedStocks.removeValue(forKey: evicted)
+                }
+                archivedResolvedOrder.append(key)
+            }
+            resolvedStocks[key] = made
+        }
         return made
     }
 
@@ -1419,11 +1451,25 @@ public final class FilmPreviews: @unchecked Sendable {
     /// `(stock.id, resolved digest, render graph)` with the installed stock's digest, made on first use.
     private func renderer(for entry: (stock: Stock, digest: String), settings: DevelopSettings?) throws -> FilmRenderer {
         let resolved = resolvedStock(for: entry, settings: settings)
-        let key = RendererKey(stock: stockRenderKey(for: entry),
+        let stockKey = stockRenderKey(for: entry)
+        let key = RendererKey(stock: stockKey,
                               resolvedDigest: resolved.digest, renderGraphVersion: RenderGraph.version)
         return try renderersLock.withLock {
-            if let made = renderers[key] { return made }
+            if let made = renderers[key] {
+                if let index = archivedRendererOrder.firstIndex(of: key) {
+                    archivedRendererOrder.remove(at: index)
+                    archivedRendererOrder.append(key)
+                }
+                return made
+            }
             let made = try FilmRenderer(gpu: gpu, stock: resolved.stock)
+            if !isInstalledStockKey(stockKey) {
+                if archivedRendererOrder.count >= Self.maxArchivedRenderers {
+                    let evicted = archivedRendererOrder.removeFirst()
+                    renderers.removeValue(forKey: evicted)
+                }
+                archivedRendererOrder.append(key)
+            }
             renderers[key] = made
             return made
         }
@@ -1561,7 +1607,12 @@ public final class FilmPreviews: @unchecked Sendable {
         // The removals' patches on the GPU, up to 64 MB, uploaded again from the store when a frame is next staged.
         lensStage.removeKeptPatches()
         gpu.renewContext()
-        renderersLock.withLock { renderers.removeAll(); resolvedStocks.removeAll() }
+        renderersLock.withLock {
+            renderers.removeAll()
+            archivedRendererOrder.removeAll()
+            resolvedStocks.removeAll()
+            archivedResolvedOrder.removeAll()
+        }
         decodeTurns.trimmed()
     }
 

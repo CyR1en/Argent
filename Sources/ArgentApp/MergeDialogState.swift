@@ -363,7 +363,10 @@ extension RollModel {
         }
         guard let frame, let films else { return nil }
         let index = stockIndex(for: frame)
-        guard let stock = films.stocks[safe: index] else { return nil }
+        guard let installed = films.stocks[safe: index] else { return nil }
+        let archived = previewStock(for: frame, stock: index)
+        let stock = archived?.stock ?? installed
+        let digest = archived?.digest ?? stockDigests[safe: index] ?? installed.digest
         var settings = settings(for: frame, stock: index)
         if !keepsRemovals {
             let manual = settings.manual
@@ -372,7 +375,7 @@ extension RollModel {
                 settings.manual = without
             }
         }
-        let key = "\(frame.url.lastPathComponent)|\(url.lastPathComponent)|\(index)|\(settings.hashValue)|\(output.space.rawValue)"
+        let key = "\(frame.url.lastPathComponent)|\(url.lastPathComponent)|\(index)|\(digest)|\(settings.hashValue)|\(output.space.rawValue)"
         return MergeLook(stock: stock, settings: settings, space: output.space, key: key)
     }
 

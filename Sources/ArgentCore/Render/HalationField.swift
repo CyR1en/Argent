@@ -236,7 +236,7 @@ extension HalationField {
         let last = max(1, weights.lastIndex(where: { $0 != 0 }) ?? 1)
         // Size the finest pyramid level so sigma stays <= 3.5 field pixels (r <= 14, side <= 29)
         // on full-res 35 mm / medium-format develops, including wide-radius stocks like CineStill 800T.
-        let targetLongSide = min(512, max(64, Int(floor(3.5 * Double(gate) / radiusUm))))
+        let targetLongSide = Int(min(512.0, max(64.0, floor(3.5 * Double(gate) / radiusUm))))
         let firstFactor = max(2, Int(ceil(Double(max(input.width, input.height)) / Double(targetLongSide))))
         for lobe in 1...last {
             let factor = lobe == 1 ? firstFactor : 2

@@ -639,6 +639,14 @@ import simd
             #expect(ret.allocatedBytes > 0)
         }
 
+        // Tiny positive radius clamps safely before Int conversion without trapping.
+        let tinyHalo = Stock.Halation(strength: 0.015, greenShare: 0.25, radiusMicrometres: 1e-30, thresholdStops: 2.5)
+        let tinyTex = try gpu.makeTexture(width: 128, height: 128)
+        let tinyCB = try #require(gpu.queue.makeCommandBuffer())
+        let tinyRet = try field.returnedExposure(from: tinyTex, scale: 1, gate: 36_000, halation: tinyHalo, into: tinyCB)
+        try complete(tinyCB)
+        #expect(tinyRet.allocatedBytes > 0)
+
         // HalationField rejects adversarial huge radii before allocating stencils.
         let f = try frame(gpu, 128, 128) { _, _ in SIMD3(repeating: 1.0) }
         let huge = Stock.Halation(strength: 0.2, greenShare: 0.3, radiusMicrometres: 50_000, thresholdStops: 2)

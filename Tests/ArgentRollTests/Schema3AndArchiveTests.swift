@@ -926,6 +926,18 @@ extension Schema3AndArchiveTests {
             _ = await films.printLimits(stock: 0, stockOverride: (archived, archived.digest), settings: settings, space: .displayP3)
             let digests = Set(films.rendererKeys.map { $0[1] })
             #expect(digests.contains(installed.digest) && digests.contains(archived.digest))
+
+            // Many distinct archived revisions stay bounded by the archived LRU cache while keeping installed stocks.
+            for step in 0..<12 {
+                let rev = Stock(
+                    id: installed.id, displayName: "Archived \(step)", status: "fixture",
+                    boxSpeed: Float(100 + step * 50), densityRange: 2.5,
+                    negative: .identity(size: 2), print: .identity(size: 2))
+                _ = await films.printLimits(stock: 0, stockOverride: (rev, rev.digest), settings: settings, space: .displayP3)
+            }
+            let afterDigests = Set(films.rendererKeys.map { $0[1] })
+            #expect(afterDigests.contains(installed.digest))
+            #expect(afterDigests.count <= 9)
         }
 
         @Test func developerTrimClearsCachedRenderers() throws {

@@ -414,7 +414,7 @@ private struct FramePicture: View {
     private var stock: Int? { model.films == nil ? nil : model.stockIndex(for: frame) }
 
     private var currentAutomaticRequest: FilmRequest? {
-        stock.map { FilmRequest(frame: frame.url, stock: $0, stockKey: model.filmStockKey(at: $0),
+        stock.map { FilmRequest(frame: frame.url, stock: $0, stockKey: model.filmStockKey(for: frame, at: $0),
             settings: displayedSettings(from: model.automaticSettings(for: frame, stock: $0)),
             space: model.output.space, pixelSize: pixels, analyzed: model.analysis(for: frame) != nil, source: model.sourceStamp(for: frame),
             refined: refined, cropped: cropped) }
@@ -1001,7 +1001,9 @@ private struct FramePicture: View {
         guard model.hasManualAdjustments(frame), let request = currentAutomaticRequest, request.analyzed,
               let films = model.films, model.manualIssue(for: frame) == nil else { return }
         model.isAutoComparisonReady = automaticRequest == request
-        guard let image = await films.frameFilm(frame, stock: request.stock, settings: request.settings, space: request.space,
+        let archivedStock = model.previewStock(for: frame, stock: request.stock)
+        guard let image = await films.frameFilm(frame, stock: request.stock, stockOverride: archivedStock,
+                                                settings: request.settings, space: request.space,
                                                 pixels: request.pixelSize, cropped: request.cropped, maximumDecodeSide: maximumDecodeSide),
               !Task.isCancelled, SourceStamp.of(frame.url) == request.source,
               request == currentAutomaticRequest else { return }
