@@ -731,7 +731,7 @@ private struct FramePicture: View {
                 .onAppear(perform: view.takeCached)
                 .onChange(of: showsNeutral, initial: true) { model.isNeutralShown = showsNeutral }
                 .task(id: PreviewRequest(frame: frame.url, pixelSize: view.previewPixels, source: model.sourceStamp(for: frame))) { await view.loadPreview() }
-                .task(id: view.stock.map { FilmRequest(frame: frame.url, stock: $0, stockKey: model.filmStockKey(at: $0),
+                .task(id: view.stock.map { FilmRequest(frame: frame.url, stock: $0, stockKey: model.filmStockKey(for: frame, at: $0),
                                                        settings: view.printSettings(stock: $0),
                                                        space: model.output.space, pixelSize: view.pixels, analyzed: model.isMeasured(frame),
                                                        source: model.sourceStamp(for: frame), refined: view.refined,
@@ -822,7 +822,8 @@ private struct FramePicture: View {
         guard SourceStamp.of(frame.url) == model.sourceStamp(for: frame) else { return }
         if let films = model.films, let stock {
             let settings = displayedSettings(from: model.printSettings(for: frame, stock: stock)), space = model.output.space
-            film = films.cachedFrameFilm(frame, stock: stock, settings: settings, space: space, pixels: pixels, cropped: cropped)
+            film = films.cachedFrameFilm(frame, stock: stock, stockOverride: model.previewStock(for: frame, stock: stock),
+                                         settings: settings, space: space, pixels: pixels, cropped: cropped)
             filmCropped = cropped
             filmPixels = film == nil ? nil : pixels
             filmSettings = film == nil ? nil : settings
@@ -918,12 +919,14 @@ private struct FramePicture: View {
         let printSettings = model.printSettings(for: frame, stock: stock), space = model.output.space
         let settings = displayedSettings(from: printSettings)
         let decodeLimit = maximumDecodeSide
-        let stockKey = model.filmStockKey(at: stock)
+        let archivedStock = model.previewStock(for: frame, stock: stock)
+        let stockKey = model.filmStockKey(for: frame, at: stock)
         let fromRefined = refined
         // During a live resize the old render stays up; render the new size once it
         // settles. Cached choices still pass through frameFilm to cancel obsolete work.
         if film != nil, filmCropped == cropped, filmPixels != size,
-           films.cachedFrameFilm(frame, stock: stock, settings: settings, space: space, pixels: size, cropped: cropped) == nil {
+           films.cachedFrameFilm(frame, stock: stock, stockOverride: archivedStock,
+                                 settings: settings, space: space, pixels: size, cropped: cropped) == nil {
             do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
         }
         // One render at a time: the request holds these settings until this one ends (`printing`), and a film of settings the
@@ -932,10 +935,11 @@ private struct FramePicture: View {
         printing = print
         defer { if printing?.id == print.id { printing = nil } }
         let requested = CACurrentMediaTime()
-        guard let image = await films.frameFilm(frame, stock: stock, settings: settings, space: space, pixels: size, cropped: cropped,
+        guard let image = await films.frameFilm(frame, stock: stock, stockOverride: archivedStock,
+                                                settings: settings, space: space, pixels: size, cropped: cropped,
                                                 maximumDecodeSide: decodeLimit),
               !Task.isCancelled, SourceStamp.of(frame.url) == source, model.output.space == space,
-              model.filmStockKey(at: stock) == stockKey else { return }
+              model.filmStockKey(for: frame, at: stock) == stockKey else { return }
         show(image, at: size, settings: settings, space: space)
         // What the print cost, for the ceiling on a moving gradient's next flushes.
         model.maskEditor.filmShown(for: frame, settings: settings, renderedIn: CACurrentMediaTime() - requested)
@@ -946,8 +950,8 @@ private struct FramePicture: View {
         #if DEBUG
         FrameShowProbe.film = (settings, CACurrentMediaTime())
         FrameShowProbe.lastFilm = (frame.url, ObjectIdentifier(image), image.width, image.height, CACurrentMediaTime())
-        FrameShowProbe.record(frame.url, refined: films.isRefinedFrameFilm(image, frame: frame, stock: stock, settings: settings,
-                                                                           space: space, pixels: size, cropped: cropped),
+        FrameShowProbe.record(frame.url, refined: films.isRefinedFrameFilm(image, frame: frame, stock: stock, stockOverride: archivedStock,
+                                                                           settings: settings, space: space, pixels: size, cropped: cropped),
                               side: max(image.width, image.height), seconds: CACurrentMediaTime() - requested)
         #endif
         if let image = film,
@@ -1016,7 +1020,8 @@ private struct FramePicture: View {
         }
         var limits = PrintLimits.display
         if let films = model.films, let stock,
-           let made = await films.printLimits(stock: stock, settings: filmSettings ?? model.printSettings(for: frame, stock: stock),
+           let made = await films.printLimits(stock: stock, stockOverride: model.previewStock(for: frame, stock: stock),
+                                              settings: filmSettings ?? model.printSettings(for: frame, stock: stock),
                                               space: filmSpace ?? model.output.space) {
             limits = made
         }
@@ -1044,7 +1049,8 @@ private struct FramePicture: View {
         guard await publish(known) else { return }
         do { try await Task.sleep(for: Self.histogramSettle) } catch { return }
         guard let films = model.films, let stock,
-              let made = await films.printLimits(stock: stock, settings: settings ?? model.printSettings(for: frame, stock: stock),
+              let made = await films.printLimits(stock: stock, stockOverride: model.previewStock(for: frame, stock: stock),
+                                                 settings: settings ?? model.printSettings(for: frame, stock: stock),
                                                  space: space ?? model.output.space),
               !Task.isCancelled else { return }
         histogramLimits = made
@@ -1105,7 +1111,9 @@ private struct FramePicture: View {
                     if !measured { await model.analyze(neighbour, priority: .low) }
                     guard await model.analysis(for: neighbour) != nil else { return }
                     let settings = await model.settings(for: neighbour, stock: stock)
-                    _ = await films.frameFilm(neighbour, stock: stock, settings: settings, space: space, pixels: pixels, priority: .low)
+                    let archivedStock = await model.previewStock(for: neighbour, stock: stock)
+                    _ = await films.frameFilm(neighbour, stock: stock, stockOverride: archivedStock,
+                                              settings: settings, space: space, pixels: pixels, priority: .low)
                 }
             }
         }

@@ -185,7 +185,7 @@ extension UserStockStore {
         if let extra = extras.first { throw ArchiveError.undeclaredFile(extra) }
         let fm = FileManager.default
         let declared = Set(stock.declaredAssetFiles)
-        let present = try fm.contentsOfDirectory(atPath: contents.path).filter { !isIncidental($0) }
+        let present = try fm.contentsOfDirectory(atPath: contents.path).filter { declared.contains($0) || !isIncidental($0) }
         for name in present where name != Stock.manifestName && name != Stock.specFileName && !declared.contains(name) {
             throw ArchiveError.undeclaredFile(name)
         }

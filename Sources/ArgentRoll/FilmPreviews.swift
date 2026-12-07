@@ -596,9 +596,10 @@ public final class FilmPreviews: @unchecked Sendable {
     }
 
     /// The render if it is already made.
-    public func cachedFilm(_ frame: Frame, stock: Int, settings: DevelopSettings, space: OutputSpace,
+    public func cachedFilm(_ frame: Frame, stock: Int, stockOverride: (stock: Stock, digest: String)? = nil,
+                           settings: DevelopSettings, space: OutputSpace,
                            maxPixelSize: Int) -> CGImage? {
-        guard let stockInfo = stockEntry(stock) else { return nil }
+        guard let stockInfo = stockOverride ?? stockEntry(stock) else { return nil }
         return renderedImages.image(for: filmKey(cachedKey(frame, lens: settings.lens), stock, stockInfo, settings, space, maxPixelSize))
     }
 
@@ -616,9 +617,10 @@ public final class FilmPreviews: @unchecked Sendable {
     /// requests share one decode whichever comes first. A frame view smaller than the sheet's
     /// decode is not shared, so the sheet's decode keeps its size. The scaled decode is a
     /// picture only: the frame's measurement is always the sheet's own (`measure`).
-    public func film(_ frame: Frame, stock: Int, settings: DevelopSettings, space: OutputSpace, maxPixelSize: Int,
+    public func film(_ frame: Frame, stock: Int, stockOverride: (stock: Stock, digest: String)? = nil,
+                     settings: DevelopSettings, space: OutputSpace, maxPixelSize: Int,
                      priority: Operation.QueuePriority = .normal, frameViewSide: Int? = nil) async -> CGImage? {
-        guard !Task.isCancelled, let stockInfo = stockEntry(stock) else { return nil }
+        guard !Task.isCancelled, let stockInfo = stockOverride ?? stockEntry(stock) else { return nil }
         let generation = lock.withLock { decodeGeneration }
         let requestedKey = filmKey(cachedKey(frame, lens: settings.lens), stock, stockInfo, settings, space, maxPixelSize)
         let ticket = renderedImages.beginRequest(for: requestedKey)
@@ -796,9 +798,10 @@ public final class FilmPreviews: @unchecked Sendable {
 
     /// The frame view's film render, if it is already made at this size: the one from a refined
     /// decode first, kept or not, since it is the develop's own picture (`refineFrame`).
-    public func cachedFrameFilm(_ frame: Frame, stock: Int, settings: DevelopSettings, space: OutputSpace,
+    public func cachedFrameFilm(_ frame: Frame, stock: Int, stockOverride: (stock: Stock, digest: String)? = nil,
+                                settings: DevelopSettings, space: OutputSpace,
                                 pixels: Int, cropped: Bool = true) -> CGImage? {
-        guard let stockInfo = stockEntry(stock) else { return nil }
+        guard let stockInfo = stockOverride ?? stockEntry(stock) else { return nil }
         let decode = cachedKey(frame, lens: settings.lens)
         return renderedImages.image(for: filmKey(decode, stock, stockInfo, settings, space, pixels,
                                                   frameSized: true, refined: true, cropped: cropped))
@@ -815,9 +818,10 @@ public final class FilmPreviews: @unchecked Sendable {
 
     /// Whether `image` is the frame view's film of `frame` rendered from a refined decode, for the
     /// drive hook's measurements.
-    public func isRefinedFrameFilm(_ image: CGImage, frame: Frame, stock: Int, settings: DevelopSettings, space: OutputSpace,
+    public func isRefinedFrameFilm(_ image: CGImage, frame: Frame, stock: Int, stockOverride: (stock: Stock, digest: String)? = nil,
+                                   settings: DevelopSettings, space: OutputSpace,
                                    pixels: Int, cropped: Bool = true) -> Bool {
-        guard let stockInfo = stockEntry(stock) else { return false }
+        guard let stockInfo = stockOverride ?? stockEntry(stock) else { return false }
         let decode = cachedKey(frame, lens: settings.lens)
         return renderedImages.image(for: filmKey(decode, stock, stockInfo, settings, space, pixels,
                                                   frameSized: true, refined: true, cropped: cropped)) === image
@@ -870,10 +874,11 @@ public final class FilmPreviews: @unchecked Sendable {
     /// The frame for the frame view: through `stocks[stock]` with `settings`, upright, its
     /// longer side `pixels` or the raw's own if that is smaller, in `space`, the colour space a
     /// develop is to write. `nil` when the raw cannot be decoded or the task was cancelled first.
-    public func frameFilm(_ frame: Frame, stock: Int, settings: DevelopSettings, space: OutputSpace, pixels: Int,
+    public func frameFilm(_ frame: Frame, stock: Int, stockOverride: (stock: Stock, digest: String)? = nil,
+                          settings: DevelopSettings, space: OutputSpace, pixels: Int,
                           priority: Operation.QueuePriority = .veryHigh, cropped: Bool = true,
                           maximumDecodeSide: Int? = nil) async -> CGImage? {
-        guard !Task.isCancelled, let stockInfo = stockEntry(stock) else { return nil }
+        guard !Task.isCancelled, let stockInfo = stockOverride ?? stockEntry(stock) else { return nil }
         let interactive = priority.rawValue >= Operation.QueuePriority.high.rawValue
         if interactive { offWindowLane.beginWindowWork() }
         defer { if interactive { offWindowLane.endWindowWork() } }
@@ -1437,8 +1442,9 @@ public final class FilmPreviews: @unchecked Sendable {
     /// 17 in Display P3, measured 2026-10-29), so the app's clipping views compare a film's codes to
     /// these as Lightroom's compare to its output's ends. Two 8-pixel renders, kept per stock, settings
     /// and space; a frame's masks play no part (`printLimitsProbe`).
-    public func printLimits(stock: Int, settings: DevelopSettings, space: OutputSpace) async -> PrintLimits? {
-        guard let stockInfo = stockEntry(stock), let probe = Self.printLimitsProbe(settings) else { return nil }
+    public func printLimits(stock: Int, stockOverride: (stock: Stock, digest: String)? = nil,
+                            settings: DevelopSettings, space: OutputSpace) async -> PrintLimits? {
+        guard let stockInfo = stockOverride ?? stockEntry(stock), let probe = Self.printLimitsProbe(settings) else { return nil }
         let key = PrintLimitsKey(stockID: stockInfo.stock.id, stockDigest: stockInfo.digest, settings: probe, space: space)
         if let made = renderersLock.withLock({ printLimitsMade[key] }) { return made }
         let limits = await Task.detached(priority: .userInitiated) { [self] () -> PrintLimits? in

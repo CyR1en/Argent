@@ -229,8 +229,15 @@ extension HalationField {
             allocated += t.allocatedSize
             return t
         }
+        let radiusUm = Double(h.radiusMicrometres)
+        guard radiusUm.isFinite, radiusUm > 0, radiusUm <= 2000, gate.isFinite, gate > 0 else {
+            throw StockError.badValue("halation radiusMicrometres must be finite and within (0, 2000]")
+        }
         let last = max(1, weights.lastIndex(where: { $0 != 0 }) ?? 1)
-        let firstFactor = max(2, Int(ceil(Double(max(input.width, input.height)) / Double(Self.fieldLongSide))))
+        // Size the finest pyramid level so sigma stays <= 3.5 field pixels (r <= 14, side <= 29)
+        // on full-res 35 mm / medium-format develops, including wide-radius stocks like CineStill 800T.
+        let targetLongSide = min(512, max(64, Int(floor(3.5 * Double(gate) / radiusUm))))
+        let firstFactor = max(2, Int(ceil(Double(max(input.width, input.height)) / Double(targetLongSide))))
         for lobe in 1...last {
             let factor = lobe == 1 ? firstFactor : 2
             let w = (finest.width + factor - 1) / factor, hh = (finest.height + factor - 1) / factor

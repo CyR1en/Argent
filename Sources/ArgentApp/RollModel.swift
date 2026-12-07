@@ -1349,6 +1349,14 @@ final class RollModel {
         return found.map { ($0, baseline.stockDigest) } ?? (stock, digest)
     }
 
+    /// The archived stock and digest to preview `frame` through when its manual edit pins an archived revision of `stock`.
+    func previewStock(for frame: Frame, stock index: Int) -> (stock: Stock, digest: String)? {
+        guard let installed = films?.stocks[safe: index], stockDigests.indices.contains(index) else { return nil }
+        let installedDigest = stockDigests[index]
+        let (resolved, digest) = archivedBaselineStock(for: manualEdits[frame.url], installed: installed, digest: installedDigest)
+        return digest == installedDigest ? nil : (resolved, digest)
+    }
+
     private func settings(for frame: Frame, stock: Stock, digest: String, manual: ManualEdit?,
                           recordedRender: Recipe.Render?) -> DevelopSettings {
         let (resolvedStock, resolvedDigest) = archivedBaselineStock(for: manual, installed: stock, digest: digest)

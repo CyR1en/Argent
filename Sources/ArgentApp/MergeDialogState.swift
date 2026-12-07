@@ -384,9 +384,10 @@ extension RollModel {
         // The sheet's members are frames of the roll; Edit Merge's are not, and its merged frame's own film stands for them.
         let shown = dialog.editing.map { editing in roll?.frames.first { $0.url == editing.url } ?? editing } ?? base
         let stock = stockIndex(for: shown), settings = settings(for: shown, stock: stock), space = output.space
+        let archivedStock = previewStock(for: shown, stock: stock)
         Task { [weak self] in
-            let image = await films.film(shown, stock: stock, settings: settings, space: space, maxPixelSize: MergeDialog.pictureSide,
-                                         priority: .high)
+            let image = await films.film(shown, stock: stock, stockOverride: archivedStock, settings: settings, space: space,
+                                         maxPixelSize: MergeDialog.pictureSide, priority: .high)
             guard let self, merging.dialog === dialog, dialog.rows.indices.contains(index), let image else { return }
             dialog.rows[index].basePicture = image
         }

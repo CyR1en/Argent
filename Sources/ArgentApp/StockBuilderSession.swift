@@ -503,7 +503,8 @@ import SwiftUI
 
     private func takeBefore(of frame: Frame, films: FilmPreviews, pixels: Int, space: OutputSpace) async {
         let index = model.stockIndex(for: frame)
-        guard let image = await films.frameFilm(frame, stock: index, settings: model.settings(for: frame, stock: index),
+        guard let image = await films.frameFilm(frame, stock: index, stockOverride: model.previewStock(for: frame, stock: index),
+                                                settings: model.settings(for: frame, stock: index),
                                                 space: space, pixels: pixels, priority: .high),
               !Task.isCancelled, frame.url == self.frame?.url else { return }
         before = image

@@ -51,6 +51,13 @@ extension RollModel {
         guard let stock = films?.stocks[safe: index], stockDigests.indices.contains(index) else { return nil }
         return FilmRequest.StockKey(id: stock.id, digest: stockDigests[index])
     }
+
+    func filmStockKey(for frame: Frame, at index: Int) -> FilmRequest.StockKey? {
+        if let archived = previewStock(for: frame, stock: index) {
+            return FilmRequest.StockKey(id: archived.stock.id, digest: archived.digest)
+        }
+        return filmStockKey(at: index)
+    }
 }
 
 /// One frame in a 3:2 well: its embedded preview at once, then its film render crossfading
@@ -157,7 +164,7 @@ struct FrameCell: View {
             if loaded != nil { noteShown(preview: true) }
             #endif
         }
-        .task(id: isActive ? stock.map { FilmRequest(frame: frame.url, stock: $0, stockKey: model.filmStockKey(at: $0),
+        .task(id: isActive ? stock.map { FilmRequest(frame: frame.url, stock: $0, stockKey: model.filmStockKey(for: frame, at: $0),
                                                      settings: model.settings(for: frame, stock: $0),
                                                      space: model.output.space, pixelSize: pixelSize, analyzed: model.isMeasured(frame),
                                                      source: model.sourceStamp(for: frame),
@@ -176,11 +183,13 @@ struct FrameCell: View {
                 await model.analyze(frame, priority: priority)
                 return
             }
-            let request = FilmRequest(frame: frame.url, stock: stock, stockKey: model.filmStockKey(at: stock),
+            let archivedStock = model.previewStock(for: frame, stock: stock)
+            let request = FilmRequest(frame: frame.url, stock: stock, stockKey: model.filmStockKey(for: frame, at: stock),
                                       settings: model.settings(for: frame, stock: stock),
                                       space: model.output.space, pixelSize: pixelSize, source: model.sourceStamp(for: frame))
             guard SourceStamp.of(frame.url) == request.source else { return }
-            let image = films.cachedFilm(frame, stock: request.stock, settings: request.settings, space: request.space,
+            let image = films.cachedFilm(frame, stock: request.stock, stockOverride: archivedStock,
+                                         settings: request.settings, space: request.space,
                                          maxPixelSize: request.pixelSize)
             let rendered: CGImage?
             if let image {
@@ -190,7 +199,8 @@ struct FrameCell: View {
                     ? model.frameLayout.map {
                         FilmPreviews.frameDecodeSide(forPixels: $0.pixels(frame, geometry: cellGeometry), frame: frame, geometry: cellGeometry)
                     } : nil
-                rendered = await films.film(frame, stock: request.stock, settings: request.settings, space: request.space,
+                rendered = await films.film(frame, stock: request.stock, stockOverride: archivedStock,
+                                            settings: request.settings, space: request.space,
                                             maxPixelSize: request.pixelSize, priority: priority, frameViewSide: frameViewSide)
             }
             guard !Task.isCancelled, SourceStamp.of(frame.url) == request.source, let rendered else { return }
@@ -206,7 +216,7 @@ struct FrameCell: View {
             if replaces, !reduceMotion, gliding > 0 {
                 do { try await Task.sleep(for: .seconds(gliding)) } catch { return }
             }
-            guard model.filmStockKey(at: stock) == request.stockKey else { return }
+            guard model.filmStockKey(for: frame, at: stock) == request.stockKey else { return }
             let animation = reduceMotion || isReturning ? nil : (replaces ? Motion.stateChange : Motion.filmArrives)
             withAnimation(animation) {
                 film = rendered

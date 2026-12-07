@@ -625,9 +625,21 @@ import simd
                                     stock: triX, settings: gradeSettings)
         #expect(hard.transfer != soft.transfer)
 
-        // HalationField rejects adversarial huge radii before allocating stencils.
         let gpu = try GPU()
         let field = try HalationField(gpu: gpu)
+
+        // Full-res 6000x4000 Portra 400 (180 um) and 6000x4000 / 1024x1024 CineStill 800T (270 um) stay within bounds.
+        let portraHalo = Stock.Halation(strength: 0.015, greenShare: 0.25, radiusMicrometres: 180, thresholdStops: 2.5)
+        let cineHalo = Stock.Halation(strength: 0.14, greenShare: 0.06, radiusMicrometres: 270, thresholdStops: 2.5)
+        for (w, h, halo) in [(6000, 4000, portraHalo), (6000, 4000, cineHalo), (1024, 1024, cineHalo)] {
+            let fullTex = try gpu.makeTexture(width: w, height: h)
+            let fullCB = try #require(gpu.queue.makeCommandBuffer())
+            let ret = try field.returnedExposure(from: fullTex, scale: 1, gate: 36_000, halation: halo, into: fullCB)
+            try complete(fullCB)
+            #expect(ret.allocatedBytes > 0)
+        }
+
+        // HalationField rejects adversarial huge radii before allocating stencils.
         let f = try frame(gpu, 128, 128) { _, _ in SIMD3(repeating: 1.0) }
         let huge = Stock.Halation(strength: 0.2, greenShare: 0.3, radiusMicrometres: 50_000, thresholdStops: 2)
         let cb = try #require(gpu.queue.makeCommandBuffer())

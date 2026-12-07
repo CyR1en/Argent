@@ -890,23 +890,42 @@ extension Schema3AndArchiveTests {
             #expect(reloaded.printMedium == .silver)
         }
 
-        @Test func importAcceptsDeclaredSchema3AssetsBeyondLegacyExtensions() throws {
+        @Test func importAcceptsDeclaredSchema3AssetsIncludingDeclaredDotfiles() throws {
             let root = try scratch("declared-asset")
             defer { try? FileManager.default.removeItem(at: root) }
             let extraData = Data("calibrated-table-payload".utf8)
+            let dotData = Data("declared-dotfile-payload".utf8)
             let folder = try Schema3Fixture.write(to: root.appendingPathComponent("pkg")) { manifest in
                 var assets = manifest["assets"] as! [String: String]
                 assets["profile.bin"] = Stock.sha256Hex(extraData)
+                assets[".profile.bin"] = Stock.sha256Hex(dotData)
                 manifest["assets"] = assets
             }
             try extraData.write(to: folder.appendingPathComponent("profile.bin"))
+            try dotData.write(to: folder.appendingPathComponent(".profile.bin"))
             let store = UserStockStore(folder: root.appendingPathComponent("store"))
             let imported = try store.importStock(from: folder)
             #expect(imported.declaredAssetFiles.contains("profile.bin"))
+            #expect(imported.declaredAssetFiles.contains(".profile.bin"))
             let exported = root.appendingPathComponent("exported.zip")
             try store.exportStock(id: imported.id, to: exported)
             let reimported = try store.importStock(from: exported)
             #expect(reimported.digest == imported.digest)
+            #expect(reimported.declaredAssetFiles.contains(".profile.bin"))
+        }
+
+        @Test func previewsRenderAndCacheArchivedStockOverrideSeparatelyFromInstalledStock() async throws {
+            let root = try scratch("archived-preview")
+            defer { try? FileManager.default.removeItem(at: root) }
+            let installed = try Stock.load(from: try Schema3Fixture.write(to: root.appendingPathComponent("installed")))
+            let archived = try Schema3Fixture.legacy(id: installed.id, kelvin: nil)
+            #expect(installed.digest != archived.digest)
+            let films = try FilmPreviews(stocks: [installed])
+            let settings = DevelopSettings()
+            _ = await films.printLimits(stock: 0, settings: settings, space: .displayP3)
+            _ = await films.printLimits(stock: 0, stockOverride: (archived, archived.digest), settings: settings, space: .displayP3)
+            let digests = Set(films.rendererKeys.map { $0[1] })
+            #expect(digests.contains(installed.digest) && digests.contains(archived.digest))
         }
 
         @Test func developerTrimClearsCachedRenderers() throws {
