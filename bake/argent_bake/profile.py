@@ -17,7 +17,10 @@ holding the end values.
 import json
 import math
 import re
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, replace, field
+from functools import cached_property
+
+from .chemistry import DIRTable, monotone_fit
 from pathlib import Path
 
 import numpy as np
@@ -81,9 +84,9 @@ class StockProfile:
     # Amounts of the three dyes that read as `curves` through the status densitometer over `base`.
     amount_curves: np.ndarray  # (m, 3)
     inversion_residual: float  # largest status density residual of that inversion
-    # couplers[j][k]: log10 exposure that layer j loses per unit amount layer k develops
+    # couplers[j][k]: fraction of integrated donor slope inhibiting record j
     # beyond what it would at the same exposure as j. The diagonal is ignored.
-    couplers: np.ndarray  # (3, 3)
+    couplers: np.ndarray  # (3 receivers, 3 or 4 donors)
     gray_card: tuple | None  # (low, high) Status M red density of a normally exposed gray card
     log_exposure_reference: float | None  # the sheet's printed Log H Ref, informational
     negative_model: dict | None  # how the dyes were obtained: method, fit quality, cross-talk
@@ -120,9 +123,44 @@ class StockProfile:
     has_published_shoulder: bool = False
     print_variants: tuple[PrintVariant, ...] = ()
 
+    native_reference_gray: np.ndarray = field(default_factory=lambda: np.ones(3))
+    inhibitor_layer: dict | None = None
+    optics: dict | None = None
+    capture_response: dict | None = None
+    process_id: str = "normal"
+    process_name: str = "Normal"
+    processes: tuple = ()
+    print_media: tuple = ()
+    visual_grain_rms: float | None = None
+
+    @cached_property
+    def chemistry_curves(self):
+        use = self.log_exposure <= self.plotted_to + 1e-9
+        targets = self.curves[use] + (0 if self.density_offset is None else self.density_offset)
+        return monotone_fit(self.amount_curves[use], targets, self.base, self.dyes,
+                            status_weights("M" if self.densitometry == "statusM" else "A"))
+
+    @cached_property
+    def dir_table(self):
+        return DIRTable(self)
+
     def with_print_variant(self, variant: PrintVariant) -> "StockProfile":
         return replace(self, id=variant.id, display_name=variant.display_name, paper=variant.paper,
-                       print_stage=None, print_variants=())
+                       print_stage=None, print_variants=(), print_media=())
+
+
+def _variants(data, key):
+    items = data.get(key, [])
+    if not isinstance(items, list):
+        raise ProfileError(f"{key} must be a list")
+    ids = set()
+    for item in items:
+        if (not isinstance(item, dict) or not isinstance(item.get("id"), str)
+                or not STOCK_ID_PATTERN.fullmatch(item["id"]) or item["id"] in ids
+                or not isinstance(item.get("displayName"), str) or not item["displayName"].strip()):
+            raise ProfileError(f"{key} needs unique stock-safe ids and display names")
+        ids.add(item["id"])
+    return items
 
 
 def _number(value, name: str) -> float:
@@ -304,11 +342,29 @@ def load_profile(source) -> StockProfile:
         couplers = np.asarray(data["couplers"]["interLayer"], dtype=float)
     except (KeyError, TypeError, ValueError) as error:
         raise ProfileError(f"profile {name}: couplers.interLayer is missing or not numeric") from error
-    if couplers.shape != (3, 3) or not np.all(np.isfinite(couplers)):
-        raise ProfileError(f"profile {name}: couplers.interLayer must be a 3 by 3 matrix")
+    inhibitor = data.get("inhibitorLayer")
+    if inhibitor is not None:
+        if not isinstance(inhibitor, dict):
+            raise ProfileError(f"profile {name}: inhibitorLayer must be an object")
+        raw_row = inhibitor.get("exposureRow")
+        if raw_row is None:
+            raise ProfileError(f"profile {name}: inhibitorLayer.exposureRow is required")
+        try:
+            row = np.array(raw_row, dtype=float)
+        except (TypeError, ValueError, OverflowError) as error:
+            raise ProfileError(f"profile {name}: inhibitorLayer.exposureRow must be numeric") from error
+        if row.shape != (3,) or not np.isfinite(row).all() or abs(row.sum() - 1) > 1e-7:
+            raise ProfileError(f"profile {name}: invalid inhibitor exposure row")
+    if couplers.shape != (3, 4 if inhibitor is not None else 3) or not np.all(np.isfinite(couplers)):
+        raise ProfileError(f"profile {name}: couplers.interLayer must be a 3 by 3 matrix, or 3 by 4 with an inhibitor")
     if np.any(couplers < 0):
         raise ProfileError(f"profile {name}: couplers.interLayer must not be negative")
 
+    if np.any(np.diag(couplers) != 0) or np.any(couplers.sum(axis=1) >= 1):
+        raise ProfileError(f"profile {name}: DIR weights need a zero diagonal and row sums below one")
+    native_gray = np.asarray(data.get("nativeReferenceGray", [1., 1., 1.]), dtype=float)
+    if native_gray.shape != (3,) or not np.all(np.isfinite(native_gray) & (native_gray > 0)):
+        raise ProfileError(f"profile {name}: invalid nativeReferenceGray")
     exposure = None
     if "exposureMatrix" in data:
         try:
@@ -317,7 +373,7 @@ def load_profile(source) -> StockProfile:
             raise ProfileError(f"profile {name}: exposureMatrix.matrix must be a 3 by 3 matrix") from error
         if exposure.shape != (3, 3) or not np.all(np.isfinite(exposure)):
             raise ProfileError(f"profile {name}: exposureMatrix.matrix must be a 3 by 3 matrix")
-        if not np.allclose(exposure.sum(axis=1), 1.0, atol=1e-5):
+        if not np.allclose(exposure @ native_gray, 1.0, atol=1e-5):
             raise ProfileError(f"profile {name}: exposureMatrix rows must sum to one, or a gray would not stay neutral")
         if np.any(np.diag(exposure) <= 0):
             raise ProfileError(f"profile {name}: exposureMatrix must expose each layer by its own primary")
@@ -370,6 +426,8 @@ def load_profile(source) -> StockProfile:
                         for key in ("strength", "greenShare", "radiusMicrometres")}
         except (KeyError, TypeError, ValueError) as error:
             raise ProfileError(f"profile {name}: halation needs numeric strength, greenShare and radiusMicrometres") from error
+        halation.update({k: raw_halation[k] for k in ("baseThicknessMicrometres", "greenShareMode",
+                         "thresholdStops", "ringWeights") if k in raw_halation})
         # A strength of 0 is no halation, and then the radius does not matter.
         if (halation["strength"] < 0 or not 0 <= halation["greenShare"] <= 1 or halation["radiusMicrometres"] < 0
                 or (halation["strength"] > 0 and halation["radiusMicrometres"] == 0)):
@@ -409,6 +467,22 @@ def load_profile(source) -> StockProfile:
         used_ids.add(variant_id)
         print_variants.append(PrintVariant(variant_id, label, medium))
 
+    processes = []
+    for process in _variants(data, "processes"):
+        if process.get("boxSpeed", box_speed) != box_speed or not isinstance(process.get("characteristicCurves"), dict):
+            raise ProfileError(f"profile {name}: processes must share boxSpeed and provide characteristicCurves")
+        processes.append(load_profile({**data, "characteristicCurves": process["characteristicCurves"],
+                            "processes": [], "processID": process["id"], "processName": process["displayName"],
+                            "grayCard": process.get("grayCard"), "grain": process.get("grain", grain)}))
+    media = _variants(data, "printMedia")
+    for item in media:
+        if (not isinstance(item.get("paper"), str) or not STOCK_ID_PATTERN.fullmatch(item["paper"])
+                or type(item.get("size")) is not int or not 2 <= item["size"] <= 128
+                or item.get("stage") not in ("optical", "native", "neutral")):
+            raise ProfileError(f"profile {name}: invalid printMedium paper, stage or size")
+    if {p.process_id for p in processes} & {m["id"] for m in media}:
+        raise ProfileError(f"profile {name}: process and print medium asset names overlap")
+
     return StockProfile(
         id=name,
         display_name=data.get("displayName", name),
@@ -434,7 +508,11 @@ def load_profile(source) -> StockProfile:
         grain_rms48=grain_rms48,
         plotted_to=plotted_to,
         top_slopes=top_slopes,
-        exposure_matrix=exposure,
+        exposure_matrix=exposure, native_reference_gray=native_gray, inhibitor_layer=inhibitor,
+        optics=data.get("optics"), capture_response=data.get("captureResponse"),
+        process_id=data.get("processID", "normal"), process_name=data.get("processName", "Normal"),
+        processes=tuple(processes),
+        print_media=tuple(media), visual_grain_rms=(grain or {}).get("visualRms48um"),
         print_stage=print_stage,
         density_offset=density_offset,
         speed_reference=speed_reference,

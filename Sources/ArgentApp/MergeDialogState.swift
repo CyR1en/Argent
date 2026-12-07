@@ -363,16 +363,24 @@ extension RollModel {
         }
         guard let frame, let films else { return nil }
         let index = stockIndex(for: frame)
-        guard let stock = films.stocks[safe: index] else { return nil }
-        var settings = settings(for: frame, stock: index)
-        if !keepsRemovals {
+        guard let installed = films.stocks[safe: index] else { return nil }
+        let installedDigest = stockDigests[safe: index] ?? installed.digest
+        var effectiveManual = manualEdits[frame.url]
+        if !keepsRemovals, var manual = effectiveManual {
+            manual.adjustments = manual.adjustments.withoutRemovals
+            effectiveManual = manual.isEmpty ? nil : manual
+        }
+        let (stock, digest) = archivedBaselineStock(for: effectiveManual, installed: installed, digest: installedDigest)
+        var settings = settings(for: frame, stock: stock, digest: digest, manual: effectiveManual,
+                                recordedRender: effectiveManual == nil ? nil : manualRecipes[frame.url]?.render)
+        if !keepsRemovals, !settings.manual.adjustments.lens.removals.isEmpty {
             let manual = settings.manual
-            if let without = try? ManualRenderSettings(adjustments: manual.adjustments.withoutRemovals, referenceStops: manual.referenceStops,
-                                                       version: manual.version) {
-                settings.manual = without
+            if let stripped = try? ManualRenderSettings(adjustments: manual.adjustments.withoutRemovals,
+                                                        referenceStops: manual.referenceStops, version: manual.version) {
+                settings.manual = stripped
             }
         }
-        let key = "\(frame.url.lastPathComponent)|\(url.lastPathComponent)|\(index)|\(settings.hashValue)|\(output.space.rawValue)"
+        let key = "\(frame.url.lastPathComponent)|\(url.lastPathComponent)|\(index)|\(digest)|\(settings.hashValue)|\(output.space.rawValue)"
         return MergeLook(stock: stock, settings: settings, space: output.space, key: key)
     }
 
@@ -384,9 +392,10 @@ extension RollModel {
         // The sheet's members are frames of the roll; Edit Merge's are not, and its merged frame's own film stands for them.
         let shown = dialog.editing.map { editing in roll?.frames.first { $0.url == editing.url } ?? editing } ?? base
         let stock = stockIndex(for: shown), settings = settings(for: shown, stock: stock), space = output.space
+        let archivedStock = previewStock(for: shown, stock: stock)
         Task { [weak self] in
-            let image = await films.film(shown, stock: stock, settings: settings, space: space, maxPixelSize: MergeDialog.pictureSide,
-                                         priority: .high)
+            let image = await films.film(shown, stock: stock, stockOverride: archivedStock, settings: settings, space: space,
+                                         maxPixelSize: MergeDialog.pictureSide, priority: .high)
             guard let self, merging.dialog === dialog, dialog.rows.indices.contains(index), let image else { return }
             dialog.rows[index].basePicture = image
         }

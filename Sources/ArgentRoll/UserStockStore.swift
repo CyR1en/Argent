@@ -106,6 +106,32 @@ public struct UserStockStore: Sendable {
         }
     }
 
+    /// Installs the stock folder at `source` byte for byte as `folder/<id>`: `files` copied as they are, `manifest` as its
+    /// `stock.json` and `specData` as its spec, staged beside the target and moved in whole. Never replaces a stock.
+    @discardableResult
+    func installExactly(from source: URL, id: String, files: [String], manifest: Data, specData: Data?) throws -> URL {
+        let target = try stockDirectory(for: id)
+        let fm = FileManager.default
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        let staging = folder.appendingPathComponent(".staging-\(UUID().uuidString)", isDirectory: true)
+        do {
+            try fm.createDirectory(at: staging, withIntermediateDirectories: false)
+            for name in files where name != Stock.manifestName && name != Stock.specFileName {
+                guard Stock.isPlainFileName(name) else { throw StockError.badValue("\(name) is not a plain file name") }
+                try fm.copyItem(at: source.appendingPathComponent(name), to: staging.appendingPathComponent(name))
+            }
+            try manifest.write(to: staging.appendingPathComponent(Stock.manifestName), options: .atomic)
+            if let specData {
+                try specData.write(to: staging.appendingPathComponent(Stock.specFileName), options: .atomic)
+            }
+            try fm.moveItem(at: staging, to: target)
+            return target
+        } catch {
+            try? fm.removeItem(at: staging)
+            throw error
+        }
+    }
+
     /// Deletes the user stock folder for `id`.
     public func delete(id: String) throws {
         let target = try stockDirectory(for: id)

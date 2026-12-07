@@ -13,7 +13,7 @@
     "url": "https://asset.fujifilm.com/www/us/files/2020-04/12ed29db8d4d8bb45563ecdd668b0894/films_pro-400h_datasheet_01.pdf",
     "sha256": "9a2ca2d506cf57c7747ae5b9557d34a6102a76c009b2bb4eaedde829615205d6",
     "curvePage": 8,
-    "notes": "Last-page characteristic, relative sensitivity and diffuse-density plots digitized from PDF vector paths. The relative sensitivity ordinate uses the lower horizontal gridline as zero. The plotted Status M exposures are kept as published. The cyan-sensitive fourth layer is not modelled, and no measured interlayer coefficients are available. The curve toe and spectral minimum use different absolute densities; the bake models increments above the plotted toe over the published spectral minimum. The curves are typical daylight 1/125 s plots, not verified ISO 5800 speed references.",
+    "notes": "Last-page characteristic, relative sensitivity and diffuse-density plots digitized from PDF vector paths. The relative sensitivity ordinate uses the lower horizontal gridline as zero. The plotted Status M exposures are kept as published. The cyan-sensitive fourth layer drives a red-record inhibitor with an inferred strength. The curve toe and spectral minimum use different absolute densities; the bake models increments above the plotted toe over the published spectral minimum. The curves are typical daylight 1/125 s plots, not verified ISO 5800 speed references.",
     "grainPage": 7
   },
   "spectralSensitivity": {
@@ -39,15 +39,121 @@
   },
   "grayCard": null,
   "grain": {
-    "rmsGranularity48um": [0.004, 0.004, 0.004],
-    "source": "Fujifilm diffuse RMS granularity 4 at 48 μm and density 1.0 above minimum. Shared across layers; no per-layer measurements."
+    "rmsGranularity48um": [0.00545, 0.00545, 0.0109],
+    "source": "Fujifilm diffuse RMS granularity 4 at 48 μm and density 1.0 above minimum. Visual diffuse measurement. Layer weights use a 1:1:2 prior.",
+    "visualRms48um": 0.004,
+    "basis": "Published visual RMS 4 at 48 um. 1:1:2 Status M prior normalized by full dye-to-density covariance at weighted net D=1."
   },
   "couplers": {
     "interLayer": [
-      [0, 0, 0],
-      [0, 0, 0],
-      [0, 0, 0]
+      [0.0, 0.23310954117805296, 0.07770318039268433, 0.07770318039268433],
+      [0.2170337805878506, 0.0, 0.2170337805878506, 0.0],
+      [0.008012809045295465, 0.024038427135886394, 0.0, 0.0]
     ],
-    "source": "Not measured; no additional interlayer coupling applied."
+    "basis": "EP1693702A1 Table 3 class prior: NPH 400. Joint slope-modulated DIR fit.",
+    "gammaRatios": [1.5, 1.27, 0.97]
+  },
+  "inhibitorLayer": {
+    "exposureRow": [-0.06048, 0.756035, 0.304445],
+    "peakNm": 519.1,
+    "source": "AF3-176E p. 8. Red-only inhibition; sigmoid centered on native gray, 1 EV scale and 20% of red inhibition are priors."
+  },
+  "printStage": "US5300381 FIG. 2",
+  "nativeReferenceGray": [1.0, 0.9999999999999996, 0.9999999999999999],
+  "exposureMatrix": {
+    "matrix": [
+      [1.3419586678051634, -0.3395384415652548, -0.0024202262399086742],
+      [-0.04635891274876926, 0.9728030150539262, 0.07355589769484351],
+      [0.00021078198744242226, -0.005101244867448164, 1.004890462880006]
+    ],
+    "basis": "Morimoto 307 (CC BY 4.0) + NIST 100 (public domain), equal set weights. Log-exposure fit in compressed native-gray coordinates, ridge to smooth 0.003; physical rows map nativeReferenceGray to unity."
+  },
+  "halation": {
+    "strength": 0.008,
+    "greenShare": 0.2,
+    "radiusMicrometres": 180,
+    "baseThicknessMicrometres": 122,
+    "basis": "Fuji class prior; 122 um base thickness. Separate from the Gaussian radius.",
+    "ringWeights": [-0.14285714285714285, 1.1428571428571428, 0.0, 0.0, 0.0, 0.0],
+    "greenShareMode": "returnRatio",
+    "thresholdStops": 2.5
+  },
+  "captureResponse": {
+    "nativeIlluminant": "daylight",
+    "illuminants": {
+      "daylight": {
+        "displayName": "D55",
+        "matrix": [
+          [1.0, 0.0, 0.0],
+          [1.879062544615111e-18, 0.9640675652763171, 0.035932434723682995],
+          [0.0, 0.0, 1.0]
+        ],
+        "targetGain": [1.0, 1.0, 1.0],
+        "cameraGray": [1.0, 0.9999999999999996, 0.9999999999999999]
+      },
+      "tungsten-3200k": {
+        "displayName": "Tungsten 3200 K",
+        "matrix": [
+          [1.0, 0.0, 0.0],
+          [0.0, 0.9853481329760544, 0.014651867023945515],
+          [0.0, 0.0, 1.0]
+        ],
+        "targetGain": [1.3701460500073206, 0.8733165162950521, 0.4599691316047902],
+        "cameraGray": [1.2903513207223742, 0.9227914098321419, 0.46999293638177586]
+      },
+      "led-warm": {
+        "displayName": "CIE LED-B1",
+        "matrix": [
+          [1.0, 0.0, 0.0],
+          [1.7551382054591504e-17, 0.9890281374358394, 0.010971862564160642],
+          [0.0, 0.0, 1.0]
+        ],
+        "targetGain": [1.481319193330867, 0.7973468425615862, 0.2946202955520828],
+        "cameraGray": [1.4126275623137372, 0.882785858957534, 0.34695525023583035]
+      },
+      "fluorescent": {
+        "displayName": "CIE FL2",
+        "matrix": [
+          [1.0, 0.0, 0.0],
+          [0.0, 0.9658383535595845, 0.034161646440415555],
+          [0.0, 0.0, 1.0]
+        ],
+        "targetGain": [0.9156749242710033, 0.9470376223397555, 0.7002748846724551],
+        "cameraGray": [1.1188004384681005, 0.9728285470369117, 0.7240459737285805]
+      },
+      "fluorescent-fl11": {
+        "displayName": "CIE FL11",
+        "matrix": [
+          [1.0, 0.0, 0.0],
+          [0.0, 0.9835729984567997, 0.016427001543200377],
+          [0.0, 0.0, 1.0]
+        ],
+        "targetGain": [1.2303280056985297, 1.075951606045275, 0.6158476978486437],
+        "cameraGray": [1.1559082584716467, 0.9604090776068203, 0.690434886509808]
+      }
+    },
+    "basis": "Record exposure = targetGain * (matrix @ (linearRGB / cameraGray)). Fixed D55 colorimetric decode, CIE equal-Y SPDs; 85B retains fixed-incident exposure loss. Morimoto + NIST simplex log fit with .003 ridge. Kodak Wratten2 85-series density chart, nearest measured density held outside 400–700 nm."
+  },
+  "printMedia": [
+    {
+      "id": "fujicolor-crystal-archive",
+      "paper": "fujicolor-crystal-archive",
+      "displayName": "Crystal Archive DPII",
+      "size": 65,
+      "stage": "native"
+    }
+  ],
+  "optics": {
+    "turbidity": {
+      "sigmaUm": [2.26, 2.26, 2.26],
+      "wideWeight": [0.45, 0.45, 0.45],
+      "wideRatio": 2.5
+    },
+    "adjacency": {
+      "gain": [0.21, 0.21, 0.21],
+      "radiusUm": [59.51, 59.51, 59.51],
+      "narrowRatio": 0.35
+    },
+    "source": "AF3-176E p. 8, aggregate record"
   }
 }

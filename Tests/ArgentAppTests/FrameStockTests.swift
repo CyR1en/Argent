@@ -357,4 +357,93 @@ import Testing
             #expect(model.developMarks[frames[2].url] == .developed)
         }
     }
+
+    /// A saved manual edit pinned to an archived revision of the installed stock previews, saves, and reopens
+    /// against that archived revision's digest rather than overwriting the sidecar with the newer installed digest.
+    @Test func archivedManualEditPreviewsSavesAndReopensWithArchivedDigest() async throws {
+        try await AutoDecisionStateTests.withRoll { fixture in
+            let installedFolder = fixture.stocks.appendingPathComponent("toy")
+            let archivedRoot = fixture.stocks.appendingPathComponent("Archive")
+            let legacy = try Stock.load(from: installedFolder)
+            let legacyDigest = legacy.digest
+            _ = try StockArchive.archive(stockAt: installedFolder, into: archivedRoot)
+            // Replace the installed stock with a newer revision of the same stock id.
+            try Self.giveHalation("toy", in: fixture.stocks)
+            let upgraded = try Stock.load(from: installedFolder)
+            try #require(upgraded.digest != legacyDigest)
+
+            let model = fixture.model()
+            model.stockArchive = StockArchive(roots: [archivedRoot])
+            await model.open(fixture.roll)
+            if let restoration = model.manualRestoreTask { await restoration.value }
+            let frame = try #require(model.roll?.frames.first)
+            let stockIndex = model.stockIndex(for: frame)
+            let verified = try SourceDigests.shared.digest(of: frame.url)
+            let baseRender = try DevelopmentResolver.resolve(
+                stock: legacy, stockDigest: legacyDigest, controls: model.controls, aim: PrintAim(),
+                manual: nil, grain: model.output.grain.amount, grainSeed: frame.grainSeed, sharpen: true)
+            let baseline = AutomaticBaseline(
+                sourceSHA256: verified.sha256, stockID: legacy.id, stockDigest: legacyDigest,
+                controls: model.controls, aim: PrintAim(), analysisVersion: ExposureAnalysis.currentVersion,
+                resolverVersion: DevelopmentResolver.currentVersion,
+                baseRender: Recipe.Render(settings: baseRender, grain: model.output.grain))
+            let edit = ManualEdit(adjustments: try ManualAdjustments(contrast: 25), baseline: baseline)
+            model.manualEdits[frame.url] = edit
+            model.manualReadySources[frame.url] = verified
+
+            // Preview resolution and stock key match the archived revision, not the newer installed digest.
+            #expect(model.adjustmentIssue(for: frame) == nil)
+            #expect(model.previewStock(for: frame, stock: stockIndex)?.digest == legacyDigest)
+            #expect(model.filmStockKey(for: frame, at: stockIndex)?.digest == legacyDigest)
+
+            // Saving an edit keeps the archived digest on both top-level stock and manual baseline, and reopens cleanly.
+            model.saveManualFrame(frame)
+            if let task = model.manualSaveTasks[frame.url] { await task.value }
+            let saved = try Recipe.decodeStrict(Data(contentsOf: RecipeStore.besideRaw(frame.url)))
+            #expect(saved.stock.id == legacy.id && saved.stock.digest == legacyDigest)
+            #expect(saved.manual?.baseline.stockDigest == legacyDigest)
+            #expect(saved.manual?.adjustments.contrast == 25)
+
+            // Merge preview drops the archived stock pin when removal stripping empties an Auto edit,
+            // and retains the archived stock pin when non-removal adjustments remain.
+            let patchID = try #require(PatchID(hex: String(repeating: "a", count: 64)))
+            let removal = Removal(patch: try PatchRef(id: patchID, width: 16, height: 16))
+            let removalOnly = ManualEdit(adjustments: try ManualAdjustments.identity.settingRemovals([removal]), baseline: baseline)
+            model.manualEdits[frame.url] = removalOnly
+            let strippedLook = try #require(model.mergeLook(base: frame.url))
+            #expect(strippedLook.stock.digest == upgraded.digest)
+            #expect(strippedLook.key.contains(upgraded.digest))
+
+            let mixed = ManualEdit(adjustments: try ManualAdjustments(contrast: 25).settingRemovals([removal]), baseline: baseline)
+            model.manualEdits[frame.url] = mixed
+            let keptLook = try #require(model.mergeLook(base: frame.url))
+            #expect(keptLook.stock.digest == legacyDigest)
+            #expect(keptLook.key.contains(legacyDigest))
+            #expect(keptLook.settings.manual.adjustments.contrast == 25)
+            #expect(keptLook.settings.manual.adjustments.lens.removals.isEmpty)
+
+            // Even when the pinned revision is unavailable and settings falls back to the saved render,
+            // a merge that discards removals strips them from the fallback render too.
+            let missingBaseline = AutomaticBaseline(
+                sourceSHA256: verified.sha256, stockID: legacy.id, stockDigest: String(repeating: "f", count: 64),
+                controls: model.controls, aim: PrintAim(), analysisVersion: ExposureAnalysis.currentVersion,
+                resolverVersion: DevelopmentResolver.currentVersion,
+                baseRender: Recipe.Render(settings: baseRender, grain: model.output.grain))
+            let missingMixed = ManualEdit(adjustments: try ManualAdjustments(contrast: 25).settingRemovals([removal]),
+                                          baseline: missingBaseline)
+            var recordedSettings = baseRender
+            recordedSettings.manual = try ManualRenderSettings(adjustments: missingMixed.adjustments,
+                                                               referenceStops: 0, version: missingMixed.curveVersion)
+            let recordedRecipe = Recipe(
+                frame: frame, byteCount: RecipeStore.byteCount(of: frame.url), stock: legacy,
+                stockDigest: missingBaseline.stockDigest, roll: model.controls, own: FrameControls(),
+                rollStock: legacy.id, analysis: nil, aim: PrintAim(), grain: model.output.grain,
+                halation: model.output.halation, sharpen: true, manual: missingMixed, resolved: recordedSettings)
+            model.manualEdits[frame.url] = missingMixed
+            model.manualRecipes[frame.url] = recordedRecipe
+            let fallbackLook = try #require(model.mergeLook(base: frame.url))
+            #expect(fallbackLook.settings.manual.adjustments.contrast == 25)
+            #expect(fallbackLook.settings.manual.adjustments.lens.removals.isEmpty)
+        }
+    }
 }

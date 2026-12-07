@@ -52,6 +52,7 @@ class PaperModel:
     display_name: str = ""
     status: str = ""
     medium: str = "reflection"
+    writer: dict | None = None
     lab_aim_density: np.ndarray | None = None  # Status A densities of the print LAD patch
 
 
@@ -65,6 +66,8 @@ class ToneStage:
     knots_in: np.ndarray  # (n, 3)
     knots_out: np.ndarray  # (n, 3)
     name: str = ""
+    kind: str = "digital_tone"
+    alpha: float = 1.
 
     def inverse(self, y: np.ndarray) -> np.ndarray:
         """The input that maps to `y` (3,), inside the knots."""
@@ -75,6 +78,10 @@ class ToneStage:
         for k in range(3):
             xi, yi = self.knots_in[:, k], self.knots_out[:, k]
             v = np.interp(x[..., k], xi, yi)
+            if self.kind == "optical_neutral_shrink":
+                u = np.clip(x[..., k], xi[0], xi[-1])
+                out[..., k] = x[..., k] + v - u
+                continue
             lo = (yi[1] - yi[0]) / (xi[1] - xi[0])
             hi = (yi[-1] - yi[-2]) / (xi[-1] - xi[-2])
             v = np.where(x[..., k] < xi[0], yi[0] + lo * (x[..., k] - xi[0]), v)
@@ -92,6 +99,13 @@ class Printer:
         self._negative_dyes = negative_dyes
         self._negative_base = np.zeros(WAVELENGTHS.size) if negative_base is None else negative_base
         self._lamp = paper.sensitivity * paper.enlarger[:, None]
+        if paper.writer:
+            # Scanner signal is Status M transmission. Independent laser doses mix additively
+            # through paper sensitivities; the negative never attenuates the writing beams.
+            centers = np.asarray(paper.writer["wavelengthsNm"])
+            beams = np.exp(-.5 * ((WAVELENGTHS[:, None] - centers) / paper.writer["sigmaNm"])**2)
+            beams /= beams.sum(axis=0)
+            self._lamp = status_weights("M") @ (beams.T @ paper.sensitivity)
         self._clear = self._lamp.sum(axis=0)
 
         cmf = cie_1931()
@@ -199,7 +213,7 @@ def bake_print(printer: Printer, size: int, density_range: float, offsets: np.nd
     """The Print LUT as a (size, size, size, 3) array indexed [blue][green][red].
 
     Input nodes are normalized negative dye amounts. Output is display-linear Rec. 2020,
-    floored at zero because a print cannot give back negative light.
+    with signed coordinates for projection colors outside the working primaries.
     """
     axis = np.linspace(0.0, 1.0, size)
     blue, green, red = np.meshgrid(axis, axis, axis, indexing="ij")
@@ -207,4 +221,8 @@ def bake_print(printer: Printer, size: int, density_range: float, offsets: np.nd
     out = np.empty_like(nodes)
     for start in range(0, len(nodes), CHUNK):
         out[start:start + CHUNK] = printer(nodes[start:start + CHUNK], offsets)
-    return np.maximum(out, 0.0).reshape(size, size, size, 3)
+    # Projection primaries can lie outside Rec.2020. Signed coordinates preserve their
+    # positive physical spectrum for the final display gamut conversion.
+    if printer.paper.medium != "transmission":
+        out = np.maximum(out, 0.)
+    return out.reshape(size, size, size, 3)

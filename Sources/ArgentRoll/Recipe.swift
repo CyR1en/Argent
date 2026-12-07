@@ -183,7 +183,10 @@ public struct OutputSettings: Sendable, Equatable, Hashable, Codable {
 public struct Recipe: Sendable, Equatable, Codable {
     public static let fileExtension = "argent"
     public static let formatName = "camera.argent.recipe"
-    public static let currentVersion = 23
+    /// The newest version this build reads and writes. A record is written at the version its content requires
+    /// (`requiredVersion`), never this one for its own sake: a v22 sidecar opens and saves as v22 until it chooses
+    /// Crop and Transform (v23), a schema 3 film look (v24), emulsion optics or glare (v25), or a capture light (v26).
+    public static let currentVersion = 26
     /// Develops kept in the record, newest last.
     public static let keptDevelops = 20
 
@@ -204,6 +207,9 @@ public struct Recipe: Sendable, Equatable, Codable {
         public var status: String
         public var boxSpeed: Float
         public var digest: String
+        /// A schema 3 stock's emulation revision; absent for every earlier stock, so their records keep their bytes.
+        /// Requires v23.
+        public var emulationRevision: String? = nil
     }
 
     /// What the render graph is given, resolved from the controls, so the recipe develops
@@ -237,6 +243,15 @@ public struct Recipe: Sendable, Equatable, Codable {
         package var sceneInputStops: Float? = nil
         package var commonPrintDetail: CommonPrintDetail? = nil
         package var materialPrint: MaterialPrint? = nil
+        /// A schema 3 stock's process and print medium variants, and the film gate: absent for the stock's own on
+        /// 35 mm, as every render had before they existed. Any requires v23.
+        public var processID: String? = nil
+        public var printMediumID: String? = nil
+        public var filmFormat: FilmFormat? = nil
+        /// Datasheet emulsion optics and enlarger glare: "on", or absent. Requires v24.
+        public var optics: String? = nil
+        /// A capture-light transform from the stock's `captureResponse`; absent at its native light. Requires v25.
+        public var captureIlluminantID: String? = nil
 
         public init(ratedAt: Float?, labBalance: [Float], printExposure: Float, grain: String,
                     halation: String, halationAmount: Float? = nil, grainSeed: UInt32? = nil, sharpen: String? = nil,
@@ -270,6 +285,11 @@ public struct Recipe: Sendable, Equatable, Codable {
             sceneInputStops = settings.sceneInputStops
             commonPrintDetail = settings.commonPrintDetail
             materialPrint = settings.materialPrint
+            processID = settings.processID
+            printMediumID = settings.printMediumID
+            filmFormat = settings.filmFormat == .mm35 ? nil : settings.filmFormat
+            optics = settings.spatialOptics ? "on" : nil
+            captureIlluminantID = settings.captureIlluminantID
         }
 
         public static func == (lhs: Render, rhs: Render) -> Bool {
@@ -285,6 +305,9 @@ public struct Recipe: Sendable, Equatable, Codable {
                 && lhs.sceneInputStops == rhs.sceneInputStops
                 && lhs.commonPrintDetail == rhs.commonPrintDetail
                 && lhs.materialPrint == rhs.materialPrint
+                && lhs.processID == rhs.processID && lhs.printMediumID == rhs.printMediumID
+                && (lhs.filmFormat ?? .mm35) == (rhs.filmFormat ?? .mm35)
+                && lhs.optics == rhs.optics && lhs.captureIlluminantID == rhs.captureIlluminantID
         }
 
         /// The render as a develop receipt keeps it (`Recipe.encoded()`).
@@ -307,6 +330,11 @@ public struct Recipe: Sendable, Equatable, Codable {
             settings.sceneInputStops = sceneInputStops
             settings.commonPrintDetail = commonPrintDetail
             settings.materialPrint = materialPrint
+            settings.processID = processID
+            settings.printMediumID = printMediumID
+            settings.filmFormat = filmFormat ?? .mm35
+            settings.spatialOptics = optics == "on"
+            settings.captureIlluminantID = captureIlluminantID
             return settings
         }
     }
@@ -452,7 +480,8 @@ public struct Recipe: Sendable, Equatable, Codable {
         raw = Raw(fileName: frame.url.lastPathComponent, byteCount: byteCount, captureDate: frame.info.captureDate,
                   sha256: sameSize ? previous?.raw.sha256 : nil)
         self.stock = StockReference(id: stock.id, displayName: stock.displayName, status: stock.status,
-                                    boxSpeed: stock.boxSpeed, digest: stockDigest)
+                                    boxSpeed: stock.boxSpeed, digest: stockDigest,
+                                    emulationRevision: stock.manifestSchema >= 3 ? stock.emulationRevision : nil)
         self.roll = roll
         self.frame = own
         self.rollStock = own.stock == nil ? nil : rollStock
@@ -564,14 +593,18 @@ public struct Recipe: Sendable, Equatable, Codable {
     public func lastDevelopMatches(file: URL, output: OutputSettings,
                                    decoderVersion: String = AppleRawDecoder.pinnedDecoderVersion,
                                    autoRevision: String? = nil, lens: ResolvedLensCorrection? = nil,
-                                   merge: MergeReceipt? = nil) -> Bool {
+                                   merge: MergeReceipt? = nil, stock: Stock? = nil) -> Bool {
         guard let last = develops.last, last.merge == merge else { return false }
+        let expectedVersion = stock.map { RenderGraph.version(for: render.settings, stock: $0, lens: lens) }
+            ?? RenderGraph.version(for: render.settings, lens: lens)
+        let legacyNoLensVersion = stock.map { RenderGraph.version(for: render.settings, stock: $0) }
+            ?? RenderGraph.version(for: render.settings)
         return last.file.canonicalPath == file.canonicalPath && last.output.makesTheSameFile(as: output) && last.render == render
-            && last.stockDigest == stock.digest && last.decode?.version == DecodePins.currentVersion
+            && last.stockDigest == self.stock.digest && last.decode?.version == DecodePins.currentVersion
             && (last.decode?.decoderVersion == decoderVersion || last.fallbackFrom == decoderVersion)
-            && (last.renderVersion == RenderGraph.version(for: render.settings, lens: lens)
+            && (last.renderVersion == expectedVersion
                 || (!RenderGraph.namesLens(last.renderVersion)
-                    && last.renderVersion == RenderGraph.version(for: render.settings)
+                    && last.renderVersion == legacyNoLensVersion
                     && last.decode?.lensCorrection == true))
             && (last.outputSource.map { recorded in SourceStamp.of(file).map(recorded.isSameVersion(atSamePathAs:)) == true } ?? true)
             && (last.autoRevision.map { $0 == autoRevision } ?? true)
@@ -675,7 +708,10 @@ public struct Recipe: Sendable, Equatable, Codable {
                 : "monochrome controls require recipe version 15"
             let version21Reason = hasNonNeutralBalance ? "Balance requires recipe version 21"
                 : "indoor balance requires recipe version 21"
-            throw ReadFailure.invalid(requiredVersion == 23 ? "Crop and Transform requires recipe version 23"
+            throw ReadFailure.invalid(requiredVersion == 26 ? "a capture light requires recipe version 26"
+                                      : requiredVersion == 25 ? "emulsion optics require recipe version 25"
+                                      : requiredVersion == 24 ? "a schema 3 film look requires recipe version 24"
+                                      : requiredVersion == 23 ? "Crop and Transform requires recipe version 23"
                                       : requiredVersion == 22 ? "a merged frame requires recipe version 22"
                                       : requiredVersion == 21 ? version21Reason
                                       : requiredVersion == 20 ? "material print requires recipe version 20"
@@ -718,6 +754,10 @@ public struct Recipe: Sendable, Equatable, Codable {
                 && (render.materialPrint == nil || render.commonPrintDetail != nil)
         }
         guard valid(render), develops.allSatisfy({ valid($0.render) }) else { throw ReadFailure.invalid("non-finite render values") }
+        guard versionedRenders.allSatisfy({ render in
+            [render.processID, render.printMediumID, render.captureIlluminantID].allSatisfy { $0.map(Self.isChoiceID) ?? true }
+                && (render.optics.map { $0 == "on" } ?? true)
+        }) else { throw ReadFailure.invalid("invalid film look choice") }
         // Only a receipt may hold a digest: what the frame renders now keeps its masks in full.
         let current = [manual?.adjustments.masks, heldManual?.adjustments.masks, render.manual?.adjustments.masks].compactMap { $0 }
         guard !current.contains(where: \.isDigestOnly) else { throw ReadFailure.invalid("an edit's masks are missing") }
@@ -774,7 +814,31 @@ public struct Recipe: Sendable, Equatable, Codable {
             || (heldManual?.baseline.aim.indoorBalance ?? 0) != 0
     }
 
-    public var requiredVersion: Int {
+    /// What a schema 3 film look adds, above every earlier feature: a schema 3 stock or any process, print medium or
+    /// film format choice v24, emulsion optics or glare v25, a capture light v26. Each counts wherever a render is kept:
+    /// the frame's, a manual or held baseline's, and every develop receipt's; 0 where none is.
+    private var filmLookVersion: Int {
+        let renders = versionedRenders
+        if roll.captureIlluminantID != nil || renders.contains(where: { $0.captureIlluminantID != nil }) { return 26 }
+        if roll.spatialOptics || renders.contains(where: { $0.optics != nil }) { return 25 }
+        if stock.emulationRevision != nil
+            || roll.processID != nil || roll.printMediumID != nil || roll.filmFormat != .mm35
+            || renders.contains(where: {
+                $0.processID != nil || $0.printMediumID != nil || ($0.filmFormat ?? .mm35) != .mm35
+            }) { return 24 }
+        return 0
+    }
+
+    /// A process, print medium or capture light id as a manifest gives it.
+    private static func isChoiceID(_ id: String) -> Bool {
+        !id.isEmpty && id.utf8.count <= 64
+            && id.unicodeScalars.allSatisfy { $0.isASCII && (CharacterSet.alphanumerics.contains($0) || "-_.".unicodeScalars.contains($0)) }
+    }
+
+    public var requiredVersion: Int { max(filmLookVersion, featureVersion) }
+
+    /// The version every feature before schema 3 requires.
+    private var featureVersion: Int {
         if hasGeometry { return 23 }
         if isMergedFrame { return 22 }
         let renders = versionedRenders
@@ -836,11 +900,22 @@ public struct Recipe: Sendable, Equatable, Codable {
 }
 
 extension Stock {
+    /// What a recipe records to tell whether the stock it names is still the stock it was developed through: a schema 1
+    /// or 2 stock's `legacyDigest`, unchanged so every recipe written before schema 3 still matches, and a schema 3
+    /// stock's canonical resolved look at its own process and print, on 35 mm, at its native capture light.
+    public var digest: String {
+        manifestSchema >= 3 ? lookDigest(filmFormat: .mm35, captureIlluminantID: nil) : legacyDigest
+    }
+
     /// SHA-256 of the baked tables and the numbers that join them, so a recipe can tell
     /// whether the stock it names is still the stock it was developed through. The grain table
     /// and the halation values count too, each behind its own marker, since a re-bake can change
     /// them alone; a stock without them hashes as it did before they existed.
-    public var digest: String {
+    ///
+    /// Frozen for schema 1 and 2 stocks: it omits metadata such as `captureIlluminantKelvin`, so two such stocks can share
+    /// it; a recipe that names one is resolved by `(id, digest)` against the bundled stock or its archived revision
+    /// (`StockArchive`), whose manifest keeps what the digest leaves out.
+    public var legacyDigest: String {
         var hash = SHA256()
         hash.update(data: negative.binaryData())
         hash.update(data: print.binaryData())
@@ -878,6 +953,173 @@ extension Stock {
         }
         return hash.finalize().map { String(format: "%02x", $0) }.joined()
     }
+
+    /// The canonical resolved-look digest: SHA-256 of every render-affecting field of the stock resolved to `processID`
+    /// and `printMediumID`, printed from `filmFormat` under `captureIlluminantID` (`nil` is the stock's native capture
+    /// light). It covers the manifest schema, emulation revision and `captureIlluminantKelvin`, the negative's coordinate
+    /// space, encoding and exposure transform, each LUT by the SHA-256 of its `.lut3d` bytes (its asset digest, the v2
+    /// domain trailer included) and its domain, the print medium, grain, halation with its threshold and ring, optics,
+    /// structural grain, the capture transforms in use, and the selection itself. Display metadata and the id are not
+    /// render-affecting and do not count, so a stock imported under another id keeps its digest. Unknown variants throw.
+    public func resolvedLookDigest(processID: String? = nil, printMediumID: String? = nil, filmFormat: FilmFormat = .mm35,
+                                   captureIlluminantID: String? = nil) throws -> String {
+        if let captureIlluminantID, captureResponse?.illuminants[captureIlluminantID] == nil {
+            throw StockError.unknownVariant(kind: "capture illuminant", id: captureIlluminantID)
+        }
+        return try resolved(processID: processID, printMediumID: printMediumID)
+            .lookDigest(filmFormat: filmFormat, captureIlluminantID: captureIlluminantID)
+    }
+
+    /// The digest of the look `settings` resolve this stock to: `digest` for a schema 1 or 2 stock at its own process,
+    /// print, 35 mm and native light, as every recipe before schema 3 records it, and `resolvedLookDigest` otherwise.
+    public func lookDigest(for settings: DevelopSettings) throws -> String {
+        if manifestSchema < 3, settings.processID == nil, settings.printMediumID == nil, settings.filmFormat == .mm35,
+           settings.captureIlluminantID == nil {
+            return digest
+        }
+        return try resolvedLookDigest(processID: settings.processID, printMediumID: settings.printMediumID,
+                                      filmFormat: settings.filmFormat, captureIlluminantID: settings.captureIlluminantID)
+    }
+
+    /// The canonical look of the stock as it is, at `filmFormat` and `captureIlluminantID`; see `resolvedLookDigest`.
+    func lookDigest(filmFormat: FilmFormat, captureIlluminantID: String?) -> String {
+        var look = LookHasher()
+        look.field("argent-resolved-look-v1")
+        look.field("schema", ints: [manifestSchema])
+        look.field("emulationRevision", optional: emulationRevision)
+        look.field("coordinateSpace", negativeCoordinateSpace.rawValue)
+        look.field("boxSpeed", floats: [boxSpeed])
+        look.field("densityRange", floats: [densityRange])
+        look.field("exposurePerUnit", floats: [exposurePerUnit.x, exposurePerUnit.y, exposurePerUnit.z])
+        let encoding = negative.encoding
+        look.field("negativeEncoding", floats: [encoding.stopsBelowMidGray, encoding.stopsAboveMidGray, encoding.midGray])
+        look.lut("negative", negative)
+        look.lut("print", print)
+        look.field("printMedium", printMedium.rawValue)
+        look.field("captureIlluminantKelvin", floats: captureIlluminantKelvin.map { [$0] })
+        look.field("exposureTransform", floats: exposureTransform.map {
+            $0.rows.flatMap { $0 } + [$0.softFloorEpsilon, $0.nativeReferenceGray.x, $0.nativeReferenceGray.y,
+                                      $0.nativeReferenceGray.z]
+        })
+        look.field("grain", floats: grain.map { zip($0.amounts, $0.sigma48).flatMap { $0 + $1 } })
+        if let halation {
+            look.field("halation", floats: [halation.strength, halation.greenShare, halation.radiusMicrometres,
+                                            halation.thresholdStops])
+            look.field("halationGreenShareMode", halation.greenShareMode.rawValue)
+            look.field("halationRing", floats: halation.ringWeights)
+            look.field("halationBase", floats: halation.baseThicknessMicrometres.map { [$0] })
+        } else {
+            look.field("halation", floats: nil)
+        }
+        look.field("optics", floats: optics.map { optics in
+            let t = optics.turbidity, a = optics.adjacency
+            return [t.sigmaUm.x, t.sigmaUm.y, t.sigmaUm.z, t.wideWeight.x, t.wideWeight.y, t.wideWeight.z, t.wideRatio,
+                    a.gain.x, a.gain.y, a.gain.z, a.radiusUm.x, a.radiusUm.y, a.radiusUm.z, a.narrowRatio]
+        })
+        if let structuralGrain {
+            look.field("structuralGrain", ints: [structuralGrain.modelVersion])
+            look.field("structuralGrainToe", structuralGrain.positiveToeLaw)
+            look.field("structuralGrainBands", floats: structuralGrain.bandCloudDiametersUm)
+            look.field("structuralGrainFine", floats: structuralGrain.fineVarianceShare48)
+            look.field("structuralGrainKnots", floats: structuralGrain.densityKnotsNet)
+            let fog = structuralGrain.fogSigma48
+            look.field("structuralGrainFog", floats: [fog.x, fog.y, fog.z])
+        } else {
+            look.field("structuralGrain", floats: nil)
+        }
+        if let captureResponse {
+            // The native transform and the one in use: the others render nothing for this look.
+            look.field("captureNative", captureResponse.nativeIlluminant)
+            for key in [captureResponse.nativeIlluminant, captureIlluminantID ?? captureResponse.nativeIlluminant] {
+                let transform = captureResponse.illuminants[key]
+                look.field("captureTransform", optional: transform == nil ? nil : key)
+                look.field("captureMatrix", floats: transform.map { entry in
+                    (0..<3).flatMap { row -> [Float] in
+                        let r = entry.matrix.transpose[row]
+                        return [r.x, r.y, r.z]
+                    } + [entry.targetGain.x, entry.targetGain.y, entry.targetGain.z,
+                         entry.cameraGray.x, entry.cameraGray.y, entry.cameraGray.z]
+                })
+            }
+        } else {
+            look.field("captureNative", optional: nil)
+        }
+        if let monochrome {
+            look.field("silver", monochrome.rawValue)
+            look.field("silverWeights", floats: MonochromeFilter.allCases.flatMap { filter -> [Float] in
+                let w = monochrome.weights(for: filter)
+                return [w.x, w.y, w.z]
+            })
+        } else {
+            look.field("silver", optional: nil)
+        }
+        look.field("monochromeGrain", ints: [monochromeGrain ? 1 : 0])
+        if let scenePresence {
+            look.field("scenePresence", "\(scenePresence.version)")
+            look.field("scenePresenceValues", floats: [scenePresence.texture, scenePresence.clarity, scenePresence.dehaze,
+                                                       scenePresenceReference ?? 0])
+        } else {
+            look.field("scenePresence", optional: nil)
+        }
+        look.field("process", optional: resolvedProcessID)
+        look.field("printVariant", optional: resolvedPrintMediumID)
+        look.field("enlargerGlare", floats: resolvedPrintMediumID.flatMap { printVariant($0)?.enlargerGlare }.map { [$0] })
+        look.field("filmFormat", filmFormat.rawValue)
+        look.field("captureIlluminant", optional: captureIlluminantID)
+        return look.hex
+    }
+}
+
+/// Unambiguous fields for `Stock.lookDigest`: each a length-prefixed name, a presence byte, and its value's
+/// length-prefixed little-endian bytes, so no two different looks feed SHA-256 the same bytes.
+private struct LookHasher {
+    private var hash = SHA256()
+
+    private mutating func bytes(_ data: Data) {
+        var count = UInt64(data.count).littleEndian
+        withUnsafeBytes(of: &count) { hash.update(bufferPointer: $0) }
+        hash.update(data: data)
+    }
+
+    private mutating func name(_ name: String, present: Bool) {
+        bytes(Data(name.utf8))
+        hash.update(data: Data([present ? 1 : 0]))
+    }
+
+    mutating func field(_ label: String) { name(label, present: true) }
+
+    mutating func field(_ label: String, _ text: String) { field(label, optional: text) }
+
+    mutating func field(_ label: String, optional text: String?) {
+        name(label, present: text != nil)
+        if let text { bytes(Data(text.utf8)) }
+    }
+
+    mutating func field(_ label: String, ints: [Int]) {
+        name(label, present: true)
+        var data = Data()
+        for value in ints { withUnsafeBytes(of: Int64(value).littleEndian) { data.append(contentsOf: $0) } }
+        bytes(data)
+    }
+
+    mutating func field(_ label: String, floats: [Float]?) {
+        name(label, present: floats != nil)
+        guard let floats else { return }
+        var data = Data(capacity: floats.count * 4)
+        for value in floats { withUnsafeBytes(of: value.bitPattern.littleEndian) { data.append(contentsOf: $0) } }
+        bytes(data)
+    }
+
+    /// A LUT by its asset digest, the SHA-256 of its `.lut3d` bytes, with its size and v2 domain.
+    mutating func lut(_ label: String, _ lut: LUT3D) {
+        name(label, present: true)
+        bytes(Data(SHA256.hash(data: lut.binaryData())))
+        field("\(label)Size", ints: [lut.size])
+        field("\(label)Domain", floats: [lut.domainMin.x, lut.domainMin.y, lut.domainMin.z,
+                                         lut.domainMax.x, lut.domainMax.y, lut.domainMax.z])
+    }
+
+    var hex: String { hash.finalize().map { String(format: "%02x", $0) }.joined() }
 }
 
 /// Where recipes live: beside the raw, or, where the raw's folder cannot be written (a

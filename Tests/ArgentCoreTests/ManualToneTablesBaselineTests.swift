@@ -70,6 +70,22 @@ import Testing
         "46b68f5377170d20": "560b39ae15b342990e5cbcd80b54ed106111358c4b4446a36b0b1fe79299c047", // kodak-ultramax-400
         "d0334068916dcff7": "98ad2732ce6f49f4a5c874a0a413a64b9a67ab2df005d5ffbf38b11686e32a0a", // kodak-vision3-500t
         "712fa666980b0174": "1e250e6d55bb53e201de3e30968738fdb645558928984285184a5e117b05bc5c", // kodak-vision3-500t-cinema
+        // Schema 3 bake (2026-12-06, layer-log [-12, +11] EV, monotone DIR, neutral-axis shrink)
+        "2c340db21f23e904": "1e28eee9c5a4ebb0d0b5d087e3dc89ec6d034e6f1a7d26e65c19b8ce2df79265", // argent-neutral
+        "801ecc281950f6df": "e8e6af019e1d4e8ac45e596110610f877f80c267a1db80883b356626e5214e28", // cinestill-800t
+        "2595cd8ea60b0a39": "958eccc5c503898f62c4f06749da3ee116cbdd531c32b436342c9e9b7dee2eb3", // fujifilm-c200
+        "f1d02bd3453a921e": "a0201c436a179a191110250b3461829fd0bc6f8122d52344c975931c019165fd", // fujifilm-pro-400h
+        "378b0e8029f41d95": "6fc899e29d2bfedc3469e2365e5f5eaefb005a4365bf5448860b5f767650efe1", // fujifilm-superia-400
+        "8227c51f3a357f7d": "f9087ee5ddfb1604bb39c0e84df62d2da8dd7c0c1350d1613f4f4ec007cdcf52", // kodak-colorplus-200
+        "38973cabc8e7c560": "a86f71395fbbbb787bcbbb282fca84c106f460629e1bdd4c7c1591b8862aa253", // kodak-ektar-100
+        "fe08648361866010": "6f4ced5fa18557f0ad5e8bc308d07718f5491771bd5d2f61c997e4ebc78e4db1", // kodak-gold-200
+        "55ad79449742937e": "3479c6edfd07c3a9e05306ba5c7f580cb9dc9aac2ab4a4351686e23f8a3df492", // kodak-portra-160
+        "74aa48ad6c948350": "3479c6edfd07c3a9e05306ba5c7f580cb9dc9aac2ab4a4351686e23f8a3df492", // kodak-portra-160-natural
+        "b8c7e2138f142b5f": "c3797b0c266ca258464ed985eaf258c1f85fe6d4eafb38e5af4a25bf7b0b876c", // kodak-portra-400
+        "400e31b86b837eba": "340441418a0f5364804c25cfe7083946548e32c66ceaa2dfb70c9e838a339208", // kodak-portra-800
+        "393215fc847deb50": "349b1255c855bbb78df7443289c96c9a056125c636cbf8ca4aa90b8956cdfbf3", // kodak-ultramax-400
+        "d98d2bd54711ead4": "b96bbaa1028f777fdc9274dfe8ac53f1720a34b01ec17915e6388eba44d403a6", // kodak-vision3-500t
+        "633300ec4211c37f": "8c3d492a176ed62189627d30c04253d53f3c787aa87af511fe06794687a1ea18", // kodak-vision3-500t-cinema
     ]
 
     /// The toy stock and every baked stock in `build/stocks` hold their recorded digests. A fresh checkout with no

@@ -22,19 +22,20 @@ green, blue; verified), and Kodak's US6696232B2 says films for optical printing 
 Each receiving layer's coupling is split between the two layers that inhibit it as Kodak's
 patents describe it (US6620580B2, US5314792A; inference): green takes half from red and half
 from blue; red three quarters from green and a quarter from blue; blue three quarters from green
-and a quarter from red. One scale per receiving layer is then found by bisection so the model's
-gamma ratio (`negative.gamma_ratios`) meets the anchor, the three in turn until they hold
-together. The matrices printed are what `profile_from_extraction.py` writes into the profiles.
+and a quarter from red. A damped three-variable Newton fit solves all receiving strengths together with a strict
+unit upper bound on each row sum. The --write option stores the fitted matrices and their anchors.
 
     cd bake && PYTHONPATH=. ../.venv/bin/python tools/fit_couplers.py
 """
 
+import argparse
 import dataclasses
+from profile_fields import write_field
 from pathlib import Path
 
 import numpy as np
 
-from argent_bake.negative import gamma_ratios, mid_gray_log_exposure
+from argent_bake.negative import gamma_ratios
 from argent_bake.profile import load_profile
 
 ANCHORS = {
@@ -54,41 +55,62 @@ CLASS = {
 SPLIT = np.array([[0.0, 0.75, 0.25], [0.5, 0.0, 0.5], [0.25, 0.75, 0.0]])
 
 
-def amount_gamma(profile) -> np.ndarray:
-    """Each dye amount's gradient per log H over a stop either side of mid-gray."""
-    mid = mid_gray_log_exposure(profile.box_speed)
-    return np.array([(np.interp(mid + 0.3, profile.log_exposure, profile.amount_curves[:, k])
-                      - np.interp(mid - 0.3, profile.log_exposure, profile.amount_curves[:, k])) / 0.6 for k in range(3)])
+ANCHORS.update({"NPH 400": (1.50, 1.27, .97), "X-TRA 800": (1.17, 1.45, 1.10),
+                "motion prior": (1.15, 1.20, 1.05)})
+CLASS.update({"pro400h": "NPH 400", "c200": "X-TRA 800", "superia400": "X-TRA 800",
+              "vision3500t": "motion prior", "cinestill800t": "motion prior"})
 
 
-def fit(profile, target, rounds: int = 8) -> np.ndarray:
-    """The coupler matrix whose gamma ratios meet `target`, with SPLIT's shares per receiving layer."""
-    per_unit = SPLIT / amount_gamma(profile)[None, :]
-    couplers = np.zeros((3, 3))
-    for j in [0, 1, 2] * rounds:
-        low, high = 0.0, 4.0
-        for _ in range(50):
-            scale = (low + high) / 2
-            couplers[j] = scale * per_unit[j]
-            if gamma_ratios(dataclasses.replace(profile, couplers=couplers))[j] < target[j]:
-                low = scale
-            else:
-                high = scale
-        couplers[j] = (low + high) / 2 * per_unit[j]
-    return couplers
+def fit(profile, target):
+    split = SPLIT.copy()
+    if profile.inhibitor_layer is not None:
+        split = np.column_stack((split, np.zeros(3)))
+        split[0] = [0, .6, .2, .2]
+
+    def assay(rho):
+        p = dataclasses.replace(profile, couplers=split * rho[:, None])
+        # All trial weights share the same measured monotone curves.
+        p.__dict__["chemistry_curves"] = profile.chemistry_curves
+        return gamma_ratios(p) - target
+
+    rho = np.full(3, .30)
+    for _ in range(50):
+        residual = assay(rho)
+        if np.max(abs(residual)) < 1e-8:
+            break
+        jacobian = np.column_stack([(assay(rho + d * 1e-5) - residual)/1e-5 for d in np.eye(3)])
+        step = np.linalg.solve(jacobian, residual)
+        for power in range(16):
+            trial = np.clip(rho - step / 2**power, 0., .999)
+            if np.linalg.norm(assay(trial)) < np.linalg.norm(residual):
+                break
+        rho = trial
+    if np.max(abs(assay(rho))) > .003:
+        raise ValueError(f"{profile.id}: cannot reproduce anchor {target}, residual {assay(rho)}")
+    return split * rho[:, None]
 
 
-def main() -> None:
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--write", action="store_true")
+    args = parser.parse_args()
     root = Path(__file__).resolve().parents[1] / "stocks"
+    fitted = {}
     for name, anchor in CLASS.items():
-        profile = load_profile(root / f"{name}.json")
-        target = ANCHORS[anchor]
-        before = gamma_ratios(dataclasses.replace(profile, couplers=np.zeros((3, 3))))
-        couplers = np.round(fit(profile, target), 3)
-        after = gamma_ratios(dataclasses.replace(profile, couplers=couplers))
-        print(f"{name:12s} anchor {anchor} {target}: gamma ratios with no couplers "
-              + ", ".join(f"{v:.3f}" for v in before) + "; fitted, rounded " + ", ".join(f"{v:.3f}" for v in after))
-        print("             interLayer " + str([[float(v) for v in row] for row in couplers]))
+        p = load_profile(root / f"{name}.json")
+        target = np.asarray(ANCHORS[anchor])
+        weights = fit(p, target)
+        fitted[name] = weights
+        source = ("Conservative unmeasured motion-film prior" if anchor == "motion prior"
+                  else f"EP1693702A1 Table 3 class prior: {anchor}")
+        print(name, "target", target, "rho", weights.sum(axis=1))
+        if args.write:
+            write_field(root / f"{name}.json", "couplers", dict(interLayer=weights.tolist(),
+                        basis=f"{source}. Joint slope-modulated DIR fit.", gammaRatios=target.tolist()))
+    for name, parent, scale in [("portra160natural", "portra160", .6), ("colorplus200", "gold200", .8)]:
+        if args.write:
+            write_field(root / f"{name}.json", "couplers", dict(interLayer=(scale*fitted[parent]).tolist(),
+                        basis=f"{scale} times {parent} inhibition, class approximation."))
 
 
 if __name__ == "__main__":

@@ -1,5 +1,6 @@
 import ArgentCore
 import Foundation
+import simd
 
 /// Print levels for a roll that keep a subject photographed again in the same light at one
 /// brightness, while each frame's own placement stays the starting point
@@ -7,11 +8,9 @@ import Foundation
 /// docs/auto-exposure-consistency-plan.md). Frames that nearby captures show to share a subject
 /// and light are linked by matched regions (`Link`), and their levels are moved, within bounds,
 /// until those regions agree. A frame with no link keeps `AutoPrint.levelStops` exactly. Colour is
-/// left to roll smoothing's clusters (`RollSmoothing.aims`). Scene Color keeps that cast and
-/// can add bounded print filtration to frames with corroborated matches.
-///
-/// A pure function of its input: the same frames, measurements, stock and controls give the same
-/// aims, whatever order the measurements arrived in.
+/// transferred by the sequence-consistent method only on verified uniform-light overlaps.
+/// Its dense evidence uses the measured RAW cells. Sparse rescue additionally reads
+/// the frame’s upright preview for geometry and verifies light on the RAW cells.
 public enum SequenceAims {
     /// One roll as the methods see it.
     public struct Input: Sendable {
@@ -23,12 +22,16 @@ public enum SequenceAims {
         /// The roll's controls, and each frame's own where it has any.
         public var controls: RollControls
         public var frameControls: [URL: FrameControls]
+        /// Effective stock views, including any selected process and print medium.
+        /// A missing entry inherits the effective roll stock.
         public var frameStocks: [URL: Stock]
+        /// Confirmed drive/merge membership. An exposure-changing burst alone is ambiguous.
+        public var confirmedBracketMembers: Set<URL>
         public var sceneColorLocks: Set<URL>
 
         public init(frames: [Frame], analyses: [URL: ExposureAnalysis], descriptors: [URL: SequenceDescriptor],
                     stock: Stock, controls: RollControls, frameControls: [URL: FrameControls] = [:],
-                    frameStocks: [URL: Stock] = [:], sceneColorLocks: Set<URL> = []) {
+                    frameStocks: [URL: Stock] = [:], sceneColorLocks: Set<URL> = [], confirmedBracketMembers: Set<URL> = []) {
             self.frames = frames
             self.analyses = analyses
             self.descriptors = descriptors
@@ -36,6 +39,7 @@ public enum SequenceAims {
             self.controls = controls
             self.frameControls = frameControls
             self.frameStocks = frameStocks
+            self.confirmedBracketMembers = confirmedBracketMembers
             self.sceneColorLocks = sceneColorLocks
         }
 
@@ -62,6 +66,10 @@ public enum SequenceAims {
         /// stock, against each frame's own placement, within bounds (`renderedLevels`). With
         /// `Parameters.faceReliability` it is the ablation R, which does not ship.
         case render
+        /// Correct only independently verified same-light pairs, in EV100 + print level coordinates.
+        case sequenceConsistent
+
+        var readsFrameStocks: Bool { usesDetailPrior || self == .sequenceConsistent || self == .render }
 
         package var matchesScenes: Bool { self == .sceneColor || usesCommonPrint }
 
@@ -93,6 +101,9 @@ public enum SequenceAims {
         public var weights: [Float]
         /// Spatial regions of the verified scene-color samples, in the same order.
         var regions: [Int] = []
+        /// Local log luminance relative to 18% gray, paired with the scene samples.
+        var earlierBaseStops: [Float] = []
+        var laterBaseStops: [Float] = []
 
         public init(earlier: Int, later: Int, shift: Float, lightChange: Float?, confidence: Float, overlap: Float,
                     correlation: Float, earlierSamples: [SIMD3<Float>], laterSamples: [SIMD3<Float>], weights: [Float]) {
@@ -221,8 +232,15 @@ public enum SequenceAims {
 
     /// The roll's aims by `method`, the candidates on the links `SequenceEvidence` finds.
     public static func resolve(_ input: Input, method: Method, parameters: Parameters = Parameters()) -> Result {
-        resolve(input, links: method == .control || method.usesDetailPrior ? [] : SequenceEvidence.links(input, parameters: parameters),
-                method: method, parameters: parameters)
+        let links: [Link]
+        if method == .sequenceConsistent {
+            links = SequenceEvidence.consistentLinks(input, parameters: parameters)
+        } else if method == .control || method.usesDetailPrior {
+            links = []
+        } else {
+            links = SequenceEvidence.links(input, parameters: parameters)
+        }
+        return resolve(input, links: links, method: method, parameters: parameters)
     }
 
     /// The roll's aims by `method` on `links`, in any order (SequenceSolver.swift has the rules).
@@ -230,6 +248,7 @@ public enum SequenceAims {
     /// frame from its own level (`ownLevel`), moves only frames that a usable link joins
     /// (`usableLinks`; for B, also with a point to print) and gives every frame roll smoothing's cast.
     static func resolve(_ input: Input, links: [Link], method: Method, parameters: Parameters) -> Result {
+        if method == .sequenceConsistent { return consistent(input, links: links, parameters: parameters) }
         var smoothed = RollSmoothing.aims(input.frames, analyses: input.analyses)
         if method.usesDetailPrior {
             for frame in input.frames {
@@ -256,11 +275,185 @@ public enum SequenceAims {
         var result = Result(aims: [:], initial: input.analyses.mapValues { ownLevel($0, parameters: parameters) }, links: counted)
         for (index, frame) in input.frames.enumerated() {
             guard let level = levels[index], let cast = smoothed[frame.url]?.cast else { continue }
-            let tone = input.analyses[frame.url].map(FittedTone.strengths) ?? (burn: 0, dodge: 0)
+            let tone = method == .render ? (burn: smoothed[frame.url]!.burn, dodge: smoothed[frame.url]!.dodge)
+                : input.analyses[frame.url].map(FittedTone.strengths) ?? (burn: 0, dodge: 0)
             result.aims[frame.url] = PrintAim(level: level, cast: cast, burn: tone.burn, dodge: tone.dodge,
                                               indoorBalance: smoothed[frame.url]?.indoorBalance ?? 0)
             result.residual[frame.url] = residual[index]
         }
         return result
+    }
+}
+
+extension SequenceAims {
+    static func faceContribution(_ analysis: ExposureAnalysis) -> Float {
+        let m = analysis.meanStops
+        guard m.isFinite else { return 0 }
+        func smooth(_ a: Float, _ b: Float, _ x: Float) -> Float {
+            let t = min(max((x - a) / (b - a), 0), 1)
+            return t * t * (3 - 2 * t)
+        }
+        var complement: Float = 1, weight: Float = 0, offset: Float = 0
+        for face in analysis.faces {
+            guard face.area > 0, face.area.isFinite, face.levelStops.isFinite,
+                  let c = face.confidence, c.isFinite, let clipped = face.clipped, clipped.isFinite,
+                  let skin = face.skinArea, skin.isFinite, face.box.count == 4,
+                  face.box.allSatisfy(\.isFinite) else { continue }
+            let z = smooth(0.002, 0.0075, face.area)
+            guard z > 0 else { continue }
+            let x = face.box[0] + face.box[2] / 2 - 0.5, y = face.box[1] + face.box[3] / 2 - 0.5
+            let d = (2 * (x * x + y * y)).squareRoot() // center to corner, normalized to one
+            let u = skin / face.area * (1 - clipped)
+            let w = z * smooth(0.55, 0.88, c) * (1 - 0.35 * smooth(0.45, 0.90, d))
+                * smooth(0.50, 0.75, u) * (1 - (1 - z) * smooth(0.9, 1.8, m - face.levelStops))
+            weight += w
+            offset += w * (face.levelStops - m)
+            complement *= 1 - w
+        }
+        guard weight > 0 else { return 0 }
+        return (1 - complement) * (-0.089 + 0.362 * min(max(offset / weight, -2), 2) + 0.148 * m)
+    }
+
+    static func linkedPrior(_ a: ExposureAnalysis) -> Float {
+        let f = FittedPlacement.Features(a), c = FittedPlacement.coefficients
+        let p = c[0] + c[1] * f.level + c[2] * f.reach + faceContribution(a)
+        return p.isFinite ? min(AutoPrint.darkenLimit, max(-AutoPrint.bound, p)) : AutoPrint.levelStops(a)
+    }
+
+    /// One vote per independent neutral tile. A spatially divided illuminant or an
+    /// anchor that would move a measured skin cast appreciably cannot transfer filtration.
+    static func sharedColor(_ input: Input, links: [Link], own: [URL: PrintAim]) -> [URL: PrintAim] {
+        typealias Vote = (cast: SIMD2<Float>, indoor: Float, weight: Float)
+        var accepted: [(edge: Link, vote: Vote)] = []
+        var incident: [Int: [SIMD2<Float>]] = [:]
+        for link in links {
+            let a = input.frames[link.earlier].url, b = input.frames[link.later].url
+            guard let pa = own[a], let pb = own[b], let aa = input.analyses[a], let ab = input.analyses[b],
+                  link.regions.count == link.weights.count else { continue }
+            func axes(_ rgb: SIMD3<Float>) -> SIMD2<Float>? {
+                guard rgb.min() > 0, rgb.max().isFinite else { return nil }
+                return SIMD2(log2(rgb.x) - log2(rgb.z), log2(rgb.y) - (log2(rgb.x) + log2(rgb.z)) / 2)
+            }
+            let ca = AutoBalance.axes(pa.cast), cb = AutoBalance.axes(pb.cast)
+            let center = (SIMD2(ca.redBlue, ca.greenMagenta) + SIMD2(cb.redBlue, cb.greenMagenta)) / 2
+            var tiles: [Int: [SIMD2<Float>]] = [:]
+            for k in link.weights.indices where link.weights[k] > 0 && link.weights[k].isFinite
+                && k < link.earlierSamples.count && k < link.laterSamples.count {
+                guard let x = axes(link.earlierSamples[k]), let y = axes(link.laterSamples[k]) else { continue }
+                let surface = (x + y) / 2, distance = surface - center
+                if abs(distance.x) <= 0.45, abs(distance.y) <= 0.30 {
+                    tiles[link.regions[k], default: []].append(surface)
+                }
+            }
+            let quadrants = Set(tiles.keys.map { ($0 / 8) * 2 + ($0 % 4) / 2 })
+            guard tiles.count >= 4, quadrants.count >= 3 else { continue }
+            let anchors = tiles.values.map { SIMD2(SequenceEvidence.median($0.map(\.x)), SequenceEvidence.median($0.map(\.y))) }
+            let cast = SIMD2(SequenceEvidence.median(anchors.map(\.x)), SequenceEvidence.median(anchors.map(\.y)))
+            guard anchors.allSatisfy({ abs($0.x - cast.x) <= 0.12 && abs($0.y - cast.y) <= 0.10 }) else { continue }
+            func holdsSkin(_ analysis: ExposureAnalysis, _ previous: (redBlue: Float, greenMagenta: Float)) -> Bool {
+                !analysis.faces.contains { $0.skin != nil && ($0.skinArea ?? 0) > 0 }
+                    || (abs(cast.x - previous.redBlue) <= 0.12 && abs(cast.y - previous.greenMagenta) <= 0.10)
+            }
+            guard holdsSkin(aa, ca), holdsSkin(ab, cb) else { continue }
+            let neutral = AutoBalance.cast(redBlue: cast.x, greenMagenta: cast.y)
+            func indoor(_ analysis: ExposureAnalysis, _ frame: Frame) -> Float {
+                var anchored = analysis
+                anchored.grayEstimate = [neutral.x, neutral.y, neutral.z]
+                return AutoBalance.indoorWeight(anchored, sceneEV100: frame.info.sceneEV100.map(Float.init))
+            }
+            let sharedIndoor = (indoor(aa, input.frames[link.earlier]) + indoor(ab, input.frames[link.later])) / 2
+            let vote = (cast, sharedIndoor, Float(tiles.count) * link.confidence)
+            accepted.append((link,vote))
+            incident[link.earlier, default: []].append(cast)
+            incident[link.later, default: []].append(cast)
+        }
+        // Two different illuminants anchored on the same frame make that frame a
+        // color boundary even when each overlap, considered alone, was uniform.
+        let divided = Set(incident.compactMap { i, casts -> Int? in
+            let rb = casts.map(\.x), gm = casts.map(\.y)
+            return rb.max()! - rb.min()! > 0.12 || gm.max()! - gm.min()! > 0.10 ? i : nil
+        })
+        let uniform = accepted.filter { !divided.contains($0.edge.earlier) && !divided.contains($0.edge.later) }
+        var aims = own
+        var samplesByFrame: [Int: [Vote]] = [:]
+        for (edge,vote) in uniform { samplesByFrame[edge.earlier, default: []].append(vote) }
+        for group in groups(uniform.map(\.edge), count: input.frames.count) {
+            let samples = group.flatMap { samplesByFrame[$0] ?? [] }, weights = samples.map(\.weight)
+            let rb = SequenceEvidence.weightedMedian(samples.map { $0.cast.x }, weights)
+            let gm = SequenceEvidence.weightedMedian(samples.map { $0.cast.y }, weights)
+            guard samples.allSatisfy({ abs($0.cast.x-rb) <= 0.12 && abs($0.cast.y-gm) <= 0.10 }) else { continue }
+            let cast = AutoBalance.cast(redBlue: rb, greenMagenta: gm)
+            let indoor = SequenceEvidence.weightedMedian(samples.map(\.indoor), weights)
+            let keepsSkin = group.allSatisfy { i in
+                let url = input.frames[i].url
+                guard let a = input.analyses[url], let baseline = own[url] else { return false }
+                let skin = a.faces.compactMap { face -> SIMD3<Float>? in
+                    guard let rgb = face.skin, rgb.count == 3, rgb.allSatisfy({ $0.isFinite && $0 > 0 }),
+                          (face.skinArea ?? 0) > 0 else { return nil }
+                    return SIMD3(rgb[0],rgb[1],rgb[2])
+                }
+                guard !skin.isEmpty else { return true }
+                var candidate = baseline
+                candidate.cast = cast
+                candidate.indoorBalance = indoor
+                let stock = input.frameStocks[url] ?? input.stock, controls = input.controls(for: url)
+                guard let before = try? PrintPatchResponse(stock: stock, settings: controls.settings(for: stock, aim: baseline)),
+                      let after = try? PrintPatchResponse(stock: stock, settings: controls.settings(for: stock, aim: candidate))
+                else { return false }
+                return skin.allSatisfy { rgb in
+                    let base = log2(simd_dot(rgb, Rec2020.luma) / 0.18)
+                    let x = before.sample(rgb, baseStops: base), y = after.sample(rgb, baseStops: base)
+                    let lx = simd_dot(x.rgb, Rec2020.luma), ly = simd_dot(y.rgb, Rec2020.luma)
+                    guard lx > 0, ly > 0, !y.clamped || x.clamped else { return false }
+                    return abs(lightness(lx) - lightness(ly)) <= 1 &&
+                        simd_distance(SceneColorRegistration.chroma(x.rgb, atY: 0.281),
+                                      SceneColorRegistration.chroma(y.rgb, atY: 0.281)) <= 1
+                }
+            }
+            guard keepsSkin else { continue }
+            for i in group {
+                let url = input.frames[i].url
+                aims[url]?.cast = cast
+                aims[url]?.indoorBalance = indoor
+            }
+        }
+        return aims
+    }
+
+    static func consistent(_ input: Input, links: [Link], parameters: Parameters) -> Result {
+        let frames = input.frames, original = frames.map { input.analyses[$0.url].map(AutoPrint.levelStops) }
+        var own: [URL: PrintAim] = [:]
+        for frame in frames {
+            guard let analysis = input.analyses[frame.url] else { continue }
+            var aim = AutoPrint.aim(analysis)
+            aim.indoorBalance = AutoBalance.indoorWeight(analysis, sceneEV100: frame.info.sceneEV100.map(Float.init))
+            own[frame.url] = aim
+        }
+        let ev = frames.map(\.info.sceneEV100), prior = frames.map { input.analyses[$0.url].map(linkedPrior) }
+        var links = usableLinks(links, own: original, parameters: parameters)
+        let move = min(0.75, max(0, parameters.maximumMove))
+        var aims = own, edges: [BalancedEdge] = []
+        // A rejected response must not contribute color to a surviving neighbor.
+        while !links.isEmpty {
+            aims = sharedColor(input, links: links, own: own)
+            edges = renderedLinks(input, links: links, aims: aims, maximumMove: move).compactMap {
+                BalancedEdge($0, exposure: ev, prior: original, move: move)
+            }
+            if edges.count == links.count { break }
+            links = edges.map { $0.rendered.link }
+        }
+        if edges.isEmpty { aims = own }
+        let levels = balancedLevels(prior: prior, original: original, edges: edges, keys: frames.map(\.url.path), move: move)
+        var residuals: [URL: [Float]] = [:]
+        for e in edges {
+            guard let p = levels[e.i], let q = levels[e.j] else { continue }
+            let delta = abs(e.rendered.earlier.lightness(at: p) - e.rendered.later.lightness(at: q))
+            residuals[frames[e.i].url, default: []].append(delta)
+            residuals[frames[e.j].url, default: []].append(delta)
+            aims[frames[e.i].url]?.level = p
+            aims[frames[e.j].url]?.level = q
+        }
+        return Result(aims: aims, initial: own.mapValues(\.level), links: links,
+                      residual: residuals.mapValues { $0.reduce(0, +) / Float($0.count) })
     }
 }

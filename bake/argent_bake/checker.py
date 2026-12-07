@@ -84,6 +84,6 @@ def render(profile, rgb: np.ndarray) -> np.ndarray:
     from .print_stage import stage_for
     paper = paper_named(profile.paper)
     printer = Printer(paper, profile.dyes, profile.base, stage=stage_for(profile, paper))
-    offsets = calibrate(printer, dye_amounts(profile, np.full(3, MID_GRAY)))
-    out = np.array([printer(dye_amounts(profile, colour), offsets) for colour in rgb])
+    offsets = calibrate(printer, dye_amounts(profile, profile.native_reference_gray * MID_GRAY))
+    out = printer(dye_amounts(profile, np.asarray(rgb)*profile.native_reference_gray), offsets)
     return xyz_to_lab(out @ TO_XYZ.T, D65)

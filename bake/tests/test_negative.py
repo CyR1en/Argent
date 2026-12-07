@@ -1,4 +1,5 @@
 import math
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -85,13 +86,13 @@ def test_amounts_reproduce_the_status_m_curves_through_the_densitometer():
 
 
 def test_the_gray_axis_is_untouched_by_the_couplers():
-    uncoupled = profile.__class__(**{**profile.__dict__, "couplers": np.zeros((3, 3))})
+    uncoupled = replace(profile, couplers=np.zeros((3, 3)))
     ramp = gray(np.arange(-6, 5))
     assert dye_amounts(profile, ramp) == pytest.approx(dye_amounts(uncoupled, ramp), abs=1e-9)
 
 
 def test_couplers_raise_saturation_and_keep_amounts_monotonic():
-    uncoupled = profile.__class__(**{**profile.__dict__, "couplers": np.zeros((3, 3))})
+    uncoupled = replace(profile, couplers=np.zeros((3, 3)))
     red = np.array([0.40, 0.03, 0.03])
     with_couplers, without = dye_amounts(profile, red), dye_amounts(uncoupled, red)
     # A red object exposes the red layer hard. Coupling pushes the other layers down and the red layer up.

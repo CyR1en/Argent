@@ -40,6 +40,8 @@ extension SequenceAims {
         func flat(_ v: [SIMD3<Float>]) -> [Float] { v.flatMap { [$0.x, $0.y, $0.z] } }
         let scalars = { (l: Link) in [l.shift, l.confidence, l.overlap, l.correlation, l.lightChange == nil ? 0 : 1, l.lightChange ?? 0] }
         return order(scalars(a), scalars(b)) ?? order(a.weights, b.weights)
+            ?? order(a.earlierBaseStops, b.earlierBaseStops) ?? order(a.laterBaseStops, b.laterBaseStops)
+            ?? (a.regions != b.regions ? a.regions.lexicographicallyPrecedes(b.regions) : nil)
             ?? order(flat(a.earlierSamples), flat(b.earlierSamples)) ?? order(flat(a.laterSamples), flat(b.laterSamples)) ?? false
     }
 
@@ -266,5 +268,137 @@ extension SequenceAims {
         var weighted = analysis
         for k in weighted.faces.indices { weighted.faces[k].area *= reliability(weighted.faces[k]) }
         return weighted
+    }
+}
+
+extension SequenceAims {
+    /// The lightness coefficient equalizes its local curvature with (ΔA / 0.25)².
+    /// A plateau or reversal in either reachable response invalidates this edge.
+    struct BalancedEdge {
+        let rendered: RenderedLink
+        let exposureDifference: Double
+        let lightnessWeight: Double
+        var weight: Double
+        var i: Int { rendered.link.earlier }
+        var j: Int { rendered.link.later }
+
+        init?(_ edge: RenderedLink, exposure: [Double?], prior: [Float?], move: Float) {
+            let i = edge.link.earlier, j = edge.link.later
+            guard let ei = exposure[i], let ej = exposure[j], ei.isFinite, ej.isFinite,
+                  let pi = prior[i], let pj = prior[j] else { return nil }
+            func slope(_ response: Response, _ p: Float) -> Double? {
+                let lo = max(-AutoPrint.bound, p - move), hi = min(AutoPrint.darkenLimit, p + move)
+                let grid = Response.levels
+                for k in 1..<grid.count where grid[k] > lo && grid[k - 1] < hi {
+                    guard response.lightness[k - 1] - response.lightness[k] > 1e-5 else { return nil }
+                }
+                let a = max(lo, p - Response.step), b = min(hi, p + Response.step)
+                guard b > a else { return nil }
+                return Double((response.lightness(at: a) - response.lightness(at: b)) / (b - a))
+            }
+            guard let a = slope(edge.earlier, pi), let b = slope(edge.later, pj) else { return nil }
+            rendered = edge
+            exposureDifference = ej - ei
+            let ratio = 40 / max(10, (a + b) / 2)
+            lightnessWeight = min(16, max(0.5, ratio * ratio))
+            weight = Double(edge.link.confidence)
+        }
+
+        func loss(_ p: Double, _ q: Double) -> Double {
+            let ev = (exposureDifference + (q - p)) / 0.25
+            func light(_ r: Response, _ x: Double) -> Double {
+                let t = (x + Double(AutoPrint.bound)) / Double(Response.step)
+                let k = min(max(0, Int(t)), r.lightness.count - 2)
+                return Double(r.lightness[k]) + (t - Double(k)) * Double(r.lightness[k + 1] - r.lightness[k])
+            }
+            let l = (light(rendered.later, q) - light(rendered.earlier, p)) / 10
+            return weight * (log1p(ev * ev) + lightnessWeight * log1p(l * l))
+        }
+    }
+
+    static func balancedLevels(prior: [Float?], original: [Float?], edges: [BalancedEdge],
+                               keys: [String], move: Float) -> [Float?] {
+        var result = original
+        var edges = edges
+        var degree = [Double](repeating: 0, count: prior.count)
+        var touching = [[Int]](repeating: [], count: prior.count)
+        for (k, edge) in edges.enumerated() {
+            degree[edge.i] += edge.weight
+            degree[edge.j] += edge.weight
+            touching[edge.i].append(k)
+            touching[edge.j].append(k)
+        }
+        for k in edges.indices {
+            let edge = edges[k]
+            edges[k].weight /= max(1, degree[edge.i], degree[edge.j])
+        }
+        let p0 = prior.map { Double($0 ?? 0) }
+        let bounds = original.map { value -> ClosedRange<Double> in
+            let p = Double(value ?? 0), cap = Double(min(max(0, move), 0.75))
+            return max(-1.5, p - cap)...min(1.5, p + cap)
+        }
+        var p = original.map { Double($0 ?? 0) }
+        for members in groups(edges.map { $0.rendered.link }, count: prior.count) {
+            // Stable identities also resolve ties when a roll is supplied in reverse order.
+            let group = members.sorted { keys[$0] < keys[$1] }
+            let indices = Set(group.flatMap { touching[$0] }).sorted()
+            for i in group { p[i] = min(bounds[i].upperBound, max(bounds[i].lowerBound, p0[i])) }
+            func total(_ offset: Double = 0) -> Double {
+                var sum = 0.0
+                for i in group { let d = p[i] + offset - p0[i]; sum += d * d }
+                for k in indices {
+                    let e = edges[k]
+                    sum += e.loss(p[e.i] + offset, p[e.j] + offset)
+                }
+                return sum
+            }
+            // Search the whole interval first, then refine the best basin. Include
+            // both bounds and the incumbent exactly, including at a response knot.
+            func minimum(_ current: Double, _ limits: ClosedRange<Double>, _ loss: (Double) -> Double) -> Double {
+                var best = current, cost = loss(current)
+                func tryValue(_ x: Double) {
+                    let c = loss(x)
+                    if c < cost { best = x; cost = c }
+                }
+                var step = (limits.upperBound - limits.lowerBound) / 12
+                for k in 0...12 { tryValue(min(limits.upperBound, limits.lowerBound + Double(k) * step)) }
+                while step > 1.0 / 65536 {
+                    step /= 4
+                    let center = best
+                    for k in -3...3 where k != 0 {
+                        let x = center + Double(k) * step
+                        if limits.contains(x) { tryValue(x) }
+                    }
+                }
+                return best
+            }
+            func sweep(_ order: [Int]) {
+                for i in order {
+                    p[i] = minimum(p[i], bounds[i]) { x in
+                        let d = x - p0[i]
+                        var cost = d * d
+                        for k in touching[i] {
+                            let e = edges[k]
+                            cost += e.i == i ? e.loss(x, p[e.j]) : e.loss(p[e.i], x)
+                        }
+                        return cost
+                    }
+                }
+            }
+            let backward = Array(group.reversed())
+            for _ in 0..<100 {
+                let before = total()
+                sweep(group)
+                sweep(backward)
+                // Coordinate descent is slow along the common exposure direction on stiff edges.
+                let lo = group.map { bounds[$0].lowerBound - p[$0] }.max()!
+                let hi = group.map { bounds[$0].upperBound - p[$0] }.min()!
+                let offset = minimum(0, lo...hi, total)
+                for i in group { p[i] += offset }
+                if before - total() < 1e-10 { break }
+            }
+            for i in group { result[i] = Float(p[i]) }
+        }
+        return result
     }
 }

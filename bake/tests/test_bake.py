@@ -61,13 +61,13 @@ def test_writes_the_folder_the_app_loads(baked):
     out, result = baked
     assert sorted(p.name for p in out.iterdir()) == ["negative.cube", "negative.lut3d", "print.cube", "print.lut3d", "stock.json"]
     manifest = json.loads((out / "stock.json").read_text())
-    assert manifest["schema"] == 2
+    assert manifest["schema"] == 3
     assert manifest["id"] == "synthetic-v0" and manifest["status"] == "synthetic"
     assert manifest["displayName"] == "Synthetic" and manifest["modelledFilm"] is None
     assert manifest["boxSpeed"] == 400
     assert manifest["densityRange"] == result.density_range and manifest["densityRange"] % 0.5 == 0
     assert manifest["negative"] == {
-        "file": "negative.cube", "binary": "negative.lut3d", "size": 33,
+        "file": "negative.cube", "binary": "negative.lut3d", "size": 33, "coordinateSpace": "sceneLog",
         "logEncoding": {"stopsBelowMidGray": 8.0, "stopsAboveMidGray": 5.0, "midGray": 0.18}}
     assert manifest["print"]["file"] == "print.cube" and manifest["print"]["binary"] == "print.lut3d"
     assert manifest["print"]["size"] == 33
@@ -267,7 +267,7 @@ class TestPortra400:
         assert result.density_range == 2.5
         assert result.exposure_per_unit == pytest.approx([0.843, 0.850, 0.812], abs=0.002)
         manifest = json.loads((out / "stock.json").read_text())
-        assert manifest["schema"] == 2 and manifest["id"] == "kodak-portra-400" and manifest["status"] == "datasheet"
+        assert manifest["schema"] == 3 and manifest["id"] == "kodak-portra-400" and manifest["status"] == "datasheet"
         # The name the app shows, and the film it models for the descriptive line.
         assert manifest["displayName"] == "Portra 400" and manifest["modelledFilm"] == "Kodak Portra 400"
         assert manifest["densityRange"] == result.density_range
@@ -286,13 +286,15 @@ class TestPortra400:
         out = baked_portra[0]
         manifest = json.loads((out / "stock.json").read_text())
         assert len(manifest["grain"]["amounts"]) == len(manifest["grain"]["sigma48"]) > 40
-        assert manifest["halation"] == {"strength": 0.015, "greenShare": 0.25, "radiusMicrometres": 180.0}
+        halo = manifest["halation"]
+        assert (halo["strength"], halo["greenShare"], halo["radiusMicrometres"]) == (.015,.25,180.)
+        assert halo["greenShareMode"] == "returnRatio" and sum(halo["ringWeights"]) == pytest.approx(1.)
 
     def test_mid_gray_prints_neutral_and_the_luts_are_in_range(self, baked_portra):
         out, result, _ = baked_portra
         negative, print_lut = lut_array(out / "negative.cube", 65), lut_array(out / "print.cube", 65)
         assert 0 < negative.min() and negative.max() <= 1 and print_lut.min() >= 0
-        mid = np.full((1, 3), LogEncoding(stops_above_mid_gray=8).encode(MID_GRAY))
+        mid = np.full((1, 3), LogEncoding(12.,11.).encode(MID_GRAY))
         printed = trilinear(print_lut, trilinear(negative, mid))[0]
         assert printed == pytest.approx(np.full(3, 0.18), abs=0.01)
         # The plotted cyan top leaves room for positive print offsets beyond all baked inputs.
@@ -301,7 +303,7 @@ class TestPortra400:
     def test_the_baked_print_keeps_highlight_separation_past_the_old_ceiling(self, baked_portra):
         out, _, _ = baked_portra
         negative, print_lut = lut_array(out / "negative.cube", 65), lut_array(out / "print.cube", 65)
-        encoding = LogEncoding(stops_above_mid_gray=8)
+        encoding = LogEncoding(12.,11.)
         coords = np.repeat([[encoding.encode(MID_GRAY * 2.0 ** ev)] for ev in range(3, 9)], 3, axis=1)
         printed = trilinear(print_lut, trilinear(negative, coords))
         gaps = np.diff(printed @ [0.2627, 0.6780, 0.0593])
@@ -493,8 +495,11 @@ class TestCommandLine:
                            "kodak-portra-160-natural", "kodak-portra-400", "kodak-portra-800", "kodak-ultramax-400",
                            "kodak-vision3-500t", "kodak-vision3-500t-cinema"]
         for folder in folders:
-            assert sorted(p.name for p in (tmp_path / "all" / folder).iterdir()) == [
-                "negative.cube", "negative.lut3d", "print.cube", "print.lut3d", "stock.json"]
+            stock = tmp_path / "all" / folder
+            manifest = json.loads((stock / "stock.json").read_text())
+            assert {p.name for p in stock.iterdir()} == {"negative.cube", "print.cube", "stock.json", *manifest["assets"]}
+            assert manifest["assets"] == {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
+                                          for p in stock.glob("*.lut3d")}
         colorplus = json.loads((tmp_path / "all" / "kodak-colorplus-200" / "stock.json").read_text())
         assert colorplus["status"] == "approximation" and colorplus["bake"]["iso5800Speed"] is None
         tungsten = tmp_path / "all" / "kodak-vision3-500t"
@@ -568,12 +573,16 @@ class TestCommandLine:
         assert "print stage acceptance checks" in out
         assert out.index("all negative gates pass") < out.index("print tone")
 
-    def test_check_labels_print_failures_as_advisory(self, capsys):
-        assert main(["check", "--profile", str(STOCKS / "ektar100.json")]) == 0
+    def test_check_returns_nonzero_for_a_hard_print_failure(self, capsys, monkeypatch):
+        from argent_bake import print_checks
+        original = print_checks.check_stock
+        def with_failure(profile, setup):
+            return original(profile, setup) + [print_checks.Check("fixture", False, "hard failure")]
+        monkeypatch.setattr(print_checks, "check_stock", with_failure)
+        assert main(["check", "--profile", str(STOCKS / "ektar100.json")]) == 1
         out = capsys.readouterr().out
         assert "all negative gates pass" in out
-        assert "print stage acceptance checks (advisory; do not affect exit status)" in out
-        assert "FAIL  neutral axis:" in out
+        assert "FAIL  fixture: hard failure" in out
 
     def test_check_fails_when_a_gate_fails(self, tmp_path, capsys):
         data = json.loads((STOCKS / "portra400.json").read_text())

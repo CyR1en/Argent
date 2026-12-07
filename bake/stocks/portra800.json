@@ -6,7 +6,7 @@
   "manufacturer": "Kodak",
   "boxSpeed": 800,
   "status": "datasheet",
-  "notes": "Digitized from the Kodak E-4040 datasheet of January 2025. Only the EI 800 curves are here; the sheet also prints push 1 (EI 1600) and push 2 (EI 3200) characteristic curves, which are not in 1.0. The sheet's MTF plot is not used. Kodak calls the curves typical, representative of production coatings and not of any one roll. The Status M red, green and blue densities are what the sheet prints: they include cross-absorption and the orange mask, so they are not layer densities. The sheet gives no per-dye spectra, only the midscale neutral and minimum density totals, so dyeDensity holds those two curves and the bake has to unmix them. The couplers are fitted to gamma ratios published for commercial films of the stock's class, not measured on this stock. Grain is anchored on the Print Grain Index and checked against published scans; halation's strength is a guess inside what the base allows. No roll of this stock was shot or scanned for Argent. No push or pull processing.",
+  "notes": "Digitized from the Kodak E-4040 datasheet of January 2025. The EI 800, push 1 (EI 1600) and push 2 (EI 3200) curves share the absolute log-H axis. The optics fit uses the MTF plot. Kodak calls the curves typical, representative of production coatings and not of any one roll. The Status M red, green and blue densities are what the sheet prints: they include cross-absorption and the orange mask, so they are not layer densities. The sheet gives no per-dye spectra, only the midscale neutral and minimum density totals, so dyeDensity holds those two curves and the bake has to unmix them. The couplers are fitted to gamma ratios published for commercial films of the stock's class, not measured on this stock. Grain is anchored on the Print Grain Index and checked against published scans; halation's strength is a guess inside what the base allows. No roll of this stock was shot or scanned for Argent. No push or pull processing.",
   "source": {
     "publication": "E-4040",
     "edition": "2025-01",
@@ -44,28 +44,177 @@
     "source": "E-4040 p3, Status M red of a normally exposed and processed negative: a KODAK Gray Card (gray side), the lightest step of a KODAK Paper Gray Scale (nominal density 0.1), and the highest diffuse density on a normally lit forehead of light and of dark complexion, which the sheet gives as a guide only"
   },
   "couplers": {
-    "interLayer": [[0.000, 0.567, 0.146], [0.885, 0.000, 0.974], [0.104, 0.442, 0.000]],
-    "gammaRatios": [1.36, 1.481, 1.168],
-    "anchor": "0.62 of the way from natural to KODAK MAX 400",
-    "basis": "no sheet publishes interimage; fitted (bake/tools/fit_couplers.py) so the layers' Status M gamma ratios at mid-scale, separation over white light, meet those Fuji's EP1693702A1 (2005, Table 3) measured on commercial films, for the stock's class (inference), each layer's inhibition split between the other two as Kodak's US6620580B2 and US5314792A describe (inference); docs/research/film.md section 4.2"
+    "interLayer": [
+      [0.0, 0.19956496983589833, 0.06652165661196612],
+      [0.2777141658578122, 0.0, 0.2777141658578122],
+      [0.05531999761972402, 0.16595999285917207, 0.0]
+    ],
+    "basis": "EP1693702A1 Table 3 class prior: 0.62 of the way. Joint slope-modulated DIR fit.",
+    "gammaRatios": [1.36, 1.481, 1.168]
   },
   "exposureMatrix": {
-    "matrix": [[1.679184, -0.825074, 0.145890], [-0.032563, 0.931729, 0.100834], [0.008063, 0.000865, 0.991072]],
+    "matrix": [
+      [1.679184, -0.825074, 0.14589],
+      [-0.032563, 0.931729, 0.100834],
+      [0.008063, 0.000865, 0.991072]
+    ],
     "basis": "fitted (bake/tools/fit_exposure_matrix.py) by least squares on log10 layer exposure, rows summing to one so grays stay neutral, over measured reflectances under D55: Morimoto, Zhang, Fukuda and Uchikawa's 307 natural objects (Zenodo 5217752, CC BY 4.0) and NIST's 100 forearms (public domain), the two sets weighted equally (docs/research/film-sim/bakelook.md section 2); regularized as REGULARIZATION names, chosen by package G's criterion (docs/research/film-sim/matrix.md section 3)"
   },
   "halation": {
     "strength": 0.0195,
     "greenShare": 0.25,
     "radiusMicrometres": 180,
-    "basis": "strength and green share a guess, docs/M3-research.md section 4, the strength inside what the 0.10 mm base's reflection geometry allows for Kodak's undercoat densities (0.0035 to 0.19); radius the render kernel's scale, whose weights follow that geometry, docs/research/film.md section 4.4"
+    "basis": "strength and green share a guess, docs/M3-research.md section 4, the strength inside what the 0.10 mm base's reflection geometry allows for Kodak's undercoat densities (0.0035 to 0.19); radius the render kernel's scale, whose weights follow that geometry, docs/research/film.md section 4.4",
+    "ringWeights": [-0.14285714285714285, 1.1428571428571428, 0.0, 0.0, 0.0, 0.0],
+    "greenShareMode": "returnRatio",
+    "thresholdStops": 2.5
   },
   "grain": {
     "printGrainIndex": [48, 70, 99],
     "relativeSigma": 1.28,
-    "rmsGranularity48um": [0.0064, 0.0070, 0.0169],
+    "rmsGranularity48um": [0.0064, 0.007, 0.0169],
     "basis": "printGrainIndex is the sheet's 135 format value at 4.4X, 8.8X and 17.8X (null where the sheet prints none or under 25); relativeSigma is 10^(dPGI / 100.8) against Portra 400 (inference); rmsGranularity48um is the Portra 400 anchor of 0.0050, 0.0055, 0.0132 scaled by relativeSigma, plus or minus 30 percent, docs/M3-research.md section 3; the anchor agrees with DxO's measurement of scanned Portra 160NC, with the diffuse RMS granularity other makers print for ISO 400 colour negatives, and with freely licensed scans, docs/research/film.md section 4.3"
   },
   "paper": "kodak-endura-premier",
   "printStage": "US5300381 FIG. 2",
-  "correctionLUT": null
+  "correctionLUT": null,
+  "processes": [
+    {
+      "id": "push-1",
+      "displayName": "Push +1",
+      "boxSpeed": 800,
+      "source": {
+        "publication": "E-4040",
+        "page": 4,
+        "sha256": "13581198dffa01c5a2a38ab87d96a73cf2e2755b6514d55c65206fe621a60b5a",
+        "maxCharacteristicTraceError": 0.0009013461356446317
+      },
+      "characteristicCurves": {
+        "densitometry": "statusM",
+        "logExposure": [-3.7, -3.65, -3.6, -3.55, -3.5, -3.45, -3.4, -3.35, -3.3, -3.25, -3.2, -3.15, -3.1, -3.05, -3.0, -2.95, -2.9, -2.85, -2.8, -2.75, -2.7, -2.65, -2.6, -2.55, -2.5, -2.45, -2.4, -2.35, -2.3, -2.25, -2.2, -2.15, -2.1, -2.05, -2.0, -1.95, -1.9, -1.85, -1.8, -1.75, -1.7, -1.65, -1.6, -1.55, -1.5, -1.45, -1.4, -1.35, -1.3, -1.25, -1.2, -1.15, -1.1, -1.05, -1.0, -0.95, -0.9, -0.85, -0.8, -0.75, -0.7, -0.65, -0.6, -0.55, -0.5, -0.45, -0.4, -0.35, -0.3, -0.25, -0.2, -0.15, -0.1, -0.05, 0.0, 0.05, 0.1, 0.15, 0.2, 0.25],
+        "red": [0.2444778, 0.2464261, 0.2489175, 0.2515371, 0.2546704, 0.2579276, 0.2616981, 0.2666685, 0.2729103, 0.2795016, 0.2871505, 0.297078, 0.3106745, 0.3261066, 0.3438509, 0.3631727, 0.3837668, 0.4067204, 0.4302026, 0.4557466, 0.4828486, 0.5128441, 0.5429389, 0.5739796, 0.6052801, 0.6365671, 0.6683783, 0.7003128, 0.7317237, 0.7630094, 0.7937779, 0.8244195, 0.8558658, 0.887513, 0.9188533, 0.9501255, 0.9824841, 1.0150888, 1.0476935, 1.080248, 1.1117805, 1.1430722, 1.1738277, 1.204453, 1.2345995, 1.2635144, 1.2921695, 1.3218819, 1.3526643, 1.3836549, 1.4148809, 1.4461616, 1.4779868, 1.5099409, 1.5424108, 1.5750055, 1.6086137, 1.6435793, 1.6787566, 1.7129321, 1.7457754, 1.7778868, 1.8093043, 1.8405897, 1.8713543, 1.9019962, 1.9326179, 1.9632348, 1.9928293, 2.0221717, 2.0509828, 2.0796604, 2.1080688, 2.1364078, 2.16395, 2.1913104, 2.2176352, 2.243717, 2.2697988, 2.2958806],
+        "green": [0.665761, 0.6670489, 0.6683634, 0.6696841, 0.6715188, 0.6734775, 0.6759311, 0.6795987, 0.6845417, 0.689829, 0.6972031, 0.7071575, 0.7197055, 0.7348405, 0.7526078, 0.7729351, 0.7966063, 0.8238645, 0.8533104, 0.8843409, 0.9177206, 0.9532782, 0.9896848, 1.0251437, 1.0592654, 1.0931354, 1.1259715, 1.1585661, 1.1890546, 1.2190083, 1.2490326, 1.2790285, 1.3100037, 1.344032, 1.3775455, 1.4107876, 1.4445183, 1.479483, 1.514706, 1.5498787, 1.584022, 1.6179228, 1.6507552, 1.6833284, 1.7149029, 1.7451697, 1.7751011, 1.8061026, 1.8384297, 1.8715895, 1.903289, 1.9345763, 1.9637755, 1.991401, 2.0187677, 2.0461344, 2.0735226, 2.1009163, 2.1288165, 2.1568445, 2.1856353, 2.2146231, 2.2433499, 2.2720167, 2.3017498, 2.3328137, 2.3630567, 2.3919524, 2.418572, 2.4436085, 2.4672997, 2.4907849, 2.515514, 2.5405587, 2.5643086, 2.5877632, 2.6101865, 2.6302384, 2.6503161, 2.6705202],
+        "blue": [1.0168236, 1.0194214, 1.0225534, 1.0258115, 1.0290692, 1.0323268, 1.0361142, 1.041072, 1.047309, 1.0539357, 1.0615927, 1.0715202, 1.0840601, 1.0991947, 1.1169624, 1.1362569, 1.1568776, 1.1798294, 1.2032844, 1.2298796, 1.2593403, 1.2909436, 1.3244862, 1.3583688, 1.3922679, 1.4272081, 1.4624152, 1.4976288, 1.5328075, 1.5679779, 1.6032057, 1.6373736, 1.6702229, 1.703378, 1.7360928, 1.7697689, 1.8047305, 1.8399278, 1.8751252, 1.9103225, 1.9444643, 1.9783545, 2.0132921, 2.0484838, 2.0847238, 2.1222788, 2.1605928, 2.1990319, 2.2378212, 2.2767019, 2.3152494, 2.3537195, 2.3937658, 2.4341842, 2.4735397, 2.5126382, 2.5496625, 2.586173, 2.6216302, 2.656822, 2.6923276, 2.7279144, 2.7626523, 2.7971952, 2.8333276, 2.8698345, 2.9063414, 2.9407228, 2.9725478, 3.0038383, 3.0330205, 3.0617112, 3.0903997, 3.118529, 3.145477, 3.1721887, 3.1989162, 3.2256475, 3.2523787, 3.27911],
+        "logExposureReference": -1.74,
+        "speedReference": false
+      },
+      "grain": {
+        "printGrainIndex": [48, 70, 99],
+        "relativeSigma": 1.28,
+        "rmsGranularity48um": [0.0064, 0.007, 0.0169],
+        "basis": "Normal-process RMS prior, evaluated on the push curve."
+      }
+    },
+    {
+      "id": "push-2",
+      "displayName": "Push +2",
+      "boxSpeed": 800,
+      "source": {
+        "publication": "E-4040",
+        "page": 4,
+        "sha256": "13581198dffa01c5a2a38ab87d96a73cf2e2755b6514d55c65206fe621a60b5a",
+        "maxCharacteristicTraceError": 0.001183445075251921
+      },
+      "characteristicCurves": {
+        "densitometry": "statusM",
+        "logExposure": [-3.7, -3.65, -3.6, -3.55, -3.5, -3.45, -3.4, -3.35, -3.3, -3.25, -3.2, -3.15, -3.1, -3.05, -3.0, -2.95, -2.9, -2.85, -2.8, -2.75, -2.7, -2.65, -2.6, -2.55, -2.5, -2.45, -2.4, -2.35, -2.3, -2.25, -2.2, -2.15, -2.1, -2.05, -2.0, -1.95, -1.9, -1.85, -1.8, -1.75, -1.7, -1.65, -1.6, -1.55, -1.5, -1.45, -1.4, -1.35, -1.3, -1.25, -1.2, -1.15, -1.1, -1.05, -1.0, -0.95, -0.9, -0.85, -0.8, -0.75, -0.7, -0.65, -0.6, -0.55, -0.5, -0.45, -0.4, -0.35, -0.3, -0.25, -0.2, -0.15, -0.1, -0.05, 0.0, 0.05, 0.1, 0.15, 0.2, 0.25],
+        "red": [0.3010191, 0.3049298, 0.3088406, 0.3127513, 0.3171897, 0.3217543, 0.3257976, 0.3318133, 0.3383298, 0.3449591, 0.352563, 0.363298, 0.3785086, 0.3962854, 0.4166521, 0.4385749, 0.4617797, 0.4863214, 0.5132037, 0.5416325, 0.5713524, 0.6040379, 0.6367889, 0.6704567, 0.7043539, 0.7392913, 0.774517, 0.809724, 0.843852, 0.8767162, 0.9098426, 0.9430911, 0.9777004, 1.0126465, 1.046734, 1.0806331, 1.1134697, 1.1460861, 1.1787069, 1.2123499, 1.2472944, 1.2824903, 1.3177193, 1.3529268, 1.3860501, 1.4186597, 1.4512454, 1.4838561, 1.5172804, 1.5509124, 1.5847293, 1.6196894, 1.6570436, 1.6969844, 1.7363348, 1.774431, 1.8101363, 1.8432161, 1.8768543, 1.9107643, 1.9467621, 1.9839388, 2.0205911, 2.0560647, 2.0891476, 2.1217289, 2.1527446, 2.1833855, 2.2135285, 2.2424956, 2.2711855, 2.2998711, 2.3288039, 2.3577999, 2.3865678, 2.4141736, 2.4405124, 2.466587, 2.4926839, 2.5187876],
+        "green": [0.6960495, 0.6989812, 0.7019129, 0.7048447, 0.7075228, 0.7101403, 0.7137831, 0.7177133, 0.7226717, 0.7279621, 0.7353382, 0.7460557, 0.7612662, 0.7800987, 0.8028344, 0.8273746, 0.8552937, 0.8850514, 0.9181916, 0.9531322, 0.990346, 1.0321254, 1.0740423, 1.114715, 1.1540709, 1.1931833, 1.2323129, 1.269309, 1.3037207, 1.3365584, 1.3691553, 1.402796, 1.4377351, 1.4757107, 1.5136975, 1.551534, 1.5904115, 1.6305994, 1.6699761, 1.7090579, 1.7471291, 1.7828339, 1.8185713, 1.8544391, 1.8892605, 1.9238232, 1.9583859, 1.9929486, 2.0272846, 2.0615622, 2.0949947, 2.1282339, 2.1604461, 2.1924176, 2.2233221, 2.253971, 2.2840419, 2.3140383, 2.3440512, 2.3740109, 2.405049, 2.4390589, 2.4720158, 2.5035854, 2.5338099, 2.5637743, 2.5927372, 2.6203668, 2.6467187, 2.6728112, 2.6978272, 2.7205206, 2.7416609, 2.7618407, 2.7804171, 2.7986696, 2.8169219, 2.8351742, 2.8529148, 2.8705338],
+        "blue": [1.052987, 1.0578821, 1.0627773, 1.0676724, 1.0722921, 1.0768459, 1.0808696, 1.0858405, 1.0910418, 1.0974219, 1.1050298, 1.1144644, 1.1285999, 1.1461296, 1.1654432, 1.1871186, 1.210346, 1.2338242, 1.2604294, 1.2888541, 1.3196308, 1.3547194, 1.3911404, 1.4276453, 1.4652351, 1.5051756, 1.545597, 1.5849406, 1.6235286, 1.6619971, 1.7004656, 1.7389341, 1.7767009, 1.814294, 1.8515277, 1.8886825, 1.9258627, 1.9630487, 1.9996729, 2.0372044, 2.0760957, 2.1162647, 2.1556463, 2.1958068, 2.2351896, 2.2743181, 2.3134467, 2.3525752, 2.3925615, 2.4327689, 2.4736876, 2.5147689, 2.5564122, 2.5991656, 2.642185, 2.6842049, 2.7248307, 2.7642061, 2.8028046, 2.8412682, 2.8812969, 2.9224574, 2.9620025, 2.9988605, 3.0327292, 3.0628176, 3.0917632, 3.1214972, 3.1520175, 3.1826691, 3.2127948, 3.2427891, 3.2717239, 3.2998846, 3.3284738, 3.3571351, 3.3868971, 3.417939, 3.4492517, 3.4805718],
+        "logExposureReference": -1.74,
+        "speedReference": false
+      },
+      "grain": {
+        "printGrainIndex": [48, 70, 99],
+        "relativeSigma": 1.28,
+        "rmsGranularity48um": [0.0064, 0.007, 0.0169],
+        "basis": "Normal-process RMS prior, evaluated on the push curve."
+      }
+    }
+  ],
+  "captureResponse": {
+    "nativeIlluminant": "daylight",
+    "illuminants": {
+      "daylight": {
+        "displayName": "D55",
+        "matrix": [
+          [1.0, 0.0, 0.0],
+          [0.0, 0.9227263748606971, 0.07727362513930303],
+          [0.0, 0.0, 1.0]
+        ],
+        "targetGain": [1.0, 1.0, 1.0],
+        "cameraGray": [1.0, 0.9999999999999996, 0.9999999999999999]
+      },
+      "tungsten-3200k": {
+        "displayName": "Tungsten 3200 K",
+        "matrix": [
+          [1.0, 0.0, 0.0],
+          [1.738097767977894e-17, 0.9615653877124434, 0.03843461228755667],
+          [0.0, 0.0, 1.0]
+        ],
+        "targetGain": [1.4805499372825215, 0.8703387606556835, 0.45188311822189686],
+        "cameraGray": [1.2903513207223742, 0.9227914098321419, 0.46999293638177586]
+      },
+      "led-warm": {
+        "displayName": "CIE LED-B1",
+        "matrix": [
+          [1.0, 0.0, 0.0],
+          [3.34371235334402e-17, 0.9778178843974521, 0.02218211560254791],
+          [0.0, 0.0, 1.0]
+        ],
+        "targetGain": [1.2571585926374174, 0.8036798919398623, 0.2532748938320123],
+        "cameraGray": [1.4126275623137372, 0.882785858957534, 0.34695525023583035]
+      },
+      "fluorescent": {
+        "displayName": "CIE FL2",
+        "matrix": [
+          [1.0, 0.0, 0.0],
+          [2.17392391067556e-18, 0.9382750320716041, 0.06172496792839584],
+          [0.0, 0.0, 1.0]
+        ],
+        "targetGain": [0.6223707057129539, 0.9812631341643062, 0.7095442302268554],
+        "cameraGray": [1.1188004384681005, 0.9728285470369117, 0.7240459737285805]
+      },
+      "fluorescent-fl11": {
+        "displayName": "CIE FL11",
+        "matrix": [
+          [1.0, 0.0, 0.0],
+          [2.431927652092632e-20, 0.9524691278688621, 0.047530872131137984],
+          [0.0, 0.0, 1.0]
+        ],
+        "targetGain": [0.7140478002365609, 1.0580812783986808, 0.6128296265539056],
+        "cameraGray": [1.1559082584716467, 0.9604090776068203, 0.690434886509808]
+      }
+    },
+    "basis": "Record exposure = targetGain * (matrix @ (linearRGB / cameraGray)). Fixed D55 colorimetric decode, CIE equal-Y SPDs; 85B retains fixed-incident exposure loss. Morimoto + NIST simplex log fit with .003 ridge. Kodak Wratten2 85-series density chart, nearest measured density held outside 400–700 nm."
+  },
+  "printMedia": [
+    {
+      "id": "kodak-portra-endura",
+      "paper": "kodak-portra-endura",
+      "displayName": "Soft Portrait Paper",
+      "size": 33,
+      "stage": "optical"
+    },
+    {
+      "id": "kodak-endura-premier",
+      "paper": "kodak-endura-premier",
+      "displayName": "Optical Endura Premier",
+      "size": 65,
+      "stage": "optical"
+    }
+  ],
+  "optics": {
+    "turbidity": {
+      "sigmaUm": [3.04, 3.22, 1.64],
+      "wideWeight": [0.58, 0.01, 0.45],
+      "wideRatio": 2.5
+    },
+    "adjacency": {
+      "gain": [0.15, 0.43, 0.17],
+      "radiusUm": [51.33, 29.99, 25.38],
+      "narrowRatio": 0.35
+    },
+    "source": "E-4040 p. 5"
+  }
 }

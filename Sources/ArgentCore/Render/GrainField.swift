@@ -196,3 +196,164 @@ public final class GrainField: @unchecked Sendable {
         return weights.map { $0 / total }
     }
 }
+
+/// Full-resolution film-plane coordinates of a render of a crop. The default render covers the full gate.
+public struct FilmGrainWindow: Sendable {
+    public let x, y, width, height, fullLongSide: Int
+    public init(x: Int, y: Int, width: Int, height: Int, fullLongSide: Int) throws {
+        guard x >= 0, y >= 0, width > 0, height > 0, max(width, height) <= fullLongSide, fullLongSide <= Int(Int32.max),
+            x <= fullLongSide - width, y <= fullLongSide - height
+        else { throw StockError.badValue("invalid film grain window") }
+        self.x = x; self.y = y; self.width = width; self.height = height; self.fullLongSide = fullLongSide
+    }
+}
+
+/// On a reduced preview the brick still lives on the Develop grid. The output averages the
+/// printed, positive samples over each exact pixel footprint, including fractional edge cells.
+struct DyeCloudPrint {
+    private struct Brick {
+        var origin = SIMD2<Int32>.zero
+        var fineOrigin = SIMD2<Int32>.zero
+        var full, outputSize: SIMD2<Int32>
+        var radius: Int32
+        var seed: UInt32
+        var amount: Float
+        var toned: UInt32
+        var ratios: SIMD2<Float>
+        var grainOrigin: SIMD2<Int32> = .zero
+        var fineLimit: SIMD2<Int32> = .zero
+        var tileWidth: Int32 = 0
+        var first: UInt32 = 1
+        var last: UInt32 = 1
+    }
+
+    static func finishCurves(_ curves: ToneCurves, gpu: GPU, placeholder: MTLTexture) throws -> (
+        MTLTexture, ToneCurveParameters
+    ) {
+        var cp = ToneCurveParameters()
+        var curveTexture = placeholder
+        if curves.hasEffect {
+            let channels = try curves.compiled().channels
+            let count = channels[0].samples.count
+            cp.tableSize = UInt32(count)
+            cp.finiteOutput = curves.version == "2026-10-09-curves-2" ? 1 : 0
+            for c in channels.indices {
+                cp.startSlope[c] = channels[c].startSlope; cp.endSlope[c] = channels[c].endSlope
+                if channels[c].active { cp.activeMask |= 1 << UInt32(c) }
+            }
+            curveTexture = try GPU.makeTexture(
+                device: gpu.device, width: count, height: 1, usage: .shaderRead, pixelFormat: .rgba32Float)
+            let values = (0..<count).map { i in
+                SIMD4(channels[0].samples[i], channels[1].samples[i], channels[2].samples[i], channels[3].samples[i])
+            }
+            curveTexture.replace(
+                region: MTLRegionMake2D(0, 0, count, 1), mipmapLevel: 0, withBytes: values, bytesPerRow: count * 16)
+        }
+        return (curveTexture, cp)
+    }
+
+    @discardableResult static func encode(
+        gpu: GPU, frame: LinearFrame, stock: Stock, settings: DevelopSettings,
+        densities: MTLTexture, output: MTLTexture, lut: MTLTexture, params: PrintParams,
+        tone: [SIMD4<Float>]?, presence: PresencePrintParameters, window: FilmGrainWindow? = nil, sharpening: [Float]? = nil,
+        into cb: MTLCommandBuffer
+    ) throws -> Int {
+        guard let model = stock.structuralGrain, let grain = stock.grain else { return 0 }
+        let n = max(frame.width, frame.height)
+        let developed = GrainModel.developLongSide(longSide: n, scale: frame.scale)
+        let fw =
+            window?.width ?? frame.picture?.width
+            ?? max(frame.width, Int((Double(frame.width) * Double(developed) / Double(n)).rounded()))
+        let fh =
+            window?.height ?? frame.picture?.height
+            ?? max(frame.height, Int((Double(frame.height) * Double(developed) / Double(n)).rounded()))
+        let pitch = Double(settings.filmFormat.longEdgeMicrometres) / Double(window?.fullLongSide ?? max(fw, fh))
+        let diameters = [model.bandCloudDiametersUm[0], model.bandCloudDiametersUm.last!]
+        let kernels = diameters.map { diameter in
+            let taps = GrainField.kernel(sigma: Float(Double(diameter) * sqrt(4.082) / (2 * Double.pi * pitch)))
+            let norm = sqrt(taps.reduce(0) { $0 + $1 * $1 })
+            return taps.suffix(from: taps.count / 2).map { $0 / norm }
+        }
+        let radius = kernels.map(\.count).max()! - 1
+        let taps = (0...radius).map { i in
+            SIMD2(i < kernels[0].count ? kernels[0][i] : 0, i < kernels[1].count ? kernels[1][i] : 0)
+        }
+        var brick = Brick(
+            full: SIMD2(Int32(fw), Int32(fh)), outputSize: SIMD2(Int32(frame.width), Int32(frame.height)),
+            radius: Int32(radius), seed: settings.grainSeed, amount: settings.grain, toned: tone == nil ? 0 : 1,
+            ratios: SIMD2(diameters.map { Float(GrainModel.apertureRatio(diameter: Double($0), pitch: pitch)) }))
+        brick.grainOrigin = SIMD2(Int32(window?.x ?? 0), Int32(window?.y ?? 0))
+        var table = grain.sampled().enumerated().map { i, sigma -> SIMD4<Float> in
+            let d = Float(i) / 255 * stock.densityRange, knots = model.densityKnotsNet,
+                shares = model.fineVarianceShare48
+            let high = knots.firstIndex(where: { $0 >= d }) ?? knots.count - 1, low = max(0, high - 1)
+            let t = low == high ? 0 : min(1, max(0, (d - knots[low]) / (knots[high] - knots[low])))
+            return SIMD4(sigma, shares[low] + t * (shares[high] - shares[low]))
+        }
+        table[0] = SIMD4(.zero, table[0].w)  // A positive variable with zero mean has zero variance.
+        guard let weights = gpu.device.makeBuffer(bytes: taps, length: taps.count * 8),
+            let samples = gpu.device.makeBuffer(bytes: table, length: table.count * 16)
+        else { throw GPUError.textureAllocation }
+        let span = max(1, 256 - 2 * max(0, radius - 16))
+        let tw = max(1, (span - 1) * frame.width / fw), th = max(1, (span - 1) * frame.height / fh)
+        func end(_ pos: Int, _ full: Int, _ n: Int) -> Int { (pos * full + n - 1) / n }
+        let width = min(span, fw, end(tw, fw, frame.width) + 1)
+        let coreHeight = min(span, fh, end(th, fh, frame.height) + 1)
+        let height = coreHeight + 2 * radius
+        let a = try gpu.makeTexture(width: width, height: height), b = try gpu.makeTexture(width: width, height: height)
+        let splitsFootprint =
+            (fw + frame.width - 1) / frame.width + 1 > span || (fh + frame.height - 1) / frame.height + 1 > span
+        guard let partial = gpu.device.makeBuffer(length: splitsFootprint ? tw * th * 16 : 16) else {
+            throw GPUError.textureAllocation
+        }
+        let pipes = try gpu.filmPipelines()
+        let curves = settings.manual.adjustments.curves
+        var (curveTexture, cp) = try Self.finishCurves(curves, gpu: gpu, placeholder: a)
+        var printParams = params, manual = try settings.manual.parameters, presence = presence,
+            info = PrintToneTableInfo()
+        let tone = tone ?? [.zero]
+        let sharpWeights = sharpening ?? [1]
+        for y in stride(from: 0, to: frame.height, by: th) {
+            for x in stride(from: 0, to: frame.width, by: tw) {
+                let w = min(tw, frame.width - x), h = min(th, frame.height - y)
+                let left = x * fw / frame.width, top = y * fh / frame.height
+                let right = end(x + w, fw, frame.width), bottom = end(y + h, fh, frame.height)
+                brick.origin = SIMD2(Int32(x), Int32(y)); brick.tileWidth = Int32(w)
+                for fy in stride(from: top, to: bottom, by: coreHeight) {
+                    for fx in stride(from: left, to: right, by: width) {
+                        let edgeX = min(right, fx + width), edgeY = min(bottom, fy + coreHeight)
+                        brick.fineOrigin = SIMD2(Int32(fx), Int32(fy))
+                        brick.fineLimit = SIMD2(Int32(edgeX), Int32(edgeY))
+                        brick.first = fx == left && fy == top ? 1 : 0
+                        brick.last = edgeX == right && edgeY == bottom ? 1 : 0
+                        guard let noise = cb.makeComputeCommandEncoder() else { throw GPUError.noEncoder }
+                        noise.setComputePipelineState(pipes.cloudHorizontal)
+                        noise.setBytes(&brick, length: MemoryLayout<Brick>.stride, index: 0);
+                        noise.setBuffer(weights, offset: 0, index: 1)
+                        noise.setTexture(a, index: 0); noise.setTexture(b, index: 1)
+                        noise.dispatchPixels(pipes.cloudHorizontal, width: edgeX - fx, height: edgeY - fy + 2 * radius)
+                        noise.endEncoding()
+                        guard let e = cb.makeComputeCommandEncoder() else { throw GPUError.noEncoder }
+                        e.setComputePipelineState(pipes.cloudPrint)
+                        for (i, t) in [densities, output, lut, a, b, curveTexture].enumerated() {
+                            e.setTexture(t, index: i)
+                        }
+                        e.setBytes(&brick, length: MemoryLayout<Brick>.stride, index: 0);
+                        e.setBuffer(weights, offset: 0, index: 1)
+                        e.setBuffer(samples, offset: 0, index: 2);
+                        e.setBytes(&printParams, length: MemoryLayout<PrintParams>.stride, index: 3)
+                        e.setBytes(&manual, length: MemoryLayout<ManualCurveParameters>.stride, index: 4)
+                        e.setBytes(&cp, length: MemoryLayout<ToneCurveParameters>.stride, index: 5)
+                        e.setBytes(&presence, length: MemoryLayout<PresencePrintParameters>.stride, index: 6)
+                        e.setBytes(tone, length: tone.count * 16, index: 7);
+                        e.setBytes(&info, length: MemoryLayout<PrintToneTableInfo>.stride, index: 8)
+                        e.setBuffer(partial, offset: 0, index: 9)
+                        e.setBytes(sharpWeights, length: sharpWeights.count * MemoryLayout<Float>.stride, index: 10)
+                        e.dispatchPixels(pipes.cloudPrint, width: w, height: h); e.endEncoding()
+                    }
+                }
+            }
+        }
+        return a.allocatedSize + b.allocatedSize + partial.allocatedSize + samples.allocatedSize + weights.allocatedSize
+    }
+}

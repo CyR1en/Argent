@@ -301,7 +301,8 @@ extension RollModel {
                 // and its turns, so the previews' decodes never run beside the develop's frames.
                 developer = try RollDeveloper(stocks: films.stocks, software: Self.software, library: recipeLibrary,
                                               decoderChoices: films.decoderChoices,
-                                              decodeTurns: films.decodeTurns)
+                                              decodeTurns: films.decodeTurns,
+                                              archive: stockArchive)
             } catch {
                 Self.developLog.error("develop unavailable: \(String(describing: error), privacy: .public)")
                 message = "Develop could not start: \(String(describing: error))"
@@ -387,9 +388,13 @@ extension RollModel {
                 unavailableStockReason(for: frame).map { (frame.url, $0) }
             }, uniquingKeysWith: { first, _ in first })
             let developable = frames.filter { unavailable[$0.url] == nil }
-            // Each frame through its own stock, or the roll's, with the digest of its tables the develop loaded.
-            let stocks = Dictionary(developable.compactMap { frame in
-                stock(for: frame).flatMap { stock in developer.digest(ofStock: stock.id).map { (frame.url, (stock, $0)) } }
+            // Each frame through its own stock, or the roll's, resolving a pinned legacy revision from StockArchive
+            // when a saved manual edit's baseline targets an archived digest of the same stock.
+            let stocks = Dictionary(developable.compactMap { frame -> (URL, (Stock, String))? in
+                guard let stock = stock(for: frame), let digest = developer.digest(ofStock: stock.id) else { return nil }
+                let (resolvedStock, resolvedDigest) = archivedBaselineStock(for: manualEdits[frame.url],
+                                                                            installed: stock, digest: digest)
+                return (frame.url, (resolvedStock, resolvedDigest))
             }, uniquingKeysWith: { first, _ in first })
             guard stocks.count == Set(developable.map(\.url)).count else {
                 abandon()

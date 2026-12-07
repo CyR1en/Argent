@@ -1,5 +1,6 @@
 import Foundation
 import Metal
+import simd
 
 private let hostIsLittleEndian = UInt32(1).littleEndian == 1
 
@@ -47,6 +48,52 @@ public struct LUTParams: Sendable {
     var silverB: Float = 0
     var domainMin: SIMD4<Float> = .zero
     var domainMax = SIMD4<Float>(repeating: 1)
+    var layer = LayerExposureParameters()
+}
+
+/// Shared layout with Metal. Mode 1 addresses the negative directly. Mode 2 stores a scaled
+/// exposure in the existing density surface for spatial transport, before any LUT ceiling.
+struct LayerExposureParameters: Sendable {
+    var matrix = matrix_identity_float3x3
+    var cameraGray = SIMD3<Float>(repeating: 1)
+    var targetGain = SIMD3<Float>(repeating: 1)
+    var epsilon: Float = 0
+    var storageScale: Float = 1
+    var mode: UInt32 = 0
+    var sceneGain: Float = 1
+    var transport = SIMD4<Float>.zero
+
+    init() {}
+
+    init(stock: Stock, illuminantID: String?) {
+        guard stock.negativeCoordinateSpace == .layerLog else { return }
+        let native = stock.exposureTransform
+        let light = illuminantID.flatMap { stock.captureResponse?.illuminants[$0] }
+        matrix = light?.matrix ?? native?.matrix ?? matrix_identity_float3x3
+        cameraGray = light?.cameraGray ?? native?.nativeReferenceGray ?? cameraGray
+        targetGain = light?.targetGain ?? targetGain
+        epsilon = native?.softFloorEpsilon ?? 0.02
+        mode = 1
+    }
+
+    func exposure(compressed v: SIMD3<Float>, gain: Float) -> SIMD3<Float> {
+        let e = targetGain * (matrix * (v / cameraGray))
+        let b = targetGain * (max(0, simd_dot(v, Rec2020.luma)) / max(simd_dot(cameraGray, Rec2020.luma), 1e-12))
+        var result = e
+        for c in 0..<3 {
+            result[c] = max(0, e[c] + hypot(e[c], epsilon * b[c])) / (1 + hypot(1, epsilon))
+        }
+        return result * gain
+    }
+
+    func address(_ e: SIMD3<Float>, lut: LUT3D) -> SIMD3<Float> {
+        var scale: Float = 1
+        for c in 0..<3 { scale = min(scale, 0.18 * exp2(lut.domainMax[c]) / max(e[c], 1e-12)) }
+        var raw = e
+        for c in 0..<3 { raw[c] = log2(max(e[c] * scale, 0.18 * exp2(lut.domainMin[c])) / 0.18) }
+        return raw
+    }
+
 }
 
 public enum LUTError: Error, CustomStringConvertible {
@@ -387,7 +434,13 @@ public struct LUT3D: Sendable {
         sample(encoded: encoded, trilinear: true)
     }
 
-    private func sample(encoded: SIMD3<Float>, trilinear: Bool) -> SIMD3<Float> {
+    /// Includes the node quantization of a Metal LUT texture and the final color attachment store.
+    func storedSample(_ address: SIMD3<Float>) -> SIMD3<Float> {
+        let result = sample(encoded:address,trilinear:false,halfNodes:true)
+        return SIMD3(Float(Float16(result.x)),Float(Float16(result.y)),Float(Float16(result.z)))
+    }
+
+    private func sample(encoded: SIMD3<Float>, trilinear: Bool, halfNodes: Bool = false) -> SIMD3<Float> {
         let n = size
         let input = encoded.clamped(lowerBound: domainMin, upperBound: domainMax)
         let p = ((input - domainMin) / (domainMax - domainMin)) * Float(n - 1)
@@ -397,6 +450,7 @@ public struct LUT3D: Sendable {
         let f = p - SIMD3<Float>(Float(i0.x), Float(i0.y), Float(i0.z))
         func fetch(_ x: Int, _ y: Int, _ z: Int) -> SIMD3<Float> {
             let i = (((z * n) + y) * n + x) * 3
+            if halfNodes { return SIMD3(Float(Float16(values[i])),Float(Float16(values[i+1])),Float(Float16(values[i+2]))) }
             return SIMD3<Float>(values[i], values[i + 1], values[i + 2])
         }
         let c000 = fetch(i0.x, i0.y, i0.z)

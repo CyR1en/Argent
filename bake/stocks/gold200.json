@@ -44,20 +44,30 @@
     "source": "E-7022 p2, Status M red of a normally exposed and processed negative: a KODAK Gray Card (gray side), the lightest step of a KODAK Paper Gray Scale (nominal density 0.1), and the highest diffuse density on a normally lit forehead of light and of dark complexion, which the sheet gives as a guide only"
   },
   "couplers": {
-    "interLayer": [[0.000, 0.534, 0.142], [1.018, 0.000, 1.134], [0.187, 0.781, 0.000]],
-    "gammaRatios": [1.36, 1.61, 1.29],
-    "anchor": "KODAK MAX 400",
-    "basis": "no sheet publishes interimage; fitted (bake/tools/fit_couplers.py) so the layers' Status M gamma ratios at mid-scale, separation over white light, meet those Fuji's EP1693702A1 (2005, Table 3) measured on commercial films, for the stock's class (inference), each layer's inhibition split between the other two as Kodak's US6620580B2 and US5314792A describe (inference); docs/research/film.md section 4.2"
+    "interLayer": [
+      [0.0, 0.20544619376285628, 0.06848206458761875],
+      [0.31303047067259265, 0.0, 0.31303047067259265],
+      [0.08636302693113865, 0.25908908079341597, 0.0]
+    ],
+    "basis": "EP1693702A1 Table 3 class prior: KODAK MAX 400. Joint slope-modulated DIR fit.",
+    "gammaRatios": [1.36, 1.61, 1.29]
   },
   "exposureMatrix": {
-    "matrix": [[1.651647, -0.827971, 0.176323], [-0.038803, 0.893795, 0.145008], [0.007869, 0.000755, 0.991376]],
+    "matrix": [
+      [1.651647, -0.827971, 0.176323],
+      [-0.038803, 0.893795, 0.145008],
+      [0.007869, 0.000755, 0.991376]
+    ],
     "basis": "fitted (bake/tools/fit_exposure_matrix.py) by least squares on log10 layer exposure, rows summing to one so grays stay neutral, over measured reflectances under D55: Morimoto, Zhang, Fukuda and Uchikawa's 307 natural objects (Zenodo 5217752, CC BY 4.0) and NIST's 100 forearms (public domain), the two sets weighted equally (docs/research/film-sim/bakelook.md section 2); regularized as REGULARIZATION names, chosen by package G's criterion (docs/research/film-sim/matrix.md section 3)"
   },
   "halation": {
     "strength": 0.015,
     "greenShare": 0.25,
     "radiusMicrometres": 180,
-    "basis": "strength and green share a guess, docs/M3-research.md section 4, the strength inside what the 0.10 mm base's reflection geometry allows for Kodak's undercoat densities (0.0035 to 0.19); radius the render kernel's scale, whose weights follow that geometry, docs/research/film.md section 4.4"
+    "basis": "strength and green share a guess, docs/M3-research.md section 4, the strength inside what the 0.10 mm base's reflection geometry allows for Kodak's undercoat densities (0.0035 to 0.19); radius the render kernel's scale, whose weights follow that geometry, docs/research/film.md section 4.4",
+    "ringWeights": [-0.14285714285714285, 1.1428571428571428, 0.0, 0.0, 0.0, 0.0],
+    "greenShareMode": "returnRatio",
+    "thresholdStops": 2.5
   },
   "grain": {
     "printGrainIndex": [44, 64, null],
@@ -67,5 +77,74 @@
   },
   "paper": "kodak-endura-premier",
   "printStage": null,
-  "correctionLUT": null
+  "correctionLUT": null,
+  "captureResponse": {
+    "nativeIlluminant": "daylight",
+    "illuminants": {
+      "daylight": {
+        "displayName": "D55",
+        "matrix": [
+          [1.0, 0.0, 0.0],
+          [0.0, 0.8777165740944501, 0.12228342590554983],
+          [0.0, 0.0, 1.0]
+        ],
+        "targetGain": [1.0, 1.0, 1.0],
+        "cameraGray": [1.0, 0.9999999999999996, 0.9999999999999999]
+      },
+      "tungsten-3200k": {
+        "displayName": "Tungsten 3200 K",
+        "matrix": [
+          [1.0, 0.0, 0.0],
+          [6.233438147512067e-18, 0.9355018039821067, 0.0644981960178933],
+          [0.0, 0.0, 1.0]
+        ],
+        "targetGain": [1.4637755235963943, 0.8397230032655809, 0.45650424876746354],
+        "cameraGray": [1.2903513207223742, 0.9227914098321419, 0.46999293638177586]
+      },
+      "led-warm": {
+        "displayName": "CIE LED-B1",
+        "matrix": [
+          [1.0, 0.0, 0.0],
+          [2.3505905148499426e-18, 0.9614461958204787, 0.03855380417952134],
+          [0.0, 0.0, 1.0]
+        ],
+        "targetGain": [1.2016106571225156, 0.75371356047027, 0.2839670567775179],
+        "cameraGray": [1.4126275623137372, 0.882785858957534, 0.34695525023583035]
+      },
+      "fluorescent": {
+        "displayName": "CIE FL2",
+        "matrix": [
+          [1.0, 0.0, 0.0],
+          [0.0, 0.900090077262927, 0.09990992273707305],
+          [0.0, 0.0, 1.0]
+        ],
+        "targetGain": [0.5914947853094148, 0.9451030425448097, 0.6959627415225936],
+        "cameraGray": [1.1188004384681005, 0.9728285470369117, 0.7240459737285805]
+      },
+      "fluorescent-fl11": {
+        "displayName": "CIE FL11",
+        "matrix": [
+          [1.0, 0.0, 0.0],
+          [2.771235614793248e-18, 0.9295446652868254, 0.07045533471317453],
+          [0.0, 0.0, 1.0]
+        ],
+        "targetGain": [0.6279038421165748, 1.0964008900278561, 0.6010602701316798],
+        "cameraGray": [1.1559082584716467, 0.9604090776068203, 0.690434886509808]
+      }
+    },
+    "basis": "Record exposure = targetGain * (matrix @ (linearRGB / cameraGray)). Fixed D55 colorimetric decode, CIE equal-Y SPDs; 85B retains fixed-incident exposure loss. Morimoto + NIST simplex log fit with .003 ridge. Kodak Wratten2 85-series density chart, nearest measured density held outside 400–700 nm."
+  },
+  "optics": {
+    "turbidity": {
+      "sigmaUm": [1.63, 1.63, 1.63],
+      "wideWeight": [0.0, 0.0, 0.0],
+      "wideRatio": 2.5
+    },
+    "adjacency": {
+      "gain": [0.38, 0.38, 0.38],
+      "radiusUm": [23.98, 23.98, 23.98],
+      "narrowRatio": 0.35
+    },
+    "source": "US5466560A Ex. 2 Table 1, historical green-band Gold Plus 200 prior replicated across records"
+  }
 }

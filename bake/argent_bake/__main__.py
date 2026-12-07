@@ -20,7 +20,7 @@ def _output_error(out_dir, error: OSError) -> int:
     return 2
 
 
-def _bake_one(profile, out_dir, size: int) -> int:
+def _bake_one(profile, out_dir, size: int, shared_binaries=None) -> int:
     """Bake one loaded profile into `out_dir`, printing what the bake found. Returns the exit code.
 
     The gates run first, the same ones `check` prints, and a profile that fails one is not
@@ -37,7 +37,7 @@ def _bake_one(profile, out_dir, size: int) -> int:
         print(f"error: {profile.id} not baked; run check for every gate", file=sys.stderr)
         return 2
     try:
-        result = bake_stock(profile, paper_named(profile.paper), out_dir, size)
+        result = bake_stock(profile, paper_named(profile.paper), out_dir, size, shared_binaries=shared_binaries)
     except (CalibrationError, ValueError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
@@ -120,13 +120,22 @@ def main(argv=None) -> int:
                     print(f"error: {error}", file=sys.stderr)
                     failures += 1
                     continue
+                parent_ready = False
                 for stock in (profile, *map(profile.with_print_variant, profile.print_variants)):
                     if stock.id in baked_ids:
                         print(f"error: duplicate stock id {stock.id}", file=sys.stderr)
                         failures += 1
                         continue
                     baked_ids.add(stock.id)
-                    failures += _bake_one(stock, out_dir / stock.id, args.size) != 0
+                    shared = None
+                    if parent_ready and any(m["id"] == stock.paper for m in profile.print_media):
+                        parent = out_dir / profile.id
+                        shared = {"negative.lut3d": parent / "negative.lut3d",
+                                  "print.lut3d": parent / f"print-{stock.paper}.lut3d"}
+                    result = _bake_one(stock, out_dir / stock.id, args.size, shared)
+                    if stock is profile:
+                        parent_ready = result == 0
+                    failures += result != 0
             return 2 if failures else 0
         try:
             profile = synthetic.profile() if args.synthetic else load_profile(args.profile)
@@ -165,12 +174,14 @@ def main(argv=None) -> int:
                 for line in report_lines(print_tone(profile, None, setup.stage, figure)):
                     print(line)
                 if profile.id in REFERENCE:
-                    print(f"print stage acceptance checks (advisory; do not affect exit status), {setup.label} (print.md section 3):")
+                    print(f"print stage acceptance checks, {setup.label} (print.md section 3):")
                     for item in check_stock(profile, setup):
+                        failed += item.passed is not None and not item.passed
                         state = "report" if item.passed is None else ("pass" if item.passed else "FAIL")
                         print(f"  {state:6s}{item.name}: {item.detail}")
             except ValueError as error:  # a paper the bake does not know: nothing to report
-                print(f"print tone: not reported ({error})")
+                failed += 1
+                print(f"print tone: failed ({error})")
         return 0 if not failed else 1
     return 1
 

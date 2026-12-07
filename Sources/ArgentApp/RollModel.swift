@@ -495,6 +495,8 @@ final class RollModel {
     /// The user's develop memory choice, read when each develop starts.
     @ObservationIgnored let developMemory: DevelopMemorySettings
     @ObservationIgnored var developer: RollDeveloper?
+    @ObservationIgnored var stockArchive: StockArchive?
+    @ObservationIgnored private var archivedBaselineStocks: [String: Stock?] = [:]
     @ObservationIgnored var developTask: Task<Void, Never>?
     /// Restarts visible film and neutral requests once the develop that trimmed their caches ends.
     var developTrimGeneration = 0
@@ -1333,11 +1335,34 @@ final class RollModel {
         settings(for: frame, stock: stock, digest: stock.digest, manual: manualEdits[frame.url], recordedRender: nil)
     }
 
-    private func settings(for frame: Frame, stock: Stock, digest: String, manual: ManualEdit?,
-                          recordedRender: Recipe.Render?) -> DevelopSettings {
-        let aim = printAim(for: frame, stock: stock, digest: digest)
+    /// Resolves a manual edit's pinned stock revision from `StockArchive` when the installed stock moved to a newer digest.
+    func archivedBaselineStock(for edit: ManualEdit?, installed stock: Stock, digest: String) -> (Stock, String) {
+        guard let baseline = edit?.baseline,
+              baseline.stockID == stock.id, baseline.stockDigest != digest else { return (stock, digest) }
+        let key = "\(baseline.stockID):\(baseline.stockDigest)"
+        if let cached = archivedBaselineStocks[key] {
+            return cached.map { ($0, baseline.stockDigest) } ?? (stock, digest)
+        }
+        let archive = stockArchive ?? StockArchive.inferred(from: films?.stocks ?? [])
+        let found = archive.revision(id: baseline.stockID, digest: baseline.stockDigest)
+        archivedBaselineStocks[key] = found
+        return found.map { ($0, baseline.stockDigest) } ?? (stock, digest)
+    }
+
+    /// The archived stock and digest to preview `frame` through when its manual edit pins an archived revision of `stock`.
+    func previewStock(for frame: Frame, stock index: Int) -> (stock: Stock, digest: String)? {
+        guard let installed = films?.stocks[safe: index], stockDigests.indices.contains(index) else { return nil }
+        let installedDigest = stockDigests[index]
+        let (resolved, digest) = archivedBaselineStock(for: manualEdits[frame.url], installed: installed, digest: installedDigest)
+        return digest == installedDigest ? nil : (resolved, digest)
+    }
+
+    func settings(for frame: Frame, stock: Stock, digest: String, manual: ManualEdit?,
+                  recordedRender: Recipe.Render?) -> DevelopSettings {
+        let (resolvedStock, resolvedDigest) = archivedBaselineStock(for: manual, installed: stock, digest: digest)
+        let aim = printAim(for: frame, stock: resolvedStock, digest: resolvedDigest)
         do {
-            return try DevelopmentResolver.resolve(stock: stock, stockDigest: digest,
+            return try DevelopmentResolver.resolve(stock: resolvedStock, stockDigest: resolvedDigest,
                 controls: controls(for: frame), aim: aim, manual: Self.printable(manual),
                 grain: grain(for: frame).amount, halation: OutputSettings.halationAmount(halation(for: frame)),
                 grainSeed: frame.grainSeed, sharpen: true)

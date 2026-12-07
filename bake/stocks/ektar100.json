@@ -6,7 +6,7 @@
   "manufacturer": "Kodak",
   "boxSpeed": 100,
   "status": "datasheet",
-  "notes": "Digitized from the Kodak E-4046 datasheet of January 2025. The sheet prints the Print Grain Index at 4.4X as under 25, which is null here. The dye curves are plotted from 405 to 685 nm; the minimum density curve alone starts at 400 nm and that one point is dropped so both arrays share a grid. The sheet's MTF plot is not used. Kodak calls the curves typical, representative of production coatings and not of any one roll. The Status M red, green and blue densities are what the sheet prints: they include cross-absorption and the orange mask, so they are not layer densities. The sheet gives no per-dye spectra, only the midscale neutral and minimum density totals, so dyeDensity holds those two curves and the bake has to unmix them. The couplers are fitted to gamma ratios published for commercial films of the stock's class, not measured on this stock. Grain is anchored on the Print Grain Index and checked against published scans; halation's strength is a guess inside what the base allows. No roll of this stock was shot or scanned for Argent. No push or pull processing. Red density at Log H Ref -0.84 is 0.930, outside the sheet's gray-card window of 0.77 to 0.87; the red curve meets the window centre at log H -1.01.",
+  "notes": "Digitized from the Kodak E-4046 datasheet of January 2025. The sheet prints the Print Grain Index at 4.4X as under 25, which is null here. The dye curves are plotted from 405 to 685 nm; the minimum density curve alone starts at 400 nm and that one point is dropped so both arrays share a grid. The optics fit uses the published MTF. Kodak calls the curves typical, representative of production coatings and not of any one roll. The Status M red, green and blue densities are what the sheet prints: they include cross-absorption and the orange mask, so they are not layer densities. The sheet gives no per-dye spectra, only the midscale neutral and minimum density totals, so dyeDensity holds those two curves and the bake has to unmix them. The couplers are fitted to gamma ratios published for commercial films of the stock's class, not measured on this stock. Grain is anchored on the Print Grain Index and checked against published scans; halation's strength is a guess inside what the base allows. No roll of this stock was shot or scanned for Argent. No push or pull processing. Red density at Log H Ref -0.84 is 0.930, outside the sheet's gray-card window of 0.77 to 0.87; the red curve meets the window centre at log H -1.01.",
   "source": {
     "publication": "E-4046",
     "edition": "2025-01",
@@ -43,28 +43,107 @@
     "source": "E-4046 p3, Status M red of a normally exposed and processed negative: a KODAK Gray Card (gray side), the lightest step of a KODAK Paper Gray Scale (nominal density 0.1), and the highest diffuse density on a normally lit forehead of light and of dark complexion, which the sheet gives as a guide only"
   },
   "couplers": {
-    "interLayer": [[0.000, 0.658, 0.155], [1.167, 0.000, 1.381], [0.151, 0.757, 0.000]],
-    "gammaRatios": [1.38, 1.81, 1.33],
-    "anchor": "KODAK HD 400",
-    "basis": "no sheet publishes interimage; fitted (bake/tools/fit_couplers.py) so the layers' Status M gamma ratios at mid-scale, separation over white light, meet those Fuji's EP1693702A1 (2005, Table 3) measured on commercial films, for the stock's class (inference), each layer's inhibition split between the other two as Kodak's US6620580B2 and US5314792A describe (inference); docs/research/film.md section 4.2"
+    "interLayer": [
+      [0.0, 0.22386005047243374, 0.07462001682414458],
+      [0.3535103671234015, 0.0, 0.3535103671234015],
+      [0.08443636013055215, 0.25330908039165645, 0.0]
+    ],
+    "basis": "EP1693702A1 Table 3 class prior: KODAK HD 400. Joint slope-modulated DIR fit.",
+    "gammaRatios": [1.38, 1.81, 1.33]
   },
   "exposureMatrix": {
-    "matrix": [[1.622860, -0.765494, 0.142634], [-0.035457, 0.877319, 0.158138], [0.009960, -0.004199, 0.994239]],
+    "matrix": [
+      [1.62286, -0.765494, 0.142634],
+      [-0.035457, 0.877319, 0.158138],
+      [0.00996, -0.004199, 0.994239]
+    ],
     "basis": "fitted (bake/tools/fit_exposure_matrix.py) by least squares on log10 layer exposure, rows summing to one so grays stay neutral, over measured reflectances under D55: Morimoto, Zhang, Fukuda and Uchikawa's 307 natural objects (Zenodo 5217752, CC BY 4.0) and NIST's 100 forearms (public domain), the two sets weighted equally (docs/research/film-sim/bakelook.md section 2); regularized as REGULARIZATION names, chosen by package G's criterion (docs/research/film-sim/matrix.md section 3)"
   },
   "halation": {
     "strength": 0.0105,
     "greenShare": 0.25,
     "radiusMicrometres": 180,
-    "basis": "strength and green share a guess, docs/M3-research.md section 4, the strength inside what the 0.10 mm base's reflection geometry allows for Kodak's undercoat densities (0.0035 to 0.19); radius the render kernel's scale, whose weights follow that geometry, docs/research/film.md section 4.4"
+    "basis": "strength and green share a guess, docs/M3-research.md section 4, the strength inside what the 0.10 mm base's reflection geometry allows for Kodak's undercoat densities (0.0035 to 0.19); radius the render kernel's scale, whose weights follow that geometry, docs/research/film.md section 4.4",
+    "ringWeights": [-0.14285714285714285, 1.1428571428571428, 0.0, 0.0, 0.0, 0.0],
+    "greenShareMode": "returnRatio",
+    "thresholdStops": 2.5
   },
   "grain": {
     "printGrainIndex": [null, 38, 66],
-    "relativeSigma": 0.60,
-    "rmsGranularity48um": [0.0030, 0.0033, 0.0079],
+    "relativeSigma": 0.6,
+    "rmsGranularity48um": [0.003, 0.0033, 0.0079],
     "basis": "printGrainIndex is the sheet's 135 format value at 4.4X, 8.8X and 17.8X (null where the sheet prints none or under 25); relativeSigma is 10^(dPGI / 100.8) against Portra 400 (inference); rmsGranularity48um is the Portra 400 anchor of 0.0050, 0.0055, 0.0132 scaled by relativeSigma, plus or minus 30 percent, docs/M3-research.md section 3; the anchor agrees with DxO's measurement of scanned Portra 160NC, with the diffuse RMS granularity other makers print for ISO 400 colour negatives, and with freely licensed scans, docs/research/film.md section 4.3"
   },
   "paper": "kodak-endura-premier",
   "printStage": null,
-  "correctionLUT": null
+  "correctionLUT": null,
+  "captureResponse": {
+    "nativeIlluminant": "daylight",
+    "illuminants": {
+      "daylight": {
+        "displayName": "D55",
+        "matrix": [
+          [1.0, 0.0, 0.0],
+          [2.9027857370293707e-17, 0.8625526950793867, 0.13744730492061333],
+          [0.0, 0.0, 1.0]
+        ],
+        "targetGain": [1.0, 1.0, 1.0],
+        "cameraGray": [1.0, 0.9999999999999996, 0.9999999999999999]
+      },
+      "tungsten-3200k": {
+        "displayName": "Tungsten 3200 K",
+        "matrix": [
+          [1.0, 0.0, 0.0],
+          [0.0, 0.9257146047798793, 0.0742853952201207],
+          [0.0, 0.0, 1.0]
+        ],
+        "targetGain": [1.470467846728418, 0.8376721726546754, 0.4495153346062986],
+        "cameraGray": [1.2903513207223742, 0.9227914098321419, 0.46999293638177586]
+      },
+      "led-warm": {
+        "displayName": "CIE LED-B1",
+        "matrix": [
+          [1.0, 0.0, 0.0],
+          [2.893805732049497e-17, 0.9566992135194446, 0.04330078648055532],
+          [0.0, 0.0, 1.0]
+        ],
+        "targetGain": [1.2924549271267465, 0.7535083659297274, 0.27468012530210156],
+        "cameraGray": [1.4126275623137372, 0.882785858957534, 0.34695525023583035]
+      },
+      "fluorescent": {
+        "displayName": "CIE FL2",
+        "matrix": [
+          [1.0, 0.0, 0.0],
+          [0.0, 0.8904814319110883, 0.10951856808891172],
+          [0.0, 0.0, 1.0]
+        ],
+        "targetGain": [0.6626688957854105, 0.946326814627474, 0.7179525790345468],
+        "cameraGray": [1.1188004384681005, 0.9728285470369117, 0.7240459737285805]
+      },
+      "fluorescent-fl11": {
+        "displayName": "CIE FL11",
+        "matrix": [
+          [1.0, 0.0, 0.0],
+          [0.0, 0.9122102216489443, 0.08778977835105577],
+          [0.0, 0.0, 1.0]
+        ],
+        "targetGain": [0.7791571985032625, 0.9990980792088315, 0.6210327913081813],
+        "cameraGray": [1.1559082584716467, 0.9604090776068203, 0.690434886509808]
+      }
+    },
+    "basis": "Record exposure = targetGain * (matrix @ (linearRGB / cameraGray)). Fixed D55 colorimetric decode, CIE equal-Y SPDs; 85B retains fixed-incident exposure loss. Morimoto + NIST simplex log fit with .003 ridge. Kodak Wratten2 85-series density chart, nearest measured density held outside 400–700 nm."
+  },
+  "optics": {
+    "turbidity": {
+      "sigmaUm": [2.55, 3.22, 2.36],
+      "wideWeight": [0.72, 0.1, 0.37],
+      "wideRatio": 2.5
+    },
+    "adjacency": {
+      "gain": [0.38, 0.41, 0.19],
+      "radiusUm": [29.28, 29.56, 33.95],
+      "narrowRatio": 0.35
+    },
+    "source": "E-4046 p. 4"
+  }
 }

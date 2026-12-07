@@ -180,7 +180,7 @@ import Testing
     }
 
     @Test func rejectsAnUnknownSchema() throws {
-        for schema in [0, 3] {
+        for schema in [0, 4] {
             var manifest = ToyStock.manifest()
             manifest["schema"] = schema
             let directory = try ToyStock.write(manifest: manifest)

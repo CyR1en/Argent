@@ -7,10 +7,7 @@ does not ship in the app; the baked folders do.
 Ten stocks are based on Kodak or Fujifilm datasheets; ColorPlus 200 and CineStill 800T use
 labeled proxy data. Portra Natural uses Portra 160 with 60% interlayer coupling,
 a chosen rendering rather than a measured film.
-The base stocks print on ENDURA Premier; the Portras add a lab tone stage from
-US5300381 FIG. 2. Cinema 500 is the bundled print variant of Tungsten 500 that models
-projection through Kodak VISION Color Print Film 2383. That makes 14 looks in the app.
-None is fitted to scans.
+The default paper is Kodak Endura Premier. The Portras and Pro 400H use the US5300381 FIG. 2 lab stage. The three standard Portras offer Portra Endura and raw Endura Premier. Fujifilm stocks offer Crystal Archive DPII. Vision3 500T offers the 2383 projection print and keeps its legacy Cinema 500 stock ID. Portra 800 includes the E-4040 Push +1 and +2 processes.
 
 ## Usage
 
@@ -27,7 +24,7 @@ python3 -m venv ../.venv
 ../.venv/bin/python -m pytest
 ```
 
-`--size` sets the LUT size per axis (default 65). `bake` runs the gates first and refuses a
+`--size` sets the LUT size per axis (default 65). `bake` runs the negative gates first and refuses a
 failing profile with exit code 2, writing nothing.
 
 `scripts/build-app.sh` bakes all stocks at size 65 into `build/stocks` whenever a file under
@@ -48,58 +45,45 @@ work before LUT evaluation, so bake time depends on the stock, LUT size and mach
 | `spectral.py`, `encoding.py`, `cube.py`, `grain.py`, `halation.py` | CIE colour, log encoding, LUT files, grain table, halation inputs |
 | `synthetic.py` | the synthetic stock |
 | `argent_bake/data/` | CIE and ISO 5-3 tables ([data/README.md](argent_bake/data/README.md)) |
-| `stocks/`, `papers/` | twelve negative stock profiles, six paper profiles and one projection print film |
+| `stocks/`, `papers/` | thirteen negative stock profiles, seven paper profiles and one projection print film |
 | `tools/` | one-off fits and digitizations whose outputs are in the profiles (couplers, exposure matrices, papers, halation geometry, toe, skin locus, scan grain) |
 | `tests/` | pytest by area (negative, printing, paper, print tone and checks, grain, halation, spectral, cube, profile, bake), plus stock provenance and a Portra 400 regression pin |
 
 ## What it writes
 
 ```
-stock.json       manifest, schema 2: identity, box speed, density range, LUT files, log
-                 encoding, exposure per unit dye, grain table, halation, status, provenance
-negative.cube    log-encoded scene-linear Rec. 2020 RGB -> dye amounts / density range
+stock.json       schema 3 manifest with revision, native matrix, dye scale, media, processes and asset SHA-256s
+negative.cube    layer exposure in stops relative to mid-gray → normalized dye amounts
 negative.lut3d   the same table, binary
-print.cube       dye amounts / density range -> display-linear Rec. 2020 RGB
+print.cube       normalized dye amounts → display-linear Rec. 2020
 print.lut3d      the same table, binary
 ```
 
-`Stock.load` in `ArgentCore` reads the folder and accepts manifest schema 1 and 2. The binary
-file is 8 ASCII bytes `ARGLUT3D`, uint32 version 1, uint32 size, then size³ × 3 little-endian
-float32 in `.cube` order. The loader prefers it when the manifest names it and it exists, and
-falls back to the `.cube`; the bake writes both from one table.
+Process and paper alternatives add named binary LUTs. Each binary begins with eight bytes `ARGLUT3D`, a little-endian uint32 version and size, and size³ RGB float32 triplets. Red varies fastest. Film negatives use version 2 with six little-endian float32 values after the payload, giving the minimum and maximum of each axis. Print, Neutral and synthetic tables use the version 1 unit domain.
 
 ## Conventions the Swift side relies on
 
-- Working space: scene-linear, Rec. 2020 primaries. The Negative LUT's input is that space
-  log-encoded per channel: 0 is eight stops below mid-gray (0.18), 1 is eight stops above
-  for the film stocks, or five above for the synthetic stock. Swift reads the domain
-  from the manifest, including the original five-stop bakes.
-- `.cube` order: red fastest, then green, then blue. The binary file matches.
+- The film address is raw log₂ layer exposure in stops relative to the native gray card. The `[-12, +11]` trailer maps it to the texture once. Neutral and synthetic use normalized scene-log addresses.
 - The Negative LUT outputs the amounts of the negative's cyan, magenta and yellow dyes (each a
   unit-peak spectral density) divided by `densityRange`. The Print LUT reads the same units and
   applies the base and mask. Schema 1 stored Status M densities instead.
 - `densityRange` is the larger of the plotted dye-amount peak and the Negative LUT grid's peak,
-  rounded up to 0.5.
+  rounded up to 0.5. Process families share one scale covering their reachable dye maxima.
   The headroom lets lab balance move the Print LUT's input past ordinary amounts.
 - `print.exposurePerUnit[c]` is log10 paper exposure of layer c per unit of negative dye c at the
   daylight reference (0 red/cyan, 1 green/magenta, 2 blue/yellow). Stops of lab balance or print
   exposure become a Print LUT input offset of `stops * log10(2) / (exposurePerUnit[c] *
   densityRange)`. Schema 1 has no such field; Swift uses 1.0.
 - The Print LUT outputs display-linear Rec. 2020; paper white is (1, 1, 1).
-- Daylight reference: scene mid-gray at box speed, Rated at at box speed, no lab balance, prints
-  as neutral 0.18. The bake solves for that filtration and folds it into the Print LUT.
+- A native gray card on reflection paper at box speed and zero lab balance prints as neutral 0.18. The projection medium uses its Laboratory Aim Density. The bake solves for that filtration and folds it into the Print LUT.
 - A positive Print LUT input offset lightens the print (a denser negative passes less light).
 
 ## The model
 
 The negative (`negative.py`, `profile.py`, `unmixing.py`, `densitometry.py`):
 
-1. Working-space RGB becomes relative layer exposure through a 3 by 3 matrix whose rows sum to
-   one, exact on neutrals. The original six Kodak stocks use matrices fitted to measured natural
-   reflectances and regularized against input error (`docs/research/film-sim/matrix.md`).
-   Fujifilm and the synthetic stock use a smooth reflectance basis under CIE D55. The two
-   tungsten stocks set `captureIlluminantKelvin` to use a 3200 K blackbody for this basis.
-2. Layer exposure is normalized by mid-gray's response, leaving only the colour response.
+1. Physical layer exposure comes from a regularized fit to 307 Morimoto natural reflectances and 100 NIST skin reflectances. The physical matrix maps the stock's native camera gray to unit layer exposure. For 3200 K film this gray is the gamut-compressed, equal-CIE-Y Planckian gray in the D55-pinned Rec. 2020 camera space.
+2. A homogeneous soft floor with epsilon 0.02 preserves the native reference ray. The lower limit applies when converting to the log address.
 3. Mid-gray sits at 11.49 / box speed lux-seconds: an ISO 2720 meter reading (K 12.5, q 0.65)
    plus Kodak R-27's half stop. The original six gray-card windows intersect at H × S between
    11.0 and 11.6. For the two tungsten stocks the digitized camera-stop axis is anchored at
@@ -112,17 +96,14 @@ The negative (`negative.py`, `profile.py`, `unmixing.py`, `densitometry.py`):
    spectrum. The reference curves remain unchanged, with straight extensions past the plots.
    Fujifilm inversions use the change above each layer's plotted toe over the spectral minimum,
    because the plotted toes and the spectral minimum disagree in absolute density.
-6. Inter-layer couplers lower a layer's effective exposure by how far its neighbours developed
-   past a neutral exposure. The legacy Kodak couplers fit published gamma ratios for an
-   inferred film class. Fujifilm uses no additional coupling; the ColorPlus proxy uses 80%
-   of Gold's coupling as a qualitative, unmeasured saturation adjustment.
+6. The model jointly fits monotone dye curves to the raw Status M observations. Each donor inhibits other records through the integral of its normalized squared slope. Inverting the neutral response over the full attainable range preserves equal-record exposures. Coupler weights fit published class gamma ratios or an explicitly labeled motion-film prior. Pro 400H includes a fourth donor peaking at 519.1 nm.
 7. Except where a profile sets `highlightShoulder: "published"`, the negative bake reads each
    film curve unchanged up to +3 stops from mid-gray. Above the
    knee, each layer reads the curve at `3 + 2.5 × (1 − exp(−(stops − 3) / 2.5))`. The
    slope joins continuously at the knee and approaches zero toward +5.5 effective stops.
    This is a shared rendering model, not a measured shoulder. It does not change the source
    plots, mid-gray calibration, or the Paper LUT model. The tungsten stocks use their plotted
-   highlight roll-off directly instead of applying a second shoulder.
+   highlight roll-off and continue the final measured slope into a finite asymptote.
 
 The print (`printing.py`, `paper.py`):
 
@@ -131,7 +112,7 @@ The print (`printing.py`, `paper.py`):
 2. Each paper layer integrates that light against its sensitivity, with a per-layer log-exposure
    offset for filtration and time. A stock with `printStage` adds a monotone per-layer exposure
    map that follows the published film-and-paper tone curve: the Portras name `US5300381 FIG.
-   2`; Ektar, Gold and UltraMax print optically (`docs/research/film-sim/print.md`).
+   2`. Unstaged optical stocks use the minimum dense-wedge channel correction that keeps chroma within 1.95 at L* ≥ 20. Outside the calibrated interval its slope is one.
 3. The paper's Status A curves are inverted to paper dye amounts over a three-knot base spectrum
    fitted to the sheet's minimum density. Net amounts keep paper white at (1, 1, 1), within
    dE2000 0.01 of Bradford adaptation to paper white on neutrals.
@@ -168,23 +149,9 @@ there too).
 | `kodak-portra-160-natural` | approximation | E-4051, Portra 160 with 60% couplers | 160 | 145 | 0.800 (0.79 to 0.89) |
 | `synthetic-v0` | synthetic | `synthetic.py` | 400 | not gated | its own window |
 
-The Fujifilm profiles include PDF URLs, page numbers and file hashes. Pro 400H models
-three dye records; its fourth color-sensitive layer is not independently characterized.
-No unpublished Fuji coupler or halation estimates are included.
+The Fujifilm profiles record the fourth donor and class-based coupler assumptions where applicable. Their published visual grain RMS of 0.004 D anchors the dye covariance at density one. CineStill uses its 3200 K Cs41 curves with Vision3 spectral and slope-adjusted grain priors. The stock records identify each optical and halation measurement or class prior.
 
-Tungsten 500 uses Kodak's published 3200 K ECN-2 curves, spectra and RMS granularity;
-Tungsten 800 uses CineStill's published 3200 K Cs41 curves but no grain estimate or measured
-spectra. Its VISION3 500T spectral proxy does not imply a shared emulsion. The bake uses Status M
-as an approximation for the tungsten negative charts' densitometry. The halo inputs are estimates,
-not point-source measurements: 500T with
-anti-halation undercoat uses 1% strength, 180 µm radius and 15% green share; 800T without remjet
-uses 14%, 270 µm and 6%, respectively, for a broader, redder halo.
-
-Papers: `kodak-endura-premier` (E-4070, 2017-12, the base stocks' paper),
-`kodak-portra-endura` and `kodak-supra-endura` (E-4021, 2008-09), `kodak-supra-endura-vc-digital`
-(E-4042, 2008-07), `kodak-edge` (E-7020, 2017-12), `kodak-royal-digital` (E-7021, 2019-04).
-The `kodak-vision-2383` projection profile is used only by Cinema 500; see
-`docs/provenance.md` for the LAD, spectral sources, and approximations.
+The reflection papers include Kodak Endura Premier, Portra Endura, Supra Endura, Supra Endura VC Digital, Edge, Royal Digital and Fujifilm Crystal Archive DPII. The DPII profile includes the assumed three-laser writer and the AF3-212E characteristic-curve trace residual. Vision 2383 retains signed wide-gamut coordinates and uses its LAD calibration.
 
 | `status` | Meaning |
 | --- | --- |
@@ -237,7 +204,7 @@ test on. Its ISO 5800 and cross-talk gates are informational.
   records the matrix.
 - No scan correction LUT: scan-fitted stocks need the real-scan protocol in
   `docs/research/film.md`.
-- No push or pull. Portra 800's push curves are in the extraction, not the profile.
+- Portra 800 push processes retain the normal process grain prior evaluated on their own characteristic curves.
 - Grain and halation run in the app's render graph; the bake writes a per-layer dye-amount sigma
   table and copies the halation inputs. Grain is inferred from the Print Grain Index and checked
   on published scans; halation strength sits inside the film-base geometry's bounds.

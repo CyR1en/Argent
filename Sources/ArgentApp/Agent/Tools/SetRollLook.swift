@@ -106,6 +106,12 @@ private struct RollLookRequest {
     let balance: RollControls.LabBalance?
     let filter: MonochromeFilter?
     let grade: PaperGrade?
+    /// The film look's choices, each `nil` when the call leaves it: an ID, or `.some(nil)` for the stock's own.
+    let process: String??
+    let printMedium: String??
+    let format: FilmFormat?
+    let captureIlluminant: String??
+    let optics: Bool?
 
     init(_ arguments: AgentObject) throws {
         guard case .string(let opening)? = arguments["opening_id"], let id = UUID(uuidString: opening) else {
@@ -126,7 +132,46 @@ private struct RollLookRequest {
         let balanceChoice: AgentLabBalance? = try Self.stringChoice(arguments["lab_balance"], key: "lab_balance")
         balance = balanceChoice.map(RollControls.LabBalance.init)
         filter = try Self.stringChoice(arguments["monochrome_filter"], key: "monochrome_filter")
-        grade = try Self.integerChoice(arguments["paper_grade"], key: "paper_grade", range: 0...5)
+        grade = try Self.integerChoice(arguments["paper_grade"], key: "paper_grade", range: -1...5)
+        process = try Self.nullableID(arguments["process_id"], key: "process_id")
+        printMedium = try Self.nullableID(arguments["print_medium_id"], key: "print_medium_id")
+        format = try Self.stringChoice(arguments["film_format"], key: "film_format")
+        captureIlluminant = try Self.nullableID(arguments["capture_illuminant_id"], key: "capture_illuminant_id")
+        switch arguments["spatial_optics"] {
+        case nil: optics = nil
+        case .bool(let value)?: optics = value
+        default: throw RollLookRefusal(.invalidArguments, field: "spatial_optics")
+        }
+    }
+
+    private static func nullableID(_ value: AgentValue?, key: String) throws -> String?? {
+        switch value {
+        case nil: return nil
+        case .null?: return .some(nil)
+        case .string(let id)? where !id.isEmpty: return .some(id)
+        default: throw RollLookRefusal(.invalidArguments, field: key)
+        }
+    }
+
+    /// Refuses a film look choice the roll's stock, or the stock the call sets, does not offer, naming its field: an
+    /// unknown process, print medium or capture light, 120 for a stock that renders only 35 mm, and optics for a stock
+    /// without them. Returning to the stock's own is always allowed.
+    private func validateFilmLook(for target: Stock?) throws {
+        if case let id?? = process, target?.processVariant(id) == nil {
+            throw RollLookRefusal(.invalidArguments, field: "process_id")
+        }
+        if case let id?? = printMedium, target?.printVariant(id) == nil {
+            throw RollLookRefusal(.invalidArguments, field: "print_medium_id")
+        }
+        if let format, format != .mm35, !(target.map(RollControls.filmFormats(for:))?.contains(format) ?? false) {
+            throw RollLookRefusal(.invalidArguments, field: "film_format")
+        }
+        if case let id?? = captureIlluminant, target?.captureResponse?.illuminants[id] == nil {
+            throw RollLookRefusal(.invalidArguments, field: "capture_illuminant_id")
+        }
+        if optics == true, !(target.map(RollControls.offersOptics) ?? false) {
+            throw RollLookRefusal(.invalidArguments, field: "spatial_optics")
+        }
     }
 
     private static func integerChoice<Value: RawRepresentable>(_ value: AgentValue?, key: String,
@@ -190,6 +235,7 @@ private struct RollLookRequest {
         if let balance, !model.canSelectRollLabBalance(balance) {
             throw RollLookRefusal(.invalidArguments, field: "lab_balance")
         }
+        try validateFilmLook(for: target)
     }
 
     private func controls(applyingTo current: RollControls) -> RollControls {
@@ -198,6 +244,11 @@ private struct RollLookRequest {
         if let balance { updated.labBalance = balance }
         if let filter, filter != (current.monochromeFilter ?? .none) { updated.monochromeFilter = filter }
         if let grade, grade != (current.paperGrade ?? .normal) { updated.paperGrade = grade }
+        if let process { updated.processID = process }
+        if let printMedium { updated.printMediumID = printMedium }
+        if let format { updated.filmFormat = format }
+        if let captureIlluminant { updated.captureIlluminantID = captureIlluminant }
+        if let optics { updated.spatialOptics = optics }
         return updated
     }
 
@@ -289,6 +340,11 @@ private struct RollLookRequest {
                 "lab_balance": .string(look.controls.labBalance.agentValue.rawValue),
                 "monochrome_filter": monochrome ? .string((look.controls.monochromeFilter ?? .none).rawValue) : .null,
                 "paper_grade": monochrome ? .integer(Int64((look.controls.paperGrade ?? .normal).rawValue)) : .null,
+                "process_id": look.controls.processID.map(AgentValue.string) ?? .null,
+                "print_medium_id": look.controls.printMediumID.map(AgentValue.string) ?? .null,
+                "film_format": .string(look.controls.filmFormat.rawValue),
+                "capture_illuminant_id": look.controls.captureIlluminantID.map(AgentValue.string) ?? .null,
+                "spatial_optics": .bool(look.controls.spatialOptics),
             ]),
         ]
     }

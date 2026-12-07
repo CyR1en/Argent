@@ -192,7 +192,8 @@ def test_fuji_uses_datasheet_curves_without_inventing_an_iso_speed_reference(sto
 def test_colorplus_is_an_explicit_proxy_and_not_a_duplicate_render(stocks):
     colorplus, gold = stocks["colorplus200"], stocks["gold200"]
     assert colorplus.status == "approximation"
-    assert colorplus.grain_rms48 is None and colorplus.halation is None
+    np.testing.assert_array_equal(colorplus.grain_rms48, gold.grain_rms48)
+    assert colorplus.halation is None
     np.testing.assert_allclose(colorplus.curves, gold.curves)
     patch = np.array([0.35, 0.17, 0.09])
     assert not np.allclose(dye_amounts(colorplus, patch), dye_amounts(gold, patch), atol=0.005)
@@ -205,13 +206,14 @@ def test_portra_natural_preserves_portra_data_except_reduced_coupling(stocks):
         "kodak-portra-160-natural", "Portra Natural", "Kodak Portra 160")
     np.testing.assert_array_equal(natural.curves, portra.curves)
     np.testing.assert_array_equal(natural.dyes, portra.dyes)
-    np.testing.assert_allclose(natural.couplers, np.round(portra.couplers * 0.6, 4), rtol=0, atol=0)
+    np.testing.assert_allclose(natural.couplers, portra.couplers * 0.6, rtol=0, atol=0)
     original = json.loads((STOCKS / "portra160.json").read_text())
     reduced = json.loads((STOCKS / "portra160natural.json").read_text())
-    for key in ("id", "displayName", "status", "notes"):
+    for key in ("id", "displayName", "status", "notes", "couplers", "optics"):
         original.pop(key)
         reduced.pop(key)
-    original["couplers"]["interLayer"] = np.round(portra.couplers * 0.6, 4).tolist()
+    original.pop("printMedia")
+    np.testing.assert_equal(natural.optics["adjacency"], portra.optics["adjacency"])
     assert reduced == original
 
 
@@ -227,7 +229,8 @@ def test_tungsten_stocks_use_distinct_published_curves_and_halos(stocks):
     vision, cine = stocks["vision3500t"], stocks["cinestill800t"]
     assert (vision.status, cine.status) == ("datasheet", "approximation")
     assert (vision.box_speed, cine.box_speed) == (500, 800)
-    assert vision.grain_rms48 is not None and cine.grain_rms48 is None
+    np.testing.assert_allclose(vision.grain_rms48, [.0064,.0071,.0192])
+    np.testing.assert_allclose(cine.grain_rms48, [.008,.0077,.0228])
     np.testing.assert_array_equal(vision.dyes, cine.dyes)
     np.testing.assert_array_equal(vision.sensitivity, cine.sensitivity)
     assert np.max(np.abs(vision.curves - cine.curves)) > 0.15
@@ -241,15 +244,20 @@ def test_tungsten_calibration_preserves_the_published_highlight_curve(stocks, na
     profile = stocks[name]
     assert profile.capture_illuminant_kelvin == 3200
     assert not profile.speed_reference and profile.has_published_shoulder
-    assert not np.allclose(exposure_matrix(profile),
-                           exposure_matrix(dataclasses.replace(profile, capture_illuminant_kelvin=None)), atol=0.05)
-    stops = np.array([0.0, 4.0, 6.0, 8.0])
-    rgb = np.repeat((MID_GRAY * np.exp2(stops))[:, None], 3, axis=1)
-    log_h = mid_gray_log_exposure(profile.box_speed) + stops * math.log10(2)
-    expected = np.stack([np.interp(log_h, profile.log_exposure, curve) for curve in profile.amount_curves.T], axis=1)
-    np.testing.assert_allclose(dye_amounts(profile, rgb), expected, atol=1e-6)
-    assert np.all(expected[3] - expected[2] < expected[2] - expected[1])
-    assert np.all(expected[3] - expected[2] > 0.05)
+    np.testing.assert_allclose(exposure_matrix(profile) @ profile.native_reference_gray, 1., atol=1e-10)
+    mid = mid_gray_log_exposure(profile.box_speed)
+    log_h = np.linspace(mid, profile.plotted_to, 17)
+    rgb = MID_GRAY * profile.native_reference_gray * 10.**(log_h[:,None]-mid)
+    expected = np.column_stack([np.interp(log_h, profile.log_exposure, col) for col in profile.amount_curves.T])
+    np.testing.assert_allclose(dye_amounts(profile,rgb), expected, atol=1e-6)
+    eps = 1e-5
+    stops = (profile.plotted_to-mid)/np.log10(2) + np.array([-eps,0,eps,100,200])
+    shoulder = dye_amounts(profile, MID_GRAY*profile.native_reference_gray*2.**stops[:,None])
+    np.testing.assert_allclose(shoulder[1]-shoulder[0], shoulder[2]-shoulder[1], atol=1e-9)
+    # Beyond the declared input ceiling, evaluate the curve continuation itself.
+    from argent_bake.negative import _amount
+    for j in range(3):
+        assert _amount(profile,j,profile.plotted_to+100) == pytest.approx(_amount(profile,j,profile.plotted_to+200))
 
 
 @pytest.mark.parametrize("name", STOCK_NAMES)

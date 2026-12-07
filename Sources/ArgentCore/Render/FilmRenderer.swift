@@ -46,6 +46,15 @@ public enum RenderGraph {
         return lens.map { base + "+lens-" + $0.digest } ?? base
     }
 
+    public static func version(for settings: DevelopSettings, stock: Stock, lens: ResolvedLensCorrection? = nil) -> String {
+        let legacy = version(for: settings, lens: lens)
+        if stock.negativeCoordinateSpace == .layerLog { return legacy + "+layer-log-1" }
+        if stock.monochrome != nil, settings.processID != nil || settings.printMediumID != nil
+            || stock.resolvedProcessID != nil || stock.resolvedPrintMediumID != nil
+            || (settings.halation && stock.manifestSchema >= 3 && stock.halation != nil) { return legacy + "+silver-1" }
+        return legacy
+    }
+
     public static func namesLens(_ version: String?) -> Bool { version?.contains("+lens-") == true }
 }
 
@@ -108,13 +117,18 @@ struct ManualSceneInputs {
 public final class FilmRenderer {
     public let stock: Stock
     private let gpu: GPU
+    private let splitPrints: [String:SplitOpticalPrint]
+    private let splitPaper: SplitOpticalPrint.Prepared?
     let negativePass: LUTPass
     let printPass: PrintPass
     let halationField: HalationField
     let toneBaseField: ToneBaseField
     var toneBaseBuildCount: Int { toneBaseField.buildCount }
+    private let negativeTexturePlaceholder: MTLTexture
     private let negativeTexture: MTLTexture
     private let printTexture: MTLTexture
+    private var layerBalancePipeline: MTLComputePipelineState?
+    private var variantRenderer: FilmRenderer?
     private var localPrintCastPass: LocalPrintCastPass?
     private var commonRecipePass: CommonRecipePass?
     private var commonPrintGamut: CommonPrintGamut?
@@ -129,6 +143,7 @@ public final class FilmRenderer {
     /// What a gain-table Light compiler's tables depend on: the five tone controls, the reference,
     /// the compiler, the rating and the print offset. Exposure and curves do not change them.
     private struct ToneKey: Equatable {
+        let illuminant: String?
         let values: [Float]
         let referenceStops: Float
         let version: String
@@ -143,6 +158,7 @@ public final class FilmRenderer {
     /// What `LocalScene`'s tables depend on besides the stock: the reference, the rating and the print offset, which holds lab balance
     /// and print exposure. No slider of any mask or of the panel.
     private struct LocalTablesKey: Equatable {
+        let illuminant: String?
         let referenceStops: Float
         let exposureStops: Float
         let printOffset: SIMD3<Float>
@@ -155,6 +171,7 @@ public final class FilmRenderer {
     /// The bytes the masks' tables hold on the GPU, 182 KB once a frame with masks has rendered, for the develop's memory gate.
     public var localTableBytes: Int { toneLock.withLock { localTables?.tables.buffer.length ?? 0 } }
     private struct PrintToneKey: Equatable {
+        let illuminant: String?
         let tone: PrintTone
         let ratedAt: Float?
         let labBalance: SIMD3<Float>
@@ -164,6 +181,7 @@ public final class FilmRenderer {
     private var printToneCache: (key: PrintToneKey, table: [SIMD4<Float>])?
     /// What Presence's tone weights depend on: the transfer's inputs and the constants' version. No slider and not Exposure.
     private struct PresenceWeightsKey: Equatable {
+        let illuminant: String?
         let referenceStops: Float
         let exposureStops: Float
         let printOffset: SIMD3<Float>
@@ -175,15 +193,24 @@ public final class FilmRenderer {
     /// How many times this renderer has built them, to prove that a step does not.
     private(set) var presenceWeightsBuilt = 0
 
-    public init(gpu: GPU, stock: Stock) throws {
+    public init(gpu: GPU, stock: Stock, splitPrints: [String:SplitOpticalPrint] = [:]) throws {
+        self.splitPrints = splitPrints
+        if let id=stock.resolvedPrintMediumID,
+           let split=splitPrints[id] ?? stock.printVariant(id)?.splitPrint,
+           let glare=stock.printVariant(id)?.enlargerGlare, glare>0 {
+            self.splitPaper = try SplitOpticalPrint.Prepared(split,glare:glare,device:gpu.device)
+        } else {
+            self.splitPaper = nil
+        }
         self.gpu = gpu
         self.stock = stock
         self.negativePass = try LUTPass(gpu: gpu)
         self.printPass = try PrintPass(gpu: gpu)
         self.halationField = try HalationField(gpu: gpu)
         self.toneBaseField = try ToneBaseField(gpu: gpu)
+        self.negativeTexturePlaceholder = try gpu.makeTexture(width: 1, height: 1, usage: .shaderRead)
         self.negativeTexture = try stock.negative.makeTexture(device: gpu.device)
-        self.printTexture = try stock.print.makeTexture(device: gpu.device)
+        self.printTexture = try stock.silverPaper?.texture(gpu.device) ?? stock.print.makeTexture(device: gpu.device)
         try gpu.grainField.prepare(library: try gpu.shaderLibrary())
         if let grain = stock.grain {
             let texture = try gpu.makeTexture(width: Self.sigmaCount, height: 1, usage: .shaderRead)
@@ -211,10 +238,10 @@ public final class FilmRenderer {
     /// A smart mask's seeds come from `seeds` where given, as a develop gives what its lane loaded and checked (`MaskSeeds`), and from
     /// `GPU.maskRefiner.seeds` otherwise, as the previews set it.
     public func render(_ frame: LinearFrame, settings: DevelopSettings, inPlace: Bool = false, reuseToneBase: Bool = false,
-                       seeds: (any MaskSeedProvider)? = nil, densities: PooledTexture? = nil) throws -> RenderedFrame {
+                       seeds: (any MaskSeedProvider)? = nil, densities: PooledTexture? = nil, grainWindow: FilmGrainWindow? = nil) throws -> RenderedFrame {
         guard settings.usesCommonPrintGamut || settings.materialPrint != nil else {
             return try render(frame, settings: settings, inPlace: inPlace, reuseToneBase: reuseToneBase, seeds: seeds,
-                              presence: nil, densities: densities)
+                              presence: nil, densities: densities, grainWindow: grainWindow)
         }
         let print: RenderedFrame
         var extraSeconds = 0.0
@@ -231,13 +258,13 @@ public final class FilmRenderer {
             detailSettings.labBalance = reference.labBalance
             detailSettings.tone = reference.tone
             detailSettings.sceneInputStops = nil
-            let detail = try render(frame, settings: detailSettings, seeds: seeds, presence: nil, densities: scratch)
+            let detail = try render(frame, settings: detailSettings, seeds: seeds, presence: nil, densities: scratch, grainWindow: grainWindow)
             print = try render(frame, settings: settings, inPlace: inPlace, reuseToneBase: reuseToneBase, seeds: seeds,
-                               presence: nil, densities: scratch)
+                               presence: nil, densities: scratch, grainWindow: grainWindow)
             extraSeconds = detail.gpuSeconds + (try gamut.apply(detail: detail.image.texture, to: print.image.texture))
         } else {
             print = try render(frame, settings: settings, inPlace: inPlace, reuseToneBase: reuseToneBase, seeds: seeds,
-                               presence: nil, densities: densities)
+                               presence: nil, densities: densities, grainWindow: grainWindow)
         }
         var materialSeconds = 0.0
         if let field = settings.materialPrint, field.lensDigest == frame.lens?.geometry.digest,
@@ -264,13 +291,49 @@ public final class FilmRenderer {
     /// The same with Presence's inputs given rather than made (`presenceInputs`): a stage package's test renders its stage with fields,
     /// weights and a block it made by hand, and nothing of another package's.
     func render(_ input: LinearFrame, settings: DevelopSettings, inPlace: Bool = false, reuseToneBase: Bool = false, seeds: (any MaskSeedProvider)? = nil,
-                presence given: PresenceRenderInputs?, densities: PooledTexture? = nil) throws -> RenderedFrame {
+                presence given: PresenceRenderInputs?, densities: PooledTexture? = nil, grainWindow: FilmGrainWindow? = nil) throws -> RenderedFrame {
+        if settings.processID != stock.resolvedProcessID || settings.printMediumID != stock.resolvedPrintMediumID {
+            let resolved = (try? stock.resolved(processID: settings.processID, printMediumID: settings.printMediumID)) ?? stock
+            if resolved.resolvedProcessID != stock.resolvedProcessID || resolved.resolvedPrintMediumID != stock.resolvedPrintMediumID {
+                let renderer = try toneLock.withLock {
+                    if let variantRenderer, variantRenderer.stock.resolvedProcessID == resolved.resolvedProcessID,
+                       variantRenderer.stock.resolvedPrintMediumID == resolved.resolvedPrintMediumID { return variantRenderer }
+                    let made = try FilmRenderer(gpu: gpu, stock: resolved, splitPrints: splitPrints)
+                    made.sharpeningConstants = sharpeningConstants
+                    variantRenderer = made
+                    return made
+                }
+                return try renderer.render(input, settings: settings, inPlace: inPlace, reuseToneBase: reuseToneBase,
+                                           seeds: seeds, presence: given, densities: densities, grainWindow: grainWindow)
+            }
+        }
         try settings.manual.validateSupportedVersion()
         if inPlace { clearToneBase() }
         let scratch = Self.densityScratch(densities, for: input)
         let frame: LinearFrame
         let densityBuffer: PooledTexture?
-        if let stops = settings.sceneInputStops, stops != 0 {
+        let layerInputStops = stock.negativeCoordinateSpace == .layerLog ? max(0, settings.sceneInputStops ?? 0) : 0
+        var guideSeconds = 0.0
+        if layerInputStops > 0 {
+            let guide = try gpu.texturePool.acquire(width: input.width, height: input.height)
+            guard let cb = gpu.queue.makeCommandBuffer() else { throw GPUError.noCommandQueue }
+            guard let e = cb.makeComputeCommandEncoder() else { throw GPUError.noEncoder }
+            let pipeline = try gpu.filmPipelines().layerSceneGuide
+            var gain = exp2(layerInputStops)
+            e.setComputePipelineState(pipeline)
+            e.setTexture(input.texture, index: 0)
+            e.setTexture(guide.texture, index: 1)
+            e.setBytes(&gain, length: MemoryLayout<Float>.stride, index: 0)
+            e.dispatchPixels(pipeline, width: input.width, height: input.height)
+            e.endEncoding()
+            cb.commit()
+            cb.waitUntilCompleted()
+            if let error = cb.error { throw error }
+            guideSeconds = cb.gpuEndTime - cb.gpuStartTime
+            frame = LinearFrame(image: guide, decoderVersion: input.decoderVersion, scale: input.scale,
+                                pins: input.pins, readback: input.readback, picture: input.picture, lens: input.lens)
+            densityBuffer = scratch
+        } else if let stops = settings.sceneInputStops, stops != 0 {
             let pass = try toneLock.withLock {
                 if let commonRecipePass { return commonRecipePass }
                 let pass = try CommonRecipePass(gpu: gpu)
@@ -289,6 +352,8 @@ public final class FilmRenderer {
         let output = inPlace ? frame.image : try gpu.texturePool.acquire(width: frame.width, height: frame.height)
 
         var negativeParams = stock.negative.params
+        negativeParams.layer = LayerExposureParameters(stock: stock, illuminantID: settings.captureIlluminantID)
+        negativeParams.layer.sceneGain = exp2(layerInputStops)
         negativeParams.exposureStops = settings.exposureStops(boxSpeed: stock.boxSpeed)
         var printParams = PrintParams(offset: settings.printOffset(densityRange: stock.densityRange,
                                                                    exposurePerUnit: stock.exposurePerUnit),
@@ -301,13 +366,20 @@ public final class FilmRenderer {
             negativeParams.silverR = weights.x
             negativeParams.silverG = weights.y
             negativeParams.silverB = weights.z
-            printParams.silverContrast = settings.paperGrade.contrast
+            if let paper = stock.silverPaper {
+                printParams.silverContrast = Float(17+settings.paperGrade.rawValue)
+                printParams.domainMin.w = stock.densityRange
+                printParams.domainMax.w = paper.aim
+            } else {
+                printParams.silverContrast = settings.paperGrade.contrast
+            }
         }
         // Grain at a develop's own pixel pitch, and a picture smaller than its develop with the grain of
         // that develop area-resized to it, so a picture and a long-edge develop at its size match
         // (docs/manual-development-validation.md, "Grain tolerance, 2026-10-16").
         var grain: GrainInputs?
-        if settings.grain > 0, let sigmas = sigmaTexture {
+        let clouds = settings.grain > 0 && stock.structuralGrain != nil && stock.grain != nil
+        if !clouds, settings.grain > 0, let sigmas = sigmaTexture {
             let longSide = max(frame.width, frame.height)
             let (a, b, scale) = try gpu.grainField.tiles(longSide: longSide,
                                                          developLongSide: GrainModel.developLongSide(longSide: longSide, scale: frame.scale),
@@ -326,7 +398,8 @@ public final class FilmRenderer {
         // scale against the sensor's pixels, and for a decode Apple scaled, the mask that takes
         // its scaling's blur out, so every size looks as sharp as the full-size develop resized.
         var sharpening: [Float]?
-        if settings.sharpen {
+        let optics = negativeParams.layer.mode != 0 && settings.spatialOptics ? stock.optics : nil
+        if settings.sharpen && optics == nil {
             let masks = CaptureSharpening.masks(for: frame, sensor: sharpeningConstants.sensor,
                                                 draftScaling: sharpeningConstants.draftScaling)
             let sensor = CaptureSharpening.kernel(sigma: masks.sensor.sigma)
@@ -368,18 +441,120 @@ public final class FilmRenderer {
         // The Halation control scales the stock's strength: at 1 the stock's own, to the bit, and at 0
         // no field is made, so the render is the one without halation.
         var halation: PooledTexture?
-        if settings.halation, settings.halationAmount > 0, var stockHalation = stock.halation {
-            stockHalation.strength *= settings.halationAmount
-            halation = try halationField.field(for: frame, exposureStops: negativeParams.exposureStops,
-                                              halation: stockHalation, scene: scene)
+        let scalarHalo = stock.monochrome != nil && stock.manifestSchema >= 3 && stock.halation != nil && settings.halation
+        let layerLog = negativeParams.layer.mode != 0 || scalarHalo
+        var activeHalo = settings.halation && settings.halationAmount > 0 ? stock.halation : nil
+        activeHalo?.strength *= settings.halationAmount
+        var haloSeconds = 0.0
+        if !layerLog, let h = activeHalo {
+            let field = try halationField.timedField(for: frame, exposureStops: negativeParams.exposureStops, halation: h, scene: scene)
+            halation = field.texture
+            haloSeconds = field.seconds
         }
 
         guard let commandBuffer = gpu.queue.makeCommandBuffer() else { throw GPUError.noCommandQueue }
-        try negativePass.encode(input: frame.texture, output: densities.texture, lut: negativeTexture,
-                            params: negativeParams, halation: halation?.texture, scene: scene, toneTable: toneTable, into: commandBuffer)
-        try printPass.encode(input: densities.texture, output: output.texture, lut: printTexture,
-                         params: printParams, grain: grain, sharpening: sharpening, manual: settings.manual,
-                         toneTable: toneTable, presence: presence.print, into: commandBuffer)
+        let spatial = layerLog && (activeHalo != nil || optics != nil)
+        if spatial {
+            if scalarHalo {
+                let w = SIMD3(negativeParams.silverR,negativeParams.silverG,negativeParams.silverB)
+                negativeParams.layer.matrix = .init(rows:[w,w,w])
+            }
+            let transform = negativeParams.layer
+            var bound: Float = 1
+            for row in 0..<3 {
+                let weights = transform.matrix.transpose[row] / transform.cameraGray
+                bound = max(bound, transform.targetGain[row] * (abs(weights.x)+abs(weights.y)+abs(weights.z)
+                            + transform.epsilon / transform.cameraGray.min()))
+            }
+            let stops: Float
+            if let masks = scene.masks {
+                stops = negativeParams.exposureStops + max(0, scene.adjustments.exposureEV)
+                    + masks.maximumExposure + masks.maximumGain + scene.presence.maximumGainStops
+            } else {
+                stops = max(negativeParams.exposureStops,
+                            HalationField.storageStops(exposureStops: negativeParams.exposureStops, scene: scene))
+            }
+            negativeParams.layer.mode = 2
+            negativeParams.layer.storageScale = exp2(-max(0, ceil(layerInputStops + stops + log2(bound))))
+        }
+        let negativeSource = layerInputStops > 0 ? input.texture : frame.texture
+        try negativePass.encode(input: negativeSource, output: densities.texture, lut: negativeTexture,
+                                params: negativeParams, halation: halation?.texture, scene: scene, toneTable: toneTable, into: commandBuffer)
+        if spatial {
+            let pitch = settings.filmFormat.longEdgeMicrometres / Float(max(frame.width,frame.height))
+            if let optics {
+                try EmulsionFilter.apply(optics, adjacency: false, pitch: pitch, to: densities.texture, gpu: gpu, into: commandBuffer)
+            }
+            let field = try activeHalo.map {
+                try halationField.returnedExposure(from: densities.texture, scale: negativeParams.layer.storageScale,
+                                                   gate: settings.filmFormat.longEdgeMicrometres, halation: $0, into: commandBuffer)
+            }
+            if let field, optics == nil {
+                negativeParams.layer.mode = 1
+                negativeParams.layer.transport = field.transport
+                try negativePass.encode(input:negativeSource,output:densities.texture,lut:negativeTexture,params:negativeParams,
+                                        halation:field.texture,scene:scene,toneTable:toneTable,into:commandBuffer)
+            } else {
+                guard let e = commandBuffer.makeComputeCommandEncoder() else { throw GPUError.noEncoder }
+                let pipeline = try gpu.filmPipelines().developLayer
+                e.setComputePipelineState(pipeline)
+                e.setTexture(densities.texture,index:0)
+                e.setTexture(field?.texture ?? negativeTexturePlaceholder,index:1)
+                e.setTexture(negativeTexture,index:2)
+                var transport = field?.transport ?? .zero
+                e.setBytes(&negativeParams,length:MemoryLayout<LUTParams>.stride,index:0)
+                e.setBytes(&transport,length:MemoryLayout<SIMD4<Float>>.stride,index:1)
+                e.dispatchPixels(pipeline,width:frame.width,height:frame.height)
+                e.endEncoding()
+            }
+            if let optics {
+                try EmulsionFilter.apply(optics, adjacency: true, pitch: pitch, to: densities.texture, gpu: gpu, into: commandBuffer)
+            }
+        }
+        if optics != nil, stock.monochrome == nil, let masks = scene.masks, masks.parameters.balanceAny != 0 {
+            let pipe = try toneLock.withLock {
+                if let layerBalancePipeline { return layerBalancePipeline }
+                let source = try ShaderSource.strippingKernels(ShaderSource.localMaskLibrary()) + ShaderSource.layerBalance
+                let lib = try gpu.device.makeLibrary(source:source,options:nil)
+                guard let f = lib.makeFunction(name:"layer_balance") else { throw GPUError.shaderFunctionMissing("layer_balance") }
+                let pipe = try gpu.device.makeComputePipelineState(function:f)
+                layerBalancePipeline = pipe
+                return pipe
+            }
+            guard let e = commandBuffer.makeComputeCommandEncoder() else { throw GPUError.noEncoder }
+            e.setComputePipelineState(pipe); e.setTexture(frame.texture,index:0); e.setTexture(densities.texture,index:1)
+            masks.bind(to:e); e.dispatchPixels(pipe,width:frame.width,height:frame.height); e.endEncoding()
+        }
+        func printDyes(to target: MTLTexture, params: PrintParams) throws {
+            let split = settings.spatialOptics ? splitPaper : nil
+            var inputs = params, paperSettings = settings
+            if let split {
+                inputs.offsetR=0; inputs.offsetG=0; inputs.offsetB=0; inputs.lutSize=UInt32(split.exposureLUT.size)
+                inputs.domainMin=SIMD4(split.exposureLUT.domainMin,split.storageStops)
+                inputs.domainMax=SIMD4(split.exposureLUT.domainMax,-1)
+                paperSettings.manual = .identity
+            }
+            let table = split == nil ? toneTable : nil
+            let finish = split == nil ? presence.print : .bypass
+            let lut = split?.exposure ?? printTexture
+            if clouds {
+                try DyeCloudPrint.encode(gpu: gpu, frame: frame, stock: stock, settings: paperSettings, densities: densities.texture,
+                                         output: target, lut: lut, params: inputs, tone: table, presence: finish, window: grainWindow, sharpening: sharpening,
+                                         into: commandBuffer)
+            } else {
+                try printPass.encode(input: densities.texture, output: target, lut: lut, params: inputs,
+                                     grain: grain, sharpening: sharpening, manual: paperSettings.manual, toneTable: table,
+                                     presence: finish, into: commandBuffer)
+            }
+            if let split {
+                let units=DevelopSettings.printUnits(densityRange:stock.densityRange,exposurePerUnit:stock.exposurePerUnit)
+                let stops=SIMD3(params.offsetR,params.offsetG,params.offsetB)/units
+                let pitch=settings.filmFormat.longEdgeMicrometres/Float(max(frame.width,frame.height))
+                try split.finish(target,pitch:pitch,stops:stops,units:units,settings:settings,tone:toneTable,presence:presence.print,
+                                 gpu:gpu,into:commandBuffer)
+            }
+        }
+        try printDyes(to: output.texture, params: printParams)
         var common: PooledTexture?, castGuide: PooledTexture?
         var finished = output
         if let cast = settings.localPrintCast {
@@ -398,9 +573,7 @@ public final class FilmRenderer {
             commonParams.offsetR = offset.x
             commonParams.offsetG = offset.y
             commonParams.offsetB = offset.z
-            try printPass.encode(input: densities.texture, output: alternate.texture, lut: printTexture,
-                                 params: commonParams, grain: grain, sharpening: sharpening, manual: settings.manual,
-                                 toneTable: toneTable, presence: presence.print, into: commandBuffer)
+            try printDyes(to: alternate.texture, params: commonParams)
             castGuide = try pass.encode(detail: output.texture, common: alternate.texture, output: densities.texture,
                                         into: commandBuffer)
             if inPlace {
@@ -415,10 +588,10 @@ public final class FilmRenderer {
         // The GPU reads these textures until the buffer finishes, so ARC must not hand
         // them back to the pool before then. `scene` holds a frame with masks' coverage, so a field cannot be written over under this
         // render; it lets go here (`MaskCoverage`).
-        withExtendedLifetime((frame, densities, halation, toneBase, scene, common, castGuide)) { commandBuffer.waitUntilCompleted() }
+        withExtendedLifetime((input, frame, densities, halation, toneBase, scene, common, castGuide)) { commandBuffer.waitUntilCompleted() }
         if let error = commandBuffer.error { throw error }
 
-        return RenderedFrame(image: finished, gpuSeconds: commandBuffer.gpuEndTime - commandBuffer.gpuStartTime)
+        return RenderedFrame(image: finished, gpuSeconds: guideSeconds + haloSeconds + commandBuffer.gpuEndTime - commandBuffer.gpuStartTime)
     }
 
     /// What the Negative LUT pass and the halation source read of the scene for `frame` under `settings`, and the base field they share.
@@ -469,7 +642,7 @@ public final class FilmRenderer {
     /// `LocalScene`'s tables for this stock and key, built once a key, as `toneInputs` builds the panel's: under the lock, so two lanes
     /// asking for one key build it once.
     private func localMaskTables(_ settings: DevelopSettings, exposureStops: Float, printOffset: SIMD3<Float>) throws -> LocalMaskTables {
-        let key = LocalTablesKey(referenceStops: settings.manual.referenceStops, exposureStops: exposureStops,
+        let key = LocalTablesKey(illuminant: settings.captureIlluminantID, referenceStops: settings.manual.referenceStops, exposureStops: exposureStops,
                                  printOffset: printOffset, paperGrade: settings.paperGrade)
         toneLock.lock(); defer { toneLock.unlock() }
         if let cached = localTables, cached.key == key { return cached.tables }
@@ -486,7 +659,7 @@ public final class FilmRenderer {
     /// The tone step's table for `settings` on this stock, from the cache when what it depends on is unchanged, as it is
     /// when a frame is rendered again at another size.
     private func printToneTable(_ settings: DevelopSettings) throws -> [SIMD4<Float>] {
-        let key = PrintToneKey(tone: settings.tone, ratedAt: settings.ratedAt, labBalance: settings.labBalance,
+        let key = PrintToneKey(illuminant: settings.captureIlluminantID, tone: settings.tone, ratedAt: settings.ratedAt, labBalance: settings.labBalance,
                                printExposure: settings.printExposure, paperGrade: settings.paperGrade)
         if let cached = toneLock.withLock({ printToneCache }), cached.key == key { return cached.table }
         // Solved outside the lock: 2 ms, and a renderer's lanes may each be on another frame.
@@ -533,7 +706,7 @@ public final class FilmRenderer {
     /// Presence's tone weights for `settings` on this stock, from the cache when the transfer's inputs and the constants are unchanged.
     func presenceWeights(_ settings: DevelopSettings, constants: PresenceConstants, exposureStops: Float,
                          printOffset: SIMD3<Float>) throws -> (tables: PresenceToneWeights, buffer: MTLBuffer) {
-        let key = PresenceWeightsKey(referenceStops: presenceReference(for: settings), exposureStops: exposureStops,
+        let key = PresenceWeightsKey(illuminant: settings.captureIlluminantID, referenceStops: presenceReference(for: settings), exposureStops: exposureStops,
                                      printOffset: printOffset, version: constants.version, paperGrade: settings.paperGrade)
         toneLock.lock(); defer { toneLock.unlock() }
         if let cached = presenceWeightsCache, cached.key == key { return (cached.tables, cached.buffer) }
@@ -553,7 +726,7 @@ public final class FilmRenderer {
         let manual = settings.manual
         guard manual.needsToneTables else { return nil }
         let a = manual.adjustments
-        let key = ToneKey(values: [a.contrast, a.highlights, a.shadows, a.whites, a.blacks],
+        let key = ToneKey(illuminant: settings.captureIlluminantID, values: [a.contrast, a.highlights, a.shadows, a.whites, a.blacks],
                           referenceStops: manual.referenceStops, version: manual.version,
                           exposureStops: exposureStops, printOffset: printOffset, paperGrade: settings.paperGrade)
         toneLock.lock(); defer { toneLock.unlock() }

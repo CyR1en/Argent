@@ -20,7 +20,7 @@ extension AgentCatalogue {
                 "grain": readRequired(lookControl(readChoice("off", "natural"))),
                 "halation": readRequired(lookControl(readInteger(0, 200))),
                 "monochrome_filter": readRequired(lookControl(readNullable(readChoice("none", "yellow", "orange", "red")))),
-                "paper_grade": readRequired(lookControl(readNullable(readInteger(0, 5)))),
+                "paper_grade": readRequired(lookControl(readNullable(readInteger(-1, 5)))),
             ])),
             "auto": readRequired(.object([
                 "state": readRequired(readChoice("pending", "provisional", "settled", "unavailable")),

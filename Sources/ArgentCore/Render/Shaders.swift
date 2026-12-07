@@ -25,6 +25,15 @@ enum ShaderSource {
     #include <metal_stdlib>
     using namespace metal;
 
+    struct LayerExposureParameters {
+        float3x3 matrix;
+        float3 cameraGray, targetGain;
+        float epsilon, storageScale;
+        uint mode;
+        float sceneGain;
+        float4 transport;
+    };
+
     struct LUTParams {
         float logMin;
         float logMax;
@@ -36,6 +45,7 @@ enum ShaderSource {
         float silverB;
         float4 domainMin;
         float4 domainMax;
+        LayerExposureParameters layer;
     };
 
     struct PrintParams {
@@ -259,10 +269,65 @@ enum ShaderSource {
         return select(rgb, ach - cd * abs(ach), distance > threshold);
     }
 
+    static inline float3 layer_exposure(float3 scene, constant LUTParams &p) {
+        float3 v = compress_scene_gamut(scene);
+        float3 e = p.layer.targetGain * (p.layer.matrix * (v / p.layer.cameraGray));
+        const float3 y(0.2627f, 0.6780f, 0.0593f);
+        float3 b = p.layer.targetGain * (max(dot(v,y), 0.f) / max(dot(p.layer.cameraGray,y), 1e-12f));
+        float3 f = abs(p.layer.epsilon*b), hi = max(abs(e),f);
+        float3 q = min(abs(e),f)/max(hi,1e-38f);
+        return max(e + hi*sqrt(1.f+q*q), 0.f)
+            * (exp2(p.exposureStops) / (1.f + sqrt(1.f+p.layer.epsilon*p.layer.epsilon)));
+    }
+
+    static inline float3 layer_address(float3 e, constant LUTParams &p) {
+        float3 scale = 0.18f * exp2(p.domainMax.xyz) / max(e, 1e-12f);
+        e *= min(1.f, min(scale.r, min(scale.g, scale.b)));
+        return log2(max(e, 0.18f * exp2(p.domainMin.xyz)) / 0.18f);
+    }
+
+    static inline float3 layer_excess(float3 e, float threshold) {
+        float knee = threshold * (exp2(0.25f)-exp2(-0.25f));
+        float3 d = e-threshold;
+        float3 t = clamp(d+knee,0.f,2.f*knee);
+        return max(d-knee,0.f) + t*t/(4.f*knee);
+    }
+    // Exact half-pixel coordinates for bilinear synthesis. Integer remainders avoid loss of
+    // fractional precision on wide frames and give the restriction precisely the same taps.
+    static inline float2 layer_position(int i, int fine, int coarse) {
+        int n = (2*i + 1)*coarse - fine, d = 2*fine;
+        int lo = n < 0 ? -1 : n/d;
+        return float2(float(lo), float(n-lo*d)/float(d));
+    }
+    static inline float axis_weight(int i, int c, int nf, int nc) {
+        float2 p = layer_position(i,nf,nc);
+        int j = int(p.x);
+        return (clamp(j,0,nc-1)==c ? 1.f-p.y : 0.f) + (clamp(j+1,0,nc-1)==c ? p.y : 0.f);
+    }
+    template <access A>
+    static inline float2 layer_up(texture2d<float, A> coarse, uint2 id, int2 fine) {
+        int2 n(coarse.get_width(), coarse.get_height());
+        float2 x = layer_position(id.x,fine.x,n.x), y = layer_position(id.y,fine.y,n.y);
+        int2 lo(int(x.x),int(y.x)), hi = lo+1;
+        lo = clamp(lo,0,n-1); hi = clamp(hi,0,n-1);
+        return mix(mix(coarse.read(uint2(lo)).rg,coarse.read(uint2(hi.x,lo.y)).rg,x.y),
+                   mix(coarse.read(uint2(lo.x,hi.y)).rg,coarse.read(uint2(hi)).rg,x.y), y.y);
+    }
+    static inline float3 layer_return_address(float3 scene, float2 received, constant LUTParams &p) {
+        float3 e=layer_exposure(scene,p);
+        e+=p.layer.transport.xyz*(float3(received,0)-layer_excess(e,p.layer.transport.w));
+        if(p.silverR>0.f) { return float3(saturate((log2(max(e.x,1e-6f)/p.midGray)-p.logMin)/(p.logMax-p.logMin))); }
+        return layer_address(e,p);
+    }
+
     // Scene-linear to the LUT's log input domain: 0 = logMin stops below mid-gray,
     // 1 = logMax stops above. Matches LogEncoding in LUT3D.swift. exposureStops
     // shifts the negative's exposure before encoding, which is how Rated at arrives.
     static inline float3 encode_log(float3 linear, constant LUTParams &p) {
+        if (p.layer.mode != 0u) {
+            float3 e = layer_exposure(linear, p);
+            return p.layer.mode == 2u ? e * p.layer.storageScale : layer_address(e, p);
+        }
         float floor = min(1e-6f, p.midGray * exp2(p.logMin));
         if (p.silverR > 0.0f) {
             float gray = max(dot(compress_scene_gamut(linear), float3(p.silverR, p.silverG, p.silverB)), floor);
@@ -335,11 +400,19 @@ enum ShaderSource {
                             uint2 gid [[thread_position_in_grid]]) {
         if (gid.x >= outTexture.get_width() || gid.y >= outTexture.get_height()) { return; }
         float2 uv = (float2(gid) + 0.5f) / float2(outTexture.get_width(), outTexture.get_height());
-        half4 pixel = inTexture.read(gid);
+        float4 pixel = float4(inTexture.read(gid));
+        if (params.layer.sceneGain != 1.f) { pixel.rgb *= params.layer.sceneGain; }
         float3 encoded = encode_log(scene_at(float3(pixel.rgb), \(sceneArguments)), params);
+        if (params.layer.mode == 2u) { outTexture.write(half4(half3(encoded), pixel.a), gid); return; }
         encoded = unit_lut_domain(encoded, params.domainMin.xyz, params.domainMax.xyz);
         float3 rgb = sample_tetrahedral(lut, encoded, params.lutSize);
         outTexture.write(half4(half3(rgb), pixel.a), gid);
+    }
+
+    static inline float3 paper_light(float3 input, texture3d<half,access::read> lut, constant PrintParams &p) {
+        float3 light = sample_tetrahedral(lut, input, p.lutSize);
+        // Split optical LUT values are log10 paper exposure. Scale before any half store.
+        return p.domainMax.w < 0.f ? exp2(light * 3.321928095f - p.domainMin.w) : light;
     }
 
     // The Print LUT pass. The input holds the negative's layer densities, already in the
@@ -377,6 +450,13 @@ enum ShaderSource {
                 amounts += (a + b) * 0.70710678f * sigma * params.grainScale;
             }
         }
+        if (params.silverContrast >= 16.f) {
+            float h=params.domainMax.w-(amounts.r+params.offsetR-.5f)*params.domainMin.w;
+            float t=clamp((h+1.5f)*(1023.f/4.f),0.f,1023.f);
+            uint i=min(uint(t),1022u), g=uint(params.silverContrast)-16u;
+            float d=mix(float(lut.read(uint3(i,g,0)).r),float(lut.read(uint3(i+1,g,0)).r),t-i);
+            return float3(pow(10.f,-d));
+        }
         if (params.silverContrast > 0.0f) {
             float silver = (amounts.r + params.offsetR - 0.5f) * params.silverContrast + 0.5f;
             float3 density = unit_lut_domain(float3(saturate(silver), 0.0f, 0.0f), params.domainMin.xyz, params.domainMax.xyz);
@@ -385,7 +465,7 @@ enum ShaderSource {
         float3 offset = float3(params.offsetR, params.offsetG, params.offsetB);
         float3 density = saturate(amounts + offset);
         density = unit_lut_domain(density, params.domainMin.xyz, params.domainMax.xyz);
-        return sample_tetrahedral(lut, density, params.lutSize);
+        return paper_light(density, lut, params);
     }
 
     kernel void apply_print_lut(texture2d<half, access::read> inTexture [[texture(0)]],
@@ -588,9 +668,11 @@ enum ShaderSource {
         if (gid.x >= outTexture.get_width() || gid.y >= outTexture.get_height()) { return; }
         constexpr sampler field(filter::linear, address::clamp_to_edge, coord::normalized);
         float2 uv = (float2(gid) + 0.5f) / float2(outTexture.get_width(), outTexture.get_height());
-        half4 pixel = inTexture.read(gid);
-        float3 linear = scene_at(float3(pixel.rgb), \(sceneArguments)) + halation.sample(field, uv).rgb;
-        float3 encoded = encode_log(linear, params);
+        float4 pixel = float4(inTexture.read(gid));
+        if (params.layer.sceneGain != 1.f) { pixel.rgb *= params.layer.sceneGain; }
+        float3 linear = scene_at(float3(pixel.rgb), \(sceneArguments));
+        float3 encoded = params.layer.mode == 0u ? encode_log(linear + halation.sample(field, uv).rgb, params)
+            : layer_return_address(linear, layer_up(halation,gid,int2(inTexture.get_width(),inTexture.get_height())), params);
         encoded = unit_lut_domain(encoded, params.domainMin.xyz, params.domainMax.xyz);
         float3 rgb = sample_tetrahedral(lut, encoded, params.lutSize);
         outTexture.write(half4(half3(rgb), pixel.a), gid);
@@ -694,6 +776,138 @@ enum ShaderSource {
         uint ow = out.get_width(), oh = out.get_height();
         if (gid.x >= ow || gid.y >= oh) { return; }
         out.write(half4(sums[gid.y * ow + gid.x] / (float(source.x) * float(source.y))), gid);
+    }
+
+    // Only guide analysis sees this bounded proxy. The negative restores the full
+    // common calibration gain from the original scene in Float32 registers.
+    kernel void layer_scene_guide(texture2d<float,access::read> input [[texture(0)]],
+                                 texture2d<half,access::write> out [[texture(1)]],
+                                 constant float &gain [[buffer(0)]],uint2 id [[thread_position_in_grid]]) {
+        float4 v=input.read(id);
+        float peak=max(abs(v.r),max(abs(v.g),abs(v.b)));
+        float g=min(gain,65504.f/max(peak,1e-20f));
+        out.write(half4(float4(v.rgb*g,v.a)),id);
+    }
+    kernel void layer_restrict(texture2d<float,access::read> input [[texture(0)]],
+                               texture2d<float,access::write> out [[texture(1)]],
+                               device const float *wx [[buffer(0)]], device const float *wy [[buffer(1)]],
+                               constant float2 &source [[buffer(2)]], uint2 id [[thread_position_in_grid]]) {
+        int2 nf(input.get_width(),input.get_height()), nc(out.get_width(),out.get_height());
+        int2 lo=max(int2(0),((2*int2(id)-1)*nf)/(2*nc)-1);
+        int2 hi=min(nf,((2*int2(id)+3)*nf)/(2*nc)+1);
+        float2 sum(0.f); float area=0.f;
+        for (int y=lo.y; y<hi.y; ++y) {
+            float v=wy[y]*axis_weight(y,id.y,nf.y,nc.y);
+            for (int x=lo.x; x<hi.x; ++x) {
+                float w=v*wx[x]*axis_weight(x,id.x,nf.x,nc.x);
+                float3 e=input.read(uint2(x,y)).rgb;
+                if (source.x>0.f) { e=layer_excess(e*source.y,source.x); }
+                sum+=w*e.rg; area+=w;
+            }
+        }
+        out.write(float4(sum/area,0,1),id);
+    }
+    static inline int reflect_cell(int i,int n) {
+        int p=i%(2*n); if(p<0) p+=2*n;
+        return min(p,2*n-1-p);
+    }
+    kernel void layer_scatter(texture2d<float,access::read> input [[texture(0)]],
+                              texture2d<float,access::write> out [[texture(1)]],
+                              device const float *taps [[buffer(0)]], constant int &radius [[buffer(1)]],
+                              device const float *wx [[buffer(2)]], device const float *wy [[buffer(3)]],
+                              uint2 id [[thread_position_in_grid]]) {
+        int2 n(input.get_width(),input.get_height());
+        float area=wx[id.x]*wy[id.y], stay=0;
+        float2 sum(0.f);
+        for(int j=-radius;j<=radius;j++){
+            int y=reflect_cell(int(id.y)+j,n.y);
+            for(int i=-radius;i<=radius;i++){
+                int x=reflect_cell(int(id.x)+i,n.x);
+                float a=taps[(j+radius)*(2*radius+1)+i+radius];
+                // Detailed balance for the effective areas. Rejected mass stays in this cell.
+                float b=a*min(1.f,wx[x]*wy[y]/area);
+                sum+=b*input.read(uint2(x,y)).rg;
+                stay+=a-b;
+            }
+        }
+        out.write(float4(sum+stay*input.read(id).rg,0,1),id);
+    }
+    kernel void layer_accumulate(texture2d<float,access::read> smaller [[texture(0)]],
+                                 texture2d<float,access::read_write> out [[texture(1)]],
+                                 constant uint &hasScatter [[buffer(0)]],
+                                 uint2 id [[thread_position_in_grid]]) {
+        float2 v=layer_up(smaller,id,int2(out.get_width(),out.get_height()));
+        if (hasScatter) { v+=out.read(id).rg; }
+        out.write(float4(v,0,1),id);
+    }
+    kernel void layer_develop(texture2d<float,access::read_write> surface [[texture(0)]],
+                              texture2d<float,access::read> halo [[texture(1)]],
+                              texture3d<half,access::read> lut [[texture(2)]],
+                              constant LUTParams &p [[buffer(0)]], constant float4 &transport [[buffer(1)]],
+                              uint2 id [[thread_position_in_grid]]) {
+        float4 pixel=surface.read(id);
+        float3 e=pixel.rgb/p.layer.storageScale;
+        if(transport.w>0.f) {
+            float2 returned=layer_up(halo,id,int2(surface.get_width(),surface.get_height()));
+            e+=transport.xyz*(float3(returned,0)-layer_excess(e,transport.w));
+        }
+        float3 raw=layer_address(e,p);
+        if(p.silverR>0.f) { raw=float3(saturate((log2(max(e.x,1e-6f)/p.midGray)-p.logMin)/(p.logMax-p.logMin))); }
+        float3 uvw=unit_lut_domain(raw,p.domainMin.xyz,p.domainMax.xyz);
+        surface.write(float4(sample_tetrahedral(lut,uvw,p.lutSize),pixel.a),id);
+    }
+
+    kernel void optical_horizontal(texture2d<float,access::read> input [[texture(0)]],
+                                   texture2d<float,access::write> small [[texture(1)]],
+                                   texture2d<float,access::write> large [[texture(2)]],
+                                   device const float4 *tap [[buffer(0)]], constant int4 &p [[buffer(1)]],
+                                   uint2 id [[thread_position_in_grid]]) {
+        uint y=id.y+p.x;
+        float3 v=input.read(uint2(id.x,y)).rgb, a=tap[0].rgb*v, b=tap[p.y].rgb*v;
+        for(int i=1;i<p.y;i++) {
+            v=input.read(uint2(reflect_cell(int(id.x)-i,input.get_width()),y)).rgb+
+              input.read(uint2(reflect_cell(int(id.x)+i,input.get_width()),y)).rgb;
+            a+=v*tap[i].rgb; b+=v*tap[p.y+i].rgb;
+        }
+        uint2 at(id.x,y%p.z);
+        small.write(float4(half4(half3(a),1.h)),at); large.write(float4(half4(half3(b),1.h)),at);
+    }
+    kernel void optical_vertical(texture2d<float,access::read_write> surface [[texture(0)]],
+                                 texture2d<float,access::read> small [[texture(1)]],
+                                 texture2d<float,access::read> large [[texture(2)]],
+                                 device const float4 *tap [[buffer(0)]], constant int4 &p [[buffer(1)]],
+                                 constant float4 &mixing [[buffer(2)]], uint2 id [[thread_position_in_grid]]) {
+        int y=id.y+p.x;
+        float3 a(0.f),b(0.f);
+        for(int i=1-p.y;i<p.y;i++) {
+            uint2 at(id.x,reflect_cell(y+i,surface.get_height())%p.z);
+            a+=small.read(at).rgb*tap[abs(i)].rgb; b+=large.read(at).rgb*tap[p.y+abs(i)].rgb;
+        }
+        uint2 at(id.x,y);
+        float4 orig=surface.read(at);
+        float3 v=mix(a,b,mixing.rgb);
+        if(mixing.w!=0.f) {
+            float3 d=mixing.rgb*(a-b), bound=select(1.f-orig.rgb,orig.rgb,d<0.f);
+            v=orig.rgb + bound*tanh(clamp(d/max(bound,1e-20f),-10.f,10.f));
+        }
+        surface.write(float4(half4(half3(v),half(orig.a))),at);
+    }
+    """
+}
+
+extension ShaderSource {
+    static let layerBalance = """
+    kernel void layer_balance(texture2d<float,access::read> raw [[texture(0)]],
+                              texture2d<float,access::read_write> dye [[texture(1)]],
+                              texture2d_array<float,access::sample> coverage [[texture(5)]],
+                              texture2d<float,access::sample> k0 [[texture(6)]],texture2d<float,access::sample> k1 [[texture(7)]],
+                              texture2d<float,access::sample> k2 [[texture(8)]],texture2d<float,access::sample> k3 [[texture(9)]],
+                              constant LocalMaskParameters &m [[buffer(6)]],constant LocalMaskRefinement &r [[buffer(7)]],
+                              uint2 id [[thread_position_in_grid]]) {
+        float2 uv=(float2(id)+.5f)/float2(raw.get_width(),raw.get_height());
+        float4 p=dye.read(id);
+        p.rgb+=local_balance_at(raw.read(id).rgb,uv,coverage,m,r,k0,k1,k2,k3);
+        dye.write(p,id);
     }
     """
 }

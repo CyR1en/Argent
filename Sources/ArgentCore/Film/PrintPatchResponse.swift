@@ -8,10 +8,13 @@ package struct PrintPatchResponse {
     private let offset: SIMD3<Float>
     private let tone: [SIMD4<Float>]
     private let filter: MonochromeFilter
+    private let illuminant: String?
     private let grade: PaperGrade
 
     package init(stock: Stock, settings: DevelopSettings) throws {
+        let stock = (try? stock.resolved(processID: settings.processID, printMediumID: settings.printMediumID)) ?? stock
         self.stock = stock
+        illuminant = settings.captureIlluminantID
         filter = settings.monochromeFilter
         grade = settings.paperGrade
         gain = exp2(settings.exposureStops(boxSpeed: stock.boxSpeed))
@@ -32,9 +35,14 @@ package struct PrintPatchResponse {
             scene += adjustment.w * (1 - x * x * (3 - 2 * x)) * (SIMD3(repeating: y) - scene)
         }
         let exposed = GamutCompression.compress(scene * gain)
-        let dye = stock.negativeAmounts(exposed: exposed, filter: filter)
+        let dye = stock.negativeAmounts(exposed: exposed, filter: filter, illuminantID: illuminant)
         let amounts = stock.paperAmounts(dye + offset + SIMD3(adjustment.x, adjustment.y, adjustment.z), grade: grade)
-        return (stock.print.sample(encoded: amounts.clamped(lowerBound: .zero, upperBound: SIMD3(repeating: 1))),
+        if let paper = stock.silverPaper {
+            let amount = dye.x + offset.x + adjustment.x
+            return (SIMD3(repeating:paper.light(amount:amount,range:stock.densityRange,grade:grade)),false)
+        }
+        let address = amounts.clamped(lowerBound:.zero,upperBound:.one)
+        return (stock.negativeCoordinateSpace == .layerLog ? stock.print.storedSample(address) : stock.print.sample(encoded: address),
                 amounts.min() < 0 || amounts.max() > 1)
     }
 }

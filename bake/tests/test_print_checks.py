@@ -43,7 +43,7 @@ def test_an_identity_stage_changes_nothing(stocks):
 # Premier, Ektar and Gold with the neutral-axis failure their sheets' curves bring, reported.
 DECISION = {"portra400": "US5300381 FIG. 2", "portra160": "US5300381 FIG. 2", "portra800": "US5300381 FIG. 2",
             "ektar100": None, "gold200": None, "ultramax400": None}
-REPORTED_FAILURES = {"ektar100": {"neutral axis"}, "gold200": {"neutral axis"}}
+
 
 
 @pytest.mark.parametrize("name", STOCK_NAMES)
@@ -52,7 +52,7 @@ def test_each_stock_prints_through_the_setup_the_rule_chose(stocks, name):
     profile = stocks[name]
     assert profile.paper == ENDURA and profile.print_stage == DECISION[name]
     failed = {c.name for c in check_stock(profile, setup_for(profile)) if c.passed is False}
-    assert failed == REPORTED_FAILURES.get(name, set())
+    assert not failed
 
 
 def test_kodaks_orders_hold_across_the_chosen_setups(stocks):

@@ -2,25 +2,19 @@ import ArgentCore
 import Foundation
 
 extension SequenceAims {
-    /// How one frame prints at each level candidate B weighs: the rating's exposure of the
-    /// negative, which no level changes, and the Print LUT's offset at every level of
-    /// `Response.levels` with the frame's own controls and its final cast. Level and cast are
-    /// coupled through the gray compensation, so each offset comes from the whole `PrintAim`.
-    struct FramePrint: Sendable {
-        var exposureStops: Float
-        var offsets: [SIMD3<Float>]
-        var filter: MonochromeFilter
-        var grade: PaperGrade
-
-        init(stock: Stock, controls: RollControls, cast: SIMD3<Float>) {
-            let neutral = controls.settings(for: stock, aim: PrintAim(level: 0, cast: cast))
-            exposureStops = neutral.exposureStops(boxSpeed: stock.boxSpeed)
-            filter = neutral.monochromeFilter
-            grade = neutral.paperGrade
-            offsets = Response.levels.map { level in
-                controls.settings(for: stock, aim: PrintAim(level: level, cast: cast))
-                    .printOffset(densityRange: stock.densityRange, exposurePerUnit: stock.exposurePerUnit)
-            }
+    /// Each candidate changes the tone reference as well as print exposure.
+    struct FramePrint {
+        let patches: [PrintPatchResponse]
+        let first: Int
+        init(stock: Stock, controls: RollControls, cast: SIMD3<Float>, burn: Float = 0,
+             dodge: Float = 0, indoorBalance: Float = 0, reachable: ClosedRange<Float>? = nil) {
+            let grid = Response.levels
+            first = reachable.flatMap { range in grid.lastIndex { $0 <= range.lowerBound } } ?? 0
+            let last = reachable.flatMap { range in grid.firstIndex { $0 >= range.upperBound } } ?? (grid.count - 1)
+            patches = (try? grid[first...last].map { level in
+                let aim = PrintAim(level: level, cast: cast, burn: burn, dodge: dodge, indoorBalance: indoorBalance)
+                return try PrintPatchResponse(stock: stock, settings: controls.settings(for: stock, aim: aim))
+            }) ?? []
         }
     }
 
@@ -28,20 +22,8 @@ extension SequenceAims {
     /// `-AutoPrint.bound` to `AutoPrint.darkenLimit` in sixteenths of a stop, and linear between
     /// them: their weighted mean L* and the weighted share of them the print clips.
     ///
-    /// Each point is printed on the CPU as the render graph's LUT passes print a pixel: the
-    /// rating's exposure and the negative's log encoding, the Negative LUT once, then per level
-    /// the print offset, clamped to the Print LUT's domain, and the Print LUT; L* from Rec. 2020
-    /// luminance with Y clamped to 0...1, as the gates measure it (`GateMeasureTests.lightness`).
-    /// Halation, sharpening and grain are left out: the first two are spatial and the third is
-    /// noise, and none depends on the level (docs/research/auto/sequence-consistency.md, section 3).
-    /// The mean is of each point's L*, not the L* of a mean, which a curved print does not keep.
-    ///
-    /// A point is clipped at a level when its dye amounts plus the print offset leave 0...1 in any
-    /// channel: the Print LUT clamps its input there, so the point's detail is lost at the print's
-    /// black or white end (`synthetic_print.py`'s `printClipped`). Amendment 1 of the
-    /// pre-registration (section 3) set this in place of L* thresholds: the stocks' paper black
-    /// prints at L* 3.8 to 6.3 and the Portras' white at 99.1, so L* 1 and 99 could never see
-    /// black and barely see white.
+    /// PrintPatchResponse uses the per-level tone table, filtration, rating, negative
+    /// and paper. Each patch is printed before averaging its L* and clipping indicator.
     struct Response: Sendable, Equatable {
         static let step: Float = 1.0 / 16
         static let levels: [Float] = {
@@ -55,27 +37,27 @@ extension SequenceAims {
 
         /// `samples` weighted by `weights`, paired by index, each finite and its weight finite and
         /// above zero (`RenderedLink.points`).
-        init(samples: [SIMD3<Float>], weights: [Float], print: FramePrint, stock: Stock) {
-            let gain = exp2(print.exposureStops)
-            let dyes = samples.map { rgb in
-                let exposed = GamutCompression.compress(rgb * gain)
-                return stock.negativeAmounts(exposed: exposed, filter: print.filter)
-            }
+        init(samples: [SIMD3<Float>], weights: [Float], print: FramePrint, stock _: Stock? = nil, baseStops: [Float] = []) {
+            let bases = baseStops.count == samples.count ? baseStops : samples.map { log2(max(0.18 * exp2(ExposureAnalyzer.floorStops), ($0 * Rec2020.luma).sum()) / 0.18) }
             let total = weights.reduce(0, +)
             lightness = []
             clipped = []
-            lightness.reserveCapacity(print.offsets.count)
-            clipped.reserveCapacity(print.offsets.count)
-            for offset in print.offsets {
+            for patch in print.patches {
                 var sum: Float = 0, lost: Float = 0
-                for (dye, weight) in zip(dyes, weights) {
-                    let input = stock.paperAmounts(dye + offset, grade: print.grade)
-                    let printed = stock.print.sample(encoded: input.clamped(lowerBound: .zero, upperBound: SIMD3(repeating: 1)))
-                    sum += weight * SequenceAims.lightness((printed * Rec2020.luma).sum())
-                    if input.min() < 0 || input.max() > 1 { lost += weight }
+                for i in samples.indices {
+                    let sample = patch.sample(samples[i], baseStops: bases[i])
+                    sum += weights[i] * SequenceAims.lightness((sample.rgb * Rec2020.luma).sum())
+                    if sample.clamped { lost += weights[i] }
                 }
                 lightness.append(sum / total)
                 clipped.append(lost / total)
+            }
+            // The optimizer never visits levels outside the reachable interval.
+            // Keep the common row layout for interpolation at fractional bounds.
+            if let low = lightness.first, let high = lightness.last, let lowClip = clipped.first, let highClip = clipped.last {
+                let suffix = Self.levels.count - lightness.count - print.first
+                lightness = Array(repeating: low, count: print.first) + lightness + Array(repeating: high, count: suffix)
+                clipped = Array(repeating: lowClip, count: print.first) + clipped + Array(repeating: highClip, count: suffix)
             }
         }
 
@@ -98,18 +80,26 @@ extension SequenceAims {
 
         /// The matched points that can be printed: finite in both frames and weighted above zero, in
         /// the link's order; `nil` when none is, or their weights do not add up to a finite amount.
-        static func points(_ link: Link) -> (earlier: [SIMD3<Float>], later: [SIMD3<Float>], weights: [Float])? {
+        static func points(_ link: Link) -> (earlier: [SIMD3<Float>], later: [SIMD3<Float>], weights: [Float],
+                                             earlierBases: [Float], laterBases: [Float])? {
             func finite(_ v: SIMD3<Float>) -> Bool { v.x.isFinite && v.y.isFinite && v.z.isFinite }
             var earlier: [SIMD3<Float>] = [], later: [SIMD3<Float>] = [], weights: [Float] = []
+            var earlierBases: [Float] = [], laterBases: [Float] = []
+            func base(_ values: [Float], at k: Int, rgb: SIMD3<Float>) -> Float {
+                if k < values.count, values[k].isFinite { return values[k] }
+                return log2(max(exp2(ExposureAnalyzer.floorStops), (rgb * Rec2020.luma).sum() / 0.18))
+            }
             for (k, weight) in link.weights.enumerated()
             where weight > 0 && weight.isFinite && k < link.earlierSamples.count && k < link.laterSamples.count
                 && finite(link.earlierSamples[k]) && finite(link.laterSamples[k]) {
                 earlier.append(link.earlierSamples[k])
                 later.append(link.laterSamples[k])
                 weights.append(weight)
+                earlierBases.append(base(link.earlierBaseStops, at: k, rgb: link.earlierSamples[k]))
+                laterBases.append(base(link.laterBaseStops, at: k, rgb: link.laterSamples[k]))
             }
             let total = weights.reduce(0, +)
-            return total > 0 && total.isFinite ? (earlier, later, weights) : nil
+            return total > 0 && total.isFinite ? (earlier, later, weights, earlierBases, laterBases) : nil
         }
     }
 
@@ -120,24 +110,39 @@ extension SequenceAims {
         return v > 0.008856 ? 116 * cbrt(v) - 16 : 903.3 * v
     }
 
-    /// `links`' responses on `input`'s stock, each frame printed with its own controls and the cast
-    /// in `aims`; a link with no point to print is left out. Each frame's print is
-    /// worked out once, however many links it has.
-    static func renderedLinks(_ input: Input, links: [Link], aims: [URL: PrintAim]) -> [RenderedLink] {
+    /// A frame’s effective stock and full aim determine every patch response. Release
+    /// its trace of tone tables once its last edge is rendered.
+    static func renderedLinks(_ input: Input, links: [Link], aims: [URL: PrintAim], maximumMove: Float? = nil) -> [RenderedLink] {
         var prints: [Int: FramePrint] = [:]
+        var remaining = [Int: Int]()
+        for link in links {
+            remaining[link.earlier, default: 0] += 1
+            remaining[link.later, default: 0] += 1
+        }
         func print(_ index: Int) -> FramePrint? {
             if let known = prints[index] { return known }
             let url = input.frames[index].url
-            guard let cast = aims[url]?.cast else { return nil }
-            let made = FramePrint(stock: input.stock, controls: input.controls(for: url), cast: cast)
+            guard let aim = aims[url] else { return nil }
+            let reachable = maximumMove.map { max(-AutoPrint.bound, aim.level - $0)...min(AutoPrint.darkenLimit, aim.level + $0) }
+            let made = FramePrint(stock: input.frameStocks[url] ?? input.stock, controls: input.controls(for: url),
+                                  cast: aim.cast, burn: aim.burn, dodge: aim.dodge, indoorBalance: aim.indoorBalance, reachable: reachable)
+            guard !made.patches.isEmpty else { return nil }
             prints[index] = made
             return made
         }
         return links.compactMap { link in
+            defer {
+                for i in [link.earlier, link.later] {
+                    remaining[i, default: 1] -= 1
+                    if remaining[i] == 0 { prints[i] = nil }
+                }
+            }
             guard let points = RenderedLink.points(link), let e = print(link.earlier), let l = print(link.later) else { return nil }
             return RenderedLink(link: link,
-                                earlier: Response(samples: points.earlier, weights: points.weights, print: e, stock: input.stock),
-                                later: Response(samples: points.later, weights: points.weights, print: l, stock: input.stock))
+                                earlier: Response(samples: points.earlier, weights: points.weights, print: e,
+                                                 baseStops: points.earlierBases),
+                                later: Response(samples: points.later, weights: points.weights, print: l,
+                                                baseStops: points.laterBases))
         }
     }
 }

@@ -269,8 +269,9 @@ extension RollModel {
         if let issue { return issue }
         if let error = manualPreparationErrors[frame.url] { return error }
         guard let edit, let stock = films?.stocks[safe: stockIndex] else { return nil }
+        let (resolvedStock, resolvedDigest) = archivedBaselineStock(for: edit, installed: stock, digest: stockDigests[stockIndex])
         do {
-            _ = try DevelopmentResolver.resolve(stock: stock, stockDigest: stockDigests[stockIndex],
+            _ = try DevelopmentResolver.resolve(stock: resolvedStock, stockDigest: resolvedDigest,
                 controls: controls, aim: printAim(for: frame), manual: edit,
                 grain: grain.amount, grainSeed: frame.grainSeed, sharpen: true)
             return nil
@@ -929,10 +930,11 @@ extension RollModel {
                 // Back on the bytes it was pinned on, a held edit is saved as the frame's edit.
                 let restored = edit == nil && hold?.baseline.sourceSHA256 == verified.sha256
                 let manual = restored ? hold : edit, held = restored ? nil : hold
+                let (saveStock, saveDigest) = archivedBaselineStock(for: manual, installed: stock, digest: digest)
                 var recipe: Recipe
                 do {
                     recipe = try Recipe.make(frame: frame, byteCount: RecipeStore.byteCount(of: frame.url),
-                        stock: stock, stockDigest: digest, roll: rollControls, own: own, rollStock: rollStock, analysis: analysis, aim: aim,
+                        stock: saveStock, stockDigest: saveDigest, roll: rollControls, own: own, rollStock: rollStock, analysis: analysis, aim: aim,
                         grain: output.grain, halation: output.halation, sharpen: true, previous: previous, manual: manual,
                         editRevision: revision, editLineage: lineage, heldManual: held, sourceSHA256: verified.sha256,
                         decoderVersion: decoder)
@@ -948,7 +950,7 @@ extension RollModel {
                             referenceStops: manual.baseline.aim.level, version: manual.curveVersion)
                     }
                     recipe = Recipe(frame: frame, byteCount: RecipeStore.byteCount(of: frame.url),
-                        stock: stock, stockDigest: digest, roll: rollControls, own: own, rollStock: rollStock, analysis: analysis,
+                        stock: saveStock, stockDigest: saveDigest, roll: rollControls, own: own, rollStock: rollStock, analysis: analysis,
                         aim: manual.baseline.aim,
                         grain: output.grain, halation: output.halation, sharpen: true, previous: previous, manual: manual,
                         editRevision: revision, editLineage: lineage, heldManual: held, resolved: recorded)
