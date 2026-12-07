@@ -336,6 +336,14 @@ import Testing
             #expect(store.stored(for: roll) == .retired && store.record(for: roll) == nil)
             #expect(try store.save(record, for: roll))
             #expect(store.record(for: roll) == record)
+
+            // Malformed controls inside a retired-method record remain protected as unreadable.
+            json["controls"] = ["roll": "malformed"]
+            let damagedBytes = try JSONSerialization.data(withJSONObject: json)
+            try damagedBytes.write(to: file)
+            #expect(store.stored(for: roll) == .unreadable && store.record(for: roll) == nil)
+            #expect(try !store.save(record, for: roll))
+            #expect(try Data(contentsOf: file) == damagedBytes)
         }
     }
 }

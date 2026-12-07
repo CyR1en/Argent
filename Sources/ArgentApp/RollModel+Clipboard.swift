@@ -453,6 +453,7 @@ extension RollModel {
             if isCurrentPaste(generation) { showClipboardNotice(Self.pastingNotice(done: done, of: frames.count)) }
         }
         // An Auto pin is the roll's settled aim, never one it is about to leave (rule 2); an Original reads no decision.
+        var precomputedAims: (key: AutoAimsKey, aims: [URL: PrintAim])?
         if frames.contains(where: { pinning(clipboard, carried: carried, on: $0) == (.auto, true) }) {
             if !isBalanced, isCurrentPaste(generation) {
                 showClipboardNotice(ClipboardNotice(kind: .pasting(done: done, of: frames.count),
@@ -460,10 +461,18 @@ extension RollModel {
             }
             _ = await settledDecision(priority: .veryHigh)
             guard isCurrentPaste(generation) else { return nil }
-            let changed = frames.filter { changedAutoPinControls(clipboard, carried: carried, on: $0) != nil }
-            if !changed.isEmpty {
-                await prepareAutoDescriptors(for: changed, generation: balanceGeneration)
-                if !isBalanced { _ = await settledDecision(priority: .veryHigh) }
+            let changesFilm = !carried.intersection([.film, .frameControls, .stock]).isEmpty
+            if changesFilm {
+                let needed = frames.filter { pinning(clipboard, carried: carried, on: $0) == (.auto, true) }
+                if !needed.isEmpty {
+                    await prepareAutoDescriptors(for: needed, generation: balanceGeneration)
+                    if !isBalanced { _ = await settledDecision(priority: .veryHigh) }
+                }
+                guard isCurrentPaste(generation) else { return nil }
+                let draft = preflightPaste(clipboard, carried: carried, masks: masks, on: frames)
+                if !draft.pinningTargets.isEmpty {
+                    precomputedAims = await resolveAutoAims(applying: draft.proposedControls, pinning: draft.pinningTargets)
+                }
             }
         }
         guard isCurrentPaste(generation), frameMove == nil else { return nil }
@@ -471,7 +480,7 @@ extension RollModel {
             showClipboardNotice(ClipboardNotice(kind: .failed, text: "Paste Adjustments stopped: the roll is closing"))
             return nil
         }
-        return writePaste(clipboard, carried: carried, masks: masks, to: frames, batch: batch)
+        return writePaste(clipboard, carried: carried, masks: masks, to: frames, batch: batch, precomputedAims: precomputedAims)
     }
 
     func preparePasteFrames(_ frames: [Frame], needsMaskGeometry: Bool, framePrepared: (Frame) -> Void = { _ in }) async {
@@ -652,10 +661,30 @@ extension RollModel {
                                  baseRender: Recipe.Render(settings: base, grain: grain), origin: origin)
     }
 
+    /// Preflights a paste batch to collect the proposed film controls for every accepted write
+    /// (including frames keeping an existing pin, excluding refused frames) separately from the
+    /// frames that need fresh Auto pins.
+    func preflightPaste(_ clipboard: AdjustmentsClipboard, carried: AdjustmentParts, masks: PastedMasks?,
+                        isWholePaste: Bool? = nil, on frames: [Frame]) -> (proposedControls: [URL: FrameControls], pinningTargets: Set<URL>) {
+        let current = Dictionary((roll?.frames ?? []).map { ($0.url, $0) }, uniquingKeysWith: { first, _ in first })
+        var proposedControls: [URL: FrameControls] = [:]
+        var pinningTargets: Set<URL> = []
+        for asked in frames {
+            guard let frame = current[asked.url],
+                  case .success(let draft) = pasted(clipboard, carried: carried, masks: masks, autoAims: [:],
+                                                    isWholePaste: isWholePaste, on: frame) else { continue }
+            proposedControls[frame.url] = draft.own
+            if draft.edit != nil, pinning(clipboard, carried: carried, isWholePaste: isWholePaste, on: frame) == (.auto, true) {
+                pinningTargets.insert(frame.url)
+            }
+        }
+        return (proposedControls, pinningTargets)
+    }
+
     /// Writes the paste on every frame that can take it, in one turn: their edits, their own Rated at and Lab balance at once, one
     /// undo step, their saves, and their smart selections asked for again. Then the notice, and VoiceOver, say what it came to.
     private func writePaste(_ clipboard: AdjustmentsClipboard, carried: AdjustmentParts, masks: PastedMasks?, to frames: [Frame],
-                            batch: Bool) -> PasteReport {
+                            batch: Bool, precomputedAims: (key: AutoAimsKey, aims: [URL: PrintAim])? = nil) -> PasteReport {
         // A Halation drag begun while these frames were made ready takes its own step before the paste opens its group.
         if case .frame(let url) = halationAdjusting, frames.contains(where: { $0.url == url }) {
             suspendHalationAdjusting(writing: true)
@@ -667,13 +696,18 @@ extension RollModel {
             var writes: [FrameEditWrite] = []
             // The roll's frames are indexed by raw once because looking up each pasted frame would otherwise compare every pair in a large batch.
             let current = Dictionary((roll?.frames ?? []).map { ($0.url, $0) }, uniquingKeysWith: { first, _ in first })
-            var changed: [URL: FrameControls] = [:]
-            for asked in frames {
-                if let frame = current[asked.url], let own = changedAutoPinControls(clipboard, carried: carried, on: frame) {
-                    changed[frame.url] = own
-                }
+            let draft = preflightPaste(clipboard, carried: carried, masks: masks, on: frames)
+            let aims: [URL: PrintAim]
+            if draft.pinningTargets.isEmpty {
+                aims = [:]
+            } else if let precomputedAims, let revision = autoDecision?.revision,
+                      precomputedAims.key == AutoAimsKey(balanceGeneration: balanceGeneration, revision: revision,
+                                                         proposedControls: draft.proposedControls,
+                                                         pinning: draft.pinningTargets) {
+                aims = precomputedAims.aims
+            } else {
+                aims = autoAims(applying: draft.proposedControls, pinning: draft.pinningTargets)
             }
-            let aims = autoAims(applying: changed)
             for asked in frames {
                 guard let frame = current[asked.url] else {
                     report.skipped.append(.init(frame: asked.url, name: asked.name, why: "It is no longer in the roll."))

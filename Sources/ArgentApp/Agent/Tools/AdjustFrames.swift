@@ -12,14 +12,38 @@ extension AgentToolHandler {
         do {
             let request = try BatchFrameAdjustment(call.arguments)
             let model = context.model
+            var aims: [URL: PrintAim]?
             return try await AgentEditTransaction(context: context).runBatch(request.references, actionName: request.actionName,
                 needsAutoDescriptors: request.editsAdjustments && request.changesAutomaticControls,
                 needsSettledAuto: { request.editsAdjustments && model.manualEdits[$0.url] == nil },
                 validate: { try request.checkStock(in: model) },
                 plan: { frame in
+                    if aims == nil, request.editsAdjustments, request.changesAutomaticControls {
+                        var proposedControls: [URL: FrameControls] = [:]
+                        var pinningTargets: Set<URL> = []
+                        for reference in request.references {
+                            guard let target = try? context.state.references.resolve(reference, in: model, forWrite: true),
+                                  !model.agentFrameHasGesture(target),
+                                  model.manualLoaded.contains(target.url),
+                                  model.heldManualEdits[target.url] == nil,
+                                  model.adjustmentIssue(for: target) == nil,
+                                  model.analysis(for: target) != nil,
+                                  model.manualReadySources[target.url]?.source == SourceStamp.of(target.url),
+                                  let targetValues = try? request.applying(to: model.manualAdjustments(for: target), for: target),
+                                  let targetOwn = try? request.look(for: target, in: model)
+                            else { continue }
+                            proposedControls[target.url] = targetOwn
+                            if model.manualEdits[target.url] == nil, !targetValues.isIdentity {
+                                pinningTargets.insert(target.url)
+                            }
+                        }
+                        aims = pinningTargets.isEmpty
+                            ? [:]
+                            : model.autoAims(applying: proposedControls, pinning: pinningTargets)
+                    }
                     let values = try request.applying(to: model.manualAdjustments(for: frame), for: frame)
                     let own = try request.look(for: frame, in: model)
-                    return try model.agentFrameEdit(for: frame, values: values, own: own)
+                    return try model.agentFrameEdit(for: frame, values: values, own: own, autoAim: aims?[frame.url])
                 })
         } catch let refusal as AgentFrameEditRefusal {
             return refusal.result

@@ -202,11 +202,15 @@ public enum AutoDecisions {
         }
         for frame in input.frames {
             let identity = snapshot.identities[frame.url] ?? Identity(frame, stamp: nil)
+            // Prefer the source stamp over sha256 so verifying a RAW digest on an unchanged file does not miss the link cache.
+            let content = identity.stamp.map { "stamp \($0.inode) \($0.size) \($0.modified) \($0.changed)" }
+                ?? identity.sha256.map { "sha \($0)" } ?? "missing"
+            let key = "\(identity.fileName) \(identity.byteCount) \(content)"
             if !snapshot.failed.contains(frame.url), input.analyses[frame.url] != nil {
                 let d = input.descriptors[frame.url].map { digest(of: $0, readsNoise: false) } ?? "none"
-                lines.append("frame \(identity.fingerprint) \(d)")
+                lines.append("frame \(key) \(d)")
             } else {
-                lines.append("frame \(identity.fingerprint) failed")
+                lines.append("frame \(key) failed")
             }
         }
         return sha256(Data(lines.joined(separator: "\n").utf8))
@@ -573,12 +577,17 @@ public struct AutoDecisionStore: Sendable {
             return .record(record)
         }
         struct RetiredRecord: Decodable {
+            var format: String
             var version: Int
+            var decisionVersion: String
             var method: String
-            var revision: String
+            var parameters: String
+            var controls: AutoDecisions.Record.Controls?
             var frames: [AutoDecisions.Record.Member]
+            var revision: String
         }
-        if let retired = try? JSONDecoder().decode(RetiredRecord.self, from: data), retired.version >= 1,
+        if let retired = try? JSONDecoder().decode(RetiredRecord.self, from: data),
+           retired.format == AutoDecisions.Record.formatName, retired.version >= 1,
            Self.retiredMethods.contains(retired.method),
            retired.revision.count == 64, retired.revision.allSatisfy(\.isHexDigit) {
             return .retired

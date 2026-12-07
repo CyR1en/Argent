@@ -234,26 +234,17 @@ extension RollModel {
         }
     }
 
-    /// Resolves replacement aims for changed film controls when pinning a paste or agent edit,
-    /// keeping Hybrid's verified scene links when the full roll is ready and falling back to
-    /// cluster-local Detail while a reopened roll is still partially measured.
-    func autoAims(applying changed: [URL: FrameControls]) -> [URL: PrintAim] {
-        guard !changed.isEmpty, isBalanced,
-              let decision = autoDecision, let roll, let stock = currentStock else { return [:] }
-        let frames = roll.frames.filter { decision.aims[$0.url] != nil }
-        let measured = analyses.filter { !decision.failed.contains($0.key) }
-        let ready = RollSmoothing.clusters(frames, analyses: measured).filter { cluster in
-            cluster.allSatisfy { decision.failed.contains($0.url) || measured[$0.url] != nil }
-        }
-        let samples = Dictionary(uniqueKeysWithValues: ready.joined().compactMap { frame in
-            changed[frame.url].flatMap { _ in descriptors[frame.url].map { (frame.url, $0) } }
-        })
-        guard !samples.isEmpty else { return [:] }
+    struct AutoAimsKey: Equatable {
+        let balanceGeneration: UInt64
+        let revision: String
+        let proposedControls: [URL: FrameControls]
+        let pinning: Set<URL>
+    }
+
+    private func mergedAutoControls(applying proposedControls: [URL: FrameControls],
+                                    in frames: [Frame]) -> (controls: [URL: FrameControls], stocks: [URL: Stock]) {
         var mergedControls = overrides
-        for (url, own) in changed { mergedControls[url] = own.isEmpty ? nil : own }
-        if mergedControls == overrides {
-            return decision.aims.filter { samples[$0.key] != nil }
-        }
+        for (url, own) in proposedControls { mergedControls[url] = own.isEmpty ? nil : own }
         var mergedStocks: [URL: Stock] = [:]
         for frame in frames {
             let own = mergedControls[frame.url] ?? FrameControls()
@@ -262,26 +253,131 @@ extension RollModel {
                 mergedStocks[frame.url] = frameStock
             }
         }
+        return (mergedControls, mergedStocks)
+    }
+
+    private func hybridLinkInput(for frames: [Frame], measured: [URL: ExposureAnalysis],
+                                 failed: Set<URL>, stock: Stock,
+                                 mergedControls: [URL: FrameControls],
+                                 mergedStocks: [URL: Stock]) -> (input: SequenceAims.Input, snapshot: AutoDecisions.Snapshot, fingerprint: String) {
+        let input = SequenceAims.Input(frames: frames, analyses: measured, descriptors: descriptors,
+                                       stock: stock, controls: controls, frameControls: mergedControls,
+                                       frameStocks: mergedStocks)
+        let stamps = Dictionary(uniqueKeysWithValues: frames.map { frame in
+            (frame.url, measurementFailures[frame.url].map(\.source) ?? measuredFrom[frame.url])
+        })
+        let snapshot = Self.autoSnapshot(frames: frames, input: input, failed: failed,
+                                         stamps: stamps, film: autoFilmSettings(for: frames, stock: stock))
+        let fingerprint = AutoDecisions.linksFingerprint(of: snapshot, method: .hybrid)
+        return (input, snapshot, fingerprint)
+    }
+
+    /// Warms `decidedLinks` off the main actor when a balanced Hybrid roll's measured frames and
+    /// descriptors are ready so subsequent commits never block `@MainActor` with scene registration.
+    func prepareAutoLinks() async {
+        guard isBalanced, let decision = autoDecision, decision.record.method == .hybrid,
+              let roll, let stock = currentStock else { return }
+        let frames = roll.frames.filter { decision.aims[$0.url] != nil }
+        let measured = analyses.filter { !decision.failed.contains($0.key) }
+        guard frames.allSatisfy({ decision.failed.contains($0.url) || (measured[$0.url] != nil && descriptors[$0.url] != nil) }) else {
+            return
+        }
+        let generation = balanceGeneration
+        let (_, snapshot, fingerprint) = hybridLinkInput(for: frames, measured: measured, failed: decision.failed,
+                                                         stock: stock, mergedControls: overrides,
+                                                         mergedStocks: autoFilmSettings(for: frames, stock: stock).frameStocks)
+        if decidedLinks?.fingerprint == fingerprint { return }
+        let parameters = AutoDecisions.parameters(for: .hybrid)
+        let task = Task.detached(priority: .userInitiated) { () -> [SequenceAims.Link]? in
+            let links = AutoDecisions.resolveLinks(of: snapshot, method: .hybrid, parameters: parameters)
+            return Task.isCancelled ? nil : links
+        }
+        guard let links = await withTaskCancellationHandler(operation: { await task.value },
+                                                            onCancel: { task.cancel() }),
+              !Task.isCancelled, generation == balanceGeneration else { return }
+        decidedLinks = (fingerprint, links)
+    }
+
+    /// Resolves replacement aims for a proposed batch of accepted film-control writes off `@MainActor`,
+    /// warming `decidedLinks` on a cache miss and returning the snapshot key so the caller can confirm
+    /// the roll state still matches before writing.
+    func resolveAutoAims(applying proposedControls: [URL: FrameControls],
+                         pinning targets: Set<URL>) async -> (key: AutoAimsKey, aims: [URL: PrintAim])? {
+        guard !targets.isEmpty, isBalanced,
+              let decision = autoDecision, let roll, let stock = currentStock else { return nil }
+        let key = AutoAimsKey(balanceGeneration: balanceGeneration, revision: decision.revision,
+                              proposedControls: proposedControls, pinning: targets)
+        let frames = roll.frames.filter { decision.aims[$0.url] != nil }
+        let measured = analyses.filter { !decision.failed.contains($0.key) }
+        let ready = RollSmoothing.clusters(frames, analyses: measured).filter { cluster in
+            cluster.allSatisfy { decision.failed.contains($0.url) || measured[$0.url] != nil }
+        }
+        let samples = Dictionary(uniqueKeysWithValues: ready.joined().compactMap { frame in
+            targets.contains(frame.url) ? descriptors[frame.url].map { (frame.url, $0) } : nil
+        })
+        guard !samples.isEmpty else { return (key, [:]) }
+        let (mergedControls, mergedStocks) = mergedAutoControls(applying: proposedControls, in: frames)
+        if mergedControls == overrides {
+            return (key, decision.aims.filter { samples[$0.key] != nil })
+        }
+        let sampleKeys = Set(samples.keys)
         if decision.record.method == .hybrid,
            frames.allSatisfy({ decision.failed.contains($0.url) || measured[$0.url] != nil }) {
-            let input = SequenceAims.Input(frames: frames, analyses: measured, descriptors: descriptors,
-                                           stock: stock, controls: controls, frameControls: mergedControls,
-                                           frameStocks: mergedStocks)
-            let stamps = Dictionary(uniqueKeysWithValues: frames.map { frame in
-                (frame.url, measurementFailures[frame.url].map(\.source) ?? measuredFrom[frame.url])
-            })
-            let snapshot = Self.autoSnapshot(frames: frames, input: input, failed: decision.failed,
-                                             stamps: stamps, film: autoFilmSettings(for: frames, stock: stock))
-            let fingerprint = AutoDecisions.linksFingerprint(of: snapshot, method: .hybrid)
+            let (input, snapshot, fingerprint) = hybridLinkInput(for: frames, measured: measured, failed: decision.failed,
+                                                                 stock: stock, mergedControls: mergedControls,
+                                                                 mergedStocks: mergedStocks)
+            let parameters = AutoDecisions.parameters(for: .hybrid)
+            let cached = decidedLinks?.fingerprint == fingerprint ? decidedLinks?.links : nil
+            let allDescribed = cached != nil || frames.allSatisfy { decision.failed.contains($0.url) || descriptors[$0.url] != nil }
+            if allDescribed {
+                let task = Task.detached(priority: .userInitiated) { () -> ([URL: PrintAim], [SequenceAims.Link])? in
+                    let links = cached ?? AutoDecisions.resolveLinks(of: snapshot, method: .hybrid, parameters: parameters)
+                    if Task.isCancelled { return nil }
+                    let resolved = SequenceAims.resolve(input, links: links, method: .hybrid, parameters: parameters)
+                        .aims.filter { sampleKeys.contains($0.key) }
+                    return Task.isCancelled ? nil : (resolved, links)
+                }
+                guard let (aims, links) = await withTaskCancellationHandler(operation: { await task.value },
+                                                                            onCancel: { task.cancel() }),
+                      !Task.isCancelled, balanceGeneration == key.balanceGeneration,
+                      autoDecision?.revision == key.revision else { return nil }
+                if cached == nil { decidedLinks = (fingerprint, links) }
+                return (key, aims)
+            }
+        }
+        let input = SequenceAims.Input(frames: frames, analyses: measured, descriptors: samples,
+                                       stock: stock, controls: controls,
+                                       frameControls: mergedControls, frameStocks: mergedStocks)
+        return (key, SequenceAims.resolve(input, method: .detail).aims.filter { sampleKeys.contains($0.key) })
+    }
+
+    /// Synchronous replacement aims for changed film controls when pinning a paste or agent edit,
+    /// reusing cached Hybrid links when ready and never running link registration on `@MainActor`.
+    func autoAims(applying proposedControls: [URL: FrameControls], pinning targets: Set<URL>? = nil) -> [URL: PrintAim] {
+        let pinning = targets ?? Set(proposedControls.keys)
+        guard !pinning.isEmpty, isBalanced,
+              let decision = autoDecision, let roll, let stock = currentStock else { return [:] }
+        let frames = roll.frames.filter { decision.aims[$0.url] != nil }
+        let measured = analyses.filter { !decision.failed.contains($0.key) }
+        let ready = RollSmoothing.clusters(frames, analyses: measured).filter { cluster in
+            cluster.allSatisfy { decision.failed.contains($0.url) || measured[$0.url] != nil }
+        }
+        let samples = Dictionary(uniqueKeysWithValues: ready.joined().compactMap { frame in
+            pinning.contains(frame.url) ? descriptors[frame.url].map { (frame.url, $0) } : nil
+        })
+        guard !samples.isEmpty else { return [:] }
+        let (mergedControls, mergedStocks) = mergedAutoControls(applying: proposedControls, in: frames)
+        if mergedControls == overrides {
+            return decision.aims.filter { samples[$0.key] != nil }
+        }
+        if decision.record.method == .hybrid,
+           frames.allSatisfy({ decision.failed.contains($0.url) || measured[$0.url] != nil }) {
+            let (input, _, fingerprint) = hybridLinkInput(for: frames, measured: measured, failed: decision.failed,
+                                                          stock: stock, mergedControls: mergedControls,
+                                                          mergedStocks: mergedStocks)
             let parameters = AutoDecisions.parameters(for: .hybrid)
             if let kept = decidedLinks, kept.fingerprint == fingerprint {
                 return SequenceAims.resolve(input, links: kept.links, method: .hybrid, parameters: parameters)
-                    .aims.filter { samples[$0.key] != nil }
-            }
-            if frames.allSatisfy({ decision.failed.contains($0.url) || descriptors[$0.url] != nil }) {
-                let links = AutoDecisions.resolveLinks(of: snapshot, method: .hybrid, parameters: parameters)
-                decidedLinks = (fingerprint, links)
-                return SequenceAims.resolve(input, links: links, method: .hybrid, parameters: parameters)
                     .aims.filter { samples[$0.key] != nil }
             }
         }

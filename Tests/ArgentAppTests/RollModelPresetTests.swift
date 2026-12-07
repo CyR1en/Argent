@@ -374,4 +374,101 @@ import Testing
             try await model.flushManualSaves()
         }
     }
+
+    @Test func batchPasteIncludesRetainedPinControlsAndExcludesRefusedTargets() async throws {
+        try await AutoDecisionStateTests.withRoll { fixture in
+            let model = fixture.model(), gate = MeasurementGate()
+            var a0 = ExposureAnalysis(meanStops: -0.6, validWeight: 1, grayEstimate: [0.18, 0, -0.18])
+            a0.histogram = (0..<ExposureAnalysis.histogramBins).map { $0 == 8 ? 1 : 0 }
+            var a1 = ExposureAnalysis(meanStops: 0.6, validWeight: 1, grayEstimate: [0.36, 0, -0.36])
+            a1.histogram = (0..<ExposureAnalysis.histogramBins).map { $0 == 12 ? 1 : 0 }
+            gate.analyses[AutoDecisionStateTests.names[0]] = a0
+            gate.analyses[AutoDecisionStateTests.names[1]] = a1
+            for name in AutoDecisionStateTests.names.dropFirst(2) {
+                gate.analyses[name] = ExposureAnalysis(meanStops: 0, validWeight: 1, grayEstimate: [0, 0, 0])
+            }
+            try await AutoDecisionStateTests.open(fixture, in: model, through: gate)
+            defer { AutoDecisionStateTests.close(model, gate) }
+            let frames = try #require(model.roll?.frames)
+            func texturedDescriptor(seed: UInt64, tint: SIMD3<Float> = SIMD3(repeating: 1)) -> SequenceDescriptor {
+                func lattice(_ i: Int, _ j: Int, _ s: UInt64) -> Float {
+                    var h = UInt64(bitPattern: Int64(i)) &* 0x9E37_79B9_7F4A_7C15 ^ UInt64(bitPattern: Int64(j)) &* 0xC2B2_AE3D_27D4_EB4F
+                        ^ (s &+ 1) &* 0x1656_67B1_9E37_79F9
+                    h ^= h >> 33; h &*= 0xFF51_AFD7_ED55_8CCD; h ^= h >> 33; h &*= 0xC4CE_B9FE_1A85_EC53; h ^= h >> 33
+                    return Float(h >> 40) / Float(1 << 24) * 2 - 1
+                }
+                func noise(_ p: SIMD2<Float>, _ s: UInt64) -> Float {
+                    let x0 = p.x.rounded(.down), y0 = p.y.rounded(.down), fx = p.x - x0, fy = p.y - y0
+                    let sx = fx * fx * (3 - 2 * fx), sy = fy * fy * (3 - 2 * fy), i = Int(x0), j = Int(y0)
+                    let bottom = lattice(i, j, s) * (1 - sx) + lattice(i + 1, j, s) * sx
+                    let top = lattice(i, j + 1, s) * (1 - sx) + lattice(i + 1, j + 1, s) * sx
+                    return bottom * (1 - sy) + top * sy
+                }
+                func value(_ p: SIMD2<Float>) -> Float {
+                    noise(p / 12, seed) + 0.7 * noise(p / 5, seed &+ 1) + 0.45 * noise(p / 2, seed &+ 2) + 0.3 * noise(p / 0.7, seed &+ 3)
+                }
+                let w = 64, h = 43
+                var d = SequenceDescriptor(grid: ExposureAnalyzer.grid(pixels: [], width: 0, height: 0))
+                d.width = w; d.height = h
+                let floor = 0.18 * exp2(ExposureAnalyzer.floorStops)
+                for v in 0..<h {
+                    for u in 0..<w {
+                        var sum = SIMD3<Float>(repeating: 0), logs: [Float] = []
+                        for j in 0..<4 {
+                            for i in 0..<4 {
+                                let p = SIMD2(Float(u) + (Float(i) + 0.5) / 4, Float(v) + (Float(j) + 0.5) / 4)
+                                let rgb = 0.18 * exp2(value(p)) * tint
+                                sum += rgb
+                                logs.append(log2(max((rgb * Rec2020.luma).sum(), floor)))
+                            }
+                        }
+                        let mean = sum / 16, logMean = logs.reduce(0, +) / 16
+                        d.rgb += [mean.x, mean.y, mean.z]
+                        d.unclipped.append(1)
+                        d.detail.append((logs.map { ($0 - logMean) * ($0 - logMean) }.reduce(0, +) / 16).squareRoot())
+                    }
+                }
+                return d
+            }
+            let warmTint = SIMD3<Float>(exp2(0.27), 1, exp2(-0.27))
+            model.descriptors[frames[0].url] = texturedDescriptor(seed: 44, tint: warmTint)
+            model.descriptors[frames[1].url] = texturedDescriptor(seed: 44, tint: warmTint)
+            for frame in frames.dropFirst(2) {
+                model.descriptors[frame.url] = texturedDescriptor(seed: UInt64(frame.id + 70))
+            }
+            gate.openAll(frames)
+            _ = try #require(await model.settledDecision())
+
+            // Give frame 0 an existing Auto edit so it keeps its pin while taking the batch's rating change.
+            let initialPreset = UserPreset(name: "Initial Light", includedParts: [.light],
+                                           adjustments: try ManualAdjustments(exposureEV: 0.1))
+            _ = try #require(await model.applyPreset(initialPreset, to: frames[0])?.value)
+            let frame0OriginalPin = try #require(model.manualEdits[frames[0].url]?.baseline)
+
+            // Mark frame 2 as having a held edit so the batch refuses it.
+            model.heldManualEdits[frames[2].url] = model.manualEdits[frames[0].url]
+
+            // Clear cached links to also exercise the off-main-actor link resolution path on cache miss.
+            model.decidedLinks = nil
+
+            let clipboard = AdjustmentsClipboard(source: frames[0].url, sourceName: frames[0].name, origin: .auto,
+                                                 adjustments: try ManualAdjustments(exposureEV: 0.25),
+                                                 maskNotes: MaskNotes(),
+                                                 frameControls: FrameControls(ratedAt: .oneStopOver, labBalance: .auto))
+            let report = try #require(await model.paste(clipboard, parts: [.frameControls, .light],
+                                                        to: [frames[0], frames[1], frames[2]], batch: true)?.value)
+            #expect(report.pasted == [frames[0].url, frames[1].url])
+            #expect(report.skipped.map(\.frame) == [frames[2].url])
+
+            // Frame 0 kept its existing Auto pin and received the new rating.
+            #expect(model.manualEdits[frames[0].url]?.baseline == frame0OriginalPin)
+            #expect(model.frameControls(frames[0]).ratedAt == .oneStopOver)
+
+            // Frame 1's new Auto pin matches the roll's settled Hybrid aim computed with BOTH frames' new ratings.
+            let settledAfter = try #require(await model.settledDecision())
+            let frame1Edit = try #require(model.manualEdits[frames[1].url])
+            #expect(frame1Edit.baseline.aim == settledAfter.aims[frames[1].url])
+            try await model.flushManualSaves()
+        }
+    }
 }

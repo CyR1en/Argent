@@ -232,15 +232,22 @@ extension RollModel {
         agentEdits.part(AgentChoiceSaves.self, make: AgentChoiceSaves.init)
     }
 
-    func agentFrameEdit(for frame: Frame, values: ManualAdjustments, own: FrameControls) throws -> FrameEditWrite {
+    func agentFrameEdit(for frame: Frame, values: ManualAdjustments, own: FrameControls,
+                        autoAim: PrintAim? = nil) throws -> FrameEditWrite {
         var edit = manualEdits[frame.url]
         if edit != nil {
             edit?.adjustments = values
             if edit?.isEmpty == true { edit = nil }
         } else if !values.isIdentity {
-            let changed = stockIndex(own: own) != stockIndex(for: frame) || own.applied(to: controls) != controls(for: frame)
-            let changedAim = changed ? autoAims(applying: [frame.url: own])[frame.url] : nil
-            let baseline = try agentAutomaticPin(for: frame, own: own, aim: changedAim ?? printAim(for: frame))
+            let resolvedAim: PrintAim
+            if let autoAim {
+                resolvedAim = autoAim
+            } else {
+                let changed = stockIndex(own: own) != stockIndex(for: frame) || own.applied(to: controls) != controls(for: frame)
+                let changedAim = changed ? autoAims(applying: [frame.url: own])[frame.url] : nil
+                resolvedAim = changedAim ?? printAim(for: frame)
+            }
+            let baseline = try agentAutomaticPin(for: frame, own: own, aim: resolvedAim)
             edit = ManualEdit(adjustments: values, baseline: baseline)
         }
         return FrameEditWrite(frame: frame, edit: edit, own: own)
@@ -508,6 +515,9 @@ extension AgentEditTransaction {
                     }
                     if !describing.isEmpty, !Task.isCancelled {
                         await model.prepareAutoDescriptors(for: describing, generation: model.balanceGeneration)
+                    }
+                    if needsAutoDescriptors, !Task.isCancelled {
+                        await model.prepareAutoLinks()
                     }
                     descriptorsReady = true
                 }

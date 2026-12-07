@@ -155,14 +155,17 @@ private struct AgentPasteRequest {
                 return FrameEditWrite(frame: frame, edit: model.manualEdits[frame.url], own: model.frameControls(frame))
             }
             if aims == nil {
-                let changed = references.compactMap { reference -> (URL, FrameControls)? in
+                let targets = references.compactMap { reference -> Frame? in
                     guard let target = try? context.state.references.resolve(reference, in: model, forWrite: true),
-                          !model.agentFrameHasGesture(target),
-                          let own = model.changedAutoPinControls(clipboard, carried: carried, isWholePaste: isWholePaste, on: target)
+                          !model.agentFrameHasGesture(target)
                     else { return nil }
-                    return (target.url, own)
+                    return target
                 }
-                aims = model.autoAims(applying: Dictionary(uniqueKeysWithValues: changed))
+                let draft = model.preflightPaste(clipboard, carried: carried, masks: masks,
+                                                 isWholePaste: isWholePaste, on: targets)
+                aims = draft.pinningTargets.isEmpty
+                    ? [:]
+                    : model.autoAims(applying: draft.proposedControls, pinning: draft.pinningTargets)
             }
             let pasted: (edit: ManualEdit?, own: FrameControls)
             switch model.pasted(
