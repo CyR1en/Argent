@@ -525,13 +525,23 @@ import Testing
             #expect(model.manualEdits[frames[0].url]?.baseline.aim.cast == matchedAim0.cast)
 
             // Path 2: Changing linked neighbor frame 2's rating recomputes frame 1's Hybrid level while keeping its valid scene match cast.
-            let changedAim = model.autoAims(
-                applying: [frames[2].url: FrameControls(ratedAt: .oneStopOver),
-                           frames[1].url: model.frameControls(frames[1])],
-                pinning: [frames[1].url]
-            )
+            let proposedControls: [URL: FrameControls] = [
+                frames[2].url: FrameControls(ratedAt: .oneStopOver),
+                frames[1].url: model.frameControls(frames[1]),
+            ]
+            let changedAim = model.autoAims(applying: proposedControls, pinning: [frames[1].url])
             let recomputed1 = try #require(changedAim[frames[1].url])
+            var mergedOverrides = model.overrides
+            for (url, own) in proposedControls { mergedOverrides[url] = own.isEmpty ? nil : own }
+            let proposedInput = SequenceAims.Input(frames: frames, analyses: model.analyses,
+                                                   descriptors: model.descriptors, stock: try #require(model.currentStock),
+                                                   controls: model.controls, frameControls: mergedOverrides)
+            let expectedHybrid1 = try #require(SequenceAims.resolve(proposedInput, method: .hybrid,
+                                                                    parameters: AutoDecisions.parameters(for: .hybrid)).aims[frames[1].url])
+            let expectedDetail1 = try #require(SequenceAims.resolve(proposedInput, method: .detail).aims[frames[1].url])
             #expect(recomputed1.level != matchedAim1.level)
+            #expect(expectedHybrid1.level != expectedDetail1.level)
+            #expect(recomputed1.level == expectedHybrid1.level)
             #expect(recomputed1.cast == matchedAim1.cast)
             try await model.flushManualSaves()
         }
