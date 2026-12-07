@@ -105,9 +105,6 @@ final class RollModel {
     var measurementFailures: [URL: MeasurementFailure] = [:]
     /// Each measured frame's sequence descriptor, from the same sheet decode as its measurement, for
     /// a method that matches frames by them; not observed, and not kept past the roll.
-    @ObservationIgnored var sceneColorAudit: FilmPreviews.SceneColorAudit?
-    @ObservationIgnored var offersMaterialPrint = RollModel.offersMaterialPrint
-    @ObservationIgnored var offersCommonPrint = RollModel.offersCommonPrint
     @ObservationIgnored var descriptors: [URL: SequenceDescriptor] = [:]
     /// Each measured frame's print aim, what its settings follow: the roll's settled decision, and
     /// until the roll settles each frame's own (RollModel+Auto).
@@ -118,6 +115,8 @@ final class RollModel {
     var isBalanced = false
     /// The settled decision's aims, less those of frames whose raw has changed since.
     @ObservationIgnored var decidedAims: [URL: PrintAim] = [:]
+    /// Verified sequence links cached for the current raw/descriptor snapshot so stock or control changes avoid re-matching.
+    @ObservationIgnored var decidedLinks: (fingerprint: String, links: [SequenceAims.Link])?
     /// Resolving the roll's snapshot off the main actor, and what invalidates it: any change of
     /// the decision's inputs counts one more.
     @ObservationIgnored var balanceTask: Task<Void, Never>?
@@ -1939,7 +1938,7 @@ final class RollModel {
         measuredFrom = restored.sources
         analyses = restored.analyses
         if let (record, identities) = kept {
-            restoreDecision(record, identities: identities, restoredLocks: Set(restored.manualEdits.keys))
+            restoreDecision(record, identities: identities)
         }
         selection = roll.frames.first?.id
         isScanning = false

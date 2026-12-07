@@ -69,19 +69,17 @@ public final class RollDeveloper: @unchecked Sendable {
         /// The revision of the roll's settled Auto decision the recipe's aim is from, recorded in the
         /// receipt and compared by the next develop (`Recipe.lastDevelopMatches`).
         public var autoRevision: String?
-        package var sceneRepeats: [SceneRepeatReceipt]
         /// A merged frame's included members at the versions its check read them whole (`checkingSource`), by their files;
         /// its decode merges only these.
         var verifiedMembers: [URL: SourceStamp] = [:]
 
         public init(frame: Frame, recipe: Recipe, measuredFrom: SourceStamp? = nil, frameSource: SourceStamp? = nil,
-                    autoRevision: String? = nil, sceneRepeats: [SceneRepeatReceipt] = []) {
+                    autoRevision: String? = nil) {
             self.frame = frame
             self.recipe = recipe
             self.measuredFrom = measuredFrom
             self.frameSource = frameSource
             self.autoRevision = autoRevision
-            self.sceneRepeats = sceneRepeats
         }
     }
 
@@ -798,16 +796,12 @@ public final class RollDeveloper: @unchecked Sendable {
         // Presence's analysis is made and let go inside the film passes, as the masks' coverage is, so it is weighed with them.
         let presence = DevelopBudget.presenceCost(settings: recipe.render.settings, width: size.width, height: size.height,
                                                   stockPresence: renderer.stock.scenePresence)
-        let cast = recipe.render.settings.localPrintCast == nil ? 0
-            : LocalPrintCast.workingBytes(width: size.width, height: size.height)
-        let commonPrint = recipe.render.settings.usesCommonPrintGamut
-            ? CommonPrintDetail.workingBytes(width: size.width, height: size.height) : 0
         // Its removals' patches, which the stage's source holds unpacked from the frame's decode to its render: no more than that
         // source keeps, and nothing for a frame with none.
         let patchesNeeded = removals.filter(\.isOn).patches
         let patchBytes = min(patchesNeeded.reduce(0) { $0 + PatchStore.byteCount(of: $1) }, patches.maximumBytes)
         observe?(index, .admit, true)
-        let admitted = gate.admit(decode: decodeCost, filmPasses: filmPasses, masks: masks + presence + cast + commonPrint + patchBytes + film.everyFormat, frame: index,
+        let admitted = gate.admit(decode: decodeCost, filmPasses: filmPasses, masks: masks + presence + patchBytes + film.everyFormat, frame: index,
                                   showsOver: choice == .raw9 ? DevelopBudget.learnedShowsOver : nil, runsAlone: job.frame.isMerged,
                                   stopped: stopped)
         observe?(index, .admit, false)
@@ -966,7 +960,7 @@ public final class RollDeveloper: @unchecked Sendable {
                     width: picture.width, height: picture.height, render: recipe.render, decode: pins, readback: readback,
                     stockDigest: stockDigest, renderVersion: RenderGraph.version(for: recipe.render.settings, stock: stock, lens: lens),
                     fallbackFrom: decodedBy == meant ? nil : meant, outputSource: SourceStamp.of(file),
-                    autoRevision: job.autoRevision, sceneRepeats: job.sceneRepeats.isEmpty ? nil : job.sceneRepeats,
+                    autoRevision: job.autoRevision,
                     rawFile: job.frame.url.path, rawSource: source,
                     remembersDestination: remembersDestination ? nil : false, merge: mergeReceipt))
                 written.develops = Array(written.develops.suffix(Recipe.keptDevelops))

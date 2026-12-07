@@ -19,31 +19,24 @@ public enum AutoDecisions {
     /// 2026-11-05-2: aims carry a tone step, and the aim is fitted to Lightroom's Auto on the a7 IV
     /// (docs/research/auto/balance-research.md, section 7d).
     public static let version = "2026-12-05-2"
-    public static let sequenceVersion = "2026-12-06-1"
+    public static let sequenceVersion = "2026-12-07-1"
 
     private static func version(for method: SequenceAims.Method) -> String {
-        method == .sequenceConsistent || method == .render || method == .smoothing || method.matchesScenes ? sequenceVersion : version
+        method == .hybrid || method == .sequenceConsistent || method == .render || method == .smoothing ? sequenceVersion : version
     }
-    /// Roll smoothing remains the prior; the detail check refines its settled aims.
-    public static let method: SequenceAims.Method = .detail
+    /// Roll smoothing and detail protection for unlinked frames, overridden on verified same-light overlaps.
+    public static let method: SequenceAims.Method = .hybrid
 
-    public static func method(for controls: RollControls) -> SequenceAims.Method {
-        switch controls.labBalance {
-        case .autoSceneColor: .sceneColor
-        case .autoCommonPrint: .commonPrint
-        case .autoMaterialPrint: .materialPrint
-        default: method
-        }
-    }
+    public static func method(for controls: RollControls) -> SequenceAims.Method { method }
     /// `method`'s constants: the frozen ones of a candidate, the defaults for the control, which
     /// reads none of them.
     public static var parameters: SequenceAims.Parameters { parameters(for: method) }
 
     public static func parameters(for method: SequenceAims.Method) -> SequenceAims.Parameters {
         switch method {
-        case .control, .detail, .sceneColor, .commonPrint, .materialPrint: SequenceAims.Parameters()
+        case .control, .detail: SequenceAims.Parameters()
         case .smoothing: SequenceAims.Parameters.frozenSmoothing
-        case .render, .sequenceConsistent: SequenceAims.Parameters.frozenRender
+        case .render, .sequenceConsistent, .hybrid: SequenceAims.Parameters.frozenRender
         }
     }
 
@@ -56,7 +49,9 @@ public enum AutoDecisions {
     /// Whether `method`'s aims depend on its `SequenceAims.Parameters`: the candidates' do; the
     /// control reads none of them, so its revision and a kept decision of it leave them out, and a
     /// change of the defaults cannot develop a roll smoothing's roll again.
-    public static func readsParameters(_ method: SequenceAims.Method) -> Bool { method == .smoothing || method == .render || method == .sequenceConsistent }
+    public static func readsParameters(_ method: SequenceAims.Method) -> Bool {
+        method == .smoothing || method == .render || method == .sequenceConsistent || method == .hybrid
+    }
 
     /// A frame's own aim, from its measurement alone: what it shows while its roll is not yet
     /// settled, rather than roll smoothing over a roll partly measured, which moved 38 of the
@@ -165,17 +160,60 @@ public enum AutoDecisions {
                               parameters: SequenceAims.Parameters? = nil) -> Decision {
         let method = selection ?? Self.method(for: snapshot.input.controls)
         let parameters = parameters ?? Self.parameters(for: method)
+        let links = resolveLinks(of: snapshot, method: method, parameters: parameters)
+        return decide(snapshot, links: links, method: method, parameters: parameters)
+    }
+
+    package static func resolveLinks(of snapshot: Snapshot, method selection: SequenceAims.Method? = nil,
+                                     parameters: SequenceAims.Parameters? = nil) -> [SequenceAims.Link] {
+        let method = selection ?? Self.method(for: snapshot.input.controls)
+        let parameters = parameters ?? Self.parameters(for: method)
         var input = snapshot.input
-        if method.matchesScenes || method == .sequenceConsistent {
+        if method == .sequenceConsistent || method == .hybrid {
+            for url in snapshot.failed { input.analyses[url] = nil }
+            return SequenceEvidence.consistentLinks(input, parameters: parameters)
+        }
+        if method == .control || method == .detail { return [] }
+        return SequenceEvidence.links(input, parameters: parameters)
+    }
+
+    package static func decide(_ snapshot: Snapshot, links: [SequenceAims.Link],
+                               method selection: SequenceAims.Method? = nil,
+                               parameters: SequenceAims.Parameters? = nil) -> Decision {
+        let method = selection ?? Self.method(for: snapshot.input.controls)
+        let parameters = parameters ?? Self.parameters(for: method)
+        var input = snapshot.input
+        if method == .sequenceConsistent || method == .hybrid {
             for url in snapshot.failed { input.analyses[url] = nil }
         }
-        let resolved = SequenceAims.resolve(input, method: method, parameters: parameters)
+        let resolved = SequenceAims.resolve(input, links: links, method: method, parameters: parameters)
         return decide(snapshot, aims: resolved.aims, method: method, parameters: parameters)
     }
 
+    /// Fingerprint of the stock- and control-independent inputs that determine sequence links.
+    package static func linksFingerprint(of snapshot: Snapshot, method selection: SequenceAims.Method? = nil,
+                                         parameters: SequenceAims.Parameters? = nil) -> String {
+        let method = selection ?? Self.method(for: snapshot.input.controls)
+        let parameters = parameters ?? Self.parameters(for: method)
+        let input = snapshot.input
+        var lines = ["links \(method.rawValue) \(digest(of: parameters)) \(SequenceDescriptor.version)"]
+        if let brackets = bracketNames(input.frames, input.confirmedBracketMembers, method) {
+            lines.append("brackets \(jsonText(brackets))")
+        }
+        for frame in input.frames {
+            let identity = snapshot.identities[frame.url] ?? Identity(frame, stamp: nil)
+            if !snapshot.failed.contains(frame.url), input.analyses[frame.url] != nil {
+                let d = input.descriptors[frame.url].map { digest(of: $0, readsNoise: false) } ?? "none"
+                lines.append("frame \(identity.fingerprint) \(d)")
+            } else {
+                lines.append("frame \(identity.fingerprint) failed")
+            }
+        }
+        return sha256(Data(lines.joined(separator: "\n").utf8))
+    }
+
     package static func decide(_ snapshot: Snapshot, aims resolved: [URL: PrintAim],
-                               method: SequenceAims.Method, parameters: SequenceAims.Parameters,
-                               sceneRepeats: [SceneRepeatReceipt]? = nil) -> Decision {
+                               method: SequenceAims.Method, parameters: SequenceAims.Parameters) -> Decision {
         let input = snapshot.input
         var aims: [URL: PrintAim] = [:], failed: Set<URL> = []
         var members: [Record.Member] = []
@@ -195,11 +233,10 @@ public enum AutoDecisions {
                                                             frames: ownControls(input.frames, input.frameControls, method: method),
                                                             frameStockDigests: method.usesDetailPrior || (method.readsFrameStocks && !snapshot.frameStockDigests.isEmpty)
                                                                 ? names(input.frames, snapshot.frameStockDigests) : nil,
-                                                            sceneColorLocks: lockNames(input.frames, input.sceneColorLocks, method),
                                                             confirmedBracketMembers: bracketNames(input.frames, input.confirmedBracketMembers, method)) : nil
-        var record = Record(method: method, parameters: parameterPin(method, parameters),
+        var record = Record(method: method, parameters: digest(of: parameters),
                             revision: revision(of: snapshot, method: method, parameters: parameters),
-                            controls: controls, frames: members, sceneRepeats: sceneRepeats)
+                            controls: controls, frames: members)
         record.decisionVersion = version(for: method)
         return Decision(aims: aims, failed: failed, record: record)
     }
@@ -215,13 +252,12 @@ public enum AutoDecisions {
     public static func restored(_ record: Record, frames: [Frame], identities: [URL: Identity],
                                 stockDigest: String?, controls: RollControls, frameControls: [URL: FrameControls],
                                 frameStockDigests: [URL: String] = [:],
-                                sceneColorLocks: Set<URL> = [],
                                 confirmedBracketMembers: Set<URL> = [],
                                 method selection: SequenceAims.Method? = nil, parameters: SequenceAims.Parameters? = nil) -> Decision? {
         let method = selection ?? Self.method(for: controls)
         let parameters = parameters ?? Self.parameters(for: method)
         guard record.decisionVersion == version(for: method), record.method == method,
-              !(readsParameters(method) || method.matchesScenes) || record.parameters == parameterPin(method, parameters),
+              !readsParameters(method) || record.parameters == digest(of: parameters),
               record.frames.count >= frames.count,
               Set(record.frames.map(\.fileName)).count == record.frames.count else { return nil }
         var keptRecord = record
@@ -229,14 +265,12 @@ public enum AutoDecisions {
             let names = Set(frames.map { $0.url.lastPathComponent })
             guard let kept = record.controls, kept.stockDigest == stockDigest, kept.roll == controls,
                   kept.frames.filter({ names.contains($0.key) }) == ownControls(frames, frameControls, method: method),
-                  (kept.sceneColorLocks ?? []).filter(names.contains) == (lockNames(frames, sceneColorLocks, method) ?? []),
                   (kept.confirmedBracketMembers ?? []).filter(names.contains) == (bracketNames(frames, confirmedBracketMembers, method) ?? []),
                   !method.readsFrameStocks || (kept.frameStockDigests ?? [:]).filter({ names.contains($0.key) })
                     == Self.names(frames, frameStockDigests) else { return nil }
             keptRecord.controls?.frames = kept.frames.filter { names.contains($0.key) }
             keptRecord.controls?.frameStockDigests = kept.frameStockDigests?.filter { names.contains($0.key) }
             keptRecord.controls?.confirmedBracketMembers = bracketNames(frames, confirmedBracketMembers, method)
-            keptRecord.controls?.sceneColorLocks = lockNames(frames, sceneColorLocks, method)
         }
         var aims: [URL: PrintAim] = [:], failed: Set<URL> = []
         var members = record.frames.makeIterator(), retained: [Record.Member] = []
@@ -248,11 +282,6 @@ public enum AutoDecisions {
             retained.append(member)
             aims[frame.url] = member.aim
             if member.status == .failed { failed.insert(frame.url) }
-        }
-        if method.usesCommonPrint {
-            let names = Set(retained.map(\.fileName))
-            guard retained.allSatisfy({ $0.aim.commonPrint.map { names.contains($0.anchor) } ?? true }) else { return nil }
-            keptRecord.sceneRepeats = record.sceneRepeats?.filter { names.contains($0.reference) && names.contains($0.target) }
         }
         keptRecord.frames = retained
         return Decision(aims: aims, failed: failed, record: keptRecord)
@@ -279,7 +308,7 @@ public enum AutoDecisions {
     /// (`restored`). `nil` when a frame of `frames` is neither kept by `decision` nor an arrival.
     public static func admitting(_ arrivals: [URL: Arrival], into decision: Decision, frames: [Frame],
                                  frameControls: [URL: FrameControls] = [:], frameStockDigests: [URL: String] = [:],
-                                 sceneColorLocks: Set<URL> = [], confirmedBracketMembers: Set<URL> = []) -> Decision? {
+                                 confirmedBracketMembers: Set<URL> = []) -> Decision? {
         let kept = Dictionary(decision.record.frames.map { ($0.fileName, $0) }, uniquingKeysWith: { first, _ in first })
         var aims: [URL: PrintAim] = [:], failed: Set<URL> = [], members: [Record.Member] = []
         for frame in frames {
@@ -310,9 +339,6 @@ public enum AutoDecisions {
             }
             let brackets = Set(controls.confirmedBracketMembers ?? []).union(bracketNames(arrived, confirmedBracketMembers, record.method) ?? [])
             controls.confirmedBracketMembers = brackets.isEmpty ? nil : frames.map(\.url.lastPathComponent).filter(brackets.contains)
-            let locked = Set(controls.sceneColorLocks ?? []).union(lockNames(arrived, sceneColorLocks, record.method) ?? [])
-            let locks = frames.map(\.url.lastPathComponent).filter(locked.contains)
-            controls.sceneColorLocks = locks.isEmpty ? nil : locks
             record.controls = controls
         }
         return Decision(aims: aims, failed: failed, record: record)
@@ -327,12 +353,10 @@ public enum AutoDecisions {
         let input = snapshot.input
         var lines = ["camera.argent.auto-decision \(version(for: method))", "method \(method.rawValue)"]
         if readsParameters(method) { lines[1] += " parameters \(digest(of: parameters))" }
-        if method.matchesScenes { lines[1] += " resolver \(parameterPin(method, parameters))" }
         let stock = readsStock(method), descriptors = readsDescriptors(method)
         if stock { lines.append("stock \(snapshot.stockDigest) roll \(jsonText(input.controls))") }
         if method.readsFrameStocks { lines.append("descriptor-version \(SequenceDescriptor.version)") }
         if let brackets = bracketNames(input.frames, input.confirmedBracketMembers, method) { lines.append("confirmed brackets \(jsonText(brackets))") }
-        if let locks = lockNames(input.frames, input.sceneColorLocks, method) { lines.append("scene-color locks \(jsonText(locks))") }
         let own = ownControls(input.frames, input.frameControls, method: method)
         for frame in input.frames {
             let identity = snapshot.identities[frame.url] ?? Identity(frame, stamp: nil)
@@ -353,15 +377,6 @@ public enum AutoDecisions {
     /// The SHA-256 of `parameters` encoded with sorted keys, which a kept decision names.
     public static func digest(of parameters: SequenceAims.Parameters) -> String { sha256(jsonData(parameters)) }
 
-    private static func parameterPin(_ method: SequenceAims.Method, _ parameters: SequenceAims.Parameters) -> String {
-        guard method.matchesScenes else { return digest(of: parameters) }
-        let scene = "\(SceneColor.version) \(SequenceDescriptor.version)"
-        var pin = scene
-        if method.usesCommonPrint { pin += " common-print-\(CommonPrint.version)" }
-        if method == .materialPrint { pin += " material-print-\(MaterialPrint.version) \(SceneRepeat.version)" }
-        return sha256(Data(pin.utf8))
-    }
-
     private static func digest(of descriptor: SequenceDescriptor, readsNoise: Bool) -> String {
         var hash = SHA256()
         [descriptor.width, descriptor.height].withUnsafeBufferPointer { hash.update(bufferPointer: UnsafeRawBufferPointer($0)) }
@@ -381,7 +396,6 @@ public enum AutoDecisions {
                                    method: SequenceAims.Method = method) -> [String: FrameControls] {
         names(frames, own.compactMapValues { controls in
             let used = method.usesDetailPrior ? FrameControls(ratedAt: controls.ratedAt, labBalance: controls.labBalance,
-                                                         stock: method.matchesScenes ? controls.stock : nil,
                                                          monochromeFilter: controls.monochromeFilter, paperGrade: controls.paperGrade) : controls
             return used.isEmpty ? nil : used
         })
@@ -393,14 +407,8 @@ public enum AutoDecisions {
     }
 
     private static func bracketNames(_ frames: [Frame], _ members: Set<URL>, _ method: SequenceAims.Method) -> [String]? {
-        guard method == .sequenceConsistent, !members.isEmpty else { return nil }
+        guard (method == .sequenceConsistent || method == .hybrid), !members.isEmpty else { return nil }
         let names = frames.filter { members.contains($0.url) }.map(\.url.lastPathComponent)
-        return names.isEmpty ? nil : names
-    }
-
-    package static func lockNames(_ frames: [Frame], _ locks: Set<URL>, _ method: SequenceAims.Method) -> [String]? {
-        guard method.matchesScenes else { return nil }
-        let names = frames.filter { locks.contains($0.url) }.map { $0.url.lastPathComponent }
         return names.isEmpty ? nil : names
     }
 
@@ -440,17 +448,14 @@ public enum AutoDecisions {
         /// Remaining members in capture order. Culling projects this list without changing the
         /// revision that originally resolved their aims.
         public var frames: [Member]
-        /// Verified repeat relationships and their independent color decisions, for Material Print.
-        public var sceneRepeats: [SceneRepeatReceipt]?
 
         public init(method: SequenceAims.Method, parameters: String, revision: String, controls: Controls? = nil,
-                    frames: [Member], sceneRepeats: [SceneRepeatReceipt]? = nil) {
+                    frames: [Member]) {
             self.method = method
             self.parameters = parameters
             self.revision = revision
             self.controls = controls
             self.frames = frames
-            self.sceneRepeats = sceneRepeats
         }
 
         /// One frame of a kept decision.
@@ -500,17 +505,15 @@ public enum AutoDecisions {
             public var frames: [String: FrameControls]
             public var frameStockDigests: [String: String]?
             public var confirmedBracketMembers: [String]?
-            public var sceneColorLocks: [String]?
 
             public init(stockID: String, stockDigest: String, roll: RollControls, frames: [String: FrameControls],
-                        frameStockDigests: [String: String]? = nil, sceneColorLocks: [String]? = nil, confirmedBracketMembers: [String]? = nil) {
+                        frameStockDigests: [String: String]? = nil, confirmedBracketMembers: [String]? = nil) {
                 self.stockID = stockID
                 self.stockDigest = stockDigest
                 self.roll = roll
                 self.frames = frames
                 self.frameStockDigests = frameStockDigests
                 self.confirmedBracketMembers = confirmedBracketMembers
-                self.sceneColorLocks = sceneColorLocks
             }
         }
     }

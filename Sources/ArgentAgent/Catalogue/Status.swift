@@ -12,15 +12,12 @@ public enum AgentBusyReason: String, CaseIterable, Sendable {
 
 public enum AgentLabBalance: String, CaseIterable, Sendable {
     case auto
-    case autoSceneColor = "auto_scene_color"
-    case autoCommonPrint = "auto_common_print"
-    case autoMaterialPrint = "auto_material_print"
     case neutral
     case warm
     case cool
 
-    public static let rollInputCases: [Self] = [.auto, .autoSceneColor, .autoMaterialPrint, .neutral, .warm, .cool]
-    public static let frameCases: [Self] = [.auto, .neutral, .warm, .cool]
+    public static let rollInputCases: [Self] = allCases
+    public static let frameCases: [Self] = allCases
 }
 
 extension AgentCatalogue {

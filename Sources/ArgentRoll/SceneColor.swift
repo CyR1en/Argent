@@ -2,20 +2,6 @@ import ArgentCore
 import Foundation
 import simd
 
-package struct SceneColorFiltration: Sendable, Equatable, Hashable, Codable {
-    let paperStops: SIMD3<Float>
-    let stockDigest: String
-    let ratedAt: RollControls.RatedAt
-    var localPrintCast: LocalPrintCast? = nil
-
-    var isValid: Bool {
-        !stockDigest.isEmpty && (localPrintCast.map { $0.isValid && paperStops == .zero } ?? true)
-            && paperStops.indices.allSatisfy {
-            paperStops[$0].isFinite && abs(paperStops[$0]) <= SceneColor.maximumPaperStops.nextUp
-        }
-    }
-}
-
 /// A deliberate selection shares the median settled cast and keeps each frame's own Detail tone.
 package struct SceneColorSelection: Sendable, Equatable, Hashable, Codable {
     let cast: SIMD3<Float>
@@ -44,13 +30,11 @@ package struct SceneColorSelection: Sendable, Equatable, Hashable, Codable {
     }
 
     func aim(_ baseline: PrintAim, digest: String, controls: RollControls, decoderVersion: String, sha256: String?) -> PrintAim {
-        guard isValid, digest == stockDigest, controls.ratedAt == ratedAt, controls.labBalance.base == .auto,
+        guard isValid, digest == stockDigest, controls.ratedAt == ratedAt, controls.labBalance == .auto,
               sha256 == rawSHA256, Self.decoderPin(decoderVersion) == decoder else { return baseline }
         var matched = baseline
         matched.cast = cast
         if let indoorBalance { matched.indoorBalance = indoorBalance }
-        matched.sceneColor = nil
-        matched.commonPrint = nil
         return matched
     }
 
@@ -63,11 +47,8 @@ package struct SceneColorSelection: Sendable, Equatable, Hashable, Codable {
     package static func hasLightingConflict(_ input: SequenceAims.Input, aims: [URL: PrintAim]) -> Bool {
         if hasLightingConflict(input.frames, analyses: input.analyses, descriptors: input.descriptors) { return true }
         // Clipped print samples can hide a local change in the full set of RAW samples.
-        // Honor the same spatial color veto that unattended Scene Color sees in printable areas.
-        var probe = input
-        probe.controls.labBalance = .autoSceneColor
-        let segments = SceneColor.segments(probe, aims: aims)
-        let links = SequenceEvidence.links(probe, parameters: SequenceAims.Parameters(),
+        let segments = SceneColor.segments(input, aims: aims)
+        let links = SequenceEvidence.links(input, parameters: SequenceAims.Parameters(),
                                            tuning: .standard, sceneSegments: segments)
         for link in links where link.confidence >= SceneColor.minimumConfidence {
             var regions: [Int: [SIMD3<Float>]] = [:]
@@ -153,13 +134,20 @@ package struct SceneColorSelection: Sendable, Equatable, Hashable, Codable {
     }
 }
 
-/// Capture eligibility and the version pin for unattended cast continuity.
+/// Capture eligibility and color-coherence helpers for selected scene-color matches and sequence color checks.
 package enum SceneColor {
-    static let version = "scene-color-6-local-print-cast-\(LocalPrintCast.version)"
-    static let maximumPaperStops: Float = 0.075
     static let neighbours = 3
     static let minimumConfidence: Float = 0.55
     static let minimumCorrelation: Float = 0.75
+
+    static func chroma(_ rgb: SIMD3<Float>, atY reference: Float) -> SIMD2<Float> {
+        let p = rgb * (reference / simd_dot(rgb, Rec2020.luma))
+        let x = simd_dot(p, SIMD3(0.636958, 0.144617, 0.168881)) / 0.950456
+        let z = simd_dot(p, SIMD3(0, 0.028073, 1.060985)) / 1.089058
+        func curve(_ v: Float) -> Float { v > 0.008856 ? cbrt(v) : (841 / 108) * v + 4 / 29 }
+        let y = curve(reference)
+        return SIMD2(500 * (curve(x) - y), 200 * (y - curve(z)))
+    }
 
     static func commonCast(_ casts: [SIMD3<Float>]) -> SIMD3<Float>? {
         guard casts.count >= 2 else { return nil }
@@ -184,32 +172,6 @@ package enum SceneColor {
         return distance > RollSmoothing.histogramDistance
     }
 
-    struct Window {
-        let boundary: Int
-        let earlierContext: Int?
-    }
-
-    static func windows(_ input: SequenceAims.Input, aims: [URL: PrintAim]) -> [Window] {
-        guard input.controls.labBalance.matchesScenes, SceneColorSelection.compatibleStock(input.stock) else { return [] }
-        let frames = input.frames, segments = segments(input, aims: aims)
-        func eligible(_ a: Int, _ b: Int) -> Bool {
-            guard let left = segments[a], left == segments[b],
-                  let start = frames[a].info.captureDate, let end = frames[b].info.captureDate else { return false }
-            return abs(end.timeIntervalSince(start)) <= 20
-                && !captureBoundary(frames[a], frames[b], analyses: input.analyses)
-        }
-        return frames.indices.dropLast().compactMap { left in
-            let right = left + 1
-            guard eligible(left, right), histogramSplit(frames[left], frames[right], input) else { return nil }
-            let earlier = left - 1
-            // Only extend back into the reference's existing Detail cluster. A succeeding
-            // histogram boundary gets its own comparison with its own unmodified reference.
-            let context = earlier >= 0 && eligible(earlier, right)
-                && !histogramSplit(frames[earlier], frames[left], input) ? earlier : nil
-            return Window(boundary: left, earlierContext: context)
-        }
-    }
-
     /// A missing measurement, a stock or lab override, or an existing shot/light boundary
     /// breaks the run before any correspondence is searched.
     static func segments(_ input: SequenceAims.Input, aims: [URL: PrintAim]) -> [Int?] {
@@ -229,7 +191,7 @@ package enum SceneColor {
         input.frames.map { frame in
             let own = input.frameControls[frame.url]
             return aims[frame.url] != nil && input.descriptors[frame.url] != nil && measuredCapture(frame, analyses: input.analyses)
-                && !input.sceneColorLocks.contains(frame.url) && own?.sceneColorMatch == nil
+                && own?.sceneColorMatch == nil
                 && own?.stock == nil && input.frameStocks[frame.url] == nil && own?.labBalance == nil && own?.ratedAt == nil
         }
     }

@@ -449,10 +449,6 @@ extension RollModel {
             }
             self.trimForDevelop()
             let analyses = self.analyses, aims = settled.aims, autoRevision = settled.revision, sources = self.measuredFrom
-            let repeats = (settled.record.sceneRepeats ?? []).reduce(into: [String: [SceneRepeatReceipt]]()) { byName, repeatScene in
-                byName[repeatScene.reference, default: []].append(repeatScene)
-                byName[repeatScene.target, default: []].append(repeatScene)
-            }
             let savedRollStockID = self.missingRollStockID ?? rollStock.id
             let jobs: [RollDeveloper.Job]
             do {
@@ -467,8 +463,7 @@ extension RollModel {
                             manual: edits[frame.url], editRevision: revision, editLineage: recipes[frame.url]?.editLineage ?? lineages[frame.url] ?? lineage,
                             decoderVersion: films.decoderChoices.decoderVersion(for: frame))
                         return RollDeveloper.Job(frame: frame, recipe: recipe, measuredFrom: sources[frame.url],
-                                                 frameSource: frameSources[frame.url], autoRevision: autoRevision,
-                                                 sceneRepeats: repeats[frame.url.lastPathComponent] ?? [])
+                                                 frameSource: frameSources[frame.url], autoRevision: autoRevision)
                     }
                 }.value
             } catch {

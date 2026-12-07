@@ -239,10 +239,6 @@ public struct Recipe: Sendable, Equatable, Codable {
         public var autoPresence: AutoPresence?
         public var monochromeFilter: MonochromeFilter?
         public var paperGrade: PaperGrade?
-        package var localPrintCast: LocalPrintCast? = nil
-        package var sceneInputStops: Float? = nil
-        package var commonPrintDetail: CommonPrintDetail? = nil
-        package var materialPrint: MaterialPrint? = nil
         /// A schema 3 stock's process and print medium variants, and the film gate: absent for the stock's own on
         /// 35 mm, as every render had before they existed. Any requires v23.
         public var processID: String? = nil
@@ -281,10 +277,6 @@ public struct Recipe: Sendable, Equatable, Codable {
                       sharpen: settings.sharpen ? "on" : nil, manual: settings.manual, tone: settings.tone,
                       autoPresence: settings.autoPresence,
                       monochromeFilter: settings.monochromeFilter, paperGrade: settings.paperGrade)
-            localPrintCast = settings.localPrintCast
-            sceneInputStops = settings.sceneInputStops
-            commonPrintDetail = settings.commonPrintDetail
-            materialPrint = settings.materialPrint
             processID = settings.processID
             printMediumID = settings.printMediumID
             filmFormat = settings.filmFormat == .mm35 ? nil : settings.filmFormat
@@ -301,10 +293,6 @@ public struct Recipe: Sendable, Equatable, Codable {
                 && (lhs.autoPresence ?? .identity) == (rhs.autoPresence ?? .identity)
                 && (lhs.monochromeFilter ?? MonochromeFilter.none) == (rhs.monochromeFilter ?? MonochromeFilter.none)
                 && (lhs.paperGrade ?? .normal) == (rhs.paperGrade ?? .normal)
-                && lhs.localPrintCast == rhs.localPrintCast
-                && lhs.sceneInputStops == rhs.sceneInputStops
-                && lhs.commonPrintDetail == rhs.commonPrintDetail
-                && lhs.materialPrint == rhs.materialPrint
                 && lhs.processID == rhs.processID && lhs.printMediumID == rhs.printMediumID
                 && (lhs.filmFormat ?? .mm35) == (rhs.filmFormat ?? .mm35)
                 && lhs.optics == rhs.optics && lhs.captureIlluminantID == rhs.captureIlluminantID
@@ -326,10 +314,6 @@ public struct Recipe: Sendable, Equatable, Codable {
                             manual: manual ?? .identity, tone: tone ?? .identity,
                             autoPresence: autoPresence ?? .identity,
                             monochromeFilter: monochromeFilter ?? .none, paperGrade: paperGrade ?? .normal)
-            settings.localPrintCast = localPrintCast
-            settings.sceneInputStops = sceneInputStops
-            settings.commonPrintDetail = commonPrintDetail
-            settings.materialPrint = materialPrint
             settings.processID = processID
             settings.printMediumID = printMediumID
             settings.filmFormat = filmFormat ?? .mm35
@@ -371,8 +355,6 @@ public struct Recipe: Sendable, Equatable, Codable {
         /// another revision is made again. Absent for a develop made before decisions were settled,
         /// which still matches.
         public var autoRevision: String? = nil
-        /// The verified scene relationships from this export's settled revision.
-        public var sceneRepeats: [SceneRepeatReceipt]? = nil
         /// The raw the frame was developed from, and its version then; absent for a develop made
         /// before they were recorded.
         public var rawFile: String? = nil
@@ -714,11 +696,7 @@ public struct Recipe: Sendable, Equatable, Codable {
                                       : requiredVersion == 23 ? "Crop and Transform requires recipe version 23"
                                       : requiredVersion == 22 ? "a merged frame requires recipe version 22"
                                       : requiredVersion == 21 ? version21Reason
-                                      : requiredVersion == 20 ? "material print requires recipe version 20"
-                                      : requiredVersion == 19 ? "common print gamut protection requires recipe version 19"
-                                      : requiredVersion == 18 ? "common print requires recipe version 18"
-                                      : requiredVersion == 17 ? "a local print cast requires recipe version 17"
-                                      : requiredVersion == 16 ? (frame.sceneColorMatch != nil ? "a selected scene-color match requires recipe version 16" : "scene color requires recipe version 16")
+                                      : requiredVersion == 16 ? "a selected scene-color match requires recipe version 16"
                                       : requiredVersion == 15 ? version15Reason
                                       : requiredVersion == 14 ? "a Halation amount requires recipe version 14"
                                       : requiredVersion == 13 ? "a frame's own stock or grain requires recipe version 13"
@@ -748,10 +726,6 @@ public struct Recipe: Sendable, Equatable, Codable {
             render.labBalance.count == 3 && render.labBalance.allSatisfy(\.isFinite)
                 && render.printExposure.isFinite && (render.ratedAt.map { $0.isFinite && $0 > 0 } ?? true)
                 && (render.autoPresence.map { $0.referenceStops.isFinite && (-32...32).contains($0.referenceStops) } ?? true)
-                && (render.localPrintCast?.isValid ?? true)
-                && (render.sceneInputStops.map(CommonPrint.validStops) ?? true)
-                && (render.commonPrintDetail?.isValid ?? true)
-                && (render.materialPrint == nil || render.commonPrintDetail != nil)
         }
         guard valid(render), develops.allSatisfy({ valid($0.render) }) else { throw ReadFailure.invalid("non-finite render values") }
         guard versionedRenders.allSatisfy({ render in
@@ -844,14 +818,7 @@ public struct Recipe: Sendable, Equatable, Codable {
         let renders = versionedRenders
         let controls = [roll, manual?.baseline.controls, heldManual?.baseline.controls].compactMap { $0 }
         if hasNonNeutralBalance || hasIndoorBalanceIntent { return 21 }
-        if frame.labBalance == .autoMaterialPrint || controls.contains(where: { $0.labBalance == .autoMaterialPrint })
-            || renders.contains(where: { $0.materialPrint != nil }) { return 20 }
-        if renders.contains(where: { $0.commonPrintDetail != nil }) { return 19 }
-        if frame.labBalance == .autoCommonPrint || controls.contains(where: { $0.labBalance == .autoCommonPrint })
-            || renders.contains(where: { $0.sceneInputStops != nil }) { return 18 }
-        if renders.contains(where: { $0.localPrintCast != nil }) { return 17 }
-        if frame.sceneColorMatch != nil || frame.labBalance == .autoSceneColor
-            || controls.contains(where: { $0.labBalance == .autoSceneColor }) { return 16 }
+        if frame.sceneColorMatch != nil { return 16 }
         if requiresAutoPresenceVersion { return 15 }
         if frame.monochromeFilter != nil || frame.paperGrade != nil
             || controls.contains(where: { $0.monochromeFilter != nil || $0.paperGrade != nil })

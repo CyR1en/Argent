@@ -2,71 +2,21 @@ import Accelerate
 import ArgentCore
 import Foundation
 import simd
-import Vision
 
 /// Texture matching works on log luminance so that a change in exposure adds a constant.
-/// The original linear pixels are kept separately for the illumination check.
 struct SceneColorRaster: Sendable {
     let width: Int
     let height: Int
     let pixels: [Float16]
     let light: [Float]
-    let person: PersonMask?
 
-    init(width: Int, height: Int, pixels: [Float16], person: PersonMask? = nil, detectPerson: Bool = false) {
+    init(width: Int, height: Int, pixels: [Float16]) {
         self.width = width
         self.height = height
         self.pixels = pixels
         light = stride(from: 0, to: pixels.count, by: 4).map { index in
             let rgb = SIMD3(Float(pixels[index]), Float(pixels[index + 1]), Float(pixels[index + 2]))
             return log2(max(0.002, simd_dot(rgb, Rec2020.luma)))
-        }
-        self.person = detectPerson ? PersonMask.detect(light, width: width, height: height) : person
-    }
-
-    struct PersonMask: Sendable {
-        let width: Int
-        let height: Int
-        let values: [UInt8]
-
-        func value(at point: SIMD2<Float>, width sourceWidth: Int, height sourceHeight: Int) -> UInt8 {
-            let x = min(width - 1, max(0, Int(point.x * Float(width) / Float(sourceWidth))))
-            let y = min(height - 1, max(0, Int(point.y * Float(height) / Float(sourceHeight))))
-            return values[y * width + x]
-        }
-
-        func clears(_ point: SIMD2<Float>, radius: Float, width sourceWidth: Int, height sourceHeight: Int) -> Bool {
-            let scale = SIMD2(Float(width) / Float(sourceWidth), Float(height) / Float(sourceHeight))
-            let near = simd_max(.zero, (point - SIMD2(repeating: radius)) * scale)
-            let far = simd_min(SIMD2(Float(width - 1), Float(height - 1)), (point + SIMD2(repeating: radius)) * scale)
-            for y in Int(near.y)...Int(far.y) {
-                for x in Int(near.x)...Int(far.x) where values[y * width + x] > 70 { return false }
-            }
-            return true
-        }
-
-        static func detect(_ light: [Float], width: Int, height: Int) -> Self? {
-            let bytes = light.map { UInt8(min(255, max(0, ($0 + 7) * 36))) }
-            // Core Image's decoded texture starts at the bottom. Vision expects an upright CGImage.
-            let upright = (0..<height).reversed().flatMap { y in bytes[(y * width)..<((y + 1) * width)] }
-            guard let provider = CGDataProvider(data: Data(upright) as CFData),
-                  let image = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 8,
-                    bytesPerRow: width, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: [],
-                    provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent) else { return nil }
-            let request = VNGeneratePersonSegmentationRequest()
-            request.revision = VNGeneratePersonSegmentationRequestRevision1
-            request.qualityLevel = .balanced
-            request.preferBackgroundProcessing = true
-            request.outputPixelFormat = kCVPixelFormatType_OneComponent8
-            do { try VNImageRequestHandler(cgImage: image).perform([request]) }
-            catch { return nil }
-            guard let buffer = request.results?.first?.pixelBuffer else { return nil }
-            CVPixelBufferLockBaseAddress(buffer, .readOnly)
-            defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
-            guard let address = CVPixelBufferGetBaseAddress(buffer)?.assumingMemoryBound(to: UInt8.self) else { return nil }
-            let w = CVPixelBufferGetWidth(buffer), h = CVPixelBufferGetHeight(buffer), stride = CVPixelBufferGetBytesPerRow(buffer)
-            let values = (0..<h).reversed().flatMap { y in UnsafeBufferPointer(start: address + y * stride, count: w) }
-            return Self(width: w, height: h, values: values)
         }
     }
 
@@ -95,7 +45,6 @@ struct SceneColorRaster: Sendable {
 }
 
 /// Multi-scale Harris corners described by oriented, Hellinger-normalized gradient histograms.
-/// Neither a color descriptor nor the person mask participates in the geometric fit.
 struct SceneColorFeatures: Sendable {
     struct Point: Sendable {
         let position: SIMD2<Float>
@@ -116,30 +65,7 @@ struct SceneColorFeatures: Sendable {
                   minimumSide: 60, limits: [540, 540, 380, 380, 380], stopped: stopped)
     }
 
-    init?(descriptor: SequenceDescriptor, stopped: () -> Bool) {
-        let w = descriptor.width, h = descriptor.height
-        guard min(w, h) >= 24, descriptor.rgb.count == 3 * w * h else { return nil }
-        var light = stride(from: 0, to: descriptor.rgb.count, by: 3).map { i in
-            let rgb = SIMD3(descriptor.rgb[i], descriptor.rgb[i + 1], descriptor.rgb[i + 2])
-            let y = simd_dot(rgb, Rec2020.luma)
-            return log2(y.isFinite ? max(0.002, y) : 0.002)
-        }
-        // The descriptor already holds area averages. Upsampling lets the same
-        // oriented feature window operate at the descriptor's sampling pitch.
-        let width = w * 3, height = h * 3
-        var enlarged = [Float](repeating: 0, count: width * height)
-        light.withUnsafeMutableBufferPointer { source in
-            enlarged.withUnsafeMutableBufferPointer { target in
-                var src = vImage_Buffer(data: source.baseAddress, height: UInt(h), width: UInt(w), rowBytes: w * 4)
-                var dst = vImage_Buffer(data: target.baseAddress, height: UInt(height), width: UInt(width), rowBytes: width * 4)
-                vImageScale_PlanarF(&src, &dst, nil, vImage_Flags(kvImageNoFlags))
-            }
-        }
-        self.init(level: Level(width: width, height: height, light: enlarged),
-                  minimumSide: 45, limits: [76, 64, 52, 44], stopped: stopped)
-    }
-
-    /// Sequence rescue shares the feature extractor with Scene Color. At 240 px the
+    /// Sequence rescue shares the feature extractor with bracket registration. At 240 px the
     /// four octave-spaced levels cover 1…4×; their budgets sum to 256 points.
     init(sequence raster: SequenceRaster) {
         self.init(level: Level(width: raster.width, height: raster.height, light: raster.light),

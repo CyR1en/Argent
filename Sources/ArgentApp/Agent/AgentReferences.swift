@@ -269,9 +269,6 @@ extension RollControls.LabBalance {
     var agentValue: AgentLabBalance {
         switch self {
         case .auto: .auto
-        case .autoSceneColor: .autoSceneColor
-        case .autoCommonPrint: .autoCommonPrint
-        case .autoMaterialPrint: .autoMaterialPrint
         case .neutral: .neutral
         case .warm: .warm
         case .cool: .cool
@@ -281,9 +278,6 @@ extension RollControls.LabBalance {
     init(_ balance: AgentLabBalance) {
         switch balance {
         case .auto: self = .auto
-        case .autoSceneColor: self = .autoSceneColor
-        case .autoCommonPrint: self = .autoCommonPrint
-        case .autoMaterialPrint: self = .autoMaterialPrint
         case .neutral: self = .neutral
         case .warm: self = .warm
         case .cool: self = .cool

@@ -17,7 +17,6 @@ struct AutoFilmSettings {
     let overrides: [URL: FrameControls]
     let frameStocks: [URL: Stock]
     let frameStockDigests: [URL: String]
-    var sceneColorLocks: Set<URL> = []
 
     func recordControls(for frames: [Frame]) -> AutoDecisions.Record.Controls? {
         let method = AutoDecisions.method(for: controls)
@@ -25,8 +24,7 @@ struct AutoFilmSettings {
         return AutoDecisions.Record.Controls(stockID: stock.id, stockDigest: stockDigest, roll: controls,
                                              frames: AutoDecisions.ownControls(frames, overrides, method: method),
                                              frameStockDigests: method.usesDetailPrior
-                                                ? AutoDecisions.names(frames, frameStockDigests) : nil,
-                                             sceneColorLocks: AutoDecisions.lockNames(frames, sceneColorLocks, method))
+                                                ? AutoDecisions.names(frames, frameStockDigests) : nil)
     }
 }
 
@@ -44,14 +42,6 @@ struct AutoFilmSettings {
 /// roll balances again, its other frames keep their settled aims, and the changed ones show their own.
 extension RollModel {
     nonisolated private static let autoLog = Logger(subsystem: "camera.argent.Argent", category: "auto")
-    static let offersMaterialPrint = Bundle.main.object(forInfoDictionaryKey: "ArgentMaterialPrint") as? Bool == true
-    static let offersCommonPrint = Bundle.main.object(forInfoDictionaryKey: "ArgentCommonPrint") as? Bool == true
-
-    func canSelectRollLabBalance(_ balance: RollControls.LabBalance) -> Bool {
-        RollControls.LabBalance.choices(roll: true, current: controls.labBalance,
-                                        commonPrint: offersCommonPrint,
-                                        materialPrint: offersMaterialPrint).contains(balance)
-    }
 
     /// Whether the frame has its measurement, or has failed to be measured for good: either way it
     /// takes its part in the roll's decision.
@@ -116,11 +106,11 @@ extension RollModel {
         balanceTask = nil
         autoDecision = nil
         decidedAims = [:]
+        decidedLinks = nil
         isBalanced = false
         isDevelopBalancing = false
         measurementFailures = [:]
         descriptors = [:]
-        sceneColorAudit = nil
     }
 
     /// Each frame's aim: the settled decision's, else its own once measured. Set only when it changes,
@@ -139,13 +129,11 @@ extension RollModel {
 
     /// Publishes `record`, the decision the roll settled on before, if it holds for the roll as
     /// `identities` say its raws are now.
-    func restoreDecision(_ record: AutoDecisions.Record, identities: [URL: AutoDecisions.Identity],
-                         restoredLocks: Set<URL> = []) {
+    func restoreDecision(_ record: AutoDecisions.Record, identities: [URL: AutoDecisions.Identity]) {
         guard let roll, let decision = AutoDecisions.restored(
             record, frames: roll.frames, identities: identities,
             stockDigest: stockDigests.indices.contains(stockIndex) ? stockDigests[stockIndex] : nil,
-            controls: controls, frameControls: overrides, frameStockDigests: autoStockDigests(roll.frames),
-            sceneColorLocks: sceneColorLocks.union(restoredLocks)) else { return }
+            controls: controls, frameControls: overrides, frameStockDigests: autoStockDigests(roll.frames)) else { return }
         // Save projected membership after a cull, while retaining the revision that made the aims.
         publish(decision, keeping: decision.record != record)
     }
@@ -162,8 +150,7 @@ extension RollModel {
         guard let decision = AutoDecisions.restored(
             previous.record, frames: frames, identities: identities,
             stockDigest: stockDigests.indices.contains(stockIndex) ? stockDigests[stockIndex] : nil,
-            controls: controls, frameControls: overrides, frameStockDigests: autoStockDigests(frames),
-            sceneColorLocks: sceneColorLocks) else { return false }
+            controls: controls, frameControls: overrides, frameStockDigests: autoStockDigests(frames)) else { return false }
         // A frame whose raw has gone stays in the roll, as one that cannot be measured; one taken out of the roll
         // (`dropping`, `dropFrames`) leaves nothing behind.
         if !dropping { for url in urls { measurementFailures[url] = MeasurementFailure(source: nil) } }
@@ -201,8 +188,7 @@ extension RollModel {
                                                         analysis: analyses[frame.url])
         }
         guard !arrivals.isEmpty, let admitted = AutoDecisions.admitting(
-            arrivals, into: decision, frames: frames, frameControls: overrides, frameStockDigests: autoStockDigests(frames),
-            sceneColorLocks: sceneColorLocks) else { return false }
+            arrivals, into: decision, frames: frames, frameControls: overrides, frameStockDigests: autoStockDigests(frames)) else { return false }
         Self.autoLog.info("admitted \(arrivals.count) arriving frames at revision \(admitted.revision, privacy: .public)")
         publish(admitted, keeping: true)
         return true
@@ -253,14 +239,6 @@ extension RollModel {
     func autoAims(applying changed: [URL: FrameControls]) -> [URL: PrintAim] {
         guard !changed.isEmpty, isBalanced,
               let decision = autoDecision, let roll, let stock = currentStock else { return [:] }
-        // Film-neutral pastes keep the visible aim. A new stock, rating or balance has no
-        // scene-color evidence in the current decision.
-        let changed = changed.filter { url, own in
-            guard decision.record.method.matchesScenes else { return true }
-            let previous = overrides[url]
-            return own.stock != previous?.stock || own.ratedAt != previous?.ratedAt || own.labBalance != previous?.labBalance
-        }
-        guard !changed.isEmpty else { return [:] }
         let frames = roll.frames.filter { decision.aims[$0.url] != nil }
         let measured = analyses.filter { !decision.failed.contains($0.key) }
         let ready = RollSmoothing.clusters(frames, analyses: measured).filter { cluster in
@@ -281,7 +259,7 @@ extension RollModel {
         let failed = Set(measurementFailures.keys)
         let input = SequenceAims.Input(frames: frames, analyses: analyses.filter { !failed.contains($0.key) },
                                        descriptors: descriptors, stock: film.stock, controls: film.controls,
-                                       frameControls: film.overrides, frameStocks: film.frameStocks, sceneColorLocks: film.sceneColorLocks)
+                                       frameControls: film.overrides, frameStocks: film.frameStocks)
         let stamps = Dictionary(uniqueKeysWithValues: frames.map { frame in
             (frame.url, measurementFailures[frame.url].map(\.source) ?? measuredFrom[frame.url])
         })
@@ -301,28 +279,15 @@ extension RollModel {
 
     private func resolveAuto(_ frames: [Frame], film: AutoFilmSettings) async -> AutoDecisions.Decision {
         let (input, failed, stamps) = autoInputs(frames, film: film)
-        let task = Task.detached(priority: .userInitiated) { [films] in
+        let cached = decidedLinks
+        let task = Task.detached(priority: .userInitiated) {
             let snapshot = Self.autoSnapshot(frames: frames, input: input, failed: failed, stamps: stamps, film: film)
-            let method = AutoDecisions.method(for: film.controls)
-            guard method.matchesScenes, let films else { return (AutoDecisions.decide(snapshot), nil as FilmPreviews.SceneColorAudit?) }
-            let parameters = AutoDecisions.parameters(for: method)
-            let detail = SequenceAims.resolve(input, method: .detail, parameters: parameters)
-            let color = await films.unattendedSceneColor(input, aims: detail.aims, stockDigest: film.stockDigest,
-                                                        sources: stamps.compactMapValues { $0 })
-            let repeats = method == .materialPrint ? color.audit.sceneRepeats : nil
-            return (AutoDecisions.decide(snapshot, aims: color.aims, method: method, parameters: parameters,
-                                         sceneRepeats: repeats), color.audit)
+            let fingerprint = AutoDecisions.linksFingerprint(of: snapshot)
+            let links = cached?.fingerprint == fingerprint ? cached!.links : AutoDecisions.resolveLinks(of: snapshot)
+            return (AutoDecisions.decide(snapshot, links: links), fingerprint, links)
         }
-        let (decision, audit) = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
-        if !Task.isCancelled {
-            sceneColorAudit = audit
-            if let audit {
-                Self.autoLog.notice("\(decision.record.method.rawValue): \(audit.boundaries) candidate boundaries, \(audit.decodedPreviews) previews, \(audit.registrationSeconds, format: .fixed(precision: 2))s matching, \(audit.printSeconds, format: .fixed(precision: 2))s print decision")
-                if decision.record.method == .materialPrint {
-                    Self.autoLog.notice("Material Print: \(audit.sceneRepeats.count) verified scene relationships, \(audit.repeatEligible - audit.repeatScreened)/\(audit.repeatEligible) repeat proposals, \(audit.proposalSeconds, format: .fixed(precision: 2))s proposal search")
-                }
-            }
-        }
+        let (decision, fingerprint, links) = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+        if !Task.isCancelled { decidedLinks = (fingerprint, links) }
         return decision
     }
 
@@ -429,11 +394,18 @@ extension RollModel {
         let perFrameOnly = decision.record.controls?.stockDigest == film.stockDigest
             && decision.record.controls?.roll == film.controls
         let hasDescriptors = measureFrame != nil || frames.allSatisfy { analyses[$0.url] == nil || descriptors[$0.url] != nil }
-        if method == .detail, manualRestoreTask == nil, !frames.isEmpty, frames.allSatisfy(isMeasured),
+        if method.usesDetailPrior, manualRestoreTask == nil, !frames.isEmpty, frames.allSatisfy(isMeasured),
            hasDescriptors, perFrameOnly || frames.count <= 64 {
             let (input, failed, stamps) = autoInputs(frames, film: film)
-            publish(AutoDecisions.decide(Self.autoSnapshot(frames: frames, input: input, failed: failed, stamps: stamps, film: film)), keeping: true)
-            return
+            let snapshot = Self.autoSnapshot(frames: frames, input: input, failed: failed, stamps: stamps, film: film)
+            if method == .detail {
+                publish(AutoDecisions.decide(snapshot), keeping: true)
+                return
+            }
+            if let kept = decidedLinks, kept.fingerprint == AutoDecisions.linksFingerprint(of: snapshot) {
+                publish(AutoDecisions.decide(snapshot, links: kept.links), keeping: true)
+                return
+            }
         }
         unsettle()
     }
@@ -444,12 +416,7 @@ extension RollModel {
             frameStockDigests[frame.url].flatMap { _ in self.stock(for: frame).map { (frame.url, $0) } }
         })
         return AutoFilmSettings(stock: stock, stockDigest: stockDigests[stockIndex], controls: controls,
-                                overrides: overrides, frameStocks: frameStocks, frameStockDigests: frameStockDigests,
-                                sceneColorLocks: sceneColorLocks)
-    }
-
-    var sceneColorLocks: Set<URL> {
-        sceneColorLockedEdits.union(overrides.compactMap { $0.value.sceneColorMatch == nil ? nil : $0.key })
+                                overrides: overrides, frameStocks: frameStocks, frameStockDigests: frameStockDigests)
     }
 
     var sceneColorLockedEdits: Set<URL> {

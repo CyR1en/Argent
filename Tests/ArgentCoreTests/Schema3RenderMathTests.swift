@@ -135,13 +135,6 @@ import simd
                 #expect(pixels[30].x > pixels[0].x)
             }
         }
-        settings = DevelopSettings(halation: true)
-        settings.sceneInputStops = 12
-        let scaled = try read(r.render(f, settings: settings, inPlace: true).image.texture)
-        settings.sceneInputStops = nil
-        settings.ratedAt = s.boxSpeed / 4096
-        let rated = try read(r.render(f, settings: settings).image.texture)
-        #expect(scaled == rated)
         for ev in 2...6 {
             let flat = try frame(gpu, 33, 27) { _, _ in SIMD3(repeating: 0.18 * exp2(Float(ev))) }
             let off = try read(r.render(flat, settings: .init()).image.texture)[0]

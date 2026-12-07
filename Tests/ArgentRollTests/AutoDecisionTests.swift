@@ -145,11 +145,14 @@ import Testing
         #expect(restored(now(), frames: Array(frames.dropLast()))?.revision == decision.revision)
         // Another method.
         #expect(restored(now(), method: .smoothing) == nil)
-        // Other parameters, which the shipped method does not read; a candidate holds only for its own.
+        // Other parameters: ignored by detail/control, enforced by the shipped hybrid method and candidates.
         var parameters = SequenceAims.Parameters()
         parameters.minimumOverlap = 0.5
         #expect(AutoDecisions.restored(decision.record, frames: frames, identities: now(), stockDigest: Self.stock.digest,
-                                       controls: RollControls(), frameControls: [:], parameters: parameters)?.revision == decision.revision)
+                                       controls: RollControls(), frameControls: [:], parameters: parameters) == nil)
+        let detailRecord = AutoDecisions.decide(Self.snapshot(sha: [0: sha]), method: .detail).record
+        #expect(AutoDecisions.restored(detailRecord, frames: frames, identities: now(), stockDigest: Self.stock.digest,
+                                       controls: RollControls(), frameControls: [:], method: .detail, parameters: parameters)?.revision == detailRecord.revision)
         let candidate = AutoDecisions.decide(Self.snapshot(sha: [0: sha]), method: .smoothing).record
         #expect(AutoDecisions.restored(candidate, frames: frames, identities: now(), stockDigest: Self.stock.digest,
                                        controls: RollControls(), frameControls: [:], method: .smoothing) != nil)
@@ -173,7 +176,7 @@ import Testing
         let url = Self.frames[0].url
         snapshot.frameStockDigests[url] = "effective-stock"
         let settled = AutoDecisions.decide(snapshot)
-        #expect(settled.record.method == .detail)
+        #expect(settled.record.method == .hybrid)
         #expect(settled.record.controls?.frameStockDigests == [url.lastPathComponent: "effective-stock"])
         func restore(_ digest: String, _ own: [URL: FrameControls] = [:]) -> AutoDecisions.Decision? {
             AutoDecisions.restored(settled.record, frames: snapshot.input.frames, identities: snapshot.identities,

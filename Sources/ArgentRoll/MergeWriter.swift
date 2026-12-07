@@ -223,10 +223,8 @@ public enum MergeWriter {
                    let stock, stock.id == manual.baseline.stockID, stock.digest == manual.baseline.stockDigest {
                     let newLevel = min(max(manual.baseline.aim.level - shift, -32), 32)
                     manual.baseline.aim.level = newLevel
-                    manual.baseline.aim.sceneColor = nil
-                    manual.baseline.aim.commonPrint = nil
                     let oldBase = manual.baseline.baseRender
-                    var baseSettings = manual.baseline.controls.settings(for: stock, digest: stock.digest, aim: manual.baseline.aim)
+                    var baseSettings = manual.baseline.controls.settings(for: stock, aim: manual.baseline.aim)
                     if let recorded = oldBase.tone, baseSettings.tone.isActive { baseSettings.tone.version = recorded.version }
                     if let recorded = oldBase.autoPresence {
                         baseSettings.autoPresence = AutoPresence(presence: recorded.presence, referenceStops: newLevel)
@@ -240,8 +238,8 @@ public enum MergeWriter {
                     manual.baseline.baseRender = Recipe.Render(settings: baseSettings, grain: grainChoice)
 
                     let recipeControls = recipe.frame.applied(to: recipe.roll)
-                    var renderSettings = recipeControls.base == manual.baseline.controls.base ? baseSettings
-                        : recipeControls.settings(for: stock, digest: stock.digest, aim: manual.baseline.aim)
+                    var renderSettings = recipeControls == manual.baseline.controls ? baseSettings
+                        : recipeControls.settings(for: stock, aim: manual.baseline.aim)
                     if let recorded = recipe.render.tone, renderSettings.tone.isActive { renderSettings.tone.version = recorded.version }
                     if let recorded = recipe.render.autoPresence {
                         renderSettings.autoPresence = AutoPresence(presence: recorded.presence, referenceStops: newLevel)

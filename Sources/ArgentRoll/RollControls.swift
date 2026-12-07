@@ -32,35 +32,26 @@ public struct RollControls: Sendable, Equatable, Hashable, Codable {
         /// Auto lab balance: each cluster of the roll is filtered to take out a share of its
         /// cast (`AutoBalance`).
         case auto
-        case autoSceneColor
-        case autoCommonPrint
-        case autoMaterialPrint
         /// The daylight reference: a daylight gray prints gray, and other light keeps its cast.
         case neutral
         case warm
         case cool
 
-        public var title: String {
-            if self == .autoSceneColor { return "Auto · Scene Color" }
-            if self == .autoCommonPrint { return "Auto · Common Print" }
-            if self == .autoMaterialPrint { return "Auto · Material Print" }
-            return rawValue.prefix(1).uppercased() + rawValue.dropFirst()
+        public init(from decoder: any Decoder) throws {
+            let container = try decoder.singleValueContainer()
+            let raw = try container.decode(String.self)
+            switch raw {
+            case "auto", "autoSceneColor", "autoCommonPrint", "autoMaterialPrint": self = .auto
+            case "neutral": self = .neutral
+            case "warm": self = .warm
+            case "cool": self = .cool
+            default:
+                throw DecodingError.dataCorruptedError(in: container, debugDescription: "Unknown lab balance: \(raw)")
+            }
         }
 
-        package var matchesScenes: Bool { self == .autoSceneColor || usesCommonPrint }
-
-        package var usesCommonPrint: Bool { self == .autoCommonPrint || self == .autoMaterialPrint }
-
-        package var base: Self { matchesScenes ? .auto : self }
-
-        package static func choices(roll: Bool, current: Self, rollBalance: Self? = nil,
-                                    commonPrint: Bool = false, materialPrint: Bool = false) -> [Self] {
-            allCases.filter { choice in
-                if choice == current || choice == rollBalance { return true }
-                if choice == .autoMaterialPrint { return roll && materialPrint }
-                if choice == .autoCommonPrint { return roll && commonPrint }
-                return roll || !choice.matchesScenes
-            }
+        public var title: String {
+            rawValue.prefix(1).uppercased() + rawValue.dropFirst()
         }
 
         /// Print exposure per channel in stops of paper exposure, red, green, blue.
@@ -75,7 +66,7 @@ public struct RollControls: Sendable, Equatable, Hashable, Codable {
         public var printBalance: SIMD3<Float> {
             let step = Self.stepPaperStops
             switch self {
-            case .auto, .autoSceneColor, .autoCommonPrint, .autoMaterialPrint, .neutral: return .zero
+            case .auto, .neutral: return .zero
             case .warm: return SIMD3(step, 0, -step)
             case .cool: return SIMD3(-step, 0, step)
             }
@@ -170,25 +161,12 @@ public struct RollControls: Sendable, Equatable, Hashable, Codable {
     ///
     /// With Lab balance on Auto the print brings a gray carrying a corrected share of the
     /// frame's cast (`AutoBalance.correction`) back to neutral density, as a lab's filtration
-    /// does; Neutral prints the daylight reference, and Warm and Cool are a fixed step from it.
-    public func settings(for stock: Stock, aim: PrintAim = PrintAim()) -> DevelopSettings {
-        settings(for: stock, aim: aim, stockDigest: nil)
-    }
-
-    package var base: Self {
-        var controls = self
-        controls.labBalance = labBalance.base
-        return controls
-    }
-
-    func settings(for stock: Stock, digest: String, aim: PrintAim) -> DevelopSettings {
-        settings(for: stock, aim: aim, stockDigest: digest)
-    }
-
+    /// does; Neutral prints the stock's reference light, and Warm and Cool step from Auto's filtration.
+    ///
     /// Every resolver reads the stock through the roll's film look: the choices `stock` offers (`filmLook(for:)`), with
     /// the gray compensation and filtration measured on the process and print they resolve to (`resolvedStock(_:)`), at
     /// the capture light they name. A schema 1 or 2 stock offers none, so it resolves exactly as it always did.
-    func settings(for stock: Stock, aim: PrintAim, stockDigest: String? = nil) -> DevelopSettings {
+    public func settings(for stock: Stock, aim: PrintAim = PrintAim()) -> DevelopSettings {
         let look = filmLook(for: stock)
         let film = look.resolvedStock(stock)
         let light = look.captureIlluminantID
@@ -196,7 +174,7 @@ public struct RollControls: Sendable, Equatable, Hashable, Codable {
         if stock.monochrome != nil { return look.monochromeSettings(film: film, ratedISO: ratedISO, aim: aim) }
         let stockReference = Self.referenceCast(for: film, captureIlluminantID: light)
         let rawFiltration: SIMD3<Float>
-        if labBalance.base == .auto || labBalance == .warm || labBalance == .cool {
+        if labBalance == .auto || labBalance == .warm || labBalance == .cool {
             rawFiltration = NeutralAuto.isNeutral(stock)
                 ? NeutralAuto.whiteBalanceCorrection(for: aim.cast, indoor: aim.indoorBalance)
                 : stockReference + AutoBalance.correction(for: aim.cast - stockReference, indoor: aim.indoorBalance)
@@ -204,25 +182,24 @@ public struct RollControls: Sendable, Equatable, Hashable, Codable {
             rawFiltration = stockReference
         }
         let filtration: SIMD3<Float>
-        if labBalance.base == .auto || labBalance == .warm || labBalance == .cool, !NeutralAuto.isNeutral(stock) {
+        if labBalance == .auto || labBalance == .warm || labBalance == .cool, !NeutralAuto.isNeutral(stock) {
             filtration = Self.stockSafeFiltration(stock: film, baseLevel: Float(ratedAt.stops) + aim.level,
                                                   rawFiltration: rawFiltration, stockReference: stockReference,
                                                   sceneCast: aim.cast, captureIlluminantID: light)
         } else {
             filtration = AutoBalance.luminanceNormalized(rawFiltration)
         }
-        return look.resolveDevelopSettings(stock: film, ratedISO: ratedISO, aim: aim, filtration: filtration,
-                                           stockDigest: stockDigest, installed: stock)
+        return look.resolveDevelopSettings(stock: film, ratedISO: ratedISO, aim: aim, filtration: filtration)
     }
 
-    func legacy2026_12_05_1Settings(for stock: Stock, aim: PrintAim, stockDigest: String? = nil) -> DevelopSettings {
+    func legacy2026_12_05_1Settings(for stock: Stock, aim: PrintAim) -> DevelopSettings {
         let look = filmLook(for: stock)
         let film = look.resolvedStock(stock)
         let ratedISO = stock.boxSpeed * exp2(-Float(ratedAt.stops))
         if stock.monochrome != nil { return look.monochromeSettings(film: film, ratedISO: ratedISO, aim: aim) }
         let stockReference = Self.referenceCast(for: film, captureIlluminantID: look.captureIlluminantID)
         let rawFiltration: SIMD3<Float>
-        if labBalance.base == .auto || labBalance == .warm || labBalance == .cool {
+        if labBalance == .auto || labBalance == .warm || labBalance == .cool {
             rawFiltration = NeutralAuto.isNeutral(stock)
                 ? NeutralAuto.legacy2026_12_05_1WhiteBalanceCorrection(for: aim.cast, indoor: aim.indoorBalance)
                 : stockReference + AutoBalance.legacy2026_12_05_1Correction(for: aim.cast - stockReference, indoor: aim.indoorBalance)
@@ -230,26 +207,24 @@ public struct RollControls: Sendable, Equatable, Hashable, Codable {
             rawFiltration = stockReference
         }
         let filtration = AutoBalance.luminanceNormalized(rawFiltration)
-        return look.resolveDevelopSettings(stock: film, ratedISO: ratedISO, aim: aim, filtration: filtration,
-                                           stockDigest: stockDigest, installed: stock)
+        return look.resolveDevelopSettings(stock: film, ratedISO: ratedISO, aim: aim, filtration: filtration)
     }
 
-    func legacySettings(for stock: Stock, aim: PrintAim, stockDigest: String? = nil,
+    func legacySettings(for stock: Stock, aim: PrintAim,
                         neutralCorrection: (SIMD3<Float>) -> SIMD3<Float>) -> DevelopSettings {
         let look = filmLook(for: stock)
         let film = look.resolvedStock(stock)
         let ratedISO = stock.boxSpeed * exp2(-Float(ratedAt.stops))
         if stock.monochrome != nil { return look.monochromeSettings(film: film, ratedISO: ratedISO, aim: aim) }
         let filtration: SIMD3<Float>
-        if labBalance.base == .auto {
+        if labBalance == .auto {
             filtration = NeutralAuto.isNeutral(stock)
                 ? neutralCorrection(aim.cast)
                 : AutoBalance.legacyCorrection(for: aim.cast)
         } else {
             filtration = .zero
         }
-        return look.resolveDevelopSettings(stock: film, ratedISO: ratedISO, aim: aim, filtration: filtration,
-                                           stockDigest: stockDigest, installed: stock)
+        return look.resolveDevelopSettings(stock: film, ratedISO: ratedISO, aim: aim, filtration: filtration)
     }
 
     /// A monochrome stock's settings: a neutral gray compensated through `film`, and the film look.
@@ -264,29 +239,12 @@ public struct RollControls: Sendable, Equatable, Hashable, Codable {
         return settings
     }
 
-    /// `stock` is the film the look resolves to and `installed` the stock as installed, whose own digest (`stockDigest`,
-    /// hashed only when a scene-color residual or a common print asks for it) those record.
-    private func resolveDevelopSettings(stock: Stock, ratedISO: Float, aim: PrintAim, filtration: SIMD3<Float>,
-                                        stockDigest: String?, installed: Stock) -> DevelopSettings {
+    private func resolveDevelopSettings(stock: Stock, ratedISO: Float, aim: PrintAim, filtration: SIMD3<Float>) -> DevelopSettings {
         let exposure = SIMD3<Float>(repeating: Float(ratedAt.stops) + aim.level) + filtration
         let balance = labBalance.printBalance
             + Self.grayCompensation(stock, exposureStops: exposure, captureIlluminantID: captureIlluminantID)
-        let residual = aim.sceneColor.flatMap { residual in
-            labBalance == .autoSceneColor && ratedAt == residual.ratedAt
-                && residual.stockDigest == (stockDigest ?? installed.digest) ? residual : nil
-        }
         var settings = DevelopSettings(ratedAt: ratedAt == .boxSpeed ? nil : ratedISO,
-                                       labBalance: residual.map { balance + $0.paperStops } ?? balance,
-                                       tone: aim.tone)
-        settings.localPrintCast = residual?.localPrintCast
-        if let common = aim.commonPrint, labBalance.usesCommonPrint, ratedAt == common.rating,
-           common.stockDigest == (stockDigest ?? installed.digest) {
-            settings.commonPrintDetail = CommonPrintDetail(labBalance: settings.labBalance, tone: settings.tone)
-            if labBalance == .autoMaterialPrint { settings.materialPrint = common.material }
-            settings.labBalance = common.labBalance
-            settings.tone = common.tone
-            settings.sceneInputStops = common.inputStops == 0 ? nil : common.inputStops
-        }
+                                       labBalance: balance, tone: aim.tone)
         applyFilmLook(to: &settings)
         return settings
     }
@@ -660,8 +618,6 @@ public struct PrintAim: Sendable, Equatable, Hashable {
     public var burn: Float
     public var dodge: Float
     public var indoorBalance: Float
-    package var sceneColor: SceneColorFiltration?
-    package var commonPrint: CommonPrint?
 
     public init(level: Float = 0, cast: SIMD3<Float> = .zero, burn: Float = 0, dodge: Float = 0,
                 indoorBalance: Float = 0) {

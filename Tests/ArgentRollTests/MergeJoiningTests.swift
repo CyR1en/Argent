@@ -628,7 +628,7 @@ enum Brackets {
             let updated = try #require(saved.manual)
             let expectedLevel: Float = oldLevel - 2.0
             let expectedAim = PrintAim(level: expectedLevel, cast: .zero, burn: 0.2, dodge: 0.1)
-            let expectedSettings = RollControls().settings(for: stock, digest: stock.digest, aim: expectedAim)
+            let expectedSettings = RollControls().settings(for: stock, aim: expectedAim)
             let expectedLab = [expectedSettings.labBalance.x, expectedSettings.labBalance.y, expectedSettings.labBalance.z]
             #expect(abs(updated.baseline.aim.level - expectedLevel) < 1e-6)
             #expect(abs((saved.render.manual?.referenceStops ?? .nan) - expectedLevel) < 1e-6)

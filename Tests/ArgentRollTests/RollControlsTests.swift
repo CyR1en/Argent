@@ -77,15 +77,15 @@ private func identityStock(boxSpeed: Float = 400) throws -> Stock {
         #expect(own.applied(to: roll) == roll)
     }
 
-    @Test func frameLabBalanceChoicesIncludeOnlyTheRollsSceneMatchingMode() {
-        for mode in [RollControls.LabBalance.autoSceneColor, .autoCommonPrint, .autoMaterialPrint] {
-            let choices = RollControls.LabBalance.choices(roll: false, current: .warm, rollBalance: mode)
-            #expect(choices == [.auto, mode, .neutral, .warm, .cool])
-            var own = FrameControls(ratedAt: .oneStopOver, labBalance: .warm)
-            own.setLabBalance(mode, roll: RollControls(labBalance: mode))
-            #expect(own.labBalance == nil && own.ratedAt == .oneStopOver)
+    @Test func legacySceneMatchingLabBalancesDecodeToAuto() throws {
+        #expect(RollControls.LabBalance.allCases == [.auto, .neutral, .warm, .cool])
+        for legacy in ["auto", "autoSceneColor", "autoCommonPrint", "autoMaterialPrint"] {
+            let decoded = try JSONDecoder().decode(RollControls.LabBalance.self, from: Data("\"\(legacy)\"".utf8))
+            #expect(decoded == .auto)
         }
-        #expect(RollControls.LabBalance.choices(roll: false, current: .warm, rollBalance: .auto) == [.auto, .neutral, .warm, .cool])
+        #expect(throws: DecodingError.self) {
+            _ = try JSONDecoder().decode(RollControls.LabBalance.self, from: Data("\"unknown\"".utf8))
+        }
     }
 
     @Test func anOverrideStaysWhenTheRollComesToTheSameValue() {

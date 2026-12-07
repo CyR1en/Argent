@@ -237,7 +237,7 @@ extension RollModel {
         let index = stockIndex(for: frame)
         guard isBalanced, let visible = visibleAutomatic[frame.url], let stock = stock(for: frame),
               visible.stockID == stock.id, visible.stockDigest == stockDigests[index],
-              visible.controls.base == controls(for: frame).base, visible.settings == settings(for: frame, stock: index)
+              visible.controls == controls(for: frame), visible.settings == settings(for: frame, stock: index)
         else { return nil }
         return VisibleAutomatic(aim: printAim(for: frame), settings: visible.settings,
                                 stockID: visible.stockID, stockDigest: visible.stockDigest, controls: controls(for: frame))
@@ -904,7 +904,6 @@ extension RollModel {
             onSave?(.failed)
             return
         }
-        if isBalanced, controls.labBalance.matchesScenes { autoControlsChanged() }
         editRevision &+= 1
         let lineage = manualRecipes[frame.url]?.editLineage ?? manualLineages[frame.url] ?? editLineage
         let revision = editRevision, generation = manualGeneration

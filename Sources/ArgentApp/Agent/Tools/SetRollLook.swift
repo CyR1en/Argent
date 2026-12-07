@@ -232,9 +232,6 @@ private struct RollLookRequest {
             if filter != nil { throw RollLookRefusal(.invalidArguments, field: "monochrome_filter") }
             if grade != nil { throw RollLookRefusal(.invalidArguments, field: "paper_grade") }
         }
-        if let balance, !model.canSelectRollLabBalance(balance) {
-            throw RollLookRefusal(.invalidArguments, field: "lab_balance")
-        }
         try validateFilmLook(for: target)
     }
 

@@ -34,12 +34,6 @@ public struct DevelopSettings: Sendable, Equatable, Hashable {
     public var autoPresence: AutoPresence
     public var monochromeFilter: MonochromeFilter
     public var paperGrade: PaperGrade
-    package var localPrintCast: LocalPrintCast?
-    /// A verified exposure normalization on the optically corrected linear capture.
-    package var sceneInputStops: Float?
-    /// The target's own Detail print controls before applying Common Print.
-    package var commonPrintDetail: CommonPrintDetail?
-    package var materialPrint: MaterialPrint?
     /// A schema 3 stock's process variant (`Stock.processVariants`); `nil` is the stock's own development.
     public var processID: String? = nil
     /// A schema 3 stock's print medium variant (`Stock.printVariants`); `nil` is the stock's own print.
@@ -81,11 +75,6 @@ public struct DevelopSettings: Sendable, Equatable, Hashable {
         processID != nil || printMediumID != nil || filmFormat != .mm35 || captureIlluminantID != nil || spatialOptics
     }
 
-    package var usesCommonPrintGamut: Bool {
-        guard let detail = commonPrintDetail else { return false }
-        return detail.labBalance != labBalance || detail.tone != tone || (sceneInputStops ?? 0) != 0
-    }
-
     /// The Presence rendered for this frame: `autoPresence` combined with any user Presence in `manual`.
     public var effectivePresence: Presence {
         autoPresence.isActive ? autoPresence.presence.combined(with: manual.adjustments.presence)
@@ -121,22 +110,5 @@ public struct DevelopSettings: Sendable, Equatable, Hashable {
     /// One paper stop in the Print LUT's normalized dye units, per channel.
     public static func printUnits(densityRange: Float, exposurePerUnit: SIMD3<Float>) -> SIMD3<Float> {
         SIMD3<Float>(repeating: Float(log10(2.0))) / (exposurePerUnit * densityRange)
-    }
-}
-
-package struct CommonPrintDetail: Sendable, Equatable, Hashable, Codable {
-    static let guideLongSide = 384
-    package let labBalance: SIMD3<Float>
-    package let tone: PrintTone
-
-    package init(labBalance: SIMD3<Float>, tone: PrintTone) {
-        self.labBalance = labBalance
-        self.tone = tone
-    }
-
-    package var isValid: Bool { labBalance.indices.allSatisfy { labBalance[$0].isFinite } }
-
-    package static func workingBytes(width: Int, height: Int) -> Int {
-        (width * height + min(width, guideLongSide) * min(height, guideLongSide)) * 8
     }
 }

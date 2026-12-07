@@ -60,7 +60,6 @@ struct LayerExposureParameters: Sendable {
     var epsilon: Float = 0
     var storageScale: Float = 1
     var mode: UInt32 = 0
-    var sceneGain: Float = 1
     var transport = SIMD4<Float>.zero
 
     init() {}
