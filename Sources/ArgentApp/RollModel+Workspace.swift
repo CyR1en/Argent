@@ -159,7 +159,6 @@ extension RollModel {
             return
         }
         let restoreFrame = developPageReturnsToFrame
-        developPageReturnsToFrame = false
         setPage(.roll)
         if restoreFrame, !isFrameOpen { openFrame() }
     }
@@ -214,9 +213,9 @@ extension RollModel {
     /// view if the page was opened from it, on the frame selected now.
     func closeDevelopPage() {
         guard requestedPage == .develop else { return }
+        let restoreFrame = developPageReturnsToFrame
         setPage(.roll)
-        if developPageReturnsToFrame { openFrame() }
-        developPageReturnsToFrame = false
+        if restoreFrame { openFrame() }
     }
 
     /// Rail > Stock: the stock panel over the bottom of the workspace, on the roll.

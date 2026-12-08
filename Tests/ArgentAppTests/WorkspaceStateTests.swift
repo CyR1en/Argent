@@ -327,6 +327,20 @@ import Testing
             model.selectRailRoll()
             #expect(model.workspacePage == .roll && model.isFrameOpen && model.shownFrame?.id == frames[1].id)
 
+            // Frame -> Settings -> Develop -> Stock Panel clears the Develop return flag when returning to the sheet,
+            // so a subsequent Settings -> Roll stays on the contact sheet instead of reopening a frame.
+            model.showWorkspacePage(.settings)
+            model.showDevelopPage()
+            model.toggleStockPanel()
+            #expect(model.workspacePage == .roll && !model.isFrameOpen && model.isStockPanelShown)
+            model.showWorkspacePage(.settings)
+            model.selectRailRoll()
+            #expect(model.workspacePage == .roll && !model.isFrameOpen)
+
+            // Reopen the frame for the remaining room-memory assertions.
+            model.showFrame()
+            #expect(model.workspacePage == .roll && model.isFrameOpen && model.shownFrame?.id == frames[1].id)
+
             // Rolls -> Roll preserves the open frame.
             model.showWorkspacePage(.rolls)
             model.selectRailRoll()

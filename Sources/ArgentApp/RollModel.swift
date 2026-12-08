@@ -318,7 +318,10 @@ final class RollModel {
     /// The page the rail asked the workspace for (RollModel+Workspace): the roll, its Develop page, the
     /// Rolls page or Settings. A roll opening shows the roll.
     var requestedPage = WorkspacePage.roll {
-        didSet { if requestedPage != oldValue, workspacePage != .roll { endInspectorInteraction() } }
+        didSet {
+            if requestedPage == .roll { developPageReturnsToFrame = false }
+            if requestedPage != oldValue, workspacePage != .roll { endInspectorInteraction() }
+        }
     }
     /// The Develop page was opened from the frame view, which returning to the roll restores.
     @ObservationIgnored var developPageReturnsToFrame = false
