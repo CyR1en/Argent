@@ -15,8 +15,11 @@ The shared print model, in the order light meets it:
 Lab balance in the render graph is an offset on the negative's dye amounts, which moves
 paper exposure the same way filtration does. The offsets solved here are the daylight
 reference: the filtration at which a mid-gray exposure prints as a neutral gray.
-`exposure_per_unit` measures how much paper exposure a unit of each dye moves, so the
-app can turn stops of lab balance into amount offsets.
+`exposure_per_unit` measures how much paper exposure a unit of each dye moves in the layer
+behind it, and `exposure_jacobian` how much it moves every layer: cyan and yellow dye also
+absorb in the green layer's band, and magenta in the blue's. The app turns stops of print
+exposure and lab balance into amount offsets through the Jacobian's inverse, so a stop is a
+stop on every layer, and through the diagonal alone where a manifest has no Jacobian.
 """
 
 from dataclasses import dataclass
@@ -147,6 +150,24 @@ def exposure_per_unit(printer: Printer, amounts: np.ndarray, step: float = 1e-4)
         delta[k] = step
         out[k] = (printer.log_exposure(amounts + delta)[k] - printer.log_exposure(amounts - delta)[k]) / (2.0 * step)
     return np.abs(out)
+
+
+def exposure_jacobian(printer: Printer, amounts: np.ndarray, density_range: float, step: float = 1e-4) -> np.ndarray:
+    """d(log10 paper exposure) / d(Print LUT input) at `amounts`: (3, 3), row k the red, green or blue paper layer,
+    column c the cyan, magenta or yellow dye.
+
+    The Print LUT reads each dye amount divided by `density_range`, so this is `density_range` times the derivative
+    against the amount itself, by the same central differences as `exposure_per_unit`: its diagonal is
+    `-exposure_per_unit * density_range`. No entry is positive, since more dye passes less light, and the
+    off-diagonal ones are what the diagonal leaves out: cyan and yellow also darken the green layer, magenta the blue.
+    """
+    amounts = np.asarray(amounts, dtype=float)
+    columns = []
+    for c in range(3):
+        delta = np.zeros(3)
+        delta[c] = step
+        columns.append((printer.log_exposure(amounts + delta) - printer.log_exposure(amounts - delta)) / (2.0 * step))
+    return np.stack(columns, axis=1) * density_range
 
 
 def calibrate(printer: Printer, gray_amounts: np.ndarray, target: float | None = None) -> np.ndarray:

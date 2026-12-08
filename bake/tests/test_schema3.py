@@ -167,8 +167,16 @@ def test_dpii_and_push_traces_and_process_assets(stocks, tmp_path):
     assert [pr["id"] for pr in manifest["processes"]] == ["push-1","push-2"]
     for pr in manifest["processes"]:
         assert pr["densityRange"] == manifest["densityRange"]
+        # Each process prints through its own Jacobian, beside its exposurePerUnit, as the base print does.
+        assert pr["exposureJacobian"] == pr["print"]["exposureJacobian"]
+        assert -np.diag(pr["exposureJacobian"]) == pytest.approx(np.array(pr["exposurePerUnit"]) * pr["densityRange"], abs=1e-5)
+        assert pr["exposureJacobian"] != manifest["print"]["exposureJacobian"]
         assert pr["grain"]["sigma48"] != manifest["grain"]["sigma48"]
         assert pr["negative"]["binary"] in manifest["assets"] and pr["print"]["binary"] in manifest["assets"]
+    assert manifest["printVariants"]
+    for medium in manifest["printVariants"]:
+        assert -np.diag(medium["exposureJacobian"]) == pytest.approx(
+            np.array(medium["exposurePerUnit"]) * manifest["densityRange"], abs=1e-5)
 
 
 def test_halation_polarized_indices_discrete_ring_and_multibounce_tails(stocks):
