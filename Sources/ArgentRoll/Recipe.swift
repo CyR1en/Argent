@@ -185,8 +185,9 @@ public struct Recipe: Sendable, Equatable, Codable {
     public static let formatName = "camera.argent.recipe"
     /// The newest version this build reads and writes. A record is written at the version its content requires
     /// (`requiredVersion`), never this one for its own sake: a v22 sidecar opens and saves as v22 until it chooses
-    /// Crop and Transform (v23), a schema 3 film look (v24), emulsion optics or glare (v25), or a capture light (v26).
-    public static let currentVersion = 26
+    /// Crop and Transform (v23), a schema 3 film look (v24), emulsion optics or glare (v25), or a capture light (v26),
+    /// or is made for a frame new to the app, which records its output gamut mapping (v27).
+    public static let currentVersion = 27
     /// Develops kept in the record, newest last.
     public static let keptDevelops = 20
 
@@ -248,6 +249,10 @@ public struct Recipe: Sendable, Equatable, Codable {
         public var optics: String? = nil
         /// A capture-light transform from the stock's `captureResponse`; absent at its native light. Requires v25.
         public var captureIlluminantID: String? = nil
+        /// How the frame's colours that a picture's output space cannot hold come into it: the version of the mapping
+        /// (`OutputGamut`), or absent for Core Image's clip, as every render had before the mapping existed. A frame keeps
+        /// the one its first recipe recorded (`Recipe.init`'s `outputGamut`). Requires v27.
+        public var outputGamut: String? = nil
         /// Preserved legacy print-correction fields from retired Lab Balance modes so saved edits and
         /// historical develop receipts are never silently stripped or misrendered.
         package var retiredPrintCorrections: RetiredPrintCorrections? = nil
@@ -257,7 +262,7 @@ public struct Recipe: Sendable, Equatable, Codable {
         private enum CodingKeys: String, CodingKey {
             case ratedAt, labBalance, printExposure, grain, halation, halationAmount, grainSeed, sharpen
             case manual, tone, autoPresence, monochromeFilter, paperGrade
-            case processID, printMediumID, filmFormat, optics, captureIlluminantID
+            case processID, printMediumID, filmFormat, optics, captureIlluminantID, outputGamut
             case localPrintCast, sceneInputStops, commonPrintDetail, materialPrint
         }
 
@@ -281,6 +286,7 @@ public struct Recipe: Sendable, Equatable, Codable {
             filmFormat = try c.decodeIfPresent(FilmFormat.self, forKey: .filmFormat)
             optics = try c.decodeIfPresent(String.self, forKey: .optics)
             captureIlluminantID = try c.decodeIfPresent(String.self, forKey: .captureIlluminantID)
+            outputGamut = try c.decodeIfPresent(String.self, forKey: .outputGamut)
             let legacy = RetiredPrintCorrections(
                 localPrintCast: try c.decodeIfPresent(RetiredJSON.self, forKey: .localPrintCast),
                 sceneInputStops: try c.decodeIfPresent(RetiredJSON.self, forKey: .sceneInputStops),
@@ -310,6 +316,7 @@ public struct Recipe: Sendable, Equatable, Codable {
             try c.encodeIfPresent(filmFormat, forKey: .filmFormat)
             try c.encodeIfPresent(optics, forKey: .optics)
             try c.encodeIfPresent(captureIlluminantID, forKey: .captureIlluminantID)
+            try c.encodeIfPresent(outputGamut, forKey: .outputGamut)
             try c.encodeIfPresent(retiredPrintCorrections?.localPrintCast, forKey: .localPrintCast)
             try c.encodeIfPresent(retiredPrintCorrections?.sceneInputStops, forKey: .sceneInputStops)
             try c.encodeIfPresent(retiredPrintCorrections?.commonPrintDetail, forKey: .commonPrintDetail)
@@ -349,6 +356,7 @@ public struct Recipe: Sendable, Equatable, Codable {
             filmFormat = settings.filmFormat == .mm35 ? nil : settings.filmFormat
             optics = settings.spatialOptics ? "on" : nil
             captureIlluminantID = settings.captureIlluminantID
+            outputGamut = settings.outputGamut.version
         }
 
         public static func == (lhs: Render, rhs: Render) -> Bool {
@@ -363,6 +371,7 @@ public struct Recipe: Sendable, Equatable, Codable {
                 && lhs.processID == rhs.processID && lhs.printMediumID == rhs.printMediumID
                 && (lhs.filmFormat ?? .mm35) == (rhs.filmFormat ?? .mm35)
                 && lhs.optics == rhs.optics && lhs.captureIlluminantID == rhs.captureIlluminantID
+                && lhs.outputGamut == rhs.outputGamut
                 && lhs.retiredPrintCorrections == rhs.retiredPrintCorrections
         }
 
@@ -387,6 +396,8 @@ public struct Recipe: Sendable, Equatable, Codable {
             settings.filmFormat = filmFormat ?? .mm35
             settings.spatialOptics = optics == "on"
             settings.captureIlluminantID = captureIlluminantID
+            // A version this build does not know fails the recipe's read (`validate`).
+            settings.outputGamut = OutputGamut(version: outputGamut) ?? .clip
             return settings
         }
     }
@@ -517,11 +528,14 @@ public struct Recipe: Sendable, Equatable, Codable {
     /// size is the same raw is for `RecipeStore.read(for:)` and the develop to tell, from its bytes.
     /// `stock` is the one the frame develops through, its own where it has one (`own.stock`), and
     /// `rollStock` the roll's id, kept only then; `grain` and `halation` are the roll's, which the frame's own replace.
+    /// `outputGamut` is the frame's output gamut mapping, recorded as given: the app gives the one the frame's recipe
+    /// records, or the current one to a frame without a recipe (`outputGamut(of:)`). It is the clip, as every
+    /// recipe had before the mapping existed, unless given another.
     public init(frame: Frame, byteCount: Int, stock: Stock, stockDigest: String, roll: RollControls,
                 own: FrameControls, rollStock: String? = nil, analysis: ExposureAnalysis? = nil, aim: PrintAim? = nil,
                 grain: OutputSettings.Grain = .off, halation: Int = OutputSettings.defaultHalation, sharpen: Bool = false,
                 previous: Recipe? = nil, manual: ManualEdit? = nil, editRevision: UInt64? = nil, editLineage: String? = nil,
-                heldManual: ManualEdit? = nil, resolved: DevelopSettings? = nil) {
+                heldManual: ManualEdit? = nil, resolved: DevelopSettings? = nil, outputGamut: OutputGamut = .clip) {
         let grain = own.grain ?? grain
         format = Self.formatName
         version = 2
@@ -548,6 +562,7 @@ public struct Recipe: Sendable, Equatable, Codable {
         // A stock without halation records none of the control, which does nothing to it.
         recorded.halationAmount = recorded.halation ? OutputSettings.halationAmount(own.halation ?? halation) : 1
         recorded.sharpen = sharpen
+        recorded.outputGamut = outputGamut
         render = Render(settings: recorded, grain: grain)
         self.manual = manual
         self.heldManual = heldManual
@@ -566,7 +581,7 @@ public struct Recipe: Sendable, Equatable, Codable {
                             sharpen: Bool = false, previous: Recipe? = nil,
                             manual: ManualEdit? = nil, editRevision: UInt64? = nil, editLineage: String? = nil,
                             heldManual: ManualEdit? = nil, sourceSHA256: String? = nil,
-                            decoderVersion: String? = nil) throws -> Recipe {
+                            decoderVersion: String? = nil, outputGamut: OutputGamut = .clip) throws -> Recipe {
         var aim = aim ?? AutoPrint.aim(analysis)
         var own = own
         var matchedSHA256: String?
@@ -585,10 +600,18 @@ public struct Recipe: Sendable, Equatable, Codable {
             halation: OutputSettings.halationAmount(own.halation ?? halation), grainSeed: frame.grainSeed, sharpen: sharpen)
         var recipe = Recipe(frame: frame, byteCount: byteCount, stock: stock, stockDigest: stockDigest, roll: roll,
                       own: own, rollStock: rollStock, analysis: analysis, aim: aim, grain: grain, halation: halation,
-                      sharpen: sharpen, previous: previous,
-                      manual: manual, editRevision: editRevision, editLineage: editLineage, heldManual: heldManual, resolved: settings)
+                      sharpen: sharpen, previous: previous, manual: manual, editRevision: editRevision, editLineage: editLineage,
+                      heldManual: heldManual, resolved: settings, outputGamut: outputGamut)
         if let matchedSHA256 { recipe.raw.sha256 = matchedSHA256 }
         return recipe
+    }
+
+    /// The output gamut mapping (`OutputGamut`) of a frame whose recipe is `recipe`, for its pictures and the next recipe
+    /// made over it: the mapping the recipe records, or the clip where it records none, as a frame saved before the mapping
+    /// existed. A frame without a recipe is new to the app and takes the current mapping, which its first recipe records.
+    public static func outputGamut(of recipe: Recipe?) -> OutputGamut {
+        guard let recipe else { return .current }
+        return OutputGamut(version: recipe.render.outputGamut) ?? .clip
     }
 
     /// The recipe without what it knows of its raw's content, for a raw that is no longer the
@@ -758,7 +781,8 @@ public struct Recipe: Sendable, Equatable, Codable {
                 : "monochrome controls require recipe version 15"
             let version21Reason = hasNonNeutralBalance ? "Balance requires recipe version 21"
                 : "indoor balance requires recipe version 21"
-            throw ReadFailure.invalid(requiredVersion == 26 ? "a capture light requires recipe version 26"
+            throw ReadFailure.invalid(requiredVersion == 27 ? "an output gamut mapping requires recipe version 27"
+                                      : requiredVersion == 26 ? "a capture light requires recipe version 26"
                                       : requiredVersion == 25 ? "emulsion optics require recipe version 25"
                                       : requiredVersion == 24 ? "a schema 3 film look requires recipe version 24"
                                       : requiredVersion == 23 ? "Crop and Transform requires recipe version 23"
@@ -804,6 +828,9 @@ public struct Recipe: Sendable, Equatable, Codable {
             [render.processID, render.printMediumID, render.captureIlluminantID].allSatisfy { $0.map(Self.isChoiceID) ?? true }
                 && (render.optics.map { $0 == "on" } ?? true)
         }) else { throw ReadFailure.invalid("invalid film look choice") }
+        guard versionedRenders.allSatisfy({ render in render.outputGamut.map { OutputGamut(version: $0) != nil } ?? true }) else {
+            throw ReadFailure.invalid("an output gamut mapping this build does not know")
+        }
         // Only a receipt may hold a digest: what the frame renders now keeps its masks in full.
         let current = [manual?.adjustments.masks, heldManual?.adjustments.masks, render.manual?.adjustments.masks].compactMap { $0 }
         guard !current.contains(where: \.isDigestOnly) else { throw ReadFailure.invalid("an edit's masks are missing") }
@@ -881,7 +908,11 @@ public struct Recipe: Sendable, Equatable, Codable {
             && id.unicodeScalars.allSatisfy { $0.isASCII && (CharacterSet.alphanumerics.contains($0) || "-_.".unicodeScalars.contains($0)) }
     }
 
-    public var requiredVersion: Int { max(filmLookVersion, featureVersion) }
+    public var requiredVersion: Int { max(filmLookVersion, featureVersion, outputGamutVersion) }
+
+    /// A render that names its output gamut mapping, anywhere one is kept, requires v27: an older build would print the frame
+    /// clipped, and could save it back without its mapping.
+    private var outputGamutVersion: Int { versionedRenders.contains(where: { $0.outputGamut != nil }) ? 27 : 0 }
 
     /// The version every feature before schema 3 requires.
     private var featureVersion: Int {

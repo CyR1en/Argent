@@ -74,6 +74,8 @@ public struct AutomaticBaseline: Sendable, Equatable, Codable {
         var render = baseRender
         render.halationAmount = nil
         if origin == .original { render.autoPresence = nil }
+        // The output gamut mapping is the frame's, after the render (`Recipe.Render.outputGamut`): the pin keeps none of it.
+        render.outputGamut = nil
         self.baseRender = render
         self.origin = origin
     }

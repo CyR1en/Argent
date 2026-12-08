@@ -48,7 +48,7 @@ import Testing
     @Test func identityGeometryKeepsVersionTwoAndTheSameEncodedBytes() throws {
         let folder = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
-        #expect(Recipe.currentVersion == 26)
+        #expect(Recipe.currentVersion == 27)
         let unedited = try recipe(for: frame(in: folder))
         let uneditedBytes = try unedited.encoded()
         #expect(unedited.version == 2 && unedited.requiredVersion == 2)
