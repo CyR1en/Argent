@@ -93,6 +93,10 @@ public enum StockLibrary {
 /// Each root holds `<root>/<stock id>/<digest or a prefix of it, 12 hex digits or more>/` with the revision's
 /// `stock.json` and assets as released. A revision is offered for a digest only when the folder's stock, loaded, has
 /// that id and that digest: the folder name only finds it.
+///
+/// A revision folder in the app holds its manifest, any spec, and only the assets no bundled stock holds byte for byte
+/// (`scripts/build-app.sh`): each other asset its manifest declares is read from `sharedAssets` by its SHA-256 and verified
+/// against it (`Stock.load(from:origin:sharedAssets:)`). A folder that holds all its own files loads from them alone.
 public struct StockArchive: Sendable {
     /// The roots' conventional names beside a bundled stocks folder: `Stocks/Archive` and `Stocks/LegacyStocks`.
     public static let folderNames: Set<String> = ["Archive", "LegacyStocks"]
@@ -100,23 +104,37 @@ public struct StockArchive: Sendable {
     public static let minimumPrefix = 12
 
     public let roots: [URL]
+    /// The bundled stock folders an archived revision may take a declared asset from.
+    public let sharedAssets: [URL]
 
-    public init(roots: [URL]) {
+    public init(roots: [URL], sharedAssets: [URL] = []) {
         var seen = Set<String>()
         self.roots = roots.filter { seen.insert($0.standardizedFileURL.path).inserted }
+        var seenShared = Set<String>()
+        self.sharedAssets = sharedAssets.filter { seenShared.insert($0.standardizedFileURL.path).inserted }
     }
 
-    /// The archive kept beside a bundled stocks folder.
+    /// The archive kept beside a bundled stocks folder, sharing the files of the stock folders in it.
     public static func beside(_ stocksDirectory: URL) -> StockArchive {
-        StockArchive(roots: folderNames.sorted().map { stocksDirectory.appendingPathComponent($0, isDirectory: true) })
+        let folders = (try? FileManager.default.contentsOfDirectory(at: stocksDirectory, includingPropertiesForKeys: [.isDirectoryKey],
+                                                                    options: [.skipsHiddenFiles])) ?? []
+        let stockFolders = folders.filter { folder in
+            !folderNames.contains(folder.lastPathComponent) && (try? folder.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+        }
+        return StockArchive(roots: Self.roots(beside: stocksDirectory),
+                            sharedAssets: stockFolders.sorted { $0.lastPathComponent < $1.lastPathComponent })
     }
 
-    /// The archive beside the folder each bundled stock in `stocks` was loaded from.
+    /// The archive beside the folder each bundled stock in `stocks` was loaded from, sharing those stocks' files.
     public static func inferred(from stocks: [Stock]) -> StockArchive {
-        let parents = stocks.filter { $0.origin == .bundled }.compactMap { $0.sourceDirectory?.deletingLastPathComponent() }
+        let folders = stocks.filter { $0.origin == .bundled }.compactMap(\.sourceDirectory)
         var seen = Set<String>()
-        return StockArchive(roots: parents.filter { seen.insert($0.standardizedFileURL.path).inserted }
-            .flatMap { StockArchive.beside($0).roots })
+        let parents = folders.map { $0.deletingLastPathComponent() }.filter { seen.insert($0.standardizedFileURL.path).inserted }
+        return StockArchive(roots: parents.flatMap(Self.roots(beside:)), sharedAssets: folders)
+    }
+
+    private static func roots(beside stocksDirectory: URL) -> [URL] {
+        folderNames.sorted().map { stocksDirectory.appendingPathComponent($0, isDirectory: true) }
     }
 
     /// The archived revision of `id` whose `digest` is `digest`, or `nil` when no root holds it.
@@ -131,7 +149,8 @@ public struct StockArchive: Sendable {
                     && digest.lowercased().hasPrefix(name.lowercased())
             }.sorted { $0.count > $1.count }
             for name in candidates {
-                guard let stock = try? Stock.load(from: stockFolder.appendingPathComponent(name, isDirectory: true), origin: .bundled),
+                guard let stock = try? Stock.load(from: stockFolder.appendingPathComponent(name, isDirectory: true), origin: .bundled,
+                                                  sharedAssets: sharedAssets),
                       stock.id == id, stock.digest == digest else { continue }
                 return stock
             }

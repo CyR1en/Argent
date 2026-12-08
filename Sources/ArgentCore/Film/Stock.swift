@@ -584,7 +584,14 @@ public struct Stock: Sendable {
     /// The print medium variant `printMediumID` names, or `nil`.
     public func printVariant(_ printMediumID: String) -> PrintMediumVariant? { printVariants.first { $0.id == printMediumID } }
 
-    public static func load(from directory: URL, origin: Origin = .bundled) throws -> Stock {
+    /// The stock in `directory`.
+    ///
+    /// `sharedAssets` are stock folders an archived revision shares files with (`StockArchive`), the bundled stocks. A schema 3
+    /// LUT neither of whose files is in `directory` is read from the first of them whose manifest declares a file with the
+    /// SHA-256 this manifest's `assets` declares for the binary, the folder named by the stock's id first, and verified
+    /// against that digest as a file in `directory` is. A shared file whose bytes differ is passed over, never read in the
+    /// declared one's place, and with none left the load fails. A folder that holds its own files loads as it would without them.
+    public static func load(from directory: URL, origin: Origin = .bundled, sharedAssets: [URL] = []) throws -> Stock {
         let manifestURL = directory.appendingPathComponent(manifestName)
         let data: Data
         do {
@@ -594,7 +601,7 @@ public struct Stock: Sendable {
         }
         struct Header: Decodable { var schema: Int }
         if let header = try? JSONDecoder().decode(Header.self, from: data), header.schema == 3 {
-            return try loadSchema3(data, from: directory, manifestURL: manifestURL, origin: origin)
+            return try loadSchema3(data, from: directory, manifestURL: manifestURL, origin: origin, sharedAssets: sharedAssets)
         }
         let manifest: Manifest
         do {
@@ -822,7 +829,7 @@ public struct Stock: Sendable {
     }
 
     private static func loadLUT(cube: String, binary: String?, size: Int, encoding: LogEncoding,
-                                in directory: URL, assets: [String: String] = [:]) throws -> LUT3D {
+                                in directory: URL, assets: [String: String] = [:], shared: SharedAssets? = nil) throws -> LUT3D {
         // Both names are checked whichever one is read: a manifest that points outside its
         // folder is not a stock even when the other file would do.
         _ = try url(for: cube, in: directory)
@@ -834,6 +841,20 @@ public struct Stock: Sendable {
             do {
                 let data = try readRegularFileData(named: binary, in: directory)
                 try verify(data, file: binary, assets: assets)
+                lut = try LUT3D.parseBinary(data, encoding: encoding)
+            } catch let error as StockError {
+                throw error
+            } catch {
+                throw StockError.unreadableBinary(binary, reason: "\(error)")
+            }
+        } else if let shared, let binary, try !hasRegularFile(named: cube, in: directory) {
+            // Neither file is in the folder: the binary from a shared folder, by the digest `assets` declares for it.
+            guard let data = shared.data(named: binary, assets: assets) else {
+                throw StockError.assetMismatch(
+                    file: binary, reason: "is in neither the stock folder nor, by the SHA-256 assets declares for it, a shared stock folder")
+            }
+            file = binary
+            do {
                 lut = try LUT3D.parseBinary(data, encoding: encoding)
             } catch let error as StockError {
                 throw error
@@ -866,6 +887,45 @@ public struct Stock: Sendable {
         }
         guard sha256Hex(data) == expected else {
             throw StockError.assetMismatch(file: file, reason: "does not match its declared SHA-256")
+        }
+    }
+
+    /// The stock folders a load shares files with, each one's manifest read once, when first asked, for the files it declares
+    /// and their SHA-256.
+    private final class SharedAssets {
+        private let folders: [URL]
+        private var declared: [Int: [String: String]] = [:]
+
+        init(_ folders: [URL], preferring id: String) {
+            // The stock's own id first: a revision that changed only its manifest shares every file with it.
+            self.folders = folders.filter { $0.lastPathComponent == id } + folders.filter { $0.lastPathComponent != id }
+        }
+
+        /// The bytes `assets` declares for `name`, read from the first shared file declared with its SHA-256 that holds it,
+        /// that name before any other, and verified as `Stock.load` verifies a file of the stock's own; `nil` when none does.
+        func data(named name: String, assets: [String: String]) -> Data? {
+            guard let digest = assets[name] else { return nil }
+            for (index, folder) in folders.enumerated() {
+                let candidates = declaredFiles(index, in: folder).filter { $0.value == digest }.map(\.key)
+                    .sorted { ($0 == name) != ($1 == name) ? $0 == name : $0 < $1 }
+                for candidate in candidates {
+                    // A file that is not there, is a link or holds other bytes is passed over.
+                    guard let data = try? Stock.readRegularFileData(named: candidate, in: folder),
+                          (try? Stock.verify(data, file: name, assets: assets)) != nil else { continue }
+                    return data
+                }
+            }
+            return nil
+        }
+
+        private func declaredFiles(_ index: Int, in folder: URL) -> [String: String] {
+            if let known = declared[index] { return known }
+            struct Declared: Decodable { var assets: [String: String]? }
+            let files = ((try? Stock.readRegularFileData(named: Stock.manifestName, in: folder))
+                .flatMap { try? JSONDecoder().decode(Declared.self, from: $0) }?.assets ?? [:])
+                .filter { Stock.isPlainFileName($0.key) && $0.key != Stock.manifestName && $0.key != Stock.specFileName }
+            declared[index] = files
+            return files
         }
     }
 
@@ -1054,7 +1114,8 @@ extension Stock {
             && id.unicodeScalars.allSatisfy { $0.isASCII && (CharacterSet.alphanumerics.contains($0) || $0 == "-" || $0 == "_" || $0 == ".") }
     }
 
-    private static func loadSchema3(_ data: Data, from directory: URL, manifestURL: URL, origin: Origin) throws -> Stock {
+    private static func loadSchema3(_ data: Data, from directory: URL, manifestURL: URL, origin: Origin,
+                                    sharedAssets: [URL]) throws -> Stock {
         let manifest: ManifestV3
         do {
             manifest = try JSONDecoder().decode(ManifestV3.self, from: data)
@@ -1077,6 +1138,8 @@ extension Stock {
                 throw StockError.badValue("asset \(file) needs a lowercase hex SHA-256")
             }
         }
+        // Only a declared digest finds a file elsewhere.
+        let shared = sharedAssets.isEmpty || assets.isEmpty ? nil : SharedAssets(sharedAssets, preferring: manifest.id)
 
         // The negative's coordinate space and the encoding that addresses it.
         let space = manifest.negative.coordinateSpace ?? .sceneLog
@@ -1112,7 +1175,8 @@ extension Stock {
         func negativeLUT(_ file: String, _ binary: String?, size: Int) throws -> LUT3D {
             let key = "\(file)\0\(binary ?? "")\0\(size)"
             if let cached = negativeCache[key] { return cached }
-            let lut = try loadLUT(cube: file, binary: binary, size: size, encoding: encoding, in: directory, assets: assets)
+            let lut = try loadLUT(cube: file, binary: binary, size: size, encoding: encoding, in: directory, assets: assets,
+                                  shared: shared)
             if space == .layerLog {
                 // Addressed once through the v2 trailer, in raw stops: the trailer must hold the declared domain.
                 let low = SIMD3<Float>(repeating: -encoding.stopsBelowMidGray)
@@ -1128,7 +1192,8 @@ extension Stock {
         func printLUT(_ file: String, _ binary: String?, size: Int) throws -> LUT3D {
             let key = "\(file)\0\(binary ?? "")\0\(size)"
             if let cached = printCache[key] { return cached }
-            let lut = try loadLUT(cube: file, binary: binary, size: size, encoding: LogEncoding(), in: directory, assets: assets)
+            let lut = try loadLUT(cube: file, binary: binary, size: size, encoding: LogEncoding(), in: directory, assets: assets,
+                                  shared: shared)
             printCache[key] = lut
             return lut
         }
