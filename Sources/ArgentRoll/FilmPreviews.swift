@@ -649,11 +649,13 @@ public final class FilmPreviews: @unchecked Sendable {
         }
     }
 
-    /// Renders an uninstalled LUT import for its sheet's preview (`uninstalledStockPreview`).
-    public func importPreview(_ frame: Frame, stock: Stock, space: OutputSpace, pixels: Int) async throws -> CGImage? {
+    /// Renders an uninstalled LUT import for its sheet's preview (`uninstalledStockPreview`), with the frame's output gamut
+    /// mapping (`gamut`), as its other pictures have.
+    public func importPreview(_ frame: Frame, stock: Stock, space: OutputSpace, gamut: OutputGamut, pixels: Int) async throws -> CGImage? {
         let labBalance = RollControls(labBalance: .neutral).settings(for: stock).labBalance
-        let settings = DevelopSettings(labBalance: labBalance, grain: stock.grain == nil ? 0 : 1,
+        var settings = DevelopSettings(labBalance: labBalance, grain: stock.grain == nil ? 0 : 1,
                                        halation: stock.halation != nil, sharpen: true)
+        settings.outputGamut = gamut
         return try await uninstalledStockPreview(frame, stock: stock, settings: settings, space: space, pixels: pixels)
     }
 
@@ -985,7 +987,7 @@ public final class FilmPreviews: @unchecked Sendable {
             }
             guard let output = try? applyGeometry(entry.frame.image, geometry: geometry, applyCrop: cropped),
                   let image = try? withExtendedLifetime(output, {
-                      try displayImage(output.texture, space: space, maxPixelSize: pixels)
+                      try displayImage(output.texture, space: space, gamut: .clip, maxPixelSize: pixels)
                   }) else { return nil }
             guard !stopped(), renderedImages.isCurrent(ticket) else { return nil }
             let sourceMatches = entry.source.map { SourceStamp.of(frame.url) == $0 } ?? false
@@ -1547,7 +1549,8 @@ public final class FilmPreviews: @unchecked Sendable {
         let frame = LinearFrame(image: PooledTexture(unpooled: texture), decoderVersion: "print-limits", scale: 1)
         let rendered = try renderer.render(frame, settings: settings)
         let image = try withExtendedLifetime(rendered) {
-            try displayImage(rendered.image.texture, space: space, maxPixelSize: side, gpu: gpu, resize: resize, context: context())
+            try displayImage(rendered.image.texture, space: space, gamut: settings.outputGamut, maxPixelSize: side, gpu: gpu,
+                             resize: resize, context: context())
         }
         guard let context = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4, space: space.colorSpace,
                                       bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue),
@@ -1857,7 +1860,7 @@ public final class FilmPreviews: @unchecked Sendable {
         let rendered = try renderer.render(frame, settings: settings, reuseToneBase: true)
         let output = try applyGeometry(rendered.image, geometry: settings.geometry, applyCrop: applyCrop)
         let image = try withExtendedLifetime(output) {
-            try displayImage(output.texture, space: space, maxPixelSize: maxPixelSize)
+            try displayImage(output.texture, space: space, gamut: settings.outputGamut, maxPixelSize: maxPixelSize)
         }
         recordRenderTime(since: began, gpuSeconds: rendered.gpuSeconds)
         return image
@@ -1896,7 +1899,7 @@ public final class FilmPreviews: @unchecked Sendable {
         }
         let output = try applyGeometry(baseTexture, geometry: settings.geometry, applyCrop: cropped)
         let image = try withExtendedLifetime(output) {
-            try displayImage(output.texture, space: space, maxPixelSize: maxPixelSize)
+            try displayImage(output.texture, space: space, gamut: settings.outputGamut, maxPixelSize: maxPixelSize)
         }
         recordRenderTime(since: began, gpuSeconds: gpuSeconds)
         return image
@@ -1916,23 +1919,26 @@ public final class FilmPreviews: @unchecked Sendable {
     }
 
     /// Linear light in the working primaries as an 8-bit picture in `space`, its longer side at
-    /// most `maxPixelSize`, area-resized in linear light as a long-edge develop is. Light above
-    /// display white clips, and so do colours `space` cannot hold, as a develop into it clips them.
-    func displayImage(_ texture: MTLTexture, space: OutputSpace, maxPixelSize: Int) throws -> CGImage {
+    /// most `maxPixelSize`, area-resized in linear light as a long-edge develop is. Colours `space`
+    /// cannot hold, light above display white among them, come into it by `gamut` as a develop's do
+    /// (`OutputGamut`): a film's by its frame's mapping, the neutral scene's by the clip.
+    func displayImage(_ texture: MTLTexture, space: OutputSpace, gamut: OutputGamut, maxPixelSize: Int) throws -> CGImage {
         // While a develop runs, a context of its own, whose surfaces go with it.
-        try Self.displayImage(texture, space: space, maxPixelSize: maxPixelSize, gpu: gpu, resize: resize,
+        try Self.displayImage(texture, space: space, gamut: gamut, maxPixelSize: maxPixelSize, gpu: gpu, resize: resize,
                               context: decodeTurns.isDevelopRunning ? gpu.makeContext() : gpu.ciContext)
     }
 
-    static func displayImage(_ texture: MTLTexture, space: OutputSpace, maxPixelSize: Int,
+    static func displayImage(_ texture: MTLTexture, space: OutputSpace, gamut: OutputGamut, maxPixelSize: Int,
                              gpu: GPU, resize: AreaResize, context: @autoclosure () -> CIContext) throws -> CGImage {
         let scale = Double(maxPixelSize) / Double(max(texture.width, texture.height))
         let resized = scale < 1 ? try resize.resized(texture, scale: scale) : nil
-        guard let image = CIImage(mtlTexture: resized?.texture ?? texture, options: [.colorSpace: gpu.workingColorSpace])
+        // Mapped as `ImageEncoder.picture` maps a develop: the resized picture in place, the caller's into a copy.
+        let mapped = try gpu.mapOutputGamut(resized?.texture ?? texture, into: space, gamut: gamut, inPlace: resized != nil)
+        guard let image = CIImage(mtlTexture: mapped?.texture ?? resized?.texture ?? texture, options: [.colorSpace: gpu.workingColorSpace])
         else { throw EncodeError.imageCreation }
         let cgImage = context().createCGImage(image, from: image.extent, format: .RGBA8, colorSpace: space.colorSpace,
                                             deferred: false)
-        withExtendedLifetime(resized) {}
+        withExtendedLifetime((resized, mapped)) {}
         guard let cgImage else { throw EncodeError.imageCreation }
         return cgImage
     }

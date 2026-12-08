@@ -124,7 +124,7 @@ import Testing
         sheetOptions.lensCorrection = false
         let sheet = try stage.correct(decoder.decode(frame.url, options: sheetOptions), with: lens)
         let expectedSheet = try films.displayImage(renderer.render(sheet, settings: develop).image.texture,
-                                                    space: .displayP3, maxPixelSize: 336)
+                                                    space: .displayP3, gamut: develop.outputGamut, maxPixelSize: 336)
         let shownSheet = try #require(await films.film(frame, stock: 0, settings: develop, maxPixelSize: 336))
         #expect(try bytes(shownSheet) == bytes(expectedSheet))
         for pixels in [960, 1201, 2560] {
@@ -135,13 +135,13 @@ import Testing
             let scene = try stage.correct(decoder.decode(frame.url, options: options), with: lens)
             #expect(held.lens == lens && held.pins?.lensCorrection == false)
             #expect(ExposureAnalyzer.pixels(of: held.texture) == ExposureAnalyzer.pixels(of: scene.texture))
-            #expect(try bytes(neutral) == bytes(films.displayImage(scene.texture, space: .displayP3, maxPixelSize: pixels)))
+            #expect(try bytes(neutral) == bytes(films.displayImage(scene.texture, space: .displayP3, gamut: .clip, maxPixelSize: pixels)))
         }
         #expect(await films.refineFrame(frame, lens: intent, pixels: 2560))
         let refined = try #require(films.frameDecode(of: frame, lens: intent, pixels: 2560))
         let refinedNeutral = try #require(await films.frameNeutral(frame, lens: intent, pixels: 2560))
         #expect(refined.lens == lens)
-        #expect(try bytes(refinedNeutral) == bytes(films.displayImage(refined.texture, space: .displayP3, maxPixelSize: 2560)))
+        #expect(try bytes(refinedNeutral) == bytes(films.displayImage(refined.texture, space: .displayP3, gamut: .clip, maxPixelSize: 2560)))
         let mask = try #require(await films.maskInputPicture(frame, lens: intent))
         let expectedMask = try MaskInputPictureMaker(gpu: gpu).make(from: refined)
         #expect(mask.digest == expectedMask.digest && !mask.source.lensCorrection)

@@ -104,9 +104,12 @@ public final class ImageEncoder {
     /// `colorSpace` says what the texture's values mean: a stock ends in display-linear light
     /// in the working primaries, an M0 LUT in sRGB-encoded values. A smaller size is
     /// area-resized in linear light (`AreaResize`), `round(width * scale)` by `round(height *
-    /// scale)` with the longer side exactly `longEdge`.
+    /// scale)` with the longer side exactly `longEdge`. Light in the working space then comes into
+    /// `space` by `gamut` (`OutputGamut`), on the resized picture or, with `consumingTexture`, on
+    /// `texture` itself, which the caller lets go after; the clip leaves Core Image to clip it.
     public func picture(_ texture: MTLTexture, colorSpace: CGColorSpace, format: OutputFormat,
-                        space: OutputSpace = .sRGB, longEdge: Int? = nil) throws -> CGImage {
+                        space: OutputSpace = .sRGB, longEdge: Int? = nil, gamut: OutputGamut = .clip,
+                        consumingTexture: Bool = false) throws -> CGImage {
         var source = texture, sourceSpace = colorSpace
         var resized: PooledTexture?
         if let longEdge {
@@ -120,10 +123,15 @@ public final class ImageEncoder {
             }
             if let resized { source = resized.texture }
         }
+        var mapped: PooledTexture?
+        if sourceSpace.name == gpu.workingColorSpace.name {
+            mapped = try gpu.mapOutputGamut(source, into: space, gamut: gamut, inPlace: resized != nil || consumingTexture)
+            if let mapped { source = mapped.texture }
+        }
         guard let image = CIImage(mtlTexture: source, options: [.colorSpace: sourceSpace]) else {
             throw EncodeError.imageCreation
         }
-        return try withExtendedLifetime(resized) {
+        return try withExtendedLifetime((resized, mapped)) {
             format.bitsPerChannel == 8 ? try surfacePicture(image, space: space) : try memoryPicture(image, format: format, space: space)
         }
     }

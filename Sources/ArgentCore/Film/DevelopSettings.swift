@@ -44,6 +44,10 @@ public struct DevelopSettings: Sendable, Equatable, Hashable {
     public var captureIlluminantID: String? = nil
     /// Phase 3's datasheet emulsion optics and enlarger glare, where the stock has them.
     public var spatialOptics: Bool = false
+    /// How the print's colours that a picture's output space cannot hold come into it (`OutputGamut`), after the render graph.
+    /// The clip unless a frame is given another: the app gives a frame new to it the current mapping, and a frame its recipe's
+    /// (`Recipe.Render.outputGamut`), so a frame saved before the mapping existed keeps the clip.
+    public var outputGamut: OutputGamut = .clip
 
     public init(ratedAt: Float? = nil, labBalance: SIMD3<Float> = .zero, printExposure: Float = 0,
                 grain: Float = 0, grainSeed: UInt32 = 0, halation: Bool = false, halationAmount: Float = 1,

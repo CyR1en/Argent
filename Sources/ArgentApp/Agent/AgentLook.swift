@@ -61,6 +61,8 @@ enum AgentFrameLook {
                                                        referenceStops: edit?.baseline.aim.level ?? aim.level,
                                                        version: settings.manual.version)
         }
+        // The frame's own output gamut mapping, as the frame view and a develop take it.
+        settings.outputGamut = model.outputGamut(for: frame)
         return settings
     }
 

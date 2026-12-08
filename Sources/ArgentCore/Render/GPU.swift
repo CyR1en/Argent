@@ -75,6 +75,8 @@ public final class GPU {
     private let floatDyeLock = NSLock()
     private var floatDyeSet: FloatDyePipelines?
     private var floatDyeMaskSet: FloatDyeMaskPipelines?
+    private let outputGamutLock = NSLock()
+    private var outputGamut: OutputGamutStage?
 
     /// `maxIdlePoolBytes` caps what the texture pool keeps between uses; see `TexturePool`.
     public init(maxIdlePoolBytes: Int = 800_000_000) throws {
@@ -202,6 +204,17 @@ public final class GPU {
 
     /// Whether a 16-bit render has compiled the 32-bit dye-amount kernels on this GPU yet.
     var hasFloatDyePipelines: Bool { floatDyeLock.withLock { floatDyeSet != nil } }
+
+    /// The output gamut mapping's stage (`OutputGamut`), compiled in a library of its own the first time a picture maps, so
+    /// `shaderLibrary()`'s source does not change and a picture that clips compiles nothing of it. Callers may ask at once.
+    public func outputGamutStage() throws -> OutputGamutStage {
+        try outputGamutLock.withLock {
+            if let outputGamut { return outputGamut }
+            let made = try OutputGamutStage(device: device, queue: queue, pool: texturePool)
+            outputGamut = made
+            return made
+        }
+    }
 
     /// A 2D `rgba16Float` texture in shared memory (Apple silicon only, so shared is free).
     /// Frame-sized work should come from `texturePool` instead.

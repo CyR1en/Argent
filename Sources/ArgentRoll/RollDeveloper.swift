@@ -920,8 +920,10 @@ public final class RollDeveloper: @unchecked Sendable {
                                                         sourceHeight: rendered.height)
                     rendered = try geometryStage.apply(rendered, resolved: resolved)
                 }
+                // The render goes back to the pool once the picture is made, so the mapping takes its texture in place.
                 return try encoder.picture(rendered.texture, colorSpace: gpu.workingColorSpace, format: format,
-                                           space: output.space, longEdge: output.size.longEdge)
+                                           space: output.space, longEdge: output.size.longEdge, gamut: settings.outputGamut,
+                                           consumingTexture: true)
             }
         } catch {
             pictures.signal()

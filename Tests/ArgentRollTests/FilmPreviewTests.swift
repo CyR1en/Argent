@@ -474,7 +474,7 @@ private final class Counter: @unchecked Sendable {
             let film = try #require(await films.frameFilm(frame, stock: 0, settings: settings, pixels: pixels))
             #expect(film.width == made.width && film.height == made.height && films.decodeCount == decodes)
         }
-        let imported = try #require(try await films.importPreview(frame, stock: stock, space: .displayP3, pixels: 660))
+        let imported = try #require(try await films.importPreview(frame, stock: stock, space: .displayP3, gamut: .current, pixels: 660))
         #expect(imported.width == 660 && films.decodeCount == 3)
     }
 

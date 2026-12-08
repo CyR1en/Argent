@@ -23,6 +23,8 @@ public struct RenderedFrame {
 /// compression before Negative LUT log encoding, preserving extreme-color detail without a print-side mapping.
 /// A develop with halation names `HalationField.currentVersion` when the renderer builds its field. A 16-bit develop names how it
 /// holds its dye amounts (`DyeStorage.versionSuffix`, 32-bit floats from 2026-12-08), so an 8-bit develop keeps its version.
+/// The output gamut mapping after the graph (`OutputGamut`) is not named here: the render a receipt keeps records it
+/// (`Recipe.Render.outputGamut`), so a develop under another mapping is made again, and one under the clip keeps its version.
 public enum RenderGraph {
     public static let version = "2026-11-19-1"
 

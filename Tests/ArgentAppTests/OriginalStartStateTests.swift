@@ -43,9 +43,12 @@ import Testing
 
     /// What the frame prints at its Original through the model's stock and its controls.
     private func originalSettings(_ model: RollModel, _ frame: Frame) throws -> DevelopSettings {
-        try DevelopmentResolver.resolve(stock: try #require(model.currentStock), stockDigest: model.stockDigests[model.stockIndex],
+        var settings = try DevelopmentResolver.resolve(stock: try #require(model.currentStock), stockDigest: model.stockDigests[model.stockIndex],
             controls: model.controls(for: frame), aim: PrintAim(), manual: nil, grain: model.output.grain.amount,
             grainSeed: frame.grainSeed, sharpen: true)
+        // The frame's own output gamut mapping, which the Original keeps as every picture of the frame does.
+        settings.outputGamut = model.outputGamut(for: frame)
+        return settings
     }
 
     @Test func startingFromOriginalClearsTheValuesInOneUndoStepAndAutoReleasesIt() async throws {
@@ -144,7 +147,8 @@ import Testing
             let settings = model.settings(for: frame, stock: model.stockIndex)
             try await model.flushManualSaves()
             let saved = try #require(try await RecipeWriter.shared.load(for: frame, library: model.recipeLibrary))
-            #expect(saved.manual == edit && saved.version == 4)
+            // A frame new to the app records the output gamut mapping (v27); its Original alone requires v4.
+            #expect(saved.manual == edit && saved.version == 27 && saved.versionWithoutTheMapping == 4)
 
             await model.open(fixture.roll)
             if let restoration = model.manualRestoreTask { await restoration.value }
@@ -247,7 +251,7 @@ import Testing
             model.startDevelop(to: fixture.folder.appendingPathComponent("Export"))
             await model.developTask?.value
             let job = try #require(captured.first { $0.frame.url == frame.url })
-            #expect(job.recipe.manual?.baseline.origin == .original && job.recipe.version == 4)
+            #expect(job.recipe.manual?.baseline.origin == .original && job.recipe.version == 27 && job.recipe.versionWithoutTheMapping == 4)
             #expect(job.recipe.render == Recipe.Render(settings: try originalSettings(model, frame), grain: model.output.grain))
             #expect(job.recipe.render != automatic)
         }

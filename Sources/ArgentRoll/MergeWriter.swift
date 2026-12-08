@@ -194,6 +194,9 @@ public enum MergeWriter {
             priorRevision = 0
         }
         guard var recipe = source else { return nil }
+        // A new merged frame is new to the app and takes the current output gamut mapping, as the merge dialog shows it
+        // (`RollModel.mergeLook`); Edit Merge keeps the merged frame's own.
+        if plan.editing == nil { recipe.render.outputGamut = OutputGamut.currentVersion }
         recipe.raw = Recipe.Raw(fileName: plan.documentURL.lastPathComponent, byteCount: documentSize,
                                 captureDate: frame.info.captureDate, sha256: sha256)
         recipe.frame.sceneColorMatch = nil
@@ -250,6 +253,7 @@ public enum MergeWriter {
                     renderSettings.halation = recipe.render.halation == "on"
                     renderSettings.halationAmount = recipe.render.halationAmount ?? 1
                     renderSettings.sharpen = recipe.render.sharpen == "on"
+                    renderSettings.outputGamut = OutputGamut(version: recipe.render.outputGamut) ?? .clip
                     recipe.render = Recipe.Render(settings: renderSettings, grain: renderGrain)
                 }
                 recipe.manual = manual
