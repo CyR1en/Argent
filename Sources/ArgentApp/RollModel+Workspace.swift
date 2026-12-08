@@ -31,9 +31,9 @@ enum WorkspacePage: Equatable, Sendable {
     case importReview
 }
 
-/// The rail's navigation (AppRail): which page the workspace shows, and the two views and two
-/// tools of a roll, and its Develop page. The views and tools are the model's own state (`isFrameOpen`,
-/// `isStockPanelShown`, `isAdjustmentsShown`), so the menus, the keys and the rail stay one.
+/// The rail's navigation (`AppRail`) and workspace actions: which room the workspace shows (`rolls`, `roll`, `develop`,
+/// `settings`) and the roll's views and tools (`isFrameOpen`, `isStockPanelShown`, `isAdjustmentsShown`), so the menus,
+/// keys, title strip, dock and rail stay one.
 extension RollModel {
     /// The page the workspace shows: an import's review over every page but Settings, its copy on the Rolls page, and
     /// without a roll, Rolls in place of the roll and of its Develop page.
@@ -107,6 +107,7 @@ extension RollModel {
             removeModel.close()
         }
         if page == .settings {
+            if requestedPage != .settings { settingsReturnPage = requestedPage }
             maskModels.markStatusSeen()
             removeModel.markStatusSeen()
         }
@@ -149,14 +150,41 @@ extension RollModel {
         }
     }
 
-    /// Rail > Roll: the contact sheet.
+    /// Rail > Roll: returns to the active roll preserving whether a frame was open; when already in the roll
+    /// with a frame open, pops back to the contact sheet.
+    func selectRailRoll() {
+        guard roll != nil, workspacePage != .importReview else { return }
+        if workspacePage == .roll {
+            if isFrameOpen { closeFrame() }
+            return
+        }
+        let restoreFrame = developPageReturnsToFrame
+        setPage(.roll)
+        if restoreFrame, !isFrameOpen { openFrame() }
+    }
+
+    /// Rail > Settings: opens Settings, or returns to the room it was opened over.
+    func toggleSettingsPage() {
+        if requestedPage == .settings { closeSettingsPage() } else { showWorkspacePage(.settings) }
+    }
+
+    /// Settings close button / Escape / rail toggle: returns to the page Settings was opened over.
+    func closeSettingsPage() {
+        guard requestedPage == .settings else { return }
+        let target: WorkspacePage = settingsReturnPage == .settings ? .roll : settingsReturnPage
+        setPage(target)
+    }
+
+    /// The contact sheet of the active roll (dock Contact Sheet segment, library open, explicit reset to sheet).
     func showRoll() {
+        developPageReturnsToFrame = false
         setPage(.roll)
         if isFrameOpen { closeFrame() }
     }
 
-    /// Rail > Frame: the selected frame, or the first shown.
+    /// The selected frame at the size of the window, or the first shown.
     func showFrame() {
+        developPageReturnsToFrame = false
         setPage(.roll)
         if !isFrameOpen { openFrame() }
     }
@@ -167,12 +195,17 @@ extension RollModel {
     }
 
     /// The roll's Develop page. Its grid is the roll's frames as the sheet has them, so an open frame is
-    /// closed under it, and comes back when the page is closed (`closeDevelopPage`).
+    /// closed under it, and comes back when returning to the roll (`selectRailRoll`, `closeDevelopPage`).
     func showDevelopPage() {
         guard requestedPage != .develop else { return }
-        // From Settings over the page, the way back is the one the page was first opened with.
-        if requestedPage == .roll { developPageReturnsToFrame = isFrameOpen }
-        if isFrameOpen { closeFrame() }
+        // Save the return flag whenever Develop closes an open frame (including when entered from Rolls or
+        // Settings), while preserving an existing flag when returning to Develop with the frame already closed.
+        if isFrameOpen {
+            developPageReturnsToFrame = true
+            closeFrame()
+        } else if requestedPage == .roll {
+            developPageReturnsToFrame = false
+        }
         setPage(.develop)
     }
 
@@ -180,9 +213,9 @@ extension RollModel {
     /// view if the page was opened from it, on the frame selected now.
     func closeDevelopPage() {
         guard requestedPage == .develop else { return }
+        let restoreFrame = developPageReturnsToFrame
         setPage(.roll)
-        if developPageReturnsToFrame { openFrame() }
-        developPageReturnsToFrame = false
+        if restoreFrame { openFrame() }
     }
 
     /// Rail > Stock: the stock panel over the bottom of the workspace, on the roll.
@@ -195,10 +228,11 @@ extension RollModel {
         }
     }
 
-    /// Rail > Adjust: the frame's inspector beside the workspace; from the sheet it opens the
+    /// Title strip / View > Adjust: the frame's inspector beside the workspace; from the sheet it opens the
     /// selected frame with it.
     func toggleAdjust() {
         let wasElsewhere = requestedPage != .roll
+        developPageReturnsToFrame = false
         setPage(.roll)
         if !isFrameOpen {
             openFrame()

@@ -375,7 +375,7 @@ enum Automation {
         case "backdrop": backdrop(argument)
         case "settings":
             if argument == "close" {
-                model.showWorkspacePage(.roll)
+                model.closeSettingsPage()
             } else if argument == "import" || argument.hasPrefix("import ") {
                 importSettings(String(argument.dropFirst("import".count)).trimmingCharacters(in: .whitespaces), model: model)
                 return

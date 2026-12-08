@@ -318,10 +318,15 @@ final class RollModel {
     /// The page the rail asked the workspace for (RollModel+Workspace): the roll, its Develop page, the
     /// Rolls page or Settings. A roll opening shows the roll.
     var requestedPage = WorkspacePage.roll {
-        didSet { if requestedPage != oldValue, workspacePage != .roll { endInspectorInteraction() } }
+        didSet {
+            if requestedPage == .roll { developPageReturnsToFrame = false }
+            if requestedPage != oldValue, workspacePage != .roll { endInspectorInteraction() }
+        }
     }
-    /// The Develop page was opened from the frame view, which closing the page goes back to.
+    /// The Develop page was opened from the frame view, which returning to the roll restores.
     @ObservationIgnored var developPageReturnsToFrame = false
+    /// The page Settings was opened over, which closing Settings returns to.
+    @ObservationIgnored var settingsReturnPage: WorkspacePage = .roll
     /// The stock panel over the bottom of the workspace, in place of its dock (Stock in the rail).
     var isStockPanelShown = false
     /// The frame view's split comparison: the neutral raw left of a divider the pointer moves,
@@ -1929,6 +1934,7 @@ final class RollModel {
         frameSurround.reset()
         isComparing = false
         isSplitComparing = false
+        developPageReturnsToFrame = false
         requestedPage = .roll
         isImportSourceShown = false
         if onboarding.isPresented { onboarding.complete() }
@@ -2195,7 +2201,10 @@ final class RollModel {
         if selected.count > 1 { collapseSelection() }
         isFrameOpen = true
         // From the Develop page's grid the frame opens on the roll, where the frame view is.
-        if requestedPage == .develop { requestedPage = .roll }
+        if requestedPage == .develop {
+            developPageReturnsToFrame = false
+            requestedPage = .roll
+        }
     }
 
     /// The roll's sheet was scrolled, by hand or by the keys, and not put on its frame (`SheetGridController`).

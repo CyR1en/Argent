@@ -136,6 +136,11 @@ extension RollModel {
         maskModelsFraction ?? removeModel.railFraction
     }
 
+    /// The rail's Settings hover pill status away from its page, matching whichever pack is running.
+    var modelPacksRailStatus: String? {
+        maskModels.railStatus ?? removeModel.railStatus
+    }
+
     /// The rail's Settings item away from its page: a pack's background download failed and has not been seen yet.
     var modelPacksWantAttention: Bool {
         maskModelsWantsAttention || (removeModel.hasUnseenFailure && !removeModel.isShown)
