@@ -9,7 +9,8 @@ cd "$(dirname "$0")/.."
 
 ARCHIVE_ROOT="${ARGENT_STOCK_ARCHIVE_DIR:-build/stock-archives}/Archive"
 STAMP_FILE="$ARCHIVE_ROOT/.stamp"
-PYTHON="${ARGENT_PYTHON:-.venv/bin/python}"
+# Absolute, as the bake runs it inside the released commit's tree.
+PYTHON="${${ARGENT_PYTHON:-.venv/bin/python}:a}"
 
 # Schema 2, the last bake before Schema 3.
 LEGACY_COMMIT="39cb1fc71cb22f55bdb1da3ecfa543ec7e0e8ba4"
@@ -85,7 +86,7 @@ provision() {
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/argent-stock-archive.XXXXXX")
   SCRATCH+=("$tmp")
   git archive "$commit" bake | tar -x -C "$tmp"
-  (cd "$tmp/bake" && "${PYTHON:a}" -m argent_bake bake --all --size 65 --out "$tmp/out")
+  (cd "$tmp/bake" && "$PYTHON" -m argent_bake bake --all --size 65 --out "$tmp/out")
 
   mkdir -p "$ARCHIVE_ROOT"
   for id digest in "${(@Pkv)table}"; do
