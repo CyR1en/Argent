@@ -1,6 +1,7 @@
 import ArgentCore
 import CryptoKit
 import Foundation
+import simd
 
 /// How a roll is developed to files: the format, its quality, the colour space, grain and halation.
 public struct OutputSettings: Sendable, Equatable, Hashable, Codable {
@@ -964,6 +965,13 @@ extension Stock {
         hash.update(data: print.binaryData())
         let numbers = [boxSpeed, densityRange, exposurePerUnit.x, exposurePerUnit.y, exposurePerUnit.z]
         numbers.withUnsafeBufferPointer { hash.update(bufferPointer: UnsafeRawBufferPointer($0)) }
+        // No schema 1 or 2 manifest carries it (`Stock.write` refuses to drop it), so only a stock made in code can reach here
+        // with one.
+        if let exposureJacobian {
+            hash.update(data: Data("exposure-jacobian".utf8))
+            let values = Self.rows(exposureJacobian)
+            values.withUnsafeBufferPointer { hash.update(bufferPointer: UnsafeRawBufferPointer($0)) }
+        }
         if hasSpec {
             let encoding = negative.encoding
             let values = [encoding.stopsBelowMidGray, encoding.stopsAboveMidGray, encoding.midGray]
@@ -995,6 +1003,14 @@ extension Stock {
             values.withUnsafeBufferPointer { hash.update(bufferPointer: UnsafeRawBufferPointer($0)) }
         }
         return hash.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// A matrix's rows, first to last, as the manifest writes them.
+    private static func rows(_ matrix: simd_float3x3) -> [Float] {
+        (0..<3).flatMap { row -> [Float] in
+            let r = matrix.transpose[row]
+            return [r.x, r.y, r.z]
+        }
     }
 
     /// The canonical resolved-look digest: SHA-256 of every render-affecting field of the stock resolved to `processID`
@@ -1034,6 +1050,9 @@ extension Stock {
         look.field("boxSpeed", floats: [boxSpeed])
         look.field("densityRange", floats: [densityRange])
         look.field("exposurePerUnit", floats: [exposurePerUnit.x, exposurePerUnit.y, exposurePerUnit.z])
+        // Only where the stock has one, so every look without it keeps the digest it always had, and the revisions archived
+        // before it still answer to theirs.
+        if let exposureJacobian { look.field("exposureJacobian", floats: Self.rows(exposureJacobian)) }
         let encoding = negative.encoding
         look.field("negativeEncoding", floats: [encoding.stopsBelowMidGray, encoding.stopsAboveMidGray, encoding.midGray])
         look.lut("negative", negative)

@@ -254,6 +254,8 @@ public struct ProcessVariant: Sendable {
     public let negative: LUT3D
     public let print: LUT3D?
     public let exposurePerUnit: SIMD3<Float>?
+    /// The process's own `Stock.exposureJacobian`, beside its `exposurePerUnit`, in the Print LUT units of its `densityRange`.
+    public let exposureJacobian: simd_float3x3?
     public let grain: GrainTable?
     public let negativeFile: String
     public let negativeBinary: String?
@@ -261,8 +263,8 @@ public struct ProcessVariant: Sendable {
     public let printBinary: String?
 
     public init(id: String, displayName: String, provenance: String, densityRange: Float, negative: LUT3D,
-                print: LUT3D? = nil, exposurePerUnit: SIMD3<Float>? = nil, grain: GrainTable? = nil,
-                negativeFile: String? = nil, negativeBinary: String? = nil, printFile: String? = nil,
+                print: LUT3D? = nil, exposurePerUnit: SIMD3<Float>? = nil, exposureJacobian: simd_float3x3? = nil,
+                grain: GrainTable? = nil, negativeFile: String? = nil, negativeBinary: String? = nil, printFile: String? = nil,
                 printBinary: String? = nil) {
         self.id = id
         self.displayName = displayName
@@ -271,6 +273,7 @@ public struct ProcessVariant: Sendable {
         self.negative = negative
         self.print = print
         self.exposurePerUnit = exposurePerUnit
+        self.exposureJacobian = exposureJacobian
         self.grain = grain
         // Names a manifest gave are kept as they are; `Stock.write` names the binaries of a variant made in code.
         self.negativeFile = negativeFile ?? "process-\(id)-negative.cube"
@@ -289,6 +292,8 @@ public struct PrintMediumVariant: Sendable {
     public let modelledPrint: String?
     public let print: LUT3D
     public let exposurePerUnit: SIMD3<Float>
+    /// The medium's own `Stock.exposureJacobian`, in the Print LUT units of the stock's `densityRange`.
+    public let exposureJacobian: simd_float3x3?
     /// The split optical route's enlarger glare `epsilon`, when the medium is printed optically.
     public let enlargerGlare: Float?
     /// Optional split optical print tables (negative dye → log10 paper exposure, log10 paper exposure → linear Rec. 2020).
@@ -297,14 +302,15 @@ public struct PrintMediumVariant: Sendable {
     public let binary: String?
 
     public init(id: String, displayName: String, medium: PrintMedium, modelledPrint: String? = nil, print: LUT3D,
-                exposurePerUnit: SIMD3<Float>, enlargerGlare: Float? = nil, splitPrint: SplitOpticalPrint? = nil,
-                file: String? = nil, binary: String? = nil) {
+                exposurePerUnit: SIMD3<Float>, exposureJacobian: simd_float3x3? = nil, enlargerGlare: Float? = nil,
+                splitPrint: SplitOpticalPrint? = nil, file: String? = nil, binary: String? = nil) {
         self.id = id
         self.displayName = displayName
         self.medium = medium
         self.modelledPrint = modelledPrint
         self.print = print
         self.exposurePerUnit = exposurePerUnit
+        self.exposureJacobian = exposureJacobian
         self.enlargerGlare = enlargerGlare
         self.splitPrint = splitPrint
         self.file = file ?? "print-\(id).cube"
@@ -322,9 +328,9 @@ public struct PrintMediumVariant: Sendable {
 ///
 /// Schema 3 adds, all optional apart from `emulationRevision`: `negative.coordinateSpace` (`sceneLog` or
 /// `layerLog`), `negative.exposureEncoding` and `negative.exposureTransform` for a layer-log negative,
-/// `print.medium`, the extended `halation` fields, `optics`, `structuralGrain`, `captureResponse`,
-/// `processVariants`, `printVariants`, and `assets`, a map from each asset's plain file name to the
-/// lowercase hex SHA-256 of its bytes. Schema 1 and 2 folders load exactly as before.
+/// `print.medium`, `print.exposureJacobian` (and each variant's), the extended `halation` fields, `optics`,
+/// `structuralGrain`, `captureResponse`, `processVariants`, `printVariants`, and `assets`, a map from each asset's plain
+/// file name to the lowercase hex SHA-256 of its bytes. Schema 1 and 2 folders load exactly as before.
 public struct Stock: Sendable {
     public static let manifestName = "stock.json"
     /// Optional parametric builder specification stored beside `stock.json` for re-editable user stocks.
@@ -386,6 +392,13 @@ public struct Stock: Sendable {
     /// balance and print exposure divide by it to become a Print LUT offset. A schema 1
     /// manifest carries none and gets ones, which was the behaviour before contract 2.
     public private(set) var exposurePerUnit: SIMD3<Float>
+    /// d(log10 paper exposure) / d(Print LUT input) at the same mid-gray, every layer against every dye: rows the red,
+    /// green and blue paper layers, columns the cyan, magenta and yellow dyes, in the Print LUT's normalized units, in
+    /// simd's column-major storage (the manifest writes it row-major). Its diagonal is `-exposurePerUnit * densityRange`;
+    /// the rest is what that leaves out, since cyan and yellow dye also absorb in the green layer's band and magenta in the
+    /// blue's. With it a stop of print exposure is a stop on every layer (`PrintExposureMap`); `nil` for every stock baked
+    /// before it, schema 1 and 2, Neutral and custom stocks, which keep the diagonal alone, as before.
+    public private(set) var exposureJacobian: simd_float3x3?
     /// Log-encoded scene-linear RGB (schema 3 `layerLog`: raw layer-exposure stops) to normalized dye amounts.
     public private(set) var negative: LUT3D
     /// Normalized dye amounts to display-linear RGB in the working primaries.
@@ -469,7 +482,8 @@ public struct Stock: Sendable {
     }
 
     public init(id: String, displayName: String, modelledFilm: String? = nil, status: String, boxSpeed: Float,
-                densityRange: Float, exposurePerUnit: SIMD3<Float> = SIMD3<Float>(repeating: 1), negative: LUT3D,
+                densityRange: Float, exposurePerUnit: SIMD3<Float> = SIMD3<Float>(repeating: 1),
+                exposureJacobian: simd_float3x3? = nil, negative: LUT3D,
                 print: LUT3D, grain: GrainTable? = nil, halation: Halation? = nil, modelledPrint: String? = nil,
                 monochrome: MonochromeFilm? = nil, origin: Origin = .bundled, canisterColor: CanisterColor? = nil,
                 characterLine: String? = nil, hasSpec: Bool = false, monochromeGrain: Bool = false,
@@ -500,6 +514,7 @@ public struct Stock: Sendable {
         self.boxSpeed = boxSpeed
         self.densityRange = densityRange
         self.exposurePerUnit = exposurePerUnit
+        self.exposureJacobian = exposureJacobian
         self.negative = negative
         self.print = print
         self.manifestSchema = manifestSchema
@@ -532,6 +547,8 @@ public struct Stock: Sendable {
             throw StockError.badValue("stock \(id) is already resolved to another process or print medium")
         }
         var view = self
+        // The density range the Jacobian in use was measured in: the stock's, or a process's that brings its own.
+        var jacobianRange = densityRange
         if let processID {
             guard let process = processVariants.first(where: { $0.id == processID }) else {
                 throw StockError.unknownVariant(kind: "process", id: processID)
@@ -540,7 +557,12 @@ public struct Stock: Sendable {
             view.densityRange = process.densityRange
             if let grain = process.grain { view.grain = grain }
             if let print = process.print { view.print = print }
-            if let exposure = process.exposurePerUnit { view.exposurePerUnit = exposure }
+            // The Jacobian goes with the exposurePerUnit it extends, so the two always describe one print.
+            if let exposure = process.exposurePerUnit {
+                view.exposurePerUnit = exposure
+                view.exposureJacobian = process.exposureJacobian
+                jacobianRange = process.densityRange
+            }
             view.resolvedProcessID = processID
         }
         if let printMediumID {
@@ -549,11 +571,23 @@ public struct Stock: Sendable {
             }
             view.print = medium.print
             view.exposurePerUnit = medium.exposurePerUnit
+            view.exposureJacobian = medium.exposureJacobian
+            jacobianRange = densityRange
             view.printMedium = medium.medium
             view.modelledPrint = medium.medium == .projection ? medium.modelledPrint ?? medium.displayName : nil
             view.resolvedPrintMediumID = printMediumID
         }
+        // The bake gives a stock's processes and prints one density range. Where a manifest gives a process another, the
+        // Jacobian in use is rescaled to the view's units, as the diagonal is by `densityRange` itself.
+        if let jacobian = view.exposureJacobian, jacobianRange != view.densityRange {
+            view.exposureJacobian = jacobian * (view.densityRange / jacobianRange)
+        }
         return view
+    }
+
+    /// How the stock turns stops of print exposure and lab balance into Print LUT offsets, and offsets back into stops.
+    public var printExposureMap: PrintExposureMap {
+        PrintExposureMap(densityRange: densityRange, exposurePerUnit: exposurePerUnit, jacobian: exposureJacobian)
     }
 
     /// The process variant `processID` names, or `nil`.
@@ -629,6 +663,8 @@ public struct Stock: Sendable {
     /// stock, and schema 3 with every variant's `.lut3d` and an `assets` map of their SHA-256 for a schema 3 one.
     public func write(to directory: URL) throws {
         if manifestSchema >= 3 { return try writeSchema3(to: directory) }
+        // Schema 2 has no place for it, and a stock that lost it would render its lab balance another way.
+        guard exposureJacobian == nil else { throw StockError.badValue("a schema 2 stock cannot carry print.exposureJacobian") }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let negativeBinary = "negative.lut3d"
         let printBinary = "print.lut3d"
@@ -932,6 +968,7 @@ extension Stock {
             var binary: String?
             var size: Int
             var exposurePerUnit: [Float]
+            var exposureJacobian: [[Float]]?
             var medium: PrintMedium?
         }
         struct HalationEntry: Codable {
@@ -956,6 +993,7 @@ extension Stock {
             var negative: LUTFile
             var print: LUTFile?
             var exposurePerUnit: [Float]?
+            var exposureJacobian: [[Float]]?
             var grain: Manifest.Grain?
         }
         struct PrintVariant: Codable {
@@ -967,6 +1005,7 @@ extension Stock {
             var binary: String?
             var size: Int
             var exposurePerUnit: [Float]
+            var exposureJacobian: [[Float]]?
             var enlargerGlare: Float?
         }
         struct Illuminant: Codable {
@@ -1024,6 +1063,36 @@ extension Stock {
             }
         }
         return matrix
+    }
+
+    /// How far a Jacobian's diagonal may be from `-exposurePerUnit * densityRange`, relatively: the bake rounds both to six
+    /// decimals, a few parts in ten million.
+    private static let jacobianDiagonalTolerance: Float = 1e-4
+    /// The largest condition number, in the infinity norm, a manifest's `exposureJacobian` may have, so a stop never asks
+    /// for a wild offset. The 2026-12 bake's are 1.6 to 2.0 on every stock, print medium and process; a print timed where a
+    /// layer has no slope left would be singular.
+    static let maximumJacobianCondition: Float = 10
+
+    /// The manifest's `exposureJacobian` (`Stock.exposureJacobian`), or `nil` where it has none: three rows of three finite
+    /// values, rows the paper layers, whose diagonal repeats the `exposurePerUnit` beside it in the Print LUT units of
+    /// `densityRange`, and that is invertible within `maximumJacobianCondition`.
+    private static func validatedJacobian(_ rows: [[Float]]?, exposurePerUnit: SIMD3<Float>, densityRange: Float,
+                                          _ name: String) throws -> simd_float3x3? {
+        guard let rows else { return nil }
+        let jacobian = try matrix(rows, name, unitRows: false)
+        let diagonal = SIMD3(jacobian[0][0], jacobian[1][1], jacobian[2][2])
+        let expected = -exposurePerUnit * densityRange
+        guard simd_reduce_max(simd_abs(diagonal - expected) / simd_abs(expected)) <= jacobianDiagonalTolerance else {
+            throw StockError.badValue("\(name) must have -exposurePerUnit * densityRange on its diagonal")
+        }
+        func norm(_ m: simd_float3x3) -> Float {
+            (0..<3).map { row in abs(m[0][row]) + abs(m[1][row]) + abs(m[2][row]) }.max() ?? .infinity
+        }
+        let condition = norm(jacobian) * norm(jacobian.inverse)
+        guard condition.isFinite, condition <= maximumJacobianCondition else {
+            throw StockError.badValue("\(name) must be well conditioned, not \(condition)")
+        }
+        return jacobian
     }
 
     private static func isVariantID(_ id: String) -> Bool {
@@ -1111,6 +1180,8 @@ extension Stock {
         }
 
         let exposurePerUnit = try positiveTriple(manifest.print.exposurePerUnit, "print.exposurePerUnit")
+        let exposureJacobian = try validatedJacobian(manifest.print.exposureJacobian, exposurePerUnit: exposurePerUnit,
+                                                     densityRange: manifest.densityRange, "print.exposureJacobian")
         let grain = try manifest.grain.map { try grainTable($0, ordered: true) }
 
         let halation: Halation?
@@ -1178,11 +1249,19 @@ extension Stock {
             guard entry.densityRange.isFinite, entry.densityRange > 0 else {
                 throw StockError.badValue("process variant '\(entry.id)' densityRange must be positive")
             }
+            let exposure = try entry.exposurePerUnit.map { try positiveTriple($0, "process \(entry.id) exposurePerUnit") }
+            guard entry.exposureJacobian == nil || exposure != nil else {
+                throw StockError.badValue("process variant '\(entry.id)' exposureJacobian needs its exposurePerUnit")
+            }
             return ProcessVariant(
                 id: entry.id, displayName: entry.displayName, provenance: entry.provenance, densityRange: entry.densityRange,
                 negative: try negativeLUT(entry.negative.file, entry.negative.binary, size: entry.negative.size),
                 print: try entry.print.map { try printLUT($0.file, $0.binary, size: $0.size) },
-                exposurePerUnit: try entry.exposurePerUnit.map { try positiveTriple($0, "process \(entry.id) exposurePerUnit") },
+                exposurePerUnit: exposure,
+                exposureJacobian: try exposure.flatMap {
+                    try validatedJacobian(entry.exposureJacobian, exposurePerUnit: $0, densityRange: entry.densityRange,
+                                          "process \(entry.id) exposureJacobian")
+                },
                 grain: try entry.grain.map { try grainTable($0, ordered: true) },
                 negativeFile: entry.negative.file, negativeBinary: entry.negative.binary,
                 printFile: entry.print?.file, printBinary: entry.print?.binary)
@@ -1200,11 +1279,15 @@ extension Stock {
                     throw StockError.badValue("print variant '\(entry.id)' enlargerGlare must be in [0, 1)")
                 }
             }
+            let exposure = try positiveTriple(entry.exposurePerUnit, "print variant \(entry.id) exposurePerUnit")
             return PrintMediumVariant(
                 id: entry.id, displayName: entry.displayName, medium: entry.medium,
                 modelledPrint: entry.modelledPrint.flatMap { $0.isEmpty ? nil : $0 },
                 print: try printLUT(entry.file, entry.binary, size: entry.size),
-                exposurePerUnit: try positiveTriple(entry.exposurePerUnit, "print variant \(entry.id) exposurePerUnit"),
+                exposurePerUnit: exposure,
+                exposureJacobian: try validatedJacobian(entry.exposureJacobian, exposurePerUnit: exposure,
+                                                        densityRange: manifest.densityRange,
+                                                        "print variant \(entry.id) exposureJacobian"),
                 enlargerGlare: entry.enlargerGlare, file: entry.file, binary: entry.binary)
         }
 
@@ -1225,6 +1308,7 @@ extension Stock {
             id: manifest.id, displayName: manifest.displayName,
             modelledFilm: manifest.modelledFilm.flatMap { $0.isEmpty ? nil : $0 }, status: manifest.status,
             boxSpeed: manifest.boxSpeed, densityRange: manifest.densityRange, exposurePerUnit: exposurePerUnit,
+            exposureJacobian: exposureJacobian,
             negative: try negativeLUT(manifest.negative.file, manifest.negative.binary, size: manifest.negative.size),
             print: try printLUT(manifest.print.file, manifest.print.binary, size: manifest.print.size),
             grain: grain, halation: halation, modelledPrint: modelledPrint, monochrome: manifest.monochrome, origin: origin,
@@ -1272,6 +1356,7 @@ extension Stock {
                 densityRange: process.densityRange,
                 negative: .init(file: process.negativeFile, binary: negativeBinary, size: process.negative.size),
                 print: printFile, exposurePerUnit: process.exposurePerUnit?.array,
+                exposureJacobian: process.exposureJacobian?.rowMajor,
                 grain: process.grain.map { .init(amounts: $0.amounts, sigma48: $0.sigma48) }))
         }
         var prints: [ManifestV3.PrintVariant] = []
@@ -1281,7 +1366,7 @@ extension Stock {
             prints.append(.init(id: medium.id, displayName: medium.displayName, medium: medium.medium,
                                 modelledPrint: medium.modelledPrint, file: medium.file, binary: binary,
                                 size: medium.print.size, exposurePerUnit: medium.exposurePerUnit.array,
-                                enlargerGlare: medium.enlargerGlare))
+                                exposureJacobian: medium.exposureJacobian?.rowMajor, enlargerGlare: medium.enlargerGlare))
         }
         let encoding = ManifestV3.Encoding(negative.encoding)
         let manifest = ManifestV3(
@@ -1297,7 +1382,8 @@ extension Stock {
                                       nativeReferenceGray: $0.nativeReferenceGray.array)
                             }),
             print: .init(file: "print.cube", binary: "print.lut3d", size: print.size,
-                         exposurePerUnit: exposurePerUnit.array, medium: printMedium),
+                         exposurePerUnit: exposurePerUnit.array, exposureJacobian: exposureJacobian?.rowMajor,
+                         medium: printMedium),
             grain: grain.map { .init(amounts: $0.amounts, sigma48: $0.sigma48) },
             halation: halation.map {
                 .init(strength: $0.strength, greenShare: $0.greenShare, radiusMicrometres: $0.radiusMicrometres,
