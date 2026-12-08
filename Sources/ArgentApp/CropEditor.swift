@@ -22,7 +22,21 @@ enum CropGridMode: Int, CaseIterable, Sendable {
     var next: CropGridMode { Self.allCases[(rawValue + 1) % Self.allCases.count] }
 }
 
-enum CropTool: Equatable, Sendable { case crop, level, guided, quad }
+enum CropTool: Equatable, Sendable {
+    case crop, level, guided, quad
+
+    /// The face of Crop's page that has the tool's button (`CropFace`); none for the crop itself, which is under both.
+    var face: CropFace? {
+        switch self {
+        case .crop: nil
+        case .level: .crop
+        case .guided, .quad: .perspective
+        }
+    }
+}
+
+/// The two faces of Crop's page, behind one switch: the crop, with its turns and its straighten, and the perspective under it.
+enum CropFace: Hashable, Sendable { case crop, perspective }
 
 enum CropHandle: Equatable, Hashable, Sendable {
     case topLeft, topRight, bottomRight, bottomLeft, top, right, bottom, left, interior, rotate
@@ -67,6 +81,19 @@ enum CropInteraction {
 
     private static let minimumExtent = Double(GeometrySettings.CropRect.minimumExtent)
     private static let polygonTolerance = 1e-6
+
+    /// Whether `crop` is `fit`, a crop the solver gave (`GeometrySettings.constrainedCrop`): the whole canvas exactly where `fit`
+    /// is, so a trim of a pixel is still a crop, and otherwise within `fitTolerance` of the canvas's side.
+    static func isFit(_ crop: GeometrySettings.CropRect, _ fit: GeometrySettings.CropRect) -> Bool {
+        guard !fit.isFull else { return crop.isFull }
+        return max(abs(crop.x - fit.x), abs(crop.y - fit.y), abs(crop.width - fit.width), abs(crop.height - fit.height)) < fitTolerance
+    }
+
+    /// How far the same turn's fit lands on another size of the same frame. The canvas and the agent solve at the camera's own
+    /// size and the sliders and Edits at 6000 pixels (`FrameAspect.sourceDimensions`), and the solver's insets are whole pixels
+    /// at either: across Sony's 3:2 sizes, 4240 to 9504 pixels, the two fits are at most 3.1e-4 of a side apart, where a pixel
+    /// trimmed from each side of the 6000-pixel fit is 5e-4. A trim smaller than that reads as the fit.
+    static let fitTolerance: Float = 4e-4
 
     static func cropRectInArea(_ crop: GeometrySettings.CropRect, picture: CGRect) -> CGRect {
         CGRect(x: picture.minX + CGFloat(crop.x) * picture.width, y: picture.minY + CGFloat(crop.y) * picture.height,

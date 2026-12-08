@@ -1,0 +1,1212 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Argent — Adjust, by focus</title>
+<style>
+  :root { --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+          --mono: "SF Mono", ui-monospace, Menlo, monospace; color-scheme: light dark; }
+  html, body { margin: 0; }
+
+  /* Outside the window: the mockup's own caption, in the host's colours. */
+  .sim { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px; margin: 0 0 10px;
+         font: 12px/1.3 var(--font-sans, var(--sans)); color: var(--muted-foreground, GrayText); }
+  .sim b { font-weight: 600; color: var(--foreground, CanvasText); margin-right: 6px; }
+  .sim .opts, .sim .opts div { display: flex; gap: 4px; }
+  .sim .opts { gap: 12px; }
+  .sim button { all: unset; cursor: pointer; padding: 3px 8px; border-radius: 6px; font-size: 11px; border: 1px solid transparent; }
+  .sim button:hover { color: var(--foreground, CanvasText); }
+  .sim button[aria-pressed=true] { background: var(--secondary, rgba(128,128,128,.16)); color: var(--foreground, CanvasText);
+                                   border-color: var(--border, rgba(128,128,128,.25)); }
+  .sim button:focus-visible { outline: 2px solid var(--ring, #888); outline-offset: 1px; }
+  .stage { position: relative; width: 100%; overflow: hidden; }
+
+  /* ── The window ─────────────────────────────────────────────────────────────── */
+  .win { position: absolute; left: 0; top: 0; transform-origin: 0 0; height: 760px; display: grid;
+         grid-template-columns: 60px minmax(0, 1fr) 344px; grid-template-rows: 52px minmax(0, 1fr);
+         isolation: isolate; overflow: hidden; border-radius: 16px; box-shadow: 0 0 0 .5px rgba(128,128,128,.45), 0 2px 7px rgba(0,0,0,.22);
+         font: 13px/1.25 var(--sans); color: var(--text); -webkit-font-smoothing: antialiased; cursor: default;
+         user-select: none; -webkit-user-select: none; }
+  .win.norail { grid-template-columns: 6px minmax(0, 1fr) 344px; }
+  .win * { box-sizing: border-box; }
+  :where(.win button, .win input) { all: unset; box-sizing: border-box; }
+  .win :focus-visible { outline: 2px solid var(--selection); outline-offset: 2px; }
+  svg.ic { display: block; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+  [hidden] { display: none !important; }
+
+  /* The shell: the Mac's sidebar material under the theme's tint. */
+  .shell { position: absolute; inset: 0; z-index: -1; }
+  .shell i { position: absolute; inset: 0; }
+  .shell .desk { background:
+      radial-gradient(ellipse 46% 60% at 6% 18%, #46506a 0, transparent 70%),
+      radial-gradient(ellipse 40% 50% at 96% 8%, #4d4560 0, transparent 70%),
+      radial-gradient(ellipse 60% 44% at 60% 104%, #5a4a44 0, transparent 72%), #33363f; }
+  .shell .mat { background: var(--mat); }
+  .shell .tint { background: var(--chrome); opacity: .18; }
+
+  .strip { grid-column: 1 / -1; position: relative; display: flex; align-items: center; color: rgb(var(--ink)); }
+  .lights { position: absolute; left: 20px; display: flex; gap: 8px; }
+  .lights i { width: 12px; height: 12px; border-radius: 50%; box-shadow: inset 0 0 0 .5px rgba(0,0,0,.2); }
+  .lights i:nth-child(1) { background: #ff5f57; } .lights i:nth-child(2) { background: #febc2e; } .lights i:nth-child(3) { background: #28c840; }
+  .wordmark { position: absolute; left: 94px; font-size: 19px; }
+  .ctx { position: absolute; left: 0; right: 0; text-align: center; pointer-events: none; }
+  .ctx b { display: block; font-size: 13px; font-weight: 600; }
+  .ctx em { display: block; font-style: normal; font-size: 11px; margin-top: 1px; opacity: .8; font-variant-numeric: tabular-nums; }
+  .strip .top-act { position: absolute; right: 14px; height: 28px; padding: 0 11px; border-radius: 7px; display: flex; align-items: center; gap: 6px;
+                    background: var(--glass-bg); box-shadow: var(--glass-edge), 0 1px 3px rgba(0,0,0,.07); }
+
+  .rail { grid-column: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; padding-bottom: 6px; }
+  .rail a { width: 40px; height: 40px; border-radius: 10px; display: grid; place-items: center; color: rgba(var(--ink), .9); }
+  .rail a.here { color: rgb(var(--ink)); background: var(--lens); box-shadow: var(--glass-edge), 0 1px 5px rgba(0,0,0,.16); }
+  .rail hr { width: 20px; height: 1px; border: 0; margin: 4px 0; background: rgba(var(--ink), .09); }
+  .norail .rail { display: none; }
+
+  /* The frame view: the photograph on its ambient surround, and the dock under it. */
+  .ws { grid-column: 2; position: relative; margin-bottom: 6px; border-radius: 16px; background: var(--surround); overflow: hidden; min-height: 0; }
+  .amb { position: absolute; inset: -44px; background: var(--photo) center / cover; filter: var(--amb-filter); opacity: .56; }
+  .view { position: absolute; inset: 18px 18px 84px; display: grid; place-items: center; }
+  .photo { position: relative; filter: drop-shadow(0 1px 2px rgba(0,0,0,.26)) drop-shadow(0 8px 18px rgba(0,0,0,.34)); }
+  .cut { position: absolute; inset: 0; overflow: hidden; clip-path: inset(0); transition: clip-path .28s cubic-bezier(.3, .9, .3, 1); }
+  .img { position: absolute; left: 50%; top: 50%; }
+  .photo.turn { transition: width var(--t-settle) var(--e-settle), height var(--t-settle) var(--e-settle); }
+  .photo.turn .img { transition: transform var(--t-settle) var(--e-settle), width var(--t-settle) var(--e-settle), height var(--t-settle) var(--e-settle); }
+  .lay, .ov, .vig { position: absolute; inset: 0; }
+  .lay { background: var(--photo) center / 100% 100% no-repeat; }
+  .ov { background: rgba(255, 59, 48, .5); opacity: 0; transition: opacity .16s ease-out; }
+  .ov.on { opacity: 1; }
+  .raw { opacity: 0; transition: opacity .12s ease-out; }
+  .showraw .raw { opacity: 1; }
+  .tag { position: absolute; left: 10px; top: 10px; padding: 3px 9px; border-radius: 7px; font-size: 11px; color: #fff;
+         background: rgba(20,21,23,.62); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px);
+         box-shadow: inset 0 0 0 .5px rgba(255,255,255,.18); opacity: 0; transform: translateY(-4px) scale(.94);
+         transition: opacity .12s ease-out, transform var(--t-arrive) var(--e-arrive); }
+  .showraw .tag { opacity: 1; transform: none; }
+  .cropui { position: absolute; pointer-events: none; opacity: 0; transition: opacity .18s ease-out;
+            box-shadow: 0 0 0 2000px rgba(0,0,0,.54), inset 0 0 0 1px rgba(255,255,255,.92);
+            background: linear-gradient(90deg, transparent calc(33.33% - .5px), rgba(255,255,255,.3) 0 calc(33.33% + .5px), transparent 0 calc(66.66% - .5px), rgba(255,255,255,.3) 0 calc(66.66% + .5px), transparent 0),
+                        linear-gradient(180deg, transparent calc(33.33% - .5px), rgba(255,255,255,.3) 0 calc(33.33% + .5px), transparent 0 calc(66.66% - .5px), rgba(255,255,255,.3) 0 calc(66.66% + .5px), transparent 0); }
+  .cropui.on { opacity: 1; }
+  .cropui b { position: absolute; width: 16px; height: 16px; border: 0 solid #fff; }
+  .cropui b:nth-child(1) { left: 0; top: 0; border-width: 3px 0 0 3px; } .cropui b:nth-child(2) { right: 0; top: 0; border-width: 3px 3px 0 0; }
+  .cropui b:nth-child(3) { left: 0; bottom: 0; border-width: 0 0 3px 3px; } .cropui b:nth-child(4) { right: 0; bottom: 0; border-width: 0 3px 3px 0; }
+  .cropui s { position: absolute; background: #fff; }
+  .cropui s:nth-of-type(1), .cropui s:nth-of-type(2) { left: calc(50% - 10px); width: 20px; height: 3px; }
+  .cropui s:nth-of-type(1) { top: 0; } .cropui s:nth-of-type(2) { bottom: 0; }
+  .cropui s:nth-of-type(3), .cropui s:nth-of-type(4) { top: calc(50% - 10px); width: 3px; height: 20px; }
+  .cropui s:nth-of-type(3) { left: 0; } .cropui s:nth-of-type(4) { right: 0; }
+  .blob, .ring { position: absolute; transform: translate(-50%, -50%); border-radius: 50%; pointer-events: none; }
+  .blob { background: rgba(255,255,255,.3); box-shadow: 0 0 0 1px rgba(255,255,255,.95), 0 0 0 2px rgba(0,0,0,.35); animation: land var(--t-land) var(--e-land); }
+  .blob.snap { border-radius: 46% 54% 50% 50% / 56% 47% 53% 44%; }
+  @keyframes land { from { opacity: 0; transform: translate(-50%, -50%) scale(.6); } }
+  .ring { box-shadow: 0 0 0 1px #fff, 0 0 0 2px rgba(0,0,0,.45); }
+  .photo.brushing { cursor: none; }
+
+  .dock { position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); height: 54px; padding: 0 10px; border-radius: 13px;
+          display: flex; align-items: center; gap: 8px; white-space: nowrap; background: color-mix(in srgb, var(--float) 66%, transparent);
+          -webkit-backdrop-filter: blur(22px) saturate(1.5); backdrop-filter: blur(22px) saturate(1.5);
+          box-shadow: var(--glass-edge), 0 8px 24px rgba(0,0,0,.2); }
+  .dock .th { width: 54px; height: 36px; border-radius: 4px; background: var(--photo) 30% 70% / 250% no-repeat; opacity: .78; }
+  .dock .th:nth-child(1) { background: var(--photo) center / cover; opacity: 1; box-shadow: 0 0 0 2px var(--selection); margin-left: 2px; }
+  .dock .th:nth-child(3) { background-position: 88% 16%; filter: saturate(.8) hue-rotate(-12deg); }
+  .dock .th:nth-child(4) { background-position: 8% 92%; background-size: 320%; filter: brightness(1.15); }
+  .norail .dock .th:nth-child(n+3) { display: none; }
+  .dock s { width: 1px; height: 22px; background: rgba(var(--ink), .12); }
+  .dock .flag { width: 28px; height: 28px; display: grid; place-items: center; color: var(--sec); }
+
+  /* ── Shared parts (Graphite.swift, InspectorParts.swift) ────────────────────── */
+  /* A control dips under a press and comes back a little past its rest. */
+  .btn, .chip, .ib, .tiles button, .shapes button, .tools4 button, .fr button { transition: background-color .15s ease-out, color .15s ease-out, transform var(--t-release) var(--e-release); }
+  .btn:active, .chip:active, .tiles button:active, .shapes button:active { transform: scale(.965); transition: transform var(--t-press) var(--e-press); }
+  .ib:active, .tools4 button:active, .fr button:active { transform: scale(.9); transition: transform var(--t-press) var(--e-press); }
+  .btn { height: 28px; padding: 0 11px; border-radius: 7px; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+         background: rgba(var(--ink), .055); box-shadow: inset 0 0 0 1px rgba(var(--ink), .1), inset 0 1px 0 var(--hi); white-space: nowrap; }
+  .btn:hover { background: rgba(var(--ink), .095); }
+  .btn:active, .btn[aria-pressed=true], .btn[aria-expanded=true] { background: rgba(var(--ink), .16); }
+  .btn.sm { height: 24px; padding: 0 9px; border-radius: 6px; font-size: 12px; }
+  .btn.pri { width: 100%; height: 32px; border-radius: 8px; font-size: 14px; font-weight: 600; color: var(--onp);
+             background: linear-gradient(var(--ptop), var(--pbot)); box-shadow: inset 0 .5px 0 rgba(255,255,255,.5), 0 .5px 1.5px rgba(0,0,0,.34), 0 3px 8px -2px rgba(0,0,0,.3); }
+  .btn.pri svg { opacity: .65; }
+  .btn[disabled], .off { opacity: .42; pointer-events: none; }
+  .btn.pri[disabled] { box-shadow: none; }
+  .chip { height: 20px; padding: 0 6px 0 7px; border-radius: 6px; display: inline-flex; align-items: center; gap: 4px; font-size: 12px;
+          color: var(--text); background: rgba(var(--ink), .075); white-space: nowrap; }
+  .chip:hover, .chip[aria-expanded=true] { background: rgba(var(--ink), .14); }
+  .chip svg { color: var(--sec); }
+  .ib { width: 22px; height: 22px; border-radius: 6px; display: grid; place-items: center; color: var(--sec); flex: none; }
+  .ib:hover { color: var(--text); background: rgba(var(--ink), .09); }
+  /* A segmented control: its thumb goes from one segment to the next, and lifts while the track is held. */
+  .seg { position: relative; display: flex; padding: 2px; border-radius: 8px; background: rgba(var(--ink), .055); box-shadow: inset 0 0 0 1px rgba(var(--ink), .09); }
+  .seg .thumb { position: absolute; top: 2px; bottom: 2px; left: 2px; width: calc((100% - 4px) / var(--n)); border-radius: 6px; background: var(--thumb);
+                box-shadow: 0 .5px 1.5px rgba(0,0,0,.26), inset 0 .5px 0 var(--hi); transform: translateX(calc(var(--i) * 100%));
+                transition: transform var(--t-glide) var(--e-glide), scale var(--t-swell) var(--e-swell); }
+  .seg:active .thumb { scale: 1.03 1.08; }
+  .seg button { position: relative; flex: 1; height: 24px; border-radius: 6px; text-align: center; font-size: 12px; color: var(--sec); transition: color .15s ease-out; }
+  .seg button:hover, .seg button[aria-pressed=true] { color: var(--text); }
+  .sw { flex: none; position: relative; width: 30px; height: 18px; border-radius: 9px; background: rgba(var(--ink), .2); transition: background-color .2s ease-out; }
+  .sw::after { content: ""; position: absolute; left: 2px; top: 2px; width: 14px; height: 14px; border-radius: 7px; background: var(--text);
+               box-shadow: 0 .5px 1px rgba(0,0,0,.3); transition: transform var(--t-glide) var(--e-glide), width var(--t-swell) var(--e-swell), background-color .2s; }
+  .sw:active::after { width: 17px; }
+  .sw[aria-checked=true] { background: var(--selection); }
+  .sw[aria-checked=true]::after { transform: translateX(12px); background: var(--onp); }
+  .sw[aria-checked=true]:active::after { transform: translateX(9px); }
+  .menu, .pop { position: absolute; z-index: 9; padding: 5px; border-radius: 10px; background: var(--menu-bg); color: var(--text);
+                -webkit-backdrop-filter: blur(24px) saturate(1.4); backdrop-filter: blur(24px) saturate(1.4);
+                box-shadow: 0 0 0 .5px rgba(var(--ink), .2), inset 0 .5px 0 var(--hi), 0 14px 36px rgba(0,0,0,.36);
+                transform-origin: var(--from, top right); animation: pop .2s cubic-bezier(.2, .9, .3, 1.15); }
+  @keyframes pop { from { opacity: 0; transform: scale(.94); } }
+  .menu { min-width: 150px; }
+  .menu button { display: flex; align-items: center; width: 100%; height: 24px; padding: 0 12px 0 24px; border-radius: 6px; font-size: 13px; position: relative; white-space: nowrap; }
+  .menu button:hover, .menu button:focus-visible { background: rgba(var(--ink), .1); outline: none; }
+  .menu button[aria-checked=true]::before { content: ""; position: absolute; left: 9px; top: 7px; width: 8px; height: 4.5px;
+          border-left: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(-45deg); }
+  .menu hr { height: 1px; border: 0; margin: 5px 8px; background: rgba(var(--ink), .12); }
+
+  /* ── The panel: a spine of focuses, and the one page it has open ────────────── */
+  .insp { grid-column: 3; padding: 0 12px 6px; min-height: 0; }
+  .panel { position: relative; height: 100%; display: grid; grid-template-columns: 44px minmax(0, 1fr); border-radius: 16px; overflow: hidden;
+           background: var(--panel); box-shadow: 0 0 0 .5px rgba(0,0,0,.3), 0 1px 3px rgba(0,0,0,.14), 0 14px 34px -12px rgba(0,0,0,.42); }
+  .panel::after { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; box-shadow: var(--rim); }
+
+  /* The spine. Where you are has one lens of glass behind its symbol, and the name under it. The lens is concentric with the
+     panel's corner: 6 pt in from the top and the side, so 10 pt round inside 16. It stretches on its way to the next. */
+  .fr { position: relative; display: flex; flex-direction: column; align-items: center; padding-top: 6px; background: var(--spine);
+        box-shadow: inset -1px 0 0 rgba(var(--ink), .07); }
+  .fr button { position: relative; z-index: 1; width: 44px; height: 50px; padding-top: 5.5px; border-radius: 10px; display: flex; flex-direction: column;
+               align-items: center; gap: 8.5px; font-size: 10px; line-height: 1; letter-spacing: .1px; color: var(--sec); }
+  .fr button:hover, .fr button[aria-pressed=true] { color: var(--text); }
+  .fr button[aria-pressed=true] span { font-weight: 500; }
+  .fr button:active { transform: scale(.94); }
+  .fr button:focus-visible { outline-offset: -2px; }
+  .fr .lens, .fr .hov { position: absolute; left: 6px; width: 32px; border-radius: 10px; pointer-events: none; }
+  .fr .lens { background: var(--lens); box-shadow: var(--glass-edge), 0 1px 4px rgba(0,0,0,.16); }
+  .fr .hov { height: 28px; background: rgba(var(--ink), .055); opacity: 0; transition: top var(--t-glide) var(--e-glide), opacity .15s ease-out; }
+  .fr .hov.on { opacity: 1; }
+  .fr .dot { position: absolute; top: 4px; right: 11px; width: 4px; height: 4px; border-radius: 50%; background: var(--selection);
+             transform: scale(0); transition: transform var(--t-land) var(--e-land); }
+  .fr .has .dot { transform: scale(1); }
+  .fr hr { width: 18px; height: 1px; border: 0; margin: 0 0 9px; background: rgba(var(--ink), .1); }
+  .fr .all { margin-top: auto; width: 100%; height: 56px; padding-top: 6px; display: flex; justify-content: center; align-items: flex-start;
+             box-shadow: inset 0 1px 0 rgba(var(--ink), .08); }
+
+  .col { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; min-width: 0; min-height: 0; --dir: 1; }
+  .top { position: relative; z-index: 1; padding: 14px 16px 0; transition: box-shadow .2s ease-out; }
+  .scrolled .top { box-shadow: 0 1px 0 rgba(var(--ink), .09), 0 6px 12px -8px rgba(0,0,0,.3); }
+  .hd { display: flex; align-items: center; gap: 8px; height: 24px; }
+  .hd h2 { margin: 0; font-size: 19px; font-weight: 600; letter-spacing: -.1px; flex: 1; }
+  .hd h2.in, .body.in { animation: enter .26s cubic-bezier(.2, .8, .25, 1); }
+  @keyframes enter { from { opacity: 0; transform: translateY(calc(var(--dir) * 7px)); } }
+  .st { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--sec); }
+  .st .spin { animation: spin .8s linear infinite; }
+  .st .draw path { stroke-dasharray: 1; animation: draw .34s cubic-bezier(.4, 0, .2, 1) both; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @keyframes draw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
+  .hd .x { width: 24px; height: 24px; margin-right: -6px; border-radius: 12px; display: grid; place-items: center; color: var(--sec); transition: background-color .15s, color .15s; }
+  .hd .x:hover { color: var(--text); background: rgba(var(--ink), .1); }
+
+  /* The instrument: the histogram where the focus is the whole picture's, and nothing where it is not. */
+  .inst { display: grid; grid-template-rows: 1fr; transition: grid-template-rows .3s cubic-bezier(.3, .9, .3, 1), opacity .2s ease-out; }
+  .inst > div { min-height: 0; overflow: hidden; padding-top: 12px; transition: padding-top .3s cubic-bezier(.3, .9, .3, 1); }
+  .inst.none { grid-template-rows: 0fr; opacity: 0; }
+  .inst.none > div { padding-top: 0; }
+  .hist { position: relative; height: 96px; border-radius: 9px; overflow: hidden; background: var(--well);
+          box-shadow: inset 0 0 0 1px rgba(var(--ink), .07), inset 0 1px 3px rgba(0,0,0,.22); }
+  .hist svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .hist .g { fill: none; stroke: rgba(var(--ink), .055); stroke-width: 1; vector-effect: non-scaling-stroke; }
+  .hist .a { mix-blend-mode: var(--blend); opacity: var(--hist-a); }
+  .hist .l { fill: none; stroke-width: 1; vector-effect: non-scaling-stroke; stroke-linejoin: round; mix-blend-mode: var(--blend); }
+  .hist .wedge { position: absolute; left: 0; right: 0; bottom: 0; height: 5px; }
+  .hist .zone { position: absolute; top: 0; bottom: 5px; opacity: 0; background: linear-gradient(rgba(var(--ink), .11), rgba(var(--ink), .03));
+                box-shadow: inset 1px 0 0 rgba(var(--ink), .3), inset -1px 0 0 rgba(var(--ink), .3);
+                transition: opacity .14s ease-out, left var(--t-glide) var(--e-glide), width var(--t-glide) var(--e-glide); }
+  .hist .lab { position: absolute; top: 6px; left: 50%; transform: translateX(-50%); padding: 2px 8px; border-radius: 6px; font-size: 11px;
+               white-space: nowrap; opacity: 0; background: color-mix(in srgb, var(--well) 70%, transparent);
+               -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); box-shadow: inset 0 0 0 .5px rgba(var(--ink), .14);
+               font-variant-numeric: tabular-nums; transition: opacity .14s ease-out; }
+  .hist.lit .zone, .hist.lit .lab { opacity: 1; }
+  .hist.live { cursor: ew-resize; }
+  .hist .clip { position: absolute; top: 7px; width: 6px; height: 6px; border-radius: 50%; box-shadow: inset 0 0 0 1px rgba(var(--ink), .5); transition: opacity .14s, background-color .2s; }
+  .hist .clip.on { background: rgb(var(--ink)); }
+  .hist.lit .clip { opacity: 0; }
+
+  .body { position: relative; overflow-y: auto; padding: 14px 16px 18px; scrollbar-width: thin; scrollbar-color: rgba(var(--ink), .22) transparent; }
+
+  /* A row: its name and its value on one line, its track under them (AdjustRowMetric). */
+  .row { position: relative; margin-top: 6px; border-radius: 6px; }
+  .row:first-child { margin-top: 0; }
+  .sp { height: 8px; }
+  .ln { display: flex; align-items: center; height: 18px; }
+  .rs { width: 14px; height: 14px; margin-left: 3px; border-radius: 4px; display: grid; place-items: center; color: var(--sec); opacity: 0; transition: opacity .12s, background-color .12s; }
+  .row:hover .rs, .rs:focus-visible { opacity: 1; } .rs:hover { color: var(--text); background: rgba(var(--ink), .1); }
+  /* A value is plain text until the pointer is over its row or the keyboard is in it, then a field. */
+  .vf { width: 46px; height: 18px; margin: 0 -4px 0 auto; padding: 0 4px; border-radius: 5px; text-align: right; font: inherit; color: var(--text);
+        font-variant-numeric: tabular-nums; cursor: text; user-select: text; -webkit-user-select: text; transition: background-color .12s ease-out; }
+  .vf.zero { color: var(--ter); }
+  .row:hover .vf { background: rgba(var(--ink), .075); }
+  .vf:focus { color: var(--text); background: rgba(var(--ink), .1); outline: 2px solid var(--selection); outline-offset: 0; }
+  .ln output { margin-left: auto; font-variant-numeric: tabular-nums; }
+  .tk { position: relative; height: 16px; border-radius: 8px; outline-offset: 1px; touch-action: none; }
+  .tk::before { content: ""; position: absolute; left: 0; right: 0; top: 5px; height: 2px; border-radius: 1px; background: rgba(var(--ink), .17); transition: background-color .15s; }
+  .row:hover .tk::before { background: rgba(var(--ink), .24); }
+  .tk::after { content: ""; position: absolute; top: 3px; width: 1px; height: 6px; background: rgba(var(--ink), .42);
+               left: calc(5.5px + (100% - 11px) * var(--o)); }
+  .tk.uni::after { display: none; }
+  .tk .fl { position: absolute; top: 4.5px; height: 3px; border-radius: 1.5px; background: var(--selection);
+            left: calc(5.5px + (100% - 11px) * min(var(--p), var(--o)));
+            width: calc((100% - 11px) * max(var(--p) - var(--o), var(--o) - var(--p))); }
+  .tk.uni .fl { left: 0; width: calc(5.5px + (100% - 11px) * var(--p)); }
+  /* The knob swells under the pointer and in the hand; a value that is put back glides to where it rests. */
+  .tk .kn, .tk2 .kn { position: absolute; top: .5px; z-index: 1; width: 11px; height: 11px; border-radius: 50%; left: calc((100% - 11px) * var(--p));
+            background: linear-gradient(#fff, #e7e7e4); box-shadow: 0 0 0 .5px rgba(0,0,0,.3), 0 1px 1.5px rgba(0,0,0,.34), 0 2px 5px rgba(0,0,0,.16);
+            transition: transform var(--t-swell) var(--e-swell), box-shadow .18s ease-out; }
+  .row:hover .kn { transform: scale(1.1); }
+  .tk.held .kn, .kn.held { transform: scale(1.24); box-shadow: 0 0 0 .5px rgba(0,0,0,.3), 0 1px 2px rgba(0,0,0,.36), 0 0 0 5px rgba(var(--ink), .13); }
+  .tk.glide .kn, .tk.glide .fl { transition: left var(--t-value) var(--e-value), width var(--t-value) var(--e-value), transform var(--t-swell) var(--e-swell); }
+  .tk .rl { position: absolute; left: 5.5px; right: 5.5px; top: 12px; height: 3px; opacity: 0; transition: opacity .15s ease-out;
+            background: repeating-linear-gradient(90deg, rgba(var(--ink), .36) 0 1px, transparent 1px 5%); border-right: 1px solid rgba(var(--ink), .36); }
+  .row:hover .rl, .tk:focus-visible .rl, .tk.held .rl { opacity: 1; }
+  .row.pulse { animation: pulse 1s ease-out; }
+  @keyframes pulse { 0%, 30% { box-shadow: 0 0 0 6px rgba(var(--ink), .1); background: rgba(var(--ink), .1); } }
+  /* A tinted track says which way its knob stands, and has no fill. */
+  .warm .tk::before, .mag .tk::before, .row.warm:hover .tk::before, .row.mag:hover .tk::before { top: 4.5px; height: 3px; border-radius: 1.5px; }
+  .warm .tk::before, .row.warm:hover .tk::before { background: linear-gradient(90deg, #5a8fda, rgba(var(--ink), .2) 50%, #dda145); }
+  .mag .tk::before, .row.mag:hover .tk::before { background: linear-gradient(90deg, #56ab65, rgba(var(--ink), .2) 50%, #c468c2); }
+  .warm .fl, .mag .fl, .warm .tk::after, .mag .tk::after { display: none; }
+
+  /* Exposure, on its own ruler, in stops. */
+  .ev { padding: 9px 12px 7px; border-radius: 10px; background: linear-gradient(rgba(var(--ink), .05), rgba(var(--ink), .025));
+        box-shadow: inset 0 0 0 1px rgba(var(--ink), .1), inset 0 1px 0 var(--hi); }
+  .ev .ln { height: 26px; } .ev .ln > span { font-weight: 600; }
+  .ev .vf { width: 92px; height: 26px; margin-right: 0; font: 21px/26px var(--mono); letter-spacing: -.4px; }
+  .ev .vf.zero { color: var(--text); }
+  .ev small { margin: 5px 0 0 5px; font-size: 11px; color: var(--sec); }
+  .ev .tk { height: 22px; margin-top: 5px; cursor: ew-resize; }
+  .ev .tk::before, .ev .tk::after, .ev .fl { display: none; }
+  .ev .tk i { position: absolute; top: 50%; width: 1px; height: 5px; margin: -2.5px 0 0 -.5px; left: calc(5.5px + (100% - 11px) * var(--f)); background: rgba(var(--ink), .3); }
+  .ev .tk i.h { height: 9px; margin-top: -4.5px; background: rgba(var(--ink), .44); }
+  .ev .tk i.w { height: 13px; margin-top: -6.5px; background: rgba(var(--ink), .66); }
+  .ev .kn, .ev:hover .kn, .ev .tk.held .kn { top: 1px; width: 2px; height: 20px; margin-left: 4.5px; border-radius: 1px; background: var(--text);
+                                             box-shadow: 0 0 0 2px var(--panel); transform: none; }
+  .ev .kn::before, .ev .kn::after { content: ""; position: absolute; left: -3px; width: 8px; height: 2px; border-radius: 1px; background: var(--text); }
+  .ev .kn::before { top: 0; } .ev .kn::after { bottom: 0; }
+  .ev .tk.held .kn { box-shadow: 0 0 0 2px var(--panel), 0 0 10px 1px rgba(var(--ink), .35); }
+  .ev .sc { position: relative; height: 12px; margin-top: 1px; font-size: 10px; color: var(--sec); font-variant-numeric: tabular-nums; }
+  .ev .sc span { position: absolute; left: calc(5.5px + (100% - 11px) * var(--f)); transform: translateX(-50%); }
+
+  /* A group's name over its rows, with what belongs on its line after it. */
+  .sh { position: relative; display: flex; align-items: center; gap: 8px; min-height: 20px; margin: 18px 0 6px; font-size: 12px; color: var(--sec); }
+  .sh:first-child { margin-top: 0; } .sh > i { flex: 1; }
+  .swrow { display: flex; align-items: center; gap: 12px; min-height: 24px; }
+  .swrow > :first-child { flex: 1; } .swrow em { display: block; margin-top: 1px; font-style: normal; font-size: 11px; color: var(--sec); }
+  .brow { display: flex; align-items: flex-end; gap: 12px; } .brow .row { flex: 1; margin: 0; }
+  .bar { display: flex; align-items: center; justify-content: space-between; margin: 14px 0; }
+  .cap { margin: 8px 0 12px; font-size: 11px; color: var(--sec); min-height: 14px; }
+  .hint { margin: 9px 0 0; font-size: 12px; color: var(--sec); text-align: center; transition: opacity .15s; }
+  .rule { height: 1px; margin: 16px 0 0; background: rgba(var(--ink), .09); }
+  .empty { margin: 4px 0; color: var(--sec); line-height: 1.45; }
+
+  /* Curve */
+  .chs { display: flex; gap: 2px; }
+  .chs button { position: relative; width: 24px; height: 24px; border-radius: 7px; display: grid; place-items: center; transition: background-color .15s; }
+  .chs button:hover { background: rgba(var(--ink), .07); } .chs button[aria-pressed=true] { background: rgba(var(--ink), .13); box-shadow: inset 0 .5px 0 var(--hi); }
+  .chs button i { width: 11px; height: 11px; border-radius: 50%; background: var(--c); box-shadow: inset 0 0 0 .5px rgba(0,0,0,.25); }
+  .chs button s { position: absolute; top: 2px; right: 2px; width: 4px; height: 4px; border-radius: 50%; background: var(--selection); }
+  .graph { display: grid; grid-template-columns: 7px minmax(0, 1fr); gap: 4px; margin-top: 12px; }
+  .graph .box { position: relative; aspect-ratio: 1; border-radius: 8px; overflow: hidden; background: var(--well);
+                box-shadow: inset 0 0 0 1px rgba(var(--ink), .08), inset 0 1px 3px rgba(0,0,0,.22); }
+  .graph svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .graph .box > span { position: absolute; left: 10px; top: 8px; font-size: 11px; color: var(--sec); }
+  .wv { border-radius: 2px; margin: 6px 0; } .wh { grid-column: 2; height: 5px; border-radius: 2px; margin: 0 6px; }
+  .io { display: flex; align-items: center; gap: 8px; margin-top: 12px; font-size: 12px; color: var(--sec); }
+  .io b { width: 48px; height: 24px; padding: 0 8px; border-radius: 6px; display: flex; align-items: center; font-weight: 400; color: var(--text);
+          background: rgba(var(--ink), .05); box-shadow: inset 0 0 0 1px rgba(var(--ink), .1); font-variant-numeric: tabular-nums; }
+  .io i { flex: 1; }
+  .shapes { display: grid; grid-template-columns: repeat(4, 1fr); gap: 7px; }
+  .shapes button { text-align: center; font-size: 11px; color: var(--sec); border-radius: 7px; }
+  .shapes svg { display: block; width: 100%; height: 36px; margin-bottom: 5px; border-radius: 7px; background: rgba(var(--ink), .045);
+                box-shadow: inset 0 0 0 1px rgba(var(--ink), .1); transition: box-shadow .15s, background-color .15s; }
+  .shapes button:hover svg { background: rgba(var(--ink), .08); }
+  .shapes button[aria-pressed=true] { color: var(--text); } .shapes button[aria-pressed=true] svg { box-shadow: inset 0 0 0 1.5px var(--selection); }
+
+  /* Masks */
+  .tiles { display: grid; gap: 6px; } .tiles.c3 { grid-template-columns: repeat(3, 1fr); } .tiles.c2 { grid-template-columns: repeat(2, 1fr); }
+  .tiles button { height: 34px; padding: 0 9px; border-radius: 8px; display: flex; align-items: center; gap: 7px; font-size: 12px;
+                  background: rgba(var(--ink), .05); box-shadow: inset 0 0 0 1px rgba(var(--ink), .09), inset 0 1px 0 var(--hi); }
+  .tiles button svg { color: var(--sec); }
+  .tiles button:hover { background: rgba(var(--ink), .1); } .tiles button[aria-disabled=true] { opacity: .42; }
+  .pop { right: -8px; top: calc(100% + 6px); width: 260px; padding: 12px; border-radius: 13px; }
+  .pop .tiles button { padding: 0 8px; gap: 6px; }
+  .mlist { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .mrow { display: flex; align-items: center; gap: 8px; height: 44px; padding: 0 6px; border-radius: 9px; background: rgba(var(--ink), .04);
+          box-shadow: inset 0 0 0 1.5px transparent; transition: background-color .15s ease-out, box-shadow .2s ease-out; }
+  .mrow:hover { background: rgba(var(--ink), .065); }
+  .mrow[aria-selected=true] { background: rgba(var(--ink), .075); box-shadow: inset 0 0 0 1.5px var(--selection); }
+  .mrow .th { position: relative; flex: none; width: 36px; height: 24px; border-radius: 4px; overflow: hidden; background: #141516; box-shadow: 0 0 0 .5px rgba(var(--ink), .22); }
+  .mrow .th i { position: absolute; inset: 0; background: #ecece9; }
+  .mrow .tx { flex: 1; min-width: 0; text-align: left; align-self: stretch; display: flex; flex-direction: column; justify-content: center; }
+  .mrow .tx b, .mrow .tx em { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .mrow .tx b { font-weight: 500; } .mrow .tx em { margin-top: 1px; font-style: normal; font-size: 11px; color: var(--sec); }
+  .mrow.dim .th, .mrow.dim .tx { opacity: .45; }
+  .mrow .del { display: none; } .mrow:hover .del, .mrow:focus-within .del { display: grid; }
+  .comp { display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 4px 0 9px; border-radius: 8px; background: rgba(var(--ink), .045); }
+  .comp svg:first-child { color: var(--sec); } .comp span { flex: 1; }
+  .ops { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 6px; }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  .odot { width: 8px; height: 8px; border-radius: 50%; background: rgba(var(--ink), .3); transition: background-color .15s, box-shadow .15s; }
+  [aria-pressed=true] > .odot { background: #ff453a; box-shadow: 0 0 6px rgba(255,69,58,.6); }
+
+  /* Remove */
+  .bp { flex: none; width: 30px; height: 30px; border-radius: 8px; display: grid; place-items: center; background: rgba(var(--ink), .04); box-shadow: inset 0 0 0 1px rgba(var(--ink), .1); }
+  .bp i { width: var(--d); height: var(--d); border-radius: 50%; box-shadow: inset 0 0 0 1px var(--text); }
+
+  /* Crop and Lens */
+  .tools4 { display: flex; padding: 2px; border-radius: 8px; background: rgba(var(--ink), .055); box-shadow: inset 0 0 0 1px rgba(var(--ink), .09); }
+  .tools4 button { flex: 1; height: 26px; border-radius: 6px; display: grid; place-items: center; color: var(--sec); }
+  .tools4 button:hover { color: var(--text); background: rgba(var(--ink), .09); }
+  .plate { display: flex; align-items: center; gap: 10px; padding: 10px 12px 10px 10px; border-radius: 10px; background: linear-gradient(rgba(var(--ink), .055), rgba(var(--ink), .03));
+           box-shadow: inset 0 0 0 1px rgba(var(--ink), .08), inset 0 1px 0 var(--hi); }
+  .plate > span { flex: none; width: 26px; display: grid; place-items: center; color: var(--sec); }
+  .plate > div { min-width: 0; text-wrap: balance; }
+  .plate em { display: block; margin-top: 2px; font-style: normal; font-size: 11px; color: var(--sec); }
+  .tk2 { position: relative; height: 16px; touch-action: none; --p: var(--a); }
+  .tk2::before, .tk2::after { content: ""; position: absolute; left: 0; right: 0; top: 3.5px; height: 5px; border-radius: 2.5px; background: var(--g); }
+  .tk2::before { opacity: .28; }
+  .tk2::after { left: 5.5px; right: 5.5px; clip-path: inset(0 calc((1 - var(--b)) * 100%) 0 calc(var(--a) * 100%) round 2.5px); }
+  .tk2 .kn + .kn { left: calc((100% - 11px) * var(--b)); }
+
+  /* Edits: everything changed on the frame, a line each. */
+  .eh { display: flex; align-items: center; gap: 7px; height: 22px; margin: 16px 0 3px -4px; padding: 0 7px 0 4px; border-radius: 6px; font-size: 12px; color: var(--sec);
+        transition: background-color .15s, color .15s; }
+  .eh:first-child { margin-top: 0; } .eh:hover { color: var(--text); background: rgba(var(--ink), .07); }
+  .er { position: relative; display: flex; align-items: center; gap: 4px; height: 27px; margin: 0 -7px; padding: 0 7px; border-radius: 7px; transition: background-color .12s; }
+  .er:hover, .er:focus-within { background: rgba(var(--ink), .06); }
+  .er .el { flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .er .el::after { content: ""; position: absolute; inset: 0; border-radius: 7px; }
+  .er output { flex: 1; min-width: 0; margin-left: 8px; text-align: right; color: var(--sec); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .er .ib { position: relative; z-index: 1; width: 16px; height: 16px; border-radius: 4px; opacity: 0; } .er:hover .ib, .er .ib:focus-visible { opacity: 1; }
+
+  /* The foot: the frame as a whole, on one line. Where it starts, the comparison with that, and the resets. */
+  .foot { position: relative; height: 56px; padding: 0 16px; display: flex; align-items: center; gap: 8px; box-shadow: inset 0 1px 0 rgba(var(--ink), .08); }
+  .from { display: inline-flex; align-items: center; gap: 4px; height: 24px; margin: 0 auto 0 -7px; padding: 0 6px 0 7px; border-radius: 6px; font-size: 12px;
+          white-space: nowrap; transition: background-color .15s ease-out, transform var(--t-release) var(--e-release); }
+  .from span, .from svg { color: var(--sec); }
+  .from:hover, .from[aria-expanded=true] { background: rgba(var(--ink), .09); }
+  .from:active { transform: scale(.965); transition: transform var(--t-press) var(--e-press); }
+  .foot .btn.more { padding: 0 8px 0 9px; gap: 4px; }
+  .foot .btn.more svg + svg { color: var(--sec); }
+  .foot .menu { bottom: 46px; } .foot .menu.l { left: 9px; --from: bottom left; } .foot .menu.r { right: 16px; --from: bottom right; }
+  .menu .mh { display: block; padding: 3px 12px 4px 24px; font-size: 11px; color: var(--sec); }
+  .sh .menu { right: 0; top: calc(100% + 4px); min-width: 120px; }
+
+  /* Nothing moves into place as the page opens. */
+  .boot, .boot *, .boot *::before, .boot *::after { transition: none !important; animation: none !important; }
+  @media (prefers-reduced-motion: reduce) { .win *, .win *::before, .win *::after { transition: none !important; animation: none !important; } }
+</style>
+</head>
+<body>
+<div class="sim">
+  <span><b>Adjust, by focus</b>Keys 1 to 9 change the focus. Sliders drag, values take typing, and a double-click puts one back.</span>
+  <div class="opts">
+    <div role="group" aria-label="View">
+      <button data-view="panel" aria-pressed="true">Panel at 1:1</button>
+      <button data-view="whole" aria-pressed="false">Whole window</button>
+    </div>
+    <div role="group" aria-label="Theme">
+      <button data-mode="dark" aria-pressed="true">Dark</button>
+      <button data-mode="light" aria-pressed="false">Light</button>
+    </div>
+  </div>
+</div>
+<div class="stage" id="stage"><div class="win" id="win"></div></div>
+<svg id="defs" width="0" height="0" aria-hidden="true" style="position:absolute"></svg>
+<script id="photo" type="text/plain">data:image/jpeg;base64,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</script>
+
+<script>
+const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+const PHOTO = $('#photo').textContent.trim(), ASPECT = 360 / 240;
+const stage = $('#stage'), win = $('#win'), defs = $('#defs');
+
+// ── Colour: Graphite's two versions, from Themes.swift ──────────────────────────
+const THEME = {
+  dark: { dark: true, chrome: '#2f3133', ws: '#373a3c', surround: '#2a2c2e', well: '#2c2f31', text: '#f2f2f0', sec: .68, ter: .58,
+          selection: '#f4f3ef', top: '#e2e4e6', bot: '#c3c6c9', on: '#1d1f21', float: '#323436' },
+  light: { dark: false, chrome: '#d2d4d6', ws: '#dfe1e3', surround: '#c8c8c8', well: '#cfd1d3', text: '#1d1f21', sec: .78, ter: .72,
+           selection: '#2f3133', top: '#45484b', bot: '#2f3133', on: '#f2f2f0', float: '#d5d7d9' },
+};
+// ── Motion: Graphite.Motion's springs, each by its response and its damping, as an easing the page can run ──
+const MOTION = { press: [.2, .85], release: [.42, .5], swell: [.3, .78], lead: [.3, .84], trail: [.46, .9], glide: [.32, .86],
+                 land: [.36, .55], arrive: [.46, .72], settle: [.4, .85], value: [.36, .9] };
+function spring(response, damping) {
+  const w = 2 * Math.PI / response, wd = w * Math.sqrt(1 - damping * damping), T = Math.log(500) / (damping * w), n = 36;
+  const at = t => 1 - Math.exp(-damping * w * t) * (Math.cos(wd * t) + damping * w / wd * Math.sin(wd * t));
+  return [`linear(${Array.from({ length: n + 1 }, (_, i) => i === n ? 1 : +at(i / n * T).toFixed(4)).join(',')})`, Math.round(T * 1000) + 'ms'];
+}
+function paint() {
+  const p = THEME[S.mode], set = (k, v) => win.style.setProperty('--' + k, v);
+  const rgb = [1, 3, 5].map(i => parseInt(p.text.slice(i, i + 2), 16)).join(','), ink = p.dark ? '255,255,255' : '0,0,0';
+  for (const k of ['chrome', 'ws', 'surround', 'well', 'text', 'selection', 'float']) set(k, p[k]);
+  set('ptop', p.top); set('pbot', p.bot); set('onp', p.on); set('ink', ink);
+  set('sec', `rgba(${rgb},${p.sec})`); set('ter', `rgba(${rgb},${p.ter})`);
+  set('thumb', p.dark ? 'rgba(255,255,255,.17)' : 'rgba(255,255,255,.92)');
+  set('glass-bg', p.dark ? 'rgba(255,255,255,.055)' : 'rgba(255,255,255,.46)');
+  set('glass-edge', p.dark ? 'inset 0 0 0 .5px rgba(255,255,255,.15), inset 0 .5px 0 rgba(255,255,255,.12)'
+                           : 'inset 0 0 0 .5px rgba(0,0,0,.11), inset 0 .5px 0 rgba(255,255,255,.9)');
+  set('lens', p.dark ? 'rgba(255,255,255,.11)' : 'rgba(255,255,255,.62)');
+  set('menu-bg', p.dark ? 'rgba(45,46,49,.97)' : 'rgba(249,249,250,.97)');
+  set('mat', p.dark ? 'rgba(21,22,25,.68)' : 'rgba(236,237,240,.88)');
+  // The Adjust panel's solid surface (ManualAdjustmentsView), its rim of light, and the spine a shade under it.
+  set('panel', `color-mix(in srgb, ${p.chrome}, rgb(${ink}) ${p.dark ? 3.4 : 1.4}%)`);
+  set('rim', p.dark ? 'inset 0 0 0 .5px rgba(255,255,255,.07), inset 0 .5px 0 rgba(255,255,255,.1)' : 'inset 0 0 0 .5px rgba(255,255,255,.5), inset 0 .5px 0 rgba(255,255,255,.85)');
+  set('hi', p.dark ? 'rgba(255,255,255,.06)' : 'rgba(255,255,255,.55)');
+  set('spine', p.dark ? 'rgba(0,0,0,.15)' : 'rgba(0,0,0,.05)');
+  set('blend', p.dark ? 'screen' : 'normal'); set('hist-a', p.dark ? .5 : .4);
+  set('luma', p.dark ? 'rgba(255,255,255,.62)' : 'rgba(0,0,0,.34)');
+  // The ambient surround is anchored to its theme's side: dimmer over a dark surround, paler over a light one.
+  set('amb-filter', p.dark ? 'blur(26px) saturate(.95) brightness(.82)' : 'blur(26px) saturate(.7) brightness(1.42)');
+  set('photo', `url("${PHOTO}")`);
+  const springs = CSS.supports('transition-timing-function', 'linear(0, 1)');
+  for (const [k, [r, d]] of Object.entries(MOTION)) { const [ease, ms] = spring(r, d); set('e-' + k, springs ? ease : 'cubic-bezier(.2,.9,.3,1)'); set('t-' + k, ms); }
+}
+
+// ── Symbols, drawn after SF Symbols at light weight ─────────────────────────────
+const gear = (() => {
+  let d = '';
+  for (let i = 0; i < 8; i++) {
+    const a = i * Math.PI / 4, w = Math.PI / 8;
+    [[7.3, a - w * .66], [9.3, a - w * .38], [9.3, a + w * .38], [7.3, a + w * .66]].forEach(([r, t], j) =>
+      d += (i + j ? 'L' : 'M') + (12 + r * Math.cos(t)).toFixed(2) + ' ' + (12 + r * Math.sin(t)).toFixed(2));
+  }
+  return `<path d="${d}Z"/><circle cx="12" cy="12" r="3"/>`;
+})();
+const blades = Array.from({ length: 6 }, (_, i) => {
+  const a = i * Math.PI / 3, b = a + 1.9, at = (r, t) => (12 + r * Math.cos(t)).toFixed(1) + ' ' + (12 + r * Math.sin(t)).toFixed(1);
+  return `M${at(8.6, a)}L${at(3.9, b)}`;
+}).join('');
+const ICONS = {
+  rolls: '<rect x="4.2" y="8.6" width="15.6" height="11" rx="2.2"/><path d="M8.2 8.6v11M15.8 8.6v11M6.8 5.8h10.4M9 3.2h6"/>',
+  roll: '<rect x="4" y="4" width="6.8" height="6.8" rx="1.6"/><rect x="13.2" y="4" width="6.8" height="6.8" rx="1.6"/><rect x="4" y="13.2" width="6.8" height="6.8" rx="1.6"/><rect x="13.2" y="13.2" width="6.8" height="6.8" rx="1.6"/>',
+  frame: '<rect x="3.5" y="5.5" width="17" height="13" rx="2.5"/><circle cx="8.6" cy="10" r="1.4"/><path d="M4 16.4l4.6-4 3.4 2.9 3-2.5 5 4.2"/>',
+  stock: '<path d="M12 4l8 4-8 4-8-4zM4 12l8 4 8-4M4 16l8 4 8-4"/>',
+  adjust: '<path d="M4 7h9M17 7h3M4 12h3M11 12h9M4 17h7M15 17h5"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="13" cy="17" r="2"/>',
+  develop: '<path d="M12 14V3.8M8.6 7L12 3.6 15.4 7M8.2 10H6.5A1.5 1.5 0 0 0 5 11.5v7A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5v-7a1.5 1.5 0 0 0-1.5-1.5h-1.7"/>',
+  settings: gear,
+  light: '<circle cx="12" cy="12" r="3.7"/><path d="M12 3v2.2M12 18.8V21M3 12h2.2M18.8 12H21M5.6 5.6l1.6 1.6M16.8 16.8l1.6 1.6M18.4 5.6l-1.6 1.6M7.2 16.8l-1.6 1.6"/>',
+  color: '<circle cx="12" cy="8.8" r="4.7"/><circle cx="8.4" cy="14.8" r="4.7"/><circle cx="15.6" cy="14.8" r="4.7"/>',
+  detail: '<path d="M12 5.2l7.7 13.3H4.3z"/>',
+  curve: '<path d="M5.6 17.6c6.6-.4 6.2-10.8 12.8-11.2"/><circle cx="4.4" cy="17.8" r="1.5"/><circle cx="19.6" cy="6.2" r="1.5"/>',
+  mask: '<circle cx="12" cy="12" r="8" stroke-dasharray="3.3 2.98"/>',
+  eraser: '<path d="M9.4 19.4l-4.5-4.5a1.7 1.7 0 0 1 0-2.4l7.8-7.8a1.7 1.7 0 0 1 2.4 0l4.6 4.6a1.7 1.7 0 0 1 0 2.4l-7.7 7.7zM8.6 8.9l6.9 6.9M9.4 19.4h10.4"/>',
+  crop: '<path d="M7.2 3.5v13.3h13.3M3.5 7.2h13.3v13.3"/>',
+  lens: `<circle cx="12" cy="12" r="8.6"/><path d="${blades}"/>`,
+  list: '<path d="M9 7h10.5M9 12h10.5M9 17h10.5"/><path d="M4.8 7h.4M4.8 12h.4M4.8 17h.4" stroke-width="2.4"/>',
+  x: '<path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/>', plus: '<path d="M12 5.5v13M5.5 12h13"/>',
+  chev: '<path d="M6 9.5l6 5.5 6-5.5"/>', check: '<path pathLength="1" d="M5.5 12.6l4.3 4.3 8.7-9.6"/>', ring: '<circle cx="12" cy="12" r="7.5"/>',
+  arc: '<path d="M12 4.5a7.5 7.5 0 1 1-7.5 7.5"/>',
+  dots: '<path d="M6 12h.1M12 12h.1M18 12h.1" stroke-width="2.6"/>',
+  undo: '<path d="M5.2 13.2a7 7 0 1 0 1.9-6.3M4.6 4.6v4.6h4.6"/>',
+  trash: '<path d="M5 7h14M9.5 7V4.8h5V7M7 7l.8 12.2h8.4L17 7M10.4 10.5v5.5M13.6 10.5v5.5"/>',
+  ret: '<path d="M19 5.5v6.2a2.3 2.3 0 0 1-2.3 2.3H5.5M9.2 10.2L5.4 14l3.8 3.8"/>',
+  split: '<rect x="4" y="5" width="16" height="14" rx="2.6"/><path d="M12 5v14"/>',
+  stack: '<rect x="3.5" y="8" width="13" height="10.5" rx="2.2"/><path d="M7.5 8V7.2A2.2 2.2 0 0 1 9.7 5h8.6a2.2 2.2 0 0 1 2.2 2.2v6.6a2.2 2.2 0 0 1-2.2 2.2h-1.8"/>',
+  flag: '<path d="M6.5 20.5V4.5h11l-2.4 4.2 2.4 4.2h-11"/>',
+  eye: '<path d="M2.8 12c2.3-4 5.5-6 9.2-6s6.9 2 9.2 6c-2.3 4-5.5 6-9.2 6s-6.9-2-9.2-6z"/><circle cx="12" cy="12" r="2.8"/>',
+  eyeoff: '<path d="M2.8 12c2.3-4 5.5-6 9.2-6s6.9 2 9.2 6c-2.3 4-5.5 6-9.2 6s-6.9-2-9.2-6zM4.5 4.5l15 15"/>',
+  rotl: '<path d="M6 9.6A7 7 0 1 1 5 13M6.2 4.8v4.9h4.9"/>', rotr: '<g transform="matrix(-1 0 0 1 24 0)"><path d="M6 9.6A7 7 0 1 1 5 13M6.2 4.8v4.9h4.9"/></g>',
+  fliph: '<path d="M12 3.6v16.8" stroke-dasharray="2 2.6"/><path d="M9.4 6.8L3.4 17.6h6zM14.6 6.8l6 10.8h-6z"/>',
+  flipv: '<g transform="rotate(90 12 12)"><path d="M12 3.6v16.8" stroke-dasharray="2 2.6"/><path d="M9.4 6.8L3.4 17.6h6zM14.6 6.8l6 10.8h-6z"/></g>',
+  level: '<rect x="3.5" y="8.8" width="17" height="6.4" rx="1.6"/><circle cx="12" cy="12" r="1.5"/><path d="M8 8.8v2M16 8.8v2"/>',
+  swap: '<rect x="4.5" y="9.5" width="8" height="10.5" rx="1.6"/><path d="M10.5 5h5.2A3.3 3.3 0 0 1 19 8.3V13M16.4 10.6L19 13.2l2.6-2.6"/>',
+  brush: '<path d="M4.4 19.6c2.7.3 4.7-.9 5-3.4M9.2 16.6l1.9 1.9L20 8.4a1.5 1.5 0 0 0-2.2-2.2z"/>',
+  linear: '<rect x="4.5" y="4.5" width="15" height="15" rx="2.6"/><path d="M4.5 12h15M7.5 15h9M9.5 17.4h5"/>',
+  radial: '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3.4"/>',
+  subject: '<circle cx="12" cy="5.4" r="2"/><path d="M12 9.2v6.2M8.2 11.2L12 9.2l3.8 2M12 15.4l-2.5 5.2M12 15.4l2.5 5.2"/>',
+  sky: '<path d="M7.6 18a4 4 0 0 1-.6-8 5.2 5.2 0 0 1 10-.9 4.5 4.5 0 0 1-.6 8.9z"/>',
+  person: '<circle cx="12" cy="8.4" r="3.4"/><path d="M5 19.6c1-3.6 3.7-5.4 7-5.4s6 1.8 7 5.4"/>',
+};
+ICONS.photo = ICONS.frame;
+const ic = (name, size = 16, w = 1.25, cls = '') => `<svg class="ic${cls ? ' ' + cls : ''}" width="${size}" height="${size}" viewBox="0 0 24 24" stroke-width="${(w * 24 / size).toFixed(2)}" aria-hidden="true">${ICONS[name]}</svg>`;
+const chev = ic('chev', 9, 1.5);
+
+// ── The controls: each one the app has today, with its range and where it rests ─
+const SPEC = {
+  exposure: ['Exposure', -5, 5, .01, 0], contrast: ['Contrast', -100, 100, 1, 0], highlights: ['Highlights', -100, 100, 1, 0],
+  shadows: ['Shadows', -100, 100, 1, 0], whites: ['Whites', -100, 100, 1, 0], blacks: ['Blacks', -100, 100, 1, 0],
+  warmth: ['Warmth', -100, 100, 1, 0], magenta: ['Magenta', -100, 100, 1, 0],
+  vibrance: ['Vibrance', -100, 100, 1, 0], saturation: ['Saturation', -100, 100, 1, 0],
+  texture: ['Texture', -100, 100, 1, 0], clarity: ['Clarity', -100, 100, 1, 0], dehaze: ['Dehaze', -100, 100, 1, 0],
+  rHighlights: ['Highlights', -100, 100, 1, 0, 'Highlights region'], rLights: ['Lights', -100, 100, 1, 0, 'Lights region'],
+  rDarks: ['Darks', -100, 100, 1, 0, 'Darks region'], rShadows: ['Shadows', -100, 100, 1, 0, 'Shadows region'],
+  distortion: ['Amount', 0, 200, 1, 100, 'Distortion Amount'], purpleAmount: ['Purple Amount', 0, 20, 1, 0], greenAmount: ['Green Amount', 0, 20, 1, 0],
+  purpleLow: ['Purple Hue Low', 0, 100, 1, 30], purpleHigh: ['Purple Hue High', 0, 100, 1, 70],
+  greenLow: ['Green Hue Low', 0, 100, 1, 40], greenHigh: ['Green Hue High', 0, 100, 1, 60],
+  vignette: ['Amount', -100, 100, 1, 0, 'Vignetting Amount'], vignetteMid: ['Midpoint', 0, 100, 1, 50, 'Vignetting Midpoint'],
+  straighten: ['Straighten', -45, 45, .1, 0], vertical: ['Vertical', -100, 100, 1, 0], horizontal: ['Horizontal', -100, 100, 1, 0],
+  aspect: ['Aspect', -100, 100, 1, 0], scale: ['Scale', 50, 150, 1, 100], offsetX: ['X Offset', -100, 100, 1, 0], offsetY: ['Y Offset', -100, 100, 1, 0],
+  brush: ['Size', 1, 20, .1, 4], amount: ['Amount', 0, 200, 1, 100], feather: ['Feather', 0, 100, 1, 50],
+};
+const LIGHT = ['exposure', 'contrast', 'highlights', 'shadows', 'whites', 'blacks'], BALANCE = ['warmth', 'magenta'];
+const KEYS = {
+  light: LIGHT, color: [...BALANCE, 'vibrance', 'saturation'], detail: ['texture', 'clarity', 'dehaze'],
+  curve: ['rHighlights', 'rLights', 'rDarks', 'rShadows'],
+  crop: ['straighten', 'vertical', 'horizontal', 'aspect', 'scale', 'offsetX', 'offsetY'],
+  lens: ['distortion', 'purpleAmount', 'greenAmount', 'vignette', 'vignetteMid'],
+};
+const HUES = [['Purple Hue', 'purpleLow', 'purpleHigh', 'linear-gradient(90deg,#4f58d8,#8a4ce2,#c64fd2,#dc5090)'],
+              ['Green Hue', 'greenLow', 'greenHigh', 'linear-gradient(90deg,#b9b33b,#58b649,#2fae86,#2f8fb0)']];
+const FOCI = [
+  { id: 'light', t: 'Light', ic: 'light', tip: 'Exposure, contrast and the tones' },
+  { id: 'color', t: 'Color', ic: 'color', tip: 'Balance, vibrance and saturation' },
+  { id: 'detail', t: 'Detail', ic: 'detail', tip: 'Texture, clarity and dehaze' },
+  { id: 'curve', t: 'Curve', ic: 'curve', tip: 'Tone, red, green and blue curves' },
+  0,
+  { id: 'masks', t: 'Masks', ic: 'mask', tip: 'Change one part of this frame' },
+  { id: 'remove', t: 'Remove', ic: 'eraser', tip: 'Take an object out of this frame' },
+  0,
+  { id: 'crop', t: 'Crop', ic: 'crop', tip: 'Crop, rotate, straighten and correct perspective' },
+  { id: 'lens', t: 'Lens', ic: 'lens', tip: 'Distortion, fringing and vignetting' },
+];
+const LIST = FOCI.filter(Boolean), ORDER = [...LIST.map(f => f.id), 'edits'], LOOK = new Set(['light', 'color', 'detail']);
+const CH = [{ id: 'tone', t: 'Tone', c: 'linear-gradient(90deg,#55585b 50%,#e6e6e3 50%)', line: 'var(--text)' },
+            { id: 'r', t: 'Red', c: '#e5565b', line: '#e5565b' }, { id: 'g', t: 'Green', c: '#56b563', line: '#56b563' },
+            { id: 'b', t: 'Blue', c: '#5b8ff0', line: '#5b8ff0' }];
+const bend = (y, k) => y - k * Math.sin(2 * Math.PI * y) / (2 * Math.PI);
+const SHAPES = { linear: { t: 'Linear', s: 'Linear', f: y => y }, soft: { t: 'Soft contrast', s: 'Soft', f: y => bend(y, .38) },
+                 lifted: { t: 'Lifted', s: 'Lifted', f: y => .075 + .925 * bend(y, .16) }, strong: { t: 'Strong contrast', s: 'Strong', f: y => bend(y, .78) } };
+const RATIO = { '1:1': 1, '4:5': .8, '3:2': 1.5, '16:9': 16 / 9 };
+
+// A mask's kinds (MaskTile), each with where the mock puts it on this photograph.
+const svgMask = d => `url("data:image/svg+xml,${encodeURIComponent(`<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100' preserveAspectRatio='none'><filter id='b' x='-30%' y='-30%' width='160%' height='160%'><feGaussianBlur stdDeviation='1.1'/></filter><path filter='url(#b)' d='${d}'/></svg>`)}")`;
+const SKY = 'M-10-10H110V23L100 23 95 20 89 13 82 8 77 13 72 19 66 24 60 25 54 27 47 29 40 32 33 33 27 37 22 39 12 34 0 28-10 28Z';
+const PEAK = 'M48 30L54 27 60 25 66 24 72 19 77 13 82 8 89 13 95 20 110 23V54L84 56 66 52 52 47 40 40Z';
+const KINDS = {
+  brush: { t: 'Brush', draw: true, feather: true, shape: f => `radial-gradient(ellipse 27% 24% at 15% 82%, #000 ${88 - f * .7}%, transparent 100%)` },
+  linear: { t: 'Linear', draw: true, feather: true, shape: f => `linear-gradient(180deg, #000 ${44 - f * .36}%, transparent ${44 + f * .36}%)` },
+  radial: { t: 'Radial', draw: true, feather: true, shape: f => `radial-gradient(ellipse 30% 40% at 77% 29%, #000 ${100 - f}%, transparent 100%)` },
+  subject: { t: 'Subject', shape: () => svgMask(PEAK) }, sky: { t: 'Sky', shape: () => svgMask(SKY) },
+  person: { t: 'Person', none: true }, background: { t: 'Background', inv: true, shape: () => svgMask(PEAK), ic: 'photo' },
+};
+
+// ── State ───────────────────────────────────────────────────────────────────────
+const V = Object.fromEntries(Object.entries(SPEC).map(([k, s]) => [k, s[4]]));
+Object.assign(V, { exposure: .35, highlights: -38, shadows: 24, clarity: 10 });
+const S = { mode: 'dark', view: 'panel', focus: 'light', from: 'auto', menu: null, cmp: false, saving: false, k: 1,
+            curve: { ch: 'tone', point: true, shape: { tone: 'linear', r: 'linear', g: 'linear', b: 'linear' } },
+            masks: [], sel: null, mface: 'adjust', overlay: true,
+            removals: [], pending: null, snap: true,
+            cface: 'crop', aspect: 'Original', swap: false, constrain: true, turn: 0, fh: false, fv: false, tool: null, dist: true };
+let MID = 0, RID = 0, PIX = null, LUMA = null, EDITS = [], ZONE = null, GLIDE = false;
+/// Where each knob, each thumb and each switch last stood, so the next page built can show them go to where they stand now.
+const LASTP = new Map(), SEGI = new Map(), SWS = new Map();
+
+const spec = k => { const [t, min, max, step, def, long] = SPEC[k.replace(/^m\./, '')]; return { t, min, max, step, def, long: long ?? t }; };
+const sel = () => S.masks.find(m => m.id === S.sel);
+const get = k => k.startsWith('m.') ? sel()?.v[k.slice(2)] ?? spec(k).def : V[k];
+const put = (k, v) => { if (k.startsWith('m.')) { const m = sel(); if (m) m.v[k.slice(2)] = v; } else V[k] = v; };
+const rot = () => ((S.turn % 4) + 4) % 4;
+const nudge = k => k.endsWith('exposure') ? .1 : spec(k).step < 1 ? spec(k).step : 1;
+function fmt(k, v) {
+  const s = spec(k), dec = k.endsWith('exposure') ? 2 : s.step < 1 ? 1 : 0, n = +v.toFixed(dec);
+  return (n < 0 ? '−' : s.min < 0 && n > 0 ? '+' : '') + Math.abs(n).toFixed(dec);
+}
+function addMask(kind, values = {}) {
+  const K = KINDS[kind], n = S.masks.filter(m => m.kind === kind).length + 1;
+  const m = { id: ++MID, kind, name: K.draw ? `${K.t} ${n}` : K.t + (n > 1 ? ` ${n}` : ''), on: true, invert: false,
+              v: { amount: 100, feather: 50, exposure: 0, contrast: 0, highlights: 0, shadows: 0, whites: 0, blacks: 0, warmth: 0, magenta: 0, ...values } };
+  S.masks.push(m); S.sel = m.id; S.mface = 'adjust';
+}
+addMask('sky', { exposure: -.4, warmth: -8 });
+function maskLine(m) {
+  const parts = [...LIGHT, ...BALANCE].filter(k => m.v[k] !== 0).map(k => `${spec(k).t} ${fmt(k, m.v[k])}`);
+  return parts.length ? parts.join(', ') : 'No changes';
+}
+/// The mask's coverage as CSS, which cuts both its layer of the photograph and its overlay.
+function maskCSS(m) {
+  const K = KINDS[m.kind], shape = K.shape(m.v.feather), inv = m.invert !== !!K.inv;
+  const image = inv ? `linear-gradient(#000,#000), ${shape}` : shape;
+  return `-webkit-mask-image:${image};mask-image:${image};-webkit-mask-size:100% 100%;mask-size:100% 100%;-webkit-mask-repeat:no-repeat;mask-repeat:no-repeat;`
+       + (inv ? '-webkit-mask-composite:xor;mask-composite:exclude;' : '');
+}
+
+/// What each focus holds of the frame's own: a line each, with how to clear it.
+function editsIn(f) {
+  const keys = ks => ks.filter(k => V[k] !== spec(k).def).map(k => ({ t: spec(k).long, v: fmt(k, V[k]) + (k === 'exposure' ? ' EV' : ''), k, undo: () => put(k, spec(k).def) }));
+  switch (f) {
+    case 'curve': return CH.filter(c => S.curve.shape[c.id] !== 'linear')
+      .map(c => ({ t: `${c.t} curve`, v: SHAPES[S.curve.shape[c.id]].t, go: () => S.curve.ch = c.id, undo: () => S.curve.shape[c.id] = 'linear' })).concat(keys(KEYS.curve));
+    case 'masks': return S.masks.map(m => ({ t: m.name, v: m.on ? maskLine(m) : 'Off', go: () => S.sel = m.id, undo: () => dropMask(m.id) }));
+    case 'remove': return S.removals.map(r => ({ t: `Removal ${r.n}`, v: 'Removed', undo: () => S.removals = S.removals.filter(x => x !== r) }));
+    case 'crop': return [
+      ...(S.aspect !== 'Original' ? [{ t: 'Crop', v: S.aspect, undo: () => S.aspect = 'Original' }] : []),
+      ...(rot() || S.fh || S.fv ? [{ t: 'Orientation', v: [rot() && `Rotated ${rot() * 90}°`, (S.fh || S.fv) && 'Flipped'].filter(Boolean).join(', '), undo: upright }] : []),
+      ...keys(KEYS.crop)];
+    case 'lens': return [
+      ...(S.dist ? [] : [{ t: 'Distortion', v: 'Off', undo: () => S.dist = true }]), ...keys(KEYS.lens),
+      ...HUES.filter(([, lo, hi]) => V[lo] !== spec(lo).def || V[hi] !== spec(hi).def)
+             .map(([t, lo, hi]) => ({ t, v: `${V[lo]} to ${V[hi]}`, undo: () => { V[lo] = spec(lo).def; V[hi] = spec(hi).def; } }))];
+    default: return keys(KEYS[f] ?? []);
+  }
+}
+const total = () => LIST.reduce((n, f) => n + editsIn(f.id).length, 0);
+function dropMask(id) { S.masks = S.masks.filter(m => m.id !== id); if (S.sel === id) S.sel = S.masks.at(-1)?.id ?? null; }
+/// The picture turned back the short way round, and unflipped.
+function upright() { const r = rot(); S.turn -= r > 2 ? r - 4 : r; S.fh = S.fv = false; turning(); }
+function resetFocus(f) {
+  (KEYS[f] ?? []).forEach(k => V[k] = spec(k).def);
+  if (f === 'curve') S.curve.shape = { tone: 'linear', r: 'linear', g: 'linear', b: 'linear' };
+  if (f === 'masks') { S.masks = []; S.sel = null; }
+  if (f === 'remove') { S.removals = []; S.pending = null; }
+  if (f === 'crop') { Object.assign(S, { aspect: 'Original', swap: false, tool: null }); upright(); }
+  if (f === 'lens') { S.dist = true; HUES.forEach(([, lo, hi]) => { V[lo] = spec(lo).def; V[hi] = spec(hi).def; }); }
+}
+
+// ── The render, small: one tone curve a channel, as the sliders would bend it ───
+const sstep = (a, b, x) => { const t = clamp((x - a) / (b - a)); return t * t * (3 - 2 * t); };
+const STOPS = { warm: [.0031, 0, -.0031], mag: [.00093, -.00186, .00093] };   // PrintBalance's two axes, in stops a point
+const regions = y => ['rShadows', 'rDarks', 'rLights', 'rHighlights'].reduce((s, k, i) => s + .1 * V[k] / 100 * Math.exp(-(((y - (.125 + .25 * i)) / .16) ** 2)), y);
+const whole = () => ({ ev: V.exposure, con: V.contrast, hi: V.highlights, sh: V.shadows, wh: V.whites, bl: V.blacks, warm: V.warmth, mag: V.magenta,
+                       cla: V.clarity, deh: V.dehaze, sat: V.saturation, vib: V.vibrance });
+const under = (P, m) => { const a = m.v.amount / 100, v = m.v; return { ...P, ev: P.ev + a * v.exposure, con: P.con + a * v.contrast,
+  hi: P.hi + a * v.highlights, sh: P.sh + a * v.shadows, wh: P.wh + a * v.whites, bl: P.bl + a * v.blacks, warm: P.warm + a * v.warmth, mag: P.mag + a * v.magenta }; };
+function curveOf(P, c) {
+  const gain = 2 ** (P.ev + STOPS.warm[c] * P.warm + STOPS.mag[c] * P.mag), k = clamp((P.con + .35 * P.cla + .5 * P.deh) / 100, -1, 1) * .8;
+  const own = SHAPES[S.curve.shape['rgb'[c]]].f, tone = SHAPES[S.curve.shape.tone].f;
+  return x => {
+    let y = clamp(Math.pow(Math.pow(x, 2.2) * gain, 1 / 2.2));
+    y = bend(y, k);
+    y += .24 * P.hi / 100 * sstep(.3, .8, y) * (1 - .65 * y ** 6);
+    y += .24 * P.sh / 100 * (1 - sstep(.2, .7, y)) * (1 - .65 * (1 - y) ** 6);
+    y += .13 * P.wh / 100 * y * y + .13 * P.bl / 100 * (1 - y) * (1 - y);
+    return clamp(own(tone(clamp(regions(clamp(y))))));
+  };
+}
+const satOf = P => clamp((1 + P.sat / 100) * (1 + .45 * P.vib / 100) * (1 + .12 * P.deh / 100), 0, 3);
+function setFilter(id, P) {
+  let f = document.getElementById(id);
+  if (!f) {
+    defs.insertAdjacentHTML('beforeend', `<filter id="${id}" color-interpolation-filters="sRGB" x="0" y="0" width="100%" height="100%"><feComponentTransfer><feFuncR type="table"/><feFuncG type="table"/><feFuncB type="table"/></feComponentTransfer><feColorMatrix type="saturate"/></filter>`);
+    f = document.getElementById(id);
+  }
+  [0, 1, 2].forEach(c => { const fn = curveOf(P, c); f.children[0].children[c].setAttribute('tableValues', Array.from({ length: 33 }, (_, j) => fn(j / 32).toFixed(4)).join(' ')); });
+  f.children[1].setAttribute('values', satOf(P).toFixed(3));
+}
+
+// ── The histogram: the photograph's own, through the same curves ────────────────
+const ZONES = [['blacks', 0, .1], ['shadows', .1, .3], ['exposure', .3, .7], ['highlights', .7, .9], ['whites', .9, 1]];
+const INK = ['#e5484d', '#3fae54', '#4b84f0', 'var(--luma)'];
+const wedge = (dir, n = 10) => `linear-gradient(${dir}, ${Array.from({ length: n }, (_, i) => { const l = Math.round(i / (n - 1) * 235 + 10); return `rgb(${l},${l},${l}) ${i / n * 100}% ${(i + 1) / n * 100}%`; }).join(',')})`;
+const histHTML = () => `<div class="hist" id="hist"><svg viewBox="0 0 244 96" preserveAspectRatio="none"><path class="g" d="M61 0v91M122 0v91M183 0v91"/>
+  ${INK.map(c => `<path class="a" fill="${c}"/>`).join('')}${INK.map(c => `<path class="l" stroke="${c}"/>`).join('')}</svg>
+  <i class="zone"></i><span class="lab"></span><i class="clip" style="left:8px"></i><i class="clip" style="right:8px"></i><i class="wedge" style="background:${wedge('90deg')}"></i></div>`;
+function drawHist(P) {
+  if (!PIX) return;
+  const lut = [0, 1, 2].map(c => { const f = curveOf(P, c); return Uint8Array.from({ length: 256 }, (_, i) => Math.round(f(i / 255) * 255)); });
+  const sat = satOf(P), N = 64, h = [0, 1, 2, 3].map(() => new Float32Array(N)), bin = v => Math.min(N - 1, v * N >> 8);
+  let lo = 0, hi = 0;
+  for (let i = 0; i < PIX.length; i += 4) {
+    const r = lut[0][PIX[i]], g = lut[1][PIX[i + 1]], b = lut[2][PIX[i + 2]], l = .2126 * r + .7152 * g + .0722 * b;
+    h[0][bin(clamp(l + (r - l) * sat, 0, 255))]++; h[1][bin(clamp(l + (g - l) * sat, 0, 255))]++; h[2][bin(clamp(l + (b - l) * sat, 0, 255))]++; h[3][bin(l)]++;
+    if (l < 3) lo++; else if (l > 252) hi++;
+  }
+  const smooth = a => { for (let n = 0; n < 2; n++) a = a.map((v, i) => (2 * v + (a[i - 1] ?? v) + (a[i + 1] ?? v)) / 4); return a; };
+  const s = h.map(smooth), peak = Math.max(...s.map(a => [...a].sort((x, y) => y - x)[2])) * 1.2 || 1;
+  LUMA = [...s[3]].map(v => Math.min(1, v / peak));
+  const X = i => i / (N - 1) * 244, line = a => {
+    const Y = i => 91 - Math.min(1, a[i] / peak) * 82;
+    let d = `M0 ${Y(0).toFixed(1)}`;
+    for (let i = 1; i < N - 1; i++) d += `Q${X(i).toFixed(1)} ${Y(i).toFixed(1)} ${((X(i) + X(i + 1)) / 2).toFixed(1)} ${((Y(i) + Y(i + 1)) / 2).toFixed(1)}`;
+    return d + `L244 ${Y(N - 1).toFixed(1)}`;
+  };
+  const lines = s.map(line), areas = $$('.a', hist), tops = $$('.l', hist), clips = $$('.clip', hist), n = PIX.length / 4;
+  lines.forEach((d, i) => { areas[i].setAttribute('d', d + 'L244 91L0 91Z'); tops[i].setAttribute('d', d); });
+  clips[0].classList.toggle('on', lo / n > .004); clips[1].classList.toggle('on', hi / n > .004);
+}
+/// A Light row lights its range of the histogram, and the range says the row's value.
+function zone(k) {
+  const z = ZONES.find(z => z[0] === k), was = ZONE;
+  ZONE = z && S.focus === 'light' ? k : null;
+  hist.classList.toggle('lit', !!ZONE);
+  if (!ZONE) return;
+  const band = $('.zone', hist);
+  if (!was) { band.style.transition = 'opacity .14s ease-out'; requestAnimationFrame(() => band.style.transition = ''); }
+  band.style.left = z[1] * 100 + '%'; band.style.width = (z[2] - z[1]) * 100 + '%';
+  $('.lab', hist).textContent = `${spec(k).t} ${fmt(k, V[k])}${k === 'exposure' ? ' EV' : ''}`;
+}
+
+// ── Parts ───────────────────────────────────────────────────────────────────────
+function row(k, o = {}) {
+  const s = spec(k), v = get(k), p = (v - s.min) / (s.max - s.min), org = s.min < 0 ? -s.min / (s.max - s.min) : 0;
+  const from = GLIDE && LASTP.has(k) ? LASTP.get(k) : p, rest = v === s.def;
+  return `<div class="row${o.cls ? ' ' + o.cls : ''}" data-k="${k}">
+    <div class="ln"><span>${s.t}</span><button class="rs" data-act="zero:${k}" tabindex="-1" aria-label="Reset ${s.long}" title="Reset ${s.long}"${rest ? ' hidden' : ''}>${ic('undo', 10, 1.4)}</button><input class="vf${rest ? ' zero' : ''}" value="${fmt(k, v)}" aria-label="${s.long}, value" inputmode="decimal" spellcheck="false" autocomplete="off">${o.unit ? `<small>${o.unit}</small>` : ''}</div>
+    <div class="tk${org ? '' : ' uni'}" role="slider" tabindex="0" aria-label="${s.long}" aria-valuemin="${s.min}" aria-valuemax="${s.max}" aria-valuenow="${v}" data-p="${p}" style="--p:${from};--o:${org}">${o.ticks ?? '<i class="rl"></i>'}<i class="fl"></i><b class="kn"></b></div>
+    ${o.after ?? ''}</div>`;
+}
+const rows = (...ks) => ks.map(k => row(k)).join('');
+const tinted = pre => row(pre + 'warmth', { cls: 'warm' }) + row(pre + 'magenta', { cls: 'mag' });
+const sp = '<div class="sp"></div>';
+const sh = (t, tail = '') => `<div class="sh"><span>${t}</span><i></i>${tail}</div>`;
+function sw(act, on, label) {
+  const from = GLIDE && SWS.has(act) ? SWS.get(act) : on;
+  return `<button class="sw" role="switch" aria-checked="${from}" data-on="${on}" aria-label="${label}" data-act="${act}"></button>`;
+}
+function seg(act, cur, opts, style = '') {
+  const i = opts.findIndex(o => o[0] === cur), from = GLIDE && SEGI.has(act) ? SEGI.get(act) : i;
+  return `<div class="seg" data-seg="${act}" data-i="${i}" style="--n:${opts.length};--i:${from};${style}"><i class="thumb"></i>${opts.map(([v, t]) => `<button data-act="${act}:${v}" aria-pressed="${cur === v}">${t}</button>`).join('')}</div>`;
+}
+const menu = (items, cls = '') => `<div class="menu${cls ? ' ' + cls : ''}" role="menu">${items.map(it => typeof it === 'string' ? `<span class="mh">${it}</span>`
+  : it ? `<button role="menuitemradio" data-act="${it[0]}" aria-checked="${!!it[2]}">${it[1]}</button>` : '<hr>').join('')}</div>`;
+function hue([t, lo, hi, g]) {
+  return `<div class="row hue" data-lo="${lo}" data-hi="${hi}"><div class="ln"><span>${t}</span><output>${V[lo]} to ${V[hi]}</output></div>
+    <div class="tk2" style="--a:${V[lo] / 100};--b:${V[hi] / 100};--g:${g}"><b class="kn"></b><b class="kn"></b></div></div>`;
+}
+function tiles() {
+  const tile = k => `<button data-act="tile:${k}"${KINDS[k].none ? ' aria-disabled="true" title="No person found in this frame"' : ''}>${ic(KINDS[k].ic ?? k, 15)}${KINDS[k].t}</button>`;
+  return sh('Draw') + `<div class="tiles c3">${['brush', 'linear', 'radial'].map(tile).join('')}</div>`
+       + sh('Find') + `<div class="tiles c2">${['subject', 'sky', 'person', 'background'].map(tile).join('')}</div>`;
+}
+function graph() {
+  const c = CH.find(c => c.id === S.curve.ch), f = x => clamp(SHAPES[S.curve.shape[c.id]].f(clamp(regions(x))));
+  const line = Array.from({ length: 51 }, (_, i) => `${i * 2},${(100 - f(i / 50) * 100).toFixed(2)}`).join(' ');
+  const flat = S.curve.shape[c.id] === 'linear', at = flat ? [0, 1] : [0, .25, .5, .75, 1], chosen = flat ? 0 : .5, under = LUMA
+    ? `<path fill="rgba(var(--ink),.09)" d="M0 100${LUMA.map((v, i) => `L${(i / 63 * 100).toFixed(1)} ${(100 - v * 62).toFixed(1)}`).join('')}L100 100Z"/>` : '';
+  return `<div class="graph"><i class="wv" style="background:${wedge('0deg', 8)}"></i>
+    <div class="box"><svg viewBox="-6 -6 112 112" preserveAspectRatio="none">${under}
+      <path d="M25 0v100M50 0v100M75 0v100M0 25h100M0 50h100M0 75h100" stroke="rgba(var(--ink),.07)" stroke-width=".4" fill="none"/>
+      <path d="M0 100L100 0" stroke="rgba(var(--ink),.26)" stroke-width=".4" stroke-dasharray="1.6 1.6" fill="none"/>
+      <polyline points="${line}" fill="none" stroke="${c.line}" stroke-width=".85" stroke-linecap="round" stroke-linejoin="round"/>
+      ${at.map(x => `<circle cx="${x * 100}" cy="${100 - f(x) * 100}" r="${x === chosen ? 2.3 : 1.9}" fill="${x === chosen ? c.line : 'var(--well)'}" stroke="${c.line}" stroke-width=".7"/>`).join('')}
+    </svg><span>${c.t}</span></div><i class="wh" style="background:${wedge('90deg', 8)}"></i></div>`;
+}
+
+// ── The pages: one focus each, flat, or two faces behind one switch ─────────────
+const TICKS = Array.from({ length: 41 }, (_, i) => `<i class="${i % 4 ? i % 2 ? '' : 'h' : 'w'}" style="--f:${i / 40}"></i>`).join('');
+const PAGES = {
+  light: () => row('exposure', { cls: 'ev', unit: 'EV', ticks: TICKS, after: '<div class="sc"><span style="--f:0">−5</span><span style="--f:.5">0</span><span style="--f:1">+5</span></div>' })
+    + sp + sp + row('contrast') + sp + rows('highlights', 'shadows') + sp + rows('whites', 'blacks'),
+  color: () => tinted('') + sp + rows('vibrance', 'saturation'),
+  detail: () => rows('texture', 'clarity', 'dehaze'),
+  curve: () => {
+    const cur = S.curve.shape[S.curve.ch];
+    return `<div class="bar" style="margin:0"><div class="chs" role="group" aria-label="Curve channel">${CH.map(c => `<button data-act="ch:${c.id}" aria-pressed="${c.id === S.curve.ch}" aria-label="${c.t}" title="${c.t}"><i style="--c:${c.c}"></i>${S.curve.shape[c.id] !== 'linear' ? '<s></s>' : ''}</button>`).join('')}</div>
+      ${seg('cmode', S.curve.point ? 'point' : 'regions', [['point', 'Point'], ['regions', 'Regions']], 'width:132px')}</div>` + graph()
+      + (S.curve.point ? `<div class="io"><span>In</span><b>${cur === 'linear' ? 0 : 128}</b><span>Out</span><b>${cur === 'linear' ? 0 : Math.round(SHAPES[cur].f(.5) * 255)}</b><i></i><button class="ib" title="Delete the selected point" aria-label="Delete the selected point">${ic('trash', 14)}</button></div>`
+                       : `<div style="margin-top:12px">${rows('rHighlights', 'rLights') + sp + rows('rDarks', 'rShadows')}</div>`)
+      + sh('Starting shape', `<span style="font-size:11px;color:var(--ter)">${SHAPES[cur].t}</span>`)
+      + `<div class="shapes">${Object.entries(SHAPES).map(([id, s]) => `<button data-act="shape:${id}" aria-pressed="${id === cur}"><svg viewBox="-12 -12 124 124" preserveAspectRatio="none"><polyline fill="none" stroke="currentColor" vector-effect="non-scaling-stroke" stroke-width="1.25" stroke-linecap="round" points="${Array.from({ length: 21 }, (_, i) => `${i * 5},${(100 - s.f(i / 20) * 100).toFixed(1)}`).join(' ')}"/></svg>${s.s}</button>`).join('')}</div>`;
+  },
+  masks: () => {
+    if (!S.masks.length) return tiles();
+    const m = sel(), n = S.masks.length;
+    return sh(n === 1 ? '1 mask' : `${n} masks`, `<button class="btn sm" data-act="menu:add" aria-expanded="${S.menu === 'add'}" title="Start another mask on this frame">${ic('plus', 11, 1.5)}Add</button>${S.menu === 'add' ? `<div class="pop">${tiles()}</div>` : ''}`)
+      + `<div class="mlist">${S.masks.map(x => `<div class="mrow${x.on ? '' : ' dim'}" aria-selected="${x.id === S.sel}">
+          <button class="ib" data-act="meye:${x.id}" aria-label="${x.on ? 'Hide' : 'Show'} ${x.name}" title="${x.on ? 'Turn this mask off' : 'Turn this mask on'}">${ic(x.on ? 'eye' : 'eyeoff', 15)}</button>
+          <span class="th"><i style="${maskCSS(x).replace(/"/g, '&quot;')}"></i></span>
+          <button class="tx" data-act="msel:${x.id}"><b>${x.name}</b><em>${x.on ? maskLine(x) : 'Off'}</em></button>
+          <button class="ib del" data-act="mdel:${x.id}" aria-label="Delete ${x.name}" title="Delete this mask">${ic('x', 12)}</button></div>`).join('')}</div>`
+      + (m ? `<div class="bar">${seg('mface', S.mface, [['adjust', 'Adjust'], ['area', 'Area']], 'width:140px')}
+          <button class="chip" data-act="overlay" aria-pressed="${S.overlay}" title="Show where this mask reaches"><i class="odot"></i>Overlay</button></div>`
+        + (S.mface === 'adjust'
+          ? row('m.amount') + sp + rows('m.exposure', 'm.contrast') + sp + rows('m.highlights', 'm.shadows') + sp + rows('m.whites', 'm.blacks') + sp + tinted('m.')
+          : `<div class="comp">${ic(KINDS[m.kind].ic ?? m.kind, 14)}<span>${KINDS[m.kind].t}</span><button class="ib" aria-label="More" title="More">${ic('dots', 14)}</button></div>
+             <div class="ops">${['Add', 'Subtract', 'Intersect'].map(t => `<button class="btn sm" title="${t} a brush, a gradient or a found area">${t}${chev}</button>`).join('')}</div>
+             ${sp}${sp}<div class="swrow"><span>Invert</span>${sw('invert', m.invert, 'Invert')}</div>${KINDS[m.kind].feather ? sp + row('m.feather') : ''}`) : '');
+  },
+  remove: () => {
+    const n = S.removals.length;
+    return sh('Brush') + `<div class="brow">${row('brush')}<span class="bp"><i style="--d:${4 + V.brush}px"></i></span></div>${sp}${sp}
+      <div class="swrow"><div><span>Snap to Object</span><em>A stroke or a click selects the whole object.</em></div>${sw('snap', S.snap, 'Snap to Object')}</div>${sp}${sp}
+      <button class="btn pri" data-act="remove"${S.pending ? '' : ' disabled'}>Remove${ic('ret', 12, 1.6)}</button>
+      <p class="hint" style="opacity:${S.pending ? 0 : 1}">Paint over an object, or click it.</p>`
+      + (n ? `<div class="rule"></div>${sh(n === 1 ? '1 removal' : `${n} removals`)}<div class="mlist">${S.removals.map(r => `<div class="mrow" style="height:36px;padding-left:10px">
+          <span class="tx"><b>Removal ${r.n}</b></span><em style="font-style:normal;font-size:11px;color:var(--sec)">Removed</em>
+          <button class="ib del" data-act="rdel:${r.n}" aria-label="Delete Removal ${r.n}" title="Put this back">${ic('x', 12)}</button></div>`).join('')}</div>` : '');
+  },
+  crop: () => seg('cface', S.cface, [['crop', 'Crop'], ['persp', 'Perspective']]) + (S.cface === 'crop'
+    ? sh('Aspect', `<button class="chip" data-act="menu:aspect" aria-expanded="${S.menu === 'aspect'}">${S.aspect}${chev}</button><button class="ib" data-act="swap" title="Swap crop orientation" aria-label="Swap crop orientation">${ic('swap', 14)}</button>${S.menu === 'aspect' ? menu(['Original', 'Free', 0, ...Object.keys(RATIO)].map(a => a ? [`aspect:${a}`, a, a === S.aspect] : 0)) : ''}`)
+      + `<div class="swrow"><span>Constrain to Image</span>${sw('constrain', S.constrain, 'Constrain to Image')}</div>`
+      + sh('Rotate &amp; Flip') + `<div class="tools4">${[['rot:l', 'rotl', 'Rotate 90° left'], ['rot:r', 'rotr', 'Rotate 90° right'], ['flip:h', 'fliph', 'Flip horizontally'], ['flip:v', 'flipv', 'Flip vertically']]
+          .map(([a, i, t]) => `<button data-act="${a}" title="${t}" aria-label="${t}">${ic(i, 15)}</button>`).join('')}</div>${sp}${sp}
+        <div class="brow">${row('straighten')}<button class="btn sm" data-act="tool:level" aria-pressed="${S.tool === 'level'}" title="Drag along a horizon or a vertical edge on the photograph">${ic('level', 13)}Level</button></div>`
+    : `<div class="two" style="margin-top:14px"><button class="btn sm" data-act="tool:guided" aria-pressed="${S.tool === 'guided'}">Guided Upright</button><button class="btn sm" data-act="tool:quad" aria-pressed="${S.tool === 'quad'}">4-Corner</button></div>
+       <p class="cap">${S.tool === 'guided' ? 'Draw 2 to 4 vertical or horizontal lines on the image' : S.tool === 'quad' ? 'Drag the four corner handles on the photograph' : ''}</p>
+       ${rows('vertical', 'horizontal') + sp + rows('aspect', 'scale') + sp + rows('offsetX', 'offsetY')}`),
+  lens: () => `<div class="plate"><span>${ic('lens', 22, 1)}</span><div>FE 50mm F2.5 G, 50 mm, f/5.6<em>Distortion, from the file</em></div></div>`
+    + sh('Distortion', sw('dist', S.dist, 'Distortion')) + `<div class="${S.dist ? '' : 'off'}">${row('distortion')}</div>`
+    + sh('Defringe') + row('purpleAmount') + hue(HUES[0]) + sp + row('greenAmount') + hue(HUES[1])
+    + sh('Vignetting') + rows('vignette', 'vignetteMid'),
+  edits: () => {
+    EDITS = LIST.map(f => ({ f, items: editsIn(f.id) })).filter(g => g.items.length);
+    if (!EDITS.length) return `<p class="empty">No edits on this frame.<br>It shows ${S.from === 'auto' ? 'Auto' : 'the Original'} as it is.</p>`;
+    return EDITS.map((g, i) => `<button class="eh" data-act="focus:${g.f.id}" title="Open ${g.f.t}">${ic(g.f.ic, 13, 1.2)}${g.f.t}</button>`
+      + g.items.map((it, j) => `<div class="er"><button class="el" data-act="edit:${i}:${j}" title="Open in ${g.f.t}">${it.t}</button><button class="ib" data-act="undo:${i}:${j}" aria-label="Clear ${it.t}" title="Clear ${it.t}">${ic('undo', 10, 1.4)}</button><output>${it.v}</output></div>`).join('')).join('');
+  },
+};
+const RESETS = { light: [['light', 'Reset Light']], color: [['balance', 'Reset Balance'], ['color', 'Reset Color']], detail: [['detail', 'Reset Detail']],
+                 curve: [['curve', 'Reset Curve']], masks: [['masks', 'Delete All Masks']], remove: [['remove', 'Clear Removals']],
+                 crop: [['crop', 'Reset Crop']], lens: [['lens', 'Reset Lens']], edits: [] };
+
+const title = () => S.focus === 'edits' ? 'Edits' : LIST.find(f => f.id === S.focus).t;
+function foot() {
+  const from = S.from === 'auto' ? 'Auto' : 'Original';
+  return `<button class="from" data-act="menu:from" aria-expanded="${S.menu === 'from'}" aria-label="Starting from ${from}" title="Where this frame starts, before its adjustments"><span>From</span>${from}${chev}</button>
+    ${S.menu === 'from' ? menu(['Starting from', ['from:auto', 'Auto', S.from === 'auto'], ['from:original', 'Original', S.from === 'original']], 'l') : ''}
+    <button class="btn" data-cmp title="Hold to show the frame as it starts, from ${from}, without its adjustments">Compare</button>
+    <button class="btn more" data-act="menu:reset" aria-expanded="${S.menu === 'reset'}" aria-label="Reset" title="Reset this focus, or return the frame to its starting point">${ic('undo', 13, 1.4)}${chev}</button>
+    ${S.menu === 'reset' ? menu([...RESETS[S.focus].map(([k, t]) => [`reset:${k}`, t]), ...(RESETS[S.focus].length ? [0] : []), ['reset:all', S.from === 'auto' ? 'Reset to Current Auto' : 'Reset to Original']], 'r') : ''}`;
+}
+
+// ── The window ──────────────────────────────────────────────────────────────────
+win.innerHTML = `
+  <div class="shell"><i class="desk"></i><i class="mat"></i><i class="tint"></i></div>
+  <div class="strip"><div class="lights"><i></i><i></i><i></i></div><span class="wordmark">Argent</span>
+    <div class="ctx"><b>argent-roll</b><em id="ctx"></em></div><span class="top-act">${ic('stack', 14)}Compare</span></div>
+  <nav class="rail" aria-hidden="true">${['rolls', 0, 'roll', 'frame', 0, 'stock', 'adjust', 0, 'develop', 0, 'settings'].map(n => n ? `<a class="${n === 'frame' || n === 'adjust' ? 'here' : ''}">${ic(n, 17)}</a>` : '<hr>').join('')}</nav>
+  <main class="ws"><i class="amb"></i><div class="view"><div class="photo" id="pic"><div class="cut" id="cut"><div class="img" id="img"><i class="lay" id="base"></i><i class="ov"></i><i class="vig"></i><i class="lay raw"></i></div>
+      <div class="cropui"><b></b><b></b><b></b><b></b><s></s><s></s><s></s><s></s></div></div><i class="ring" hidden></i><span class="tag"></span></div></div>
+    <div class="dock"><i class="th"></i><i class="th"></i><i class="th"></i><i class="th"></i><span class="flag">${ic('flag', 16)}</span><s></s><span class="btn" style="margin-right:2px">Portra 400${chev}</span></div></main>
+  <aside class="insp"><div class="panel" role="region" aria-label="Adjustments for this frame">
+    <nav class="fr" id="fr" aria-label="Focus"><i class="hov"></i><i class="lens"></i>${FOCI.map(f => f ? `<button data-act="focus:${f.id}" title="${f.tip}">${ic(f.ic, 17, 1.25)}<span>${f.t}</span><i class="dot"></i></button>` : '<hr>').join('')}
+      <div class="all"><button data-act="focus:edits" title="Everything changed on this frame">${ic('list', 17, 1.25)}<span>Edits</span></button></div></nav>
+    <div class="col" id="col"><div class="top"><div class="hd"><h2 id="ttl"></h2><span class="st" id="st"></span><button class="x" title="Close Adjust" aria-label="Close Adjust">${ic('x', 12, 1.5)}</button></div>
+      <div class="inst" id="inst"><div>${histHTML()}</div></div></div><div class="body" id="body"></div><div class="foot" id="ft"></div></div></div></aside>`;
+const fr = $('#fr'), col = $('#col'), ttl = $('#ttl'), inst = $('#inst'), hist = $('#hist'), body = $('#body'), ft = $('#ft'),
+      pic = $('#pic'), cut = $('#cut'), img = $('#img'), base = $('#base');
+
+/// The page for the focus, built again. Knobs, thumbs and switches that stand somewhere new are seen to go there.
+function render(enter) {
+  const held = document.activeElement?.dataset?.act, y = body.scrollTop;
+  GLIDE = !enter;
+  drawHist(whole());
+  body.innerHTML = PAGES[S.focus](); ft.innerHTML = foot();
+  body.scrollTop = enter ? 0 : y;
+  settle(); fx();
+  if (held && !document.activeElement?.dataset?.act) $(`[data-act="${held}"]`, win)?.focus({ preventScroll: true });
+}
+function settle() {
+  const moves = [];
+  $$('.tk[data-p]', body).forEach(t => {
+    if (+t.dataset.p !== +t.style.getPropertyValue('--p')) moves.push(() => { t.classList.add('glide'); t.style.setProperty('--p', t.dataset.p); setTimeout(() => t.classList.remove('glide'), 560); });
+    LASTP.set(t.closest('.row').dataset.k, +t.dataset.p);
+  });
+  $$('.seg', body).forEach(s => {
+    if (+s.dataset.i !== +s.style.getPropertyValue('--i')) moves.push(() => s.style.setProperty('--i', s.dataset.i));
+    SEGI.set(s.dataset.seg, +s.dataset.i);
+  });
+  $$('.sw', body).forEach(s => {
+    if (s.dataset.on !== s.getAttribute('aria-checked')) moves.push(() => s.setAttribute('aria-checked', s.dataset.on));
+    SWS.set(s.dataset.act, s.dataset.on === 'true');
+  });
+  if (!moves.length) return;
+  void body.offsetWidth;
+  moves.forEach(move => move());
+}
+/// The head for the focus: its name, and the histogram where the focus is the whole picture's.
+function open(f) {
+  S.focus = f;
+  ttl.textContent = title();
+  inst.classList.toggle('none', !LOOK.has(f)); hist.classList.toggle('live', f === 'light');
+  zone(null);
+}
+function go(f, k) {
+  const changed = f !== S.focus, dir = Math.sign(ORDER.indexOf(f) - ORDER.indexOf(S.focus)) || 1;
+  Object.assign(S, { menu: null, tool: null });
+  if (changed) open(f);
+  render(changed);
+  if (changed) {
+    col.style.setProperty('--dir', dir);
+    for (const el of [body, ttl]) { el.classList.remove('in'); void el.offsetWidth; el.classList.add('in'); }
+    col.classList.remove('scrolled');
+  }
+  const hit = k && $(`.row[data-k="${k}"]`, body);
+  if (hit) { hit.scrollIntoView({ block: 'nearest' }); hit.classList.add('pulse'); }
+}
+
+/// The spine's marks, and its lens: a drop, whose edge in front moves on a quicker spring than the one behind.
+const LENS = 28;
+function marks() {
+  $$('button', fr).forEach(b => {
+    const f = b.dataset.act.slice(6);
+    b.setAttribute('aria-pressed', f === S.focus);
+    if (f !== 'edits') b.classList.toggle('has', editsIn(f).length > 0);
+  });
+  const on = $(`[data-act="focus:${S.focus}"]`, fr), lens = $('.lens', fr), top = on.offsetTop, placed = lens.style.top !== '';
+  if (placed && parseFloat(lens.style.top) === top) return;
+  const down = top > parseFloat(lens.style.top), lead = down ? 'bottom' : 'top', trail = down ? 'top' : 'bottom';
+  lens.style.transition = placed ? `${lead} var(--t-lead) var(--e-lead), ${trail} var(--t-trail) var(--e-trail)` : 'none';
+  lens.style.top = top + 'px'; lens.style.bottom = fr.clientHeight - top - LENS + 'px';
+}
+/// The save line. The spinner gives way to the check in place, which is drawn on as the save ends.
+function saveLine(n) {
+  const st = $('#st'), state = S.saving ? 'saving' : n ? 'saved' : 'none', was = st.dataset.s;
+  if (was === state) return;
+  st.dataset.s = state;
+  st.innerHTML = state === 'saving' ? ic('arc', 11, 1.6, 'spin') + 'Saving…'
+    : state === 'saved' ? ic('check', 11, 1.6, was === 'saving' ? 'draw' : '') + 'Saved' : ic('ring', 10, 1.4) + 'No adjustments';
+}
+
+/// Everything that follows a value: the photograph, its histogram, the spine's marks and the save line.
+function fx() {
+  const P = whole(), odd = rot() % 2, a = odd ? 1 / ASPECT : ASPECT, view = pic.parentElement;
+  const pw = Math.min(view.clientWidth, view.clientHeight * a), ph = pw / a;
+  pic.style.width = pw + 'px'; pic.style.height = ph + 'px';
+  img.style.width = (odd ? ph : pw) + 'px'; img.style.height = (odd ? pw : ph) + 'px';
+  const t = Math.abs(V.straighten) * Math.PI / 180, cover = Math.cos(t) + Math.sin(t) * ASPECT;
+  img.style.transform = `translate(-50%,-50%) rotate(${S.turn * 90 + V.straighten}deg) scale(${(S.fh ? -1 : 1) * cover},${(S.fv ? -1 : 1) * cover})`;
+
+  setFilter('tone', P);
+  base.style.filter = 'url(#tone)';
+  const ids = S.masks.map(m => m.id).join();
+  if (pic.dataset.ids !== ids) {
+    pic.dataset.ids = ids;
+    $$('.lay[data-m]', img).forEach(e => e.remove());
+    S.masks.forEach(m => base.insertAdjacentHTML('afterend', `<i class="lay" data-m="${m.id}"></i>`));
+  }
+  for (const m of S.masks) {
+    setFilter('tone-' + m.id, under(P, m));
+    $(`.lay[data-m="${m.id}"]`, img).style.cssText = `filter:url(#tone-${m.id});${maskCSS(m)}display:${m.on ? 'block' : 'none'}`;
+  }
+  const m = sel(), ov = $('.ov', img), amount = V.vignette / 100, r = S.aspect in RATIO ? (S.swap ? 1 / RATIO[S.aspect] : RATIO[S.aspect]) : 0;
+  if (m) ov.style.cssText = maskCSS(m);
+  ov.classList.toggle('on', S.focus === 'masks' && !!m?.on && S.overlay);
+  $('.vig', img).style.background = amount
+    ? `radial-gradient(ellipse at center, transparent ${V.vignetteMid * .7}%, rgba(${amount < 0 ? '0,0,0' : '255,255,255'},${Math.abs(amount) * .78}) 100%)` : 'none';
+  // The crop: its frame while Crop is the focus, and the picture cut to it everywhere else.
+  const w = !r ? 1 : r > a ? 1 : r / a, h = !r ? 1 : r > a ? a / r : 1, ui = $('.cropui', pic), cropping = S.focus === 'crop';
+  ui.classList.toggle('on', cropping);
+  ui.style.left = (1 - w) * 50 + '%'; ui.style.top = (1 - h) * 50 + '%'; ui.style.width = w * 100 + '%'; ui.style.height = h * 100 + '%';
+  cut.style.clipPath = cropping ? 'inset(0)' : `inset(${(1 - h) * 50}% ${(1 - w) * 50}%)`;
+  pic.classList.toggle('showraw', S.cmp);
+  $('.tag', pic).textContent = S.from === 'auto' ? 'Auto' : 'Original';
+  pic.classList.toggle('brushing', S.focus === 'remove');
+  if (S.focus !== 'remove') $('.ring', pic).hidden = true;
+  const want = S.pending && S.focus === 'remove' ? `${S.pending.x},${S.pending.y}` : '', blob = $('.blob', pic);
+  if ((blob?.dataset.at ?? '') !== want) {
+    blob?.remove();
+    if (want) { const d = S.pending.d * (S.pending.snap ? 2.3 : 1); pic.insertAdjacentHTML('beforeend', `<i class="blob${S.pending.snap ? ' snap' : ''}" data-at="${want}" style="left:${S.pending.x}%;top:${S.pending.y}%;width:${d}px;height:${d}px"></i>`); }
+  }
+
+  drawHist(P);
+  const n = total();
+  marks(); saveLine(n);
+  $('#ctx').textContent = `3 of 36 · DSC06673${n ? ' · Edited' : ''}`;
+}
+let saved, turned;
+function touch() { S.saving = true; clearTimeout(saved); saved = setTimeout(() => { S.saving = false; fx(); }, 700); }
+/// A quarter turn or a flip is seen to happen: the picture goes round on a spring.
+function turning() { pic.classList.add('turn'); clearTimeout(turned); turned = setTimeout(() => pic.classList.remove('turn'), 620); }
+
+/// A value moves: its rows follow in place, so a drag never builds the page again.
+function setv(k, v) {
+  const s = spec(k);
+  v = +clamp(Math.round(v / s.step) * s.step, s.min, s.max).toFixed(2);
+  const pair = HUES.find(h => h[1] === k || h[2] === k);
+  if (pair) v = pair[1] === k ? Math.min(v, V[pair[2]] - 5) : Math.max(v, V[pair[1]] + 5);
+  if (get(k) === v) return;
+  put(k, v); show(k); touch(); fx();
+}
+function show(k, typed) {
+  const s = spec(k), v = get(k), p = (v - s.min) / (s.max - s.min);
+  LASTP.set(k, p);
+  $$(`.row[data-k="${k}"]`, win).forEach(r => {
+    const tk = $('.tk', r), f = $('.vf', r);
+    tk.style.setProperty('--p', p); tk.dataset.p = p; tk.setAttribute('aria-valuenow', v);
+    if (typed || document.activeElement !== f) f.value = fmt(k, v);
+    f.classList.toggle('zero', v === s.def); $('.rs', r).hidden = v === s.def;
+  });
+  $$(`.hue[data-lo="${k}"], .hue[data-hi="${k}"]`, win).forEach(r => {
+    const lo = V[r.dataset.lo], hi = V[r.dataset.hi], tk = $('.tk2', r);
+    tk.style.setProperty('--a', lo / 100); tk.style.setProperty('--b', hi / 100); $('output', r).textContent = `${lo} to ${hi}`;
+  });
+  if (k.startsWith('m.')) { const el = $('.mrow[aria-selected=true]', body), m = sel(); if (el && m) { $('em', el).textContent = maskLine(m); $('.th i', el).style.cssText = maskCSS(m); } }
+  if (k === 'brush') $('.bp i', body)?.style.setProperty('--d', 4 + v + 'px');
+  if (k === ZONE) zone(k);
+}
+/// A typed value: what the field holds is taken if it is a number, and the field says what the row then stands at.
+function commit(field) {
+  const k = field.closest('.row').dataset.k, n = parseFloat(field.value.replace('−', '-').replace(',', '.'));
+  if (Number.isFinite(n)) {
+    // A typed value is a jump, so the knob is seen to make it.
+    const tk = $('.tk', field.closest('.row'));
+    tk.classList.add('glide'); setTimeout(() => tk.classList.remove('glide'), 560);
+    setv(k, n);
+  }
+  show(k, true);
+}
+
+function act(a, x, y) {
+  switch (a) {
+    case 'focus': return go(x);
+    case 'edit': { const g = EDITS[x], it = g.items[y]; it.go?.(); return go(g.f.id, it.k); }
+    case 'menu': S.menu = S.menu === x ? null : x; return render();
+    case 'zero': put(x, spec(x).def); touch(); break;
+    case 'undo': EDITS[x].items[y].undo(); touch(); break;
+    case 'mface': S.mface = x; break;
+    case 'cface': S.cface = x; S.tool = null; break;
+    case 'cmode': S.curve.point = x === 'point'; break;
+    case 'ch': S.curve.ch = x; break;
+    case 'shape': S.curve.shape[S.curve.ch] = x; touch(); break;
+    case 'tile': addMask(x); touch(); break;
+    case 'msel': S.sel = +x; break;
+    case 'meye': { const m = S.masks.find(m => m.id === +x); m.on = !m.on; touch(); break; }
+    case 'mdel': dropMask(+x); touch(); break;
+    case 'overlay': S.overlay = !S.overlay; break;
+    case 'invert': sel().invert = !sel().invert; touch(); break;
+    case 'snap': S.snap = !S.snap; break;
+    case 'remove': if (S.pending) { S.removals.push({ n: ++RID }); S.pending = null; touch(); } break;
+    case 'rdel': S.removals = S.removals.filter(r => r.n !== +x); touch(); break;
+    case 'aspect': S.aspect = x; touch(); break;
+    case 'swap': S.swap = !S.swap; break;
+    case 'constrain': S.constrain = !S.constrain; break;
+    case 'rot': S.turn += x === 'l' ? -1 : 1; turning(); touch(); break;
+    case 'flip': if (x === 'h') S.fh = !S.fh; else S.fv = !S.fv; turning(); touch(); break;
+    case 'tool': S.tool = S.tool === x ? null : x; break;
+    case 'dist': S.dist = !S.dist; touch(); break;
+    case 'from': S.from = x; break;
+    case 'reset':
+      if (x === 'all') LIST.forEach(f => resetFocus(f.id));
+      else if (x === 'balance') BALANCE.forEach(k => V[k] = 0);
+      else resetFocus(x);
+      touch(); break;
+  }
+  S.menu = null;
+  render();
+}
+
+// ── Hands ───────────────────────────────────────────────────────────────────────
+win.addEventListener('click', e => {
+  const b = e.target.closest('[data-act]');
+  if (b && win.contains(b) && !b.disabled && b.getAttribute('aria-disabled') !== 'true') return act(...b.dataset.act.split(':'));
+  // Remove's brush: a click on the photograph selects what Return will take out.
+  if (S.focus === 'remove' && e.target.closest('#pic')) {
+    const r = pic.getBoundingClientRect();
+    S.pending = { x: +((e.clientX - r.left) / r.width * 100).toFixed(2), y: +((e.clientY - r.top) / r.height * 100).toFixed(2), d: 8 + V.brush * 5, snap: S.snap };
+    render();
+  }
+});
+win.addEventListener('pointerdown', e => {
+  if (e.target.closest('[data-cmp]')) { S.cmp = true; fx(); return; }
+  const tk = e.target.closest('.tk, .tk2'), live = e.target.closest('.hist.live');
+  if (tk) {
+    e.preventDefault(); tk.focus?.();
+    const r = tk.getBoundingClientRect(), pad = 5.5 * S.k, line = tk.closest('.row');
+    const frac = ev => clamp((ev.clientX - r.left - pad) / (r.width - 2 * pad));
+    let k = line.dataset.k, knob = null;
+    if (!k) {
+      const at = frac(e) * 100, low = Math.abs(at - V[line.dataset.lo]) <= Math.abs(at - V[line.dataset.hi]);
+      k = low ? line.dataset.lo : line.dataset.hi; knob = $$('.kn', tk)[low ? 0 : 1];
+    }
+    const s = spec(k);
+    drag(tk, e, ev => setv(k, s.min + frac(ev) * (s.max - s.min)), false, knob);
+  } else if (live && ZONE) {
+    // The histogram is a control while Light is the focus: a drag on a range moves that range's row.
+    e.preventDefault();
+    const k = ZONE, s = spec(k), x0 = e.clientX, v0 = V[k], width = live.getBoundingClientRect().width;
+    drag(live, e, ev => setv(k, v0 + (ev.clientX - x0) / width * (s.max - s.min) * .6), true);
+  }
+});
+function drag(el, e, move, relative, knob) {
+  el.classList.add('held'); knob?.classList.add('held');
+  try { el.setPointerCapture(e.pointerId); } catch {}
+  if (!relative) move(e);
+  const up = () => { el.classList.remove('held'); knob?.classList.remove('held'); el.removeEventListener('pointermove', move); el.removeEventListener('pointerup', up); el.removeEventListener('pointercancel', up); };
+  el.addEventListener('pointermove', move); el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up);
+}
+addEventListener('pointerup', () => { if (S.cmp) { S.cmp = false; fx(); } });
+addEventListener('pointerdown', e => { if (S.menu && !e.target.closest('.menu, .pop, [data-act^="menu:"]')) { S.menu = null; render(); } });
+win.addEventListener('dblclick', e => {
+  const line = e.target.closest('.row');
+  if (!line || e.target.closest('button, input')) return;
+  (line.dataset.k ? [line.dataset.k] : [line.dataset.lo, line.dataset.hi]).forEach(k => put(k, spec(k).def));
+  touch(); render();
+});
+win.addEventListener('pointerover', e => {
+  if (e.target.closest('.hist') || $('.held', win)) return;
+  zone(e.target.closest('.row')?.dataset.k);
+});
+hist.addEventListener('pointermove', e => {
+  if (!hist.classList.contains('live') || hist.classList.contains('held')) return;
+  const r = hist.getBoundingClientRect(), at = (e.clientX - r.left) / r.width, k = (ZONES.find(z => at < z[2]) ?? ZONES[4])[0];
+  if (k !== ZONE) zone(k);
+});
+hist.addEventListener('pointerleave', () => { if (!$('.held', win)) zone(null); });
+// The spine's one hover fill: it travels from one focus to the next while it shows, and is put in place when it comes back.
+fr.addEventListener('pointerover', e => {
+  const b = e.target.closest('button'), hov = $('.hov', fr);
+  if (!b) return;
+  if (b.getAttribute('aria-pressed') === 'true') return hov.classList.remove('on');
+  hov.style.transition = hov.classList.contains('on') ? '' : 'opacity .15s ease-out';
+  hov.style.top = b.offsetTop + 'px'; hov.classList.add('on');
+});
+fr.addEventListener('pointerleave', () => $('.hov', fr).classList.remove('on'));
+fr.addEventListener('click', () => $('.hov', fr).classList.remove('on'));
+body.addEventListener('scroll', () => col.classList.toggle('scrolled', body.scrollTop > 1));
+pic.addEventListener('pointermove', e => {
+  if (S.focus !== 'remove') return;
+  const r = pic.getBoundingClientRect(), ring = $('.ring', pic), d = 8 + V.brush * 5;
+  ring.hidden = false; ring.style.cssText = `left:${(e.clientX - r.left) / S.k}px;top:${(e.clientY - r.top) / S.k}px;width:${d}px;height:${d}px`;
+});
+pic.addEventListener('pointerleave', () => $('.ring', pic).hidden = true);
+win.addEventListener('focusin', e => { if (e.target.matches('.vf')) e.target.select(); });
+win.addEventListener('change', e => { if (e.target.matches('.vf')) commit(e.target); });
+
+addEventListener('keydown', e => {
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  const field = e.target.matches?.('.vf') && e.target, tk = e.target.closest?.('.tk');
+  const dir = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1 }[e.key];
+  if (field) {
+    const k = field.closest('.row').dataset.k;
+    if (e.key === 'Enter') field.blur();
+    else if (e.key === 'Escape') { field.value = fmt(k, get(k)); field.blur(); }
+    else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') { e.preventDefault(); setv(k, get(k) + dir * nudge(k) * (e.shiftKey ? 5 : 1)); show(k, true); field.select(); }
+    return;
+  }
+  if (tk && dir) { const k = tk.closest('.row').dataset.k; e.preventDefault(); return setv(k, get(k) + dir * nudge(k) * (e.shiftKey ? 5 : 1)); }
+  const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+  if (e.target.closest?.('#fr') && step) {
+    e.preventDefault();
+    const next = ORDER[(ORDER.indexOf(S.focus) + step + ORDER.length) % ORDER.length];
+    go(next); return $(`[data-act="focus:${next}"]`, fr)?.focus();
+  }
+  if (e.key === 'Escape' && S.menu) { S.menu = null; return render(); }
+  if (e.key === 'Enter' && S.focus === 'remove' && S.pending && !e.target.closest?.('button')) return act('remove');
+  if (e.key === ' ' && e.target.closest?.('[data-cmp]') && !e.repeat) { e.preventDefault(); S.cmp = true; return fx(); }
+  if (/^[1-9]$/.test(e.key)) go(ORDER[e.key - 1]);
+});
+addEventListener('keyup', e => { if (e.key === ' ' && S.cmp) { S.cmp = false; fx(); } });
+
+// ── The window's size in the mockup's frame ─────────────────────────────────────
+function layout() {
+  const room = stage.clientWidth;
+  if (!room) return;
+  const width = S.view === 'whole' ? Math.min(1280, Math.max(1180, room)) : Math.min(1280, Math.max(700, room)), k = Math.min(1, room / width);
+  S.k = k;
+  win.classList.toggle('norail', S.view === 'panel' && room < 900);
+  win.style.width = width + 'px';
+  win.style.transform = `scale(${k})`;
+  win.style.left = Math.max(0, (room - width * k) / 2) + 'px';
+  stage.style.height = Math.ceil(760 * k) + 'px';
+  fx();
+}
+document.querySelectorAll('.sim button').forEach(b => b.addEventListener('click', () => {
+  if (b.dataset.view) S.view = b.dataset.view; else S.mode = b.dataset.mode;
+  b.parentElement.querySelectorAll('button').forEach(o => o.setAttribute('aria-pressed', o === b));
+  paint(); layout();
+}));
+let lastRoom = 0;
+new ResizeObserver(() => { if (stage.clientWidth !== lastRoom) { lastRoom = stage.clientWidth; layout(); } }).observe(stage);
+
+win.classList.add('boot');
+paint(); open(S.focus); render(true); layout();
+requestAnimationFrame(() => requestAnimationFrame(() => win.classList.remove('boot')));
+const source = new Image();
+source.onload = () => {
+  const c = document.createElement('canvas'), g = c.getContext('2d', { willReadFrequently: true });
+  c.width = 128; c.height = 72; g.drawImage(source, 0, 0, 128, 72);
+  try { PIX = g.getImageData(0, 0, 128, 72).data; } catch { PIX = null; }
+  render(true);
+};
+source.src = PHOTO;
+</script>
+</body>
+</html>

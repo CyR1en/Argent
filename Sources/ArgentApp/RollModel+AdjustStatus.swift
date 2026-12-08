@@ -16,7 +16,7 @@ enum AdjustSaveStatus: Equatable {
     case failed(String)
 }
 
-/// The inspector's word for its starting point's comparison, so the five tabs name it the
+/// The inspector's word for its starting point's comparison, so every focus names it the
 /// same way: **Compare to Auto**, or **Compare to Original** for a frame that starts there, on all of
 /// them. Neutral RAW (Space) is a separate comparison with its own label. The resets beside it are a menu's rows
 /// (`InspectorMenus.resetMenu`).

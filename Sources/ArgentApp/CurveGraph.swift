@@ -133,11 +133,11 @@ final class CurveGraphView: NSView {
     static func color(of channel: ToneCurves.Channel) -> NSColor {
         switch channel {
         case .tone: NSColor(Graphite.text)
-        case .red: Graphite.isDark ? NSColor(srgbRed: 0.85, green: 0.58, blue: 0.55, alpha: 1)
+        case .red: Graphite.isDark ? NSColor(srgbRed: 0.90, green: 0.34, blue: 0.36, alpha: 1)
             : NSColor(srgbRed: 0.68, green: 0.20, blue: 0.17, alpha: 1)
-        case .green: Graphite.isDark ? NSColor(srgbRed: 0.60, green: 0.75, blue: 0.59, alpha: 1)
+        case .green: Graphite.isDark ? NSColor(srgbRed: 0.34, green: 0.71, blue: 0.39, alpha: 1)
             : NSColor(srgbRed: 0.15, green: 0.45, blue: 0.18, alpha: 1)
-        case .blue: Graphite.isDark ? NSColor(srgbRed: 0.60, green: 0.69, blue: 0.83, alpha: 1)
+        case .blue: Graphite.isDark ? NSColor(srgbRed: 0.36, green: 0.56, blue: 0.94, alpha: 1)
             : NSColor(srgbRed: 0.16, green: 0.34, blue: 0.68, alpha: 1)
         }
     }
@@ -182,14 +182,14 @@ final class CurveGraphView: NSView {
             addCursorRect(NSRect(x: center.x - 10, y: center.y - 10, width: 20, height: 20), cursor: .openHand)
         }
     }
-    /// Graphite's graph: a matte well with a fine quarter
-    /// grid, the faint distribution, the dashed unchanged diagonal, the curve and its points in
-    /// the theme's text colour (or the channel's colour), and with keyboard focus a ring round the well.
+    /// Graphite's graph: the histogram's well, with a fine quarter grid, the faint distribution, the dashed unchanged
+    /// diagonal, and the curve and its points in the theme's text colour (or the channel's colour): the chosen point filled,
+    /// the others rings on the well. Keyboard focus draws nothing of its own; the panel's controls show no focus indicator.
     override func draw(_ dirtyRect: NSRect) {
-        // A well of the panel's ink, as the histogram over the tabs is.
+        // The well the histogram over the Light pages sits in (`FrameHistogram`).
         let box = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: Self.radius, yRadius: Self.radius)
-        Graphite.inkNSColor(0.045).setFill(); box.fill()
-        Graphite.inkNSColor(0.09).setStroke(); box.lineWidth = 1; box.stroke()
+        NSColor(Graphite.well).setFill(); box.fill()
+        NSColor(Graphite.border).setStroke(); box.lineWidth = 1; box.stroke()
         let r = graphRect
         if !pointMode {
             // The four regions the sliders under the graph shape, each a quarter of the tones about its centre
@@ -243,18 +243,14 @@ final class CurveGraphView: NSView {
             curveColor.withAlphaComponent(isEnabled ? 1 : 0.4).setStroke(); line.lineWidth = 1.6; line.stroke()
         }
         if pointMode {
-            let surround = NSColor(Graphite.chrome)
+            let well = NSColor(Graphite.well), ink = curveColor.withAlphaComponent(isEnabled ? 1 : 0.4)
             for (i, point) in curve.points.enumerated() {
                 let center = position(point), chosen = i == selectedPoint
-                let radius: CGFloat = chosen ? 4.6 : 3.8
+                let radius: CGFloat = chosen ? 5 : 4
                 let dot = NSBezierPath(ovalIn: NSRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2))
-                curveColor.withAlphaComponent(isEnabled ? 1 : 0.4).setFill(); dot.fill()
-                surround.setStroke(); dot.lineWidth = 1; dot.stroke()
-                if chosen {
-                    let ring = NSBezierPath(ovalIn: NSRect(x: center.x - radius - 2.5, y: center.y - radius - 2.5,
-                                                           width: (radius + 2.5) * 2, height: (radius + 2.5) * 2))
-                    curveColor.withAlphaComponent(0.75).setStroke(); ring.lineWidth = 1; ring.stroke()
-                }
+                // The chosen point filled in the curve's colour; the others rings of it on the well.
+                (chosen ? ink : well).setFill(); dot.fill()
+                ink.setStroke(); dot.lineWidth = 1.5; dot.stroke()
             }
         }
         // Which curve this is, in the corner the curve leaves last. In Regions mode that corner is a region's name, and the
@@ -265,14 +261,10 @@ final class CurveGraphView: NSView {
             ]).draw(at: NSPoint(x: r.minX + 4, y: r.minY + 2))
         }
         if pointMode, curve.points.indices.contains(selectedPoint) { drawTag(for: curve.points[selectedPoint]) }
-        if window?.firstResponder === self {
-            let ring = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: Self.radius, yRadius: Self.radius)
-            NSColor(Graphite.selection).withAlphaComponent(0.9).setStroke(); ring.lineWidth = Graphite.Metric.focusRing; ring.stroke()
-        }
     }
 
     /// The well's corners.
-    static let radius: CGFloat = 6
+    static let radius: CGFloat = 8
 
     /// The selected point's numbers beside it, the tone it takes and the tone it gives, so a drag is read where the eye is.
     /// Over the point, or under it where the point is near the graph's top; kept inside the graph at either side.

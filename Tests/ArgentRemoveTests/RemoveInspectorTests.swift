@@ -12,12 +12,13 @@ import Testing
 @MainActor @Suite(.serialized) struct RemoveInspectorTests {
     typealias Row = RemovalRowState
 
-    // MARK: The strip
+    // MARK: The spine
 
-    @Test func theStripHasSixTabsInTheirOrderAndRemoveSaysItsKey() {
+    @Test func theSpineHasRemoveBesideMasksAndRemoveSaysItsKey() {
         #expect(AdjustInspectorTab.showsRemove)
-        #expect(AdjustInspectorTab.allCases == [.light, .curve, .masks, .lens, .remove, .crop])
-        #expect(AdjustInspectorTab.allCases.map(\.title) == ["Light", "Curve", "Masks", "Lens", "Remove", "Crop"])
+        #expect(AdjustInspectorTab.allCases == [.light, .color, .detail, .curve, .masks, .remove, .crop, .lens])
+        // With Masks, the two that act on a part of the picture.
+        #expect(AdjustInspectorTab.groups.first { $0.contains(.remove) } == [.masks, .remove])
         #expect(AdjustInspectorTab.remove.accessibilityLabel == "Remove objects")
         #expect(AdjustInspectorTab.remove.help == "Remove an object from this frame (Q)")
         // The others say what they said.

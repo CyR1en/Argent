@@ -20,6 +20,9 @@ struct FrameHistogram: Sendable, Equatable {
     var red: [Float]
     var green: [Float]
     var blue: [Float]
+    /// The picture's luminance, its codes weighed as Rec. 709 weighs them, on the channels' scale: the gray the
+    /// histogram draws among the three. Empty for a histogram made without it.
+    var luma: [Float] = []
     /// The share of pixels with a channel at or past the print's black, and at or past its white, as the
     /// Option-held clipping view counts them (`LightClipping`).
     var shadowsClipped: Double
@@ -58,30 +61,38 @@ struct FrameHistogram: Sendable, Equatable {
         let count = pixels.count / 4
         guard count > 0 else { return nil }
         let limits = (0..<3).allSatisfy { limits.white[$0] > limits.black[$0] } ? limits : .display
-        var counts = [[Float]](repeating: .init(repeating: 0, count: binCount), count: 3)
+        var counts = [[Float]](repeating: .init(repeating: 0, count: binCount), count: 4)
         var black = 0, white = 0
         for i in stride(from: 0, to: count * 4, by: 4) {
             let r = pixels[i], g = pixels[i + 1], b = pixels[i + 2]
             counts[0][bin(r)] += 1
             counts[1][bin(g)] += 1
             counts[2][bin(b)] += 1
+            counts[3][bin(luma(r, g, b))] += 1
             if r <= limits.black.x || g <= limits.black.y || b <= limits.black.z { black += 1 }
             if r >= limits.white.x || g >= limits.white.y || b >= limits.white.z { white += 1 }
         }
         let smoothed = counts.map(smooth)
         // One scale for the three, from the tallest bin between the print's ends and clear of their
         // spikes' reach, so a crushed black or a paper white does not flatten everything else; the
-        // spike is cut at the top instead. A picture all at its ends scales by its spike.
+        // spike is cut at the top instead. A picture all at its ends scales by its spike. Luminance
+        // takes the same scale, so it reads against them, and is cut at the top as they are.
+        let channels = smoothed.prefix(3)
         let low = bin(limits.black.max()) + endReach + 1, high = bin(limits.white.min()) - endReach - 1
-        let interior = low <= high ? smoothed.map { $0[low...high].max() ?? 0 }.max() ?? 0 : 0
-        let scale = interior > 0 ? interior : max(1, smoothed.flatMap { $0 }.max() ?? 1)
+        let interior = low <= high ? channels.map { $0[low...high].max() ?? 0 }.max() ?? 0 : 0
+        let scale = interior > 0 ? interior : max(1, channels.flatMap { $0 }.max() ?? 1)
         let heights = smoothed.map { channel in channel.map { min(1, $0 / scale) } }
-        return Self(red: heights[0], green: heights[1], blue: heights[2],
+        return Self(red: heights[0], green: heights[1], blue: heights[2], luma: heights[3],
                     shadowsClipped: Double(black) / Double(count), highlightsClipped: Double(white) / Double(count))
     }
 
     /// The bin of an 8-bit code: two codes to a bin.
     static func bin(_ code: UInt8) -> Int { Int(code) * binCount / 256 }
+
+    /// The luminance code of a pixel's codes, Rec. 709's weights on them as they stand.
+    static func luma(_ r: UInt8, _ g: UInt8, _ b: UInt8) -> UInt8 {
+        UInt8(min(255, (0.2126 * Float(r) + 0.7152 * Float(g) + 0.0722 * Float(b)).rounded()))
+    }
 
     /// A five-bin binomial average, so a downscaled picture's comb of empty bins and its noise read as
     /// the shape they are, not as a row of spikes.
@@ -213,6 +224,9 @@ struct HistogramRangeDrag: Equatable {
 struct InspectorHistogram: View {
     let frame: Frame
     var compact = false
+    /// Whether it is also Light's control. It is on Light's page, beside the rows its ranges belong to; on Color's and
+    /// Detail's it is the picture's histogram and nothing more, with no range to light or drag.
+    var controlsLight = true
     @Environment(RollModel.self) private var model
     @State private var drag: HistogramRangeDrag?
     @State private var size = CGSize.zero
@@ -220,7 +234,7 @@ struct InspectorHistogram: View {
     @GestureState private var tracking = false
 
     private var isLive: Bool {
-        model.adjustInspectorFrame?.url == frame.url && model.canAdjust(frame)
+        controlsLight && model.adjustInspectorFrame?.url == frame.url && model.canAdjust(frame)
     }
 
     var body: some View {
@@ -301,11 +315,12 @@ struct InspectorHistogram: View {
     }
 }
 
-/// The histogram at the top of the Adjust inspector: the three channels as soft fills that add up to
-/// gray where they agree, so colour shows only where the channels part, under one fine line, in a well of the panel's ink,
-/// over a step wedge that says which end is dark. A mark in each upper corner fills when the picture clips at that end. A lit
-/// range (`Zone`) is a band across it with its name. Until the film is measured it keeps its height, the well and the wedge
-/// alone.
+/// The histogram at the top of the Adjust inspector, as the mock draws it: red, green and blue, each a soft fill under a line
+/// of its own colour, with the picture's luminance among them in the text's ink, on quarter lines in a well sunk into the panel,
+/// over a step wedge that says which end is dark. On a dark panel the fills are screened, so where the channels agree they make
+/// a pale gray and colour shows where they part; on a light one they lie over one another. A mark in each upper corner fills
+/// when the picture clips at that end. A lit range (`Zone`) is a band across it with its name, and the marks step aside for
+/// the name. Until the film is measured it keeps its height, the well, its lines and the wedge alone.
 struct FrameHistogramView: View {
     let histogram: FrameHistogram?
     var compact = false
@@ -321,33 +336,36 @@ struct FrameHistogramView: View {
         var title: String
     }
 
-    /// The plot's height, and the whole's with its wedge under it.
-    static let plotHeight: CGFloat = 76
+    /// The plot's height, and the whole's with its wedge under it: the mock's 96 points.
+    static let plotHeight: CGFloat = 91
     static let height: CGFloat = plotHeight + StepWedge.thickness
-    static let radius: CGFloat = 6
-    /// A clipping mark, and how far in from the corner it stands.
+    static let radius: CGFloat = 9
+    /// A clipping mark, how far down from the top it stands, and how far in from its side.
     private static let mark: CGFloat = 6
-    private static let markInset: CGFloat = 6
-    /// The dark themes' fills are added in a layer of their own and laid on the panel at this opacity,
-    /// so where the three channels agree they make a light gray under the text's, never a white.
-    private static let darkLayerOpacity = 0.8
+    private static let markTop: CGFloat = 7
+    private static let markSide: CGFloat = 8
 
     var body: some View {
         VStack(spacing: 0) {
             Canvas { context, size in
                 draw(in: &context, size: size)
             }
-            .frame(height: compact ? 52 : Self.plotHeight)
+            .frame(height: compact ? 64 : Self.plotHeight)
             .overlay { GeometryReader { proxy in band(in: proxy.size) }.allowsHitTesting(false) }
+            .overlay(alignment: .top) { marks }
             StepWedge()
                 .frame(height: StepWedge.thickness)
         }
         .frame(maxWidth: .infinity)
-        .background(Graphite.well)
+        .background {
+            // Sunk into the panel: a shade under its top edge, as the mock's well has.
+            RoundedRectangle(cornerRadius: Self.radius, style: .continuous)
+                .fill(Graphite.well.shadow(.inner(color: .black.opacity(0.22), radius: 1.5, y: 1)))
+        }
         .clipShape(RoundedRectangle(cornerRadius: Self.radius, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: Self.radius)
-                .strokeBorder(contrast == .increased ? Graphite.strongBorder : Graphite.border, lineWidth: 1)
+            RoundedRectangle(cornerRadius: Self.radius, style: .continuous)
+                .strokeBorder(contrast == .increased ? Graphite.strongBorder : Graphite.ink(0.07), lineWidth: 1)
                 .allowsHitTesting(false)
         }
         .animation(reduceMotion ? nil : Graphite.Motion.quick, value: zone?.range)
@@ -357,13 +375,35 @@ struct FrameHistogramView: View {
         .help([help, histogram?.summary ?? (help == nil ? "Histogram" : nil)].compactMap { $0 }.joined(separator: " "))
     }
 
+    /// A ring in each upper corner, filled where the picture clips at that end: there whether or not it does, so the mark that
+    /// comes is known for what it is. They give way while a range is lit, its name standing where they do.
+    private var marks: some View {
+        HStack(spacing: 0) {
+            mark(clips: histogram?.clipsShadows == true)
+            Spacer(minLength: 0)
+            mark(clips: histogram?.clipsHighlights == true)
+        }
+        .padding(.horizontal, Self.markSide)
+        .padding(.top, Self.markTop)
+        .opacity(zone == nil ? 1 : 0)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private func mark(clips: Bool) -> some View {
+        Circle()
+            .fill(clips ? Graphite.text : .clear)
+            .overlay { Circle().strokeBorder(Graphite.ink(contrast == .increased ? 0.7 : 0.5), lineWidth: 1) }
+            .frame(width: Self.mark, height: Self.mark)
+    }
+
     /// The readout uses the full plot so long labels fit even over its narrow end zones.
     @ViewBuilder private func band(in size: CGSize) -> some View {
         if let zone {
             let start = zone.range.lowerBound * size.width, end = zone.range.upperBound * size.width
             let labelAlignment: Alignment = zone.range.lowerBound >= 0.5 ? .trailing : zone.range.upperBound <= 0.5 ? .leading : .center
             Rectangle()
-                .fill(Graphite.ink(0.07))
+                .fill(LinearGradient(colors: [Graphite.ink(0.11), Graphite.ink(0.03)], startPoint: .top, endPoint: .bottom))
                 .overlay(alignment: .leading) { Graphite.ink(0.3).frame(width: 1) }
                 .overlay(alignment: .trailing) { Graphite.ink(0.3).frame(width: 1) }
                 .frame(width: max(0, end - start), height: size.height)
@@ -372,12 +412,15 @@ struct FrameHistogramView: View {
             Text(verbatim: zone.title)
                 .font(Graphite.Typeface.caption.monospacedDigit())
                 .foregroundStyle(Graphite.text)
-                .padding(.horizontal, 5)
+                .padding(.horizontal, 8)
                 .padding(.vertical, 2)
-                .background(RoundedRectangle(cornerRadius: 3).fill(Graphite.chrome.opacity(0.94)))
+                .background {
+                    RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Graphite.well.opacity(0.9))
+                    RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Graphite.ink(0.14), lineWidth: 0.5)
+                }
                 .frame(maxWidth: .infinity, alignment: labelAlignment)
-                .padding(.horizontal, Self.markInset + Self.mark + 3)
-                .padding(.top, 2)
+                .padding(.horizontal, Self.markSide)
+                .padding(.top, 6)
                 .accessibilityHidden(true)
         }
     }
@@ -385,65 +428,44 @@ struct FrameHistogramView: View {
     private func draw(in context: inout GraphicsContext, size: CGSize) {
         // The plot stands on the wedge under it. Room above the tallest bin for the clipping marks.
         let baseline = size.height
-        let plot = CGRect(x: 0, y: Self.markInset + Self.mark + 4, width: size.width, height: baseline - Self.markInset - Self.mark - 4)
+        let top = Self.markTop + Self.mark + 3
+        let plot = CGRect(x: 0, y: top, width: size.width, height: baseline - top)
         let increased = contrast == .increased
         let isDark = Graphite.isDark
 
-        // A ring in each upper corner, filled where the picture clips at that end: there whether or not it does, so the mark
-        // that comes is known for what it is.
-        for (isRight, clips) in [(false, histogram?.clipsShadows == true), (true, histogram?.clipsHighlights == true)] {
-            let ring = CGRect(x: isRight ? size.width - Self.markInset - Self.mark : Self.markInset, y: Self.markInset, width: Self.mark, height: Self.mark)
-            if clips {
-                context.fill(Path(ellipseIn: ring), with: .color(Graphite.text.opacity(0.92)))
-            } else {
-                context.stroke(Path(ellipseIn: ring.insetBy(dx: 0.5, dy: 0.5)), with: .color(Graphite.ink(increased ? 0.6 : 0.3)), lineWidth: 1)
-            }
+        // Quarter lines under everything, as the curve's graph has.
+        for quarter in 1...3 {
+            let x = (size.width * CGFloat(quarter) / 4).rounded()
+            context.fill(Path(CGRect(x: x, y: 0, width: 1, height: baseline)), with: .color(Graphite.ink(increased ? 0.12 : 0.055)))
         }
         guard let histogram else { return }
 
-        let channels: [([Float], Color)] = [
-            (histogram.red, Self.channelColor(0, isDark: isDark)),
-            (histogram.green, Self.channelColor(1, isDark: isDark)),
-            (histogram.blue, Self.channelColor(2, isDark: isDark)),
-        ]
-        // Added on a dark panel, in their own layer, and multiplied on a light one, so where the three
-        // agree they make gray and colour shows only where they part.
-        func fill(_ layer: inout GraphicsContext, top: Double, bottom: Double) {
-            for (values, color) in channels {
-                layer.fill(Self.path(values, in: plot, baseline: baseline, closed: true),
-                           with: .linearGradient(Gradient(colors: [color.opacity(top), color.opacity(bottom)]),
-                                                 startPoint: CGPoint(x: 0, y: plot.minY), endPoint: CGPoint(x: 0, y: baseline)))
-            }
+        let series: [([Float], Color)] = [
+            (histogram.red, Self.channelColor(0)),
+            (histogram.green, Self.channelColor(1)),
+            (histogram.blue, Self.channelColor(2)),
+            (histogram.luma, isDark ? Color.white.opacity(increased ? 0.8 : 0.62) : Color.black.opacity(increased ? 0.55 : 0.34)),
+        ].filter { $0.0.count > 1 }
+        var layer = context
+        if isDark { layer.blendMode = .screen }
+        var fills = layer
+        fills.opacity = isDark ? 0.5 : 0.4
+        for (values, color) in series {
+            fills.fill(Self.path(values, in: plot, baseline: baseline, closed: true), with: .color(color))
         }
-        if isDark {
-            var layered = context
-            layered.opacity = Self.darkLayerOpacity
-            layered.drawLayer { layer in
-                layer.blendMode = .plusLighter
-                fill(&layer, top: 0.85, bottom: 0.35)
-            }
-        } else {
-            var multiplied = context
-            multiplied.blendMode = .multiply
-            fill(&multiplied, top: 0.9, bottom: 0.45)
+        // Each one's line along its top, kept off the foot where the picture has nothing, so the wedge's edge stays the wedge's.
+        var lines = layer
+        lines.clip(to: Path(CGRect(x: 0, y: 0, width: size.width, height: baseline - 1)))
+        for (values, color) in series {
+            lines.stroke(Self.path(values, in: plot, baseline: baseline, closed: false), with: .color(color),
+                         style: StrokeStyle(lineWidth: 1, lineJoin: .round))
         }
-
-        // One fine line along the top of the three, the shape read first; kept off the foot where
-        // the picture has nothing, so the wedge's edge stays the wedge's.
-        let envelope = zip(histogram.red, zip(histogram.green, histogram.blue)).map { max($0, $1.0, $1.1) }
-        var line = context
-        line.clip(to: Path(CGRect(x: 0, y: 0, width: size.width, height: baseline - 1)))
-        line.stroke(Self.path(envelope, in: plot, baseline: baseline, closed: false),
-                    with: .color(Graphite.ink(increased ? 0.8 : isDark ? 0.5 : 0.45)),
-                    style: StrokeStyle(lineWidth: 1, lineJoin: .round))
     }
 
-    /// Red, green or blue, softened so the three sum to a neutral: light tints added on a dark
-    /// panel, pale ones multiplied on a light one.
-    nonisolated static func channelColor(_ channel: Int, isDark: Bool) -> Color {
-        let dark: [(Double, Double, Double)] = [(1.0, 0.40, 0.40), (0.40, 0.86, 0.52), (0.42, 0.62, 1.0)]
-        let light: [(Double, Double, Double)] = [(1.0, 0.62, 0.62), (0.62, 0.92, 0.70), (0.64, 0.76, 1.0)]
-        let (r, g, b) = (isDark ? dark : light)[channel]
+    /// Red, green and blue as the mock has them, one set for both appearances.
+    nonisolated static func channelColor(_ channel: Int) -> Color {
+        let colors: [(Double, Double, Double)] = [(0.898, 0.282, 0.302), (0.247, 0.682, 0.329), (0.294, 0.518, 0.941)]
+        let (r, g, b) = colors[channel]
         return Color(.sRGB, red: r, green: g, blue: b)
     }
 

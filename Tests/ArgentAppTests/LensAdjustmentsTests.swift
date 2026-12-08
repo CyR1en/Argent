@@ -230,7 +230,6 @@ extension LensAdjustmentsTests {
             window.isReleasedWhenClosed = false
             defer { window.close() }
             let loaded = try #require(await model.films?.lensFile(for: frame))
-            model.isInspectorDefringeExpanded = true
             let host = NSHostingView(rootView: LensAdjustmentsView(frame: frame, file: loaded).environment(model))
             window.contentView = host
             let root = try #require(window.contentView)
@@ -332,9 +331,7 @@ extension LensAdjustmentsTests {
                 if !AdjustmentSliderControl.sliders(in: .lens, under: root).isEmpty { break }
                 try await Task.sleep(for: .milliseconds(10))
             }
-            let folded = AdjustmentSliderControl.sliders(in: .lens, under: root)
-            #expect(folded.map(\.spec.order) == [.distortion, .vignette, .vignetteMidpoint].map { AdjustmentSliderSpec.lensAmount($0).order })
-            model.isInspectorDefringeExpanded = true
+            // Defringe is under its heading on the page, never folded: every control of the lens is drawn.
             for _ in 0..<300 {
                 root.layoutSubtreeIfNeeded()
                 if AdjustmentSliderControl.sliders(in: .lens, under: root).count == LensSettings.Control.allCases.count { break }

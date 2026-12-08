@@ -5,7 +5,7 @@ import SwiftUI
 
 /// The Adjust inspector's context menus (docs/context-menus-plan.md, section 3), each a table of `MenuEntry` made when its menu is
 /// asked for, never as its view is drawn. Every row does what a control of the inspector already does, by the same call, so a
-/// keyboard and VoiceOver reach all of it there: a row's ⋯ menu and its accessibility actions, a slider's reset, the tabs' Reset
+/// keyboard and VoiceOver reach all of it there: a row's ⋯ menu and its accessibility actions, a slider's reset, the focuses' Reset
 /// buttons and the Edit menu's Copy and Paste Adjustments, the curve graph's Delete key and its Curve shape menu.
 @MainActor enum InspectorMenus {
     /// How many tables have been made: none while the inspector is drawn or its sliders move, one as each menu opens (tested). In
@@ -82,7 +82,7 @@ import SwiftUI
     // MARK: A slider's row
 
     /// A slider's row: its reset, by the row's own name ("Reset Exposure"), which a double-click on the name or the knob does too,
-    /// then its group's reset when it has one (`group`, Reset Presence on a Presence row). Each disabled while the row is disabled
+    /// then its page's reset when it has one (`group`, Reset Detail on a Detail row). Each disabled while the row is disabled
     /// and while the row's own gesture is under way, the row's own also at its reset value.
     static func sliderRow(title: String, isChanged: Bool, isEnabled: Bool, reset: @escaping () -> Void, group: MenuEntry? = nil) -> [MenuEntry] {
         noteMade()
@@ -102,15 +102,17 @@ import SwiftUI
                                    tab == .lens ? [lensDistortion(frame, model: model)] : [], resets(of: tab, frame: frame, model: model)])
     }
 
-    /// Each tab's resets of its own parts, by its button's rule: Reset Light (the Light tab's Reset with Option) and Reset Presence,
-    /// Reset Curves, Reset Masks, and Reset Removals.
+    /// Each focus's resets of its own, by its button's rule: Reset Light; Reset Balance and Reset Color, which is the whole
+    /// page; Reset Detail; Reset Curves, Reset Masks, and Reset Removals. None under Edits, where no focus is open.
     static func resets(of tab: AdjustInspectorTab?, frame: Frame, model: RollModel) -> [MenuEntry] {
         switch tab {
         case nil: []
         case .light:
-            [.action("adjust.resetLight", "Reset Light", isEnabled: canReset(.light, frame, model: model)) { model.resetLight(for: frame) },
-             resetBalance(frame, model: model),
-             resetPresence(frame, model: model)]
+            [.action("adjust.resetLight", "Reset Light", isEnabled: canReset(.light, frame, model: model)) { model.resetLight(for: frame) }]
+        case .color:
+            [resetBalance(frame, model: model), resetColor(frame, model: model)]
+        case .detail:
+            [resetDetail(frame, model: model)]
         case .curve:
             [.action("adjust.resetCurves", "Reset Curves", isEnabled: canReset(.curves, frame, model: model)) { model.resetToneCurves(for: frame) }]
         case .lens:
@@ -150,6 +152,7 @@ import SwiftUI
         noteMade()
         let origin = model.startingPoint(for: frame), canChange = model.canChangeStartingPoint(frame)
         return MenuEntry.sections([
+            [.heading("adjust.start.title", startingPointTitle)],
             [
                 .action("adjust.start.auto", "Auto", isEnabled: canChange || origin == .auto, isOn: origin == .auto) {
                     model.startFrom(.auto, for: frame)
@@ -162,17 +165,26 @@ import SwiftUI
         ])
     }
 
-    /// Under the two starting points: what the other one clears.
-    static let startingPointNote = "Changing it clears Light, Curve and Lens adjustments and masks"
+    /// Over the two starting points: what the foot's "From" is short for.
+    static let startingPointTitle = "Starting from"
+    /// Under the two starting points: what the other one clears, which is everything the frame holds, every focus's edits
+    /// (`RollModel.startFrom`).
+    static let startingPointNote = "Changing it clears all of this frame's adjustments"
 
     static func resetBalance(_ frame: Frame, model: RollModel) -> MenuEntry {
         .action("adjust.resetBalance", "Reset Balance", isEnabled: canReset(.balance, frame, model: model)) { model.resetBalance(for: frame) }
     }
 
-    /// Reset Presence, the five cleared and Light, the curves and the masks kept: on the Light tab's ground after Reset Light, and on
-    /// a Presence row's menu after the row's own reset.
-    static func resetPresence(_ frame: Frame, model: RollModel) -> MenuEntry {
-        .action("adjust.resetPresence", "Reset Presence", isEnabled: canReset(.presence, frame, model: model)) { model.resetPresence(for: frame) }
+    /// Reset Color, Color's page cleared, its balance with Vibrance and Saturation, and everything else kept: on Color's ground
+    /// after Reset Balance, and on a Color row's menu after the row's own reset.
+    static func resetColor(_ frame: Frame, model: RollModel) -> MenuEntry {
+        .action("adjust.resetColor", "Reset Color", isEnabled: canReset(page: .color, frame, model: model)) { model.resetColor(for: frame) }
+    }
+
+    /// Reset Detail, Texture, Clarity and Dehaze cleared and everything else kept: on Detail's ground, and on a Detail row's
+    /// menu after the row's own reset.
+    static func resetDetail(_ frame: Frame, model: RollModel) -> MenuEntry {
+        .action("adjust.resetDetail", "Reset Detail", isEnabled: canReset(page: .detail, frame, model: model)) { model.resetDetail(for: frame) }
     }
 
     static func resetLens(_ frame: Frame, model: RollModel) -> MenuEntry {
@@ -190,9 +202,15 @@ import SwiftUI
         }
     }
 
-    /// Reset Light, Reset Presence or Reset Curves: something of `part` to clear, on a frame that can be adjusted.
+    /// Reset Light, Reset Balance or Reset Curves: something of `part` to clear, on a frame that can be adjusted.
     static func canReset(_ part: ManualAdjustments.Parts, _ frame: Frame, model: RollModel) -> Bool {
         model.canAdjust(frame) && model.manualAdjustments(for: frame).heldParts.contains(part)
+    }
+
+    /// Reset Color or Reset Detail: one of `page`'s sliders moved, on a frame that can be adjusted.
+    static func canReset(page: AdjustInspectorTab, _ frame: Frame, model: RollModel) -> Bool {
+        let values = model.manualAdjustments(for: frame)
+        return model.canAdjust(frame) && page.sliders.contains { values.value(for: $0) != 0 }
     }
 
     /// Reset Masks: a mask to remove, on a frame that can be adjusted.

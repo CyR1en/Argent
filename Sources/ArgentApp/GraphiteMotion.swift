@@ -261,8 +261,10 @@ extension EnvironmentValues {
 extension View {
     /// Joins the surface's shared hover highlight, if it has one: reports where the control is and when the pointer is on
     /// it or presses it. `isJoined` is false while a control keeps the highlight off itself, as a chosen rail item does.
-    func joinsHoverGlide(radius: CGFloat, isPressed: Bool = false, isJoined: Bool = true) -> some View {
-        modifier(HoverGlideMember(radius: radius, isPressed: isPressed, isJoined: isJoined))
+    /// `inset` is how far inside the control the highlight is drawn, where it is under a part of it: a spine item answers
+    /// the pointer over its symbol and its word, and is lit under the symbol alone.
+    func joinsHoverGlide(radius: CGFloat, isPressed: Bool = false, isJoined: Bool = true, inset: EdgeInsets = EdgeInsets()) -> some View {
+        modifier(HoverGlideMember(radius: radius, isPressed: isPressed, isJoined: isJoined, inset: inset))
     }
 
     /// Gives the controls inside one shared hover highlight, drawn under them, which goes from one to the next along
@@ -276,6 +278,7 @@ private struct HoverGlideMember: ViewModifier {
     let radius: CGFloat
     let isPressed: Bool
     let isJoined: Bool
+    var inset = EdgeInsets()
     @Environment(\.hoverGlide) private var glide
     @Environment(\.isEnabled) private var isEnabled
     @State private var id: Int?
@@ -285,7 +288,10 @@ private struct HoverGlideMember: ViewModifier {
     func body(content: Content) -> some View {
         if let glide {
             content
-                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(glide.space)) } action: { frame in
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(glide.space)) } action: { whole in
+                    let frame = CGRect(x: whole.minX + inset.leading, y: whole.minY + inset.top,
+                                       width: max(0, whole.width - inset.leading - inset.trailing),
+                                       height: max(0, whole.height - inset.top - inset.bottom))
                     self.frame = frame
                     if let id { glide.moved(.init(id: id, frame: frame, radius: radius)) }
                 }

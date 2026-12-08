@@ -143,7 +143,7 @@ struct RemoveInspector: View {
         let session = model.remove, spec = AdjustmentSliderSpec.removeBrushSize
         return VStack(alignment: .leading, spacing: AdjustRowMetric.rowSpacing) {
             InspectorSectionHeader(title: "Brush")
-            HStack(alignment: .center, spacing: Graphite.Metric.m) {
+            HStack(alignment: .bottom, spacing: Graphite.Metric.m) {
                 ManualAdjustmentRow(spec: spec, help: RemoveCopy.sizeHelp,
                                     value: Binding(get: { spec.snapped(Float(session.brushSize)) },
                                                    set: { session.brushSize = RemovePhotograph.size(spec.snapped($0)) }),
@@ -190,7 +190,8 @@ struct RemoveInspector: View {
             }
             .frame(maxWidth: .infinity)
         }
-        .buttonStyle(.graphite(.primary))
+        // Drawn on the panel, not in glass: on the panel's solid surface the glass drew a disabled Remove as nothing.
+        .buttonStyle(InspectorButtonStyle(kind: .primary))
         .disabled(!RemovePhotograph.canRemove(on: frame, model: model))
         .help(RemoveCopy.removeHelp)
         .accessibilityLabel("Remove")
@@ -280,18 +281,19 @@ private struct BrushSizePreview: View {
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    /// The well, as tall as the row beside it (`AdjustRowMetric`).
-    static let side: CGFloat = AdjustRowMetric.line + AdjustRowMetric.track
+    /// The well beside the row, as the mock draws it: 30 points on a light fill with a fine edge.
+    static let side: CGFloat = 30
 
     var body: some View {
-        let diameter = 5 + min(1, max(0, fraction)) * (Self.side - 11)
-        RoundedRectangle(cornerRadius: Graphite.Metric.controlRadius, style: .continuous)
-            .fill(Graphite.ink(0.05))
+        let shape = RoundedRectangle(cornerRadius: Graphite.Metric.actionRadius, style: .continuous)
+        let diameter = 4 + min(1, max(0, fraction)) * (Self.side - 10)
+        shape
+            .fill(Graphite.ink(0.04))
+            .overlay { shape.strokeBorder(Graphite.ink(0.1), lineWidth: 1) }
             .frame(width: Self.side, height: Self.side)
             .overlay {
                 Circle()
-                    .fill(Graphite.ink(0.1))
-                    .overlay { Circle().strokeBorder(Graphite.text.opacity(0.85), lineWidth: 1) }
+                    .strokeBorder(Graphite.text, lineWidth: 1)
                     .frame(width: diameter, height: diameter)
                     .animation(reduceMotion ? nil : Graphite.Motion.follow, value: diameter)
             }

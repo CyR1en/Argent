@@ -2,9 +2,10 @@ import ArgentCore
 import ArgentRoll
 import SwiftUI
 
-/// The Adjust inspector's Lens tab: the lens the file names and where Distortion comes from, on one plate; then Distortion,
+/// The Adjust inspector's Lens page: the lens the file names and where Distortion comes from, on one plate; then Distortion,
 /// its switch on its heading and its Amount under it; Defringe, each colour's Amount over the range of hues it takes, one
-/// track with two handles; and Vignetting. The tab's Reset is the foot's (`InspectorMenus.resetMenu`).
+/// track with two handles; and Vignetting. Each under its heading and none folded: the page is the lens's alone. Its Reset
+/// is the foot's (`InspectorMenus.resetMenu`).
 struct LensAdjustmentsView: View {
     let frame: Frame
     @Environment(RollModel.self) private var model
@@ -34,26 +35,22 @@ struct LensAdjustmentsView: View {
                 }
                 .disabled(!hasCurve)
             }
+            // Edits' Distortion line is the switch's: the Amount under it waits for it.
+            .revealsEdit(.distortion)
             .padding(.top, AdjustRowMetric.sectionSpacing)
             .padding(.bottom, AdjustRowMetric.rowSpacing)
             LensAmountRow(frame: frame, control: .distortion, offersDistortionSwitch: true)
                 .disabled(!settings.distortion.isOn || !hasCurve)
-            InspectorGroup(title: "Defringe", summary: settings.defringe == .default ? "No changes" : "Edited",
-                           isOpen: model.isInspectorDefringeExpanded, toggle: {
-                model.endLightAdjusting(for: frame)
-                model.isInspectorDefringeExpanded.toggle()
-            }) {
-                VStack(alignment: .leading, spacing: 0) {
-                    LensAmountRow(frame: frame, control: .purpleAmount, offersDistortionSwitch: false)
-                    LensHueRow(frame: frame, title: "Purple Hue", low: .purpleHueLow, high: .purpleHueHigh)
-                        .padding(.top, AdjustRowMetric.rowSpacing)
-                    LensAmountRow(frame: frame, control: .greenAmount, offersDistortionSwitch: false)
-                        .padding(.top, AdjustRowMetric.pairSpacing)
-                    LensHueRow(frame: frame, title: "Green Hue", low: .greenHueLow, high: .greenHueHigh)
-                        .padding(.top, AdjustRowMetric.rowSpacing)
-                }
-            }
-            .padding(.top, AdjustRowMetric.sectionSpacing)
+            InspectorSectionHeader(title: "Defringe")
+                .padding(.top, AdjustRowMetric.sectionSpacing)
+                .padding(.bottom, AdjustRowMetric.rowSpacing)
+            LensAmountRow(frame: frame, control: .purpleAmount, offersDistortionSwitch: false)
+            LensHueRow(frame: frame, title: "Purple Hue", low: .purpleHueLow, high: .purpleHueHigh)
+                .padding(.top, AdjustRowMetric.rowSpacing)
+            LensAmountRow(frame: frame, control: .greenAmount, offersDistortionSwitch: false)
+                .padding(.top, AdjustRowMetric.pairSpacing)
+            LensHueRow(frame: frame, title: "Green Hue", low: .greenHueLow, high: .greenHueHigh)
+                .padding(.top, AdjustRowMetric.rowSpacing)
             InspectorSectionHeader(title: "Vignetting")
                 .padding(.top, AdjustRowMetric.sectionSpacing)
                 .padding(.bottom, AdjustRowMetric.rowSpacing)
@@ -75,26 +72,30 @@ private struct LensPlate: View {
     let distortion: String
 
     var body: some View {
-        HStack(alignment: .center, spacing: 10) {
+        let shape = RoundedRectangle(cornerRadius: Graphite.Metric.railItemRadius, style: .continuous)
+        HStack(alignment: .center, spacing: 8) {
             Image(systemName: "camera.aperture")
-                .font(.system(size: 20, weight: .ultraLight))
+                .font(.system(size: 19, weight: .ultraLight))
                 .foregroundStyle(Graphite.secondaryText)
-                .frame(width: 26)
+                .frame(width: 24)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(verbatim: lens)
                     .font(Graphite.Typeface.label)
                     .foregroundStyle(Graphite.text)
                 Text(verbatim: distortion)
-                    .font(Graphite.Typeface.small)
+                    .font(Graphite.Typeface.caption)
                     .foregroundStyle(Graphite.secondaryText)
             }
             .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 9)
-        .background(RoundedRectangle(cornerRadius: Graphite.Metric.railItemRadius, style: .continuous).fill(Graphite.ink(0.05)))
+        .padding(.leading, 10)
+        .padding(.trailing, 10)
+        .padding(.vertical, 10)
+        // The mock's plate: a fill a shade deeper at its top, a fine edge, and the panel's light along its top.
+        .background(shape.fill(LinearGradient(colors: [Graphite.ink(0.055), Graphite.ink(0.03)], startPoint: .top, endPoint: .bottom)))
+        .overlay { shape.strokeBorder(Graphite.ink(0.08), lineWidth: 1) }
         .accessibilityElement(children: .combine)
     }
 }
@@ -103,77 +104,20 @@ private struct LensAmountRow: View {
     let frame: Frame
     let control: LensSettings.Control
     let offersDistortionSwitch: Bool
-    var title: String? = nil
-    var limits: ClosedRange<Float>? = nil
     @Environment(RollModel.self) private var model
 
     var body: some View {
         let gesture = model.lightGestureGeneration
         let slider = ManualAdjustments.Slider.lens(control)
-        ManualAdjustmentRow(spec: spec, help: slider.adjustmentHelp,
+        ManualAdjustmentRow(spec: .lensAmount(control), help: slider.adjustmentHelp,
                             value: Binding(get: { model.manualAdjustments(for: frame).value(for: slider) },
                                            set: { if model.lightGestureGeneration == gesture { model.moveLight(slider, to: $0, for: frame) } }),
                             snapshot: model.manualAdjustments(for: frame), gesture: gesture,
                             beginGesture: { model.beginLightAdjusting(for: frame) },
                             endGesture: { model.endLightAdjusting(for: frame) },
                             groupReset: { InspectorMenus.resetLens(frame, model: model) },
-                            menuSwitch: offersDistortionSwitch ? { @MainActor in InspectorMenus.lensDistortion(frame, model: model) } : nil,
-                            limits: limits)
-    }
-
-    private var spec: AdjustmentSliderSpec {
-        var spec = AdjustmentSliderSpec.lensAmount(control)
-        if let title { spec.title = title }
-        return spec
-    }
-}
-
-struct EditedLensControls: View {
-    let frame: Frame
-    let file: LensFile?
-    let controls: [LensSettings.Control]
-    let distortionChanged: Bool
-    @Environment(RollModel.self) private var model
-
-    var body: some View {
-        let settings = model.lensSettings(for: frame)
-        let hasCurve = if case .file = file.map(LensResolver.availability)?.distortion { true } else { false }
-        VStack(spacing: 8) {
-            if distortionChanged {
-                InspectorSectionHeader(title: "Distortion") {
-                    InspectorSwitch(title: "Distortion", isOn: settings.distortion.isOn,
-                                    help: "Correct distortion using the curve from this file.") {
-                        model.setDistortion(!model.lensSettings(for: frame).distortion.isOn, for: frame)
-                    }
-                    .disabled(!hasCurve)
-                }
-            }
-            ForEach(controls, id: \.self) { control in
-                LensAmountRow(frame: frame, control: control, offersDistortionSwitch: control == .distortion,
-                              title: title(for: control), limits: limits(for: control, settings: settings))
-                    .disabled(control == .distortion && (!settings.distortion.isOn || !hasCurve)
-                              || control == .vignetteMidpoint && settings.vignetting.amount == 0)
-            }
-        }
-    }
-
-    private func title(for control: LensSettings.Control) -> String {
-        switch control {
-        case .distortion: "Distortion Amount"
-        case .vignette: "Vignetting Amount"
-        case .vignetteMidpoint: "Vignetting Midpoint"
-        default: control.title
-        }
-    }
-
-    private func limits(for control: LensSettings.Control, settings: LensSettings) -> ClosedRange<Float>? {
-        switch control {
-        case .purpleHueLow: 0...(settings.defringe.purpleHue.upperBound - RollModel.lensHueGap)
-        case .purpleHueHigh: (settings.defringe.purpleHue.lowerBound + RollModel.lensHueGap)...100
-        case .greenHueLow: 0...(settings.defringe.greenHue.upperBound - RollModel.lensHueGap)
-        case .greenHueHigh: (settings.defringe.greenHue.lowerBound + RollModel.lensHueGap)...100
-        default: nil
-        }
+                            menuSwitch: offersDistortionSwitch ? { @MainActor in InspectorMenus.lensDistortion(frame, model: model) } : nil)
+            .revealsEdit(.slider(slider))
     }
 }
 
@@ -233,6 +177,7 @@ private struct LensHueRow: View {
             end(high, layout: .rangeHigh, limits: (range.lowerBound + RollModel.lensHueGap)...100)
         }
         .onHover { isHovered = $0 }
+        .revealsEdit(.slider(.lens(low)))
     }
 
     private static func range(_ low: LensSettings.Control, in settings: LensSettings) -> ClosedRange<Float> {
@@ -274,8 +219,8 @@ extension RollModel {
     }
 }
 
-/// A Defringe range's track: the hues it can take, the part between the two handles at full strength in a fine frame and the
-/// rest stepped back, so the range reads as a window on the strip. Its ends are where the handles' centres travel
+/// A Defringe range's track: the hues it can take, the part between the two handles at full strength and the rest stepped
+/// back, so the range reads as a window on the strip, as the mock draws it. Its ends are where the handles' centres travel
 /// (`AdjustmentSliderCell.barRect`).
 private struct HueStrip: View {
     let colors: [Color]
@@ -290,7 +235,7 @@ private struct HueStrip: View {
                                  Color(.sRGB, red: 0.27, green: 0.70, blue: 0.34), Color(.sRGB, red: 0.18, green: 0.68, blue: 0.55),
                                  Color(.sRGB, red: 0.18, green: 0.62, blue: 0.75)]
 
-    private static let height: CGFloat = 8
+    private static let height: CGFloat = 5
     /// Half a knob: how far in from either end a handle's centre stands at the range's end.
     private static let inset: CGFloat = 6
 
@@ -303,14 +248,12 @@ private struct HueStrip: View {
             let gradient = GraphicsContext.Shading.linearGradient(Gradient(colors: colors), startPoint: CGPoint(x: strip.minX, y: 0),
                                                                   endPoint: CGPoint(x: strip.maxX, y: 0))
             var dimmed = context
-            dimmed.opacity = isEnabled ? 0.3 : 0.14
+            dimmed.opacity = isEnabled ? 0.28 : 0.14
             dimmed.fill(shape, with: gradient)
             var window = context
             window.opacity = isEnabled ? 1 : 0.4
             window.clip(to: Path(CGRect(x: start, y: 0, width: max(0, end - start), height: size.height)))
             window.fill(shape, with: gradient)
-            let frame = CGRect(x: start, y: strip.minY - 1.5, width: max(0, end - start), height: Self.height + 3)
-            context.stroke(Path(roundedRect: frame, cornerRadius: 3), with: .color(Graphite.text.opacity(isEnabled ? 0.85 : 0.35)), lineWidth: 1)
         }
         .accessibilityHidden(true)
     }

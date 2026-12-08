@@ -116,15 +116,24 @@ extension RollModel {
 
     /// Opens the Adjust inspector on `tab`: View > Light, Curve and Mask Adjustments, for a keyboard
     /// that Tab cannot take to the inspector's own buttons. A gesture under way ends first, so it is one
-    /// undo step on the tab it began on.
+    /// undo step on the focus it began on.
     func showInspector(tab: AdjustInspectorTab) {
         showInspector { $0.open(tab) }
     }
 
+    /// View > Edits: the inspector on the list of what the frame holds of its own.
+    func showInspectorEdits() {
+        showInspector { $0.showEdits() }
+    }
+
+    /// A click on a line of Edits: the page that has the edit, on the face that has it, with its mask selected or its row
+    /// answering once (`RevealedEdit`).
     func revealInspectorEdit(_ item: InspectorDestination) {
+        if let face = item.cropFace { cropFace = face }
         showInspector { $0.reveal(item) }
         if case .mask(let id) = item {
             maskEditor.selection = MaskEditor.Selection(mask: id, component: nil)
+            maskEditor.face = .adjust
         }
     }
 

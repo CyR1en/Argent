@@ -93,13 +93,16 @@ import Testing
         #expect(AdjustActionText.compare(from: .original) == "Compare to Original")
     }
 
-    /// The foot's Reset is one menu on every tab: the tab's own resets, then the return to the starting point, named for it.
-    /// Nothing is behind Option.
+    /// The foot's Reset is one menu on every focus: the focus's own resets, then the return to the starting point, named for
+    /// it. Nothing is behind Option. Under Edits no focus is open, and the return is all there is.
     @Test func theResetMenuHoldsTheTabsOwnResetsThenTheStartingPoints() async throws {
         let (model, frame, folder) = try await fixture()
         defer { try? FileManager.default.removeItem(at: folder) }
-        func titles(_ tab: AdjustInspectorTab) -> [String] { InspectorMenus.resetMenu(of: tab, frame: frame, model: model).titles }
-        #expect(titles(.light) == ["Reset Light", "Reset Balance", "Reset Presence", "—", "Reset to Current Auto"])
+        func titles(_ tab: AdjustInspectorTab?) -> [String] { InspectorMenus.resetMenu(of: tab, frame: frame, model: model).titles }
+        #expect(titles(.light) == ["Reset Light", "—", "Reset to Current Auto"])
+        #expect(titles(.color) == ["Reset Balance", "Reset Color", "—", "Reset to Current Auto"])
+        #expect(titles(.detail) == ["Reset Detail", "—", "Reset to Current Auto"])
+        #expect(titles(nil) == ["Reset to Current Auto"])
         #expect(titles(.curve) == ["Reset Curves", "—", "Reset to Current Auto"])
         #expect(titles(.masks) == ["Reset Masks", "—", "Reset to Current Auto"])
         #expect(titles(.lens) == ["Reset Lens", "—", "Reset to Current Auto"])
@@ -115,42 +118,60 @@ import Testing
         }
     }
 
-    /// The heading's Start from is a menu: the two starting points, the frame's own checked, then what the other costs.
+    /// The foot's From is a menu: what it is short for, the two starting points, the frame's own checked, then what the
+    /// other costs.
     @Test func theStartingPointMenuChecksTheFramesOwnAndSaysWhatTheOtherClears() async throws {
         let (model, frame, folder) = try await fixture()
         defer { try? FileManager.default.removeItem(at: folder) }
         var menu = InspectorMenus.startingPoint(frame, model: model)
-        #expect(menu.titles == ["Auto", "Original", "—", InspectorMenus.startingPointNote])
+        #expect(menu.titles == ["Starting from", "—", "Auto", "Original", "—", InspectorMenus.startingPointNote])
+        #expect(menu.entry("adjust.start.title")?.isEnabled == false)
         #expect(menu.entry("adjust.start.auto")?.isOn == true && menu.entry("adjust.start.original")?.isOn == false)
         #expect(menu.entry("adjust.start.note")?.isEnabled == false)
-        #expect(InspectorMenus.startingPointNote.contains("clears Light, Curve and Lens adjustments and masks"))
+        // The note names no focus: the choice clears every one's.
+        #expect(InspectorMenus.startingPointNote == "Changing it clears all of this frame's adjustments")
         model.manualEdits[frame.url] = try edit(on: frame, origin: .original)
         menu = InspectorMenus.startingPoint(frame, model: model)
         #expect(menu.entry("adjust.start.auto")?.isOn == false && menu.entry("adjust.start.original")?.isOn == true)
         // The choice not made waits for the frame, as the sliders do; the one made is never dimmed.
         #expect(menu.entry("adjust.start.original")?.isEnabled == true)
         #expect(menu.entry("adjust.start.auto")?.isEnabled == model.canChangeStartingPoint(frame))
+        // And it is all of them: Color's, Detail's and Crop's go with Light's.
+        model.manualEdits[frame.url]?.adjustments = try ManualAdjustments(exposureEV: 0.2)
+            .settingPresence(Presence([.saturation: 12, .clarity: 8])).setting(.balance(.warmth), to: 5)
+            .settingGeometry(GeometrySettings(straighten: 3))
+        #expect([AdjustInspectorTab.light, .color, .detail, .crop].allSatisfy { model.inspectorEdits(for: frame).count(in: $0) > 0 })
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        model.manualUndoManager = undo
+        undo.beginUndoGrouping()
+        model.startFrom(.auto, for: frame)
+        undo.endUndoGrouping()
+        #expect(model.startingPoint(for: frame) == .auto && model.inspectorEdits(for: frame).count == 0)
     }
 
-    /// The foot's two actions fit the panel at either starting point, Compare with its symbol. "Compare to Original" is the
-    /// longer by 19 points and was cut while Reset's face was a pop-up's, 17 points wider than its word needs.
+    /// The foot's three, From, Compare and Reset's glyph, fit beside the spine at either starting point: "From Original" is
+    /// the longer. Compare says what it compares to only to VoiceOver and in its help, the menu beside it showing it.
     @Test func theFootFitsThePanelAtEitherStartingPoint() async throws {
         let (model, frame, folder) = try await fixture()
         defer { try? FileManager.default.removeItem(at: folder) }
         _ = NSApplication.shared
-        // At its ideal width the foot is Compare's symbol and words, Reset and the padding: what the panel must hold.
+        // At its ideal width the foot is its three and the padding, with no room between them: what the column must hold.
         func width() -> CGFloat {
             let view = NSHostingView(rootView: AdjustFooter(frame: frame).environment(model).fixedSize())
             view.layoutSubtreeIfNeeded()
             return view.fittingSize.width
         }
+        let room = Graphite.Metric.adjustPanelWidth - Graphite.Metric.adjustSpine
+        #expect(room == Graphite.Metric.adjustColumn + 2 * Graphite.Metric.adjustPadding)
         model.manualEdits[frame.url] = try edit(on: frame)
         #expect(AdjustActionText.compare(from: model.startingPoint(for: frame)) == "Compare to Auto")
-        #expect(width() <= Graphite.Metric.inspectorPanelWidth, "from Auto the foot takes \(width())")
+        let fromAuto = width()
+        #expect(fromAuto <= room, "from Auto the foot takes \(fromAuto)")
         model.manualEdits[frame.url] = try edit(on: frame, origin: .original)
         #expect(AdjustActionText.compare(from: model.startingPoint(for: frame)) == "Compare to Original")
-        #expect(width() <= Graphite.Metric.inspectorPanelWidth, "from the Original the foot takes \(width())")
-        #expect(width() > 200, "the foot was measured")
+        #expect(width() <= room, "from the Original the foot takes \(width())")
+        #expect(width() > fromAuto && fromAuto > 150, "the foot was measured")
     }
 
     /// A frame that can be adjusted, with Exposure and Clarity moved so that a reset of Light leaves it its edit, and an undo
@@ -343,9 +364,14 @@ import Testing
         #expect(AdjustInspectorTab.allCases.allSatisfy { model.inspectorEdits(for: frame).count(in: $0) == 0 })
         model.manualEdits[frame.url] = try edit(on: frame)
         #expect(AdjustInspectorTab.allCases.filter { model.inspectorEdits(for: frame).count(in: $0) > 0 } == [.light])
+        // Presence's five are on two pages: its two of the print's colour on Color, its three of the scene's detail on Detail.
         var values = try ManualAdjustments().settingPresence(try Presence([.clarity: 10]))
         model.manualEdits[frame.url]?.adjustments = values
-        #expect(AdjustInspectorTab.allCases.filter { model.inspectorEdits(for: frame).count(in: $0) > 0 } == [.light])
+        #expect(AdjustInspectorTab.allCases.filter { model.inspectorEdits(for: frame).count(in: $0) > 0 } == [.detail])
+        values = try ManualAdjustments().settingPresence(try Presence([.vibrance: 10])).setting(.balance(.warmth), to: 4)
+        model.manualEdits[frame.url]?.adjustments = values
+        #expect(AdjustInspectorTab.allCases.filter { model.inspectorEdits(for: frame).count(in: $0) > 0 } == [.color])
+        #expect(model.inspectorEdits(for: frame).count(in: .color) == 2)
         values = try ManualAdjustments().settingCurves(try ToneCurves.identity.setting(.tone, to: ToneCurves.Preset.softContrast.curve))
         model.manualEdits[frame.url]?.adjustments = values
         #expect(AdjustInspectorTab.allCases.filter { model.inspectorEdits(for: frame).count(in: $0) > 0 } == [.curve])
@@ -356,7 +382,9 @@ import Testing
         #expect(AdjustInspectorTab.allCases.filter { model.inspectorEdits(for: frame).count(in: $0) > 0 } == [.crop])
     }
 
-    @Test func sectionNavigationRestoresAllToolsAndMenuCommandsOpenTheirSection() async throws {
+    /// One page is open at a time. Edits is over the focus that was open: no focus is open under it, so its tool is put down,
+    /// and the spine or a menu command comes back to a focus.
+    @Test func editsPutsDownTheToolAndACommandOpensItsFocus() async throws {
         let (model, frame, folder) = try await fixture()
         defer { try? FileManager.default.removeItem(at: folder) }
         let preferred = model.adjustTab, shown = model.isAdjustmentsShown
@@ -366,27 +394,54 @@ import Testing
         model.showInspector(tab: .masks)
         let mask = Self.mask()
         model.maskEditor.selection = .init(mask: mask.id, component: nil)
-        #expect(model.openAdjustSection == .masks)
-        model.setInspectorFilter(.edited, for: frame)
-        #expect(model.openAdjustSection == nil)
+        #expect(model.openAdjustSection == .masks && model.inspectorNavigation.page == .focus(.masks))
+        model.openInspectorEdits(for: frame)
+        #expect(model.openAdjustSection == nil && model.inspectorNavigation.page == .edits)
         #expect(model.maskEditor.selection == nil)
-        #expect(model.inspectorNavigation.filter == .edited)
+        // The focus it is over is kept, for the launch after this one and for the way back.
+        #expect(model.adjustTab == .masks)
         #expect(InspectorMenus.resetMenu(of: model.openAdjustSection, frame: frame, model: model).titles == ["Reset to Current Auto"])
 
-        model.setInspectorFilter(.allTools, for: frame)
+        model.openInspectorSection(.masks, for: frame)
         #expect(model.openAdjustSection == .masks)
-        model.toggleInspectorSection(.masks, for: frame)
-        #expect(model.openAdjustSection == nil)
-        model.setInspectorFilter(.edited, for: frame)
-        model.setInspectorFilter(.allTools, for: frame)
-        #expect(model.openAdjustSection == nil)
-
-        model.setInspectorFilter(.edited, for: frame)
+        model.showInspectorEdits()
+        #expect(model.inspectorNavigation.page == .edits && model.isAdjustmentsShown)
         model.showInspector(tab: .curve)
-        #expect(model.inspectorNavigation.filter == .allTools && model.openAdjustSection == .curve)
+        #expect(model.openAdjustSection == .curve)
         #expect(model.curveGraphFocusRequest?.frame == frame.url)
-        model.toggleInspectorSection(.lens, for: frame)
+        model.openInspectorSection(.lens, for: frame)
         #expect(model.openAdjustSection == .lens && model.curveGraphFocusRequest == nil)
+    }
+
+    /// A page comes in from the side of the spine its item is on, Edits from below; and leaving a focus by its own key goes
+    /// back to the one that was open before it.
+    @Test func navigationKnowsWhichWayItWentAndWhereItCameFrom() {
+        var navigation = AdjustInspectorNavigation()
+        #expect(navigation.page == .focus(.light) && navigation.travel == 1 && navigation.previousSection == nil)
+        navigation.open(.masks)
+        #expect(navigation.travel == 1 && navigation.previousSection == .light)
+        navigation.open(.color)
+        #expect(navigation.travel == -1 && navigation.previousSection == .masks)
+        navigation.showEdits()
+        #expect(navigation.travel == 1 && navigation.openSection == nil && navigation.preferredSection == .color)
+        // Back to the focus Edits was over: up the spine, and nothing came before it that it did not already have.
+        navigation.open(.color)
+        #expect(navigation.travel == -1 && navigation.page == .focus(.color) && navigation.previousSection == .masks)
+        navigation.open(.crop)
+        navigation.leave(.crop)
+        #expect(navigation.page == .focus(.color))
+        // Leaving a focus that is not open is nothing; with nothing before it, Crop gives way to Light.
+        navigation.leave(.crop)
+        #expect(navigation.page == .focus(.color))
+        var fresh = AdjustInspectorNavigation(preferredSection: .crop)
+        fresh.leave(.crop)
+        #expect(fresh.page == .focus(.light))
+        // A jump opens the page of what it was for and names it; any other move forgets it.
+        navigation.reveal(.slider(.presence(.clarity)))
+        #expect(navigation.page == .focus(.detail) && navigation.destination == .slider(.presence(.clarity)))
+        navigation.open(.detail)
+        #expect(navigation.destination == nil)
+        #expect(AdjustInspectorPage.edits.order == AdjustInspectorTab.allCases.count)
     }
 
     @Test func aDeferredCurveFocusRequestBelongsToItsOriginalFrame() async throws {
@@ -422,7 +477,7 @@ import Testing
         model.openFrame()
         model.showInspector(tab: .light)
 
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 280, height: 502),
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: Graphite.Metric.adjustPanelWidth, height: 502),
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         defer { window.close() }
@@ -440,7 +495,7 @@ import Testing
         }
 
         try await settle()
-        model.setInspectorFilter(.edited, for: frame)
+        model.openInspectorEdits(for: frame)
         try await settle()
         model.revealInspectorEdit(.curve(.green))
         try await settle()
@@ -454,7 +509,7 @@ import Testing
         model.revealInspectorEdit(.curve(.tone))
         try await settle()
         #expect(graph.channel == .tone)
-        model.setInspectorFilter(.edited, for: frame)
+        model.openInspectorEdits(for: frame)
         let id = UUID()
         model.revealInspectorEdit(.removal(id))
         #expect(model.openAdjustSection == .remove && model.inspectorNavigation.destination == .removal(id))
@@ -486,45 +541,431 @@ import Testing
             .settingDistortion(isOn: false)
         let curves = try ToneCurves.identity.setting(.green, to: ToneCurves.Preset.liftedBlacks.curve)
         let values = try ManualAdjustments(exposureEV: 0.35, shadows: 24)
-            .settingPresence(Presence([.clarity: 10])).settingCurves(curves)
+            .settingPresence(Presence([.clarity: 10, .saturation: -6])).settingCurves(curves)
             .settingMasks(MaskSet(masks: [mask])).settingLens(lens).settingRemovals([removal])
         let edits = InspectorEdits(values)
-        #expect(edits.light == [.light(.exposure), .light(.shadows), .presence(.clarity)])
+        // The whole picture's sliders in the order of their pages and rows, each on the page that has its row.
+        #expect(edits.sliders == [.light(.exposure), .light(.shadows), .presence(.saturation), .presence(.clarity)])
+        #expect(edits.sliders(in: .light) == [.light(.exposure), .light(.shadows)])
+        #expect(edits.sliders(in: .color) == [.presence(.saturation)] && edits.sliders(in: .detail) == [.presence(.clarity)])
         #expect(edits.curves == [.green])
         #expect(edits.lens == [.purpleHueLow] && edits.distortionChanged)
         #expect(edits.masks == [mask] && edits.removals == [removal])
-        #expect(edits.count == 8)
-        #expect(edits.summary(for: .curve, hasLensProfile: nil) == "Green shaped")
-        #expect(edits.summary(for: .masks, hasLensProfile: nil) == "1 mask")
-        #expect(edits.summary(for: .remove, hasLensProfile: nil) == "1 removal")
+        #expect(edits.count == 9)
+        #expect(edits.summary(for: .light) == "2 edits" && edits.summary(for: .color) == "1 edit")
+        #expect(edits.summary(for: .curve) == "Green shaped")
+        #expect(edits.summary(for: .masks) == "1 mask")
+        #expect(edits.summary(for: .remove) == "1 removal")
+        #expect(edits.summary(for: .crop) == "Original")
         #expect(InspectorEdits(.identity).count == 0)
+        #expect(AdjustInspectorTab.allCases.allSatisfy { tab in InspectorEdits(.identity).lines(in: tab).isEmpty })
     }
 
-    @Test func clickingTheAdjustmentFilterKeepsFrameNavigationOnThePhotograph() async throws {
-        struct FrameAndFilter: View {
+    /// Edits' lines: each thing the frame holds by its name and where it stands, in the order of its page, and where a click
+    /// on it goes.
+    @Test func editsListsEachEditByItsNameAndWhereItStands() throws {
+        let mask = Self.mask(values: try ManualAdjustments(exposureEV: -0.6)), off = Self.mask(isEnabled: false)
+        let lens = try LensSettings.default.setting(.purpleHueHigh, to: 60).setting(.greenAmount, to: 7).settingDistortion(isOn: false)
+        let curves = try ToneCurves.identity.setting(.tone, to: ToneCurves.Preset.softContrast.curve)
+        let geometry = try GeometrySettings(straighten: 1.5).settingOrientation(GeometrySettings.Orientation(quarterTurns: 1, flipHorizontal: true))
+        let values = try ManualAdjustments(exposureEV: 0.35, shadows: -24)
+            .settingPresence(Presence([.dehaze: 12, .vibrance: 8])).setting(.balance(.warmth), to: 4).settingCurves(curves)
+            .settingMasks(MaskSet(masks: [mask, off])).settingLens(lens).settingGeometry(geometry)
+        let edits = InspectorEdits(values)
+        func lines(_ tab: AdjustInspectorTab) -> [String] { edits.lines(in: tab, maskNames: [mask.id: "Sky"]).map { "\($0.title): \($0.value)" } }
+        func value(_ slider: ManualAdjustments.Slider, _ value: Float) -> String {
+            AdjustmentSliderSpec.light(slider).formatted(value) + AdjustmentSliderSpec.light(slider).unit
+        }
+        #expect(lines(.light) == ["Exposure: \(value(.light(.exposure), 0.35))", "Shadows: \(value(.light(.shadows), -24))"])
+        #expect(lines(.color) == ["Warmth: \(value(.balance(.warmth), 4))", "Vibrance: \(value(.presence(.vibrance), 8))"])
+        #expect(lines(.detail) == ["Dehaze: \(value(.presence(.dehaze), 12))"])
+        #expect(lines(.curve) == ["Tone curve: \(ToneCurves.Preset.softContrast.title)"])
+        // A mask by the name the model gives it, saying what it does as its row does, or that it is off.
+        #expect(lines(.masks) == ["Sky: \(MaskSummary.line(for: mask))", "Mask: Off"])
+        // Lens: the switch, the amounts, then a Defringe range as one line for its two ends.
+        #expect(lines(.lens) == ["Distortion: Off", "Green Amount: 7", "Purple Hue: \(Int(LensSettings.Control.purpleHueLow.defaultValue)) to 60"])
+        #expect(lines(.crop).first == "Orientation: 90° CW · Flipped" && lines(.crop).last?.hasPrefix("Straighten: ") == true)
+        #expect(lines(.remove).isEmpty)
+        #expect(edits.count == AdjustInspectorTab.allCases.reduce(0) { sum, tab in sum + edits.lines(in: tab).count })
+
+        // Where a click goes: the row itself where it is a slider's, and the face of Crop that has it.
+        let items = AdjustInspectorTab.allCases.flatMap { tab -> [InspectorEdits.Line] in edits.lines(in: tab) }.map(\.item)
+        #expect(Set(items).count == items.count)
+        #expect(items.allSatisfy { item in AdjustInspectorTab.allCases.contains { edits.lines(in: $0).contains { $0.item == item } && InspectorDestination(item).section == $0 } })
+        // Crop's lines that are no slider each lead to their own control, on the face that has it.
+        #expect(InspectorDestination(.crop) == .crop && InspectorDestination(.constrainToImage) == .constrainToImage)
+        #expect(InspectorDestination(.orientation) == .orientation && InspectorDestination(.warp) == .warp)
+        #expect([InspectorDestination.crop, .constrainToImage, .orientation].allSatisfy { $0.section == .crop && $0.cropFace == .crop })
+        #expect(InspectorDestination(.warp).section == .crop && InspectorDestination(.warp).cropFace == .perspective)
+        // Distortion's line is its switch's, not the Amount the switch stills.
+        #expect(InspectorDestination(.distortion) == .distortion && InspectorDestination.distortion.section == .lens)
+        #expect(InspectorDestination.distortion.cropFace == nil)
+        #expect(InspectorDestination.slider(.geometry(.straighten)).cropFace == .crop)
+        #expect(InspectorDestination.slider(.geometry(.vertical)).cropFace == .perspective)
+        #expect(InspectorDestination.slider(.light(.exposure)).cropFace == nil)
+        #expect(InspectorDestination(.hueRange(low: .purpleHueLow, high: .purpleHueHigh)) == .slider(.lens(.purpleHueLow)))
+        #expect(InspectorEdits.curveDetail(.identity) == ToneCurves.Preset.linear.title)
+        #expect(AdjustEditsView.empty(from: .auto).contains("Auto") && AdjustEditsView.empty(from: .original).contains("Original"))
+
+        // Everything of Crop's the frame keeps is a line, in the order of Crop's faces: Constrain to Image off is one of its
+        // own, and an aspect lock with the whole picture the Crop line, as each is something the frame holds.
+        func cropLines(_ geometry: GeometrySettings) -> [String] {
+            InspectorEdits(ManualAdjustments.identity.settingGeometry(geometry)).lines(in: .crop).map { "\($0.title): \($0.value)" }
+        }
+        #expect(cropLines(try GeometrySettings(constrainToImage: false)) == ["Constrain to Image: Off"])
+        #expect(InspectorEdits(ManualAdjustments.identity.settingGeometry(try GeometrySettings(constrainToImage: false))).summary(for: .crop) == "1 edit")
+        #expect(cropLines(try GeometrySettings(aspectLock: .free)) == ["Crop: Free aspect"])
+        let square = try GeometrySettings(crop: .init(x: 1 / 6, width: 2 / 3), aspectLock: .custom(width: 1, height: 1))
+        let kept = (square.crop.width * square.crop.height).formatted(.percent.precision(.fractionLength(0)))
+        #expect(cropLines(square) == ["Crop: \(kept) kept · 1:1"])
+        let all = try GeometrySettings(crop: square.crop, aspectLock: .free, orientation: GeometrySettings.Orientation(quarterTurns: 2),
+                                       straighten: 2, perspective: GeometrySettings.Perspective(vertical: 10), constrainToImage: false)
+        #expect(cropLines(all).map { String($0.prefix { $0 != ":" }) } == ["Crop", "Constrain to Image", "Orientation", "Straighten", "Vertical"])
+    }
+
+    /// A line's clearing takes that one edit back, as its own control's reset does, and leaves the rest: one undo step each.
+    @Test func clearingALineOfEditsClearsThatEditAlone() async throws {
+        let (model, frame, folder) = try await fixture()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let undo = try ready(model, frame)
+        let mask = Self.mask()
+        let lens = try LensSettings.default.setting(.purpleHueLow, to: 20).setting(.greenAmount, to: 7)
+        let curves = try ToneCurves.identity.setting(.green, to: ToneCurves.Preset.liftedBlacks.curve)
+        model.manualEdits[frame.url]?.adjustments = try ManualAdjustments(exposureEV: 0.35, shadows: 24)
+            .settingPresence(Presence([.clarity: 10])).settingCurves(curves).settingMasks(MaskSet(masks: [mask])).settingLens(lens)
+            .settingGeometry(GeometrySettings(straighten: 2))
+        func count() -> Int { model.inspectorEdits(for: frame).count }
+        func clear(_ item: InspectorEdits.Line.Item) {
+            undo.beginUndoGrouping()
+            model.clearInspectorEdit(item, for: frame)
+            undo.endUndoGrouping()
+        }
+        #expect(count() == 8)
+        clear(.slider(.presence(.clarity)))
+        #expect(model.manualAdjustments(for: frame).presence.clarity == 0 && count() == 7)
+        #expect(model.manualAdjustments(for: frame).exposureEV == 0.35)
+        undo.undo()
+        #expect(model.manualAdjustments(for: frame).presence.clarity == 10 && count() == 8)
+        clear(.slider(.presence(.clarity)))
+        clear(.curve(.green))
+        #expect(model.manualAdjustments(for: frame).curves.isIdentity && count() == 6)
+        clear(.hueRange(low: .purpleHueLow, high: .purpleHueHigh))
+        #expect(model.lensSettings(for: frame).value(for: .purpleHueLow) == LensSettings.Control.purpleHueLow.defaultValue && count() == 5)
+        #expect(model.lensSettings(for: frame).defringe.greenAmount == 7)
+        clear(.slider(.lens(.greenAmount)))
+        #expect(model.lensSettings(for: frame) == .default && count() == 4)
+        clear(.slider(.geometry(.straighten)))
+        #expect(model.geometrySettings(for: frame).straighten == 0 && count() == 3)
+        clear(.mask(mask.id))
+        #expect(model.masks(for: frame).isEmpty && count() == 2)
+        #expect(model.inspectorEdits(for: frame).sliders == [.light(.exposure), .light(.shadows)])
+    }
+
+    /// Clearing Crop on a turned frame gives back the crop the turn leaves while Constrain to Image keeps the crop inside the
+    /// picture, so no corner is left uncovered, the turn and the constraint kept; with the constraint off, the whole canvas. A
+    /// crop that is only the turn's is no line of Edits.
+    @Test func clearingCropOnATurnedFrameKeepsItInsideThePicture() async throws {
+        let (model, frame, folder) = try await fixture()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let undo = try ready(model, frame)
+        let (width, height) = FrameAspect.sourceDimensions(for: frame)
+        func covered(_ geometry: GeometrySettings) throws -> Bool {
+            try ResolvedGeometry(geometry, sourceWidth: width, sourceHeight: height, applyCrop: false).containsCrop(geometry.crop)
+        }
+        func step(_ change: () -> Void) {
+            undo.beginUndoGrouping()
+            change()
+            undo.endUndoGrouping()
+        }
+        func items() -> [InspectorEdits.Line.Item] {
+            model.inspectorEditLines(in: .crop, of: model.inspectorEdits(for: frame), for: frame).map(\.item)
+        }
+        // Straightened 15° by its slider: the crop the turn leaves is the turn's own, and Edits has Straighten alone.
+        step {
+            model.beginCropAdjusting(for: frame)
+            model.moveGeometrySlider(.straighten, to: 15, for: frame)
+            model.endCropAdjusting(for: frame)
+        }
+        let turned = model.geometrySettings(for: frame)
+        #expect(turned.straighten == 15 && turned.constrainToImage && !turned.crop.isFull)
+        #expect(try covered(turned))
+        #expect(items() == [.slider(.geometry(.straighten))])
+
+        // A crop of the person's inside it is a line, and clearing it gives the turn's crop back, not the whole canvas.
+        let cut = try GeometrySettings.CropRect(x: 0.3, y: 0.3, width: 0.3, height: 0.3)
+        step { model.setGeometry((try? turned.settingCrop(cut).settingAspectLock(.free)) ?? turned, for: frame) }
+        #expect(items() == [.crop, .slider(.geometry(.straighten))])
+        step { model.clearInspectorEdit(.crop, for: frame) }
+        let cleared = model.geometrySettings(for: frame)
+        #expect(cleared.straighten == 15 && cleared.constrainToImage && cleared.aspectLock == .original)
+        #expect(CropInteraction.isFit(cleared.crop, turned.crop))
+        #expect(try covered(cleared))
+        #expect(items() == [.slider(.geometry(.straighten))])
+
+        // Constrain to Image off is a line of its own; a crop cleared under it is the whole canvas, corners and all.
+        step { model.setConstrainToImage(false, for: frame) }
+        step { model.setGeometry(model.geometrySettings(for: frame).settingCrop(cut), for: frame) }
+        #expect(items() == [.crop, .constrainToImage, .slider(.geometry(.straighten))])
+        step { model.clearInspectorEdit(.crop, for: frame) }
+        #expect(model.geometrySettings(for: frame).crop.isFull && model.geometrySettings(for: frame).straighten == 15)
+        #expect(try !covered(model.geometrySettings(for: frame)))
+        // Clearing that line turns the constraint back on, as its switch does, and the crop comes back inside the picture.
+        step { model.clearInspectorEdit(.constrainToImage, for: frame) }
+        let constrained = model.geometrySettings(for: frame)
+        #expect(constrained.constrainToImage && CropInteraction.isFit(constrained.crop, turned.crop))
+        #expect(try covered(constrained))
+        #expect(items() == [.slider(.geometry(.straighten))])
+        undo.undo()
+        #expect(!model.geometrySettings(for: frame).constrainToImage)
+    }
+
+    /// Edits goes by what it shows: clearing a turn whose crop Edits did not list, the crop being all the turn left of the whole
+    /// picture, leaves no crop behind; a crop it listed stays. The crop tools themselves only ever shrink a crop, so a crop of the
+    /// person's that a transform cut down is never replaced by the whole frame as the transform comes back (Devin on #142).
+    @Test func clearingATurnLeavesNoCropBehind() async throws {
+        let (model, frame, folder) = try await fixture()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let undo = try ready(model, frame)
+        let (width, height) = FrameAspect.sourceDimensions(for: frame)
+        func step(_ change: () -> Void) {
+            undo.beginUndoGrouping()
+            change()
+            undo.endUndoGrouping()
+        }
+        func drag(_ control: GeometrySettings.Control, through values: [Float]) {
+            step {
+                model.beginCropAdjusting(for: frame)
+                for value in values { model.moveGeometrySlider(control, to: value, for: frame) }
+                model.endCropAdjusting(for: frame)
+            }
+        }
+        func fit(_ degrees: Float) throws -> GeometrySettings.CropRect {
+            try GeometrySettings(straighten: degrees).constrainedCrop(sourceWidth: width, sourceHeight: height)
+        }
+        func fit(scale: Float) throws -> GeometrySettings.CropRect {
+            try GeometrySettings(perspective: GeometrySettings.Perspective(scale: scale)).constrainedCrop(sourceWidth: width, sourceHeight: height)
+        }
+        func geometry() -> GeometrySettings { model.geometrySettings(for: frame) }
+        func items() -> [InspectorEdits.Line.Item] {
+            model.inspectorEditLines(in: .crop, of: model.inspectorEdits(for: frame), for: frame).map(\.item)
+        }
+
+        // Straighten 15°, Edits' one line, then cleared: the whole picture again, and nothing of Crop's left.
+        drag(.straighten, through: [15])
+        #expect(CropInteraction.isFit(geometry().crop, try fit(15)) && items() == [.slider(.geometry(.straighten))])
+        step { model.clearInspectorEdit(.slider(.geometry(.straighten)), for: frame) }
+        #expect(geometry().straighten == 0 && geometry().crop.isFull)
+        #expect(model.inspectorEdits(for: frame).count(in: .crop) == 0)
+
+        // A drag past and back only shrinks the crop: it keeps 20°'s, smaller than 15° needs, which Edits lists as a crop.
+        drag(.straighten, through: [10, 20, 15])
+        #expect(CropInteraction.isFit(geometry().crop, try fit(20)))
+        #expect(items() == [.crop, .slider(.geometry(.straighten))])
+        // A crop Edits lists stays as the turn is cleared.
+        step { model.clearInspectorEdit(.slider(.geometry(.straighten)), for: frame) }
+        #expect(geometry().straighten == 0)
+        #expect(CropInteraction.isFit(geometry().crop, try fit(20)))
+        #expect(items() == [.crop])
+        step { model.clearInspectorEdit(.crop, for: frame) }
+        #expect(geometry().crop.isFull && items().isEmpty)
+
+        // A crop of the person's that Scale cuts down to just what the smaller picture leaves is kept as Scale comes back,
+        // within one drag and across two: never the whole frame again.
+        let cut = try GeometrySettings.CropRect(x: 0.1, y: 0.1, width: 0.8, height: 0.8), scaled = try fit(scale: 70)
+        #expect(scaled.width < cut.width && scaled.height < cut.height)
+        step { model.setGeometry(geometry().settingCrop(cut), for: frame) }
+        drag(.scale, through: [85, 70])
+        #expect(CropInteraction.isFit(geometry().crop, scaled) && items() == [.slider(.geometry(.scale))])
+        drag(.scale, through: [85, 100])
+        #expect(geometry().perspective.scale == 100 && !geometry().crop.isFull)
+        #expect(CropInteraction.isFit(geometry().crop, scaled) && items() == [.crop])
+        step { model.setGeometry(geometry().settingCrop(cut), for: frame) }
+        drag(.scale, through: [85, 70, 85, 100])
+        #expect(geometry().perspective.scale == 100 && CropInteraction.isFit(geometry().crop, scaled) && items() == [.crop])
+        // Clearing Scale from Edits where Edits showed no crop gives the whole picture: Edits goes by what it shows.
+        drag(.scale, through: [70])
+        #expect(items() == [.slider(.geometry(.scale))])
+        step { model.clearInspectorEdit(.slider(.geometry(.scale)), for: frame) }
+        #expect(geometry().perspective.scale == 100 && geometry().crop.isFull && items().isEmpty)
+
+        // Clearing a warp from Edits gives back the crop the warp left, as clearing a turn does; its Clear button keeps it.
+        let quad = try GeometrySettings.CornerQuad(topLeft: MaskPoint(x: 0.1, y: 0.05), topRight: MaskPoint(x: 0.9, y: 0),
+                                                   bottomRight: MaskPoint(x: 1, y: 1), bottomLeft: MaskPoint(x: 0, y: 1))
+        let warped = try GeometrySettings(warpMode: .quad(quad))
+        let warpedFit = warped.constrainedCrop(sourceWidth: width, sourceHeight: height)
+        #expect(!warpedFit.isFull)
+        step { model.setGeometry(warped.settingCrop(warpedFit), for: frame) }
+        #expect(items() == [.warp])
+        step { model.clearInspectorEdit(.warp, for: frame) }
+        #expect(geometry().warpMode == .sliders && geometry().crop.isFull)
+        #expect(model.inspectorEdits(for: frame).count(in: .crop) == 0)
+        step { model.setGeometry(warped.settingCrop(warpedFit), for: frame) }
+        step { model.clearWarp(for: frame) }
+        #expect(geometry().warpMode == .sliders && CropInteraction.isFit(geometry().crop, warpedFit))
+
+        // Where the rest is the whole picture it is exact: a trim of a pixel a side is a crop.
+        let pixel = 1 / Float(width)
+        let trim = try GeometrySettings.CropRect(x: pixel, y: pixel, width: 1 - 2 * pixel, height: 1 - 2 * pixel)
+        #expect(InspectorEdits(ManualAdjustments.identity.settingGeometry(try GeometrySettings(crop: trim))).isCropped)
+
+        // On a turned frame the fit the canvas and the agent solve at the camera's own size is still the fit Edits solves at
+        // 6000 pixels, at the largest gap the sizes leave (Scale 99) as at a straighten; a pixel trimmed from each side of the
+        // fit is a crop, kept as the turn is cleared (Kody on #142). The trim keeps the picture's shape, so it is kept as it is.
+        for long in [4240, 7008, 9504] {
+            let (w, h) = FrameAspect.sourceDimensions(for: frame, nativeLongSide: long)
+            for turn in [try GeometrySettings(straighten: 15), try GeometrySettings(perspective: GeometrySettings.Perspective(scale: 99))] {
+                let native = turn.settingCrop(turn.constrainedCrop(sourceWidth: w, sourceHeight: h))
+                #expect(!model.inspectorEdits(of: ManualAdjustments.identity.settingGeometry(native), for: frame).isCropped)
+            }
+        }
+        let fifteen = try fit(15), across = 1.5 / Float(width), down = 1 / Float(height)
+        let trimmed = try GeometrySettings.CropRect(x: fifteen.x + across, y: fifteen.y + down,
+                                                    width: fifteen.width - 2 * across, height: fifteen.height - 2 * down)
+        let trimmedTurn = try GeometrySettings(crop: trimmed, straighten: 15)
+        step { model.setGeometry(trimmedTurn, for: frame) }
+        #expect(items() == [.crop, .slider(.geometry(.straighten))])
+        step { model.clearInspectorEdit(.slider(.geometry(.straighten)), for: frame) }
+        let kept = geometry().crop
+        #expect(geometry().straighten == 0 && items() == [.crop])
+        #expect(max(abs(kept.x - trimmed.x), abs(kept.y - trimmed.y), abs(kept.width - trimmed.width), abs(kept.height - trimmed.height)) < 1e-6)
+
+        // The rest is solved once a turn: asked again for the same turn, at any crop, it is the memo's.
+        let turned = try GeometrySettings(crop: cut, straighten: 15)
+        let rest = model.restingCrop(of: turned, for: frame)
+        #expect(CropInteraction.isFit(rest, try fit(15)))
+        #expect(model.restingCropMemo?.turn == turned.settingCrop(.full))
+        #expect(model.restingCrop(of: turned.settingCrop(.full), for: frame) == rest)
+    }
+
+    /// Clear on Crop's Perspective face brings the Transform sliders back as they were, keystone and all: while Constrain to
+    /// Image is on, a crop fitted to the 4-Corner warp is kept inside the picture the sliders leave, only shrinking; with the
+    /// constraint off it is left as it was (Kody on #142).
+    @Test func clearingAWarpKeepsTheCropInsideTheSlidersPicture() async throws {
+        let (model, frame, folder) = try await fixture()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let undo = try ready(model, frame)
+        let (width, height) = FrameAspect.sourceDimensions(for: frame)
+        func covered(_ geometry: GeometrySettings) throws -> Bool {
+            try ResolvedGeometry(geometry, sourceWidth: width, sourceHeight: height, applyCrop: false).containsCrop(geometry.crop)
+        }
+        func step(_ change: () -> Void) {
+            undo.beginUndoGrouping()
+            change()
+            undo.endUndoGrouping()
+        }
+        // A keystone on the sliders, then a 4-Corner warp over them with the crop fitted to the warp's picture, which the
+        // sliders' keystone leaves uncovered.
+        let quad = try GeometrySettings.CornerQuad(topLeft: MaskPoint(x: 0.1, y: 0.05), topRight: MaskPoint(x: 0.9, y: 0),
+                                                   bottomRight: MaskPoint(x: 1, y: 1), bottomLeft: MaskPoint(x: 0, y: 1))
+        let fitted = try GeometrySettings(perspective: GeometrySettings.Perspective(vertical: 60), warpMode: .quad(quad))
+            .constrained(sourceWidth: width, sourceHeight: height)
+        #expect(!fitted.crop.isFull)
+        #expect(try covered(fitted))
+        let sliders = try fitted.settingWarpMode(.sliders)
+        #expect(try !covered(sliders))
+
+        step { model.setGeometry(fitted, for: frame) }
+        step { model.clearWarp(for: frame) }
+        let cleared = model.geometrySettings(for: frame)
+        #expect(cleared.warpMode == .sliders && cleared.perspective == sliders.perspective && cleared.constrainToImage)
+        #expect(try covered(cleared))
+        #expect(cleared.crop.width <= fitted.crop.width && cleared.crop.height <= fitted.crop.height)
+        undo.undo()
+        #expect(model.geometrySettings(for: frame) == fitted)
+
+        // With the constraint off the crop is left where it was, as the switch leaves it.
+        step { model.setConstrainToImage(false, for: frame) }
+        step { model.clearWarp(for: frame) }
+        #expect(model.geometrySettings(for: frame).warpMode == .sliders && model.geometrySettings(for: frame).crop == fitted.crop)
+
+        // A crop the sliders' picture covers stays exactly as it is, whatever its shape: the agent may set one that is not its
+        // lock's, and an untouched 4-Corner cleared, by its button or from Edits, leaves it, where fitting it would cut it to
+        // 3:2 (Devin on #142).
+        let framing = try GeometrySettings.CropRect(x: 0.3, y: 0.2, width: 0.4, height: 0.6)
+        let untouched = try GeometrySettings(crop: framing, warpMode: .quad(CropInteraction.defaultQuad()))
+        #expect(untouched.aspectLock == .original && untouched.constrainToImage)
+        #expect(untouched.constrained(sourceWidth: width, sourceHeight: height).crop != framing)
+        for clear in [{ model.clearWarp(for: frame) }, { model.clearInspectorEdit(.warp, for: frame) }] {
+            step { model.setGeometry(untouched, for: frame) }
+            step(clear)
+            #expect(model.geometrySettings(for: frame).warpMode == .sliders && model.geometrySettings(for: frame).crop == framing)
+        }
+    }
+
+    /// A black-and-white stock has no balance to turn: Color is Vibrance and Saturation alone, unless the frame keeps a balance
+    /// from a colour stock, which stays where Edits' lines for it lead.
+    @Test func aBlackAndWhiteStockShowsTheBalanceTheFrameKeeps() {
+        let color = AdjustInspectorTab.color
+        #expect(color.sliderRuns.first?.allSatisfy(AdjustInspectorTab.isBalance) == true)
+        #expect(color.sliderRuns(monochrome: false, keepsBalance: false) == color.sliderRuns)
+        #expect(color.sliderRuns(monochrome: true, keepsBalance: false) == [AdjustInspectorTab.colorPresence.map(ManualAdjustments.Slider.presence)])
+        #expect(color.sliderRuns(monochrome: true, keepsBalance: true) == color.sliderRuns)
+        // Light's and Detail's have no balance to leave out.
+        for tab in [AdjustInspectorTab.light, .detail] {
+            #expect(tab.sliderRuns(monochrome: true, keepsBalance: false) == tab.sliderRuns)
+        }
+    }
+
+    /// Reset Color clears Color's page, its balance with Vibrance and Saturation, and Reset Detail the three of Detail's, each
+    /// leaving the other and everything else.
+    @Test func resetColorAndResetDetailClearTheirOwnPages() async throws {
+        let (model, frame, folder) = try await fixture()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let undo = try ready(model, frame)
+        model.manualEdits[frame.url]?.adjustments = try ManualAdjustments(exposureEV: 0.35)
+            .settingPresence(Presence([.clarity: 10, .texture: 5, .vibrance: 8, .saturation: -4])).setting(.balance(.warmth), to: 6)
+        #expect(InspectorMenus.canReset(page: .color, frame, model: model) && InspectorMenus.canReset(page: .detail, frame, model: model))
+        undo.beginUndoGrouping()
+        model.resetColor(for: frame)
+        undo.endUndoGrouping()
+        var values = model.manualAdjustments(for: frame)
+        #expect(AdjustInspectorTab.color.sliders.allSatisfy { values.value(for: $0) == 0 })
+        #expect(values.presence.clarity == 10 && values.presence.texture == 5 && values.exposureEV == 0.35)
+        #expect(undo.undoActionName == "Adjust Frame")
+        #expect(!InspectorMenus.canReset(page: .color, frame, model: model))
+        undo.beginUndoGrouping()
+        model.resetDetail(for: frame)
+        undo.endUndoGrouping()
+        values = model.manualAdjustments(for: frame)
+        #expect(AdjustInspectorTab.detail.sliders.allSatisfy { values.value(for: $0) == 0 } && values.exposureEV == 0.35)
+        #expect(undo.undoActionName == "Adjust Frame")
+        undo.undo()
+        #expect(model.manualAdjustments(for: frame).presence.clarity == 10)
+        undo.undo()
+        #expect(model.manualAdjustments(for: frame).presence.vibrance == 8 && model.manualAdjustments(for: frame).balance.warmth == 6)
+    }
+
+    /// A click on the spine opens its page and takes no keyboard: the arrows still go from frame to frame.
+    @Test func clickingTheSpineKeepsFrameNavigationOnThePhotograph() async throws {
+        struct FrameAndSpine: View {
             let roll: Roll
             let frame: Frame
-            @State var requestsFilterFocus = false
 
             var body: some View {
                 HStack(spacing: 0) {
                     FrameView(roll: roll, frame: frame).frame(width: 240)
-                    AdjustFilterPicker(frame: frame, keyboardFocusRequested: $requestsFilterFocus).frame(width: 240)
+                    AdjustSpine(frame: frame)
                 }
             }
         }
 
         let (model, frame, folder) = try await fixture()
         defer { try? FileManager.default.removeItem(at: folder) }
+        let preferred = model.adjustTab
+        defer { model.adjustTab = preferred }
         model.openFrame()
+        model.adjustTab = .light
         let roll = try #require(model.roll)
-        let (window, host) = ContextMenuTests.window(FrameAndFilter(roll: roll, frame: frame).environment(model),
-                                                     size: NSSize(width: 480, height: 200))
+        let height: CGFloat = 560, x = 240 + Graphite.Metric.adjustSpine / 2
+        let (window, host) = ContextMenuTests.window(FrameAndSpine(roll: roll, frame: frame).environment(model),
+                                                     size: NSSize(width: 240 + Graphite.Metric.adjustSpine, height: height))
         defer { window.close() }
-        for (x, filter) in [(420, AdjustInspectorFilter.edited), (300, .allTools)] {
-            try ContextMenuTests.click(.leftMouseDown, at: NSPoint(x: x, y: 100), in: window)
+        // Color is the spine's second item from its top, and Edits its last, at its foot.
+        let color = height - AdjustSpine.lensInset - AdjustSpine.itemHeight * 1.5
+        for (y, page) in [(color, AdjustInspectorPage.focus(.color)), (AdjustSpine.itemHeight / 2, .edits), (color, .focus(.color))] {
+            try ContextMenuTests.click(.leftMouseDown, at: NSPoint(x: x, y: y), in: window)
             ContextMenuTests.settle(host)
-            #expect(model.inspectorNavigation.filter == filter)
+            #expect(model.inspectorNavigation.page == page)
         }
         let right = String(UnicodeScalar(NSRightArrowFunctionKey)!)
         let key = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.function],
@@ -533,27 +974,29 @@ import Testing
         window.sendEvent(key)
         ContextMenuTests.settle(host)
         #expect(model.shownFrame?.url == roll.frames[1].url)
-        #expect(model.inspectorNavigation.filter == .allTools)
+        #expect(model.inspectorNavigation.page == .focus(.color))
     }
 
-    @Test func editedControlsStayMountedUntilTheLiveGestureCommits() async throws {
+    /// Edits has no control of its own: it lists, and a line's jump opens the page that has the control, where its slider is
+    /// the one moved.
+    @Test func editsHoldsNoSliderAndAJumpMountsThePageOfItsRow() async throws {
         let (model, frame, folder) = try await fixture()
         defer { try? FileManager.default.removeItem(at: folder) }
         let tab = model.adjustTab, shown = model.isAdjustmentsShown
         defer { model.adjustTab = tab; model.isAdjustmentsShown = shown }
         model.openFrame()
-        model.isAdjustmentsShown = true
         let verified = try SourceDigests.shared.digest(of: frame.url)
         model.manualReadySources[frame.url] = verified
         model.record(FrameMeasurement(analysis: ExposureAnalysis(meanStops: 0.3, validWeight: 1), source: verified.source), for: frame)
         model.manualEdits[frame.url] = try edit(on: frame)
         model.manualEdits[frame.url]?.adjustments = try ManualAdjustments(exposureEV: 0.3)
             .settingPresence(Presence([.clarity: 10])).setting(.lens(.greenAmount), to: 7)
-        model.setInspectorFilter(.edited, for: frame)
-        #expect(model.canAdjust(frame))
+        model.showInspectorEdits()
+        #expect(model.canAdjust(frame) && model.isAdjustmentsShown)
 
         _ = NSApplication.shared
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 1100), styleMask: [.titled], backing: .buffered, defer: false)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: Graphite.Metric.adjustPanelWidth, height: 1100),
+                              styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         defer { window.close() }
         window.contentView = NSHostingView(rootView: ManualAdjustmentsView(frame: frame).environment(model))
@@ -562,74 +1005,44 @@ import Testing
             root.layoutSubtreeIfNeeded()
             return AdjustmentSliderControl.sliders(in: group, under: root)
         }
-        for _ in 0..<200 where controls(.light).count < 2 { try await Task.sleep(for: .milliseconds(10)) }
-        #expect(controls(.light).map(\.spec.title) == ["Exposure", "Clarity"])
-        #expect(controls(.lens).map(\.spec.title) == ["Green Amount"])
+        try await Task.sleep(for: .milliseconds(120))
+        #expect(controls(.light).isEmpty && controls(.lens).isEmpty)
         #expect(model.inspectorEdits(for: frame).count == 3)
-        model.beginLightAdjusting(for: frame)
-        model.moveLight(.presence(.clarity), to: 0, for: frame)
-        #expect(model.inspectorEdits(for: frame).count == 2)
-        #expect(controls(.light).map(\.spec.title) == ["Exposure", "Clarity"])
-        model.endLightAdjusting(for: frame)
-        for _ in 0..<200 where controls(.light).count != 1 { try await Task.sleep(for: .milliseconds(10)) }
-        #expect(controls(.light).map(\.spec.title) == ["Exposure"])
-        #expect(model.inspectorEdits(for: frame).count == 2)
-        let green = try #require(controls(.lens).first)
+        #expect(model.inspectorEditLines(in: .detail, of: model.inspectorEdits(for: frame), for: frame).map(\.title) == ["Clarity"])
+
+        // Clarity's line: Detail's page, its three rows and no other focus's.
+        model.revealInspectorEdit(InspectorDestination(.slider(.presence(.clarity))))
+        #expect(model.openAdjustSection == .detail && model.inspectorNavigation.destination == .slider(.presence(.clarity)))
+        for _ in 0..<200 where controls(.light).count != 3 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(controls(.light).map(\.spec.title) == ["Texture", "Clarity", "Dehaze"])
+        #expect(controls(.lens).isEmpty)
+
+        // Green Amount's: Lens's page, where the slider under the name is the one that moves it.
+        model.revealInspectorEdit(InspectorDestination(.slider(.lens(.greenAmount))))
+        #expect(model.openAdjustSection == .lens)
+        for _ in 0..<200 where controls(.lens).isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(controls(.light).isEmpty)
+        let green = try #require(controls(.lens).first { $0.spec == .lensAmount(.greenAmount) })
         #expect(green.accessibilityPerformIncrement())
         #expect(model.manualAdjustments(for: frame).lens.defringe.greenAmount == 8)
 
-        // The edited list is a single keyboard sequence. A stored midpoint has no effect until vignetting is on.
-        let dormantMidpoint = try model.manualAdjustments(for: frame).setting(.lens(.vignetteMidpoint), to: 33)
-        model.setManualAdjustments(dormantMidpoint, for: frame)
-        for _ in 0..<200 where controls(.lens).count != 2 { try await Task.sleep(for: .milliseconds(10)) }
-        let exposure = try #require(controls(.light).first)
-        let amount = try #require(controls(.lens).first)
-        #expect(controls(.lens).last?.isEnabled == false)
-        func key(_ text: String) throws -> NSEvent {
-            try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
-                                          windowNumber: window.windowNumber, context: nil, characters: text,
-                                          charactersIgnoringModifiers: text, isARepeat: false, keyCode: 0))
-        }
-        #expect(window.makeFirstResponder(exposure))
-        exposure.keyDown(with: try key("."))
-        #expect(window.firstResponder === amount)
-        amount.keyDown(with: try key("."))
-        #expect(window.firstResponder === exposure)
-        exposure.keyDown(with: try key(","))
-        #expect(window.firstResponder === amount)
-
-        #expect(window.makeFirstResponder(exposure))
-        for _ in 0..<3 { exposure.keyDown(with: try key("-")) }
-        for _ in 0..<100 where window.firstResponder !== amount { try await Task.sleep(for: .milliseconds(10)) }
-        #expect(controls(.light).isEmpty)
-        #expect(window.firstResponder === amount)
-        amount.keyDown(with: try key("="))
-        #expect(model.manualAdjustments(for: frame).lens.defringe.greenAmount == 13)
-
-        // A menu reset can remove the focused row and its neighbors together.
-        model.setManualAdjustments(try model.manualAdjustments(for: frame).setting(.presence(.clarity), to: 5), for: frame)
-        for _ in 0..<100 where controls(.light).isEmpty { try await Task.sleep(for: .milliseconds(10)) }
-        let clarity = try #require(controls(.light).first)
-        model.resetLens(for: frame)
-        for _ in 0..<100 where window.firstResponder !== clarity { try await Task.sleep(for: .milliseconds(10)) }
-        #expect(controls(.lens).isEmpty && window.firstResponder === clarity)
-
-        // Removing the last enabled row leaves Left on the filter.
-        window.makeKeyAndOrderFront(nil)
-        ContextMenuTests.settle(root)
-        #expect(window.makeFirstResponder(clarity))
-        clarity.keyDown(with: try key("-"))
-        for _ in 0..<100 where !controls(.light).isEmpty || !(window.firstResponder is NSView) || window.firstResponder === clarity {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        #expect(controls(.light).isEmpty)
-        let left = String(UnicodeScalar(NSLeftArrowFunctionKey)!)
-        let arrow = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.function],
-            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
-            characters: left, charactersIgnoringModifiers: left, isARepeat: false, keyCode: 123))
-        window.sendEvent(arrow)
-        ContextMenuTests.settle(root)
-        #expect(model.inspectorNavigation.filter == .allTools)
+        // A mask's: its page with the mask selected, on the face that says what it does.
+        let mask = Self.mask()
+        let masked = try model.manualAdjustments(for: frame).settingMasks(MaskSet(masks: [mask]))
+        model.manualEdits[frame.url]?.adjustments = masked
+        model.maskEditor.face = .area
+        model.revealInspectorEdit(.mask(mask.id))
+        #expect(model.openAdjustSection == .masks && model.maskEditor.selection?.mask == mask.id && model.maskEditor.face == .adjust)
+        // And Crop's on the face that has it.
+        model.revealInspectorEdit(.warp)
+        #expect(model.openAdjustSection == .crop && model.cropFace == .perspective && model.inspectorNavigation.destination == .warp)
+        model.revealInspectorEdit(.slider(.geometry(.straighten)))
+        #expect(model.cropFace == .crop)
+        model.revealInspectorEdit(InspectorDestination(.constrainToImage))
+        #expect(model.cropFace == .crop && model.inspectorNavigation.destination == .constrainToImage)
+        // Distortion's line: Lens's page, for its switch.
+        model.revealInspectorEdit(InspectorDestination(.distortion))
+        #expect(model.openAdjustSection == .lens && model.inspectorNavigation.destination == .distortion)
     }
 
     // MARK: The Masks tab's words
@@ -652,9 +1065,6 @@ import Testing
         mask.balance = MaskBalance(warmth: -40, magenta: 12)
         let warmth = AdjustmentSliderSpec.maskBalance(.warmth).formatted(-40), magenta = AdjustmentSliderSpec.maskBalance(.magenta).formatted(12)
         #expect(MaskSummary.line(for: mask) == "Warmth \(warmth), Magenta \(magenta)")
-        // The panel's Balance group says the same beside its name while it is folded, and its Light group that nothing moved.
-        #expect(MaskSummary.balance(of: mask) == "Warmth \(warmth), Magenta \(magenta)")
-        #expect(MaskSummary.light(of: mask) == MaskSummary.unmoved)
     }
 
     @Test func aMasksRowSaysWhatItDoes() throws {
@@ -668,42 +1078,22 @@ import Testing
         #expect(MaskSummary.line(for: Self.mask(amount: 0.5)) == "Linear gradient")
         let frame = try MaskFrame(orientation: 1, width: 600, height: 400, decoder: .apple, lensCorrection: true)
         #expect(MaskSummary.line(for: Mask(components: [MaskComponent(shape: .brush(BrushPaint(frame: frame)))])) == "Brush strokes")
-        // A row never says a folded group's "No changes": with nothing moved it says what the mask is.
-        for mask in [Self.mask(), Self.mask(components: 2), Self.mask(amount: 0)] {
-            #expect(!MaskSummary.line(for: mask).contains(MaskSummary.unmoved))
-        }
+        // With nothing moved it says what the mask is, at any Amount.
+        #expect(MaskSummary.line(for: Self.mask(amount: 0)) == "Linear gradient")
         #expect(MaskSummary.title(of: .smart(SmartSelection(kind: .sky))) == "Sky")
     }
 
-    /// A folded group of the selected mask's panel says what it holds, in the list row's words, or that nothing in it has
-    /// moved: at any Amount, which scales the group's rows and is none of them.
-    @Test func aFoldedGroupSaysWhatItHolds() throws {
-        #expect(MaskSummary.unmoved == "No changes")
-        for mask in [Self.mask(), Self.mask(amount: 2), Self.mask(amount: 0)] {
-            #expect(MaskSummary.light(of: mask) == "No changes" && MaskSummary.balance(of: mask) == "No changes")
-        }
-        let exposure = AdjustmentSliderSpec.light(.exposure).formatted(-0.6), shadows = AdjustmentSliderSpec.light(.shadows).formatted(25)
-        let moved = Self.mask(values: try ManualAdjustments(exposureEV: -0.6, shadows: 25), amount: 0.5)
-        #expect(MaskSummary.light(of: moved) == "Exposure \(exposure), Shadows \(shadows)")
-        #expect(MaskSummary.balance(of: moved) == "No changes")
-        for control in ManualAdjustments.Control.allCases {
-            #expect(MaskSummary.light(of: Self.mask(values: try ManualAdjustments.identity.setting(control, to: 1))).hasPrefix(control.title), "\(control)")
-        }
-    }
-
-    /// Light is open at first, and Balance and the shape's numbers folded; a group opens and folds by itself.
-    @Test func theSelectedMasksGroupsFoldEachByItself() async throws {
+    /// The selected mask's panel has two faces, what the mask does and where it reaches: what it does at first, and the face
+    /// is the panel's own, kept when the tool and the selection are put down.
+    @Test func theSelectedMasksPanelHasTwoFaces() async throws {
         let (model, _, folder) = try await fixture()
         defer { try? FileManager.default.removeItem(at: folder) }
         let editor = model.maskEditor
-        #expect(editor.openGroups == [.light])
-        editor.toggle(.balance)
-        #expect(editor.openGroups == [.light, .balance])
-        editor.toggle(.light)
-        #expect(editor.openGroups == [.balance])
-        // Another frame, or the tab left, puts down the tool and the selection, not how the panel was left.
+        #expect(editor.face == .adjust)
+        editor.face = .area
+        // Another frame, or the page left, puts down the tool and the selection, not how the panel was left.
         editor.reset()
-        #expect(editor.openGroups == [.balance])
+        #expect(editor.face == .area)
     }
 
     @Test func aTileIsLiveForTheBrushAndTheGradients() {
@@ -726,8 +1116,34 @@ import Testing
 
     private func defaults() -> UserDefaults { ScratchDefaults() }
 
-    @Test func thereAreSixTabsInTheirOrder() {
-        #expect(AdjustInspectorTab.allCases == [.light, .curve, .masks, .lens, .remove, .crop])
+    @Test func thereAreEightFocusesInTheSpinesOrder() {
+        #expect(AdjustInspectorTab.allCases == [.light, .color, .detail, .curve, .masks, .remove, .crop, .lens])
+        #expect(AdjustInspectorTab.groups == [[.light, .color, .detail, .curve], [.masks, .remove], [.crop, .lens]])
+        #expect(AdjustInspectorTab.allCases.map(\.title) == ["Light", "Color", "Detail", "Curve", "Masks", "Remove", "Crop", "Lens"])
+        // Every focus is stored by a name of its own, which a launch reads back.
+        #expect(AdjustInspectorTab.allCases.allSatisfy { AdjustInspectorTab(rawValue: $0.rawValue) == $0 })
+        #expect(Set(AdjustInspectorTab.allCases.map(\.symbol)).count == 8)
+    }
+
+    /// The whole picture's sliders are on three pages, each once: Light's six; Color's balance, then Presence's two of the
+    /// print's colour; Detail's three of the scene's. The histogram is at the head of those three and of no other.
+    @Test func lightColorAndDetailShareTheWholePicturesSliders() {
+        #expect(AdjustInspectorTab.light.sliders == ManualAdjustments.Control.allCases.map(ManualAdjustments.Slider.light))
+        #expect(AdjustInspectorTab.color.sliders.map(\.title) == ["Warmth", "Magenta", "Vibrance", "Saturation"])
+        #expect(AdjustInspectorTab.detail.sliders.map(\.title) == ["Texture", "Clarity", "Dehaze"])
+        let all = AdjustInspectorTab.allCases.flatMap(\.sliders)
+        #expect(Set(all).count == all.count)
+        #expect(Set(all) == Set(ManualAdjustments.Control.allCases.map(ManualAdjustments.Slider.light)
+            + PrintBalance.Control.allCases.map(ManualAdjustments.Slider.balance) + Presence.Control.allCases.map(ManualAdjustments.Slider.presence)))
+        for tab in AdjustInspectorTab.allCases {
+            #expect(tab.sliders.allSatisfy { AdjustInspectorTab.focus(of: $0) == tab }, "\(tab)")
+            // A page lays out every slider of its focus, in the focus's order.
+            #expect(tab.sliderRuns.flatMap { $0 } == tab.sliders, "\(tab)")
+            #expect(tab.showsHistogram == !tab.sliders.isEmpty, "\(tab)")
+            #expect(ManualAdjustmentsView.showsHistogram(.focus(tab)) == tab.showsHistogram)
+        }
+        #expect(!ManualAdjustmentsView.showsHistogram(.edits))
+        #expect(AdjustInspectorTab.focus(of: .lens(.vignette)) == .lens && AdjustInspectorTab.focus(of: .geometry(.straighten)) == .crop)
     }
 
     @Test func theOldBoolIsReadOnceAndMoved() throws {
@@ -825,14 +1241,16 @@ import Testing
         #expect(bound.gestures == ["begin", "end"])
     }
 
-    @Test func lightDrawsAnExposureScaleThenSixRowsWithPresenceFolded() async throws {
+    /// Light's page is its six and no other focus's, Exposure first with its scale; Color's and Detail's are theirs.
+    @Test func lightDrawsAnExposureScaleThenItsSixAndTheOtherPagesTheirOwn() async throws {
         let (model, frame, folder) = try await fixture()
         defer { try? FileManager.default.removeItem(at: folder) }
         let tab = model.adjustTab
         defer { model.adjustTab = tab }
         model.adjustTab = .light
         _ = NSApplication.shared
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 1100), styleMask: [.titled], backing: .buffered, defer: false)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: Graphite.Metric.adjustPanelWidth, height: 1100),
+                              styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         defer { window.close() }
         window.contentView = NSHostingView(rootView: ManualAdjustmentsView(frame: frame).environment(model))
@@ -841,28 +1259,34 @@ import Testing
             root.layoutSubtreeIfNeeded()
             return AdjustmentSliderControl.sliders(in: .light, under: root)
         }
+        func shows(_ wanted: [ManualAdjustments.Slider]) async throws {
+            let specs = wanted.map { AdjustmentSliderSpec.light($0) }
+            for _ in 0..<200 where sliders().map(\.spec) != specs { try await Task.sleep(for: .milliseconds(10)) }
+            #expect(sliders().map(\.spec) == specs)
+            #expect(sliders().map { $0.accessibilityLabel() } == wanted.map(\.title))
+            #expect(sliders().map { $0.accessibilityValueDescription() } == wanted.map { AdjustmentSliderSpec.light($0).spoken(0) })
+            let frames = sliders().map(Self.frame(of:))
+            #expect(zip(frames, frames.dropFirst()).allSatisfy { $0.minY > $1.minY })
+            #expect(sliders().allSatisfy { !$0.isEnabled })
+        }
 
-        let light = ManualAdjustments.Control.allCases.map(ManualAdjustments.Slider.light)
-        for _ in 0..<200 where sliders().count < light.count { try await Task.sleep(for: .milliseconds(10)) }
-        #expect(sliders().map(\.spec) == light.map { AdjustmentSliderSpec.light($0) })
+        try await shows(AdjustInspectorTab.light.sliders)
         let exposure = try #require(sliders().first)
         #expect(exposure.showsEVScale && exposure.accessibilityValueDescription() == "0.00 EV")
         #expect(sliders().dropFirst().allSatisfy { !$0.showsEVScale })
         #expect(Self.frame(of: exposure).width < Graphite.Metric.adjustColumn)
         #expect(sliders().dropFirst().allSatisfy { abs(Self.frame(of: $0).width - Graphite.Metric.adjustColumn) < 0.5 })
-        #expect(sliders().allSatisfy { !$0.isEnabled })
-
-        model.isInspectorPresenceExpanded = true
-        let all = light + Presence.Control.allCases.map(ManualAdjustments.Slider.presence)
-        for _ in 0..<200 where sliders().count < all.count { try await Task.sleep(for: .milliseconds(10)) }
-        #expect(sliders().map { $0.accessibilityLabel() } == all.map(\.title))
-        #expect(sliders().map { $0.accessibilityValueDescription() } == all.map { AdjustmentSliderSpec.light($0).spoken(0) })
         #expect(sliders().first?.accessibilityCustomActions()?.map(\.name) == ["Reset exposure"])
-        #expect(sliders().last?.accessibilityCustomActions()?.map(\.name) == ["Reset saturation"])
-        let frames = sliders().map(Self.frame(of:))
-        #expect(zip(frames, frames.dropFirst()).allSatisfy { $0.minY > $1.minY })
 
-        model.toggleInspectorSection(.light, for: frame)
+        model.openInspectorSection(.color, for: frame)
+        try await shows(AdjustInspectorTab.color.sliders)
+        #expect(sliders().allSatisfy { abs(Self.frame(of: $0).width - Graphite.Metric.adjustColumn) < 0.5 })
+        #expect(sliders().last?.accessibilityCustomActions()?.map(\.name) == ["Reset saturation"])
+        model.openInspectorSection(.detail, for: frame)
+        try await shows(AdjustInspectorTab.detail.sliders)
+
+        // Edits and the other focuses draw none of them.
+        model.openInspectorEdits(for: frame)
         for _ in 0..<200 where !sliders().isEmpty { try await Task.sleep(for: .milliseconds(10)) }
         #expect(sliders().isEmpty && model.openAdjustSection == nil)
         model.showInspector(tab: .masks)
@@ -871,10 +1295,10 @@ import Testing
         #expect(model.adjustPreparation(for: frame) != nil)
     }
 
-    /// The Light tab as it is drawn on a frame that can be adjusted: the eleven are enabled together, `.` goes on from Light's last
-    /// into Presence's first, and Option on a Presence slider asks for no clipping view, where Exposure's asks for clipped
+    /// A page's sliders as they are drawn on a frame that can be adjusted: enabled together, `.` and `,` walk the page's own
+    /// and wrap at its ends, and Option on a Presence slider asks for no clipping view, where Exposure's asks for clipped
     /// highlights, so a Presence drag never asks for the clipping probe.
-    @Test func aReadyFramesElevenAreOneWalkAndPresenceShowsNoClippingView() async throws {
+    @Test func aReadyFramesPageIsOneWalkAndPresenceShowsNoClippingView() async throws {
         let (model, frame, folder) = try await fixture()
         defer { try? FileManager.default.removeItem(at: folder) }
         let tab = model.adjustTab
@@ -884,10 +1308,10 @@ import Testing
         model.record(FrameMeasurement(analysis: ExposureAnalysis(meanStops: 0.3, validWeight: 1), source: verified.source), for: frame)
         model.manualEdits[frame.url] = try edit(on: frame)
         model.adjustTab = .light
-        model.isInspectorPresenceExpanded = true
         #expect(model.canAdjust(frame))
         _ = NSApplication.shared
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 1100), styleMask: [.titled], backing: .buffered, defer: false)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: Graphite.Metric.adjustPanelWidth, height: 1100),
+                              styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         defer { window.close() }
         window.contentView = NSHostingView(rootView: ManualAdjustmentsView(frame: frame).environment(model))
@@ -896,29 +1320,50 @@ import Testing
             root.layoutSubtreeIfNeeded()
             return AdjustmentSliderControl.sliders(in: .light, under: root)
         }
-        let count = (ManualAdjustments.Control.allCases.count + Presence.Control.allCases.count), light = ManualAdjustments.Control.allCases.count
-        for _ in 0..<200 where sliders().count < count || !sliders().allSatisfy(\.isEnabled) { try await Task.sleep(for: .milliseconds(10)) }
-        #expect(sliders().count == count && sliders().allSatisfy(\.isEnabled))
+        func ready(_ focus: AdjustInspectorTab) async throws {
+            let titles = focus.sliders.map(\.title)
+            for _ in 0..<200 where sliders().map(\.spec.title) != titles || !sliders().allSatisfy(\.isEnabled) {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            #expect(sliders().map(\.spec.title) == titles && sliders().allSatisfy(\.isEnabled))
+        }
+        func period() throws -> NSEvent {
+            try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
+                context: nil, characters: ".", charactersIgnoringModifiers: ".", isARepeat: false, keyCode: 47))
+        }
 
-        let blacks = sliders()[light - 1], texture = sliders()[light]
-        #expect(blacks.spec.title == "Blacks" && texture.spec.title == "Texture")
-        #expect(window.makeFirstResponder(blacks))
-        blacks.keyDown(with: try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
-            context: nil, characters: ".", charactersIgnoringModifiers: ".", isARepeat: false, keyCode: 47)))
-        #expect(window.firstResponder === texture)
+        try await ready(.light)
+        let exposure = sliders()[0], whites = sliders()[4], blacks = sliders()[5]
+        #expect(whites.spec.title == "Whites" && blacks.spec.title == "Blacks")
+        #expect(window.makeFirstResponder(whites))
+        whites.keyDown(with: try period())
+        #expect(window.firstResponder === blacks)
+        // Light's last goes round to its first: Color's rows are another page's.
+        blacks.keyDown(with: try period())
+        #expect(window.firstResponder === exposure)
+        exposure.onClipping?(true)
+        #expect(model.lightClipping == .highlights)
+        exposure.onClipping?(false)
 
-        let exposure = sliders()[0]
-        for presence in sliders()[light...] {
-            exposure.onClipping?(true)
-            #expect(model.lightClipping == .highlights)
-            presence.onClipping?(true)
-            #expect(model.lightClipping == nil, "\(presence.spec.title)")
+        for focus in [AdjustInspectorTab.color, .detail] {
+            model.openInspectorSection(focus, for: frame)
+            try await ready(focus)
+            let first = try #require(sliders().first), last = try #require(sliders().last)
+            #expect(window.makeFirstResponder(last))
+            last.keyDown(with: try period())
+            #expect(window.firstResponder === first, "\(focus)")
+            for slider in sliders() {
+                guard Presence.Control.allCases.contains(where: { slider.spec == .light(.presence($0)) }) else { continue }
+                model.lightClipping = .highlights
+                slider.onClipping?(true)
+                #expect(model.lightClipping == nil, "\(slider.spec.title)")
+            }
         }
     }
 
-    /// The Masks tab as it is drawn, with a mask selected: Amount first, the six Light rows, then the gradient's
-    /// numbers, all in the mask's group so `.` and `,` walk them, and a slider's move is one step of its own name. At first
-    /// Amount and Light's six alone are drawn, Balance and the gradient's numbers being folded; with every group open, all fifteen.
+    /// The Masks page as it is drawn, with a mask selected. On the panel's Adjust face: Amount first, the six Light rows, then
+    /// the mask's balance, all in the mask's group so `.` and `,` walk them, and a slider's move is one step of its own
+    /// name. On its Area face the gradient's numbers, and none of the nine.
     @Test func aSelectedMasksPanelDrawsTheLightRows() async throws {
         let (model, frame, folder) = try await fixture()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -950,13 +1395,11 @@ import Testing
             root.layoutSubtreeIfNeeded()
             return AdjustmentSliderControl.sliders(in: .mask, under: root)
         }
-        for _ in 0..<300 where sliders().count < 7 { try await Task.sleep(for: .milliseconds(10)) }
-        #expect(sliders().map(\.spec.title) == ["Amount"] + ManualAdjustments.Control.allCases.map(\.title))
-        model.maskEditor.openGroups = [.light, .balance, .shape]
-        for _ in 0..<300 where sliders().count < 15 { try await Task.sleep(for: .milliseconds(10)) }
+        let shape = ["Feather", "Centre X", "Centre Y", "Width", "Height", "Angle"]
+        for _ in 0..<300 where sliders().count < 9 { try await Task.sleep(for: .milliseconds(10)) }
         let titles = sliders().map(\.spec.title)
-        #expect(titles == ["Amount"] + ManualAdjustments.Control.allCases.map(\.title) + ["Warmth", "Magenta", "Feather", "Centre X", "Centre Y", "Width", "Height", "Angle"])
-        for title in titles {
+        #expect(titles == ["Amount"] + ManualAdjustments.Control.allCases.map(\.title) + ["Warmth", "Magenta"])
+        for title in titles + shape {
             #expect(Self.nameWithArrow(title) + AdjustRowMetric.spacing + AdjustRowMetric.value <= Graphite.Metric.adjustColumn,
                     "\(title) takes \(Self.nameWithArrow(title))")
         }
@@ -975,7 +1418,10 @@ import Testing
         #expect(undo.undoActionName == "Adjust Mask" && !model.maskEditor.isAdjusting)
         undo.undo()
         #expect(model.mask(id, for: frame)?.adjustments.exposureEV == 0)
-        // Feather's row writes the shape, and its step is the gradient's.
+        // The other face: where the mask reaches. Feather's row writes the shape, and its step is the gradient's.
+        model.maskEditor.face = .area
+        for _ in 0..<300 where sliders().map(\.spec.title) != shape { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(sliders().map(\.spec.title) == shape)
         let feather = try #require(sliders().first { $0.spec.title == "Feather" })
         #expect(feather.doubleValue == 50)
         undo.beginUndoGrouping()
@@ -985,9 +1431,9 @@ import Testing
         #expect(g.feather == 49 && undo.undoActionName == "Adjust Gradient" && !model.maskEditor.isShaping)
     }
 
-    /// Every row fits the column's 248 points (`Graphite.Metric.adjustColumn`): the tab's widest row sets the whole column's
-    /// width, and a row past it pushes the tab's controls out of the panel. Each state of the tab that adds a row, with every
-    /// group of the panel open.
+    /// Every row fits the column's 244 points (`Graphite.Metric.adjustColumn`): the page's widest row sets the whole column's
+    /// width, and a row past it pushes the page's controls out of the panel. Each state of the page that adds a row, on
+    /// either face of the panel.
     @Test func everyRowOfTheMasksTabFitsItsColumn() async throws {
         let (model, frame, folder) = try await fixture()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -1004,12 +1450,17 @@ import Testing
         model.openFrame()
         model.adjustTab = .masks
         model.isAdjustmentsShown = true
-        model.maskEditor.openGroups = [.light, .balance, .shape]
         _ = NSApplication.shared
+        #expect(Graphite.Metric.adjustColumn == 244)
+        // The wider of the panel's two faces.
         func width() -> CGFloat {
-            let view = NSHostingView(rootView: MasksInspector(frame: frame).environment(model).fixedSize())
-            view.layoutSubtreeIfNeeded()
-            return view.fittingSize.width
+            defer { model.maskEditor.face = .adjust }
+            return [MaskFace.adjust, .area].map { face in
+                model.maskEditor.face = face
+                let view = NSHostingView(rootView: MasksInspector(frame: frame).environment(model).fixedSize())
+                view.layoutSubtreeIfNeeded()
+                return view.fittingSize.width
+            }.max() ?? 0
         }
         // Measured at their ideal width. The empty tab's and a tool's sentences wrap, so an ideal says nothing there.
         model.perform(.newMask(.radial))

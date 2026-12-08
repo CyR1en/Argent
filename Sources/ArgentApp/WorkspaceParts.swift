@@ -236,10 +236,18 @@ private struct AdjustTitleButton: View {
         }
         .buttonStyle(.graphite(compact ? .icon : .secondary, isOn: isOn))
         .disabled(!model.isFrameOpen && !model.canOpenFrame)
-        .help("Adjust: this frame’s Light, Curve, Masks, Crop and Lens. Shift-Command-A.")
+        .help("Adjust: this frame’s \(Self.focuses). Shift-Command-A.")
         .accessibilityLabel("Adjust")
         .accessibilityValue(isOn ? "On" : "Off")
     }
+
+    /// The spine's focuses in its order, read off the spine so the help keeps up with it: "Light, Color, Detail, Curve,
+    /// Masks, Remove, Crop and Lens".
+    private static let focuses: String = {
+        let titles = AdjustInspectorTab.allCases.map(\.title)
+        guard let last = titles.last, titles.count > 1 else { return titles.joined() }
+        return titles.dropLast().joined(separator: ", ") + " and " + last
+    }()
 }
 
 /// A symbol and a title on an action, 8 points apart.

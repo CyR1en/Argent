@@ -232,9 +232,9 @@ final class MaskEditor {
     var hover: Hover?
     /// The tiles in Add's popover, on a frame that has masks. With none they are all the tab has.
     var isPickerOpen = false
-    /// The selected mask's groups of rows that are open (`MaskPanel`): Light at first, with Balance and the shape's numbers
-    /// folded under their names. For this session, whichever mask is selected, as the overlay is.
-    var openGroups: Set<MaskGroup> = [.light]
+    /// The face of the selected mask's panel that shows (`MaskPanel`): what the mask does at first, with where it reaches
+    /// behind the switch. For this session, whichever mask is selected, as the overlay is.
+    var face = MaskFace.adjust
     /// The mask whose name is being typed.
     var renaming: UUID?
     /// The Overlay switch beside a selected mask's name, for this session.
@@ -304,11 +304,6 @@ final class MaskEditor {
     var followsPointer: Bool { isArmed || selection != nil || arePinsWanted }
     /// The component a selection acts on: the chosen one, or with only the mask chosen, its first.
     var componentIndex: Int { selection?.component ?? 0 }
-
-    /// Opens a folded group of the selected mask's rows, or folds an open one.
-    func toggle(_ group: MaskGroup) {
-        if openGroups.contains(group) { openGroups.remove(group) } else { openGroups.insert(group) }
-    }
 
     /// Takes `tool` in hand, in place of any other; with `operation`, to add to the selected mask.
     func arm(_ tool: Tool, operation: MaskOperation? = nil) {

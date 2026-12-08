@@ -2,21 +2,20 @@ import ArgentCore
 import ArgentRoll
 import SwiftUI
 
-/// A selected mask's groups of rows, each of which folds under its name (`MaskEditor.openGroups`).
-enum MaskGroup: Hashable, Sendable {
-    /// The six Light rows.
-    case light
-    /// Warmth and Magenta.
-    case balance
-    /// The selected component's gradient as numbers, or a selection's Feather.
-    case shape
+/// The two faces of a selected mask's panel, behind one switch (`MaskEditor.face`): a mask is what it does and where it
+/// reaches, and the two are worked on at different times.
+enum MaskFace: Hashable, Sendable {
+    /// What the mask does: its Amount, its six Light rows and its balance.
+    case adjust
+    /// Where it reaches: the shapes it is made of, how another is added, Invert and the selected shape's numbers.
+    case area
 }
 
-/// The Adjust inspector's Masks tab: the tiles that start a mask, the frame's masks and the selected mask's
-/// panel. The tab's Compare and Reset are the inspector's, at its foot. A frame with no mask
-/// shows what masks are for and the tiles; one with masks has the tiles in Add's popover, so opening them moves nothing
+/// The Adjust inspector's Masks page: the tiles that start a mask, the frame's masks and the selected mask's
+/// panel. The page's Compare and Reset are the inspector's, at its foot. A frame with no mask
+/// shows the tiles; one with masks has the tiles in Add's popover, so opening them moves nothing
 /// in the list under it, and a choice closes them. Nothing here covers the photograph, and nothing draws glass on the
-/// inspector's glass.
+/// inspector's panel.
 struct MasksInspector: View {
     let frame: Frame
     @Environment(RollModel.self) private var model
@@ -41,17 +40,18 @@ struct MasksInspector: View {
                 header(count: masks.count)
                 guidance
                 list(masks)
+                // No rule between the list and what follows: the list's rows are tiles of their own, as in the mock.
                 if editor.tool == .brush {
-                    SectionDivider()
                     MaskBrushOptions()
+                        .padding(.top, 2)
                 }
                 if let selected = model.selectedMask(for: frame), selected.id != madeMask {
-                    SectionDivider()
                     let shown = brush.shown(selected)
                     MaskPanel(frame: frame, mask: shown,
                               selectedComponent: making.map { min($0.before?.component ?? 0, shown.components.count - 1) } ?? editor.componentIndex)
                         .equatable()
                         .id(InspectorDestination.mask(selected.id))
+                        .padding(.top, 2)
                 }
             }
         }
@@ -109,10 +109,14 @@ struct MasksInspector: View {
                 pickerDismissed = nil
                 if toggles { editor.isPickerOpen.toggle() }
             } label: {
-                Label("Add", systemImage: "plus")
-                    .labelStyle(.titleAndIcon)
+                HStack(spacing: 5) {
+                    Image(systemName: "plus")
+                        .font(.system(size: 10, weight: .medium))
+                        .accessibilityHidden(true)
+                    Text("Add")
+                }
             }
-            .buttonStyle(.graphite(.secondary, size: .small, isOn: editor.isPickerOpen))
+            .buttonStyle(InspectorButtonStyle(kind: .small, isOn: editor.isPickerOpen))
             .help("Start another mask on this frame")
             .accessibilityLabel("Add mask")
             .accessibilityValue(editor.isPickerOpen ? "Tiles shown" : "")
@@ -162,7 +166,7 @@ private struct MaskList: View, Equatable {
     let canDuplicate: Bool
     @Environment(RollModel.self) private var model
     @FocusState private var listFocused: Bool
-    /// The list took the keyboard from a click on a row: no bar on the row and no ring for that, as the app's controls draw none for a pointer.
+    /// The list took the keyboard from a click on a row, which scrolls nothing: only Tab's arrival brings the selected row into sight.
     @State private var focusedByPointer = false
 
     nonisolated static func == (a: Self, b: Self) -> Bool {
@@ -183,7 +187,7 @@ private struct MaskList: View, Equatable {
                     // What each row shows, given as values, so a write of one mask's slider runs only that mask's row (T9).
                     ForEach(rows, id: \.mask.id) { row in
                         MaskRow(frame: frame, mask: row.mask, name: row.name, canAdjust: canAdjust, canDuplicate: canDuplicate,
-                                status: row.status, listHasKeyboard: hasKeyboard, onMenu: takeKeyboardFromPointer)
+                                status: row.status, onMenu: takeKeyboardFromPointer)
                             .equatable()
                             .id(row.mask.id)
                             .simultaneousGesture(TapGesture().onEnded(takeKeyboardFromPointer))
@@ -196,17 +200,9 @@ private struct MaskList: View, Equatable {
             .scrollIndicators(.automatic)
             .focusable()
             .focused($listFocused)
+            // No ring round the list and no bar on its row when it has the keyboard: the panel's controls show no focus
+            // indicator (the owner, 2026-12-07). The selected row's ring is its selection's, and the arrows move it.
             .focusEffectDisabled()
-            // Reached by Tab, the selected row says so (`MaskRow.listHasKeyboard`): a ring round the list would be a box round that row's box.
-            // With no row selected there is nothing to say it, and the list draws the ring the controls do.
-            .overlay {
-                if hasKeyboard, !masks.contains(where: { $0.id == editor.selection?.mask }) {
-                    RoundedRectangle(cornerRadius: Graphite.Metric.controlRadius + 2, style: .continuous)
-                        .strokeBorder(Graphite.selection, lineWidth: Graphite.Metric.focusRing)
-                        .padding(-3)
-                        .allowsHitTesting(false)
-                }
-            }
             .onChange(of: listFocused) { _, focused in if !focused { focusedByPointer = false } }
             // The row that shows the keyboard has to be in sight.
             .onChange(of: hasKeyboard) { _, has in if has, let id = editor.selection?.mask { reader.scrollTo(id) } }
@@ -241,9 +237,10 @@ private struct MaskList: View, Equatable {
     }
 }
 
-/// The selected mask's panel: its name, how its shape is built, the overlay and Invert, then Amount and the
-/// six Light rows at zero, its Balance, and last the numbers of the gradient its handles move. A mask owns the adjustments,
-/// Amount and name; its components own only the shape (R1). Each row is the Light tab's own
+/// The selected mask's panel, in two faces behind one switch with the overlay beside it (`MaskPanelBar`). Adjust is what
+/// the mask does: Amount, the six Light rows in their pairs, and its balance. Area is where it reaches: the shapes it is
+/// made of, Add, Subtract and Intersect, Invert, and the numbers of the gradient its handles move. A mask owns the
+/// adjustments, Amount and name; its components own only the shape (R1). Each row is the Light page's own
 /// (`ManualAdjustmentRow`), with its scrubbing, keys, double-click reset and Option clipping view. A row's gesture
 /// writes the print alone until it ends (`RollModel.moveMaskValue`), so a slider's drag runs none of the tab but the
 /// dragged row's number; the edit, written once at its end, runs this body, and the parts with menus take what they
@@ -265,50 +262,63 @@ private struct MaskPanel: View, Equatable {
         let canAdjust = model.canAdjust(frame), name = model.maskName(mask.id, for: frame)
         let editor = model.maskEditor, component = min(selectedComponent, mask.components.count - 1)
         VStack(alignment: .leading, spacing: 0) {
-            MaskPanelHeading(frame: frame, name: name, invert: mask.components[component].invert, canAdjust: canAdjust)
+            MaskPanelBar(name: name)
                 .equatable()
-            VStack(spacing: Graphite.Metric.xs) {
-                ForEach(Array(mask.components.enumerated()), id: \.offset) { index, component in
-                    MaskComponentRow(frame: frame, maskID: mask.id, component: component, index: index, canAdjust: canAdjust)
-                        .equatable()
-                }
-                if let pending = model.brushPendingRow(on: frame), case .component = pending { MaskBrushPendingRow(kind: pending) }
-            }
-            .padding(.top, Graphite.Metric.s)
-            MaskOperationsRow(frame: frame, canAdd: model.canAddComponent(for: frame))
-                .equatable()
-                .padding(.top, AdjustRowMetric.rowSpacing)
-            // Amount scales everything the mask does, so it stays out of the groups and in reach.
-            amountRow
-                .disabled(!canAdjust)
-                .padding(.top, AdjustRowMetric.pairSpacing)
-                .padding(.bottom, Graphite.Metric.m)
-            InspectorGroup(title: "Light", summary: MaskSummary.light(of: mask), isOpen: editor.openGroups.contains(.light),
-                           toggle: { editor.toggle(.light) }) {
+                .padding(.bottom, AdjustRowMetric.pairSpacing)
+            switch editor.face {
+            case .adjust:
+                // Amount scales everything the mask does, so it comes first.
                 VStack(spacing: 0) {
+                    amountRow
                     ForEach(Array(ManualAdjustments.Control.allCases.enumerated()), id: \.element) { index, control in
                         lightRow(control)
-                            .padding(.top, index == 0 ? 0 : index.isMultiple(of: 2) ? AdjustRowMetric.pairSpacing : AdjustRowMetric.rowSpacing)
+                            .padding(.top, index.isMultiple(of: 2) ? AdjustRowMetric.pairSpacing : AdjustRowMetric.rowSpacing)
                     }
-                }
-                .disabled(!canAdjust)
-            }
-            if model.stock(for: frame)?.monochrome == nil {
-                InspectorGroup(title: "Balance", summary: MaskSummary.balance(of: mask), isOpen: editor.openGroups.contains(.balance),
-                               toggle: { editor.toggle(.balance) }) {
-                    VStack(spacing: AdjustRowMetric.rowSpacing) {
-                        ForEach(MaskBalanceControl.allCases, id: \.self) { control in
+                    if model.stock(for: frame)?.monochrome == nil {
+                        ForEach(Array(MaskBalanceControl.allCases.enumerated()), id: \.element) { index, control in
                             balanceRow(control)
+                                .padding(.top, index == 0 ? AdjustRowMetric.pairSpacing : AdjustRowMetric.rowSpacing)
                         }
                     }
-                    .disabled(!canAdjust)
                 }
-            }
-            MaskShapeRows(frame: frame, maskID: mask.id, component: component, shape: mask.components[component].shape,
-                          isOpen: editor.openGroups.contains(.shape))
-                .equatable()
                 .disabled(!canAdjust)
+            case .area:
+                VStack(spacing: Graphite.Metric.xs) {
+                    ForEach(Array(mask.components.enumerated()), id: \.offset) { index, component in
+                        MaskComponentRow(frame: frame, maskID: mask.id, component: component, index: index, canAdjust: canAdjust,
+                                         isOnly: mask.components.count == 1)
+                            .equatable()
+                    }
+                    if let pending = model.brushPendingRow(on: frame), case .component = pending { MaskBrushPendingRow(kind: pending) }
+                }
+                MaskOperationsRow(frame: frame, canAdd: model.canAddComponent(for: frame))
+                    .equatable()
+                    .padding(.top, AdjustRowMetric.rowSpacing)
+                invertRow(isOn: mask.components[component].invert)
+                    .disabled(!canAdjust)
+                    .padding(.top, AdjustRowMetric.sectionSpacing)
+                MaskShapeRows(frame: frame, maskID: mask.id, component: component, shape: mask.components[component].shape)
+                    .equatable()
+                    .disabled(!canAdjust)
+                    .padding(.top, AdjustRowMetric.rowSpacing)
+            }
         }
+    }
+
+    /// Invert, for the selected shape: the other side of it. A switch on Area's face, since it changes where the mask
+    /// reaches and nothing of what it does.
+    private func invertRow(isOn: Bool) -> some View {
+        HStack {
+            Text("Invert")
+                .font(Graphite.Typeface.label)
+                .foregroundStyle(Graphite.text)
+                .accessibilityHidden(true)
+            Spacer(minLength: 0)
+            InspectorSwitch(title: "Invert", isOn: isOn, help: "Select the other side of this shape. The ' key does too.") {
+                model.invertSelectedComponent(for: frame)
+            }
+        }
+        .frame(minHeight: 24)
     }
 
     // MARK: Amount and Light
@@ -378,153 +388,107 @@ private struct MaskOperationsRow: View, Equatable {
     }
 }
 
-/// The selected mask's name, with its two switches beside it: Overlay, in the overlay's colour, with the colours in a menu
-/// at its end, and Invert, for the selected component. Its own view, equal while what it shows is.
-private struct MaskPanelHeading: View, Equatable {
-    let frame: Frame
+/// Over a selected mask's panel: the switch between its two faces (`MaskFace`), and Overlay, a chip in the overlay's colour
+/// with the colours in its right-click menu. Its own view, equal while what it shows is. The mask's name is its row's,
+/// selected in the list over this, and is said here only to VoiceOver.
+private struct MaskPanelBar: View, Equatable {
     let name: String
-    let invert: Bool
-    let canAdjust: Bool
     @Environment(RollModel.self) private var model
     @Environment(\.colorSchemeContrast) private var contrast
 
-    nonisolated static func == (a: Self, b: Self) -> Bool {
-        a.frame == b.frame && a.name == b.name && a.invert == b.invert && a.canAdjust == b.canAdjust
-    }
+    nonisolated static func == (a: Self, b: Self) -> Bool { a.name == b.name }
 
-    /// A switch's face: as tall as the row's own type allows beside a name.
+    /// The overlay's chip, a little lower than the switch beside it.
     static let height: CGFloat = 22
+    static let facesWidth: CGFloat = 140
+    @State private var overlayHovered = false
 
     var body: some View {
         let editor = model.maskEditor
-        HStack(spacing: 6) {
-            Text(verbatim: name)
-                .font(Graphite.Typeface.chipTitle)
-                .foregroundStyle(Graphite.text)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .accessibilityAddTraits(.isHeader)
+        HStack(spacing: Graphite.Metric.s) {
+            GraphiteSegmented(selection: Binding(get: { editor.face }, set: { editor.face = $0 }), segments: [
+                .init(value: MaskFace.adjust, title: "Adjust", accessibilityLabel: "What this mask does",
+                      help: "What this mask does: its Amount, Light and balance."),
+                .init(value: MaskFace.area, title: "Area", accessibilityLabel: "Where this mask reaches",
+                      help: "Where this mask reaches: its shapes, Invert and Feather."),
+            ], fillsWidth: true)
+            .frame(width: Self.facesWidth)
             Spacer(minLength: 0)
             overlay(editor)
-            face(isOn: invert) {
-                Button { model.invertSelectedComponent(for: frame) } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "circle.lefthalf.filled")
-                            .font(.system(size: 10, weight: .light))
-                            .accessibilityHidden(true)
-                        Text("Invert")
-                    }
-                    .padding(.horizontal, 7)
-                    .frame(height: Self.height)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(MaskPressStyle())
-                .help("Select the other side of this shape. The ' key does too.")
-                .accessibilityLabel("Invert")
-                .accessibilityAddTraits(.isToggle)
-                .accessibilityValue(invert ? "On" : "Off")
-            }
-            .opacity(canAdjust ? 1 : 0.42)
-            .disabled(!canAdjust)
         }
-        .frame(height: 24)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(name)
     }
 
-    /// Overlay: its switch, and at its end the menu of its colours.
+    /// Overlay, as the mock's chip: a dot in the overlay's colour, lit while the overlay is up and gray while it is not, and the
+    /// word, on a light fill. Its colours are in its right-click menu, and Shift-O steps through them.
     private func overlay(_ editor: MaskEditor) -> some View {
-        face(isOn: editor.isOverlayOn) {
-            HStack(spacing: 0) {
-                Button { editor.setOverlay(on: !editor.isOverlayOn) } label: {
-                    HStack(spacing: 5) {
-                        Circle()
-                            .fill(editor.overlayColour.color)
-                            .overlay { Circle().strokeBorder(Graphite.border, lineWidth: 1) }
-                            .frame(width: 9, height: 9)
-                            .accessibilityHidden(true)
-                        Text("Overlay")
-                    }
-                    .padding(.leading, 7)
-                    .padding(.trailing, 3)
-                    .frame(height: Self.height)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(MaskPressStyle())
-                .help("Keep this mask's overlay up. O shows or hides it.")
-                .accessibilityLabel("Show overlay")
-                .accessibilityAddTraits(.isToggle)
-                .accessibilityValue(editor.isOverlayOn ? "On" : "Off")
-                Menu {
-                    ForEach(MaskOverlayColour.allCases, id: \.self) { colour in
-                        Toggle(colour.title, isOn: Binding(get: { editor.overlayColour == colour }, set: { _ in editor.overlayColour = colour }))
-                    }
-                } label: {
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 8, weight: .semibold))
-                        .foregroundStyle(Graphite.secondaryText)
-                        .frame(width: 16, height: Self.height)
-                        .contentShape(Rectangle())
-                }
-                .graphiteMenu()
-                .help("The overlay's colour. Shift-O changes it.")
-                .accessibilityLabel("Overlay colour")
-                .accessibilityValue(editor.overlayColour.title)
+        let shape = RoundedRectangle(cornerRadius: Graphite.Metric.segmentRadius, style: .continuous)
+        let isOn = editor.isOverlayOn, colour = editor.overlayColour.color
+        return Button { editor.setOverlay(on: !editor.isOverlayOn) } label: {
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(isOn ? colour : Graphite.ink(0.3))
+                    .frame(width: 8, height: 8)
+                    .shadow(color: isOn ? colour.opacity(0.6) : .clear, radius: 3)
+                    .accessibilityHidden(true)
+                Text("Overlay")
+            }
+            .font(Graphite.Typeface.small)
+            .foregroundStyle(Graphite.text)
+            .padding(.leading, 7)
+            .padding(.trailing, 8)
+            .frame(height: Self.height)
+            .background(shape.fill(Graphite.ink(overlayHovered ? 0.14 : 0.075)))
+            .overlay { if contrast == .increased { shape.strokeBorder(Graphite.strongBorder, lineWidth: 1) } }
+            .contentShape(shape)
+        }
+        .buttonStyle(MaskPressStyle())
+        .onHover { overlayHovered = $0 }
+        .contextMenu {
+            ForEach(MaskOverlayColour.allCases, id: \.self) { choice in
+                Toggle(choice.title, isOn: Binding(get: { editor.overlayColour == choice }, set: { _ in editor.overlayColour = choice }))
             }
         }
-    }
-
-    /// A switch drawn as a small button on the glass: a fine edge, and filled while it is on.
-    private func face(isOn: Bool, @ViewBuilder content: () -> some View) -> some View {
-        let shape = RoundedRectangle(cornerRadius: Graphite.Metric.segmentRadius, style: .continuous)
-        return content()
-            .font(Graphite.Typeface.caption)
-            .foregroundStyle(isOn ? Graphite.text : Graphite.secondaryText)
-            .background(shape.fill(Graphite.ink(isOn ? 0.13 : 0)))
-            .overlay { shape.strokeBorder(contrast == .increased ? Graphite.strongBorder : Graphite.border, lineWidth: 1) }
-            .fixedSize()
+        .help("Keep this mask's overlay up. O shows or hides it; Shift-O, or a right-click, changes its colour.")
+        .accessibilityLabel("Show overlay")
+        .accessibilityAddTraits(.isToggle)
+        .accessibilityValue(isOn ? "On, \(editor.overlayColour.title)" : "Off")
+        .accessibilityAction(named: "Next overlay colour") { editor.overlayColour = editor.overlayColour.next }
+        .fixedSize()
     }
 }
 
-/// The selected component's gradient as numbers, for a keyboard: what its handles do, and Feather; a smart selection's Feather. While a press
+/// The selected component's gradient as numbers, for a keyboard, under its name on Area's face: what its handles do, and
+/// Feather; a smart selection's Feather. While a press
 /// on the photograph moves the gradient they follow the print (`MaskEditor.printed`), which with the overlay and
 /// the handles is all that does before the release; a view of their own, so the rest of the panel does not. It takes
-/// the component's shape as a value and compares equal while that is unchanged, so a step of Amount or a Light slider
-/// does not build its four to six rows again (measured, G: each part of the panel rebuilt at a step costs that drag).
+/// the component's shape as a value and compares equal while that is unchanged. They are built only while Area's face
+/// shows: on Adjust's, a step of Amount or a Light slider builds none of its four to six rows (measured, G: each part of
+/// the panel rebuilt at a step costs that drag), and a handle dragged on the photograph runs none of the panel.
 private struct MaskShapeRows: View, Equatable {
     let frame: Frame
     let maskID: UUID
     let component: Int
     let shape: MaskShape
-    /// The group is open (`MaskEditor.openGroups`): folded, its rows are not built, and a handle dragged on the photograph
-    /// runs its name's line alone.
-    let isOpen: Bool
     @Environment(RollModel.self) private var model
 
     nonisolated static func == (a: Self, b: Self) -> Bool {
-        a.frame == b.frame && a.maskID == b.maskID && a.component == b.component && a.shape == b.shape && a.isOpen == b.isOpen
+        a.frame == b.frame && a.maskID == b.maskID && a.component == b.component && a.shape == b.shape
     }
 
     var body: some View {
         let shape = model.maskEditor.printedShape(of: maskID, component: component, on: frame) ?? self.shape
         let fields = MaskShapeField.fields(of: shape)
         if !fields.isEmpty {
-            InspectorGroup(title: MaskShapeField.heading(of: shape), summary: summary(of: fields, in: shape), isOpen: isOpen,
-                           toggle: { model.maskEditor.toggle(.shape) }) {
-                VStack(alignment: .leading, spacing: AdjustRowMetric.rowSpacing) {
-                    ForEach(Array(fields.enumerated()), id: \.offset) { order, field in
-                        row(field, order: order, shape: shape)
-                    }
+            VStack(alignment: .leading, spacing: AdjustRowMetric.rowSpacing) {
+                InspectorSectionHeader(title: MaskShapeField.heading(of: shape))
+                ForEach(Array(fields.enumerated()), id: \.offset) { order, field in
+                    row(field, order: order, shape: shape)
                 }
             }
             .id(component)
         }
-    }
-
-    /// What the folded group says beside its name: its Feather, the one of a shape's numbers that is not a place on the
-    /// picture; nothing for a linear gradient, which has none.
-    private func summary(of fields: [MaskShapeField], in shape: MaskShape) -> String {
-        guard let index = fields.firstIndex(where: { $0 == .feather || $0 == .selectionFeather }) else { return "" }
-        let field = fields[index], spec = field.spec(default: field.tool.flatMap { model.placedShape($0, for: frame) }, order: 10 + index)
-        return "\(field.title) \(spec.formatted(spec.snapped(field.value(in: shape) ?? spec.defaultValue)))"
     }
 
     private func row(_ field: MaskShapeField, order: Int, shape: MaskShape) -> some View {
@@ -560,28 +524,29 @@ struct MaskPressStyle: ButtonStyle {
     }
 }
 
-/// Add, Subtract or Intersect's face: the three share the row's 240 points, which a `MenuFace` apiece would not
-/// fit, and are drawn plainly on the inspector's glass.
+/// Add, Subtract or Intersect's face: the three share the column's width, which a `MenuFace` apiece would not
+/// fit, and are drawn plainly on the inspector's panel.
 private struct MaskOperationFace: View {
     let title: String
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: Graphite.Metric.controlRadius, style: .continuous)
-        let edge = contrast == .increased ? Graphite.strongBorder : Graphite.border
+        let shape = RoundedRectangle(cornerRadius: Graphite.Metric.segmentRadius, style: .continuous)
+        let edge = contrast == .increased ? Graphite.strongBorder : Graphite.ink(0.1)
         HStack(spacing: Graphite.Metric.xs) {
             Text(verbatim: title)
                 .font(Graphite.Typeface.small)
                 .foregroundStyle(isEnabled ? Graphite.text : Graphite.tertiaryText)
                 .lineLimit(1)
             Image(systemName: "chevron.down")
-                .font(.system(size: 9, weight: .medium))
+                .font(.system(size: 8, weight: .semibold))
                 .foregroundStyle(isEnabled ? Graphite.secondaryText : Graphite.tertiaryText)
                 .accessibilityHidden(true)
         }
-        .frame(maxWidth: .infinity, minHeight: Graphite.Metric.controlHeight)
-        .background(shape.fill(Graphite.ink(isEnabled ? MaskTileStyle.restInk : MaskTileStyle.disabledInk)))
+        // The mock's small button: 24 points, 6 round.
+        .frame(maxWidth: .infinity, minHeight: 24)
+        .background(shape.fill(Graphite.ink(isEnabled ? 0.055 : MaskTileStyle.disabledInk)))
         // A tile that cannot be used, as `MaskTileStyle` draws one: dimmed by its edge and its words, which still read at 4.5 to 1.
         .overlay {
             shape.strokeBorder(edge, style: StrokeStyle(lineWidth: 1, dash: isEnabled ? [] : MaskTileStyle.disabledDash))

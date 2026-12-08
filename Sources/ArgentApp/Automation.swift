@@ -1534,7 +1534,7 @@ enum Automation {
             reply("mask", maskState(model))
         case "tab":
             guard values.count == 2, let tab = AdjustInspectorTab(rawValue: values[1]) else {
-                reply("error", "mask tab light|curve|masks|lens"); return
+                reply("error", "mask tab \(AdjustInspectorTab.allCases.map(\.rawValue).joined(separator: "|"))"); return
             }
             model.showInspector(tab: tab)
             reply("mask", maskState(model))
@@ -1670,7 +1670,7 @@ enum Automation {
             }
             reply("mask", "overlay \(url.path) \(image.width)x\(image.height) live \(editor.overlay.isLive)")
         case "slider":
-            let group: AdjustmentSliderGroup = model.adjustTab == .masks ? .mask : model.adjustTab == .lens ? .lens : .light
+            let group: AdjustmentSliderGroup = model.adjustTab == .masks ? .mask : model.adjustTab == .lens ? .lens : model.adjustTab == .crop ? .crop : .light
             guard values.count == 2, let window, let content = window.contentView,
                   let slider = AdjustmentSliderControl.sliders(in: group, under: content).first(where: { slider in
                       if group == .lens, let control = LensSettings.Control(rawValue: values[1]) {
@@ -1823,7 +1823,7 @@ enum Automation {
             }
         case "slider-drag":
             // A slider's knob pressed and dragged to and fro along its track, measured as `drag-measure` is.
-            let group: AdjustmentSliderGroup = model.adjustTab == .masks ? .mask : model.adjustTab == .lens ? .lens : .light
+            let group: AdjustmentSliderGroup = model.adjustTab == .masks ? .mask : model.adjustTab == .lens ? .lens : model.adjustTab == .crop ? .crop : .light
             guard values.count >= 2, let frame = model.shownFrame, let window, let view = window.contentView,
                   let slider = AdjustmentSliderControl.sliders(in: group, under: view)
                     .first(where: { slider in

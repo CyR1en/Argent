@@ -1,9 +1,9 @@
 import SwiftUI
 
-// The Adjust inspector's own parts, which its five tabs share: a group's heading and its reset, a group that folds, a switch,
-// a menu's chip and the step wedge. Each is drawn plainly on the inspector's glass, in the theme's ink.
+// The Adjust inspector's own parts, which its pages share: a group's heading and its reset, a group that folds, a switch,
+// a menu's chip and the step wedge. Each is drawn plainly on the inspector's panel, in the theme's ink.
 
-/// A group's reset, on its heading: what VoiceOver calls it ("Reset Presence"), its help tag, whether the group has anything
+/// A group's reset, on its heading: what VoiceOver calls it ("Reset Grain"), its help tag, whether the group has anything
 /// to clear, and the reset itself.
 struct InspectorReset {
     var title: String
@@ -90,6 +90,90 @@ struct InspectorQuietStyle: ButtonStyle {
                 }
                 .onHover { isHovered = $0 }
                 .animation(reduceMotion ? nil : Graphite.Motion.quick, value: isHovered)
+        }
+    }
+}
+
+/// A button drawn plainly on the Adjust panel, as the page's own buttons are in the mock (`design/mockups/adjust-focus.html`):
+/// `regular` and `small` a light fill with a fine edge and the panel's light along its top, 28 points tall or 24; `primary` the
+/// page's one action, the width it is given, in the primary colours. It dips under a press. A toggle drawn as one (`isOn`) keeps
+/// the pressed fill while it is on. No glass: the panel is a solid surface, and glass on it drew a disabled primary as nothing.
+struct InspectorButtonStyle: ButtonStyle {
+    enum Kind { case regular, small, primary }
+    var kind: Kind = .regular
+    var isOn = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        Face(configuration: configuration, kind: kind, isOn: isOn)
+    }
+
+    private struct Face: View {
+        let configuration: ButtonStyle.Configuration
+        let kind: Kind
+        let isOn: Bool
+        @State private var isHovered = false
+        @Environment(\.isEnabled) private var isEnabled
+        @Environment(\.colorSchemeContrast) private var contrast
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+        private var radius: CGFloat {
+            switch kind {
+            case .regular: Graphite.Metric.controlRadius
+            case .small: Graphite.Metric.segmentRadius
+            case .primary: Graphite.Metric.actionRadius
+            }
+        }
+
+        private var height: CGFloat {
+            switch kind {
+            case .regular: Graphite.Metric.controlHeight
+            case .small: 24
+            case .primary: Graphite.Metric.actionHeight
+            }
+        }
+
+        var body: some View {
+            let pressed = configuration.isPressed
+            let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+            configuration.label
+                .font(kind == .primary ? Graphite.Typeface.action : kind == .small ? Graphite.Typeface.small : Graphite.Typeface.label)
+                .lineLimit(1)
+                .foregroundStyle(kind == .primary ? Graphite.onPrimary : isEnabled ? Graphite.text : Graphite.tertiaryText)
+                .padding(.horizontal, kind == .small ? 9 : 11)
+                .frame(minHeight: height)
+                .background {
+                    if kind == .primary {
+                        shape.fill(LinearGradient(colors: [Graphite.primaryTop, Graphite.primaryBottom], startPoint: .top, endPoint: .bottom))
+                            .shadow(color: .black.opacity(isEnabled ? 0.28 : 0), radius: 3, y: 2)
+                    } else {
+                        shape.fill(Graphite.ink(pressed || isOn ? 0.16 : isHovered && isEnabled ? 0.095 : 0.055))
+                    }
+                }
+                .overlay {
+                    if kind == .primary {
+                        // The primary's own light along its top edge.
+                        shape.strokeBorder(LinearGradient(colors: [.white.opacity(isEnabled ? 0.45 : 0), .clear], startPoint: .top, endPoint: .center),
+                                           lineWidth: 0.5)
+                    } else {
+                        shape.strokeBorder(contrast == .increased ? Graphite.strongBorder : Graphite.ink(0.1), lineWidth: 1)
+                    }
+                }
+                // The panel's light along the top, inside the edge.
+                .overlay(alignment: .top) {
+                    if kind != .primary {
+                        Rectangle()
+                            .fill(.white.opacity(Graphite.isDark ? 0.06 : 0.55))
+                            .frame(height: 1)
+                            .padding(.horizontal, radius)
+                            .padding(.top, 1)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .contentShape(shape)
+                .opacity(isEnabled ? 1 : 0.42)
+                .onHover { isHovered = $0 }
+                .animation(reduceMotion ? nil : Graphite.Motion.quick, value: isHovered)
+                .pressSpring(pressed, depth: 0.965)
         }
     }
 }
@@ -260,6 +344,40 @@ struct InspectorMenuFace: View {
         }
         .foregroundStyle(Graphite.text)
         .padding(.horizontal, 10)
+        .frame(height: Graphite.Metric.controlHeight)
+        .background(shape.fill(Graphite.ink(isHovered && isEnabled ? 0.09 : 0.05)))
+        .overlay { shape.strokeBorder(contrast == .increased ? Graphite.strongBorder : Graphite.border, lineWidth: 1) }
+        .contentShape(shape)
+        .opacity(isEnabled ? 1 : 0.42)
+        .onHover { isHovered = $0 }
+        .animation(reduceMotion ? nil : Graphite.Motion.quick, value: isHovered)
+    }
+}
+
+/// A menu's face that is one glyph, beside a button at the inspector's foot: the glyph and a chevron on the glass, a small
+/// button's height. For a menu whose name its glyph says and VoiceOver is told, where the foot's line has no room for the
+/// word (`AdjustFooter`'s Reset).
+struct InspectorGlyphMenuFace: View {
+    let symbol: String
+    @State private var isHovered = false
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: Graphite.Metric.controlRadius, style: .continuous)
+        HStack(spacing: 4) {
+            Image(systemName: symbol)
+                .font(.system(size: 12, weight: .regular))
+                .accessibilityHidden(true)
+            Image(systemName: "chevron.down")
+                .font(.system(size: 9, weight: .medium))
+                .foregroundStyle(Graphite.secondaryText)
+                .accessibilityHidden(true)
+        }
+        .foregroundStyle(Graphite.text)
+        .padding(.leading, 9)
+        .padding(.trailing, 8)
         .frame(height: Graphite.Metric.controlHeight)
         .background(shape.fill(Graphite.ink(isHovered && isEnabled ? 0.09 : 0.05)))
         .overlay { shape.strokeBorder(contrast == .increased ? Graphite.strongBorder : Graphite.border, lineWidth: 1) }

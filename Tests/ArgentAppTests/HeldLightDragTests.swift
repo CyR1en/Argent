@@ -15,7 +15,7 @@ import Testing
         let frame: Frame
         let window: EventWindow
 
-        /// The Light tab's slider for `slider`.
+        /// The open page's slider for `slider`.
         func slider(_ slider: ManualAdjustments.Slider) throws -> AdjustmentSliderControl {
             window.contentView?.layoutSubtreeIfNeeded()
             let root = try #require(window.contentView)
@@ -39,8 +39,10 @@ import Testing
     }
 
     /// A roll whose Auto has settled, `values` on its frame `index` as their own undo step, and the inspector on that frame, or on the
-    /// selected frame as the window shows it, made again for each (`ContentView`).
+    /// selected frame as the window shows it, made again for each (`ContentView`). It is open on `focus`: Detail, whose Clarity
+    /// the drags here hold, unless a test drags another page's slider.
     private func withInspector(_ values: ManualAdjustments, on index: Int = 0, followingSelection: Bool = false,
+                               focus: AdjustInspectorTab = .detail,
                                _ body: (Inspector, [Frame]) async throws -> Void) async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             let model = fixture.model(), gate = MeasurementGate()
@@ -62,8 +64,7 @@ import Testing
             await endTurn()
             let tab = model.adjustTab
             defer { model.adjustTab = tab }
-            model.adjustTab = .light
-            model.isInspectorPresenceExpanded = true
+            model.adjustTab = focus
             let window = EventWindow(contentRect: NSRect(x: 0, y: 0, width: 360, height: 1100), styleMask: [.titled],
                                      backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
@@ -71,25 +72,25 @@ import Testing
             window.contentView = followingSelection ? NSHostingView(rootView: AnyView(SelectedInspector().environment(model)))
                 : NSHostingView(rootView: AnyView(ManualAdjustmentsView(frame: frame).environment(model)))
             let inspector = Inspector(model: model, frame: frame, window: window)
-            try await settled(window)
+            try await settled(window, on: focus)
             try await body(inspector, frames)
             try await model.flushManualSaves()
         }
     }
 
-    /// Waits for the inspector's eleven sliders to be drawn, enabled, and to stay where they are.
-    private func settled(_ window: NSWindow) async throws {
+    /// Waits for the sliders of `focus`'s page to be drawn, enabled, and to stay where they are.
+    private func settled(_ window: NSWindow, on focus: AdjustInspectorTab) async throws {
         var last: [NSRect] = [], still = 0
         for _ in 0..<500 where still < 3 {
             try await Task.sleep(for: .milliseconds(10))
             window.contentView?.layoutSubtreeIfNeeded()
             let sliders = window.contentView.map { AdjustmentSliderControl.sliders(in: .light, under: $0) } ?? []
             let frames = sliders.map { $0.convert($0.bounds, to: nil) }
-            let ready = sliders.count == ManualAdjustments.Control.allCases.count + Presence.Control.allCases.count && sliders.allSatisfy(\.isEnabled)
+            let ready = sliders.map(\.spec) == focus.sliders.map { AdjustmentSliderSpec.light($0) } && sliders.allSatisfy(\.isEnabled)
             still = ready && frames == last ? still + 1 : 0
             last = frames
         }
-        try #require(still >= 3, "the Light tab's eleven sliders, drawn and enabled")
+        try #require(still >= 3, "\(focus.title)'s sliders, drawn and enabled")
     }
 
     /// The end of the turn, where the undo manager closes the group the turn opened.
@@ -288,7 +289,7 @@ import Testing
     @Test(arguments: Reset.allCases)
     func aResetWithAWriteQueuedHoldsThroughTheRelease(_ reset: Reset) async throws {
         let start = try ManualAdjustments(exposureEV: 0.5, contrast: 20, presence: Presence([.clarity: 10, .vibrance: 20]))
-        try await withInspector(start) { inspector, _ in
+        try await withInspector(start, focus: reset == .light ? .light : .detail) { inspector, _ in
             let model = inspector.model, frame = inspector.frame
             // A slider of the group the reset clears.
             let dragged: ManualAdjustments.Slider = reset == .light ? .light(.contrast) : .presence(.clarity)
