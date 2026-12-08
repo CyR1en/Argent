@@ -877,6 +877,19 @@ import Testing
         step { model.setConstrainToImage(false, for: frame) }
         step { model.clearWarp(for: frame) }
         #expect(model.geometrySettings(for: frame).warpMode == .sliders && model.geometrySettings(for: frame).crop == fitted.crop)
+
+        // A crop the sliders' picture covers stays exactly as it is, whatever its shape: the agent may set one that is not its
+        // lock's, and an untouched 4-Corner cleared, by its button or from Edits, leaves it, where fitting it would cut it to
+        // 3:2 (Devin on #142).
+        let framing = try GeometrySettings.CropRect(x: 0.3, y: 0.2, width: 0.4, height: 0.6)
+        let untouched = try GeometrySettings(crop: framing, warpMode: .quad(CropInteraction.defaultQuad()))
+        #expect(untouched.aspectLock == .original && untouched.constrainToImage)
+        #expect(untouched.constrained(sourceWidth: width, sourceHeight: height).crop != framing)
+        for clear in [{ model.clearWarp(for: frame) }, { model.clearInspectorEdit(.warp, for: frame) }] {
+            step { model.setGeometry(untouched, for: frame) }
+            step(clear)
+            #expect(model.geometrySettings(for: frame).warpMode == .sliders && model.geometrySettings(for: frame).crop == framing)
+        }
     }
 
     /// A black-and-white stock has no balance to turn: Color is Vibrance and Saturation alone, unless the frame keeps a balance

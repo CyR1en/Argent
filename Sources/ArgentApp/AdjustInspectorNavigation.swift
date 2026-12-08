@@ -577,7 +577,7 @@ extension RollModel {
     /// A turn or a warp cleared from Edits: `cleared` is `current` without it, in one undo step. Where the crop is all the turn
     /// left of the whole picture (`restingCrop`), which Edits counts as no crop, the whole picture comes back with the turn
     /// gone, fitted inside whatever turn is left, so the clearing leaves no crop that Edits would then list as the person's.
-    /// A crop Edits counted stays, kept inside the picture, as the turn's own control leaves it.
+    /// A crop Edits counted stays, left as it is where the picture covers it (`keptInside`).
     ///
     /// Edits goes by what it shows. The crop tools themselves only ever shrink a crop (`GeometrySettings.constrained`): a crop
     /// of the person's that a turn has cut down to just what the turn leaves is the same rectangle as one the turn made, and
@@ -586,21 +586,30 @@ extension RollModel {
         let (width, height) = FrameAspect.sourceDimensions(for: frame)
         let showedNoCrop = current.constrainToImage && !current.crop.isFull
             && CropInteraction.isFit(current.crop, restingCrop(of: current, for: frame))
-        let next = (showedNoCrop ? cleared.settingCrop(.full) : cleared).constrained(sourceWidth: width, sourceHeight: height)
+        let next = keptInside(showedNoCrop ? cleared.settingCrop(.full) : cleared, sourceWidth: width, sourceHeight: height)
         guard (try? ResolvedGeometry(next, sourceWidth: width, sourceHeight: height, applyCrop: false)) != nil else { return }
         setGeometry(next, for: frame)
     }
 
     /// The warp back to the Transform sliders, with any guide half drawn let go: Clear on Crop's Perspective face. The sliders
-    /// come back as they were, keystone and all, so while Constrain to Image is on the crop is kept inside the picture they
-    /// leave, only ever shrinking, as a slider move keeps it.
+    /// come back as they were, keystone and all, so while Constrain to Image is on a crop they leave uncovered is brought
+    /// inside their picture (`keptInside`).
     func clearWarp(for frame: Frame) {
         let current = geometrySettings(for: frame)
         if current.warpMode != .sliders, let updated = try? current.settingWarpMode(.sliders) {
             let (width, height) = FrameAspect.sourceDimensions(for: frame)
-            setGeometry(updated.constrained(sourceWidth: width, sourceHeight: height), for: frame)
+            setGeometry(keptInside(updated, sourceWidth: width, sourceHeight: height), for: frame)
         }
         letGoOfWarpTools()
+    }
+
+    /// `geometry` as a clearing leaves it while Constrain to Image is on: a crop the picture covers stays exactly as it is,
+    /// whatever its shape, and only a crop it leaves uncovered is brought inside, only shrinking, in its aspect lock's shape
+    /// (`GeometrySettings.constrained`). The clearing changes the picture, not the person's framing.
+    private func keptInside(_ geometry: GeometrySettings, sourceWidth: Int, sourceHeight: Int) -> GeometrySettings {
+        let resolved = try? ResolvedGeometry(geometry, sourceWidth: sourceWidth, sourceHeight: sourceHeight, applyCrop: false)
+        guard geometry.constrainToImage, resolved?.containsCrop(geometry.crop) != true else { return geometry }
+        return geometry.constrained(sourceWidth: sourceWidth, sourceHeight: sourceHeight)
     }
 
     /// The warp's tools put down, and a guide half drawn let go, as a warp cleared leaves them.
