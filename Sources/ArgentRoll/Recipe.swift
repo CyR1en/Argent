@@ -239,10 +239,6 @@ public struct Recipe: Sendable, Equatable, Codable {
         public var autoPresence: AutoPresence?
         public var monochromeFilter: MonochromeFilter?
         public var paperGrade: PaperGrade?
-        package var localPrintCast: LocalPrintCast? = nil
-        package var sceneInputStops: Float? = nil
-        package var commonPrintDetail: CommonPrintDetail? = nil
-        package var materialPrint: MaterialPrint? = nil
         /// A schema 3 stock's process and print medium variants, and the film gate: absent for the stock's own on
         /// 35 mm, as every render had before they existed. Any requires v23.
         public var processID: String? = nil
@@ -252,6 +248,73 @@ public struct Recipe: Sendable, Equatable, Codable {
         public var optics: String? = nil
         /// A capture-light transform from the stock's `captureResponse`; absent at its native light. Requires v25.
         public var captureIlluminantID: String? = nil
+        /// Preserved legacy print-correction fields from retired Lab Balance modes so saved edits and
+        /// historical develop receipts are never silently stripped or misrendered.
+        package var retiredPrintCorrections: RetiredPrintCorrections? = nil
+
+        package var hasRetiredPrintCorrections: Bool { retiredPrintCorrections != nil }
+
+        private enum CodingKeys: String, CodingKey {
+            case ratedAt, labBalance, printExposure, grain, halation, halationAmount, grainSeed, sharpen
+            case manual, tone, autoPresence, monochromeFilter, paperGrade
+            case processID, printMediumID, filmFormat, optics, captureIlluminantID
+            case localPrintCast, sceneInputStops, commonPrintDetail, materialPrint
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            ratedAt = try c.decodeIfPresent(Float.self, forKey: .ratedAt)
+            labBalance = try c.decode([Float].self, forKey: .labBalance)
+            printExposure = try c.decode(Float.self, forKey: .printExposure)
+            grain = try c.decode(String.self, forKey: .grain)
+            halation = try c.decode(String.self, forKey: .halation)
+            halationAmount = try c.decodeIfPresent(Float.self, forKey: .halationAmount)
+            grainSeed = try c.decodeIfPresent(UInt32.self, forKey: .grainSeed)
+            sharpen = try c.decodeIfPresent(String.self, forKey: .sharpen)
+            manual = try c.decodeIfPresent(ManualRenderSettings.self, forKey: .manual)
+            tone = try c.decodeIfPresent(PrintTone.self, forKey: .tone)
+            autoPresence = try c.decodeIfPresent(AutoPresence.self, forKey: .autoPresence)
+            monochromeFilter = try c.decodeIfPresent(MonochromeFilter.self, forKey: .monochromeFilter)
+            paperGrade = try c.decodeIfPresent(PaperGrade.self, forKey: .paperGrade)
+            processID = try c.decodeIfPresent(String.self, forKey: .processID)
+            printMediumID = try c.decodeIfPresent(String.self, forKey: .printMediumID)
+            filmFormat = try c.decodeIfPresent(FilmFormat.self, forKey: .filmFormat)
+            optics = try c.decodeIfPresent(String.self, forKey: .optics)
+            captureIlluminantID = try c.decodeIfPresent(String.self, forKey: .captureIlluminantID)
+            let legacy = RetiredPrintCorrections(
+                localPrintCast: try c.decodeIfPresent(RetiredJSON.self, forKey: .localPrintCast),
+                sceneInputStops: try c.decodeIfPresent(RetiredJSON.self, forKey: .sceneInputStops),
+                commonPrintDetail: try c.decodeIfPresent(RetiredJSON.self, forKey: .commonPrintDetail),
+                materialPrint: try c.decodeIfPresent(RetiredJSON.self, forKey: .materialPrint)
+            )
+            retiredPrintCorrections = legacy.isEmpty ? nil : legacy
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encodeIfPresent(ratedAt, forKey: .ratedAt)
+            try c.encode(labBalance, forKey: .labBalance)
+            try c.encode(printExposure, forKey: .printExposure)
+            try c.encode(grain, forKey: .grain)
+            try c.encode(halation, forKey: .halation)
+            try c.encodeIfPresent(halationAmount, forKey: .halationAmount)
+            try c.encodeIfPresent(grainSeed, forKey: .grainSeed)
+            try c.encodeIfPresent(sharpen, forKey: .sharpen)
+            try c.encodeIfPresent(manual, forKey: .manual)
+            try c.encodeIfPresent(tone, forKey: .tone)
+            try c.encodeIfPresent(autoPresence, forKey: .autoPresence)
+            try c.encodeIfPresent(monochromeFilter, forKey: .monochromeFilter)
+            try c.encodeIfPresent(paperGrade, forKey: .paperGrade)
+            try c.encodeIfPresent(processID, forKey: .processID)
+            try c.encodeIfPresent(printMediumID, forKey: .printMediumID)
+            try c.encodeIfPresent(filmFormat, forKey: .filmFormat)
+            try c.encodeIfPresent(optics, forKey: .optics)
+            try c.encodeIfPresent(captureIlluminantID, forKey: .captureIlluminantID)
+            try c.encodeIfPresent(retiredPrintCorrections?.localPrintCast, forKey: .localPrintCast)
+            try c.encodeIfPresent(retiredPrintCorrections?.sceneInputStops, forKey: .sceneInputStops)
+            try c.encodeIfPresent(retiredPrintCorrections?.commonPrintDetail, forKey: .commonPrintDetail)
+            try c.encodeIfPresent(retiredPrintCorrections?.materialPrint, forKey: .materialPrint)
+        }
 
         public init(ratedAt: Float?, labBalance: [Float], printExposure: Float, grain: String,
                     halation: String, halationAmount: Float? = nil, grainSeed: UInt32? = nil, sharpen: String? = nil,
@@ -281,10 +344,6 @@ public struct Recipe: Sendable, Equatable, Codable {
                       sharpen: settings.sharpen ? "on" : nil, manual: settings.manual, tone: settings.tone,
                       autoPresence: settings.autoPresence,
                       monochromeFilter: settings.monochromeFilter, paperGrade: settings.paperGrade)
-            localPrintCast = settings.localPrintCast
-            sceneInputStops = settings.sceneInputStops
-            commonPrintDetail = settings.commonPrintDetail
-            materialPrint = settings.materialPrint
             processID = settings.processID
             printMediumID = settings.printMediumID
             filmFormat = settings.filmFormat == .mm35 ? nil : settings.filmFormat
@@ -301,13 +360,10 @@ public struct Recipe: Sendable, Equatable, Codable {
                 && (lhs.autoPresence ?? .identity) == (rhs.autoPresence ?? .identity)
                 && (lhs.monochromeFilter ?? MonochromeFilter.none) == (rhs.monochromeFilter ?? MonochromeFilter.none)
                 && (lhs.paperGrade ?? .normal) == (rhs.paperGrade ?? .normal)
-                && lhs.localPrintCast == rhs.localPrintCast
-                && lhs.sceneInputStops == rhs.sceneInputStops
-                && lhs.commonPrintDetail == rhs.commonPrintDetail
-                && lhs.materialPrint == rhs.materialPrint
                 && lhs.processID == rhs.processID && lhs.printMediumID == rhs.printMediumID
                 && (lhs.filmFormat ?? .mm35) == (rhs.filmFormat ?? .mm35)
                 && lhs.optics == rhs.optics && lhs.captureIlluminantID == rhs.captureIlluminantID
+                && lhs.retiredPrintCorrections == rhs.retiredPrintCorrections
         }
 
         /// The render as a develop receipt keeps it (`Recipe.encoded()`).
@@ -326,10 +382,6 @@ public struct Recipe: Sendable, Equatable, Codable {
                             manual: manual ?? .identity, tone: tone ?? .identity,
                             autoPresence: autoPresence ?? .identity,
                             monochromeFilter: monochromeFilter ?? .none, paperGrade: paperGrade ?? .normal)
-            settings.localPrintCast = localPrintCast
-            settings.sceneInputStops = sceneInputStops
-            settings.commonPrintDetail = commonPrintDetail
-            settings.materialPrint = materialPrint
             settings.processID = processID
             settings.printMediumID = printMediumID
             settings.filmFormat = filmFormat ?? .mm35
@@ -371,8 +423,6 @@ public struct Recipe: Sendable, Equatable, Codable {
         /// another revision is made again. Absent for a develop made before decisions were settled,
         /// which still matches.
         public var autoRevision: String? = nil
-        /// The verified scene relationships from this export's settled revision.
-        public var sceneRepeats: [SceneRepeatReceipt]? = nil
         /// The raw the frame was developed from, and its version then; absent for a develop made
         /// before they were recorded.
         public var rawFile: String? = nil
@@ -718,7 +768,7 @@ public struct Recipe: Sendable, Equatable, Codable {
                                       : requiredVersion == 19 ? "common print gamut protection requires recipe version 19"
                                       : requiredVersion == 18 ? "common print requires recipe version 18"
                                       : requiredVersion == 17 ? "a local print cast requires recipe version 17"
-                                      : requiredVersion == 16 ? (frame.sceneColorMatch != nil ? "a selected scene-color match requires recipe version 16" : "scene color requires recipe version 16")
+                                      : requiredVersion == 16 ? "a selected scene-color match requires recipe version 16"
                                       : requiredVersion == 15 ? version15Reason
                                       : requiredVersion == 14 ? "a Halation amount requires recipe version 14"
                                       : requiredVersion == 13 ? "a frame's own stock or grain requires recipe version 13"
@@ -748,10 +798,6 @@ public struct Recipe: Sendable, Equatable, Codable {
             render.labBalance.count == 3 && render.labBalance.allSatisfy(\.isFinite)
                 && render.printExposure.isFinite && (render.ratedAt.map { $0.isFinite && $0 > 0 } ?? true)
                 && (render.autoPresence.map { $0.referenceStops.isFinite && (-32...32).contains($0.referenceStops) } ?? true)
-                && (render.localPrintCast?.isValid ?? true)
-                && (render.sceneInputStops.map(CommonPrint.validStops) ?? true)
-                && (render.commonPrintDetail?.isValid ?? true)
-                && (render.materialPrint == nil || render.commonPrintDetail != nil)
         }
         guard valid(render), develops.allSatisfy({ valid($0.render) }) else { throw ReadFailure.invalid("non-finite render values") }
         guard versionedRenders.allSatisfy({ render in
@@ -844,14 +890,11 @@ public struct Recipe: Sendable, Equatable, Codable {
         let renders = versionedRenders
         let controls = [roll, manual?.baseline.controls, heldManual?.baseline.controls].compactMap { $0 }
         if hasNonNeutralBalance || hasIndoorBalanceIntent { return 21 }
-        if frame.labBalance == .autoMaterialPrint || controls.contains(where: { $0.labBalance == .autoMaterialPrint })
-            || renders.contains(where: { $0.materialPrint != nil }) { return 20 }
-        if renders.contains(where: { $0.commonPrintDetail != nil }) { return 19 }
-        if frame.labBalance == .autoCommonPrint || controls.contains(where: { $0.labBalance == .autoCommonPrint })
-            || renders.contains(where: { $0.sceneInputStops != nil }) { return 18 }
-        if renders.contains(where: { $0.localPrintCast != nil }) { return 17 }
-        if frame.sceneColorMatch != nil || frame.labBalance == .autoSceneColor
-            || controls.contains(where: { $0.labBalance == .autoSceneColor }) { return 16 }
+        if renders.contains(where: { $0.retiredPrintCorrections?.materialPrint != nil }) { return 20 }
+        if renders.contains(where: { $0.retiredPrintCorrections?.commonPrintDetail != nil }) { return 19 }
+        if renders.contains(where: { $0.retiredPrintCorrections?.sceneInputStops != nil }) { return 18 }
+        if renders.contains(where: { $0.retiredPrintCorrections?.localPrintCast != nil }) { return 17 }
+        if frame.sceneColorMatch != nil { return 16 }
         if requiresAutoPresenceVersion { return 15 }
         if frame.monochromeFilter != nil || frame.paperGrade != nil
             || controls.contains(where: { $0.monochromeFilter != nil || $0.paperGrade != nil })
@@ -1398,5 +1441,85 @@ final class Ticket: @unchecked Sendable {
             defer { next += 1 }
             return next
         }
+    }
+}
+
+/// Preserved raw JSON payloads for retired print-correction fields so legacy receipts and
+/// pinned baselines never silently drop data or misrender.
+package struct RetiredPrintCorrections: Sendable, Equatable, Hashable {
+    package var localPrintCast: RetiredJSON?
+    package var sceneInputStops: RetiredJSON?
+    package var commonPrintDetail: RetiredJSON?
+    package var materialPrint: RetiredJSON?
+
+    package var isEmpty: Bool {
+        localPrintCast == nil && sceneInputStops == nil && commonPrintDetail == nil && materialPrint == nil
+    }
+}
+
+package indirect enum RetiredJSON: Sendable, Equatable, Hashable, Codable {
+    case null
+    case bool(Bool)
+    case integer(Int64)
+    case number(Double)
+    case string(String)
+    case array([RetiredJSON])
+    case object([String: RetiredJSON])
+
+    package init(from decoder: any Decoder) throws {
+        if let container = try? decoder.container(keyedBy: DynamicKey.self) {
+            var map: [String: RetiredJSON] = [:]
+            for key in container.allKeys {
+                map[key.stringValue] = try container.decode(RetiredJSON.self, forKey: key)
+            }
+            self = .object(map)
+        } else if var container = try? decoder.unkeyedContainer() {
+            var items: [RetiredJSON] = []
+            while !container.isAtEnd { items.append(try container.decode(RetiredJSON.self)) }
+            self = .array(items)
+        } else {
+            let container = try decoder.singleValueContainer()
+            if container.decodeNil() { self = .null }
+            else if let value = try? container.decode(Bool.self) { self = .bool(value) }
+            else if let value = try? container.decode(Int64.self) { self = .integer(value) }
+            else if let value = try? container.decode(Double.self) { self = .number(value) }
+            else if let value = try? container.decode(String.self) { self = .string(value) }
+            else {
+                throw DecodingError.dataCorruptedError(in: container, debugDescription: "Unsupported retired JSON value.")
+            }
+        }
+    }
+
+    package func encode(to encoder: any Encoder) throws {
+        switch self {
+        case .null:
+            var container = encoder.singleValueContainer()
+            try container.encodeNil()
+        case .bool(let value):
+            var container = encoder.singleValueContainer()
+            try container.encode(value)
+        case .integer(let value):
+            var container = encoder.singleValueContainer()
+            try container.encode(value)
+        case .number(let value):
+            var container = encoder.singleValueContainer()
+            try container.encode(value)
+        case .string(let value):
+            var container = encoder.singleValueContainer()
+            try container.encode(value)
+        case .array(let values):
+            var container = encoder.unkeyedContainer()
+            for value in values { try container.encode(value) }
+        case .object(let values):
+            var container = encoder.container(keyedBy: DynamicKey.self)
+            for (key, value) in values { try container.encode(value, forKey: DynamicKey(stringValue: key)) }
+        }
+    }
+
+    private struct DynamicKey: CodingKey {
+        var stringValue: String
+        var intValue: Int? { nil }
+        init(stringValue: String) { self.stringValue = stringValue }
+        init?(intValue: Int) { nil }
     }
 }

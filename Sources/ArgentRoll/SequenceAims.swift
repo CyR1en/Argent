@@ -27,11 +27,10 @@ public enum SequenceAims {
         public var frameStocks: [URL: Stock]
         /// Confirmed drive/merge membership. An exposure-changing burst alone is ambiguous.
         public var confirmedBracketMembers: Set<URL>
-        public var sceneColorLocks: Set<URL>
 
         public init(frames: [Frame], analyses: [URL: ExposureAnalysis], descriptors: [URL: SequenceDescriptor],
                     stock: Stock, controls: RollControls, frameControls: [URL: FrameControls] = [:],
-                    frameStocks: [URL: Stock] = [:], sceneColorLocks: Set<URL> = [], confirmedBracketMembers: Set<URL> = []) {
+                    frameStocks: [URL: Stock] = [:], confirmedBracketMembers: Set<URL> = []) {
             self.frames = frames
             self.analyses = analyses
             self.descriptors = descriptors
@@ -40,7 +39,6 @@ public enum SequenceAims {
             self.frameControls = frameControls
             self.frameStocks = frameStocks
             self.confirmedBracketMembers = confirmedBracketMembers
-            self.sceneColorLocks = sceneColorLocks
         }
 
         /// What `url` develops with.
@@ -55,9 +53,9 @@ public enum SequenceAims {
         case control
         /// Roll smoothing followed by the stock-aware textured detail check.
         case detail
-        case sceneColor
-        case commonPrint
-        case materialPrint
+        /// Roll smoothing and detail protection for unlinked frames, overridden on verified
+        /// same-light overlaps by sequence-consistent color and lightness solving.
+        case hybrid
         /// Candidate A: frames grouped by links, and roll smoothing's pull and cap applied to their
         /// levels once each is expressed at the group's exposure (the link shifts;
         /// `smoothedLevels`).
@@ -71,11 +69,7 @@ public enum SequenceAims {
 
         var readsFrameStocks: Bool { usesDetailPrior || self == .sequenceConsistent || self == .render }
 
-        package var matchesScenes: Bool { self == .sceneColor || usesCommonPrint }
-
-        package var usesCommonPrint: Bool { self == .commonPrint || self == .materialPrint }
-
-        package var usesDetailPrior: Bool { self == .detail || matchesScenes }
+        package var usesDetailPrior: Bool { self == .detail || self == .hybrid }
     }
 
     /// Two frames shown to share a subject in the same light, and the regions that show it.
@@ -233,9 +227,9 @@ public enum SequenceAims {
     /// The roll's aims by `method`, the candidates on the links `SequenceEvidence` finds.
     public static func resolve(_ input: Input, method: Method, parameters: Parameters = Parameters()) -> Result {
         let links: [Link]
-        if method == .sequenceConsistent {
+        if method == .sequenceConsistent || method == .hybrid {
             links = SequenceEvidence.consistentLinks(input, parameters: parameters)
-        } else if method == .control || method.usesDetailPrior {
+        } else if method == .control || method == .detail {
             links = []
         } else {
             links = SequenceEvidence.links(input, parameters: parameters)
@@ -247,10 +241,11 @@ public enum SequenceAims {
     /// Control is `RollSmoothing.aims` exactly and reads no link. A candidate starts each measured
     /// frame from its own level (`ownLevel`), moves only frames that a usable link joins
     /// (`usableLinks`; for B, also with a point to print) and gives every frame roll smoothing's cast.
-    static func resolve(_ input: Input, links: [Link], method: Method, parameters: Parameters) -> Result {
+    package static func resolve(_ input: Input, links: [Link], method: Method, parameters: Parameters) -> Result {
         if method == .sequenceConsistent { return consistent(input, links: links, parameters: parameters) }
+        if method == .hybrid { return hybrid(input, links: links, parameters: parameters) }
         var smoothed = RollSmoothing.aims(input.frames, analyses: input.analyses)
-        if method.usesDetailPrior {
+        if method == .detail {
             for frame in input.frames {
                 guard let baseline = smoothed[frame.url], let descriptor = input.descriptors[frame.url],
                       let analysis = input.analyses[frame.url] else { continue }
@@ -259,7 +254,7 @@ public enum SequenceAims {
                                                        controls: input.controls(for: frame.url), iso: frame.info.iso)
             }
         }
-        if method == .control || method.usesDetailPrior {
+        if method == .control || method == .detail {
             return Result(aims: smoothed, initial: input.analyses.mapValues { AutoPrint.levelStops($0) })
         }
         let own = input.frames.map { frame in input.analyses[frame.url].map { ownLevel($0, parameters: parameters) } }
@@ -406,8 +401,8 @@ extension SequenceAims {
                     let lx = simd_dot(x.rgb, Rec2020.luma), ly = simd_dot(y.rgb, Rec2020.luma)
                     guard lx > 0, ly > 0, !y.clamped || x.clamped else { return false }
                     return abs(lightness(lx) - lightness(ly)) <= 1 &&
-                        simd_distance(SceneColorRegistration.chroma(x.rgb, atY: 0.281),
-                                      SceneColorRegistration.chroma(y.rgb, atY: 0.281)) <= 1
+                        simd_distance(SceneColor.chroma(x.rgb, atY: 0.281),
+                                      SceneColor.chroma(y.rgb, atY: 0.281)) <= 1
                 }
             }
             guard keepsSkin else { continue }
@@ -454,6 +449,63 @@ extension SequenceAims {
             aims[frames[e.j].url]?.level = q
         }
         return Result(aims: aims, initial: own.mapValues(\.level), links: links,
+                      residual: residuals.mapValues { $0.reduce(0, +) / Float($0.count) })
+    }
+
+    static func hybrid(_ input: Input, links: [Link], parameters: Parameters) -> Result {
+        var baseline = RollSmoothing.aims(input.frames, analyses: input.analyses)
+        for frame in input.frames {
+            guard let prior = baseline[frame.url], let descriptor = input.descriptors[frame.url],
+                  let analysis = input.analyses[frame.url] else { continue }
+            baseline[frame.url] = AutoDetail.protect(prior, descriptor: descriptor, analysis: analysis,
+                                                     stock: input.frameStocks[frame.url] ?? input.stock,
+                                                     controls: input.controls(for: frame.url), iso: frame.info.iso)
+        }
+        let frames = input.frames, original = frames.map { input.analyses[$0.url].map(AutoPrint.levelStops) }
+        let initial = input.analyses.mapValues { AutoPrint.levelStops($0) }
+        var links = usableLinks(links, own: original, parameters: parameters)
+        guard !links.isEmpty else { return Result(aims: baseline, initial: initial) }
+
+        let ev = frames.map(\.info.sceneEV100), prior = frames.map { input.analyses[$0.url].map(linkedPrior) }
+        let move = min(0.75, max(0, parameters.maximumMove))
+        var aims = baseline, edges: [BalancedEdge] = []
+        while !links.isEmpty {
+            aims = sharedColor(input, links: links, own: baseline)
+            var responseAims = aims
+            for (frame, level) in zip(frames, original) {
+                if let level { responseAims[frame.url]?.level = level }
+            }
+            edges = renderedLinks(input, links: links, aims: responseAims, maximumMove: move).compactMap {
+                BalancedEdge($0, exposure: ev, prior: original, move: move)
+            }
+            if edges.count == links.count { break }
+            links = edges.map { $0.rendered.link }
+        }
+        if edges.isEmpty { return Result(aims: baseline, initial: initial) }
+
+        let levels = balancedLevels(prior: prior, original: original, edges: edges, keys: frames.map(\.url.path), move: move)
+        var linkedFrames = Set<Int>()
+        var residuals: [URL: [Float]] = [:]
+        for e in edges {
+            guard let p = levels[e.i], let q = levels[e.j] else { continue }
+            let delta = abs(e.rendered.earlier.lightness(at: p) - e.rendered.later.lightness(at: q))
+            residuals[frames[e.i].url, default: []].append(delta)
+            residuals[frames[e.j].url, default: []].append(delta)
+            aims[frames[e.i].url]?.level = p
+            aims[frames[e.j].url]?.level = q
+            linkedFrames.insert(e.i)
+            linkedFrames.insert(e.j)
+        }
+        for index in linkedFrames {
+            let frame = frames[index]
+            guard let current = aims[frame.url], let descriptor = input.descriptors[frame.url],
+                  let analysis = input.analyses[frame.url] else { continue }
+            aims[frame.url] = AutoDetail.protect(current, descriptor: descriptor, analysis: analysis,
+                                                 stock: input.frameStocks[frame.url] ?? input.stock,
+                                                 controls: input.controls(for: frame.url), iso: frame.info.iso,
+                                                 allowLevelMove: false)
+        }
+        return Result(aims: aims, initial: initial, links: links,
                       residual: residuals.mapValues { $0.reduce(0, +) / Float($0.count) })
     }
 }

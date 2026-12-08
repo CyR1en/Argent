@@ -4,7 +4,7 @@ import Foundation
 extension RollModel {
     func canMatchSceneColor(_ frames: [Frame]) -> Bool {
         guard frames.count >= 2, isBalanced, canStartDevelop, manualRestoreTask == nil, let roll,
-              controls.labBalance.base == .auto, missingRollStockID == nil,
+              controls.labBalance == .auto, missingRollStockID == nil,
               let stock = currentStock, SceneColorSelection.compatibleStock(stock),
               frames.allSatisfy({ manualLoaded.contains($0.url) && analysis(for: $0) != nil }) else { return false }
         let incompatible = overrides.compactMap { url, own in

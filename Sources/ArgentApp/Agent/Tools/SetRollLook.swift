@@ -232,9 +232,6 @@ private struct RollLookRequest {
             if filter != nil { throw RollLookRefusal(.invalidArguments, field: "monochrome_filter") }
             if grade != nil { throw RollLookRefusal(.invalidArguments, field: "paper_grade") }
         }
-        if let balance, !model.canSelectRollLabBalance(balance) {
-            throw RollLookRefusal(.invalidArguments, field: "lab_balance")
-        }
         try validateFilmLook(for: target)
     }
 
@@ -311,7 +308,7 @@ private struct RollLookRequest {
                     grain: (own.grain ?? model.output.grain).amount, grainSeed: frame.grainSeed)
             } catch {
                 switch error {
-                case DevelopmentResolver.Failure.stockChanged: break
+                case DevelopmentResolver.Failure.stockChanged, DevelopmentResolver.Failure.retiredBaseline: break
                 default: allBaselinesOutdated = false
                 }
                 frameCount += 1

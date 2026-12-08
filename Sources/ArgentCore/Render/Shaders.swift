@@ -30,7 +30,6 @@ enum ShaderSource {
         float3 cameraGray, targetGain;
         float epsilon, storageScale;
         uint mode;
-        float sceneGain;
         float4 transport;
     };
 
@@ -401,7 +400,6 @@ enum ShaderSource {
         if (gid.x >= outTexture.get_width() || gid.y >= outTexture.get_height()) { return; }
         float2 uv = (float2(gid) + 0.5f) / float2(outTexture.get_width(), outTexture.get_height());
         float4 pixel = float4(inTexture.read(gid));
-        if (params.layer.sceneGain != 1.f) { pixel.rgb *= params.layer.sceneGain; }
         float3 encoded = encode_log(scene_at(float3(pixel.rgb), \(sceneArguments)), params);
         if (params.layer.mode == 2u) { outTexture.write(half4(half3(encoded), pixel.a), gid); return; }
         encoded = unit_lut_domain(encoded, params.domainMin.xyz, params.domainMax.xyz);
@@ -669,7 +667,6 @@ enum ShaderSource {
         constexpr sampler field(filter::linear, address::clamp_to_edge, coord::normalized);
         float2 uv = (float2(gid) + 0.5f) / float2(outTexture.get_width(), outTexture.get_height());
         float4 pixel = float4(inTexture.read(gid));
-        if (params.layer.sceneGain != 1.f) { pixel.rgb *= params.layer.sceneGain; }
         float3 linear = scene_at(float3(pixel.rgb), \(sceneArguments));
         float3 encoded = params.layer.mode == 0u ? encode_log(linear + halation.sample(field, uv).rgb, params)
             : layer_return_address(linear, layer_up(halation,gid,int2(inTexture.get_width(),inTexture.get_height())), params);
@@ -778,16 +775,6 @@ enum ShaderSource {
         out.write(half4(sums[gid.y * ow + gid.x] / (float(source.x) * float(source.y))), gid);
     }
 
-    // Only guide analysis sees this bounded proxy. The negative restores the full
-    // common calibration gain from the original scene in Float32 registers.
-    kernel void layer_scene_guide(texture2d<float,access::read> input [[texture(0)]],
-                                 texture2d<half,access::write> out [[texture(1)]],
-                                 constant float &gain [[buffer(0)]],uint2 id [[thread_position_in_grid]]) {
-        float4 v=input.read(id);
-        float peak=max(abs(v.r),max(abs(v.g),abs(v.b)));
-        float g=min(gain,65504.f/max(peak,1e-20f));
-        out.write(half4(float4(v.rgb*g,v.a)),id);
-    }
     kernel void layer_restrict(texture2d<float,access::read> input [[texture(0)]],
                                texture2d<float,access::write> out [[texture(1)]],
                                device const float *wx [[buffer(0)]], device const float *wy [[buffer(1)]],

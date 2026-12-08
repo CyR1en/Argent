@@ -15,7 +15,6 @@ struct FilmPipelines {
     let halationSource: MTLComputePipelineState
     let halationMix: MTLComputePipelineState
     let opticalPaper: MTLComputePipelineState
-    let layerSceneGuide: MTLComputePipelineState
     let cloudHorizontal, cloudPrint: MTLComputePipelineState
     let opticalHorizontal, opticalVertical: MTLComputePipelineState
     let restrictLayer, scatterLayer, accumulateLayer, developLayer: MTLComputePipelineState
@@ -38,7 +37,6 @@ struct FilmPipelines {
         halationSource = try pipeline("halation_source")
         halationMix = try pipeline("halation_mix")
         opticalPaper = try pipeline("optical_paper")
-        layerSceneGuide = try pipeline("layer_scene_guide")
         cloudHorizontal = try pipeline("cloud_horizontal")
         cloudPrint = try pipeline("cloud_print")
         opticalHorizontal = try pipeline("optical_horizontal")

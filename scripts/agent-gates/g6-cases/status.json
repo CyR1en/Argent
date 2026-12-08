@@ -22,7 +22,7 @@
               "stock_name": {"type": ["string", "null"], "maxLength": 120},
               "rendered_stock_id": {"$ref": "stock_id"},
               "rated_at_stops": {"type": "integer", "minimum": -2, "maximum": 1},
-              "lab_balance": {"enum": ["auto", "auto_scene_color", "auto_common_print", "auto_material_print", "neutral", "warm", "cool"]},
+              "lab_balance": {"enum": ["auto", "neutral", "warm", "cool"]},
               "grain": {"enum": ["off", "natural"]},
               "halation": {"type": "integer", "minimum": 0, "maximum": 200},
               "monochrome_filter": {"enum": [null, "none", "yellow", "orange", "red"]},

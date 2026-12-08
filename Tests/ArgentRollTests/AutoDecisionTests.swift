@@ -145,11 +145,14 @@ import Testing
         #expect(restored(now(), frames: Array(frames.dropLast()))?.revision == decision.revision)
         // Another method.
         #expect(restored(now(), method: .smoothing) == nil)
-        // Other parameters, which the shipped method does not read; a candidate holds only for its own.
+        // Other parameters: ignored by detail/control, enforced by the shipped hybrid method and candidates.
         var parameters = SequenceAims.Parameters()
         parameters.minimumOverlap = 0.5
         #expect(AutoDecisions.restored(decision.record, frames: frames, identities: now(), stockDigest: Self.stock.digest,
-                                       controls: RollControls(), frameControls: [:], parameters: parameters)?.revision == decision.revision)
+                                       controls: RollControls(), frameControls: [:], parameters: parameters) == nil)
+        let detailRecord = AutoDecisions.decide(Self.snapshot(sha: [0: sha]), method: .detail).record
+        #expect(AutoDecisions.restored(detailRecord, frames: frames, identities: now(), stockDigest: Self.stock.digest,
+                                       controls: RollControls(), frameControls: [:], method: .detail, parameters: parameters)?.revision == detailRecord.revision)
         let candidate = AutoDecisions.decide(Self.snapshot(sha: [0: sha]), method: .smoothing).record
         #expect(AutoDecisions.restored(candidate, frames: frames, identities: now(), stockDigest: Self.stock.digest,
                                        controls: RollControls(), frameControls: [:], method: .smoothing) != nil)
@@ -173,7 +176,7 @@ import Testing
         let url = Self.frames[0].url
         snapshot.frameStockDigests[url] = "effective-stock"
         let settled = AutoDecisions.decide(snapshot)
-        #expect(settled.record.method == .detail)
+        #expect(settled.record.method == .hybrid)
         #expect(settled.record.controls?.frameStockDigests == [url.lastPathComponent: "effective-stock"])
         func restore(_ digest: String, _ own: [URL: FrameControls] = [:]) -> AutoDecisions.Decision? {
             AutoDecisions.restored(settled.record, frames: snapshot.input.frames, identities: snapshot.identities,
@@ -322,6 +325,25 @@ import Testing
             #expect(store.stored(for: roll) == .unreadable)
             #expect(try !store.save(record, for: roll))
             #expect(try Data(contentsOf: file) == unreadable)
+        }
+
+        // Well-formed decisions from retired Auto methods are never restored, and migrate on save.
+        let validBytes = try JSONEncoder().encode(record)
+        for retired in ["sceneColor", "commonPrint", "materialPrint"] {
+            var json = try #require(JSONSerialization.jsonObject(with: validBytes) as? [String: Any])
+            json["method"] = retired
+            try JSONSerialization.data(withJSONObject: json).write(to: file)
+            #expect(store.stored(for: roll) == .retired && store.record(for: roll) == nil)
+            #expect(try store.save(record, for: roll))
+            #expect(store.record(for: roll) == record)
+
+            // Malformed controls inside a retired-method record remain protected as unreadable.
+            json["controls"] = ["roll": "malformed"]
+            let damagedBytes = try JSONSerialization.data(withJSONObject: json)
+            try damagedBytes.write(to: file)
+            #expect(store.stored(for: roll) == .unreadable && store.record(for: roll) == nil)
+            #expect(try !store.save(record, for: roll))
+            #expect(try Data(contentsOf: file) == damagedBytes)
         }
     }
 }

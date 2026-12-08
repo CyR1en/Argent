@@ -243,22 +243,7 @@ struct AutoStatusLabel: View {
 
     static func text(_ model: RollModel) -> String? {
         guard model.roll != nil, model.films != nil else { return nil }
-        if model.isBalanced {
-            if model.controls.labBalance == .autoMaterialPrint, let decision = model.autoDecision {
-                let count = decision.aims.count { url, aim in aim.commonPrint?.material != nil && !model.manualEdits.keys.contains(url) }
-                return count > 0 ? "Material print · \(count) frames" : "Material print · No material changes"
-            }
-            if model.controls.labBalance == .autoCommonPrint, let decision = model.autoDecision {
-                let count = decision.aims.count { url, aim in aim.commonPrint != nil && !model.manualEdits.keys.contains(url) }
-                if count == 0 { return "Common print · No changes" }
-                return count == 1 ? "Common print · 1 frame" : "Common print · \(count) frames"
-            }
-            if model.controls.labBalance == .autoSceneColor, let decision = model.autoDecision {
-                let count = decision.aims.count { url, aim in aim.sceneColor != nil && !model.manualEdits.keys.contains(url) }
-                return count > 0 ? "Scene color · \(count) frames" : "Scene color · No changes"
-            }
-            return "Auto ready"
-        }
+        if model.isBalanced { return "Auto ready" }
         if model.isBalancing { return "Balancing roll…" }
         return nil
     }

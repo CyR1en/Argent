@@ -179,28 +179,30 @@ func writeSequenceHeader(_ url: URL, captured: String, iso: Int = 400, flash: Bo
         frames.map { aims[$0.url].map(bits) ?? [] }
     }
 
-    @Test func sceneColorOptInSurvivesReopeningAnUndevelopedRoll() async throws {
+    @Test func legacySceneMatchingRollLookDecodesToAutoAndSettlesWithHybrid() async throws {
         try await Self.withRoll { fixture in
             let model = fixture.model(), gate = MeasurementGate()
             try await Self.open(fixture, in: model, through: gate)
             defer { Self.close(model, gate) }
             gate.openAll(try #require(model.roll?.frames))
             let original = try #require(await model.settledDecision())
-            #expect(original.record.method == .detail)
-
-            model.controls.labBalance = .autoSceneColor
-            let matched = try #require(await model.settledDecision())
-            #expect(matched.record.method == .sceneColor)
-            #expect(matched.revision != original.revision)
+            #expect(original.record.method == .hybrid)
             try await model.flushManualSaves()
             await model.decisionSave?.value
-            #expect(try #require(model.roll?.frames).allSatisfy { !FileManager.default.fileExists(atPath: RecipeStore.besideRaw($0.url).path) })
+
+            let rollLookFile = SavedRollLook.file(for: fixture.folder, library: fixture.library)
+            let saved = SavedRollLook(look: RollLook(stockID: model.currentStock?.id, stockDisplayName: model.currentStock?.displayName,
+                                                     controls: RollControls(labBalance: .auto)), editRevision: 1)
+            let legacyJSON = try String(decoding: JSONEncoder().encode(saved), as: UTF8.self)
+                .replacingOccurrences(of: "\"labBalance\":\"auto\"", with: "\"labBalance\":\"autoMaterialPrint\"")
+            try FileManager.default.createDirectory(at: rollLookFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(legacyJSON.utf8).write(to: rollLookFile, options: .atomic)
 
             let reopened = fixture.model(), secondGate = MeasurementGate()
             try await Self.open(fixture, in: reopened, through: secondGate)
             defer { Self.close(reopened, secondGate) }
-            #expect(reopened.controls.labBalance == .autoSceneColor)
-            #expect(reopened.autoDecision?.revision == matched.revision)
+            #expect(reopened.controls.labBalance == .auto)
+            #expect(reopened.autoDecision?.revision == original.revision)
         }
     }
 

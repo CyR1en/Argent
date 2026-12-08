@@ -2,7 +2,7 @@ import ArgentCore
 import Foundation
 
 extension PrintAim: Codable {
-    private enum CodingKeys: String, CodingKey { case level, cast, burn, dodge, indoorBalance, sceneColor, commonPrint }
+    private enum CodingKeys: String, CodingKey { case level, cast, burn, dodge, indoorBalance }
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -22,14 +22,6 @@ extension PrintAim: Codable {
             throw DecodingError.dataCorruptedError(forKey: .indoorBalance, in: values, debugDescription: "Invalid indoor balance weight.")
         }
         self.init(level: level, cast: SIMD3(cast[0], cast[1], cast[2]), burn: burn, dodge: dodge, indoorBalance: indoorBalance)
-        sceneColor = try values.decodeIfPresent(SceneColorFiltration.self, forKey: .sceneColor)
-        if let sceneColor, !sceneColor.isValid {
-            throw DecodingError.dataCorruptedError(forKey: .sceneColor, in: values, debugDescription: "Invalid scene-color filtration.")
-        }
-        commonPrint = try values.decodeIfPresent(CommonPrint.self, forKey: .commonPrint)
-        if let commonPrint, !commonPrint.isValid {
-            throw DecodingError.dataCorruptedError(forKey: .commonPrint, in: values, debugDescription: "Invalid common print.")
-        }
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -39,8 +31,6 @@ extension PrintAim: Codable {
         if burn != 0 { try values.encode(burn, forKey: .burn) }
         if dodge != 0 { try values.encode(dodge, forKey: .dodge) }
         if indoorBalance != 0 { try values.encode(indoorBalance, forKey: .indoorBalance) }
-        try values.encodeIfPresent(sceneColor, forKey: .sceneColor)
-        try values.encodeIfPresent(commonPrint, forKey: .commonPrint)
     }
 }
 
@@ -185,6 +175,7 @@ public enum DevelopmentResolver {
     public enum Failure: Error, LocalizedError, Equatable {
         case unsupportedResolver(String)
         case stockChanged(String)
+        case retiredBaseline
         case invalidBaseline
 
         public var errorDescription: String? {
@@ -193,6 +184,8 @@ public enum DevelopmentResolver {
                 return "This edit needs automatic resolver \(version). Update Automatic Baseline to use the current resolver."
             case .stockChanged(let stock):
                 return "The \(stock) stock has changed since editing began. Update Automatic Baseline before changing this edit."
+            case .retiredBaseline:
+                return "This edit was pinned to a retired lab-balance correction. Update Automatic Baseline to use current Auto."
             case .invalidBaseline:
                 return "This edit's automatic baseline is invalid. Update Automatic Baseline to continue."
             }
@@ -213,23 +206,26 @@ public enum DevelopmentResolver {
                   baseline.baseRender.labBalance.allSatisfy(\.isFinite), baseline.baseRender.printExposure.isFinite else {
                 throw Failure.invalidBaseline
             }
+            if baseline.baseRender.hasRetiredPrintCorrections {
+                throw Failure.retiredBaseline
+            }
             if baseline.stockID == stock.id && baseline.stockDigest != stockDigest {
                 throw Failure.stockChanged(stock.displayName)
             }
-            if baseline.stockID == stock.id && baseline.stockDigest == stockDigest && baseline.controls.base == controls.base {
+            if baseline.stockID == stock.id && baseline.stockDigest == stockDigest && baseline.controls == controls {
                 settings = baseline.baseRender.settings
             } else {
                 // Keep this registry explicit: future mappings must retain a case for the recorded
                 // version instead of silently remapping an existing edit.
                 switch baseline.resolverVersion {
-                case currentVersion: settings = controls.settings(for: stock, digest: stockDigest, aim: baseline.aim)
+                case currentVersion: settings = controls.settings(for: stock, aim: baseline.aim)
                 case "2026-12-05-1":
-                    settings = controls.legacy2026_12_05_1Settings(for: stock, aim: baseline.aim, stockDigest: stockDigest)
+                    settings = controls.legacy2026_12_05_1Settings(for: stock, aim: baseline.aim)
                 case "2026-11-28-1":
-                    settings = controls.legacySettings(for: stock, aim: baseline.aim, stockDigest: stockDigest,
+                    settings = controls.legacySettings(for: stock, aim: baseline.aim,
                                                        neutralCorrection: NeutralAuto.legacy2026_11_28WhiteBalanceCorrection)
                 case "2026-10-09-1":
-                    settings = controls.legacySettings(for: stock, aim: baseline.aim, stockDigest: stockDigest,
+                    settings = controls.legacySettings(for: stock, aim: baseline.aim,
                                                        neutralCorrection: NeutralAuto.legacyWhiteBalanceCorrection)
                 default: throw Failure.unsupportedResolver(baseline.resolverVersion)
                 }
@@ -251,16 +247,12 @@ public enum DevelopmentResolver {
             }
             if baseline.origin == .original { settings.autoPresence = .identity }
             if stock.monochrome == nil, !edit.adjustments.balance.isNeutral {
-                let delta = edit.adjustments.balance.paperStops
-                settings.labBalance += delta
-                if let detail = settings.commonPrintDetail {
-                    settings.commonPrintDetail = CommonPrintDetail(labBalance: detail.labBalance + delta, tone: detail.tone)
-                }
+                settings.labBalance += edit.adjustments.balance.paperStops
             }
             settings.manual = try ManualRenderSettings(adjustments: edit.adjustments,
                                                        referenceStops: baseline.aim.level, version: edit.curveVersion)
         } else {
-            settings = controls.settings(for: stock, digest: stockDigest, aim: aim)
+            settings = controls.settings(for: stock, aim: aim)
             settings.manual = .identity
             settings.autoPresence = origin == .auto ? NeutralAuto.autoPresence(for: stock, referenceStops: aim.level) : .identity
         }

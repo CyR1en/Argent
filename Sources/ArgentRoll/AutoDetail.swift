@@ -30,7 +30,7 @@ enum AutoDetail {
     }
 
     static func protect(_ prior: PrintAim, descriptor: SequenceDescriptor, analysis: ExposureAnalysis,
-                        stock: Stock, controls: RollControls, iso: Int?) -> PrintAim {
+                        stock: Stock, controls: RollControls, iso: Int?, allowLevelMove: Bool = true) -> PrintAim {
         let w = descriptor.width, h = descriptor.height
         guard (1...SequenceDescriptor.longSide).contains(w), (1...SequenceDescriptor.longSide).contains(h),
               descriptor.rgb.count == 3 * w * h, descriptor.detail.count == w * h,
@@ -128,7 +128,7 @@ enum AutoDetail {
                 }
             }
         }
-        if aim == prior, bright.isAtRisk != dark.isAtRisk {
+        if allowLevelMove, aim == prior, bright.isAtRisk != dark.isAtRisk {
             var candidate = prior
             candidate.level = min(max(prior.level + (bright.isAtRisk ? 0.125 : -0.125), -AutoPrint.bound), AutoPrint.bound)
             if candidate != prior, improves(candidate, bright: bright, dark: dark, maxMidShift: 2.5) != nil { return candidate }
