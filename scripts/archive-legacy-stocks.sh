@@ -1,15 +1,18 @@
 #!/bin/zsh
-# Provisions archived Schema 2 stock revisions outside the disposable build/stocks tree
-# so clean checkouts, rebakes, and release builds always bundle legacy revisions needed
-# by pinned pre-Schema-3 recipes (StockArchive).
+# Provisions archived stock revisions outside the disposable build/stocks tree so clean checkouts, rebakes and
+# release builds always bundle every released revision a pinned recipe may name (StockArchive): the Schema 2 stocks
+# pre-Schema-3 recipes name, and each Schema 3 emulationRevision a later bake replaced. A revision is the bake tree of
+# the commit that released it, baked again at 65^3 and filed as Archive/<id>/<Stock.digest>/; the app loads one only
+# when its digest matches. Each provisioned commit is a line of the stamp file.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-LEGACY_COMMIT="39cb1fc71cb22f55bdb1da3ecfa543ec7e0e8ba4"
 ARCHIVE_ROOT="${ARGENT_STOCK_ARCHIVE_DIR:-build/stock-archives}/Archive"
 STAMP_FILE="$ARCHIVE_ROOT/.stamp"
 PYTHON="${ARGENT_PYTHON:-.venv/bin/python}"
 
+# Schema 2, the last bake before Schema 3.
+LEGACY_COMMIT="39cb1fc71cb22f55bdb1da3ecfa543ec7e0e8ba4"
 typeset -A LEGACY_DIGESTS=(
   argent-neutral            7a848b927208c2749667c5056ae7619b67423a664fb8cdb59b2cf940096fe007
   cinestill-800t            7050c5438a026ffb7738e0a1fa24986098424a8efb25e6ecb8508074b1c29709
@@ -28,47 +31,79 @@ typeset -A LEGACY_DIGESTS=(
   kodak-vision3-500t-cinema 3d726a30984ef342842b507a49c84c0d1e2637a371661b032587c64c33cdad2a
 )
 
-all_present() {
-  [[ -f $STAMP_FILE && $(<"$STAMP_FILE") == "$LEGACY_COMMIT" ]] || return 1
-  for id digest in "${(@kv)LEGACY_DIGESTS}"; do
+# 2026-12-06-schema3 as main released it (its bake tree is the same from 00f9646c to 08870c3e), replaced by
+# 2026-12-08-schema3, where every capture light exposes through the stock's own matrix. Only the manifests differ: the
+# LUTs are byte-identical.
+SCHEMA3_20261206_COMMIT="08870c3e90853f919f626d00658f1d2f8555b42f"
+typeset -A SCHEMA3_20261206_DIGESTS=(
+  argent-neutral            dae5bfa1eb3742b802ac76755ec3547e5566c768abbcb70eae100915b40e049f
+  cinestill-800t            fc268a7af1fcf32814fc34e5529e3ee322a79c65dad0eabcf67aba34e86fd6a7
+  fujifilm-c200             b9503fcd4a860ef905bf826af4a87289b552ab9f469dd390bba3f993e371fb65
+  fujifilm-pro-400h         71b4d3c62d187b202f3fbce57981c43f69152da05759e98f9a720ef60f05ab3b
+  fujifilm-superia-400      24a7445974d7ef372597e9cec4f2b4209f04896f464fed02cab864568bf7c610
+  kodak-colorplus-200       c2422e7b28b69e14df9801ae3fe33d5258cfa546a643e6028329721b75db62e6
+  kodak-ektar-100           f20079f4d208f1176cbf188940ef97792adaba0c96a57273c76f6c0910545ea9
+  kodak-gold-200            47a08a21941986ec027e699e927afe36c55ace400487d5c7e8e71c0cf8f86e5d
+  kodak-portra-160          f9a536e5f8a7b41464647d2749dbea654a477c5b79963247c844793bb8931211
+  kodak-portra-160-natural  44dcf84f1688da0eae08ea543df15f93047d29223f8d3f5fb6852b8b448daefb
+  kodak-portra-400          29b342e9399b86b3852b58ac317e1fdf535984e8445d86d0137b8bd38f5f7fe2
+  kodak-portra-800          96bab6d5d3297660de3b7b1c49ac13a158b87d27a3f378956fbf5d86ee26edf8
+  kodak-ultramax-400        3069f323fdf025008bd3f9c4445f4c43b41e9eaf4f085fa1ed6b84d316796517
+  kodak-vision3-500t        4e509213342665dcec932c6f08a28b15f534cf49e5cced4f5769d28be1634633
+  kodak-vision3-500t-cinema f2a9e95d6e196f39eeeef80cb798e92249478c27f5db89382ca79f6256565ec2
+)
+
+# Every archived revision: its commit, then the name of its digest table.
+REVISIONS=("$LEGACY_COMMIT" LEGACY_DIGESTS "$SCHEMA3_20261206_COMMIT" SCHEMA3_20261206_DIGESTS)
+
+stamped() {
+  [[ -f $STAMP_FILE ]] && grep -qxF "$1" "$STAMP_FILE"
+}
+
+present() {
+  local commit=$1 table=$2 id digest
+  stamped "$commit" || return 1
+  for id digest in "${(@Pkv)table}"; do
     [[ -f "$ARCHIVE_ROOT/$id/$digest/stock.json" ]] || return 1
   done
   return 0
 }
 
-if all_present; then
-  exit 0
-fi
+SCRATCH=()
+trap 'rm -rf "${SCRATCH[@]}"' EXIT
 
-if ! git cat-file -e "$LEGACY_COMMIT^{commit}" 2>/dev/null; then
-  echo "warning: legacy stock commit $LEGACY_COMMIT unavailable in this checkout; skipping legacy archive provisioning" >&2
-  exit 0
-fi
+provision() {
+  local commit=$1 table=$2 id digest src dest staging tmp
+  if ! git cat-file -e "$commit^{commit}" 2>/dev/null; then
+    echo "warning: stock commit $commit unavailable in this checkout; skipping its archive" >&2
+    return 0
+  fi
+  if [[ ! -x $PYTHON ]]; then
+    echo "error: $PYTHON is missing; cannot provision stock archives" >&2
+    exit 1
+  fi
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/argent-stock-archive.XXXXXX")
+  SCRATCH+=("$tmp")
+  git archive "$commit" bake | tar -x -C "$tmp"
+  (cd "$tmp/bake" && "${PYTHON:a}" -m argent_bake bake --all --size 65 --out "$tmp/out")
 
-if [[ ! -x $PYTHON ]]; then
-  echo "error: $PYTHON is missing; cannot provision legacy stock archives" >&2
-  exit 1
-fi
+  mkdir -p "$ARCHIVE_ROOT"
+  for id digest in "${(@Pkv)table}"; do
+    src="$tmp/out/$id"
+    [[ -f "$src/stock.json" ]] || { echo "error: the bake of $commit is missing $id" >&2; exit 1; }
+    dest="$ARCHIVE_ROOT/$id/$digest"
+    staging="$ARCHIVE_ROOT/.staging-$id-$$"
+    rm -rf "$staging"
+    mkdir -p "$staging"
+    cp "$src/stock.json" "$src"/*.lut3d "$staging/"
+    mkdir -p "$ARCHIVE_ROOT/$id"
+    rm -rf "$dest"
+    mv "$staging" "$dest"
+  done
+  rm -rf "$tmp"
+  stamped "$commit" || print -r -- "$commit" >> "$STAMP_FILE"
+}
 
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/argent-legacy-archive.XXXXXX")
-trap 'rm -rf "$tmp"' EXIT
-
-git archive "$LEGACY_COMMIT" bake | tar -x -C "$tmp"
-PYTHON_ABS="${PYTHON:a}"
-(cd "$tmp/bake" && "$PYTHON_ABS" -m argent_bake bake --all --size 65 --out "$tmp/out")
-
-mkdir -p "$ARCHIVE_ROOT"
-for id digest in "${(@kv)LEGACY_DIGESTS}"; do
-  src="$tmp/out/$id"
-  [[ -f "$src/stock.json" ]] || { echo "error: legacy bake missing $id" >&2; exit 1; }
-  dest="$ARCHIVE_ROOT/$id/$digest"
-  staging="$ARCHIVE_ROOT/.staging-$id-$$"
-  rm -rf "$staging"
-  mkdir -p "$staging"
-  cp "$src/stock.json" "$src"/*.lut3d "$staging/"
-  mkdir -p "$ARCHIVE_ROOT/$id"
-  rm -rf "$dest"
-  mv "$staging" "$dest"
+for commit table in "${REVISIONS[@]}"; do
+  present "$commit" "$table" || provision "$commit" "$table"
 done
-
-echo "$LEGACY_COMMIT" > "$STAMP_FILE"
