@@ -402,13 +402,14 @@ extension RollControls {
 
     /// The controls with each film look choice `stock` does not offer put back to the stock's own: an unknown process,
     /// print medium or capture light to `nil`, a film format it does not scale to 35 mm, and optics off where it has none.
+    /// The native capture light goes to `nil` too where choosing it renders as choosing none (`Stock.captureIlluminant`).
     /// Every other control is kept, so switching stock keeps the roll's Rated at and Lab balance and drops only what the
     /// new stock cannot render.
     public func filmLook(for stock: Stock) -> RollControls {
         var look = self
         if let id = processID, stock.processVariant(id) == nil { look.processID = nil }
         if let id = printMediumID, stock.printVariant(id) == nil { look.printMediumID = nil }
-        if let id = captureIlluminantID, stock.captureResponse?.illuminants[id] == nil { look.captureIlluminantID = nil }
+        look.captureIlluminantID = stock.captureIlluminant(captureIlluminantID)
         if !Self.filmFormats(for: stock).contains(filmFormat) { look.filmFormat = .mm35 }
         if spatialOptics, !Self.offersOptics(stock) { look.spatialOptics = false }
         return look
@@ -446,7 +447,7 @@ struct LayerExposure {
     init?(stock: Stock, captureIlluminantID: String?) {
         guard stock.negativeCoordinateSpace == .layerLog else { return nil }
         let native = stock.exposureTransform
-        let light = captureIlluminantID.flatMap { stock.captureResponse?.illuminants[$0] }
+        let light = stock.captureTransform(captureIlluminantID)
         matrix = light?.matrix ?? native?.matrix ?? matrix_identity_float3x3
         cameraGray = light?.cameraGray ?? native?.nativeReferenceGray ?? SIMD3(repeating: 1)
         targetGain = light?.targetGain ?? SIMD3(repeating: 1)

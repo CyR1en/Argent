@@ -34,6 +34,19 @@ Swift side reads a bake: `ARGENT_BAKED_STOCK=<folder> swift test --filter BakedS
 Loading a datasheet profile runs its deterministic unmixing fit, and the Portras' tone stage adds
 work before LUT evaluation, so bake time depends on the stock, LUT size and machine.
 
+## Revisions
+
+Every manifest carries `emulationRevision` (`REVISION` in `bake.py`), and every stock's digest covers it. A change
+to what a shipped stock renders takes a new revision, and the revision it replaces goes into
+`scripts/archive-legacy-stocks.sh`: the commit that released it and each stock's `Stock.digest` there. The script
+bakes that commit's tree again into `build/stock-archives/Archive/<id>/<digest>/`, checked to hold every file it
+needs, so an edit pinned to the old digest renders as it did (`StockArchive`). `scripts/build-app.sh` bundles each
+revision as its manifest and only the LUTs no bundled stock holds byte for byte: the app reads every other LUT from a
+bundled stock by the SHA-256 the revision's manifest declares, and verifies it. A revision that changes only manifests
+adds its manifests to the app, and one whose LUT a later bake changes keeps its own copy; `scripts/stock-archive.py`
+fails the build if any revision would not load. `2026-12-08-schema3` replaced `2026-12-06-schema3` when every capture
+light moved to the stock's own exposure matrix.
+
 ## Layout
 
 | Path | Contents |
@@ -44,10 +57,10 @@ work before LUT evaluation, so bake time depends on the stock, LUT size and mach
 | `checker.py`, `print_checks.py` | the gates and the print-stage acceptance checks |
 | `spectral.py`, `encoding.py`, `cube.py`, `grain.py`, `halation.py` | CIE colour, log encoding, LUT files, grain table, halation inputs |
 | `synthetic.py` | the synthetic stock |
-| `argent_bake/data/` | CIE and ISO 5-3 tables ([data/README.md](argent_bake/data/README.md)) |
+| `argent_bake/data/` | CIE, ISO 5-3 and Kodak 85B tables, and the capture-light gate's reflectances ([data/README.md](argent_bake/data/README.md)) |
 | `stocks/`, `papers/` | thirteen negative stock profiles, seven paper profiles and one projection print film |
-| `tools/` | one-off fits and digitizations whose outputs are in the profiles (couplers, exposure matrices, papers, halation geometry, toe, skin locus, scan grain) |
-| `tests/` | pytest by area (negative, printing, paper, print tone and checks, grain, halation, spectral, cube, profile, bake), plus stock provenance and a Portra 400 regression pin |
+| `tools/` | one-off fits and digitizations whose outputs are in the profiles (couplers, exposure matrices, capture lights, papers, halation geometry, toe, skin locus, scan grain), and checks of a bake (`verify_schema3.py`, `verify_capture_light.py`) |
+| `tests/` | pytest by area (negative, printing, paper, print tone and checks, grain, halation, spectral, cube, profile, bake, capture lights), plus stock provenance and a Portra 400 regression pin |
 
 ## What it writes
 
@@ -83,6 +96,10 @@ Process and paper alternatives add named binary LUTs. Each binary begins with ei
 The negative (`negative.py`, `profile.py`, `unmixing.py`, `densitometry.py`):
 
 1. Physical layer exposure comes from a regularized fit to 307 Morimoto natural reflectances and 100 NIST skin reflectances. The physical matrix maps the stock's native camera gray to unit layer exposure. For 3200 K film this gray is the gamut-compressed, equal-CIE-Y Planckian gray in the D55-pinned Rec. 2020 camera space.
+   Each capture light the app offers (`captureResponse`) keeps that matrix and changes only the gray a card under
+   the light decodes to and each layer's gain against the native light (`tools/fit_capture_response.py`; `--check`
+   compares the profiles). `tools/verify_capture_light.py` and `tests/test_capture_light.py` measure every light
+   against spectral truth on skin and natural objects.
 2. A homogeneous soft floor with epsilon 0.02 preserves the native reference ray. The lower limit applies when converting to the log address.
 3. Mid-gray sits at 11.49 / box speed lux-seconds: an ISO 2720 meter reading (K 12.5, q 0.65)
    plus Kodak R-27's half stop. The original six gray-card windows intersect at H × S between

@@ -83,9 +83,9 @@
       "daylight": {
         "displayName": "D55",
         "matrix": [
-          [1.0, 0.0, 0.0],
-          [0.0, 0.8222092950781572, 0.17779070492184285],
-          [0.0, 0.0, 1.0]
+          [1.261529, -0.263951, 0.002422],
+          [-0.033875, 0.846455, 0.18742],
+          [0.009164, -0.001891, 0.992727]
         ],
         "targetGain": [1.0, 1.0, 1.0],
         "cameraGray": [1.0, 0.9999999999999996, 0.9999999999999999]
@@ -93,9 +93,9 @@
       "tungsten-3200k": {
         "displayName": "Tungsten 3200 K",
         "matrix": [
-          [1.0, 0.0, 0.0],
-          [0.0, 0.9007574239651972, 0.09924257603480281],
-          [0.0, 0.0, 1.0]
+          [1.261529, -0.263951, 0.002422],
+          [-0.033875, 0.846455, 0.18742],
+          [0.009164, -0.001891, 0.992727]
         ],
         "targetGain": [1.3549449288543671, 0.8212385639860286, 0.4509139581249033],
         "cameraGray": [1.2903513207223742, 0.9227914098321419, 0.46999293638177586]
@@ -103,9 +103,9 @@
       "led-warm": {
         "displayName": "CIE LED-B1",
         "matrix": [
-          [1.0, 0.0, 0.0],
-          [0.0, 0.9390167842955952, 0.060983215704404896],
-          [0.0, 0.0, 1.0]
+          [1.261529, -0.263951, 0.002422],
+          [-0.033875, 0.846455, 0.18742],
+          [0.009164, -0.001891, 0.992727]
         ],
         "targetGain": [1.443610722464564, 0.7332262754815696, 0.27469054681370236],
         "cameraGray": [1.4126275623137372, 0.882785858957534, 0.34695525023583035]
@@ -113,9 +113,9 @@
       "fluorescent": {
         "displayName": "CIE FL2",
         "matrix": [
-          [1.0, 0.0, 0.0],
-          [5.575827860769877e-20, 0.8595441529119231, 0.1404558470880769],
-          [0.0, 0.0, 1.0]
+          [1.261529, -0.263951, 0.002422],
+          [-0.033875, 0.846455, 0.18742],
+          [0.009164, -0.001891, 0.992727]
         ],
         "targetGain": [0.9004035208413086, 0.9388660535625915, 0.7067647859971787],
         "cameraGray": [1.1188004384681005, 0.9728285470369117, 0.7240459737285805]
@@ -123,15 +123,15 @@
       "fluorescent-fl11": {
         "displayName": "CIE FL11",
         "matrix": [
-          [1.0, 0.0, 0.0],
-          [0.0, 0.8850894113531375, 0.11491058864686253],
-          [0.0, 0.0, 1.0]
+          [1.261529, -0.263951, 0.002422],
+          [-0.033875, 0.846455, 0.18742],
+          [0.009164, -0.001891, 0.992727]
         ],
         "targetGain": [1.1994661303083263, 0.9950314930718474, 0.6116140584836665],
         "cameraGray": [1.1559082584716467, 0.9604090776068203, 0.690434886509808]
       }
     },
-    "basis": "Record exposure = targetGain * (matrix @ (linearRGB / cameraGray)). Fixed D55 colorimetric decode, CIE equal-Y SPDs; 85B retains fixed-incident exposure loss. Morimoto + NIST simplex log fit with .003 ridge. Kodak Wratten2 85-series density chart, nearest measured density held outside 400–700 nm."
+    "basis": "Record exposure = targetGain * (matrix @ (linearRGB / cameraGray)). Fixed D55 colorimetric decode, CIE equal-Y SPDs; 85B retains fixed-incident exposure loss. matrix is the stock's native unit-row exposure matrix (exposureMatrix * nativeReferenceGray) under every light. Kodak Wratten2 85-series density chart, nearest measured density held outside 400–700 nm."
   },
   "optics": {
     "turbidity": {

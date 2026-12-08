@@ -250,6 +250,24 @@ struct AgentSetRollLookTests {
         #expect(fixture.state.changes.isEmpty && !fixture.undo.canUndo)
     }
 
+    /// The native capture light renders as no light on a stock whose native entry is its exposure transform, so the look
+    /// keeps it as none, as the picker does: the same look, digest and recipe as the stock's own.
+    @Test func theNativeCaptureLightIsKeptAsNoLight() async throws {
+        let fixture = try await RollLookFixture.open()
+        defer { fixture.remove() }
+        let id = try fixture.installLayerLogStock()
+        let switched = try await fixture.call(["stock": try fixture.stock(id), "capture_illuminant_id": .string("daylight")])
+        #expect(switched.code == nil)
+        #expect(fixture.model.currentStock?.id == id && fixture.model.controls.captureIlluminantID == nil)
+        let tungsten = try await fixture.call(["capture_illuminant_id": .string("tungsten-3200k")])
+        #expect(tungsten.code == nil && fixture.model.controls.captureIlluminantID == "tungsten-3200k")
+        let native = try await fixture.call(["capture_illuminant_id": .string("daylight")])
+        #expect(native.code == nil && fixture.model.controls.captureIlluminantID == nil)
+        #expect(try native.lookFields()["capture_illuminant_id"] == .null)
+        let unknown = try await fixture.call(["capture_illuminant_id": .string("sodium")])
+        #expect(unknown.code == .invalidArguments && unknown.fields["field"] == .string("capture_illuminant_id"))
+    }
+
     @Test func aPristineRollKeepsItsLookAfterReopen() async throws {
         let fixture = try await RollLookFixture.open()
         defer { fixture.remove() }
@@ -631,6 +649,42 @@ private struct RollLookFixture {
         stock["displayName"] = "Fixture Alternate"
         try JSONSerialization.data(withJSONObject: stock).write(to: manifest)
         model.reloadUserStocks()
+        return id
+    }
+
+    /// A schema 3 layer-log stock whose native light's entry is its exposure transform, as every stock is baked since
+    /// 2026-12-08, with a tungsten light besides.
+    func installLayerLogStock() throws -> String {
+        let id = "fixture-layer-log"
+        let folder = files.stocks.appendingPathComponent(id)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let ramp = LUT3D.identity(size: 3)
+        let negative = try LUT3D.parseCube("DOMAIN_MIN -12 -12 -12\nDOMAIN_MAX 11 11 11\n" + ramp.cubeText(title: "negative"))
+            .binaryData()
+        let print = ramp.binaryData()
+        try negative.write(to: folder.appendingPathComponent("negative.lut3d"))
+        try print.write(to: folder.appendingPathComponent("print.lut3d"))
+        let rows: [[Double]] = [[1.55, -0.68, 0.13], [-0.03, 0.88, 0.15], [0.01, 0, 0.99]]
+        let manifest: [String: Any] = [
+            "schema": 3, "id": id, "displayName": "Fixture Layer Log", "modelledFilm": "Synthetic 400", "status": "datasheet",
+            "boxSpeed": 400, "densityRange": 2.5, "emulationRevision": "fixture",
+            "negative": ["file": "negative.cube", "binary": "negative.lut3d", "size": 3, "coordinateSpace": "layerLog",
+                         "exposureEncoding": ["stopsBelowMidGray": 12, "stopsAboveMidGray": 11, "midGray": 0.18],
+                         "exposureTransform": ["matrix": rows, "softFloorEpsilon": 0.02, "nativeReferenceGray": [1, 1, 1]]],
+            "print": ["file": "print.cube", "binary": "print.lut3d", "size": 3, "exposurePerUnit": [0.8, 0.82, 0.79],
+                      "medium": "reflection"],
+            "captureResponse": ["nativeIlluminant": "daylight", "illuminants": [
+                "daylight": ["displayName": "D55", "matrix": rows, "targetGain": [1, 1, 1], "cameraGray": [1, 1, 1]],
+                "tungsten-3200k": ["displayName": "Tungsten 3200 K", "matrix": rows, "targetGain": [0.7, 0.45, 0.2],
+                                   "cameraGray": [1.29, 0.92, 0.47]],
+            ]],
+            "assets": ["negative.lut3d": Stock.sha256Hex(negative), "print.lut3d": Stock.sha256Hex(print)],
+        ]
+        try JSONSerialization.data(withJSONObject: manifest, options: [.sortedKeys])
+            .write(to: folder.appendingPathComponent(Stock.manifestName))
+        model.reloadUserStocks()
+        let stock = try #require(model.installedStocks.first { $0.id == id })
+        try #require(stock.captureIlluminant("daylight") == nil)
         return id
     }
 

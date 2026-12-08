@@ -1024,8 +1024,10 @@ extension Stock {
                                       filmFormat: settings.filmFormat, captureIlluminantID: settings.captureIlluminantID)
     }
 
-    /// The canonical look of the stock as it is, at `filmFormat` and `captureIlluminantID`; see `resolvedLookDigest`.
+    /// The canonical look of the stock as it is, at `filmFormat` and `captureIlluminantID`; see `resolvedLookDigest`. A
+    /// native light that renders as no light (`Stock.captureIlluminant`) is no light here too.
     func lookDigest(filmFormat: FilmFormat, captureIlluminantID: String?) -> String {
+        let captureIlluminantID = captureIlluminant(captureIlluminantID)
         var look = LookHasher()
         look.field("argent-resolved-look-v1")
         look.field("schema", ints: [manifestSchema])

@@ -1,91 +1,127 @@
-"""Fit physical illuminant maps from equal-Y SPDs and permitted reflectances (offline SciPy)."""
+"""Write each schema 3 profile's capture lights: how a scene lit by each light the picker offers exposes the film.
+
+A light changes two things its spectrum fixes exactly. `cameraGray` is the colour a gray card under the
+light decodes to in the fixed D55-pinned decode (`skin_locus.decode_rgb`, gamut-compressed as the app
+does). `targetGain` is each layer's exposure to a white under the light over its exposure to a white under
+the stock's native light (D55 for daylight stocks, a 3200 K blackbody for tungsten stocks). Every light is
+scaled to D55's luminance (equal Y). The app renders record exposure =
+targetGain * (matrix @ (linearRGB / cameraGray)) (`LayerExposureParameters` in LUT3D.swift).
+
+`matrix` is the stock's own exposure matrix in unit-row form, `exposureMatrix` times `nativeReferenceGray`
+(the manifest's `negative.exposureTransform.matrix`), under every light. Until 2026-12-08 each light had a
+matrix fitted under it on a simplex (entries non-negative, rows summing to one) to the Morimoto and NIST
+reflectances. The simplex dropped the negative terms each stock's own matrix needs, and those matrices
+turned skin's hue (colour audit A1, 2026-12-08; `tools/verify_capture_light.py` measures both). With the
+native matrix the native light's entry is the native transform itself, so choosing it renders exactly as
+choosing no light.
+
+Spectra, all in `argent_bake/data` (see its README): CIE LED-B1, FL2 and FL11 (CIE 015:2018, CC BY-SA 4.0)
+and the density of Kodak's WRATTEN 2 No. 85B, digitized from Kodak's chart (`--wratten-pdf` digitizes the
+chart again and checks the table). The 85B sits in front of the film only: the camera still sees
+daylight, and the film keeps the filter's absolute exposure loss.
+
+    cd bake && PYTHONPATH=. ../.venv/bin/python tools/fit_capture_response.py [--check] [--wratten-pdf PDF]
+
+--check writes nothing and fails if a profile's captureResponse is not the one computed here.
+"""
 import argparse
-import ast
+import sys
 from pathlib import Path
 
 import numpy as np
-import pymupdf
-from scipy.optimize import minimize
 
-from fit_exposure_matrix import (D55, STOCKS, compress, decode_rgb, native_gray, native_light,
-                                 permitted_sets, set_weights)
-from argent_bake.profile import load_profile
-from argent_bake import spectral
-from profile_fields import write_field
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fit_exposure_matrix import D55, STOCKS, compress, decode_rgb, native_gray, native_light  # noqa: E402
+from argent_bake import spectral  # noqa: E402
+from argent_bake.negative import exposure_matrix  # noqa: E402
+from argent_bake.profile import load_profile  # noqa: E402
+from profile_fields import write_field  # noqa: E402
+
+CIE_LIGHTS = "cie_illuminants_led-b1_fl2_fl11_380-780_5nm.csv"
+WRATTEN_85B = "kodak_wratten2_85b_density_400-700_10nm.csv"
+BASIS = ("Record exposure = targetGain * (matrix @ (linearRGB / cameraGray)). Fixed D55 colorimetric decode, "
+         "CIE equal-Y SPDs; 85B retains fixed-incident exposure loss. matrix is the stock's native unit-row "
+         "exposure matrix (exposureMatrix * nativeReferenceGray) under every light. Kodak Wratten2 85-series "
+         "density chart, nearest measured density held outside 400–700 nm.")
 
 
-def wratten85b(pdf):
-    # Kodak WRATTEN2 Conversion 85 Series. Blue legend/trace = No 85B.
+def cie_light(name: str) -> np.ndarray:
+    """A CIE illuminant's relative spectral power on the bake grid: "LED-B1", "FL2" or "FL11"."""
+    table = spectral.load_data_table(CIE_LIGHTS)
+    return np.interp(spectral.WAVELENGTHS, table[:, 0], table[:, 1 + ("LED-B1", "FL2", "FL11").index(name)])
+
+
+def wratten85b() -> np.ndarray:
+    """Kodak WRATTEN 2 No. 85B transmittance on the bake grid; outside 400 to 700 nm its end densities are held."""
+    table = spectral.load_data_table(WRATTEN_85B)
+    return 10. ** -np.interp(spectral.WAVELENGTHS, table[:, 0], table[:, 1])
+
+
+def digitize_wratten85b(pdf) -> np.ndarray:
+    """No. 85B density at 400 to 700 nm by 10 nm, read from the blue trace of Kodak's 85 Series chart."""
+    import pymupdf  # only to check the committed table against Kodak's chart
+
     with pymupdf.open(pdf) as doc:
         page = doc[0]
         path = page.get_drawings()[7]
         if len(path["items"]) != 30 or "No 85B" not in page.get_text():
             raise ValueError("Expected Kodak Conversion 85 Series spectral transmittance chart")
         points = [item[1] for item in path["items"]] + [path["items"][-1][2]]
-    density = (475.57 - np.array([pt.y for pt in points])) / 114.39
-    return 10.**-np.interp(spectral.WAVELENGTHS, np.arange(400, 701, 10), density)
+    return (475.57 - np.array([pt.y for pt in points])) / 114.39
 
 
-def positive_fit(z, target, weights, prior):
-    """Regularized log-exposure loss on a simplex per record, including its faces."""
-    rows = []
-    for j in range(3):
-        def objective(row):
-            e = np.maximum(z @ row, 1e-10)
-            r = np.log10(e/target[:, j])
-            return weights @ r**2 + .003*np.sum((row-prior[j])**2)
-        solved = minimize(objective, np.eye(3)[j], method="SLSQP", bounds=[(0., 1.)]*3,
-                          constraints=[dict(type="eq", fun=lambda row: row.sum()-1)],
-                          options=dict(ftol=1e-13, maxiter=100))
-        if not solved.success:
-            raise ValueError(solved.message)
-        row = np.maximum(solved.x, 0.)
-        rows.append(row / row.sum())
-    return np.array(rows)
+def lights(profile) -> dict:
+    """{key: (display name, the light, the light the film sees)}, each light scaled to D55's luminance."""
+    y = spectral.cie_1931()[:, 1]
+    choices = {"daylight": ("D55", D55), "tungsten-3200k": ("Tungsten 3200 K", spectral.blackbody(3200.)),
+               "led-warm": ("CIE LED-B1", cie_light("LED-B1")), "fluorescent": ("CIE FL2", cie_light("FL2")),
+               "fluorescent-fl11": ("CIE FL11", cie_light("FL11"))}
+    if profile.capture_illuminant_kelvin:
+        choices["daylight-85b"] = ("D55 with Wratten 85B", D55)
+    out = {}
+    for key, (name, light) in choices.items():
+        light = light * ((D55 @ y) / (light @ y))
+        # The emulated filter sits before film only. Retain its absolute optical loss.
+        out[key] = (name, light, light * wratten85b() if key == "daylight-85b" else light)
+    return out
+
+
+def native_matrix(profile) -> list:
+    """The exposure matrix in the unit-row form the manifest's exposureTransform carries (bake.py)."""
+    return (exposure_matrix(profile) * profile.native_reference_gray).tolist()
+
+
+def capture_response(profile) -> dict:
+    denominator = native_light(profile) @ profile.sensitivity
+    matrix = native_matrix(profile)
+    illuminants = {key: dict(displayName=name, matrix=matrix,
+                             targetGain=((film_light @ profile.sensitivity) / denominator).tolist(),
+                             cameraGray=native_gray(light).tolist())
+                   for key, (name, light, film_light) in lights(profile).items()}
+    return dict(nativeIlluminant="tungsten-3200k" if profile.capture_illuminant_kelvin else "daylight",
+                illuminants=illuminants, basis=BASIS)
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    for arg in ["morimoto", "nist", "cie_tables", "wratten_pdf"]:
-        parser.add_argument(arg, type=Path)
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--check", action="store_true", help="fail if a profile differs; write nothing")
+    parser.add_argument("--wratten-pdf", type=Path, help="Kodak's 85 Series chart, to check the committed 85B table")
     args = parser.parse_args()
-    sets = permitted_sets(args.morimoto, args.nist)
-    targets = np.maximum(np.vstack(list(sets.values())), 0.)
-    weights = set_weights([len(r) for r in sets.values()])
-    cie = next(ast.literal_eval(node.value) for node in ast.parse(args.cie_tables.read_text()).body
-               if isinstance(node, ast.AnnAssign) and node.target.id == "DATA_ILLUMINANTS_CIE")
-    def spd(name):
-        return np.interp(spectral.WAVELENGTHS, list(cie[name]), list(cie[name].values()))
-    lights = {"daylight": ("D55", D55), "tungsten-3200k": ("Tungsten 3200 K", spectral.blackbody(3200.)),
-              "led-warm": ("CIE LED-B1", spd("LED-B1")), "fluorescent": ("CIE FL2", spd("FL2")),
-              "fluorescent-fl11": ("CIE FL11", spd("FL11"))}
-    filter85 = wratten85b(args.wratten_pdf)
-    y = spectral.cie_1931()[:,1]
+    if args.wratten_pdf:
+        committed = spectral.load_data_table(WRATTEN_85B)[:, 1]
+        if not np.array_equal(digitize_wratten85b(args.wratten_pdf), committed):
+            sys.exit(f"{WRATTEN_85B} is not the density digitized from {args.wratten_pdf}")
+    stale = []
     for path in sorted(STOCKS.glob("*.json")):
-        p = load_profile(path)
-        denominator = native_light(p) @ p.sensitivity
-        transforms = {}
-        choices = dict(lights)
-        if p.capture_illuminant_kelvin:
-            choices["daylight-85b"] = ("D55 with Wratten 85B", D55)
-        for key,(name,light) in choices.items():
-            light = light * ((D55 @ y)/(light @ y))
-            # The emulated filter sits before film only. Retain its absolute optical loss.
-            film_light = light * filter85 if key == "daylight-85b" else light
-            gray = native_gray(light)
-            gain = (film_light @ p.sensitivity) / denominator
-            z = compress(decode_rgb(targets * (light/D55))) / gray
-            exposures = ((targets*film_light) @ p.sensitivity)/(film_light @ p.sensitivity)
-            shape = positive_fit(z, exposures, weights, p.exposure_matrix*p.native_reference_gray)
-            assert np.all(shape >= 0) and np.max(abs(shape.sum(axis=1) - 1)) < 1e-10
-            transforms[key] = dict(displayName=name, matrix=shape.tolist(), targetGain=gain.tolist(),
-                                   cameraGray=gray.tolist())
-        write_field(path, "captureResponse", dict(nativeIlluminant="tungsten-3200k" if p.capture_illuminant_kelvin
-                                                  else "daylight", illuminants=transforms,
-                    basis="Record exposure = targetGain * (matrix @ (linearRGB / cameraGray)). Fixed D55 "
-                    "colorimetric decode, CIE equal-Y SPDs; 85B retains fixed-incident exposure loss. "
-                    "Morimoto + NIST simplex log fit with .003 ridge. Kodak Wratten2 85-series density chart, "
-                    "nearest measured density held outside 400–700 nm."))
+        profile = load_profile(path)
+        response = capture_response(profile)
+        if args.check:
+            if profile.capture_response != response:
+                stale.append(path.name)
+        else:
+            write_field(path, "captureResponse", response)
+    if stale:
+        sys.exit("captureResponse differs from tools/fit_capture_response.py in " + ", ".join(stale))
 
 
 if __name__ == "__main__":

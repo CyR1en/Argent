@@ -28,7 +28,10 @@ from .printing import PaperModel, Printer, bake_print, calibrate, exposure_per_u
 from .profile import MEASURED_STATUSES, StockProfile
 
 SCHEMA = 3
-REVISION = "2026-12-06-schema3"
+# Every manifest's emulationRevision, which each stock's digest covers. A change to what a shipped stock renders takes a
+# new one, and scripts/archive-legacy-stocks.sh archives the one it replaces so edits pinned to it render as they did.
+# 2026-12-08-schema3: every capture light exposes through the stock's own exposure matrix (colour audit A1).
+REVISION = "2026-12-08-schema3"
 NEGATIVE_FILE = "negative.cube"
 NEGATIVE_BINARY = "negative.lut3d"
 PRINT_FILE = "print.cube"

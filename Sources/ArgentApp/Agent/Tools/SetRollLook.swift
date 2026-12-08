@@ -235,7 +235,8 @@ private struct RollLookRequest {
         try validateFilmLook(for: target)
     }
 
-    private func controls(applyingTo current: RollControls) -> RollControls {
+    /// The controls the call leaves the roll with, its look rendering on `stock` (`nil` when the roll's stock is missing).
+    private func controls(applyingTo current: RollControls, on stock: Stock?) -> RollControls {
         var updated = current
         if let rating { updated.ratedAt = rating }
         if let balance { updated.labBalance = balance }
@@ -244,7 +245,13 @@ private struct RollLookRequest {
         if let process { updated.processID = process }
         if let printMedium { updated.printMediumID = printMedium }
         if let format { updated.filmFormat = format }
-        if let captureIlluminant { updated.captureIlluminantID = captureIlluminant }
+        if let captureIlluminant {
+            // A native light that renders as no light is kept as none, as the picker keeps it (`Stock.captureIlluminant`).
+            updated.captureIlluminantID = captureIlluminant.flatMap { id in
+                guard let stock else { return id }
+                return stock.captureIlluminant(id)
+            }
+        }
         if let optics { updated.spatialOptics = optics }
         return updated
     }
@@ -254,7 +261,13 @@ private struct RollLookRequest {
                actionName: String, record: (AgentUndoHistory.LookCapture) -> Void) throws -> RollLookResult {
         guard transaction.idleUndoManager != nil else { throw AgentCode.appBusy }
         let model = transaction.context.model
-        let planned = controls(applyingTo: current.controls)
+        let lookStock: Stock?
+        if let stock {
+            lookStock = model.installedStocks.first { $0.id == stock.id }
+        } else {
+            lookStock = model.missingRollStockID == nil ? model.currentStock : nil
+        }
+        let planned = controls(applyingTo: current.controls, on: lookStock)
         try checkStockChange(in: transaction.context, controls: planned)
         func setLook() throws -> RollLookResult {
             do {
