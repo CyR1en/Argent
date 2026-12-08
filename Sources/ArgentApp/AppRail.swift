@@ -361,8 +361,8 @@ struct RailTooltip: Equatable, Sendable {
     @MainActor
     private static func settingsStatus(_ model: RollModel, page: WorkspacePage) -> String? {
         guard page != .settings else { return nil }
-        if let fraction = model.modelPacksFraction {
-            return "Downloading · \(Int((fraction * 100).rounded()))%"
+        if let status = model.modelPacksRailStatus {
+            return status
         }
         if model.modelPacksWantAttention {
             return "Download failed"

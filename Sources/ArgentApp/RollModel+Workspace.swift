@@ -196,12 +196,17 @@ extension RollModel {
     }
 
     /// The roll's Develop page. Its grid is the roll's frames as the sheet has them, so an open frame is
-    /// closed under it, and comes back when the page is closed (`closeDevelopPage`).
+    /// closed under it, and comes back when returning to the roll (`selectRailRoll`, `closeDevelopPage`).
     func showDevelopPage() {
         guard requestedPage != .develop else { return }
-        // From Settings over the page, the way back is the one the page was first opened with.
-        if requestedPage == .roll { developPageReturnsToFrame = isFrameOpen }
-        if isFrameOpen { closeFrame() }
+        // Save the return flag whenever Develop closes an open frame (including when entered from Rolls or
+        // Settings), while preserving an existing flag when returning to Develop with the frame already closed.
+        if isFrameOpen {
+            developPageReturnsToFrame = true
+            closeFrame()
+        } else if requestedPage == .roll {
+            developPageReturnsToFrame = false
+        }
         setPage(.develop)
     }
 

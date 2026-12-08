@@ -304,6 +304,29 @@ import Testing
             model.selectRailRoll()
             #expect(model.workspacePage == .roll && model.isFrameOpen && model.shownFrame?.id == frames[1].id)
 
+            // Frame -> Settings -> Develop -> Roll saves the open frame before Develop closes it.
+            model.showWorkspacePage(.settings)
+            model.showDevelopPage()
+            #expect(model.workspacePage == .develop && !model.isFrameOpen)
+            model.selectRailRoll()
+            #expect(model.workspacePage == .roll && model.isFrameOpen && model.isAdjustmentsShown)
+            #expect(model.shownFrame?.id == frames[1].id)
+
+            // Frame -> Rolls -> Develop -> Roll also saves the open frame before Develop closes it.
+            model.showWorkspacePage(.rolls)
+            model.showDevelopPage()
+            #expect(model.workspacePage == .develop && !model.isFrameOpen)
+            model.selectRailRoll()
+            #expect(model.workspacePage == .roll && model.isFrameOpen && model.isAdjustmentsShown)
+            #expect(model.shownFrame?.id == frames[1].id)
+
+            // Frame -> Develop -> Settings -> Develop -> Roll preserves the saved return flag.
+            model.showDevelopPage()
+            model.showWorkspacePage(.settings)
+            model.showDevelopPage()
+            model.selectRailRoll()
+            #expect(model.workspacePage == .roll && model.isFrameOpen && model.shownFrame?.id == frames[1].id)
+
             // Rolls -> Roll preserves the open frame.
             model.showWorkspacePage(.rolls)
             model.selectRailRoll()
@@ -315,6 +338,12 @@ import Testing
             #expect(model.workspacePage == .roll && model.isFrameOpen && model.shownFrame?.id == frames[1].id)
 
             // Clicking active Roll while inside a frame pops back to the contact sheet.
+            model.selectRailRoll()
+            #expect(model.workspacePage == .roll && !model.isFrameOpen)
+
+            // Sheet -> Settings -> Develop -> Roll stays on the contact sheet.
+            model.showWorkspacePage(.settings)
+            model.showDevelopPage()
             model.selectRailRoll()
             #expect(model.workspacePage == .roll && !model.isFrameOpen)
 
@@ -379,6 +408,49 @@ import Testing
                                               destination: FileManager.default.temporaryDirectory)
             model.selectRailRoll()
             #expect(RailTooltip.content(for: .develop, model: model).status == "Stopped · 2 left")
+        }
+    }
+
+    @Test func settingsRailTooltipFollowsActiveModelPackPhaseAndDownloadPercentage() async throws {
+        try await Self.withRoll { model in
+            let (stream, continuation) = AsyncStream<MaskModelPack.Step>.makeStream()
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent("argent-rail-pack-\(UUID().uuidString)")
+            defer { try? FileManager.default.removeItem(at: folder) }
+            model.maskModels.folder = { folder }
+            model.maskModels.installer = { _, _, report in
+                for await step in stream {
+                    report(step)
+                }
+            }
+
+            @MainActor func waitFor(_ predicate: @MainActor () -> Bool) async throws {
+                let deadline = Date().addingTimeInterval(5)
+                while !predicate() {
+                    guard Date() < deadline else { Issue.record("timed out waiting for model pack phase"); return }
+                    try await Task.sleep(for: .milliseconds(5))
+                }
+            }
+
+            model.maskModels.start()
+            // Uses actual download fraction (50%, 100%), not the scaled 0.92 ring fraction.
+            continuation.yield(.downloading(0.5))
+            try await waitFor { RailTooltip.content(for: .settings, model: model).status == "Downloading · 50%" }
+            continuation.yield(.downloading(1.0))
+            try await waitFor { RailTooltip.content(for: .settings, model: model).status == "Downloading · 100%" }
+            continuation.yield(.checking)
+            try await waitFor { RailTooltip.content(for: .settings, model: model).status == "Checking the download…" }
+            continuation.yield(.unpacking)
+            try await waitFor { RailTooltip.content(for: .settings, model: model).status == "Installing…" }
+            continuation.yield(.done)
+            try await waitFor { model.maskModels.phase == .running(.done) }
+            #expect(RailTooltip.content(for: .settings, model: model).status == "Installing…")
+
+            // On Settings itself, the rail tooltip stays single-line.
+            model.showWorkspacePage(.settings)
+            #expect(RailTooltip.content(for: .settings, model: model).status == nil)
+
+            continuation.finish()
+            try await waitFor { !model.maskModels.isRunning }
         }
     }
 }
