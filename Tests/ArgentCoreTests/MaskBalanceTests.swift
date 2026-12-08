@@ -153,6 +153,15 @@ import Testing
     /// and 0.313 at the full-size develop, at the 0.3 L* estimated before measuring for a develop, 0.039 and 0.060 in a RAW 9 drag, 0.899 and 0.922
     /// from the draft decode, and 1.820 and 1.877 on this bound (`kodak-vision3-500t-cinema` 1.685 and 1.800). Those two stocks are held under 2.2 and
     /// 2.3, the same fifth to spare; every other stock keeps 1.6 and 1.7.
+    ///
+    /// Re-measured 2026-12-08 with the paper's exposure Jacobian (colour audit A2), on the worktree's bake of every current stock. A mask's
+    /// Magenta now moves green by its 0.124 paper stops, where the diagonal gave about five sixths of them, so its dye step at the edge is about
+    /// a fifth larger (the balance's own step at mid gray, Amount 2: 14.8 to 17.8 ΔE*ab on Portra 400, 21.8 to 25.3 on C200) and the
+    /// sharpener cores less of it. On this bound the worst is now 2.168 |ΔL*| (`fujifilm-superia-400`) and 2.541 ΔE*ab (`cinestill-800t`,
+    /// 1.802 before, over the old 1.7 already), every stock under 2.6 and 3.1, the same fifth to spare; the cinema stocks, at density range
+    /// 2.5 in this bake, no longer stand apart (`kodak-vision3-500t` 2.000 and 2.320). Where the app renders, on Portra 400, C200, Gold 200
+    /// and Cinestill 800T: the full-size develop's worst 0.214 and 0.275 became 0.362 and 0.399, a RAW 9 drag's 0.028 and 0.065 are 0.048
+    /// and 0.066, RAW 8's draft drag's 0.657 and 0.874 are 1.062 and 1.187.
     @Test func captureSharpeningSeesABalancesEdgeOnlySlightly() throws {
         let gpu = try GPU()
         let geometry = BalanceEdge.bound
@@ -163,7 +172,6 @@ import Testing
         let edge = BalanceEdge.edge(coverage, geometry)
         #expect(edge.span < 1.0, "the bound is only one if the edge is about a pixel: \(edge.span)")
         var worstL: Float = 0, worstE: Float = 0
-        let cinemaDensityStocks: Set<String> = ["kodak-vision3-500t", "kodak-vision3-500t-cinema"]
         for stock in stocks {
             let renderer = try FilmRenderer(gpu: gpu, stock: stock)
             var stockL: Float = 0, stockE: Float = 0
@@ -181,7 +189,7 @@ import Testing
             }
             worstL = max(worstL, stockL)
             worstE = max(worstE, stockE)
-            let (limitL, limitE): (Float, Float) = cinemaDensityStocks.contains(stock.id) ? (2.2, 2.3) : (1.6, 1.7)
+            let (limitL, limitE): (Float, Float) = (2.6, 3.1)
             #expect(stockL < limitL && stockE < limitE, "\(stock.id): |dL*| \(stockL) (limit \(limitL)), dE*ab \(stockE) (limit \(limitE))")
         }
         MaskRender.report("sharpening at a balance's edge, worst of every stock: |dL*| \(worstL), dE*ab \(worstE)")

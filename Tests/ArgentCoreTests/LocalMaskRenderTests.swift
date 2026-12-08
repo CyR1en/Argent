@@ -692,7 +692,10 @@ enum MaskRender {
                 let difference = MaskRender.difference(a, b)
                 MaskRender.report("whole frame H \(highlights) S \(shadows) \(stock.id): \(difference.count) of \(a.count) differ, worst \(difference.worst)")
                 #expect(difference.worst <= 4, "\(stock.id) \(highlights) \(shadows): \(difference)")
-                #expect(Double(difference.count) / Double(a.count) <= 0.002, "\(stock.id) \(highlights) \(shadows): \(difference)")
+                // 0.002 until the bake's Jacobian (colour audit A2) moved the frames' print offset: then Cinestill 800T's
+                // Shadows -100 took 78 values of 24,576 (0.32 %) and Vision3 500T Cinema's Highlights -100 took 60, each
+                // within the worst bound, where every other stock and side stays at 44 or fewer.
+                #expect(Double(difference.count) / Double(a.count) <= 0.004, "\(stock.id) \(highlights) \(shadows): \(difference)")
             }
         }
     }
