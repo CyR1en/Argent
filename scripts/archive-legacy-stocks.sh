@@ -2,8 +2,10 @@
 # Provisions archived stock revisions outside the disposable build/stocks tree so clean checkouts, rebakes and
 # release builds always bundle every released revision a pinned recipe may name (StockArchive): the Schema 2 stocks
 # pre-Schema-3 recipes name, and each Schema 3 emulationRevision a later bake replaced. A revision is the bake tree of
-# the commit that released it, baked again at 65^3 and filed as Archive/<id>/<Stock.digest>/; the app loads one only
-# when its digest matches. Each provisioned commit is a line of the stamp file.
+# the commit that released it, baked again at 65^3 and filed as Archive/<id>/<Stock.digest>/ with every file it
+# needs, checked to load (scripts/stock-archive.py check); the app loads one only when its digest matches. Each
+# provisioned commit is a line of the stamp file, and a stamped revision that no longer checks is baked again.
+# scripts/build-app.sh bundles them, sharing the files the bundled stocks hold byte for byte.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -61,12 +63,23 @@ stamped() {
   [[ -f $STAMP_FILE ]] && grep -qxF "$1" "$STAMP_FILE"
 }
 
-present() {
-  local commit=$1 table=$2 id digest
-  stamped "$commit" || return 1
+folders() {
+  local table=$1 id digest
   for id digest in "${(@Pkv)table}"; do
-    [[ -f "$ARCHIVE_ROOT/$id/$digest/stock.json" ]] || return 1
+    print -r -- "$ARCHIVE_ROOT/$id/$digest"
   done
+}
+
+present() {
+  local commit=$1 table=$2 folder
+  stamped "$commit" || return 1
+  for folder in ${(f)"$(folders "$table")"}; do
+    [[ -f "$folder/stock.json" ]] || return 1
+  done
+  if ! "$PYTHON" scripts/stock-archive.py check ${(f)"$(folders "$table")"} >/dev/null 2>&1; then
+    echo "note: the archive of stock commit $commit does not load; baking it again" >&2
+    return 1
+  fi
   return 0
 }
 
@@ -102,9 +115,17 @@ provision() {
     mv "$staging" "$dest"
   done
   rm -rf "$tmp"
+  if ! "$PYTHON" scripts/stock-archive.py check ${(f)"$(folders "$table")"}; then
+    echo "error: the archive of stock commit $commit does not load" >&2
+    exit 1
+  fi
   stamped "$commit" || print -r -- "$commit" >> "$STAMP_FILE"
 }
 
+if [[ ! -x $PYTHON ]]; then
+  echo "error: $PYTHON is missing; it checks and provisions the stock archives" >&2
+  exit 1
+fi
 for commit table in "${REVISIONS[@]}"; do
   present "$commit" "$table" || provision "$commit" "$table"
 done

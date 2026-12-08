@@ -39,9 +39,13 @@ work before LUT evaluation, so bake time depends on the stock, LUT size and mach
 Every manifest carries `emulationRevision` (`REVISION` in `bake.py`), and every stock's digest covers it. A change
 to what a shipped stock renders takes a new revision, and the revision it replaces goes into
 `scripts/archive-legacy-stocks.sh`: the commit that released it and each stock's `Stock.digest` there. The script
-bakes that commit's tree again into `build/stock-archives/Archive/<id>/<digest>/`, which `scripts/build-app.sh`
-bundles, so an edit pinned to the old digest renders as it did (`StockArchive`). `2026-12-08-schema3` replaced
-`2026-12-06-schema3` when every capture light moved to the stock's own exposure matrix.
+bakes that commit's tree again into `build/stock-archives/Archive/<id>/<digest>/`, checked to hold every file it
+needs, so an edit pinned to the old digest renders as it did (`StockArchive`). `scripts/build-app.sh` bundles each
+revision as its manifest and only the LUTs no bundled stock holds byte for byte: the app reads every other LUT from a
+bundled stock by the SHA-256 the revision's manifest declares, and verifies it. A revision that changes only manifests
+adds its manifests to the app, and one whose LUT a later bake changes keeps its own copy; `scripts/stock-archive.py`
+fails the build if any revision would not load. `2026-12-08-schema3` replaced `2026-12-06-schema3` when every capture
+light moved to the stock's own exposure matrix.
 
 ## Layout
 
