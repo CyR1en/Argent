@@ -98,7 +98,6 @@ import Testing
         undo.groupsByEvent = false
         model.manualUndoManager = undo
         model.adjustTab = tab
-        model.isInspectorPresenceExpanded = true
         model.isAdjustmentsShown = true
         defer { model.maskEditor.reset() }
         #expect(model.canAdjust(frame))
@@ -108,7 +107,7 @@ import Testing
     // MARK: A window to draw in
 
     /// `view` drawn in a window of its own, laid out until `ready` holds.
-    private func host(_ view: some View, width: CGFloat = 280, height: CGFloat = 1400,
+    private func host(_ view: some View, width: CGFloat = Graphite.Metric.adjustPanelWidth, height: CGFloat = 1400,
                       until ready: (NSView) -> Bool) async throws -> NSWindow {
         _ = NSApplication.shared
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: height), styleMask: [.titled], backing: .buffered, defer: false)
@@ -366,10 +365,10 @@ import Testing
         // A row with a group's reset offers it after its own, whether or not the row is at its reset value, but not while the row
         // is disabled or moving.
         var groups = 0
-        let group = MenuEntry.action("adjust.resetPresence", "Reset Presence") { groups += 1 }
+        let group = MenuEntry.action("adjust.resetDetail", "Reset Detail") { groups += 1 }
         let grouped = InspectorMenus.sliderRow(title: "Clarity", isChanged: false, isEnabled: true, reset: {}, group: group)
-        #expect(grouped.titles == ["Reset Clarity", "—", "Reset Presence"] && Self.enabled(grouped) == [false, true])
-        grouped.entry("adjust.resetPresence")?.choose()
+        #expect(grouped.titles == ["Reset Clarity", "—", "Reset Detail"] && Self.enabled(grouped) == [false, true])
+        grouped.entry("adjust.resetDetail")?.choose()
         #expect(groups == 1)
         #expect(Self.enabled(InspectorMenus.sliderRow(title: "Clarity", isChanged: true, isEnabled: false, reset: {}, group: group)) == [false, false])
         var nothing = group
@@ -377,16 +376,17 @@ import Testing
         #expect(Self.enabled(InspectorMenus.sliderRow(title: "Clarity", isChanged: true, isEnabled: true, reset: {}, group: nothing)) == [true, false])
     }
 
-    /// A Presence row's menu as it is drawn: its own reset, then Reset Presence, from the slider and from its value; chosen, the five
-    /// are cleared as one "Adjust Frame" step, Light kept. A Light row's menu keeps its one reset.
-    @Test func aPresenceRowsMenuOffersResetPresenceAfterItsOwn() async throws {
-        try await withBench(tab: .light) { bench in
+    /// A Detail row's menu as it is drawn: its own reset, then Reset Detail, from the slider and from its value; chosen, Detail's
+    /// three are cleared as one "Adjust Frame" step, Light and Color's Vibrance kept. A Color row's offers Reset Color the same
+    /// way, a balance row's too, and a Light row's menu keeps its one reset (`aLightRowsRightClickResetsItAsADoubleClickDoes`).
+    @Test func aDetailOrColorRowsMenuOffersItsPagesResetAfterItsOwn() async throws {
+        try await withBench(tab: .detail) { bench in
             bench.step { bench.model.moveLight(.presence(.clarity), to: 30, for: bench.frame) }
             bench.step { bench.model.moveLight(.presence(.vibrance), to: -20, for: bench.frame) }
             let before = bench.model.manualAdjustments(for: bench.frame)
             #expect(before.presence == (try Presence([.clarity: 30, .vibrance: -20])) && before.exposureEV == 0.5)
             let window = try await host(ManualAdjustmentsView(frame: bench.frame).environment(bench.model)) {
-                AdjustmentSliderControl.sliders(in: .light, under: $0).count == ManualAdjustments.Control.allCases.count + Presence.Control.allCases.count
+                AdjustmentSliderControl.sliders(in: .light, under: $0).count == AdjustInspectorTab.detail.sliders.count
             }
             defer { window.close() }
             let root = try #require(window.contentView)
@@ -397,14 +397,13 @@ import Testing
                 Self.views(ValueScrubView.self, under: root).first { $0.spec == .light(tabSlider) }
             }
             let clarity = try slider(.presence(.clarity)), event = try rightClick(at: Self.centre(of: clarity), in: window)
-            #expect(Self.rows(clarity.menu(for: event)) == ["Reset Clarity", "—", "Reset Presence"])
+            #expect(Self.rows(clarity.menu(for: event)) == ["Reset Clarity", "—", "Reset Detail"])
             #expect(Self.enabled(clarity.menu(for: event)) == [true, true])
-            #expect(Self.rows(scrub(.presence(.clarity))?.menu(for: event)) == ["Reset Clarity", "—", "Reset Presence"])
-            // At zero its own reset waits; the group's does not.
+            #expect(Self.rows(scrub(.presence(.clarity))?.menu(for: event)) == ["Reset Clarity", "—", "Reset Detail"])
+            // At zero its own reset waits; the page's does not.
             let texture = try slider(.presence(.texture))
-            #expect(Self.rows(texture.menu(for: event)) == ["Reset Texture", "—", "Reset Presence"])
+            #expect(Self.rows(texture.menu(for: event)) == ["Reset Texture", "—", "Reset Detail"])
             #expect(Self.enabled(texture.menu(for: event)) == [false, true])
-            #expect(Self.rows(try slider(.light(.exposure)).menu(for: event)) == ["Reset Exposure"])
             // During the row's own gesture both wait.
             clarity.onEditingChanged?(true)
             #expect(Self.enabled(clarity.menu(for: event)) == [false, false])
@@ -412,10 +411,28 @@ import Testing
 
             let menu = try #require(texture.menu(for: event))
             bench.step { menu.performActionForItem(at: 2) }
-            #expect(bench.model.manualAdjustments(for: bench.frame) == (try ManualAdjustments(exposureEV: 0.5)))
+            let after = bench.model.manualAdjustments(for: bench.frame)
+            #expect(after.presence == (try Presence([.vibrance: -20])) && after.exposureEV == 0.5)
             #expect(bench.undo.undoActionName == "Adjust Frame" && bench.model.printedLight == nil)
             try await settle(window)
             #expect(Self.enabled(try slider(.presence(.clarity)).menu(for: event)) == [false, false])
+            bench.undo.undo()
+            #expect(bench.model.manualAdjustments(for: bench.frame) == before)
+
+            // Color's page: its rows offer Reset Color, which clears the balance with Vibrance and leaves Clarity.
+            bench.model.openInspectorSection(.color, for: bench.frame)
+            for _ in 0..<300 where AdjustmentSliderControl.sliders(in: .light, under: root).map(\.spec) != AdjustInspectorTab.color.sliders.map({ .light($0) }) {
+                root.layoutSubtreeIfNeeded()
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            let vibrance = try slider(.presence(.vibrance))
+            #expect(Self.rows(vibrance.menu(for: event)) == ["Reset Vibrance", "—", "Reset Color"])
+            #expect(Self.enabled(vibrance.menu(for: event)) == [true, true])
+            #expect(Self.rows(try slider(.balance(.warmth)).menu(for: event)) == ["Reset Warmth", "—", "Reset Color"])
+            #expect(Self.enabled(try slider(.balance(.warmth)).menu(for: event)) == [false, true])
+            let color = try #require(vibrance.menu(for: event))
+            bench.step { color.performActionForItem(at: 2) }
+            #expect(bench.model.manualAdjustments(for: bench.frame).presence == (try Presence([.clarity: 30])))
             bench.undo.undo()
             #expect(bench.model.manualAdjustments(for: bench.frame) == before)
         }
@@ -426,7 +443,7 @@ import Testing
     @Test func aLightRowsRightClickResetsItAsADoubleClickDoes() async throws {
         try await withBench(tab: .light) { bench in
             let window = try await host(ManualAdjustmentsView(frame: bench.frame).environment(bench.model)) {
-                AdjustmentSliderControl.sliders(in: .light, under: $0).count == ManualAdjustments.Control.allCases.count + Presence.Control.allCases.count
+                AdjustmentSliderControl.sliders(in: .light, under: $0).count == ManualAdjustments.Control.allCases.count
             }
             defer { window.close() }
             let root = try #require(window.contentView)
@@ -478,8 +495,8 @@ import Testing
     @Test func aMasksSliderRowsResetAsTheirDoubleClickDoes() async throws {
         try await withBench(tab: .masks) { bench in
             let mask = try bench.placeMask(.radial)
-            // Balance's rows are drawn once its group is open.
-            bench.editor.openGroups = [.light, .balance, .shape]
+            // The panel's Adjust face: Amount, Light's six and the mask's balance.
+            #expect(bench.editor.face == .adjust)
             let window = try await host(ManualAdjustmentsView(frame: bench.frame).environment(bench.model)) {
                 AdjustmentSliderControl.sliders(in: .mask, under: $0).count >= 9
             }
@@ -510,7 +527,8 @@ import Testing
 
     @Test func eachTabsGroundHoldsTheFramesAdjustmentsAndItsOwnReset() async throws {
         try await withBench { bench in
-            for (tab, resets) in [(AdjustInspectorTab.light, ["Reset Light", "Reset Balance", "Reset Presence"]), (.curve, ["Reset Curves"]), (.masks, ["Reset Masks"]), (.lens, ["Distortion", "—", "Reset Lens"]),
+            for (tab, resets) in [(AdjustInspectorTab.light, ["Reset Light"]), (.color, ["Reset Balance", "Reset Color"]), (.detail, ["Reset Detail"]),
+                                  (.curve, ["Reset Curves"]), (.masks, ["Reset Masks"]), (.lens, ["Distortion", "—", "Reset Lens"]),
                                   (.remove, ["Reset Removals"]), (.crop, ["Reset Crop & Transform"])] {
                 let ground = InspectorMenus.ground(of: tab, frame: bench.frame, model: bench.model)
                 #expect(ground.titles == ["Copy Adjustments", "Paste Adjustments", "Paste Only",
@@ -539,8 +557,8 @@ import Testing
         }
     }
 
-    /// Each reset by its button's rule, and chosen, the button's own call: one step with that call's name. Reset Light and Reset
-    /// Presence each clear their own group and leave the other's.
+    /// Each reset by its button's rule, and chosen, the button's own call: one step with that call's name. Reset Light, Reset
+    /// Color and Reset Detail each clear their own page and leave the others'.
     @Test func eachTabsResetIsEnabledByItsButtonsRuleAndDoesWhatItDoes() async throws {
         try await withBench { bench in
             // The Remove tab's reset is its own suite's (`RemoveInspectorTests`): it has nothing to delete here.
@@ -550,10 +568,10 @@ import Testing
             @MainActor func enabled() -> [String: Bool] {
                 Dictionary(uniqueKeysWithValues: resets().map { ($0.title, $0.isEnabled) })
             }
-            #expect(resets().map(\.id) == ["adjust.resetLight", "adjust.resetBalance", "adjust.resetPresence", "adjust.resetCurves",
-                                         "adjust.resetMasks", "adjust.resetLens", "adjust.resetGeometry"])
+            #expect(resets().map(\.id) == ["adjust.resetLight", "adjust.resetBalance", "adjust.resetColor", "adjust.resetDetail", "adjust.resetCurves",
+                                         "adjust.resetMasks", "adjust.resetGeometry", "adjust.resetLens"])
             // Exposure +0.5 and nothing else.
-            #expect(enabled() == ["Reset Light": true, "Reset Balance": false, "Reset Presence": false, "Reset Curves": false,
+            #expect(enabled() == ["Reset Light": true, "Reset Balance": false, "Reset Color": false, "Reset Detail": false, "Reset Curves": false,
                                   "Reset Masks": false, "Reset Lens": false, "Reset Crop & Transform": false])
 
             let curves = try ToneCurves.identity.setting(.tone, to: ToneCurves.Preset.softContrast.curve)
@@ -585,21 +603,36 @@ import Testing
             #expect(bench.model.manualAdjustments(for: bench.frame).balance.warmth == -20)
             #expect(bench.model.manualAdjustments(for: bench.frame).presence.dehaze == 40)
             #expect(!bench.model.manualAdjustments(for: bench.frame).curves.isIdentity && bench.masks.count == 1)
-            #expect(enabled()["Reset Light"] == false && enabled()["Reset Balance"] == true && enabled()["Reset Presence"] == true)
+            #expect(enabled()["Reset Light"] == false && enabled()["Reset Balance"] == true && enabled()["Reset Color"] == true)
+            #expect(enabled()["Reset Detail"] == true)
 
             try bench.choose("adjust.resetBalance", in: resets())
             #expect(bench.model.manualAdjustments(for: bench.frame).balance.isNeutral)
             #expect(bench.model.manualAdjustments(for: bench.frame).presence.dehaze == 40)
-            #expect(enabled()["Reset Balance"] == false && enabled()["Reset Presence"] == true)
+            // Color's page has nothing left of its own; Detail's Dehaze is not Color's to clear.
+            #expect(enabled()["Reset Balance"] == false && enabled()["Reset Color"] == false && enabled()["Reset Detail"] == true)
             bench.undo.undo()
             #expect(bench.model.manualAdjustments(for: bench.frame).balance.warmth == -20)
 
+            // Reset Color: the balance with Vibrance and Saturation, and Detail's Dehaze kept.
+            bench.step { bench.model.moveLight(.presence(.saturation), to: 15, for: bench.frame) }
+            try bench.choose("adjust.resetColor", in: resets())
+            #expect(bench.model.manualAdjustments(for: bench.frame).balance.isNeutral && bench.undo.undoActionName == "Adjust Frame")
+            #expect(bench.model.manualAdjustments(for: bench.frame).presence == (try Presence([.dehaze: 40])))
+            #expect(enabled()["Reset Color"] == false && enabled()["Reset Detail"] == true)
+            bench.undo.undo()
+            #expect(bench.model.manualAdjustments(for: bench.frame).presence.saturation == 15)
+            #expect(bench.model.manualAdjustments(for: bench.frame).balance.warmth == -20)
+
+            // Reset Detail: its three, and Color's page kept.
             bench.step { bench.model.moveLight(.light(.shadows), to: 25, for: bench.frame) }
-            try bench.choose("adjust.resetPresence", in: resets())
-            #expect(bench.model.manualAdjustments(for: bench.frame).presence.isIdentity && bench.undo.undoActionName == "Adjust Frame")
+            try bench.choose("adjust.resetDetail", in: resets())
+            #expect(bench.model.manualAdjustments(for: bench.frame).presence == (try Presence([.saturation: 15])))
+            #expect(bench.undo.undoActionName == "Adjust Frame")
             #expect(bench.model.manualAdjustments(for: bench.frame).shadows == 25)
+            #expect(bench.model.manualAdjustments(for: bench.frame).balance.warmth == -20)
             #expect(!bench.model.manualAdjustments(for: bench.frame).curves.isIdentity && bench.masks.count == 1)
-            #expect(enabled()["Reset Presence"] == false && enabled()["Reset Light"] == true)
+            #expect(enabled()["Reset Detail"] == false && enabled()["Reset Light"] == true && enabled()["Reset Color"] == true)
             bench.undo.undo()
             #expect(bench.model.manualAdjustments(for: bench.frame).presence.dehaze == 40)
             bench.undo.redo()
@@ -648,12 +681,20 @@ import Testing
         try await withBench(tab: .light) { bench in
             let made = InspectorMenus.tablesMade
             let window = try await host(ManualAdjustmentsView(frame: bench.frame).environment(bench.model)) {
-                AdjustmentSliderControl.sliders(in: .light, under: $0).count == ManualAdjustments.Control.allCases.count + Presence.Control.allCases.count
+                AdjustmentSliderControl.sliders(in: .light, under: $0).count == ManualAdjustments.Control.allCases.count
             }
             defer { window.close() }
             let root = try #require(window.contentView)
             let exposure = try #require(AdjustmentSliderControl.sliders(in: .light, under: root).first)
             bench.step { _ = exposure.accessibilityPerformIncrement() }
+            try await settle(window)
+            // Each page as it comes: Color's and Detail's rows, Edits' lines, then the curve and a mask's panel.
+            for focus in [AdjustInspectorTab.color, .detail] {
+                bench.model.adjustTab = focus
+                for _ in 0..<100 where AdjustmentSliderControl.sliders(in: .light, under: root).count != focus.sliders.count { try await settle(window) }
+                #expect(AdjustmentSliderControl.sliders(in: .light, under: root).count == focus.sliders.count)
+            }
+            bench.model.showInspectorEdits()
             try await settle(window)
             bench.model.adjustTab = .curve
             for _ in 0..<100 where Self.views(CurveGraphView.self, under: root).isEmpty { try await settle(window) }

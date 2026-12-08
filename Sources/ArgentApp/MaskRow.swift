@@ -56,7 +56,7 @@ enum MaskSummary {
     }
 
     /// The row's second line: the sliders that are moved, as the Light rows read them, with Amount if it is
-    /// not at its default. With none moved, what it is: "No changes" is a folded group's, in the selected mask's panel.
+    /// not at its default. With none moved, what it is.
     static func line(for mask: Mask) -> String {
         let moved = movedLight(mask) + movedBalance(mask)
         if moved.isEmpty {
@@ -90,21 +90,6 @@ enum MaskSummary {
         }
     }
 
-    /// What a folded group says with none of its rows moved.
-    static let unmoved = "No changes"
-
-    /// What the panel's Light group says beside its name while it is folded: its rows that are moved, as the list's row says them.
-    static func light(of mask: Mask) -> String {
-        let moved = movedLight(mask)
-        return moved.isEmpty ? unmoved : moved.joined(separator: ", ")
-    }
-
-    /// The same for its Balance group.
-    static func balance(of mask: Mask) -> String {
-        let moved = movedBalance(mask)
-        return moved.isEmpty ? unmoved : moved.joined(separator: ", ")
-    }
-
     /// What VoiceOver says of a row after its name: selected or not, on or off, then what its status says or what it does.
     static func spoken(_ mask: Mask, isSelected: Bool, status: SmartRowStatus?) -> String {
         (isSelected ? "Selected, " : "") + (mask.isEnabled ? "on, " : "off, ") + (status?.text ?? line(for: mask))
@@ -125,8 +110,6 @@ struct MaskRow: View, Equatable {
     let canDuplicate: Bool
     /// What a smart mask's row says of its selection while it is not simply made (`RollModel.smartStatus`).
     var status: SmartRowStatus? = nil
-    /// Tab has brought the keyboard to the list, whose arrows and Return act on the selected row: that row says so, in place of a ring round the list.
-    var listHasKeyboard = false
     /// A right-click selected the row: the list takes the keyboard, as a click on the row gives it (`MaskList`). Not compared, being
     /// what the row does rather than what it shows.
     var onMenu: (() -> Void)? = nil
@@ -145,12 +128,18 @@ struct MaskRow: View, Equatable {
 
     nonisolated static func == (a: Self, b: Self) -> Bool {
         a.frame == b.frame && a.mask == b.mask && a.name == b.name && a.canAdjust == b.canAdjust && a.canDuplicate == b.canDuplicate
-            && a.status == b.status && a.listHasKeyboard == b.listHasKeyboard
+            && a.status == b.status
     }
+
+    /// The row's tile, as the mock draws a mask: a light fill at rest that deepens under the pointer, and selected a deeper one
+    /// with the selection's fine ring. No mark for the list's keyboard: the panel's controls show no focus indicator.
+    static let radius: CGFloat = 9
+    static let restInk = 0.04, hoverInk = 0.065, selectedInk = 0.075
+    static let ring: CGFloat = 1.5
 
     var body: some View {
         let editor = model.maskEditor, isSelected = editor.selection?.mask == mask.id
-        let shape = RoundedRectangle(cornerRadius: Graphite.Metric.controlRadius, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: Self.radius, style: .continuous)
         VStack(alignment: .leading, spacing: 0) {
             line(editor: editor)
                 .frame(height: Self.height)
@@ -159,22 +148,8 @@ struct MaskRow: View, Equatable {
         .padding(.leading, 6)
         .padding(.trailing, 2)
         .frame(height: Self.height(for: status), alignment: .top)
-        .background { if isHovered { shape.fill(Graphite.hoverFill) } }
-        .overlay { if isSelected { shape.strokeBorder(Graphite.selection, lineWidth: Graphite.Metric.selectionWidth) } }
-        // A bar in the row's left margin, against the ring. A fill would say the same but costs the words their contrast: 0.08 of ink
-        // already took one theme's under 4.5 to 1, where the bar is the selection's colour and lies under no words.
-        .overlay(alignment: .leading) {
-            if isSelected, listHasKeyboard {
-                Capsule()
-                    .fill(Graphite.selection)
-                    .frame(width: 3, height: 20)
-                    .padding(.leading, Graphite.Metric.selectionWidth)
-                    .frame(height: Self.height, alignment: .leading)
-                    .frame(maxHeight: .infinity, alignment: .top)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-            }
-        }
+        .background { shape.fill(Graphite.ink(isSelected ? Self.selectedInk : isHovered ? Self.hoverInk : Self.restInk)) }
+        .overlay { if isSelected { shape.strokeBorder(Graphite.selection, lineWidth: Self.ring) } }
         // The ⋯'s menu, for the row selected first; not while its name is typed in, whose field has its own.
         .rowMenu(isActive: editor.renaming != mask.id, onOpen: { select(); onMenu?() }, entries: menuEntries)
         .contentShape(shape)
@@ -225,7 +200,7 @@ struct MaskRow: View, Equatable {
                     nameField
                 } else {
                     Text(verbatim: name)
-                        .font(Graphite.Typeface.label)
+                        .font(Graphite.Typeface.label.weight(.medium))
                         .foregroundStyle(mask.isEnabled ? Graphite.text : Graphite.secondaryText)
                         .lineLimit(1)
                 }
@@ -380,6 +355,8 @@ struct MaskRow: View, Equatable {
         }
         .graphiteMenu()
         .disabled(!canAdjust)
+        // Under the pointer only, as the mock's row keeps its one action out of sight until then; a right-click opens the same.
+        .opacity(isHovered ? 1 : 0)
         .help("Rename, invert, duplicate or delete \(name)")
         .accessibilityLabel("\(name) actions")
     }
@@ -395,16 +372,22 @@ struct MaskComponentRow: View, Equatable {
     let component: MaskComponent
     let index: Int
     let canAdjust: Bool
+    /// The mask's one component: selected by itself, so its row wears no ring for it.
+    var isOnly = false
     @Environment(RollModel.self) private var model
     @State private var isHovered = false
 
     nonisolated static func == (a: Self, b: Self) -> Bool {
         a.frame == b.frame && a.maskID == b.maskID && a.component == b.component && a.index == b.index && a.canAdjust == b.canAdjust
+            && a.isOnly == b.isOnly
     }
+
+    /// The mock's component tile: 30 points on a light fill, 8 round.
+    static let height: CGFloat = 30
 
     var body: some View {
         let editor = model.maskEditor, isSelected = editor.selection?.mask == maskID && editor.selection?.component == index
-        let shape = RoundedRectangle(cornerRadius: Graphite.Metric.controlRadius, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: Graphite.Metric.actionRadius, style: .continuous)
         let title = MaskSummary.title(of: component.shape) + (component.invert ? ", inverted" : "")
         HStack(spacing: Graphite.Metric.s) {
             Image(systemName: symbol)
@@ -424,11 +407,11 @@ struct MaskComponentRow: View, Equatable {
                 .accessibilityHidden(true)
             menu
         }
-        .padding(.leading, 6)
-        .padding(.trailing, 2)
-        .frame(height: Graphite.Metric.controlHeight)
-        .background { if isHovered { shape.fill(Graphite.hoverFill) } }
-        .overlay { if isSelected { shape.strokeBorder(Graphite.selection, lineWidth: Graphite.Metric.selectionWidth) } }
+        .padding(.leading, 9)
+        .padding(.trailing, 4)
+        .frame(height: Self.height)
+        .background { shape.fill(Graphite.ink(isHovered ? MaskRow.hoverInk : 0.045)) }
+        .overlay { if isSelected, !isOnly { shape.strokeBorder(Graphite.selection, lineWidth: MaskRow.ring) } }
         .rowMenu(onOpen: select, entries: menuEntries)
         .contentShape(shape)
         .onTapGesture { select() }
@@ -485,7 +468,7 @@ struct MaskComponentRow: View, Equatable {
             Image(systemName: "ellipsis")
                 .font(.system(size: 13, weight: .light))
                 .foregroundStyle(Graphite.secondaryText)
-                .frame(width: 24, height: Graphite.Metric.controlHeight)
+                .frame(width: 22, height: 22)
                 .contentShape(Rectangle())
         }
         .graphiteMenu()

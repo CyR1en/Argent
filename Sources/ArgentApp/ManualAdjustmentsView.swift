@@ -3,96 +3,53 @@ import ArgentCore
 import ArgentRoll
 import SwiftUI
 
-/// The Adjust inspector's tabs (`RollModel.adjustTab`) share one starting point, save line and Compare action.
-enum AdjustInspectorTab: String, CaseIterable, Sendable {
-    case light, curve, masks, lens, remove, crop
-
-    /// Whether the strip has its fifth segment: the one switch that takes Remove out of the interface again.
-    static let showsRemove = true
-    /// The tabs the strip shows, in its order.
-    static var allCases: [AdjustInspectorTab] { [.light, .curve, .masks, .lens] + (showsRemove ? [.remove] : []) + [.crop] }
-
-    /// Where the tab is kept across launches.
-    static let storageKey = "adjustInspectorTab"
-    /// The Bool that kept it while there were two: true for Curve.
-    static let legacyCurvesKey = "manualInspectorCurves"
-
-    /// The tab last shown. The first read after the third tab came takes the old Bool's answer and
-    /// moves it to the new key, so the old key is read once.
-    static func stored(in defaults: UserDefaults = .standard) -> AdjustInspectorTab {
-        if let raw = defaults.string(forKey: storageKey) {
-            let tab = AdjustInspectorTab(rawValue: raw) ?? .light
-            return tab == .remove && !showsRemove ? .light : tab
-        }
-        guard defaults.object(forKey: legacyCurvesKey) != nil else { return .light }
-        let tab: AdjustInspectorTab = defaults.bool(forKey: legacyCurvesKey) ? .curve : .light
-        defaults.set(tab.rawValue, forKey: storageKey)
-        defaults.removeObject(forKey: legacyCurvesKey)
-        return tab
-    }
-}
-
-/// Frame-only refinements in the Adjust panel beside the workspace.
+/// Frame-only refinements in the Adjust panel beside the workspace: a spine of focuses down its leading edge (`AdjustSpine`),
+/// and beside it the one page that is open. The page has the focus's name at its head with the save line, the histogram
+/// where the focus changes the whole picture's tones and colours, its controls, and at its foot what every focus shares:
+/// the starting point, Compare and Reset (`AdjustFooter`). Edits, the spine's last item, lists what the frame holds of its
+/// own in place of a focus (`AdjustEditsView`).
+///
+/// One kind of work shows at a time. Until 2026-12-07 the panel was six sections folded under one another beneath a filter,
+/// and a frame's Light, its masks and its crop were all a scroll apart in one column.
 struct ManualAdjustmentsView: View {
     let frame: Frame
     @Environment(RollModel.self) private var model
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var lens: (file: LensFile, hasProfile: Bool)?
-    private var destination: InspectorDestination? { model.inspectorNavigation.destination }
     @State private var isCompact = false
-    @State private var requestsFilterFocus = false
+    /// The page is scrolled under its head, which then has an edge.
+    @State private var isScrolled = false
 
     var body: some View {
         let panel = RoundedRectangle(cornerRadius: Graphite.Metric.workspaceRadius, style: .continuous)
-        VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 0) {
-                heading
-                InspectorHistogram(frame: frame, compact: isCompact)
-                    .padding(.top, isCompact ? 6 : 11)
-                AdjustFilterPicker(frame: frame, keyboardFocusRequested: $requestsFilterFocus)
-                    .padding(.top, isCompact ? 6 : 11)
+        let navigation = model.inspectorNavigation, page = navigation.page
+        HStack(spacing: 0) {
+            AdjustSpine(frame: frame)
+            VStack(spacing: 0) {
+                head(page)
+                // One page at a time: the next comes in from the side of the spine its focus is on, and the last leaves at once.
+                ZStack {
+                    scroll(page, destination: navigation.destination)
+                        .id(page)
+                        .transition(reduceMotion ? .identity : .asymmetric(insertion: .modifier(active: PageEntry(shift: CGFloat(navigation.travel) * 7, opacity: 0),
+                                                                                              identity: PageEntry(shift: 0, opacity: 1)),
+                                                                           removal: .identity))
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .animation(reduceMotion ? nil : Graphite.Motion.ease(0.26), value: page)
+                AdjustFooter(frame: frame)
             }
-            .padding(.horizontal, Graphite.Metric.adjustPadding)
-            .padding(.top, isCompact ? 9 : 14)
-            .padding(.bottom, isCompact ? 6 : 11)
-            ScrollViewReader { reader in
-                ScrollView {
-                    VStack(spacing: 0) {
-                        AdjustNotices(frame: frame)
-                            .padding(.horizontal, Graphite.Metric.adjustPadding)
-                        if model.inspectorNavigation.filter == .edited {
-                            EditedAdjustmentsView(frame: frame, lensFile: lens?.file, hasLensProfile: lens?.hasProfile, drillIn: model.revealInspectorEdit)
-                                .environment(\.editedInspectorFocus, EditedInspectorFocus(model: model, frame: frame.url) {
-                                    requestsFilterFocus = true
-                                })
-                                .id(AdjustInspectorFilter.edited)
-                        } else {
-                            sections
-                        }
-                    }
-                }
-                .scrollIndicators(.automatic)
-                .onChange(of: model.openAdjustSection) { _, section in
-                    if let destination, case .mask = destination {
-                        reader.scrollTo(destination, anchor: .top)
-                    } else if let removal = destination?.removal {
-                        reader.scrollTo(removal, anchor: .center)
-                    } else if let section {
-                        reader.scrollTo(section, anchor: .top)
-                    }
-                }
-                .onChange(of: model.inspectorNavigation.filter) { _, filter in
-                    if filter == .edited { reader.scrollTo(filter, anchor: .top) }
-                }
-            }
-            AdjustFooter(frame: frame)
+            .frame(width: Graphite.Metric.adjustPanelWidth - Graphite.Metric.adjustSpine)
+            // The histogram goes and comes with the focus, and the page under it takes the room.
+            .animation(reduceMotion ? nil : Graphite.Motion.settle, value: Self.showsHistogram(page))
         }
         .onGeometryChange(for: Bool.self) { $0.size.height < 680 } action: { isCompact = $0 }
         .environment(\.isCompactAdjustInspector, isCompact)
         .contentShape(Rectangle())
         .contextMenu(entries: { InspectorMenus.ground(of: model.openAdjustSection, frame: frame, model: model) })
-        .frame(width: Graphite.Metric.inspectorPanelWidth)
+        .frame(width: Graphite.Metric.adjustPanelWidth)
         .background {
             panel.fill(Graphite.chrome)
                 .overlay { panel.fill(Graphite.ink(Graphite.isDark ? 0.034 : 0.014)) }
@@ -111,6 +68,9 @@ struct ManualAdjustmentsView: View {
             }
         }
         .environment(\.isOnGlass, true)
+        // No focus ring on anything in the panel, the system's included: its controls show no focus indicator (the owner,
+        // 2026-12-07). The keyboard still reaches them; a slider, the curve graph and the mask list draw none of their own.
+        .focusEffectDisabled()
         .foregroundStyle(Graphite.text)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Adjustments for this frame")
@@ -123,17 +83,28 @@ struct ManualAdjustmentsView: View {
             let hasProfile = if case .file = LensResolver.availability(file).distortion { true } else { false }
             lens = (file, hasProfile)
         }
+        .onChange(of: page) { _, _ in isScrolled = false }
         .onDisappear { model.isComparingAuto = false; model.lightClipping = nil; model.histogramZone = nil }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { model.isComparingAuto = false; model.lightClipping = nil }
         }
     }
 
-    private var heading: some View {
+    /// Whether `page`'s head has the histogram (`AdjustInspectorTab.showsHistogram`); never Edits'.
+    static func showsHistogram(_ page: AdjustInspectorPage) -> Bool {
+        if case .focus(let tab) = page { tab.showsHistogram } else { false }
+    }
+
+    /// The page's name, the save line and Close; under them a merged frame's own line, then the histogram on the focuses
+    /// that have it. On Light it is also a control, each tonal range dragged for its slider (`InspectorHistogram`).
+    private func head(_ page: AdjustInspectorPage) -> some View {
         VStack(alignment: .leading, spacing: 1) {
             HStack(spacing: Graphite.Metric.s) {
-                Text("Adjust")
+                Text(verbatim: page.title)
                     .font(Graphite.Typeface.panelTitle)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .contentTransition(.opacity)
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: Graphite.Metric.s)
                 AdjustSaveLine(frame: frame)
@@ -141,35 +112,63 @@ struct ManualAdjustmentsView: View {
                     .padding(.trailing, -6)
             }
             .frame(height: 24)
-            AdjustStartingPoint(frame: frame)
             AdjustMergedFrom(frame: frame)
+            if Self.showsHistogram(page) {
+                InspectorHistogram(frame: frame, compact: isCompact, controlsLight: page == .focus(.light))
+                    .padding(.top, isCompact ? 7 : 11)
+                    .transition(.opacity)
+            }
         }
+        .padding(.horizontal, Graphite.Metric.adjustPadding)
+        .padding(.top, isCompact ? 9 : 14)
+        .padding(.bottom, Self.showsHistogram(page) ? 0 : 2)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .overlay(alignment: .bottom) {
+            Graphite.hairline.frame(height: 1).offset(y: isCompact ? 7 : 11)
+                .opacity(isScrolled ? 1 : 0)
+                .animation(reduceMotion ? nil : Graphite.Motion.quick, value: isScrolled)
+                .accessibilityHidden(true)
+        }
+        .zIndex(1)
     }
 
-    private var sections: some View {
-        VStack(spacing: 0) {
-            ForEach(AdjustInspectorTab.allCases, id: \.self) { section in
-                VStack(spacing: 0) {
-                    SectionDivider()
-                    AdjustSectionHeader(frame: frame, section: section, hasLensProfile: lens?.hasProfile) {
-                        model.toggleInspectorSection(section, for: frame)
+    /// The page, scrolling under the head where it is longer than the panel: what the frame waits for or has to say, then
+    /// the focus's controls or Edits. A jump from Edits brings what it was for into view.
+    private func scroll(_ page: AdjustInspectorPage, destination: InspectorDestination?) -> some View {
+        ScrollViewReader { reader in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    AdjustNotices(frame: frame)
+                    switch page {
+                    case .focus(let tab): editor(for: tab, destination: destination)
+                    case .edits: AdjustEditsView(frame: frame)
                     }
-                    .id(section)
-                    if model.openAdjustSection == section {
-                        editor(for: section)
-                            .padding(.horizontal, Graphite.Metric.adjustPadding)
-                            .padding(.top, 4)
-                            .padding(.bottom, 10)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
+                }
+                .padding(.horizontal, Graphite.Metric.adjustPadding)
+                .padding(.top, isCompact ? 10 : 14)
+                .padding(.bottom, 18)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .scrollIndicators(.automatic)
+            .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top > 1 } action: { _, scrolled in
+                isScrolled = scrolled
+            }
+            .onChange(of: destination, initial: true) { _, destination in
+                guard let destination else { return }
+                if let removal = destination.removal {
+                    reader.scrollTo(removal, anchor: .center)
+                } else if case .mask = destination {
+                    reader.scrollTo(destination, anchor: .top)
+                } else {
+                    reader.scrollTo(destination, anchor: .center)
                 }
             }
         }
     }
 
-    @ViewBuilder private func editor(for section: AdjustInspectorTab) -> some View {
+    @ViewBuilder private func editor(for section: AdjustInspectorTab, destination: InspectorDestination?) -> some View {
         switch section {
-        case .light: LightSection(frame: frame)
+        case .light, .color, .detail: SliderPage(frame: frame, tab: section)
         case .curve:
             CurveEditorView(frame: frame, requestedChannel: destination?.channel).id(frame.url)
         case .masks: MasksInspector(frame: frame)
@@ -177,6 +176,58 @@ struct ManualAdjustmentsView: View {
         case .remove: RemoveInspector(frame: frame, initialRemoval: destination?.removal)
         case .crop: CropTransformView(frame: frame).id(frame.url)
         }
+    }
+}
+
+extension EnvironmentValues {
+    /// The Adjust panel is short: its head and its histogram take less of it.
+    @Entry var isCompactAdjustInspector = false
+}
+
+/// A page coming in: a few points from the side its focus is on, and out of nothing.
+private struct PageEntry: ViewModifier {
+    let shift: CGFloat
+    let opacity: Double
+
+    func body(content: Content) -> some View {
+        content.offset(y: shift).opacity(opacity)
+    }
+}
+
+// MARK: - A row a jump was for
+
+/// A row that a click on a line of Edits was for (`RollModel.revealInspectorEdit`): it is what its page scrolls to, and it
+/// says so once, with a light that fades.
+private struct RevealedEdit: ViewModifier {
+    let destination: InspectorDestination
+    @Environment(RollModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var light = 0.0
+
+    func body(content: Content) -> some View {
+        let isWanted = model.inspectorNavigation.destination == destination
+        content
+            .background {
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(Graphite.ink(0.1))
+                    .padding(-6)
+                    .opacity(light)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+            .id(destination)
+            .onChange(of: isWanted, initial: true) { _, wanted in
+                guard wanted else { return }
+                light = 1
+                withAnimation(.easeOut(duration: reduceMotion ? 0.01 : 0.7).delay(reduceMotion ? 1 : 0.3)) { light = 0 }
+            }
+    }
+}
+
+extension View {
+    /// Marks the row a jump to `destination` is for.
+    func revealsEdit(_ destination: InspectorDestination) -> some View {
+        modifier(RevealedEdit(destination: destination))
     }
 }
 
@@ -200,47 +251,14 @@ private struct AdjustSaveLine: View {
                         text: isSaving ? "Saving…" : isSaved ? "Saved" : "No adjustments", isBusy: isSaving, isCompact: true)
                 .help(isSaving ? "Saving adjustments"
                       : isSaved ? "This frame's adjustments are saved. They save automatically as you make them."
-                      : "This frame shows Auto as it is. Adjustments save automatically as you make them.")
+                      : "This frame shows \(model.startingPoint(for: frame) == .original ? "the Original" : "Auto") as it is. Adjustments save automatically as you make them.")
         }
-    }
-}
-
-/// Where the frame's edits start: Auto, or the Original, the frame as shot at its Rated at through
-/// the film, with none of Auto's corrections. Choosing the other clears Light, Curves and masks in one
-/// undo step (docs/manual-development.md, "Starting from Original"), so it is a menu on the heading's second line and
-/// not a switch a stray click can throw: the menu says what the choice costs before it is made. Only the choice not made can
-/// be made, so the menu is disabled, as the sliders are, when that one cannot.
-private struct AdjustStartingPoint: View {
-    let frame: Frame
-    @Environment(RollModel.self) private var model
-
-    var body: some View {
-        let isFromOriginal = model.startingPoint(for: frame) == .original
-        HStack(spacing: 5) {
-            Text("Starting from")
-                .font(Graphite.Typeface.small)
-                .foregroundStyle(Graphite.secondaryText)
-                .lineLimit(1)
-                .accessibilityHidden(true)
-            Menu {
-                MenuEntries(make: { InspectorMenus.startingPoint(frame, model: model) })
-            } label: {
-                InspectorChipFace(text: isFromOriginal ? "Original" : "Auto")
-            }
-            .graphiteMenu()
-            .disabled(!model.canChangeStartingPoint(frame))
-            .help(isFromOriginal ? "This frame starts from the Original: as shot at its Rated at, with the film and none of Auto's corrections."
-                  : "This frame starts from Auto's exposure and lab filtration.")
-            .accessibilityLabel("This frame starts from")
-            .accessibilityValue(isFromOriginal ? "Original" : "Auto")
-        }
-        .frame(height: 20)
     }
 }
 
 /// What keeps the frame from being refined, or what has changed under its pin: an issue and its
-/// action, preparation, Auto having moved on, or a save that failed, with its Retry. Above the tools, on a light ground of
-/// their own, and nothing at all while there is nothing to say. The Masks tab says what it waits for under its
+/// action, preparation, Auto having moved on, or a save that failed, with its Retry. Above the page's controls, on a light
+/// ground of their own, and nothing at all while there is nothing to say. The Masks page says what it waits for under its
 /// tiles, which are what is waiting.
 private struct AdjustNotices: View {
     let frame: Frame
@@ -273,7 +291,7 @@ private struct AdjustNotices: View {
             .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(RoundedRectangle(cornerRadius: Graphite.Metric.actionRadius, style: .continuous).fill(Graphite.ink(0.05)))
-            .padding(.vertical, 8)
+            .padding(.bottom, Graphite.Metric.m)
             .accessibilityElement(children: .contain)
         }
     }
@@ -315,101 +333,60 @@ private struct AdjustNotices: View {
     }
 }
 
-private struct LightSection: View {
+// MARK: - Light, Color and Detail
+
+extension AdjustInspectorTab {
+    /// The focus's sliders as its page lays them out: each inner list a pair, or a run, read together, with more room
+    /// between two of them. Exposure and Contrast stand alone; the tones go by their ends.
+    var sliderRuns: [[ManualAdjustments.Slider]] {
+        switch self {
+        case .light: [[.light(.exposure)], [.light(.contrast)], [.light(.highlights), .light(.shadows)], [.light(.whites), .light(.blacks)]]
+        case .color: [PrintBalance.Control.allCases.map(ManualAdjustments.Slider.balance), Self.colorPresence.map(ManualAdjustments.Slider.presence)]
+        case .detail: [Self.detailPresence.map(ManualAdjustments.Slider.presence)]
+        case .curve, .masks, .remove, .crop, .lens: []
+        }
+    }
+}
+
+/// Light's, Color's or Detail's page: the focus's sliders and nothing else, in the runs they are read in
+/// (`AdjustInspectorTab.sliderRuns`). Light opens on Exposure, on a card of its own with its scale of stops under it. A
+/// black-and-white stock has no balance to turn, so Color is then Vibrance and Saturation alone.
+private struct SliderPage: View {
     let frame: Frame
+    let tab: AdjustInspectorTab
     @Environment(RollModel.self) private var model
 
     var body: some View {
+        let isMonochrome = model.stock(for: frame)?.monochrome != nil
+        let runs = tab.sliderRuns.filter { run in
+            !isMonochrome || !run.contains { if case .balance = $0 { true } else { false } }
+        }
         VStack(alignment: .leading, spacing: 0) {
-            ForEach(ManualAdjustments.Control.allCases, id: \.self) { control in
-                LightAdjustmentRow(frame: frame, slider: .light(control))
-                    .disabled(!model.canAdjust(frame))
-                    .padding(.bottom, 10)
-            }
-            if model.stock(for: frame)?.monochrome == nil {
-                BalanceSection(frame: frame)
-            }
-            PresenceSection(frame: frame)
-        }
-    }
-}
-
-private struct BalanceSection: View {
-    let frame: Frame
-    @Environment(RollModel.self) private var model
-
-    var body: some View {
-        InspectorGroup(title: "Balance", summary: summary,
-                       isOpen: model.isInspectorBalanceExpanded, toggle: {
-            model.endLightAdjusting(for: frame)
-            model.isInspectorBalanceExpanded.toggle()
-        }) {
-            VStack(spacing: 10) {
-                ForEach(PrintBalance.Control.allCases, id: \.self) { control in
-                    LightAdjustmentRow(frame: frame, slider: .balance(control))
+            ForEach(Array(runs.enumerated()), id: \.offset) { index, run in
+                VStack(spacing: AdjustRowMetric.rowSpacing) {
+                    ForEach(run, id: \.self) { slider in
+                        LightAdjustmentRow(frame: frame, slider: slider)
+                    }
                 }
+                // Exposure's card has more room under it than a pair has.
+                .padding(.top, index == 0 ? 0 : runs[index - 1] == [.light(.exposure)] ? AdjustRowMetric.cardSpacing : AdjustRowMetric.pairSpacing)
             }
-            .disabled(!model.canAdjust(frame))
         }
-        .contextMenu(entries: { [InspectorMenus.resetBalance(frame, model: model)] })
-    }
-
-    private var summary: String {
-        let values = if let live = model.printedLight, live.frame == frame.url {
-            live.values.balance
-        } else {
-            model.manualAdjustments(for: frame).balance
-        }
-        let active = PrintBalance.Control.allCases.filter { values.value(for: $0) != 0 }
-        guard let first = active.first else { return "No changes" }
-        if active.count > 1 { return InspectorEdits.editCount(active.count) }
-        let value = AdjustmentSliderSpec.light(.balance(first)).formatted(values.value(for: first))
-        return "\(first.title) \(value)"
-    }
-}
-
-private struct PresenceSection: View {
-    let frame: Frame
-    @Environment(RollModel.self) private var model
-
-    var body: some View {
-        InspectorGroup(title: "Presence", summary: summary,
-                       isOpen: model.isInspectorPresenceExpanded, toggle: {
-            model.endLightAdjusting(for: frame)
-            model.isInspectorPresenceExpanded.toggle()
-        }) {
-            VStack(spacing: 10) {
-                ForEach(Presence.Control.allCases, id: \.self) { control in
-                    LightAdjustmentRow(frame: frame, slider: .presence(control))
-                }
-            }
-            .disabled(!model.canAdjust(frame))
-        }
-        .contextMenu(entries: { [InspectorMenus.resetPresence(frame, model: model)] })
-    }
-
-    private var summary: String {
-        let values = if let live = model.printedLight, live.frame == frame.url {
-            live.values.presence
-        } else {
-            model.manualAdjustments(for: frame).presence
-        }
-        let active = Presence.Control.allCases.filter { values.value(for: $0) != 0 }
-        guard let first = active.first else { return "No changes" }
-        if active.count > 1 { return InspectorEdits.editCount(active.count) }
-        let value = AdjustmentSliderSpec.light(.presence(first)).formatted(values.value(for: first))
-        return "\(first.title) \(value)"
+        .disabled(!model.canAdjust(frame))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("\(tab.title) adjustments for this frame")
     }
 }
 
 // MARK: - The foot
 
-/// Compare to the starting point, held, and Reset, a menu: the tab's own resets, then the return to the starting point
-/// (`InspectorMenus.resetMenu`). Every tab's is the same button in the same place, and nothing waits behind Option.
+/// What every focus shares, on one line at the panel's foot: where the frame starts from, a quiet menu at its leading end;
+/// Compare, held, to see the frame as it starts; and Reset, a menu under one glyph: the open focus's own resets, then the
+/// return to the starting point (`InspectorMenus.resetMenu`). Nothing waits behind Option.
 ///
-/// The two share the column's 248 points, and the longer comparison, Compare to Original, is never cut: Reset's face is as
-/// narrow as its word (`InspectorMenuFace`), which leaves Compare its symbol and its words with room over, and should the
-/// words ever want more, the symbol goes before they are cut (`AdjustInspectorStateTests` holds the fit at both starting points).
+/// The three share the column's 244 points at either starting point, From Original being the longer
+/// (`AdjustInspectorStateTests` holds the fit): so Compare has no symbol and does not name what it compares to, which the
+/// menu beside it says, and Reset is its glyph.
 struct AdjustFooter: View {
     let frame: Frame
     @Environment(RollModel.self) private var model
@@ -422,23 +399,24 @@ struct AdjustFooter: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            SectionDivider()
-            HStack(spacing: Graphite.Metric.s) {
-                compareButton
-                Menu {
-                    MenuEntries(make: { InspectorMenus.resetMenu(of: model.openAdjustSection, frame: frame, model: model) })
-                } label: {
-                    InspectorMenuFace(title: "Reset")
-                }
-                .graphiteMenu()
-                .help("Reset the open tool or return the frame to its starting point")
-                .accessibilityLabel("Reset")
+        HStack(spacing: Graphite.Metric.s) {
+            AdjustStartingPoint(frame: frame)
+                // Its words begin where the page's do: the face's own padding stands outside the column.
+                .padding(.leading, -AdjustStartingPoint.inset)
+            Spacer(minLength: 0)
+            compareButton
+            Menu {
+                MenuEntries(make: { InspectorMenus.resetMenu(of: model.openAdjustSection, frame: frame, model: model) })
+            } label: {
+                InspectorGlyphMenuFace(symbol: "arrow.counterclockwise")
             }
-            .padding(.horizontal, Graphite.Metric.adjustPadding)
-            .padding(.top, 10)
-            .padding(.bottom, Graphite.Metric.m)
+            .graphiteMenu()
+            .help("Reset this focus, or return the frame to its starting point")
+            .accessibilityLabel("Reset")
         }
+        .padding(.horizontal, Graphite.Metric.adjustPadding)
+        .frame(height: Graphite.Metric.adjustFoot)
+        .overlay(alignment: .top) { Graphite.ink(0.08).frame(height: 1).accessibilityHidden(true) }
     }
 
     private var compareButton: some View {
@@ -447,21 +425,10 @@ struct AdjustFooter: View {
             // gesture below shows it only while held, including cancellation on release.
             model.isComparingAuto.toggle()
         } label: {
-            let words = Text(verbatim: AdjustActionText.compare(from: origin))
+            Text("Compare")
                 .font(Graphite.Typeface.label)
                 .lineLimit(1)
-            // With its symbol where both fit, and its words alone before a word of them is cut.
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 6) {
-                    Image(systemName: "square.split.2x1")
-                        .font(.system(size: 12, weight: .light))
-                        .accessibilityHidden(true)
-                    words.fixedSize()
-                }
-                words.fixedSize()
-                words
-            }
-            .frame(maxWidth: .infinity)
+                .fixedSize()
         }
         .buttonStyle(.graphite(.secondary, size: .small, isOn: model.isComparingAuto))
         .disabled(!canCompare)
@@ -477,56 +444,60 @@ struct AdjustFooter: View {
     }
 }
 
-extension AdjustInspectorTab {
-    /// The tab's word on the strip.
-    var title: String {
-        switch self {
-        case .light: "Light"
-        case .curve: "Curve"
-        case .masks: "Masks"
-        case .lens: "Lens"
-        case .remove: "Remove"
-        case .crop: "Crop"
-        }
-    }
+/// Where the frame's edits start: Auto, or the Original, the frame as shot at its Rated at through
+/// the film, with none of Auto's corrections. Choosing the other clears Light, Curves and masks in one
+/// undo step (docs/manual-development.md, "Starting from Original"), so it is a menu and not a switch a stray click can
+/// throw: the menu says what the choice costs before it is made. Only the choice not made can be made, so the menu is
+/// disabled, as the sliders are, when that one cannot.
+///
+/// It is said once, quietly, at the foot's leading end: "From Auto", words until the pointer is on them. It had a line of
+/// its own under the panel's title until 2026-12-07, for something chosen once a frame at most.
+private struct AdjustStartingPoint: View {
+    let frame: Frame
+    @Environment(RollModel.self) private var model
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isHovered = false
 
-    /// What VoiceOver says for its segment.
-    var accessibilityLabel: String {
-        switch self {
-        case .light: "Light adjustments"
-        case .curve: "Curve adjustments"
-        case .masks: "Mask adjustments"
-        case .lens: "Lens adjustments"
-        case .remove: "Remove objects"
-        case .crop: "Crop and Transform"
-        }
-    }
+    /// The face's padding before its first word.
+    static let inset: CGFloat = 7
 
-    /// Its help tag: what the tab holds, and its keys.
-    var help: String {
-        switch self {
-        case .light: "Exposure, Contrast, Highlights, Shadows, Whites, Blacks and Presence (⌥⌘1)"
-        case .curve: "Tone, Red, Green and Blue curves (⌥⌘2)"
-        case .masks: "Change one part of this frame (\(MaskKeys.masksTab.chord?.symbols ?? ""), \(MaskKeys.masksTabView.chord?.symbols ?? ""))"
-        case .lens: "Lens corrections (⌥⌘4)"
-        case .remove: "Remove an object from this frame (\(Self.removeKey.symbols))"
-        case .crop: "Crop, rotate, straighten and perspective transform (⌥⌘6, R)"
+    var body: some View {
+        let isFromOriginal = model.startingPoint(for: frame) == .original
+        let canChange = model.canChangeStartingPoint(frame)
+        let shape = RoundedRectangle(cornerRadius: Graphite.Metric.segmentRadius, style: .continuous)
+        Menu {
+            MenuEntries(make: { InspectorMenus.startingPoint(frame, model: model) })
+        } label: {
+            HStack(spacing: 4) {
+                Text("From")
+                    .foregroundStyle(Graphite.secondaryText)
+                Text(verbatim: isFromOriginal ? "Original" : "Auto")
+                    .foregroundStyle(Graphite.text)
+                    .contentTransition(.opacity)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8, weight: .semibold))
+                    .foregroundStyle(Graphite.secondaryText)
+                    .accessibilityHidden(true)
+            }
+            .font(Graphite.Typeface.small)
+            .lineLimit(1)
+            .fixedSize()
+            .padding(.leading, Self.inset)
+            .padding(.trailing, 6)
+            .frame(height: 24)
+            .background(shape.fill(Graphite.ink(isHovered && canChange ? 0.08 : 0)))
+            .contentShape(shape)
+            .opacity(canChange ? 1 : 0.42)
         }
-    }
-
-    /// The Remove tab's key, as its help tag says it. The key itself is the menus'.
-    static let removeKey = KeyChord("q")
-
-    /// Its symbol on the strip, over its word.
-    var symbol: String {
-        switch self {
-        case .light: "sun.max"
-        case .curve: "point.bottomleft.forward.to.point.topright.scurvepath"
-        case .masks: "circle.dashed"
-        case .lens: "camera.aperture"
-        case .remove: "eraser"
-        case .crop: "crop.rotate"
-        }
+        .graphiteMenu()
+        .disabled(!canChange)
+        .onHover { isHovered = $0 }
+        .animation(reduceMotion ? nil : Graphite.Motion.quick, value: isHovered)
+        .help(isFromOriginal ? "This frame starts from the Original: as shot at its Rated at, with the film and none of Auto's corrections."
+              : "This frame starts from Auto's exposure and lab filtration.")
+        .accessibilityLabel("This frame starts from")
+        .accessibilityValue(isFromOriginal ? "Original" : "Auto")
     }
 }
 
@@ -609,8 +580,8 @@ private struct NumberEntryEditObserver: NSViewRepresentable {
 
 /// The sizes of an inspector row: its name and its value on one line, and its track under them, running the column's width.
 /// Beside its name, as the row was until 2026-11-17, a track had what the name's column and the value's left it, 106 of the
-/// column's 240 points; under them it has all 248, and so more than twice the travel for the same hand, at the row's old pitch
-/// of 40 points (the line, the track and the room between two rows).
+/// column's 240 points; under them it has all of the column (`Graphite.Metric.adjustColumn`), and so more than twice the
+/// travel for the same hand, at the row's old pitch of 40 points (the line, the track and the room between two rows).
 enum AdjustRowMetric {
     /// The row's first line, its name and its value.
     static let line: CGFloat = 18
@@ -631,9 +602,11 @@ enum AdjustRowMetric {
     static let rowSpacing: CGFloat = 6
     static let pairSpacing: CGFloat = 14
     static let sectionSpacing: CGFloat = 16
+    /// Under Exposure's card, which is a thing of its own over Light's rows.
+    static let cardSpacing: CGFloat = 20
 }
 
-/// A value at the end of an inspector row: plain text until hovered or focused, then a field.
+/// A value at the end of an inspector row: plain text until hovered or focused, then a field on a fill, with no ring round it.
 struct AdjustValueFieldStyle: ViewModifier {
     var isFocused: Bool
     var isHovered: Bool
@@ -656,7 +629,6 @@ struct AdjustValueFieldStyle: ViewModifier {
             .padding(.horizontal, 4)
             .frame(height: height)
             .background(shape.fill(isFocused ? Graphite.control : isHovered ? Graphite.hoverFill : .clear))
-            .overlay { shape.strokeBorder(Graphite.selection.opacity(isFocused ? 0.7 : 0), lineWidth: 1) }
             .frame(width: width)
     }
 }
@@ -709,9 +681,9 @@ final class ValueArrivals {
     }
 }
 
-/// One of the Light tab's eleven, Light's six or Presence's five: the row below, bound to the frame's own values. Its gesture's
-/// steps go to the print alone, the edit taking them once as it ends (`RollModel.moveLight`), as a mask's rows do; the row shows its
-/// own steps meanwhile. A Presence row's menu also offers Reset Presence, which has no button.
+/// One of the whole picture's sliders, on Light's, Color's or Detail's page: the row below, bound to the frame's own values. Its
+/// gesture's steps go to the print alone, the edit taking them once as it ends (`RollModel.moveLight`), as a mask's rows do; the
+/// row shows its own steps meanwhile. A Color or a Detail row's menu also offers its page's reset, which has no button.
 struct LightAdjustmentRow: View {
     let frame: Frame
     let slider: ManualAdjustments.Slider
@@ -741,12 +713,13 @@ struct LightAdjustmentRow: View {
                     model.histogramZone = nil
                 }
             }
+            .revealsEdit(.slider(slider))
     }
 
     private var groupReset: (@MainActor () -> MenuEntry)? {
-        switch slider {
-        case .balance: return { [model, frame] in InspectorMenus.resetBalance(frame, model: model) }
-        case .presence: return { [model, frame] in InspectorMenus.resetPresence(frame, model: model) }
+        switch AdjustInspectorTab.focus(of: slider) {
+        case .color: return { [model, frame] in InspectorMenus.resetColor(frame, model: model) }
+        case .detail: return { [model, frame] in InspectorMenus.resetDetail(frame, model: model) }
         default: return nil
         }
     }
@@ -789,9 +762,9 @@ private struct RowHitShape: ViewModifier {
 }
 
 /// An inspector slider's row: its name, the slider and its value, whatever the value belongs to; the
-/// Light tab's eleven (`LightAdjustmentRow`) and a selected mask's Amount and six are the same row, with
+/// whole picture's sliders (`LightAdjustmentRow`) and a selected mask's Amount and six are the same row, with
 /// its keys, scrubbing, double-click reset and Option clipping view. A right-click on its name, its slider
-/// or its value offers that reset by the row's name (`InspectorMenus.sliderRow`), then its group's reset if it is given one; the
+/// or its value offers that reset by the row's name (`InspectorMenus.sliderRow`), then its page's reset if it is given one; the
 /// value keeps its field's own text menu while it is typed in.
 /// The slider streams valid values during a drag, then commits one complete edit gesture.
 /// Its numeric field rejects invalid input instead of silently clamping a photographer's entry.
@@ -921,7 +894,7 @@ struct ManualAdjustmentRow<Snapshot: Equatable & Sendable>: View {
                              onEditingChanged: dragChanged, onReset: reset,
                              onFocusChanged: { sliderFocused = $0 }, onClipping: showClipping,
                              isClippingShown: model.lightClipping != nil, menu: menuEntries,
-                             showsRuler: isHovered || isDragging || sliderFocused, showsEVScale: isExposure, limits: limits,
+                             showsRuler: isHovered || isDragging, showsEVScale: isExposure, limits: limits,
                              onWriteQueued: onSliderWriteQueued)
                 .frame(height: isExposure ? 23 : AdjustRowMetric.track)
                 .help(spec.sliderHelp(help))

@@ -260,16 +260,18 @@ final class RollModel {
         }
     }
     var openAdjustSection: AdjustInspectorTab? { inspectorNavigation.openSection }
-    /// The preferred section and the entry point used by the existing menu commands and drive hook.
+    /// The focus last open, and the entry point the menu commands and the drive hook use.
     var adjustTab: AdjustInspectorTab {
         get { inspectorNavigation.preferredSection }
         set { inspectorNavigation.open(newValue) }
     }
-    var isInspectorBalanceExpanded = false
-    var isInspectorPresenceExpanded = false
-    var isInspectorDefringeExpanded = false
-    var isInspectorTransformExpanded = true
-    var isInspectorWarpExpanded = false
+    /// The face of Crop's page that shows: the crop itself, or the perspective under it (`CropFace`).
+    var cropFace = CropFace.crop {
+        didSet {
+            // A tool in hand belongs to the face that has its button.
+            if cropFace != oldValue, let face = cropEditor.activeTool.face, face != cropFace { cropEditor.activeTool = .crop }
+        }
+    }
     /// The masks tool's interface state: its own object, so its changes reach only what reads them.
     let maskEditor = MaskEditor()
     let cropEditor = CropEditor()

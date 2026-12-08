@@ -665,18 +665,18 @@ import Testing
         let intentOnly = try GeometrySettings(aspectLock: .square, constrainToImage: false)
         let untouched = InspectorEdits(ManualAdjustments.identity.settingGeometry(intentOnly))
         #expect(untouched.count(in: .crop) == 0)
-        #expect(untouched.summary(for: .crop, hasLensProfile: nil) == "Original")
+        #expect(untouched.summary(for: .crop) == "Original")
 
         let crop = try GeometrySettings.CropRect(x: 0.25, y: 0.25, width: 0.5, height: 0.5)
         let cropped = InspectorEdits(ManualAdjustments.identity.settingGeometry(intentOnly.settingCrop(crop)))
         #expect(cropped.count(in: .crop) == 1)
-        #expect(cropped.summary(for: .crop, hasLensProfile: nil) == "1 edit")
+        #expect(cropped.summary(for: .crop) == "1 edit")
 
         let geometry = try GeometrySettings(crop: crop, aspectLock: .square, orientation: .init(quarterTurns: 1),
             straighten: 5, perspective: .init(scale: 110), warpMode: .quad(CropInteraction.defaultQuad()))
         let edited = InspectorEdits(ManualAdjustments.identity.settingGeometry(geometry))
         #expect(edited.count(in: .crop) == 5 && edited.count == 5)
-        #expect(edited.summary(for: .crop, hasLensProfile: nil) == "5 edits")
+        #expect(edited.summary(for: .crop) == "5 edits")
     }
 
     @Test func quadToolFallsBackWithoutAQuadAndReconcilesOnUndoAndSliderEdits() async throws {

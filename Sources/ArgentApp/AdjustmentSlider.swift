@@ -7,7 +7,8 @@ import SwiftUI
 /// The sliders `.` and `,` move among, each a tab's or a selected mask's own, so the keys never leave
 /// the set on screen for one of the same name elsewhere in the window.
 enum AdjustmentSliderGroup: Hashable, Sendable {
-    /// The Light tab's eleven: Light's six, then Presence's five.
+    /// The whole picture's sliders, of which a page shows its own: Light's six, Color's balance with Vibrance and Saturation,
+    /// or Detail's three.
     case light
     case lens
     case crop
@@ -215,7 +216,7 @@ struct AdjustmentSliderSpec: Equatable, Sendable {
 /// A native control owns tracking, focus and accessibility; its cell draws the track.
 /// Stepping belongs to the input adapter, so it doesn't require hundreds of tick marks.
 ///
-/// A slider in a group (`AdjustmentSliderSpec.group`), as the Light tab's eleven are, also takes
+/// A slider in a group (`AdjustmentSliderSpec.group`), as Light's six are, also takes
 /// Lightroom Classic's keys: = and − step the focused slider (`keyStep`), . and , move focus to the
 /// next or previous one in the group, and Option held while one moves shows the clipping view
 /// (`LightClipping`).
@@ -248,7 +249,6 @@ struct AdjustmentSlider: NSViewRepresentable {
     var limits: ClosedRange<Float>? = nil
     /// Lets the row take a throttled pointer step before an operation ends the gesture.
     var onWriteQueued: ((@escaping () -> Void) -> Void)? = nil
-    @Environment(\.editedInspectorFocus) private var editedFocus
     @Environment(\.isEnabled) private var isEnabled
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -262,8 +262,9 @@ struct AdjustmentSlider: NSViewRepresentable {
         slider.isVertical = false
         slider.isContinuous = true
         slider.numberOfTickMarks = 0
+        // No focus ring, the system's or its own: the panel's controls show none.
         slider.focusRingType = .none
-        // The knob's focus ring reaches past the track's ends.
+        // A knob at either end reaches past the track's ends.
         slider.clipsToBounds = false
         slider.target = context.coordinator
         slider.action = #selector(Coordinator.changed(_:))
@@ -303,7 +304,6 @@ struct AdjustmentSlider: NSViewRepresentable {
         if slider.drawnPalette != palette { slider.drawnPalette = palette; redraw = true }
         if slider.showsRuler != showsRuler { slider.showsRuler = showsRuler; redraw = true }
         if slider.showsEVScale != showsEVScale { slider.showsEVScale = showsEVScale; redraw = true }
-        slider.editedFocus = editedFocus
         slider.limits = limits
         slider.onEditingChanged = onEditingChanged
         slider.onTrackingEnded = { [weak coordinator = context.coordinator] in coordinator?.writePending() }
@@ -327,7 +327,6 @@ struct AdjustmentSlider: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ slider: AdjustmentSliderControl, coordinator: Coordinator) {
-        slider.handOffEditedFocusIfNeeded()
         slider.endGlide()
         slider.endClipping()
         slider.onClipping = nil
@@ -411,7 +410,6 @@ final class AdjustmentSliderControl: NSSlider {
     /// Whether the track draws its ruler (`AdjustmentSlider.showsRuler`).
     var showsRuler = false
     var showsEVScale = false
-    var editedFocus: EditedInspectorFocus?
     /// Where the knob may stand just now (`AdjustmentSlider.limits`).
     var limits: ClosedRange<Float>?
     var onEditingChanged: ((Bool) -> Void)?
@@ -652,7 +650,6 @@ final class AdjustmentSliderControl: NSSlider {
     override func resignFirstResponder() -> Bool {
         let accepted = super.resignFirstResponder()
         if accepted {
-            handOffEditedFocusIfNeeded()
             endClipping()
             onFocusChanged?(false)
             needsDisplay = true
@@ -696,49 +693,14 @@ final class AdjustmentSliderControl: NSSlider {
         change(to: value)
     }
 
-    /// Period and comma wrap within the current tool or across the visible controls in Edited.
+    /// Period and comma wrap within the page's sliders of this one's group.
     private func focusNeighbour(_ offset: Int) {
         guard let group = spec.group, let window, let content = window.contentView else { return }
-        let sliders: [AdjustmentSliderControl]
-        if editedFocus != nil {
-            sliders = Self.editedSliders(in: content)
-        } else {
-            sliders = Self.sliders(in: group, under: content).filter(\.isEnabled)
-        }
+        let sliders = Self.sliders(in: group, under: content).filter(\.isEnabled)
         guard let index = sliders.firstIndex(where: { $0 === self }) else { return }
         let slider = sliders[(index + offset + sliders.count) % sliders.count]
         guard window.makeFirstResponder(slider) else { return }
         slider.scrollToVisible(slider.bounds)
-    }
-
-    /// AppKit can resign a removed row before SwiftUI dismantles it, or dismantle it while it still
-    /// owns the keyboard. In either case, wait for the new rows before choosing a successor.
-    fileprivate func handOffEditedFocusIfNeeded() {
-        guard let editedFocus, editedFocus.isCurrent, let window, window.firstResponder === self else { return }
-        let group = spec.group, order = spec.order
-        DispatchQueue.main.async { [weak self, weak window] in
-            guard editedFocus.isCurrent, let window, let content = window.contentView else { return }
-            content.layoutSubtreeIfNeeded()
-            let remaining = Self.editedSliders(in: content)
-            guard !remaining.contains(where: { $0 === self }),
-                  !(window.firstResponder is AdjustmentSliderControl) || window.firstResponder === self else { return }
-            let laterGroups = Self.editedGroups.drop(while: { $0 != group }).dropFirst()
-            let next = remaining.first { slider in
-                (slider.spec.group == group && slider.spec.order > order) || laterGroups.contains { $0 == slider.spec.group }
-            } ?? remaining.first
-            if let next, window.makeFirstResponder(next) {
-                next.scrollToVisible(next.bounds)
-            } else {
-                editedFocus.requestFilterFocus()
-            }
-        }
-    }
-
-    private static let editedGroups: [AdjustmentSliderGroup] = [.light, .lens, .crop]
-
-    private static func editedSliders(in content: NSView) -> [AdjustmentSliderControl] {
-        editedGroups.flatMap { sliders(in: $0, under: content) }
-            .filter { $0.editedFocus != nil && $0.isEnabled }
     }
 
     /// `group`'s sliders in `view`'s hierarchy, in the group's order, whichever way the views were added.
@@ -778,16 +740,15 @@ final class AdjustmentSliderControl: NSSlider {
 /// The Graphite slider: a fine matte track running its row's width, the stretch from its mark to the value in the theme's
 /// selection colour and a point heavier than the track (from the lower end, on a unipolar slider), so what has moved and which
 /// way reads down a column without its numbers, and the system's small knob. A tinted track (`AdjustmentSliderSpec.tint`) is
-/// drawn in its two colours and has no fill. While the pointer is over its row, or the slider is held or has the keyboard, a
-/// ruler of twenty divisions shows under the track. Keyboard focus draws a ring round the knob, clear of it, so the focused one
-/// of a tab's sliders reads at a glance; the control does not clip, so the ring stays whole at either end. Tracking reads the
-/// same geometry (`AdjustmentSliderControl.mouseDown`).
+/// drawn in its two colours and has no fill. While the pointer is over its row, or the slider is held, a ruler of twenty
+/// divisions shows under the track. Keyboard focus draws nothing of its own: the panel's controls show no focus indicator (the
+/// owner, 2026-12-07). Tracking reads the same geometry (`AdjustmentSliderControl.mouseDown`).
 private final class AdjustmentSliderCell: NSSliderCell {
     private static let knob: CGFloat = 11
     private static let inset: CGFloat = 6
     /// The fill's height, over the track's 2 points, and a tinted track's.
     private static let fill: CGFloat = 3
-    private static let tinted: CGFloat = 4
+    private static let tinted: CGFloat = 3
     /// The ruler's divisions, and each tick's height.
     private static let divisions = 20
     private static let tick: CGFloat = 3
@@ -847,21 +808,25 @@ private final class AdjustmentSliderCell: NSSliderCell {
         }
     }
 
+    /// Exposure's ruler, in stops: a tall mark at each whole stop and a short one at each third, matching the third-stop
+    /// keyboard step, with no fill, so the marker alone says where the value stands. Marks within the marker's reach give way
+    /// to it, as the mock's ruler does under its knob's edge of panel. Tracking remains continuous.
     private func drawEVScale(in track: NSRect, alpha: CGFloat) {
-        // Three subdivisions per stop, matching the third-stop keyboard step. Tracking remains continuous.
         let divisions = 30
+        let marker = knobRect(flipped: controlView?.isFlipped ?? false).midX
         for division in 0...divisions {
             let x = track.minX + CGFloat(division) / CGFloat(divisions) * track.width
+            guard abs(x - marker) > Self.markerReach else { continue }
             let wholeStop = division.isMultiple(of: 3)
-            let center = division == divisions / 2
-            let height: CGFloat = center ? 13 : wholeStop ? 9 : 4
-            Graphite.inkNSColor((wholeStop ? 0.52 : 0.32) * alpha).setFill()
+            let height: CGFloat = wholeStop ? 13 : 5
+            Graphite.inkNSColor((wholeStop ? 0.66 : 0.3) * alpha).setFill()
             NSRect(x: x - 0.5, y: track.midY - height / 2, width: 1, height: height).fill()
         }
-        let marker = knobRect(flipped: controlView?.isFlipped ?? false).midX
-        NSColor(Graphite.selection).withAlphaComponent(0.75 * alpha).setFill()
-        NSRect(x: min(track.midX, marker), y: track.midY - 1, width: abs(marker - track.midX), height: 2).fill()
     }
+
+    /// Exposure's marker: a bar 18 points tall with a cap at either end, and the room either side of it no mark is drawn in.
+    private static let markerHeight: CGFloat = 18
+    private static let markerReach: CGFloat = 3.5
 
     /// A tinted track's colours, the lower end first, through a neutral at its middle, where the slider does nothing.
     private static func colors(of tint: AdjustmentSliderSpec.Tint) -> [NSColor] {
@@ -879,18 +844,14 @@ private final class AdjustmentSliderCell: NSSliderCell {
     }
 
     override func drawKnob(_ knobRect: NSRect) {
-        if let view = controlView, view.window?.firstResponder === view {
-            NSColor(Graphite.selection).withAlphaComponent(isEnabled ? 0.9 : 0.4).setStroke()
-            let ring = NSBezierPath(ovalIn: knobRect.insetBy(dx: -3.5, dy: -3.5))
-            ring.lineWidth = Graphite.Metric.focusRing - 0.5
-            ring.stroke()
-        }
         if (controlView as? AdjustmentSliderControl)?.showsEVScale == true {
-            NSColor(Graphite.selection).withAlphaComponent(isEnabled ? 1 : 0.4).setFill()
-            let mark = NSRect(x: knobRect.midX - 1, y: knobRect.midY - 8, width: 2, height: 16)
-            mark.fill()
-            let top = controlView?.isFlipped == true ? mark.minY : mark.maxY - 2
-            NSRect(x: knobRect.midX - 3, y: top, width: 6, height: 2).fill()
+            // An I-beam in the text's colour: the bar, and a cap across either end of it.
+            NSColor(Graphite.text).withAlphaComponent(isEnabled ? 1 : 0.4).setFill()
+            let mark = NSRect(x: knobRect.midX - 1, y: knobRect.midY - Self.markerHeight / 2, width: 2, height: Self.markerHeight)
+            NSBezierPath(roundedRect: mark, xRadius: 1, yRadius: 1).fill()
+            for y in [mark.minY, mark.maxY - 2] {
+                NSBezierPath(roundedRect: NSRect(x: knobRect.midX - 4, y: y, width: 8, height: 2), xRadius: 1, yRadius: 1).fill()
+            }
         } else {
             super.drawKnob(knobRect)
         }

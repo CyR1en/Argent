@@ -25,6 +25,22 @@ struct FrameHistogramTests {
         #expect(histogram.summary == "No clipping")
     }
 
+    /// Luminance is the codes weighed as Rec. 709 weighs them, on the channels' scale: a gray is its own code, and a pure
+    /// red, green or blue falls where its weight puts it.
+    @Test func luminanceWeighsTheCodesAsRec709DoesOnTheChannelsScale() throws {
+        #expect(FrameHistogram.luma(128, 128, 128) == 128)
+        #expect(FrameHistogram.luma(255, 0, 0) == 54 && FrameHistogram.luma(0, 255, 0) == 182 && FrameHistogram.luma(0, 0, 255) == 18)
+        let histogram = try #require(FrameHistogram.measure(rgbx: pixels(
+            Array(repeating: (128, 128, 128), count: 30) + Array(repeating: (200, 64, 64), count: 10))))
+        #expect(histogram.luma.count == FrameHistogram.binCount)
+        // The gray agrees in all four, so its luminance stands as tall as its channels on the one scale.
+        #expect(histogram.luma[FrameHistogram.bin(128)] == 1 && histogram.green[FrameHistogram.bin(128)] == 1)
+        #expect(histogram.luma.allSatisfy { $0 >= 0 && $0 <= 1 })
+        // The red's luminance, 0.2126 × 200 + 0.7152 × 64 + 0.0722 × 64 = 92.9, is a tone none of its channels has.
+        let red = FrameHistogram.bin(93)
+        #expect(histogram.luma[red] > 0 && histogram.red[red] == 0 && histogram.green[red] == 0)
+    }
+
     @Test func clippingCountsAPixelWithAnyChannelAtAnEnd() throws {
         let histogram = try #require(FrameHistogram.measure(rgbx: pixels(
             Array(repeating: (120, 120, 120), count: 96) + [(0, 40, 40), (0, 0, 0), (255, 200, 200), (128, 128, 128)])))

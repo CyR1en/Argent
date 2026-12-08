@@ -618,20 +618,30 @@ struct ArgentCommands: Commands {
             Toggle("Adjustments", isOn: Binding(get: { model.isAdjustmentsShown }, set: { model.isAdjustmentsShown = $0 }))
                 .keyboardShortcut("a", modifiers: [.command, .shift])
                 .disabled(state.openFrame == nil || !state.actsOnRoll)
-            // The inspector's tabs, for a keyboard that Tab cannot take to its buttons.
+            // The inspector's focuses, in its spine's order, for a keyboard that Tab cannot take to its buttons. The six that
+            // were its tabs keep the chords they had; Color, Detail and Edits, which came with the spine, take the next three.
             Button("Light Adjustments") { model.showInspector(tab: .light) }
                 .keyboardShortcut("1", modifiers: [.command, .option])
+                .disabled(state.openFrame == nil || !state.actsOnRoll)
+            Button("Color Adjustments") { model.showInspector(tab: .color) }
+                .keyboardShortcut("7", modifiers: [.command, .option])
+                .disabled(state.openFrame == nil || !state.actsOnRoll)
+            Button("Detail Adjustments") { model.showInspector(tab: .detail) }
+                .keyboardShortcut("8", modifiers: [.command, .option])
                 .disabled(state.openFrame == nil || !state.actsOnRoll)
             Button("Curve Adjustments") { model.showInspector(tab: .curve) }
                 .keyboardShortcut("2", modifiers: [.command, .option])
                 .disabled(state.openFrame == nil || !state.actsOnRoll)
             MaskKeys.masksTabView.menuItem(model: model, state: state)
-            Button("Lens Adjustments") { model.showInspector(tab: .lens) }
-                .keyboardShortcut("4", modifiers: [.command, .option])
-                .disabled(state.openFrame == nil || !state.actsOnRoll)
             if state.showsRemoveTab { RemoveKeys.tabView.menuItem(model: model, state: state) }
             Button("Crop & Transform") { model.showInspector(tab: .crop) }
                 .keyboardShortcut("6", modifiers: [.command, .option])
+                .disabled(state.openFrame == nil || !state.actsOnRoll)
+            Button("Lens Adjustments") { model.showInspector(tab: .lens) }
+                .keyboardShortcut("4", modifiers: [.command, .option])
+                .disabled(state.openFrame == nil || !state.actsOnRoll)
+            Button("Edits") { model.showInspectorEdits() }
+                .keyboardShortcut("9", modifiers: [.command, .option])
                 .disabled(state.openFrame == nil || !state.actsOnRoll)
             Toggle("Gray Surround", isOn: Binding(get: { model.graySurround }, set: { model.graySurround = $0 }))
                 .keyboardShortcut("g", modifiers: [.command, .shift])

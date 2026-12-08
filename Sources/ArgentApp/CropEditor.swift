@@ -22,7 +22,21 @@ enum CropGridMode: Int, CaseIterable, Sendable {
     var next: CropGridMode { Self.allCases[(rawValue + 1) % Self.allCases.count] }
 }
 
-enum CropTool: Equatable, Sendable { case crop, level, guided, quad }
+enum CropTool: Equatable, Sendable {
+    case crop, level, guided, quad
+
+    /// The face of Crop's page that has the tool's button (`CropFace`); none for the crop itself, which is under both.
+    var face: CropFace? {
+        switch self {
+        case .crop: nil
+        case .level: .crop
+        case .guided, .quad: .perspective
+        }
+    }
+}
+
+/// The two faces of Crop's page, behind one switch: the crop, with its turns and its straighten, and the perspective under it.
+enum CropFace: Hashable, Sendable { case crop, perspective }
 
 enum CropHandle: Equatable, Hashable, Sendable {
     case topLeft, topRight, bottomRight, bottomLeft, top, right, bottom, left, interior, rotate

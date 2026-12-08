@@ -57,7 +57,7 @@ struct ContentView: View {
                         .id(frame.url)
                         .padding(.horizontal, Graphite.Metric.inspectorGutter)
                         .padding(.bottom, Graphite.Metric.workspaceInset)
-                        .frame(width: Graphite.Metric.inspectorWidth)
+                        .frame(width: Graphite.Metric.adjustInspectorWidth)
                         .frame(maxHeight: .infinity)
                         .transition(.move(edge: .trailing).combined(with: .opacity))
                 } else if showsDevelopPanel {
@@ -334,7 +334,7 @@ private struct RollWorkspace: View {
                 // on its way to another width, and the sheet would show beside a surround as wide as the frame view.
                 .overlay(alignment: .topLeading) {
                     frameSurroundLayer
-                        .padding(.trailing, -Graphite.Metric.inspectorWidth)
+                        .padding(.trailing, -Graphite.Metric.adjustInspectorWidth)
                         .allowsHitTesting(false)
                 }
                 .transition(.opacity)

@@ -177,10 +177,19 @@ import SwiftUI
         /// The column the inspector takes beyond the workspace.
         static let inspectorWidth: CGFloat = inspectorPanelWidth + 2 * inspectorGutter
         static let inspectorPadding: CGFloat = 20
-        /// The Adjust inspector's own: from the panel's edges to its controls, which leaves a slider's track, running its row's
-        /// width, 248 points.
+        /// The Adjust inspector's panel: wider than the column's other panels by its spine (`AdjustSpine`), so the page beside
+        /// the spine keeps a column as wide as theirs.
+        static let adjustPanelWidth: CGFloat = 320
+        /// The spine down the Adjust panel's leading edge: a focus's symbol over its word.
+        static let adjustSpine: CGFloat = 44
+        /// The column the Adjust inspector takes beyond the workspace.
+        static let adjustInspectorWidth: CGFloat = adjustPanelWidth + 2 * inspectorGutter
+        /// From a panel's edges, or the spine's, to its controls. Beside the spine it leaves a slider's track, running its
+        /// row's width, 244 points (`adjustColumn`).
         static let adjustPadding: CGFloat = 16
-        static let adjustColumn: CGFloat = inspectorPanelWidth - 2 * adjustPadding
+        static let adjustColumn: CGFloat = adjustPanelWidth - adjustSpine - 2 * adjustPadding
+        /// The Adjust panel's foot: one line, its controls centred in it.
+        static let adjustFoot: CGFloat = 56
 
         // Pictures.
         static let thumbnailRadius: CGFloat = 4

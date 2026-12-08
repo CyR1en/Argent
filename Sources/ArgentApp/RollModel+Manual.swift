@@ -519,9 +519,16 @@ extension RollModel {
 
     func resetBalance(for frame: Frame) { reset(.balance, for: frame) }
 
-    /// Reset Presence: Texture, Clarity, Dehaze, Vibrance and Saturation cleared in one undo step, Light, the curves and the masks
+    /// Presence's five, Texture, Clarity, Dehaze, Vibrance and Saturation, cleared in one undo step, Light, the curves and the masks
     /// kept, as Reset Light keeps Presence. A frame left with nothing lets its pin go, as Reset Light's does.
     func resetPresence(for frame: Frame) { reset(.presence, for: frame) }
+
+    /// Reset Color: Color's page cleared, Warmth and Magenta with Vibrance and Saturation, in one undo step, and everything
+    /// else kept, Detail's three among it though they are Presence's too. A frame left with nothing lets its pin go.
+    func resetColor(for frame: Frame) { reset(AdjustInspectorTab.color.sliders, for: frame) }
+
+    /// Reset Detail: Texture, Clarity and Dehaze cleared in one undo step, and everything else kept.
+    func resetDetail(for frame: Frame) { reset(AdjustInspectorTab.detail.sliders, for: frame) }
 
     func resetLens(for frame: Frame) { reset(.lens, for: frame) }
 
@@ -536,9 +543,21 @@ extension RollModel {
     /// (`suspendLightAdjusting`): its pending values reach the edit before the reset rather than over it, and what it sets after the
     /// reset is printed from the cleared edit and written at its release (docs/presence-plan.md, section 3).
     private func reset(_ parts: ManualAdjustments.Parts, for frame: Frame, actionName: String = "Adjust Frame") {
+        reset(for: frame, actionName: actionName) { $0.clearing(parts) }
+    }
+
+    /// A page's reset, of sliders that are not a part by themselves: each back at zero. Presence with all five at zero is its
+    /// identity again, whatever version it had (`Presence.setting`).
+    private func reset(_ sliders: [ManualAdjustments.Slider], for frame: Frame) {
+        reset(for: frame, actionName: "Adjust Frame") { values in
+            sliders.reduce(values) { cleared, slider in (try? cleared.setting(slider, to: 0)) ?? cleared }
+        }
+    }
+
+    private func reset(for frame: Frame, actionName: String, clearing: (ManualAdjustments) -> ManualAdjustments) {
         let held = suspendLightAdjusting(on: [frame.url])
         defer { resumeLightAdjusting(on: held) }
-        let values = manualAdjustments(for: frame), cleared = values.clearing(parts)
+        let values = manualAdjustments(for: frame), cleared = clearing(values)
         guard cleared != values, canAdjust(frame) else { return }
         beginManualGesture(for: frame)
         setManualAdjustments(cleared, for: frame)
@@ -1487,7 +1506,7 @@ extension RollModel {
 
     func exitCropTab(for frame: Frame) {
         endCropAdjusting(for: frame)
-        if openAdjustSection == .crop { toggleInspectorSection(.crop, for: frame) }
+        inspectorNavigation.leave(.crop)
     }
 
     func maskLens(for frame: Frame, settings: LensSettings) -> MaskLens? {

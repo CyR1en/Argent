@@ -163,21 +163,10 @@ struct MaskPicker: View {
         VStack(alignment: .leading, spacing: 0) {
             InspectorSectionHeader(title: "Draw")
                 .padding(.bottom, AdjustRowMetric.rowSpacing)
-            // Three across, each its symbol over its word.
+            // Three across, each its symbol beside its word, as the Find tiles are (the mock's tiles, 34 points).
             HStack(spacing: Self.gap) {
                 ForEach(MaskTile.draw, id: \.self) { tile in
-                    button(tile, waiting: waiting) {
-                        VStack(spacing: Graphite.Metric.xs) {
-                            Image(systemName: tile.symbol)
-                                .font(.system(size: Graphite.Metric.railIcon, weight: .light))
-                                .frame(height: 20)
-                                .accessibilityHidden(true)
-                            Text(verbatim: tile.title)
-                                .font(Graphite.Typeface.small)
-                                .lineLimit(1)
-                        }
-                        .frame(maxWidth: .infinity, minHeight: 54)
-                    }
+                    button(tile, waiting: waiting) { face(tile) }
                 }
             }
             InspectorSectionHeader(title: "Find")
@@ -188,20 +177,7 @@ struct MaskPicker: View {
                 ForEach(0..<(MaskTile.find.count + 1) / 2, id: \.self) { row in
                     HStack(spacing: Self.gap) {
                         ForEach(MaskTile.find.dropFirst(row * 2).prefix(2), id: \.self) { tile in
-                            button(tile, waiting: waiting) {
-                                HStack(spacing: 6) {
-                                    Image(systemName: tile.symbol)
-                                        .font(.system(size: 13, weight: .light))
-                                        .frame(width: 18)
-                                        .accessibilityHidden(true)
-                                    Text(verbatim: tile.title)
-                                        .font(Graphite.Typeface.small)
-                                        .lineLimit(1)
-                                        .fixedSize()
-                                }
-                                .padding(.horizontal, Graphite.Metric.s)
-                                .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
-                            }
+                            button(tile, waiting: waiting) { face(tile) }
                         }
                     }
                 }
@@ -218,6 +194,24 @@ struct MaskPicker: View {
                     .padding(.top, Graphite.Metric.m)
             }
         }
+    }
+
+    /// A tile's face: its symbol in the secondary, beside its word, 34 points tall.
+    private func face(_ tile: MaskTile) -> some View {
+        HStack(spacing: 7) {
+            Image(systemName: tile.symbol)
+                .font(.system(size: 13, weight: .light))
+                // A step back from the tile's words, which a tile that cannot be used dims with it.
+                .foregroundStyle(.secondary)
+                .frame(width: 16)
+                .accessibilityHidden(true)
+            Text(verbatim: tile.title)
+                .font(Graphite.Typeface.small)
+                .lineLimit(1)
+                .fixedSize()
+        }
+        .padding(.horizontal, 9)
+        .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
     }
 
     /// Why no tile can start a mask on this frame, when it is not that the frame is still getting ready.
