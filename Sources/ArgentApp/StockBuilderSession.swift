@@ -479,7 +479,9 @@ import SwiftUI
 
     /// The preview's stock. While a control moves it is a draft with `CustomStockCompiler.previewSize` points a side, compiled in
     /// a few milliseconds; `faithful` is the stock as Save compiles it, fifty times the work, which the preview shows once the
-    /// controls rest. A draft's points are most of a stop apart and its tones run straight between them: over gray and tinted
+    /// controls rest. On a look imported at `CubeImporter.gridSize` points, whose finer print Save keeps
+    /// (`CustomStockCompiler.printSize`), it is nearly four times that again: 30 ms to 8.5 in release (measured, 2026-12-08).
+    /// A draft's points are most of a stop apart and its tones run straight between them: over gray and tinted
     /// ramps it prints up to 11 of 255 levels from the saved stock on a neutral base and 6 on Portra 400, and its local
     /// contrast is up to 2.7 times the saved stock's or as little as 1/2.7 of it (measured, 2026-11-28). A baked frame's look
     /// is always the saved size, whose settings are read from its tables.

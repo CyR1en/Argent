@@ -60,6 +60,24 @@ import Testing
         #expect(throws: StockError.self) { try compile(spec) }
     }
 
+    /// A stock derived from a look imported at `CubeImporter.gridSize` is saved, and shown faithfully, on that grid, not
+    /// resampled onto the builder's 65 points; a draft stays a draft. A foundation of 65 points, as every baked stock and
+    /// every look imported before 2026-12-08 is, and a neutral base still compile at 65.
+    @Test func aStockDerivedFromAFinerImportKeepsItsGrid() throws {
+        let imported = try CubeImporter.bake(.identity(size: 2), id: "user-imported", name: "Imported")
+        let spec = CustomStockSpec(derivedFrom: imported)
+        let saved = try compile(spec, base: imported, size: CustomStockCompiler.saveSize)
+        #expect(saved.print.size == CubeImporter.gridSize)
+        let largest = zip(saved.print.values, imported.print.values).map { abs($0 - $1) }.max() ?? .infinity
+        #expect(largest < 1e-5, "a derived stock with nothing changed holds its foundation's nodes, \(largest) apart")
+        #expect(try compile(spec, base: imported).print.size == CustomStockCompiler.previewSize)
+        let older = try CubeImporter.bake(.identity(size: 2), id: "user-older", name: "Older", size: 65)
+        #expect(try compile(CustomStockSpec(derivedFrom: older), base: older, size: CustomStockCompiler.saveSize).print.size == 65)
+        #expect(CustomStockCompiler.printSize(CustomStockCompiler.saveSize, foundation: nil) == CustomStockCompiler.saveSize)
+        #expect(CustomStockCompiler.printSize(CustomStockCompiler.saveSize, foundation: MonochromeFilm.stocks.first)
+                    == CustomStockCompiler.saveSize)
+    }
+
     @Test func recipeRoundTripAndPhysicalProfilesValidate() throws {
         var spec = CustomStockSpec(base: .monochrome)
         spec.splitTone.shadows.hue = 215
