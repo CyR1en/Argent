@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreImage
 import Foundation
 import ImageIO
 import Metal
@@ -41,6 +42,7 @@ import Testing
         #expect(written[kCGImagePropertyPixelWidth] as? Int == picture.width)
         #expect(written[kCGImagePropertyOrientation] as? Int ?? 1 == 1)
         #expect(written[kCGImagePropertyDepth] as? Int == (format == .tiff16 ? 16 : 8))
+        if format == .tiff16 { #expect(written[kCGImagePropertyHasAlpha] as? Bool != true) }
         let profile = written[kCGImagePropertyProfileName] as? String ?? ""
         #expect(profile.contains(space == .sRGB ? "sRGB" : space == .displayP3 ? "P3" : "Adobe RGB"), "\(profile)")
 
@@ -254,6 +256,60 @@ import Testing
         let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
         print("MEASURE 64x48 16-bit TIFF: compression \(tiff[kCGImagePropertyTIFFCompression] ?? "none"), \(size) bytes")
         #expect(tiff[kCGImagePropertyTIFFCompression] as? Int == 1)
+    }
+
+    /// 16-bit TIFF is red, green and blue at 16 bits, 48 bits a pixel, with no alpha: the render's is always opaque, and a fourth
+    /// sample made the file a third larger (colour audit 2026-12-08, finding A3). Its samples are Core Image's RGBA16 render's, and
+    /// its profile the output space's, in every space, uncompressed and the right way up.
+    @Test(arguments: OutputSpace.allCases)
+    func sixteenBitTIFFHasNoAlpha(space: OutputSpace) throws {
+        let gpu = try GPU()
+        let encoder = try ImageEncoder(gpu: gpu)
+        let width = 96, height = 64
+        let texture = try gpu.makeTexture(width: width, height: height)
+        var pixels = [Float16](repeating: 1, count: width * height * 4)
+        for y in 0..<height { for x in 0..<width {
+            let i = (y * width + x) * 4
+            pixels[i] = Float16(1.2 * Float(x) / Float(width)); pixels[i + 1] = Float16(Float(y) / Float(height)); pixels[i + 2] = 0.05
+        } }
+        pixels.withUnsafeBytes { texture.replace(region: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0,
+                                                 withBytes: $0.baseAddress!, bytesPerRow: width * 8) }
+        let picture = try encoder.picture(texture, colorSpace: gpu.workingColorSpace, format: .tiff16, space: space)
+        #expect(picture.alphaInfo == .noneSkipLast && picture.bitsPerComponent == 16)
+        // The RGBA16 render a 16-bit picture was before, red, green and blue of it.
+        let image = try #require(CIImage(mtlTexture: texture, options: [.colorSpace: gpu.workingColorSpace]))
+        let rgba = try #require(gpu.ciContext.createCGImage(image, from: image.extent, format: .RGBA16, colorSpace: space.colorSpace,
+                                                            deferred: false))
+        func samples(_ image: CGImage) throws -> [UInt16] {
+            let data = try #require(image.dataProvider?.data) as Data
+            let channels = image.bitsPerPixel / 16
+            return data.withUnsafeBytes { raw in
+                let values = raw.bindMemory(to: UInt16.self)
+                return (0..<image.height).flatMap { y in (0..<image.width).flatMap { x in
+                    (0..<3).map { values[y * image.bytesPerRow / 2 + x * channels + $0] }
+                } }
+            }
+        }
+        let expected = try samples(rgba)
+        #expect(try samples(picture) == expected)
+
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("argent-rgb48-\(UUID().uuidString).tif")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try encoder.write(picture, to: url, format: .tiff16, metadataFrom: nil)
+        let source = try #require(CGImageSourceCreateWithURL(url as CFURL, nil))
+        let properties = try #require(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
+        #expect(properties[kCGImagePropertyHasAlpha] as? Bool != true)
+        #expect(properties[kCGImagePropertyDepth] as? Int == 16)
+        #expect(properties[kCGImagePropertyOrientation] as? Int ?? 1 == 1)
+        let tiff = try #require(properties[kCGImagePropertyTIFFDictionary] as? [CFString: Any])
+        #expect(tiff[kCGImagePropertyTIFFCompression] as? Int == 1)
+        let written = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        #expect(written.bitsPerPixel == 48 && written.alphaInfo == .none, "\(written.bitsPerPixel) bits, alpha \(written.alphaInfo.rawValue)")
+        #expect(written.colorSpace?.copyICCData() as Data? == space.colorSpace.copyICCData() as Data?)
+        #expect(try samples(written) == expected)
+        // Three samples a pixel and the header: no fourth.
+        let size = try #require(try url.resourceValues(forKeys: [.fileSizeKey]).fileSize)
+        #expect(size >= width * height * 6 && size < width * height * 7, "\(size) bytes")
     }
 }
 
