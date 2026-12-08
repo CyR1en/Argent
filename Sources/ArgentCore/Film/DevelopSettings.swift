@@ -94,21 +94,21 @@ public struct DevelopSettings: Sendable, Equatable, Hashable {
         return log2(boxSpeed / ratedAt)
     }
 
-    /// The shift added to the Print LUT's input, in its normalized dye units.
+    /// The shift added to the Print LUT's input, in its normalized dye units, for the print exposure and lab balance, through
+    /// `map` (`PrintExposureMap`).
     ///
-    /// A stop of print exposure is log10(2) of log paper exposure. The Print LUT's input is
-    /// the amount of each negative dye divided by the stock's density range, and one unit of
-    /// dye moves the paper layer behind it by `exposurePerUnit` in log10 exposure (the bake
-    /// measures this at the daylight-reference mid-gray and writes it to the manifest). So
-    /// offset_c = stops_c * log10(2) / (exposurePerUnit_c * densityRange). A lighter print
-    /// means less light through the negative, which is more dye.
-    public func printOffset(densityRange: Float, exposurePerUnit: SIMD3<Float>) -> SIMD3<Float> {
-        (SIMD3<Float>(repeating: printExposure) + labBalance) * Float(log10(2.0))
-            / (exposurePerUnit * densityRange)
+    /// A stop of print exposure is log10(2) of log paper exposure on every layer, and lab balance adds stops per layer. The
+    /// Print LUT's input is the amount of each negative dye divided by the stock's density range, which the paper's layers
+    /// answer to through the stock's `exposureJacobian`, measured by the bake at the daylight-reference mid-gray: so the
+    /// offset is `-log10(2) * exposureJacobian⁻¹ * stops`. A stock without it takes the diagonal alone, as every stock did
+    /// before: offset_c = stops_c * log10(2) / (exposurePerUnit_c * densityRange). A lighter print means less light
+    /// through the negative, which is more dye.
+    public func printOffset(_ map: PrintExposureMap) -> SIMD3<Float> {
+        map.offset(stops: SIMD3<Float>(repeating: printExposure) + labBalance)
     }
 
-    /// One paper stop in the Print LUT's normalized dye units, per channel.
-    public static func printUnits(densityRange: Float, exposurePerUnit: SIMD3<Float>) -> SIMD3<Float> {
-        SIMD3<Float>(repeating: Float(log10(2.0))) / (exposurePerUnit * densityRange)
+    /// `printOffset(_:)` through `stock`'s own map: resolve the stock to the settings' process and print medium first.
+    public func printOffset(for stock: Stock) -> SIMD3<Float> {
+        printOffset(stock.printExposureMap)
     }
 }

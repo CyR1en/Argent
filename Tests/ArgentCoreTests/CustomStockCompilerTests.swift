@@ -31,7 +31,7 @@ import Testing
     @Test func numericalCalibrationRetainsNeutralLogExposureSlope() throws {
         let stock = try compile(.init(), size: CustomStockCompiler.saveSize)
         let gray = stock.negativeAmounts(exposed: SIMD3(repeating: 0.18), filter: .none)
-        let units = DevelopSettings.printUnits(densityRange: stock.densityRange, exposurePerUnit: stock.exposurePerUnit)
+        let units = stock.printExposureMap.uniformStop
         let step: Float = 0.016
         let delta = (stock.print.sample(encoded: gray + units * step).x
                      - stock.print.sample(encoded: gray - units * step).x) / (2 * step)

@@ -84,9 +84,20 @@ Process and paper alternatives add named binary LUTs. Each binary begins with ei
   rounded up to 0.5. Process families share one scale covering their reachable dye maxima.
   The headroom lets lab balance move the Print LUT's input past ordinary amounts.
 - `print.exposurePerUnit[c]` is log10 paper exposure of layer c per unit of negative dye c at the
-  daylight reference (0 red/cyan, 1 green/magenta, 2 blue/yellow). Stops of lab balance or print
-  exposure become a Print LUT input offset of `stops * log10(2) / (exposurePerUnit[c] *
-  densityRange)`. Schema 1 has no such field; Swift uses 1.0.
+  daylight reference (0 red/cyan, 1 green/magenta, 2 blue/yellow). Schema 1 has no such field;
+  Swift uses 1.0.
+- `print.exposureJacobian[k][c]` is d(log10 paper exposure of layer k) / d(Print LUT input c) at
+  the same reference, in the Print LUT's normalized units (dye amount / `densityRange`): rows are
+  the red, green and blue paper layers, columns the cyan, magenta and yellow dyes. Its diagonal is
+  `-exposurePerUnit * densityRange`; the rest is what the diagonal leaves out, since cyan and
+  yellow dye also absorb in the green layer's band and magenta in the blue's (on Portra 400 a
+  diagonal "+1 stop" takes 1.00, 1.32 and 1.12 stops off the three layers). Stops of print
+  exposure and lab balance, per layer, become the Print LUT input offset
+  `-log10(2) * inverse(exposureJacobian) * stops`, so a stop is a stop on every layer at mid-gray,
+  and an offset reads back as `-exposureJacobian * offset / log10(2)` stops. Every print and paper
+  variant (`printVariants`) and every process (`processVariants`, beside its `exposurePerUnit`)
+  carries its own. A manifest without it (schema 1 and 2, schema 3 revisions baked before it,
+  Neutral, custom stocks) keeps the diagonal alone: `stops * log10(2) / (exposurePerUnit[c] * densityRange)`.
 - The Print LUT outputs display-linear Rec. 2020; paper white is (1, 1, 1).
 - A native gray card on reflection paper at box speed and zero lab balance prints as neutral 0.18. The projection medium uses its Laboratory Aim Density. The bake solves for that filtration and folds it into the Print LUT.
 - A positive Print LUT input offset lightens the print (a denser negative passes less light).

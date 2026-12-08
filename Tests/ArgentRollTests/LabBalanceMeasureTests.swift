@@ -698,7 +698,7 @@ import Testing
         let exposed = GamutCompression.compress(SIMD3<Float>(repeating: 0.18) * SIMD3(exp2(cast.x), exp2(cast.y), exp2(cast.z)))
         let encoded = SIMD3(encoding.encode(exposed.x), encoding.encode(exposed.y), encoding.encode(exposed.z))
         let dyes = stock.negative.sample(encoded: encoded)
-        let offset = settings.printOffset(densityRange: stock.densityRange, exposurePerUnit: stock.exposurePerUnit)
+        let offset = settings.printOffset(for: stock)
         return stock.print.sample(encoded: (dyes + offset).clamped(lowerBound: .zero, upperBound: SIMD3(repeating: 1)))
     }
 

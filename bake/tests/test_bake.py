@@ -73,6 +73,9 @@ def test_writes_the_folder_the_app_loads(baked):
     assert manifest["print"]["size"] == 33
     assert manifest["print"]["exposurePerUnit"] == pytest.approx(result.exposure_per_unit, abs=1e-6)
     assert len(manifest["print"]["exposurePerUnit"]) == 3 and min(manifest["print"]["exposurePerUnit"]) > 0
+    jacobian = np.array(manifest["print"]["exposureJacobian"])
+    assert jacobian.shape == (3, 3) and jacobian == pytest.approx(result.exposure_jacobian, abs=1e-6)
+    assert -np.diag(jacobian) == pytest.approx(np.array(manifest["print"]["exposurePerUnit"]) * result.density_range, abs=1e-5)
     bake = manifest["bake"]
     assert bake["tool"] == "argent-bake" and bake["version"] == __version__ == "0.5.0"
     assert bake["paper"] == "synthetic-print-v0"
@@ -272,6 +275,12 @@ class TestPortra400:
         assert manifest["displayName"] == "Portra 400" and manifest["modelledFilm"] == "Kodak Portra 400"
         assert manifest["densityRange"] == result.density_range
         assert manifest["print"]["exposurePerUnit"] == pytest.approx(result.exposure_per_unit, abs=1e-6)
+        # Cyan and yellow dye darken the green layer too, magenta the blue: a stop of the diagonal alone takes 1.32
+        # stops off green and 1.12 off blue (colour audit 2026-12-08, finding A2), which the Jacobian's inverse undoes.
+        jacobian = np.array(manifest["print"]["exposureJacobian"])
+        assert jacobian == pytest.approx(np.array([[-2.107, -0.035, -0.001], [-0.366, -2.125, -0.312],
+                                                   [-0.062, -0.222, -2.031]]), abs=0.003)
+        assert jacobian.sum(axis=1) / np.diag(jacobian) == pytest.approx([1.02, 1.32, 1.13], abs=0.01)
         assert manifest["negative"]["logEncoding"] == {
             "stopsBelowMidGray": 8.0, "stopsAboveMidGray": 8.0, "midGray": MID_GRAY,
         }

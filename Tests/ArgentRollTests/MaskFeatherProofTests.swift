@@ -89,8 +89,7 @@ struct MaskFeatherProofTests {
                 }
                 let stock = c.renderer.stock
                 let scene = try c.renderer.sceneInputs(frame, settings: settings, exposureStops: settings.exposureStops(boxSpeed: stock.boxSpeed),
-                                                       printOffset: settings.printOffset(densityRange: stock.densityRange,
-                                                                                         exposurePerUnit: stock.exposurePerUnit)).scene
+                                                       printOffset: settings.printOffset(for: stock)).scene
                 let tier = scene.masks?.refinement.refined == 0 ? 1 : 2
                 let line = "\(entry.stem) feather \(feather) sigma \(MaskFeather.sigma(feather)) long sides (\(MaskFeather.sigma(feather) * Float(long)) px) tier \(tier)"
                 print("[feather] " + line)
@@ -180,8 +179,7 @@ struct MaskFeatherProofTests {
                     let plain = try #require(plainAt["\(w)x\(h)"])
                     let stock = c.renderer.stock
                     let scene = try c.renderer.sceneInputs(preview.frame, settings: settings, exposureStops: settings.exposureStops(boxSpeed: stock.boxSpeed),
-                                                           printOffset: settings.printOffset(densityRange: stock.densityRange,
-                                                                                             exposurePerUnit: stock.exposurePerUnit)).scene
+                                                           printOffset: settings.printOffset(for: stock)).scene
                     let mask = Surface.p99(previewL, developL, in: edge), film = Surface.p99(previewPlain[index], plain, in: edge)
                     let allMask = p99All(previewL, developL), allFilm = p99All(previewPlain[index], plain)
                     let row = Row(stem: entry.stem, kind: entry.kind, mask: name, feather: feather, surface: preview.surface, size: preview.size,

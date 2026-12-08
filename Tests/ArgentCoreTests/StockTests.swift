@@ -12,11 +12,11 @@ import Testing
 
     @Test func printOffsetIsLog10OfTwoPerStopOverTheRange() {
         let stop = Float(log10(2.0)) / 3
-        let overall = DevelopSettings(printExposure: 1).printOffset(densityRange: 3, exposurePerUnit: SIMD3(repeating: 1))
+        let diagonal = PrintExposureMap(densityRange: 3, exposurePerUnit: SIMD3(repeating: 1))
+        let overall = DevelopSettings(printExposure: 1).printOffset(diagonal)
         #expect(max(abs(overall.x - stop), abs(overall.y - stop), abs(overall.z - stop)) < 1e-6)
 
-        let balanced = DevelopSettings(labBalance: SIMD3(1, 0, -2), printExposure: 0.5)
-            .printOffset(densityRange: 3, exposurePerUnit: SIMD3(repeating: 1))
+        let balanced = DevelopSettings(labBalance: SIMD3(1, 0, -2), printExposure: 0.5).printOffset(diagonal)
         #expect(abs(balanced.x - 1.5 * stop) < 1e-6)
         #expect(abs(balanced.y - 0.5 * stop) < 1e-6)
         #expect(abs(balanced.z - -1.5 * stop) < 1e-6)
@@ -25,7 +25,7 @@ import Testing
     @Test func printOffsetDividesByTheStocksExposurePerUnit() {
         let perUnit = SIMD3<Float>(0.5, 0.8, 2)
         let settings = DevelopSettings(labBalance: SIMD3(1, 0, -2), printExposure: 0.5)
-        let offset = settings.printOffset(densityRange: 2.5, exposurePerUnit: perUnit)
+        let offset = settings.printOffset(PrintExposureMap(densityRange: 2.5, exposurePerUnit: perUnit))
         let stop = Float(log10(2.0)) / 2.5
         #expect(abs(offset.x - 1.5 * stop / 0.5) < 1e-6)
         #expect(abs(offset.y - 0.5 * stop / 0.8) < 1e-6)
@@ -35,8 +35,9 @@ import Testing
     @Test func defaultSettingsLeaveTheFilmAlone() {
         let settings = DevelopSettings()
         #expect(settings.exposureStops(boxSpeed: 400) == 0)
-        #expect(settings.printOffset(densityRange: 3, exposurePerUnit: SIMD3(repeating: 1)) == .zero)
-        #expect(settings.printOffset(densityRange: 3, exposurePerUnit: ToyStock.exposurePerUnit) == .zero)
+        #expect(settings.printOffset(PrintExposureMap(densityRange: 3, exposurePerUnit: SIMD3(repeating: 1))) == .zero)
+        #expect(settings.printOffset(for: ToyStock.make()) == .zero)
+        #expect(settings.printOffset(PrintExposureMapTests.crossTalk) == .zero)
     }
 }
 

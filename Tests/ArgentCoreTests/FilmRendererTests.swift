@@ -1,5 +1,6 @@
 import Foundation
 import Metal
+import simd
 import Testing
 @testable import ArgentCore
 
@@ -73,7 +74,7 @@ import Testing
         let mapped = GamutCompression.compress(rgb)
         let encoded = SIMD3<Float>(encode(mapped.x), encode(mapped.y), encode(mapped.z))
         let densities = stock.negative.sample(encoded: encoded)
-        let offset = settings.printOffset(densityRange: stock.densityRange, exposurePerUnit: stock.exposurePerUnit)
+        let offset = settings.printOffset(for: stock)
         let shifted = (densities + offset).clamped(lowerBound: .zero, upperBound: SIMD3<Float>(repeating: 1))
         return stock.print.sample(encoded: shifted)
     }
@@ -124,6 +125,22 @@ import Testing
         expectClose(unit, unitReference)
         let largest = zip(scaled, unit).map { max(abs($0.x - $1.x), abs($0.y - $1.y), abs($0.z - $1.z)) }.max() ?? 0
         #expect(largest > 0.01)
+    }
+
+    /// With the bake's Jacobian (colour audit 2026-12-08, A2) the GPU shifts the Print LUT's input by the offset it gives, as
+    /// the CPU walk does, and that is another print than the diagonal's.
+    @Test func theOffsetGoesThroughTheStocksJacobian() throws {
+        let toy = ToyStock.make()
+        let rows: [SIMD3<Float>] = [SIMD3(-2.46, -0.05, -0.002), SIMD3(-0.43, -2.52, -0.37), SIMD3(-0.07, -0.26, -2.37)]
+        let crossTalk = Stock(id: "toy-jacobian", displayName: "Toy", status: "synthetic", boxSpeed: ToyStock.boxSpeed,
+                              densityRange: ToyStock.densityRange, exposurePerUnit: ToyStock.exposurePerUnit,
+                              exposureJacobian: simd_float3x3(rows: rows), negative: toy.negative, print: toy.print)
+        let settings = DevelopSettings(ratedAt: 200, labBalance: SIMD3(0.4, -0.3, 0.2), printExposure: 0.5)
+        let (actual, expected) = try render(settings, stock: crossTalk)
+        expectClose(actual, expected)
+        let (diagonal, _) = try render(settings)
+        let largest = zip(actual, diagonal).map { max(abs($0.x - $1.x), abs($0.y - $1.y), abs($0.z - $1.z)) }.max() ?? 0
+        #expect(largest > 0.005)
     }
 
     @Test func positivePrintExposureLightensThePrint() throws {
@@ -348,20 +365,24 @@ import Testing
         }
     }
 
+    /// The dye amounts scene mid-gray at box speed leaves on the negative: through the exposure transform at the native
+    /// reference gray on a layer-log stock, through the legacy encoding otherwise.
+    static func midGrayDensities(_ stock: Stock) -> SIMD3<Float> {
+        let encoding = stock.negative.encoding
+        if stock.negativeCoordinateSpace == .layerLog {
+            let gray = stock.exposureTransform?.nativeReferenceGray ?? SIMD3<Float>(repeating: 1)
+            return stock.sampleNegative(scene: gray * encoding.midGray, settings: DevelopSettings())
+        }
+        return stock.negative.sample(encoded: SIMD3<Float>(repeating: encoding.encode(encoding.midGray)))
+    }
+
     /// Scene mid-gray at box speed with no lab balance prints at the medium's anchor, and denser negatives print lighter.
     static func checkMidGrayContract(_ stock: Stock, sourceLocation: SourceLocation = #_sourceLocation) {
         guard let anchor = midGrayAnchor(for: stock) else {
             Issue.record("no mid-gray anchor for \(stock.id) on \(stock.printMedium)", sourceLocation: sourceLocation)
             return
         }
-        let encoding = stock.negative.encoding
-        let densities: SIMD3<Float>
-        if stock.negativeCoordinateSpace == .layerLog {
-            let gray = stock.exposureTransform?.nativeReferenceGray ?? SIMD3<Float>(repeating: 1)
-            densities = stock.sampleNegative(scene: gray * encoding.midGray, settings: DevelopSettings())
-        } else {
-            densities = stock.negative.sample(encoded: SIMD3<Float>(repeating: encoding.encode(encoding.midGray)))
-        }
+        let densities = midGrayDensities(stock)
         #expect(densities.min() > 0 && densities.max() <= 1, sourceLocation: sourceLocation)
         let printed = stock.print.sample(encoded: densities)
         for channel in 0..<3 {
@@ -406,8 +427,8 @@ import Testing
                      print: try LUT3D(size: size, values: values), modelledPrint: modelledPrint)
     }
 
-    /// Renders a 2 by 2 frame of scene mid-gray through `stock` at default settings.
-    static func renderedMidGray(_ stock: Stock) throws -> SIMD3<Float> {
+    /// Renders a 2 by 2 frame of scene mid-gray through `stock`, at default settings unless given others.
+    static func renderedMidGray(_ stock: Stock, settings: DevelopSettings = DevelopSettings()) throws -> SIMD3<Float> {
         let gpu = try GPU()
         let renderer = try FilmRenderer(gpu: gpu, stock: stock)
         let texture = try gpu.makeTexture(width: 2, height: 2)
@@ -422,7 +443,7 @@ import Testing
                             withBytes: buffer.baseAddress!, bytesPerRow: 2 * 8)
         }
         let frame = LinearFrame(image: PooledTexture(unpooled: texture), decoderVersion: "test", scale: 1)
-        let rendered = try renderer.render(frame, settings: DevelopSettings())
+        let rendered = try renderer.render(frame, settings: settings)
         var out = [Float16](repeating: 0, count: 2 * 2 * 4)
         out.withUnsafeMutableBytes { buffer in
             rendered.image.texture.getBytes(buffer.baseAddress!, bytesPerRow: 2 * 8,
@@ -578,6 +599,66 @@ import Testing
         let rendered = try Self.renderedMidGray(stock)
         for channel in 0..<3 {
             #expect(abs(rendered[channel] - anchor[channel]) < 0.015, "channel \(channel) = \(rendered), anchor \(anchor)")
+        }
+    }
+
+    /// The bake writes `print.exposureJacobian` (colour audit 2026-12-08, A2) on every stock it models a film and paper for,
+    /// and on each print medium and process: its diagonal is the view's own `-exposurePerUnit * densityRange`, no dye
+    /// lightens a layer, and through it a stop of print exposure is one on every paper layer to first order where the
+    /// diagonal alone took more than a stop off green. Neutral models no paper and keeps the diagonal.
+    @Test(.enabled(if: BakedStockContractTests.path != nil))
+    func carriesAnExposureJacobianConsistentWithItsExposurePerUnit() throws {
+        let stock = try Stock.load(from: URL(fileURLWithPath: try #require(Self.path)))
+        guard stock.modelledFilm != nil else {
+            #expect(stock.exposureJacobian == nil && stock.printExposureMap.isDiagonal, "\(stock.id)")
+            return
+        }
+        let views = try [stock] + stock.printVariants.map { try stock.resolved(processID: nil, printMediumID: $0.id) }
+            + stock.processVariants.map { try stock.resolved(processID: $0.id, printMediumID: nil) }
+        let stop = Float(log10(2.0))
+        for view in views {
+            let label = "\(stock.id) \(view.resolvedProcessID ?? "-") \(view.resolvedPrintMediumID ?? "-")"
+            let jacobian = try #require(view.exposureJacobian, "\(label) has no exposureJacobian")
+            let expected = view.exposurePerUnit * view.densityRange
+            let diagonal = SIMD3(jacobian[0][0], jacobian[1][1], jacobian[2][2])
+            #expect(simd_reduce_max(abs(diagonal + expected) / expected) < 1e-4, "\(label): \(diagonal) against \(-expected)")
+            for column in 0..<3 { #expect(simd_reduce_max(jacobian[column]) <= 0, "\(label) dye \(column) lightens a layer") }
+            let map = view.printExposureMap
+            let uniform = -(jacobian * map.uniformStop) / stop
+            #expect(simd_reduce_max(abs(uniform - 1)) < 1e-5, "\(label): a stop moves the layers \(uniform)")
+            for k in 0..<3 {
+                var balance = SIMD3<Float>.zero
+                balance[k] = 1
+                let moved = -(jacobian * map.offset(stops: balance)) / stop
+                #expect(simd_reduce_max(abs(moved - balance)) < 1e-5, "\(label): a stop on layer \(k) moves \(moved)")
+            }
+            let skewed = -(jacobian * PrintExposureMap(densityRange: map.densityRange, exposurePerUnit: map.exposurePerUnit).uniformStop) / stop
+            #expect(skewed.y > 1.1, "\(label): the diagonal alone took \(skewed) stops off the layers")
+        }
+    }
+
+    /// The GPU moves the frame `renderedMidGray` renders under ±0.5 and ±1 stop of print exposure, and under Warm and Cool,
+    /// as the CPU walk through the same offset does. The moves are compared, so the walk's own small difference cancels.
+    @Test(.enabled(if: BakedStockContractTests.path != nil))
+    func printExposureAndLabBalanceMoveMidGrayOnTheGPUAsOnTheCPU() throws {
+        let stock = try Stock.load(from: URL(fileURLWithPath: try #require(Self.path)))
+        // The frame's own 0.18 gray, on a tungsten stock not its native gray.
+        let densities = stock.sampleNegative(scene: SIMD3(repeating: Float(Float16(0.18))), settings: DevelopSettings())
+        func cpu(_ settings: DevelopSettings) -> SIMD3<Float> {
+            stock.print.sample(encoded: (densities + settings.printOffset(for: stock)).clamped(lowerBound: .zero, upperBound: SIMD3(repeating: 1)))
+        }
+        let gpuBase = try Self.renderedMidGray(stock), cpuBase = cpu(DevelopSettings())
+        let cases: [(String, DevelopSettings)] = [
+            ("+0.5", DevelopSettings(printExposure: 0.5)), ("-0.5", DevelopSettings(printExposure: -0.5)),
+            ("+1", DevelopSettings(printExposure: 1)), ("-1", DevelopSettings(printExposure: -1)),
+            ("warm", DevelopSettings(labBalance: SIMD3(0.062, 0, -0.062))), ("cool", DevelopSettings(labBalance: SIMD3(-0.062, 0, 0.062))),
+        ]
+        for (label, settings) in cases {
+            let gpuMove = try Self.renderedMidGray(stock, settings: settings) - gpuBase
+            let cpuMove = cpu(settings) - cpuBase
+            #expect(simd_reduce_max(abs(gpuMove - cpuMove)) < 0.004, "\(stock.id) \(label): gpu \(gpuMove), cpu \(cpuMove)")
+            if label.hasPrefix("+") { #expect(cpuMove.min() > 0, "\(stock.id) \(label) lightens every channel: \(cpuMove)") }
+            if label.hasPrefix("-") { #expect(cpuMove.max() < 0, "\(stock.id) \(label) darkens every channel: \(cpuMove)") }
         }
     }
 }

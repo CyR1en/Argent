@@ -52,7 +52,8 @@ struct LocalMaskParameters: Sendable, Equatable {
     var balanceAny: UInt32 = 0
     var warmth = LocalMaskSlices()
     var magenta = LocalMaskSlices()
-    /// One unit of each slider in the Print LUT's dye units, per channel: `MaskBalance`'s axes through the stock's `printUnits`.
+    /// One unit of each slider in the Print LUT's dye units, per channel: `MaskBalance`'s axes through the stock's
+    /// `PrintExposureMap`, as the frame's Lab balance goes.
     var warmthAxis = SIMD4<Float>.zero
     var magentaAxis = SIMD4<Float>.zero
 
@@ -60,7 +61,8 @@ struct LocalMaskParameters: Sendable, Equatable {
     init(coverageOnly sliceCount: Int) { self.sliceCount = UInt32(sliceCount) }
 
     /// The block for `masks`, whose slot k is `masks.masks[k]`, over `panel`, with tables of that geometry.
-    init(masks: MaskSet, sliceCount: Int, start: Float, step: Float, referenceOffset: Float, panel: LocalScene.Panel, printUnits: SIMD3<Float> = .zero) {
+    init(masks: MaskSet, sliceCount: Int, start: Float, step: Float, referenceOffset: Float, panel: LocalScene.Panel,
+         printExposure: PrintExposureMap? = nil) {
         for (slot, mask) in masks.masks.enumerated() {
             exposure[slot] = mask.scaledValue(for: .exposure)
             highlights[slot] = mask.scaledValue(for: .highlights)
@@ -84,8 +86,8 @@ struct LocalMaskParameters: Sendable, Equatable {
         panelShadows = panel.shadows
         highlightsFade = panel.highlightsFade
         shadowsFade = panel.shadowsFade
-        warmthAxis = SIMD4(MaskBalance.warmthAxis * printUnits, 0)
-        magentaAxis = SIMD4(MaskBalance.magentaAxis * printUnits, 0)
+        warmthAxis = SIMD4(printExposure?.offset(along: MaskBalance.warmthAxis) ?? .zero, 0)
+        magentaAxis = SIMD4(printExposure?.offset(along: MaskBalance.magentaAxis) ?? .zero, 0)
     }
 }
 

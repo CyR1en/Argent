@@ -281,10 +281,10 @@ public struct RollControls: Sendable, Equatable, Hashable, Codable {
             atBox = stock.negative.sample(encoded: SIMD3(repeating: encoding.encode(encoding.midGray)))
         }
         let shifted = negativeDye(stock, exposureStops: exposureStops, captureIlluminantID: captureIlluminantID)
-        // The Print LUT reads dye amounts plus an offset of stops * log10(2) / (perUnit * range)
-        // (DevelopSettings.printOffset); more dye means a lighter print, so cancelling the extra
-        // dye takes the negative of it in those units.
-        return -(shifted - atBox) * stock.exposurePerUnit * stock.densityRange / Float(log10(2.0))
+        // The Print LUT reads dye amounts plus the offset the stops make through the stock's map (DevelopSettings.printOffset);
+        // more dye means a lighter print, so cancelling the extra dye is the negative of it, read back as stops through the
+        // same map, so the render's offset is that dye difference exactly.
+        return stock.printExposureMap.stops(offset: -(shifted - atBox))
     }
 
     /// The dye amounts `stock`'s Negative LUT gives a gray whose channels were exposed `exposureStops` off a metered
@@ -333,10 +333,10 @@ public struct RollControls: Sendable, Equatable, Hashable, Codable {
         func scaled(_ scale: Float) -> SIMD3<Float> {
             AutoBalance.luminanceNormalized(AutoBalance.cast(redBlue: rb * scale, greenMagenta: locusShare * scale + duv))
         }
-        let units = DevelopSettings.printUnits(densityRange: stock.densityRange, exposurePerUnit: stock.exposurePerUnit)
+        let map = stock.printExposureMap
         func printed(_ exposure: SIMD3<Float>, labBalance: SIMD3<Float>) -> SIMD3<Float> {
             let neg = negativeDye(stock, exposureStops: exposure, captureIlluminantID: captureIlluminantID)
-            return stock.print.sample(encoded: (neg + labBalance * units).clamped(lowerBound: .zero, upperBound: SIMD3(repeating: 1)))
+            return stock.print.sample(encoded: (neg + map.offset(along: labBalance)).clamped(lowerBound: .zero, upperBound: SIMD3(repeating: 1)))
         }
         let baseVec = SIMD3<Float>(repeating: baseLevel)
         let baseBalance = grayCompensation(stock, exposureStops: baseVec, captureIlluminantID: captureIlluminantID)

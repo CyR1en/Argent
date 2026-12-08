@@ -44,7 +44,10 @@ public enum CustomStockCompiler {
                                       printExposure: look?.printExposure ?? 0, manual: manual,
                                       paperGrade: look?.paperGrade ?? .normal)
         let exposures = foundation?.exposurePerUnit ?? SIMD3(repeating: 1)
-        let offset = settings.printOffset(densityRange: densityRange, exposurePerUnit: exposures)
+        // The look's stops were made through the foundation's own map, so they go back through it; the compiled stock keeps
+        // only the diagonal (`exposurePerUnit: calibrated`), as every custom stock does.
+        let offset = settings.printOffset(foundation?.printExposureMap
+                                          ?? PrintExposureMap(densityRange: densityRange, exposurePerUnit: exposures))
         let rating = settings.exposureStops(boxSpeed: foundation?.boxSpeed ?? spec.boxSpeed)
         let tables = try foundation.flatMap { try manual.toneTables(stock: $0, settings: settings) }
         let sceneParameters = try manual.parameters(tables: tables)

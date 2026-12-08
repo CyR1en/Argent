@@ -24,7 +24,7 @@ from .negative import (MID_GRAY, SHOULDER_START_STOPS, SHOULDER_WIDTH_STOPS, bak
                        encoding_for, gray_card_red_density, inversion_residuals, iso5800_speed, mid_gray_log_exposure, uses_modeled_shoulder)
 from .paper import paper_named  # noqa: F401  (re-exported: the command line and the tests look it up here)
 from .print_stage import medium_stage, stage_for
-from .printing import PaperModel, Printer, bake_print, calibrate, exposure_per_unit
+from .printing import PaperModel, Printer, bake_print, calibrate, exposure_jacobian, exposure_per_unit
 from .profile import MEASURED_STATUSES, StockProfile
 
 SCHEMA = 3
@@ -50,10 +50,16 @@ class BakeResult:
     density_range: float
     filtration: np.ndarray  # log10 paper exposure offsets of the daylight reference
     exposure_per_unit: np.ndarray  # log10 paper exposure per unit of each dye at mid-gray
+    # d(log10 paper exposure) / d(Print LUT input) at mid-gray, rows paper layers, columns dyes; None for Neutral
+    exposure_jacobian: np.ndarray | None = None
 
 
 def _rounded(values, places: int = 6) -> list:
     return [round(float(v), places) for v in np.asarray(values).ravel()]
+
+
+def _rounded_rows(matrix, places: int = 6) -> list:
+    return [_rounded(row, places) for row in np.asarray(matrix)]
 
 
 def _resolve_output(out: Path) -> Path:
@@ -147,7 +153,7 @@ def _variant_print(staging, variant_id, profile, paper, stage, density_range, si
     binary = f"print-{variant_id}.lut3d"
     write_binary(str(staging/binary), size, lut.reshape(-1, 3))
     return dict(binary=binary, file=binary, size=size, exposurePerUnit=_rounded(exposure_per_unit(printer, gray)),
-                filtration=_rounded(offsets))
+                exposureJacobian=_rounded_rows(exposure_jacobian(printer, gray, density_range)), filtration=_rounded(offsets))
 
 
 def bake_stock(profile: StockProfile, paper: PaperModel, out_dir, size: int = 65,
@@ -199,6 +205,7 @@ def bake_stock(profile: StockProfile, paper: PaperModel, out_dir, size: int = 65
     gray_amounts = dye_amounts(profile, profile.native_reference_gray * MID_GRAY)
     filtration = calibrate(printer, gray_amounts)
     per_unit = exposure_per_unit(printer, gray_amounts)
+    jacobian = exposure_jacobian(printer, gray_amounts, negative.density_range)
     print_lut = bake_print(printer, size, negative.density_range, filtration)
 
     negative_rows = negative.lut.reshape(-1, 3)
@@ -231,6 +238,7 @@ def bake_stock(profile: StockProfile, paper: PaperModel, out_dir, size: int = 65
             "binary": PRINT_BINARY,
             "size": size,
             "exposurePerUnit": _rounded(per_unit),
+            "exposureJacobian": _rounded_rows(jacobian),
         },
         "grain": grain_table(profile, negative.density_range) or None,
         "halation": profile.halation,
@@ -314,7 +322,8 @@ def bake_stock(profile: StockProfile, paper: PaperModel, out_dir, size: int = 65
                     manifest["processes"].append(dict(id=pid, displayName=process.process_name,
                         provenance="Kodak E-4040 p. 4, shared absolute log-H axis", boxSpeed=process.box_speed,
                         negative=dict(binary=binary, file=binary, size=size), print=record, exposurePerUnit=record["exposurePerUnit"],
-                        densityRange=process_negative.density_range, grain=grain_table(process, process_negative.density_range)))
+                        exposureJacobian=record["exposureJacobian"], densityRange=process_negative.density_range,
+                        grain=grain_table(process, process_negative.density_range)))
             if "processes" in manifest:
                 manifest["processVariants"] = manifest["processes"]
             if "printMedia" in manifest:
@@ -334,4 +343,4 @@ def bake_stock(profile: StockProfile, paper: PaperModel, out_dir, size: int = 65
             write_manifest(staging, manifest)
     finally:
         processes.close()
-    return BakeResult(out, size, negative.density_range, filtration, per_unit)
+    return BakeResult(out, size, negative.density_range, filtration, per_unit, jacobian)

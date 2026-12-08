@@ -114,7 +114,7 @@ enum MaskRender {
         let panel = try LocalScene.Panel(settings.manual, tables: tables)
         let bases = ToneBaseField.reference(pixels: input, width: width, height: input.count / width, parameters: ToneBaseParameters.compiler2026_10_29_1)
         let encoding = stock.negative.encoding, rated = settings.exposureStops(boxSpeed: stock.boxSpeed)
-        let offset = settings.printOffset(densityRange: stock.densityRange, exposurePerUnit: stock.exposurePerUnit)
+        let offset = settings.printOffset(for: stock)
         return input.indices.map { i in
             let s = sliders(i)
             let adjusted = GamutCompression.compress(scene.applying(to: input[i], baseLog2: bases[i] + (exposedBase ? s.exposureEV : 0), sliders: s, panel: panel))
@@ -149,7 +149,7 @@ enum MaskRender {
             let stock = renderer.stock
             var params = stock.negative.params
             params.exposureStops = settings.exposureStops(boxSpeed: stock.boxSpeed)
-            let offset = settings.printOffset(densityRange: stock.densityRange, exposurePerUnit: stock.exposurePerUnit)
+            let offset = settings.printOffset(for: stock)
             var (scene, base) = try renderer.sceneInputs(frame, settings: settings, exposureStops: params.exposureStops, printOffset: offset)
             adjust(&scene)
             var field: PooledTexture?
@@ -692,7 +692,10 @@ enum MaskRender {
                 let difference = MaskRender.difference(a, b)
                 MaskRender.report("whole frame H \(highlights) S \(shadows) \(stock.id): \(difference.count) of \(a.count) differ, worst \(difference.worst)")
                 #expect(difference.worst <= 4, "\(stock.id) \(highlights) \(shadows): \(difference)")
-                #expect(Double(difference.count) / Double(a.count) <= 0.002, "\(stock.id) \(highlights) \(shadows): \(difference)")
+                // 0.002 until the bake's Jacobian (colour audit A2) moved the frames' print offset: then Cinestill 800T's
+                // Shadows -100 took 78 values of 24,576 (0.32 %) and Vision3 500T Cinema's Highlights -100 took 60, each
+                // within the worst bound, where every other stock and side stays at 44 or fewer.
+                #expect(Double(difference.count) / Double(a.count) <= 0.004, "\(stock.id) \(highlights) \(shadows): \(difference)")
             }
         }
     }
