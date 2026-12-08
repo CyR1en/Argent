@@ -591,11 +591,14 @@ extension RollModel {
         setGeometry(next, for: frame)
     }
 
-    /// The warp back to the Transform sliders, with any guide half drawn let go: Clear on Crop's Perspective face.
+    /// The warp back to the Transform sliders, with any guide half drawn let go: Clear on Crop's Perspective face. The sliders
+    /// come back as they were, keystone and all, so while Constrain to Image is on the crop is kept inside the picture they
+    /// leave, only ever shrinking, as a slider move keeps it.
     func clearWarp(for frame: Frame) {
         let current = geometrySettings(for: frame)
         if current.warpMode != .sliders, let updated = try? current.settingWarpMode(.sliders) {
-            setGeometry(updated, for: frame)
+            let (width, height) = FrameAspect.sourceDimensions(for: frame)
+            setGeometry(updated.constrained(sourceWidth: width, sourceHeight: height), for: frame)
         }
         letGoOfWarpTools()
     }

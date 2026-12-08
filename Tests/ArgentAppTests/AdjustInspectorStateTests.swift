@@ -801,7 +801,7 @@ import Testing
         #expect(model.inspectorEdits(for: frame).count(in: .crop) == 0)
         step { model.setGeometry(warped.settingCrop(warpedFit), for: frame) }
         step { model.clearWarp(for: frame) }
-        #expect(geometry().warpMode == .sliders && geometry().crop == warpedFit)
+        #expect(geometry().warpMode == .sliders && CropInteraction.isFit(geometry().crop, warpedFit))
 
         // Where the rest is the whole picture it is exact: a trim of a pixel a side is a crop.
         let pixel = 1 / Float(width)
@@ -835,6 +835,48 @@ import Testing
         #expect(CropInteraction.isFit(rest, try fit(15)))
         #expect(model.restingCropMemo?.turn == turned.settingCrop(.full))
         #expect(model.restingCrop(of: turned.settingCrop(.full), for: frame) == rest)
+    }
+
+    /// Clear on Crop's Perspective face brings the Transform sliders back as they were, keystone and all: while Constrain to
+    /// Image is on, a crop fitted to the 4-Corner warp is kept inside the picture the sliders leave, only shrinking; with the
+    /// constraint off it is left as it was (Kody on #142).
+    @Test func clearingAWarpKeepsTheCropInsideTheSlidersPicture() async throws {
+        let (model, frame, folder) = try await fixture()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let undo = try ready(model, frame)
+        let (width, height) = FrameAspect.sourceDimensions(for: frame)
+        func covered(_ geometry: GeometrySettings) throws -> Bool {
+            try ResolvedGeometry(geometry, sourceWidth: width, sourceHeight: height, applyCrop: false).containsCrop(geometry.crop)
+        }
+        func step(_ change: () -> Void) {
+            undo.beginUndoGrouping()
+            change()
+            undo.endUndoGrouping()
+        }
+        // A keystone on the sliders, then a 4-Corner warp over them with the crop fitted to the warp's picture, which the
+        // sliders' keystone leaves uncovered.
+        let quad = try GeometrySettings.CornerQuad(topLeft: MaskPoint(x: 0.1, y: 0.05), topRight: MaskPoint(x: 0.9, y: 0),
+                                                   bottomRight: MaskPoint(x: 1, y: 1), bottomLeft: MaskPoint(x: 0, y: 1))
+        let fitted = try GeometrySettings(perspective: GeometrySettings.Perspective(vertical: 60), warpMode: .quad(quad))
+            .constrained(sourceWidth: width, sourceHeight: height)
+        #expect(!fitted.crop.isFull)
+        #expect(try covered(fitted))
+        let sliders = try fitted.settingWarpMode(.sliders)
+        #expect(try !covered(sliders))
+
+        step { model.setGeometry(fitted, for: frame) }
+        step { model.clearWarp(for: frame) }
+        let cleared = model.geometrySettings(for: frame)
+        #expect(cleared.warpMode == .sliders && cleared.perspective == sliders.perspective && cleared.constrainToImage)
+        #expect(try covered(cleared))
+        #expect(cleared.crop.width <= fitted.crop.width && cleared.crop.height <= fitted.crop.height)
+        undo.undo()
+        #expect(model.geometrySettings(for: frame) == fitted)
+
+        // With the constraint off the crop is left where it was, as the switch leaves it.
+        step { model.setConstrainToImage(false, for: frame) }
+        step { model.clearWarp(for: frame) }
+        #expect(model.geometrySettings(for: frame).warpMode == .sliders && model.geometrySettings(for: frame).crop == fitted.crop)
     }
 
     /// A black-and-white stock has no balance to turn: Color is Vibrance and Saturation alone, unless the frame keeps a balance
