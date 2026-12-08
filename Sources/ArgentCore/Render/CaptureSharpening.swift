@@ -205,9 +205,15 @@ enum EmulsionFilter {
             throw GPUError.textureAllocation
         }
         let strip = 128, halo = count - 1, span = min(surface.height, strip + 2 * halo)
-        let first = try gpu.makeTexture(width: surface.width, height: span)
-        let second = try gpu.makeTexture(width: surface.width, height: span)
+        // A 16-bit render's dye amounts (`DyeStorage.float32`) are blurred through 32-bit strips by kernels that keep the sums as
+        // they are; every other surface through half-float strips, each sum rounded to the nearest half float, as always.
+        let floats = surface.pixelFormat == DyeStorage.float32.pixelFormat
+        let first = try GPU.makeTexture(device: gpu.device, width: surface.width, height: span, usage: [.shaderRead, .shaderWrite],
+                                        pixelFormat: floats ? .rgba32Float : .rgba16Float)
+        let second = try GPU.makeTexture(device: gpu.device, width: surface.width, height: span, usage: [.shaderRead, .shaderWrite],
+                                         pixelFormat: floats ? .rgba32Float : .rgba16Float)
         let kernels = try gpu.filmPipelines()
+        let floatKernels = floats ? try gpu.floatDyePipelines() : nil
         var mixture = mixture
         var completed = 0
         for y in stride(from: 0, to: surface.height, by: strip) {
@@ -224,8 +230,8 @@ enum EmulsionFilter {
                 e.dispatchPixels(pipe, width: surface.width, height: length)
                 e.endEncoding()
             }
-            try encode(kernels.opticalHorizontal, start: completed, length: next - completed)
-            try encode(kernels.opticalVertical, start: y, length: rows)
+            try encode(floatKernels?.opticalHorizontal ?? kernels.opticalHorizontal, start: completed, length: next - completed)
+            try encode(floatKernels?.opticalVertical ?? kernels.opticalVertical, start: y, length: rows)
             completed = next
         }
     }

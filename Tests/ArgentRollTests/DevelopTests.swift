@@ -848,7 +848,8 @@ private func pins() -> DecodePins {
     }
 
     /// The print written over the decoded frame's own texture, as a develop writes it, is the
-    /// print written to a texture of its own, sample for sample, at full size through each decoder.
+    /// print written to a texture of its own, sample for sample, at full size through each decoder,
+    /// from half-float dye amounts and from the 32-bit ones a 16-bit TIFF develop holds.
     @Test(.enabled(if: DevelopSampleTests.hasSamples))
     func aPrintWrittenOverItsFrameIsTheSame() throws {
         let stock = try toyStock()
@@ -858,10 +859,10 @@ private func pins() -> DecodePins {
             let decoder = ChosenDecoder(gpu: gpu, choices: DecoderChoices(route: route))
             let renderer = try FilmRenderer(gpu: gpu, stock: stock)
             let settings = DevelopSettings(printExposure: 0.3, grain: 1, grainSeed: 11, halation: true, sharpen: true)
-            func samples(inPlace: Bool) throws -> Data {
+            func samples(inPlace: Bool, dyes: DyeStorage) throws -> Data {
                 try autoreleasepool {
                     let decoded = try decoder.decode(file, options: DecodeOptions())
-                    let texture = try renderer.render(decoded, settings: settings, inPlace: inPlace).image.texture
+                    let texture = try renderer.render(decoded, settings: settings, inPlace: inPlace, dyes: dyes).image.texture
                     var data = Data(count: texture.width * texture.height * 8)
                     data.withUnsafeMutableBytes {
                         texture.getBytes($0.baseAddress!, bytesPerRow: texture.width * 8,
@@ -870,9 +871,11 @@ private func pins() -> DecodePins {
                     return data
                 }
             }
-            let separate = try samples(inPlace: false)
-            #expect(separate.count == 7008 * 4672 * 8)
-            #expect(try samples(inPlace: true) == separate, "route \(route)")
+            for dyes in [DyeStorage.half, .float32] {
+                let separate = try samples(inPlace: false, dyes: dyes)
+                #expect(separate.count == 7008 * 4672 * 8)
+                #expect(try samples(inPlace: true, dyes: dyes) == separate, "route \(route), \(dyes)")
+            }
         }
     }
 

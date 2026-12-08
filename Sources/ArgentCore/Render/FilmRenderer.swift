@@ -229,23 +229,28 @@ public final class FilmRenderer {
     ///
     /// A smart mask's seeds come from `seeds` where given, as a develop gives what its lane loaded and checked (`MaskSeeds`), and from
     /// `GPU.maskRefiner.seeds` otherwise, as the previews set it.
+    ///
+    /// `dyes` is how the dye amounts are held between the two passes (`DyeStorage`): half floats for a preview or an 8-bit develop,
+    /// 32-bit floats for a 16-bit one, whose density texture is then twice the size and never `densities`, which is a frame's.
     public func render(_ frame: LinearFrame, settings: DevelopSettings, inPlace: Bool = false, reuseToneBase: Bool = false,
-                       seeds: (any MaskSeedProvider)? = nil, densities: PooledTexture? = nil, grainWindow: FilmGrainWindow? = nil) throws -> RenderedFrame {
+                       seeds: (any MaskSeedProvider)? = nil, densities: PooledTexture? = nil, grainWindow: FilmGrainWindow? = nil,
+                       dyes: DyeStorage = .half) throws -> RenderedFrame {
         try render(frame, settings: settings, inPlace: inPlace, reuseToneBase: reuseToneBase, seeds: seeds,
-                   presence: nil, densities: densities, grainWindow: grainWindow)
+                   presence: nil, densities: densities, grainWindow: grainWindow, dyes: dyes)
     }
 
-    private static func densityScratch(_ texture: PooledTexture?, for frame: LinearFrame) -> PooledTexture? {
+    private static func densityScratch(_ texture: PooledTexture?, for frame: LinearFrame, dyes: DyeStorage) -> PooledTexture? {
         texture.flatMap {
             $0 !== frame.image && $0.width == frame.width && $0.height == frame.height
-                && $0.texture.pixelFormat == frame.texture.pixelFormat ? $0 : nil
+                && $0.texture.pixelFormat == dyes.pixelFormat ? $0 : nil
         }
     }
 
     /// The same with Presence's inputs given rather than made (`presenceInputs`): a stage package's test renders its stage with fields,
     /// weights and a block it made by hand, and nothing of another package's.
     func render(_ input: LinearFrame, settings: DevelopSettings, inPlace: Bool = false, reuseToneBase: Bool = false, seeds: (any MaskSeedProvider)? = nil,
-                presence given: PresenceRenderInputs?, densities: PooledTexture? = nil, grainWindow: FilmGrainWindow? = nil) throws -> RenderedFrame {
+                presence given: PresenceRenderInputs?, densities: PooledTexture? = nil, grainWindow: FilmGrainWindow? = nil,
+                dyes: DyeStorage = .half) throws -> RenderedFrame {
         if settings.processID != stock.resolvedProcessID || settings.printMediumID != stock.resolvedPrintMediumID {
             let resolved = (try? stock.resolved(processID: settings.processID, printMediumID: settings.printMediumID)) ?? stock
             if resolved.resolvedProcessID != stock.resolvedProcessID || resolved.resolvedPrintMediumID != stock.resolvedPrintMediumID {
@@ -258,13 +263,14 @@ public final class FilmRenderer {
                     return made
                 }
                 return try renderer.render(input, settings: settings, inPlace: inPlace, reuseToneBase: reuseToneBase,
-                                           seeds: seeds, presence: given, densities: densities, grainWindow: grainWindow)
+                                           seeds: seeds, presence: given, densities: densities, grainWindow: grainWindow, dyes: dyes)
             }
         }
         try settings.manual.validateSupportedVersion()
         if inPlace { clearToneBase() }
         let frame = input
-        let densities = try Self.densityScratch(densities, for: frame) ?? gpu.texturePool.acquire(width: frame.width, height: frame.height)
+        let densities = try Self.densityScratch(densities, for: frame, dyes: dyes)
+            ?? gpu.texturePool.acquire(width: frame.width, height: frame.height, pixelFormat: dyes.pixelFormat)
         let output = inPlace ? frame.image : try gpu.texturePool.acquire(width: frame.width, height: frame.height)
 
         var negativeParams = stock.negative.params

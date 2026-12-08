@@ -154,7 +154,7 @@ extension ShaderSource {
 
     /// One evaluation of summed sliders (plan section 4's E1, T3's section 9), `LocalScene` line for line. Offsets and axes are the tables'
     /// layout, so they are constants here and the parameter block holds only what an edit changes.
-    private static let localMaskEvaluation: String = {
+    static let localMaskEvaluation: String = {
         typealias L = LocalScene.Layout
         let levels = L.samples, lastLevel = L.samples - 1, lastKnot = L.knots - 1
         let saturating = LocalScene.saturatingAxis, extending = LocalScene.extendingAxis
