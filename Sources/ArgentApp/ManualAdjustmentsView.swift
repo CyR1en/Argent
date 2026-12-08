@@ -346,11 +346,23 @@ extension AdjustInspectorTab {
         case .curve, .masks, .remove, .crop, .lens: []
         }
     }
+
+    /// `sliderRuns` on a frame's stock. A black-and-white stock has no balance to turn, so Color's balance is left out on one,
+    /// unless the frame keeps a balance from a colour stock (`keepsBalance`): Edits lists it, and its line leads here.
+    func sliderRuns(monochrome: Bool, keepsBalance: Bool) -> [[ManualAdjustments.Slider]] {
+        sliderRuns.filter { run in !monochrome || keepsBalance || !run.contains(where: Self.isBalance) }
+    }
+
+    static func isBalance(_ slider: ManualAdjustments.Slider) -> Bool {
+        if case .balance = slider { true } else { false }
+    }
 }
 
 /// Light's, Color's or Detail's page: the focus's sliders and nothing else, in the runs they are read in
 /// (`AdjustInspectorTab.sliderRuns`). Light opens on Exposure, on a card of its own with its scale of stops under it. A
-/// black-and-white stock has no balance to turn, so Color is then Vibrance and Saturation alone.
+/// black-and-white stock has no balance to turn, so Color is then Vibrance and Saturation alone; a balance the frame keeps
+/// from a colour stock still shows, stilled, over a line that says it does nothing here, so Edits' line for it has a row to
+/// lead to. Reset Balance and Edits clear it.
 private struct SliderPage: View {
     let frame: Frame
     let tab: AdjustInspectorTab
@@ -358,16 +370,23 @@ private struct SliderPage: View {
 
     var body: some View {
         let isMonochrome = model.stock(for: frame)?.monochrome != nil
-        let runs = tab.sliderRuns.filter { run in
-            !isMonochrome || !run.contains { if case .balance = $0 { true } else { false } }
-        }
+        let runs = tab.sliderRuns(monochrome: isMonochrome, keepsBalance: !model.manualAdjustments(for: frame).balance.isNeutral)
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(runs.enumerated()), id: \.offset) { index, run in
+                let isDormant = isMonochrome && run.contains(where: AdjustInspectorTab.isBalance)
                 VStack(spacing: AdjustRowMetric.rowSpacing) {
                     ForEach(run, id: \.self) { slider in
                         LightAdjustmentRow(frame: frame, slider: slider)
                     }
+                    if isDormant {
+                        Text("No effect on a black-and-white stock")
+                            .font(Graphite.Typeface.caption)
+                            .foregroundStyle(Graphite.secondaryText)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 }
+                .disabled(isDormant)
                 // Exposure's card has more room under it than a pair has.
                 .padding(.top, index == 0 ? 0 : runs[index - 1] == [.light(.exposure)] ? AdjustRowMetric.cardSpacing : AdjustRowMetric.pairSpacing)
             }
@@ -445,7 +464,7 @@ struct AdjustFooter: View {
 }
 
 /// Where the frame's edits start: Auto, or the Original, the frame as shot at its Rated at through
-/// the film, with none of Auto's corrections. Choosing the other clears Light, Curves and masks in one
+/// the film, with none of Auto's corrections. Choosing the other clears every adjustment the frame holds in one
 /// undo step (docs/manual-development.md, "Starting from Original"), so it is a menu and not a switch a stray click can
 /// throw: the menu says what the choice costs before it is made. Only the choice not made can be made, so the menu is
 /// disabled, as the sliders are, when that one cannot.

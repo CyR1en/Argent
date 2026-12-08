@@ -241,9 +241,18 @@ struct InspectorEdits {
     let removals: [Removal]
     let geometry: GeometrySettings
     let geometryControls: [GeometrySettings.Control]
+    /// Whether the crop is one the person made: not the whole picture, nor the crop a turned picture is left with uncropped
+    /// while Constrain to Image keeps it inside (`restingCrop`, `RollModel.uncroppedGeometry`), which clearing Crop gives back.
+    let isCropped: Bool
     private let values: ManualAdjustments
 
-    init(_ values: ManualAdjustments) {
+    /// Whether Edits has a Crop line: a crop of the person's, or an aspect lock other than the picture's own, which the line's
+    /// clearing takes back with it.
+    var holdsCrop: Bool { isCropped || geometry.aspectLock != .original }
+
+    /// `restingCrop` is the crop `values` would have uncropped: the whole picture, or less where a turn and Constrain to Image
+    /// keep it inside the picture.
+    init(_ values: ManualAdjustments, restingCrop: GeometrySettings.CropRect = .full) {
         self.values = values
         sliders = [AdjustInspectorTab.light, .color, .detail].flatMap(\.sliders).filter { values.value(for: $0) != 0 }
         curves = ToneCurves.Channel.allCases.filter { !values.curves.curve(for: $0).isIdentity }
@@ -253,6 +262,14 @@ struct InspectorEdits {
         removals = values.removals
         geometry = values.geometry
         geometryControls = GeometrySettings.Control.allCases.filter { values.geometry.value(for: $0) != $0.defaultValue }
+        isCropped = !values.geometry.crop.isFull && !Self.isSame(values.geometry.crop, restingCrop)
+    }
+
+    /// Two crops the same to within a tenth of a percent of the canvas's side, six pixels of a 6000-pixel frame: a fit solved
+    /// again for the same turn lands there, from another start or on the picture's own pixel dimensions (`AgentGeometryCodec`)
+    /// where the inspector takes a 3:2 frame's (`FrameAspect.sourceDimensions`).
+    static func isSame(_ a: GeometrySettings.CropRect, _ b: GeometrySettings.CropRect) -> Bool {
+        max(abs(a.x - b.x), abs(a.y - b.y), abs(a.width - b.width), abs(a.height - b.height)) < 1e-3
     }
 
     var count: Int { AdjustInspectorTab.allCases.reduce(0) { $0 + count(in: $1) } }
@@ -274,7 +291,7 @@ struct InspectorEdits {
                 + (distortionChanged ? 1 : 0)
         case .remove: return removals.count
         case .crop:
-            return (!geometry.crop.isFull ? 1 : 0) + (geometry.orientation != .identity ? 1 : 0)
+            return (holdsCrop ? 1 : 0) + (geometry.constrainToImage ? 0 : 1) + (geometry.orientation != .identity ? 1 : 0)
                 + geometryControls.count + (geometry.warpMode != .sliders ? 1 : 0)
         }
     }
@@ -305,6 +322,8 @@ struct InspectorEdits {
             case removal(UUID)
             /// The crop's rectangle, with its aspect lock.
             case crop
+            /// Constrain to Image, off.
+            case constrainToImage
             case orientation
             case warp
             /// Distortion's switch, away from where the file's curve puts it.
@@ -344,19 +363,25 @@ struct InspectorEdits {
                 Line(item: .removal(row.id), title: row.title, value: row.isOn ? row.caption?.text ?? "Removed" : "Off")
             }
         case .crop:
-            var lines: [Line] = []
-            if !geometry.crop.isFull {
-                let kept = (geometry.crop.width * geometry.crop.height).formatted(.percent.precision(.fractionLength(0)))
-                lines.append(Line(item: .crop, title: "Crop", value: "\(kept) kept"))
-            }
-            if geometry.orientation != .identity {
-                lines.append(Line(item: .orientation, title: "Orientation", value: Self.orientationDetail(geometry.orientation)))
-            }
-            if let mode = geometry.warpMode.inspectorTitle { lines.append(Line(item: .warp, title: "Warp", value: mode)) }
-            return lines + geometryControls.map { control in
+            // In the order of Crop's two faces: the crop, Constrain to Image, the turns and Straighten; then the warp and the
+            // Transform sliders.
+            func slider(_ control: GeometrySettings.Control) -> Line {
                 let spec = AdjustmentSliderSpec.geometry(control)
                 return Line(item: .slider(.geometry(control)), title: control.title, value: spec.formatted(geometry.value(for: control)) + spec.unit)
             }
+            var lines: [Line] = []
+            if holdsCrop {
+                let kept = (geometry.crop.width * geometry.crop.height).formatted(.percent.precision(.fractionLength(0)))
+                let aspect = geometry.aspectLock == .original ? nil : geometry.aspectLock == .free ? "Free aspect" : geometry.aspectLock.inspectorTitle
+                lines.append(Line(item: .crop, title: "Crop", value: [isCropped ? "\(kept) kept" : nil, aspect].compactMap { $0 }.joined(separator: " · ")))
+            }
+            if !geometry.constrainToImage { lines.append(Line(item: .constrainToImage, title: "Constrain to Image", value: "Off")) }
+            if geometry.orientation != .identity {
+                lines.append(Line(item: .orientation, title: "Orientation", value: Self.orientationDetail(geometry.orientation)))
+            }
+            lines += geometryControls.filter { $0 == .straighten }.map(slider)
+            if let mode = geometry.warpMode.inspectorTitle { lines.append(Line(item: .warp, title: "Warp", value: mode)) }
+            return lines + geometryControls.filter { $0 != .straighten }.map(slider)
         case .lens:
             var lines: [Line] = []
             if distortionChanged {
@@ -420,8 +445,11 @@ enum InspectorDestination: Hashable {
     case curve(ToneCurves.Channel), mask(UUID), removal(UUID)
     /// A slider's row, on Light, Color, Detail, Lens or Crop.
     case slider(ManualAdjustments.Slider)
-    /// Something of Crop's or Lens's that is no slider: the page itself, on the face that has it.
-    case crop, perspective, lens
+    /// Crop's controls that are no slider, each on the face that has it: the aspect the crop is drawn to, Constrain to Image's
+    /// switch, the turns and flips, and the warp's two tools.
+    case crop, constrainToImage, orientation, warp
+    /// Lens's Distortion switch, on its heading, over the Amount it lets move.
+    case distortion
 
     var section: AdjustInspectorTab {
         switch self {
@@ -429,8 +457,8 @@ enum InspectorDestination: Hashable {
         case .mask: .masks
         case .removal: .remove
         case .slider(let slider): AdjustInspectorTab.focus(of: slider)
-        case .crop, .perspective: .crop
-        case .lens: .lens
+        case .crop, .constrainToImage, .orientation, .warp: .crop
+        case .distortion: .lens
         }
     }
 
@@ -447,8 +475,8 @@ enum InspectorDestination: Hashable {
     /// The face of Crop's page that has it, for an edit of Crop's.
     var cropFace: CropFace? {
         switch self {
-        case .crop, .slider(.geometry(.straighten)): .crop
-        case .perspective, .slider(.geometry(_)): .perspective
+        case .crop, .constrainToImage, .orientation, .slider(.geometry(.straighten)): .crop
+        case .warp, .slider(.geometry(_)): .perspective
         default: nil
         }
     }
@@ -460,9 +488,11 @@ enum InspectorDestination: Hashable {
         case .curve(let channel): .curve(channel)
         case .mask(let id): .mask(id)
         case .removal(let id): .removal(id)
-        case .crop, .orientation: .crop
-        case .warp: .perspective
-        case .distortion: .slider(.lens(.distortion))
+        case .crop: .crop
+        case .constrainToImage: .constrainToImage
+        case .orientation: .orientation
+        case .warp: .warp
+        case .distortion: .distortion
         case .hueRange(let low, _): .slider(.lens(low))
         }
     }
@@ -471,8 +501,27 @@ enum InspectorDestination: Hashable {
 extension RollModel {
     func inspectorEdits(for frame: Frame) -> InspectorEdits {
         let values = manualAdjustments(for: frame)
-        guard let printedLight, printedLight.frame == frame.url else { return InspectorEdits(values) }
-        return InspectorEdits(values.setting(.sliders, from: printedLight.values))
+        guard let printedLight, printedLight.frame == frame.url else { return inspectorEdits(of: values, for: frame) }
+        return inspectorEdits(of: values.setting(.sliders, from: printedLight.values), for: frame)
+    }
+
+    /// Edits of `values` on `frame`, where the crop a turned picture is left with uncropped is no crop of the person's.
+    func inspectorEdits(of values: ManualAdjustments, for frame: Frame) -> InspectorEdits {
+        let geometry = values.geometry
+        // Only a crop that is not the whole picture, kept inside it by Constrain to Image, can be the turn's own: nothing else
+        // is worth solving for.
+        let resting = geometry.constrainToImage && !geometry.crop.isFull ? uncroppedGeometry(geometry, for: frame).crop : .full
+        return InspectorEdits(values, restingCrop: resting)
+    }
+
+    /// `geometry` with its crop back to the whole picture in the picture's own shape: fitted inside the turned and warped
+    /// picture while Constrain to Image is on, as a Straighten move fits it, so a straightened frame is left no corner its
+    /// picture does not cover, and the whole canvas while it is off. The turn, the warp and the constraint are kept. What
+    /// Edits' Crop line clears to.
+    func uncroppedGeometry(_ geometry: GeometrySettings, for frame: Frame) -> GeometrySettings {
+        let full = geometry.settingCrop(.full)
+        let (width, height) = FrameAspect.sourceDimensions(for: frame)
+        return ((try? full.settingAspectLock(.original)) ?? full).constrained(sourceWidth: width, sourceHeight: height)
     }
 
     /// Edits' lines for `section` of `frame`, with the masks' and the removals' own names.
@@ -504,8 +553,9 @@ extension RollModel {
         case .mask(let id): deleteMask(id, for: frame)
         case .removal(let id): deleteRemoval(id, on: frame)
         case .crop:
-            let geometry = geometrySettings(for: frame).settingCrop(.full)
-            setGeometry((try? geometry.settingAspectLock(.original)) ?? geometry, for: frame)
+            setGeometry(uncroppedGeometry(geometrySettings(for: frame), for: frame), for: frame)
+        case .constrainToImage:
+            setConstrainToImage(true, for: frame)
         case .orientation:
             setGeometry(geometrySettings(for: frame).settingOrientation(.identity), for: frame)
         case .warp:

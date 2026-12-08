@@ -71,6 +71,7 @@ struct CropTransformView: View {
                     model.swapCropOrientation(for: frame)
                 }
             }
+            .revealsEdit(.crop)
             if isEditingAspect { customAspectBar }
             HStack {
                 Text("Constrain to Image")
@@ -83,6 +84,7 @@ struct CropTransformView: View {
                     model.setConstrainToImage(!model.geometrySettings(for: frame).constrainToImage, for: frame)
                 }
             }
+            .revealsEdit(.constrainToImage)
         }
     }
 
@@ -164,6 +166,7 @@ struct CropTransformView: View {
                 RoundedRectangle(cornerRadius: Graphite.Metric.actionRadius, style: .continuous)
                     .strokeBorder(Graphite.hairline, lineWidth: 1)
             }
+            .revealsEdit(.orientation)
             HStack(alignment: .bottom, spacing: Graphite.Metric.m) {
                 GeometryAdjustmentRow(frame: frame, control: .straighten)
                 toolButton(isActive: model.cropEditor.activeTool == .level, action: { toggleTool(.level) }) {
@@ -210,6 +213,7 @@ struct CropTransformView: View {
                     Text("4-Corner").frame(maxWidth: .infinity)
                 }
             }
+            .revealsEdit(.warp)
             // The line keeps its height with nothing to say, so taking a tool in hand moves nothing under it.
             HStack(alignment: .top, spacing: Graphite.Metric.s) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -375,7 +379,8 @@ private struct FlipGlyph: View {
     }
 }
 
-private extension GeometrySettings.AspectRatio {
+extension GeometrySettings.AspectRatio {
+    /// The aspect as Crop's menu and Edits' Crop line say it.
     var inspectorTitle: String {
         switch self {
         case .original: "Original"

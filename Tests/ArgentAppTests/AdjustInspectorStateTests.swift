@@ -128,13 +128,26 @@ import Testing
         #expect(menu.entry("adjust.start.title")?.isEnabled == false)
         #expect(menu.entry("adjust.start.auto")?.isOn == true && menu.entry("adjust.start.original")?.isOn == false)
         #expect(menu.entry("adjust.start.note")?.isEnabled == false)
-        #expect(InspectorMenus.startingPointNote.contains("clears Light, Curve and Lens adjustments and masks"))
+        // The note names no focus: the choice clears every one's.
+        #expect(InspectorMenus.startingPointNote == "Changing it clears all of this frame's adjustments")
         model.manualEdits[frame.url] = try edit(on: frame, origin: .original)
         menu = InspectorMenus.startingPoint(frame, model: model)
         #expect(menu.entry("adjust.start.auto")?.isOn == false && menu.entry("adjust.start.original")?.isOn == true)
         // The choice not made waits for the frame, as the sliders do; the one made is never dimmed.
         #expect(menu.entry("adjust.start.original")?.isEnabled == true)
         #expect(menu.entry("adjust.start.auto")?.isEnabled == model.canChangeStartingPoint(frame))
+        // And it is all of them: Color's, Detail's and Crop's go with Light's.
+        model.manualEdits[frame.url]?.adjustments = try ManualAdjustments(exposureEV: 0.2)
+            .settingPresence(Presence([.saturation: 12, .clarity: 8])).setting(.balance(.warmth), to: 5)
+            .settingGeometry(GeometrySettings(straighten: 3))
+        #expect([AdjustInspectorTab.light, .color, .detail, .crop].allSatisfy { model.inspectorEdits(for: frame).count(in: $0) > 0 })
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        model.manualUndoManager = undo
+        undo.beginUndoGrouping()
+        model.startFrom(.auto, for: frame)
+        undo.endUndoGrouping()
+        #expect(model.startingPoint(for: frame) == .auto && model.inspectorEdits(for: frame).count == 0)
     }
 
     /// The foot's three, From, Compare and Reset's glyph, fit beside the spine at either starting point: "From Original" is
@@ -579,14 +592,35 @@ import Testing
         let items = AdjustInspectorTab.allCases.flatMap { tab -> [InspectorEdits.Line] in edits.lines(in: tab) }.map(\.item)
         #expect(Set(items).count == items.count)
         #expect(items.allSatisfy { item in AdjustInspectorTab.allCases.contains { edits.lines(in: $0).contains { $0.item == item } && InspectorDestination(item).section == $0 } })
-        #expect(InspectorDestination(.orientation) == .crop && InspectorDestination(.warp) == .perspective)
-        #expect(InspectorDestination(.orientation).cropFace == .crop && InspectorDestination(.warp).cropFace == .perspective)
+        // Crop's lines that are no slider each lead to their own control, on the face that has it.
+        #expect(InspectorDestination(.crop) == .crop && InspectorDestination(.constrainToImage) == .constrainToImage)
+        #expect(InspectorDestination(.orientation) == .orientation && InspectorDestination(.warp) == .warp)
+        #expect([InspectorDestination.crop, .constrainToImage, .orientation].allSatisfy { $0.section == .crop && $0.cropFace == .crop })
+        #expect(InspectorDestination(.warp).section == .crop && InspectorDestination(.warp).cropFace == .perspective)
+        // Distortion's line is its switch's, not the Amount the switch stills.
+        #expect(InspectorDestination(.distortion) == .distortion && InspectorDestination.distortion.section == .lens)
+        #expect(InspectorDestination.distortion.cropFace == nil)
         #expect(InspectorDestination.slider(.geometry(.straighten)).cropFace == .crop)
         #expect(InspectorDestination.slider(.geometry(.vertical)).cropFace == .perspective)
         #expect(InspectorDestination.slider(.light(.exposure)).cropFace == nil)
         #expect(InspectorDestination(.hueRange(low: .purpleHueLow, high: .purpleHueHigh)) == .slider(.lens(.purpleHueLow)))
         #expect(InspectorEdits.curveDetail(.identity) == ToneCurves.Preset.linear.title)
         #expect(AdjustEditsView.empty(from: .auto).contains("Auto") && AdjustEditsView.empty(from: .original).contains("Original"))
+
+        // Everything of Crop's the frame keeps is a line, in the order of Crop's faces: Constrain to Image off is one of its
+        // own, and an aspect lock with the whole picture the Crop line, as each is something the frame holds.
+        func cropLines(_ geometry: GeometrySettings) -> [String] {
+            InspectorEdits(ManualAdjustments.identity.settingGeometry(geometry)).lines(in: .crop).map { "\($0.title): \($0.value)" }
+        }
+        #expect(cropLines(try GeometrySettings(constrainToImage: false)) == ["Constrain to Image: Off"])
+        #expect(InspectorEdits(ManualAdjustments.identity.settingGeometry(try GeometrySettings(constrainToImage: false))).summary(for: .crop) == "1 edit")
+        #expect(cropLines(try GeometrySettings(aspectLock: .free)) == ["Crop: Free aspect"])
+        let square = try GeometrySettings(crop: .init(x: 1 / 6, width: 2 / 3), aspectLock: .custom(width: 1, height: 1))
+        let kept = (square.crop.width * square.crop.height).formatted(.percent.precision(.fractionLength(0)))
+        #expect(cropLines(square) == ["Crop: \(kept) kept · 1:1"])
+        let all = try GeometrySettings(crop: square.crop, aspectLock: .free, orientation: GeometrySettings.Orientation(quarterTurns: 2),
+                                       straighten: 2, perspective: GeometrySettings.Perspective(vertical: 10), constrainToImage: false)
+        #expect(cropLines(all).map { String($0.prefix { $0 != ":" }) } == ["Crop", "Constrain to Image", "Orientation", "Straighten", "Vertical"])
     }
 
     /// A line's clearing takes that one edit back, as its own control's reset does, and leaves the rest: one undo step each.
@@ -625,6 +659,78 @@ import Testing
         clear(.mask(mask.id))
         #expect(model.masks(for: frame).isEmpty && count() == 2)
         #expect(model.inspectorEdits(for: frame).sliders == [.light(.exposure), .light(.shadows)])
+    }
+
+    /// Clearing Crop on a turned frame gives back the crop the turn leaves while Constrain to Image keeps the crop inside the
+    /// picture, so no corner is left uncovered, the turn and the constraint kept; with the constraint off, the whole canvas. A
+    /// crop that is only the turn's is no line of Edits.
+    @Test func clearingCropOnATurnedFrameKeepsItInsideThePicture() async throws {
+        let (model, frame, folder) = try await fixture()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let undo = try ready(model, frame)
+        let (width, height) = FrameAspect.sourceDimensions(for: frame)
+        func covered(_ geometry: GeometrySettings) throws -> Bool {
+            try ResolvedGeometry(geometry, sourceWidth: width, sourceHeight: height, applyCrop: false).containsCrop(geometry.crop)
+        }
+        func step(_ change: () -> Void) {
+            undo.beginUndoGrouping()
+            change()
+            undo.endUndoGrouping()
+        }
+        func items() -> [InspectorEdits.Line.Item] {
+            model.inspectorEditLines(in: .crop, of: model.inspectorEdits(for: frame), for: frame).map(\.item)
+        }
+        // Straightened 15° by its slider: the crop the turn leaves is the turn's own, and Edits has Straighten alone.
+        step {
+            model.beginCropAdjusting(for: frame)
+            model.moveGeometrySlider(.straighten, to: 15, for: frame)
+            model.endCropAdjusting(for: frame)
+        }
+        let turned = model.geometrySettings(for: frame)
+        #expect(turned.straighten == 15 && turned.constrainToImage && !turned.crop.isFull)
+        #expect(try covered(turned))
+        #expect(items() == [.slider(.geometry(.straighten))])
+
+        // A crop of the person's inside it is a line, and clearing it gives the turn's crop back, not the whole canvas.
+        let cut = try GeometrySettings.CropRect(x: 0.3, y: 0.3, width: 0.3, height: 0.3)
+        step { model.setGeometry((try? turned.settingCrop(cut).settingAspectLock(.free)) ?? turned, for: frame) }
+        #expect(items() == [.crop, .slider(.geometry(.straighten))])
+        step { model.clearInspectorEdit(.crop, for: frame) }
+        let cleared = model.geometrySettings(for: frame)
+        #expect(cleared.straighten == 15 && cleared.constrainToImage && cleared.aspectLock == .original)
+        #expect(InspectorEdits.isSame(cleared.crop, turned.crop))
+        #expect(try covered(cleared))
+        #expect(items() == [.slider(.geometry(.straighten))])
+
+        // Constrain to Image off is a line of its own; a crop cleared under it is the whole canvas, corners and all.
+        step { model.setConstrainToImage(false, for: frame) }
+        step { model.setGeometry(model.geometrySettings(for: frame).settingCrop(cut), for: frame) }
+        #expect(items() == [.crop, .constrainToImage, .slider(.geometry(.straighten))])
+        step { model.clearInspectorEdit(.crop, for: frame) }
+        #expect(model.geometrySettings(for: frame).crop.isFull && model.geometrySettings(for: frame).straighten == 15)
+        #expect(try !covered(model.geometrySettings(for: frame)))
+        // Clearing that line turns the constraint back on, as its switch does, and the crop comes back inside the picture.
+        step { model.clearInspectorEdit(.constrainToImage, for: frame) }
+        let constrained = model.geometrySettings(for: frame)
+        #expect(constrained.constrainToImage && InspectorEdits.isSame(constrained.crop, turned.crop))
+        #expect(try covered(constrained))
+        #expect(items() == [.slider(.geometry(.straighten))])
+        undo.undo()
+        #expect(!model.geometrySettings(for: frame).constrainToImage)
+    }
+
+    /// A black-and-white stock has no balance to turn: Color is Vibrance and Saturation alone, unless the frame keeps a balance
+    /// from a colour stock, which stays where Edits' lines for it lead.
+    @Test func aBlackAndWhiteStockShowsTheBalanceTheFrameKeeps() {
+        let color = AdjustInspectorTab.color
+        #expect(color.sliderRuns.first?.allSatisfy(AdjustInspectorTab.isBalance) == true)
+        #expect(color.sliderRuns(monochrome: false, keepsBalance: false) == color.sliderRuns)
+        #expect(color.sliderRuns(monochrome: true, keepsBalance: false) == [AdjustInspectorTab.colorPresence.map(ManualAdjustments.Slider.presence)])
+        #expect(color.sliderRuns(monochrome: true, keepsBalance: true) == color.sliderRuns)
+        // Light's and Detail's have no balance to leave out.
+        for tab in [AdjustInspectorTab.light, .detail] {
+            #expect(tab.sliderRuns(monochrome: true, keepsBalance: false) == tab.sliderRuns)
+        }
     }
 
     /// Reset Color clears Color's page, its balance with Vibrance and Saturation, and Reset Detail the three of Detail's, each
@@ -755,10 +861,15 @@ import Testing
         model.revealInspectorEdit(.mask(mask.id))
         #expect(model.openAdjustSection == .masks && model.maskEditor.selection?.mask == mask.id && model.maskEditor.face == .adjust)
         // And Crop's on the face that has it.
-        model.revealInspectorEdit(.perspective)
-        #expect(model.openAdjustSection == .crop && model.cropFace == .perspective)
+        model.revealInspectorEdit(.warp)
+        #expect(model.openAdjustSection == .crop && model.cropFace == .perspective && model.inspectorNavigation.destination == .warp)
         model.revealInspectorEdit(.slider(.geometry(.straighten)))
         #expect(model.cropFace == .crop)
+        model.revealInspectorEdit(InspectorDestination(.constrainToImage))
+        #expect(model.cropFace == .crop && model.inspectorNavigation.destination == .constrainToImage)
+        // Distortion's line: Lens's page, for its switch.
+        model.revealInspectorEdit(InspectorDestination(.distortion))
+        #expect(model.openAdjustSection == .lens && model.inspectorNavigation.destination == .distortion)
     }
 
     // MARK: The Masks tab's words

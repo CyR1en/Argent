@@ -35,6 +35,8 @@ struct LensAdjustmentsView: View {
                 }
                 .disabled(!hasCurve)
             }
+            // Edits' Distortion line is the switch's: the Amount under it waits for it.
+            .revealsEdit(.distortion)
             .padding(.top, AdjustRowMetric.sectionSpacing)
             .padding(.bottom, AdjustRowMetric.rowSpacing)
             LensAmountRow(frame: frame, control: .distortion, offersDistortionSwitch: true)

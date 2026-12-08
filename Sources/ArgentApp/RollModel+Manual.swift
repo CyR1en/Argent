@@ -502,8 +502,8 @@ extension RollModel {
         isComparingAuto = false
     }
 
-    /// The inspector's Start from: Auto as Reset to Current Auto, or Original. Each clears the frame's
-    /// Light and Curve values, one undo step named for the choice.
+    /// The inspector's Start from: Auto as Reset to Current Auto, or Original. Each clears every adjustment the frame holds,
+    /// every focus's, one undo step named for the choice.
     func startFrom(_ origin: AutomaticBaseline.Origin, for frame: Frame) {
         guard origin != startingPoint(for: frame) else { return }
         switch origin {

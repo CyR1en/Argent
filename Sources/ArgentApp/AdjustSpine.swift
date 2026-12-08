@@ -34,7 +34,7 @@ struct AdjustSpine: View {
     var body: some View {
         let here = model.inspectorNavigation.page
         // What VoiceOver says each focus holds, from the edit and not the print: said as a gesture ends, not at its every step.
-        let held = InspectorEdits(model.manualAdjustments(for: frame))
+        let held = model.inspectorEdits(of: model.manualAdjustments(for: frame), for: frame)
         VStack(spacing: 0) {
             ForEach(Array(AdjustInspectorTab.groups.enumerated()), id: \.offset) { index, group in
                 if index > 0 { separator }

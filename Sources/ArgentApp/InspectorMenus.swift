@@ -167,8 +167,9 @@ import SwiftUI
 
     /// Over the two starting points: what the foot's "From" is short for.
     static let startingPointTitle = "Starting from"
-    /// Under the two starting points: what the other one clears.
-    static let startingPointNote = "Changing it clears Light, Curve and Lens adjustments and masks"
+    /// Under the two starting points: what the other one clears, which is everything the frame holds, every focus's edits
+    /// (`RollModel.startFrom`).
+    static let startingPointNote = "Changing it clears all of this frame's adjustments"
 
     static func resetBalance(_ frame: Frame, model: RollModel) -> MenuEntry {
         .action("adjust.resetBalance", "Reset Balance", isEnabled: canReset(.balance, frame, model: model)) { model.resetBalance(for: frame) }
