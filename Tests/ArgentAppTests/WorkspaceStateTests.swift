@@ -283,4 +283,188 @@ import Testing
             #expect(WorkspaceTopBar.context(model).badge == nil)
         }
     }
+
+    @Test func returningToRollViaTheRailPreservesOpenFrameAndAdjustAndPopsOnSecondClick() async throws {
+        try await Self.withRoll { model in
+            let frames = try #require(model.roll?.frames)
+            model.selection = frames[1].id
+            model.toggleAdjust()
+            #expect(model.workspacePage == .roll && model.isFrameOpen && model.isAdjustmentsShown)
+
+            // Develop -> Roll restores the open frame and keeps Adjust open.
+            model.showDevelopPage()
+            #expect(model.workspacePage == .develop && !model.isFrameOpen)
+            model.selectRailRoll()
+            #expect(model.workspacePage == .roll && model.isFrameOpen && model.isAdjustmentsShown)
+            #expect(model.shownFrame?.id == frames[1].id)
+
+            // Develop -> Settings -> Roll also restores the open frame.
+            model.showDevelopPage()
+            model.showWorkspacePage(.settings)
+            model.selectRailRoll()
+            #expect(model.workspacePage == .roll && model.isFrameOpen && model.shownFrame?.id == frames[1].id)
+
+            // Frame -> Settings -> Develop -> Roll saves the open frame before Develop closes it.
+            model.showWorkspacePage(.settings)
+            model.showDevelopPage()
+            #expect(model.workspacePage == .develop && !model.isFrameOpen)
+            model.selectRailRoll()
+            #expect(model.workspacePage == .roll && model.isFrameOpen && model.isAdjustmentsShown)
+            #expect(model.shownFrame?.id == frames[1].id)
+
+            // Frame -> Rolls -> Develop -> Roll also saves the open frame before Develop closes it.
+            model.showWorkspacePage(.rolls)
+            model.showDevelopPage()
+            #expect(model.workspacePage == .develop && !model.isFrameOpen)
+            model.selectRailRoll()
+            #expect(model.workspacePage == .roll && model.isFrameOpen && model.isAdjustmentsShown)
+            #expect(model.shownFrame?.id == frames[1].id)
+
+            // Frame -> Develop -> Settings -> Develop -> Roll preserves the saved return flag.
+            model.showDevelopPage()
+            model.showWorkspacePage(.settings)
+            model.showDevelopPage()
+            model.selectRailRoll()
+            #expect(model.workspacePage == .roll && model.isFrameOpen && model.shownFrame?.id == frames[1].id)
+
+            // Frame -> Settings -> Develop -> Stock Panel clears the Develop return flag when returning to the sheet,
+            // so a subsequent Settings -> Roll stays on the contact sheet instead of reopening a frame.
+            model.showWorkspacePage(.settings)
+            model.showDevelopPage()
+            model.toggleStockPanel()
+            #expect(model.workspacePage == .roll && !model.isFrameOpen && model.isStockPanelShown)
+            model.showWorkspacePage(.settings)
+            model.selectRailRoll()
+            #expect(model.workspacePage == .roll && !model.isFrameOpen)
+
+            // Reopen the frame for the remaining room-memory assertions.
+            model.showFrame()
+            #expect(model.workspacePage == .roll && model.isFrameOpen && model.shownFrame?.id == frames[1].id)
+
+            // Rolls -> Roll preserves the open frame.
+            model.showWorkspacePage(.rolls)
+            model.selectRailRoll()
+            #expect(model.workspacePage == .roll && model.isFrameOpen && model.shownFrame?.id == frames[1].id)
+
+            // Settings -> Roll preserves the open frame.
+            model.showWorkspacePage(.settings)
+            model.selectRailRoll()
+            #expect(model.workspacePage == .roll && model.isFrameOpen && model.shownFrame?.id == frames[1].id)
+
+            // Clicking active Roll while inside a frame pops back to the contact sheet.
+            model.selectRailRoll()
+            #expect(model.workspacePage == .roll && !model.isFrameOpen)
+
+            // Sheet -> Settings -> Develop -> Roll stays on the contact sheet.
+            model.showWorkspacePage(.settings)
+            model.showDevelopPage()
+            model.selectRailRoll()
+            #expect(model.workspacePage == .roll && !model.isFrameOpen)
+
+            // Clicking active Roll again on the contact sheet stays on the contact sheet.
+            model.selectRailRoll()
+            #expect(model.workspacePage == .roll && !model.isFrameOpen)
+        }
+    }
+
+    @Test func settingsRemembersAndReturnsToThePageItWasOpenedOver() async throws {
+        try await Self.withRoll { model in
+            let frames = try #require(model.roll?.frames)
+            model.selection = frames[2].id
+            model.showFrame()
+
+            // Opened over a single frame: toggling or closing Settings returns to that frame.
+            model.toggleSettingsPage()
+            #expect(model.workspacePage == .settings)
+            model.toggleSettingsPage()
+            #expect(model.workspacePage == .roll && model.isFrameOpen && model.shownFrame?.id == frames[2].id)
+
+            // Opened over Develop: closing Settings returns to Develop, and Roll still restores the frame.
+            model.showDevelopPage()
+            model.showWorkspacePage(.settings)
+            #expect(model.workspacePage == .settings)
+            model.closeSettingsPage()
+            #expect(model.workspacePage == .develop)
+            model.selectRailRoll()
+            #expect(model.workspacePage == .roll && model.isFrameOpen && model.shownFrame?.id == frames[2].id)
+
+            // Opened over Rolls: closing Settings returns to Rolls.
+            model.showWorkspacePage(.rolls)
+            model.toggleSettingsPage()
+            #expect(model.workspacePage == .settings)
+            model.closeSettingsPage()
+            #expect(model.workspacePage == .rolls)
+        }
+    }
+
+    @Test func railHoverTooltipIsSingleLineAtRestAndAddsSecondLineOnlyForLiveStatus() async throws {
+        try await Self.withRoll { model in
+            #expect(RailTooltip.content(for: .back, model: model) == RailTooltip(title: "Contact Sheet", shortcut: "⌘↑", status: nil))
+            #expect(RailTooltip.content(for: .rolls, model: model) == RailTooltip(title: "Rolls", shortcut: nil, status: nil))
+            #expect(RailTooltip.content(for: .roll, model: model) == RailTooltip(title: "Roll", shortcut: nil, status: nil))
+            #expect(RailTooltip.content(for: .develop, model: model) == RailTooltip(title: "Develop", shortcut: "⌘D", status: nil))
+            #expect(RailTooltip.content(for: .settings, model: model) == RailTooltip(title: "Settings", shortcut: "⌘,", status: nil))
+
+            // While Develop runs away from its page, Develop's tooltip adds the live frame count.
+            var progress = DevelopProgress(total: 12)
+            let frames = try #require(model.roll?.frames)
+            progress.record(.developed(frames[0].url))
+            progress.record(.developed(frames[1].url))
+            model.developPhase = .developing(progress)
+            #expect(RailTooltip.content(for: .develop, model: model).status == "Developing 2 of 12")
+            // On Develop itself, the rail stays quiet.
+            model.showDevelopPage()
+            #expect(RailTooltip.content(for: .develop, model: model).status == nil)
+
+            // Stopped develop away from Develop reports remaining count.
+            model.developPhase = .idle
+            model.lastDevelop = DevelopReport(frames: frames, outcomes: [.developed(frames[0].url), .stopped, .stopped],
+                                              destination: FileManager.default.temporaryDirectory)
+            model.selectRailRoll()
+            #expect(RailTooltip.content(for: .develop, model: model).status == "Stopped · 2 left")
+        }
+    }
+
+    @Test func settingsRailTooltipFollowsActiveModelPackPhaseAndDownloadPercentage() async throws {
+        try await Self.withRoll { model in
+            let (stream, continuation) = AsyncStream<MaskModelPack.Step>.makeStream()
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent("argent-rail-pack-\(UUID().uuidString)")
+            defer { try? FileManager.default.removeItem(at: folder) }
+            model.maskModels.folder = { folder }
+            model.maskModels.installer = { _, _, report in
+                for await step in stream {
+                    report(step)
+                }
+            }
+
+            @MainActor func waitFor(_ predicate: @MainActor () -> Bool) async throws {
+                let deadline = Date().addingTimeInterval(5)
+                while !predicate() {
+                    guard Date() < deadline else { Issue.record("timed out waiting for model pack phase"); return }
+                    try await Task.sleep(for: .milliseconds(5))
+                }
+            }
+
+            model.maskModels.start()
+            // Uses actual download fraction (50%, 100%), not the scaled 0.92 ring fraction.
+            continuation.yield(.downloading(0.5))
+            try await waitFor { RailTooltip.content(for: .settings, model: model).status == "Downloading · 50%" }
+            continuation.yield(.downloading(1.0))
+            try await waitFor { RailTooltip.content(for: .settings, model: model).status == "Downloading · 100%" }
+            continuation.yield(.checking)
+            try await waitFor { RailTooltip.content(for: .settings, model: model).status == "Checking the download…" }
+            continuation.yield(.unpacking)
+            try await waitFor { RailTooltip.content(for: .settings, model: model).status == "Installing…" }
+            continuation.yield(.done)
+            try await waitFor { model.maskModels.phase == .running(.done) }
+            #expect(RailTooltip.content(for: .settings, model: model).status == "Installing…")
+
+            // On Settings itself, the rail tooltip stays single-line.
+            model.showWorkspacePage(.settings)
+            #expect(RailTooltip.content(for: .settings, model: model).status == nil)
+
+            continuation.finish()
+            try await waitFor { !model.maskModels.isRunning }
+        }
+    }
 }

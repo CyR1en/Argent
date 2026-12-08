@@ -107,6 +107,21 @@ final class ModelPackDownload<Pack: ModelPack> {
         }
     }
 
+    /// Live status line for the Settings rail hover pill while running, using the phase label and
+    /// actual download percentage rather than the scaled overall ring fraction.
+    var railStatus: String? {
+        guard case .running(let step) = phase else { return nil }
+        switch step {
+        case .downloading(let fraction):
+            let clamped = min(max(fraction, 0), 1)
+            return "Downloading · \(Int((clamped * 100).rounded()))%"
+        case .checking:
+            return "Checking the download…"
+        case .unpacking, .done:
+            return "Installing…"
+        }
+    }
+
     func show() {
         presentation = .download
         showsTexts = false

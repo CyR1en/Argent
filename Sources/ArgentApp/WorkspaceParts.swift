@@ -112,8 +112,9 @@ struct TitleStripLayout: Layout {
 }
 
 /// The roll's title strip: "Argent", what the workspace shows centred, and at the trailing end the
-/// view's one action: Open frame on the contact sheet, Compare in the frame view. The Develop page has
-/// none there: its one action is the button at the foot of its panel (`DevelopPageButton`).
+/// view's actions: Open frame (or Compare in the frame view) beside Adjust, directly above the
+/// inspector column. The Develop page has none there: its one action is the button at the foot of
+/// its panel (`DevelopPageButton`).
 struct WorkspaceTopBar: View {
     /// The dock under the sheet says whether Auto is ready, so the title need not.
     var dockShowsAuto = false
@@ -138,14 +139,17 @@ struct WorkspaceTopBar: View {
             Wordmark()
             ContextTitle(title: context.title, subtitle: context.subtitle, shortSubtitle: context.shortSubtitle,
                          detail: context.detail, badge: context.badge)
-            if AgentTitleButton.isVisible(in: agents) {
+            if model.workspacePage == .roll {
                 HStack(spacing: Graphite.Metric.xs) {
-                    AgentTitleButton(compact: compact)
-                    if model.workspacePage == .roll { RollActionButton(compact: compact) }
+                    if AgentTitleButton.isVisible(in: agents) {
+                        AgentTitleButton(compact: compact)
+                    }
+                    RollActionButton(compact: compact)
+                    AdjustTitleButton(compact: compact)
                 }
                 .fixedSize()
-            } else if model.workspacePage == .roll {
-                RollActionButton(compact: compact)
+            } else if AgentTitleButton.isVisible(in: agents) {
+                AgentTitleButton(compact: compact)
                     .fixedSize()
             }
         }
@@ -210,6 +214,31 @@ private struct RollActionButton: View {
               : "Open the selected frame. Return or Command-Down Arrow.")
         .accessibilityLabel(compares ? "Split compare" : "Open frame")
         .accessibilityValue(compares ? (model.isSplitComparing ? "On" : "Off") : "")
+    }
+}
+
+/// The frame's Adjust inspector toggle in the title strip, directly above the inspector column.
+/// On the contact sheet it opens the selected frame with its inspector in one motion; in the
+/// frame view it toggles the inspector open or closed without leaving the frame.
+private struct AdjustTitleButton: View {
+    /// The symbol alone, in a narrow workspace.
+    var compact = false
+    @Environment(RollModel.self) private var model
+
+    var body: some View {
+        let isOn = model.isFrameOpen && model.isAdjustmentsShown
+        Button {
+            model.toggleAdjust()
+        } label: {
+            Label("Adjust", systemImage: "slider.horizontal.3")
+                .labelStyle(GraphiteActionLabelStyle(iconOnly: compact))
+                .foregroundStyle(Graphite.shellText)
+        }
+        .buttonStyle(.graphite(compact ? .icon : .secondary, isOn: isOn))
+        .disabled(!model.isFrameOpen && !model.canOpenFrame)
+        .help("Adjust: this frame’s Light, Curve, Masks, Crop and Lens. Shift-Command-A.")
+        .accessibilityLabel("Adjust")
+        .accessibilityValue(isOn ? "On" : "Off")
     }
 }
 

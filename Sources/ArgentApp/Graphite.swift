@@ -133,10 +133,18 @@ import SwiftUI
         static let titleStripLeading: CGFloat = 94
 
         // The rail.
-        /// The column down the leading edge that the rail's symbols are set into: its 40-point
-        /// items and 10 points either side.
+        /// The column down the leading edge that holds the vertically centred Liquid Glass rail.
         static let railWidth: CGFloat = 60
-        /// A rail item, its chosen lens's corners and its symbol.
+        /// The sculpted vertical Liquid Glass capsule holding the primary rooms (`Rolls`, `Roll`, `Develop`).
+        static let railCapsuleWidth: CGFloat = 46
+        static let railCapsulePadding: CGFloat = 4
+        /// A room slot inside the navigation capsule (`railCapsuleWidth - 2 * railCapsulePadding`).
+        static let railSlot: CGFloat = 38
+        /// The detached circular Liquid Glass back pod above the capsule while a single frame is open.
+        static let railBackPod: CGFloat = 40
+        /// The quiet detached circular utility pod below the capsule (`Settings`).
+        static let railUtilityPod: CGFloat = 36
+        /// Legacy item box and icon sizing shared by the miniature proof and `MaskPicker`.
         static let railItem: CGFloat = 40
         static let railItemRadius: CGFloat = 10
         static let railIcon: CGFloat = 17

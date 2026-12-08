@@ -54,7 +54,7 @@ struct SettingsPage: View {
             .onChange(of: model.pendingSettingsSection) { scrollToPendingSection(proxy: proxy) }
         }
         .overlay(alignment: .topTrailing) {
-            CloseButton(help: "Close settings", bordered: true) { model.showWorkspacePage(.roll) }
+            CloseButton(help: "Close settings", bordered: true) { model.closeSettingsPage() }
                 .keyboardShortcut(.cancelAction)
                 .disabled(model.isSheetShown)
                 .padding(Graphite.Metric.edge)
