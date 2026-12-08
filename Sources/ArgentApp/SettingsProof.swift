@@ -17,10 +17,7 @@ struct DevelopProof: View {
     @Environment(\.colorSchemeContrast) private var contrast
 
     private var colors: GraphiteColors { GraphiteColors(palette) }
-    private static let railSymbols = [
-        "film.stack", nil, "square.grid.2x2", "photo", nil, "square.3.layers.3d",
-        "slider.horizontal.3", nil, "square.and.arrow.up", nil, "gearshape",
-    ]
+    private static let railRooms = ["film.stack", "square.grid.2x2", "square.and.arrow.up"]
 
     var body: some View {
         VStack(spacing: 0) {
@@ -70,27 +67,39 @@ struct DevelopProof: View {
     }
 
     private var rail: some View {
-        VStack(spacing: 2) {
-            ForEach(Self.railSymbols.indices, id: \.self) { index in
-                if let symbol = Self.railSymbols[index] {
+        VStack(spacing: 12) {
+            VStack(spacing: 2) {
+                ForEach(Self.railRooms, id: \.self) { symbol in
+                    let isSelected = symbol == "square.and.arrow.up"
                     Image(systemName: symbol)
-                        .font(.system(size: Graphite.Metric.railIcon, weight: .light))
-                        .frame(width: Graphite.Metric.railItem, height: Graphite.Metric.railItem)
+                        .font(.system(size: 16.5, weight: .light))
+                        .foregroundStyle(isSelected ? colors.ink : colors.shellSecondaryText)
+                        .frame(width: Graphite.Metric.railSlot, height: Graphite.Metric.railSlot)
                         .background {
-                            if symbol == "square.and.arrow.up" {
-                                RoundedRectangle(cornerRadius: Graphite.Metric.railItemRadius)
+                            if isSelected {
+                                Circle()
                                     .fill(colors.segmentThumb)
-                                    .shadow(color: Graphite.shadow, radius: 4, y: 1)
+                                    .shadow(color: Graphite.shadow, radius: 3, y: 1)
                             }
                         }
-                } else {
-                    colors.ink.opacity(0.09)
-                        .frame(width: 20, height: 1)
-                        .padding(.vertical, 4)
                 }
             }
+            .padding(Graphite.Metric.railCapsulePadding)
+            .frame(width: Graphite.Metric.railCapsuleWidth)
+            .background {
+                Capsule()
+                    .fill(colors.floatingOpaque.opacity(reduceTransparency ? 1 : (colors.isDark ? 0.56 : 0.64)))
+                    .shadow(color: Graphite.shadow.opacity(colors.isDark ? 0.8 : 0.35), radius: 8, y: 2)
+            }
+            .overlay {
+                Capsule().strokeBorder(contrast == .increased ? colors.strongBorder : colors.ink.opacity(0.14),
+                                       lineWidth: contrast == .increased ? 1 : 0.5)
+            }
+            Image(systemName: "gearshape")
+                .font(.system(size: 16, weight: .light))
+                .foregroundStyle(colors.shellSecondaryText)
+                .frame(width: Graphite.Metric.railUtilityPod, height: Graphite.Metric.railUtilityPod)
         }
-        .foregroundStyle(colors.shellSecondaryText)
         .frame(width: Graphite.Metric.railWidth)
         .frame(maxHeight: .infinity)
     }

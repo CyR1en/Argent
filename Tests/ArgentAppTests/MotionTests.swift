@@ -305,14 +305,26 @@ import Testing
         // An import's review is the Rolls page's.
         #expect(RailPlace.page(.importReview, isFrameOpen: false) == .rolls)
         #expect(RailPlace.page(.roll, isFrameOpen: false) == .roll)
-        #expect(RailPlace.page(.roll, isFrameOpen: true) == .frame)
-        // A frame left open under another page is not where the workspace is.
+        // A single frame opened from the sheet stays inside the Roll room, with the detached Back pod above it.
+        #expect(RailPlace.page(.roll, isFrameOpen: true) == .roll)
         #expect(RailPlace.page(.develop, isFrameOpen: true) == .develop)
         #expect(RailPlace.page(.settings, isFrameOpen: true) == .settings)
-        // Stock and Adjust are tools, with lenses of their own.
-        #expect(!RailPlace.stock.isPage && !RailPlace.adjust.isPage)
-        let pages: [RailPlace] = [.rolls, .roll, .frame, .develop, .settings]
-        #expect(pages.filter { !$0.isPage }.isEmpty)
+
+        // Three primary rooms live inside the navigation capsule; Back and Settings sit detached outside it.
+        let rooms: [RailPlace] = [.rolls, .roll, .develop]
+        #expect(rooms.filter { !$0.isRoom }.isEmpty)
+        #expect(!RailPlace.back.isRoom && !RailPlace.settings.isRoom)
+
+        // Adaptive launch capsule: Rolls only until a roll is open.
+        #expect(RailPlace.visibleRooms(hasRoll: false) == [.rolls])
+        #expect(RailPlace.visibleRooms(hasRoll: true) == [.rolls, .roll, .develop])
+
+        // The contextual Back pod shows only while viewing a single frame inside the active roll.
+        #expect(!RailPlace.showsBackPod(page: .rolls, isFrameOpen: false, hasRoll: false))
+        #expect(!RailPlace.showsBackPod(page: .roll, isFrameOpen: false, hasRoll: true))
+        #expect(RailPlace.showsBackPod(page: .roll, isFrameOpen: true, hasRoll: true))
+        #expect(!RailPlace.showsBackPod(page: .develop, isFrameOpen: true, hasRoll: true))
+        #expect(!RailPlace.showsBackPod(page: .settings, isFrameOpen: true, hasRoll: true))
     }
 
     // MARK: A slider's glide
