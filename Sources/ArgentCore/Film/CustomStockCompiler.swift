@@ -4,6 +4,16 @@ public enum CustomStockCompiler {
     public static let previewSize = 17
     public static let saveSize = 65
 
+    /// The points a side of the Print LUT that `compile` makes at `size` on `foundation`: `size`, except that a compile at
+    /// the save size or finer never resamples the foundation's print onto a coarser grid than its own, so a stock derived
+    /// from a look imported at `CubeImporter.gridSize` keeps that grid. A draft keeps its own size. Every stock `argent-bake`
+    /// makes, the monochrome films, a look imported before 2026-12-08 and every stock saved here from one of them has a
+    /// print of at most `saveSize` points a side, so for those nothing changes.
+    public static func printSize(_ size: Int, foundation: Stock?) -> Int {
+        guard size >= saveSize, let foundation else { return size }
+        return max(size, foundation.print.size)
+    }
+
     public static func compile(_ spec: CustomStockSpec, id: String, name: String, base: Stock? = nil,
                                size: Int = saveSize) throws -> Stock {
         guard (2...128).contains(size) else { throw LUTError.badSize(size) }
@@ -83,7 +93,7 @@ public enum CustomStockCompiler {
                 ? SIMD3(repeating: (baked * luma).sum()) : baked
             return finish.applying(to: paper)
         }
-        let print = try makeLUT(size: size, sample: printSample)
+        let print = try makeLUT(size: printSize(size, foundation: foundation), sample: printSample)
         let calibrated: SIMD3<Float>
         if analytical {
             let daylight = Float(0.18)
