@@ -239,8 +239,11 @@ extension OffWindowPreviews {
             decoded = scene
             try check()
             let texture: PooledTexture
+            // A film's colours come into the space by its frame's mapping, the neutral scene's by the clip.
+            let gamut: OutputGamut
             switch request.picture {
             case .film(_, let settings):
+                gamut = settings.outputGamut
                 guard let renderer else { throw Failure.invalidRequest }
                 let rendered = try renderer.render(scene, settings: settings).image
                 if !settings.geometry.isIdentity {
@@ -252,11 +255,12 @@ extension OffWindowPreviews {
                     texture = rendered
                 }
             case .neutral:
+                gamut = .clip
                 texture = scene.image
             }
             try check()
             image = try withExtendedLifetime(texture) {
-                try FilmPreviews.displayImage(texture.texture, space: request.space, maxPixelSize: request.pixels,
+                try FilmPreviews.displayImage(texture.texture, space: request.space, gamut: gamut, maxPixelSize: request.pixels,
                                               gpu: gpu, resize: resize, context: gpu.ciContext)
             }
         }

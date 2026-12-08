@@ -50,19 +50,20 @@ import Testing
     }
 
     /// The claim the feature rests on: a preview holds the codes of the file a develop writes, colours
-    /// the space cannot hold included. The two reach those codes by different Core Image paths.
-    @Test(arguments: OutputSpace.allCases)
-    func aPreviewHoldsTheCodesOfTheFileADevelopWrites(space: OutputSpace) throws {
+    /// the space cannot hold included, under the clip and under the output gamut mapping alike. The two
+    /// reach those codes by different Core Image paths, and by the same mapping (`OutputGamut`).
+    @Test(arguments: OutputSpace.allCases, OutputGamut.allCases)
+    func aPreviewHoldsTheCodesOfTheFileADevelopWrites(space: OutputSpace, gamut: OutputGamut) throws {
         let (films, directory) = try previews()
         defer { try? FileManager.default.removeItem(at: directory) }
         let gpu = try GPU(maxIdlePoolBytes: 64 << 20), encoder = try ImageEncoder(gpu: gpu)
         let linear = try texture(gpu)
 
-        let preview = try films.displayImage(linear, space: space, maxPixelSize: Self.patches.count)
+        let preview = try films.displayImage(linear, space: space, gamut: gamut, maxPixelSize: Self.patches.count)
         #expect(preview.colorSpace?.name == space.colorSpace.name)
         let shown = try codes(preview)
         for format in [OutputFormat.jpeg(quality: 1), .heic(quality: 1), .tiff16] {
-            let developed = try encoder.picture(linear, colorSpace: gpu.workingColorSpace, format: format, space: space)
+            let developed = try encoder.picture(linear, colorSpace: gpu.workingColorSpace, format: format, space: space, gamut: gamut)
             #expect(developed.colorSpace?.name == space.colorSpace.name)
             let written = try codes(developed)
             #expect(worstDifference(shown, written) <= 1, "\(format) \(space): preview \(shown), file \(written)")
@@ -75,9 +76,9 @@ import Testing
         let (films, directory) = try previews()
         defer { try? FileManager.default.removeItem(at: directory) }
         let linear = try texture(GPU(maxIdlePoolBytes: 64 << 20)), count = Self.patches.count
-        let sRGB = try codes(films.displayImage(linear, space: .sRGB, maxPixelSize: count))
-        let p3 = try codes(films.displayImage(linear, space: .displayP3, maxPixelSize: count))
-        let adobe = try codes(films.displayImage(linear, space: .adobeRGB, maxPixelSize: count))
+        let sRGB = try codes(films.displayImage(linear, space: .sRGB, gamut: .clip, maxPixelSize: count))
+        let p3 = try codes(films.displayImage(linear, space: .displayP3, gamut: .clip, maxPixelSize: count))
+        let adobe = try codes(films.displayImage(linear, space: .adobeRGB, gamut: .clip, maxPixelSize: count))
         #expect(worstDifference(Array(sRGB[Self.gray]), Array(p3[Self.gray])) <= 1, "\(sRGB) \(p3)")
         for patch in Self.saturated { #expect(sRGB[patch] != p3[patch], "patch \(patch): \(sRGB[patch])") }
         #expect(adobe[0] != p3[0], "\(adobe[0]) \(p3[0])")
