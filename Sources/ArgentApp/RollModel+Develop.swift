@@ -455,13 +455,16 @@ extension RollModel {
                 jobs = try await Task.detached(priority: .userInitiated) {
                     try developable.map { frame in
                         guard let (stock, digest) = stocks[frame.url] else { throw CancellationError() }
+                        // The recipe the develop is made over, read from the frame's sidecar where the session holds none: the frame
+                        // keeps the output gamut mapping it records (`Recipe.outputGamut(of:)`).
+                        let previous = recipes[frame.url] ?? RecipeStore.checked(for: frame, library: library, check: .knownOnly)?.recipe
                         let recipe = try Recipe.make(
                             frame: frame, byteCount: RecipeStore.byteCount(of: frame.url), stock: stock, stockDigest: digest,
                             roll: controls, own: overrides[frame.url] ?? FrameControls(), rollStock: savedRollStockID, analysis: analyses[frame.url],
                             aim: aims[frame.url], grain: output.grain, halation: output.halation, sharpen: true,
-                            previous: recipes[frame.url] ?? RecipeStore.checked(for: frame, library: library, check: .knownOnly)?.recipe,
+                            previous: previous,
                             manual: edits[frame.url], editRevision: revision, editLineage: recipes[frame.url]?.editLineage ?? lineages[frame.url] ?? lineage,
-                            decoderVersion: films.decoderChoices.decoderVersion(for: frame))
+                            decoderVersion: films.decoderChoices.decoderVersion(for: frame), outputGamut: Recipe.outputGamut(of: previous))
                         return RollDeveloper.Job(frame: frame, recipe: recipe, measuredFrom: sources[frame.url],
                                                  frameSource: frameSources[frame.url], autoRevision: autoRevision)
                     }

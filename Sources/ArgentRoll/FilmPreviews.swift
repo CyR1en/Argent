@@ -649,11 +649,13 @@ public final class FilmPreviews: @unchecked Sendable {
         }
     }
 
-    /// Renders an uninstalled LUT import for its sheet's preview (`uninstalledStockPreview`).
-    public func importPreview(_ frame: Frame, stock: Stock, space: OutputSpace, pixels: Int) async throws -> CGImage? {
+    /// Renders an uninstalled LUT import for its sheet's preview (`uninstalledStockPreview`), with the frame's output gamut
+    /// mapping (`gamut`), as its other pictures have.
+    public func importPreview(_ frame: Frame, stock: Stock, space: OutputSpace, gamut: OutputGamut, pixels: Int) async throws -> CGImage? {
         let labBalance = RollControls(labBalance: .neutral).settings(for: stock).labBalance
-        let settings = DevelopSettings(labBalance: labBalance, grain: stock.grain == nil ? 0 : 1,
+        var settings = DevelopSettings(labBalance: labBalance, grain: stock.grain == nil ? 0 : 1,
                                        halation: stock.halation != nil, sharpen: true)
+        settings.outputGamut = gamut
         return try await uninstalledStockPreview(frame, stock: stock, settings: settings, space: space, pixels: pixels)
     }
 

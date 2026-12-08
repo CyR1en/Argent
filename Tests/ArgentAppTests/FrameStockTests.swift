@@ -239,7 +239,8 @@ import Testing
             defer { AutoDecisionStateTests.close(reopened, again) }
             #expect(reopened.frameControls(frames[1]) == FrameControls(halation: 150) && reopened.frameControls(frames[0]).isEmpty)
             let recipe = try #require(reopened.manualRecipes[frames[1].url])
-            #expect(recipe.version == 14 && recipe.render.halationAmount == 1.5)
+            // A frame new to the app records the output gamut mapping (v27); its own halation alone requires v14.
+            #expect(recipe.version == 27 && recipe.versionWithoutTheMapping == 14 && recipe.render.halationAmount == 1.5)
             #expect(reopened.settings(for: frames[1], stock: reopened.stockIndex).halationAmount == 1.5)
         }
     }

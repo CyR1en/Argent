@@ -190,7 +190,8 @@ struct ImportStockSheet: View {
                 try CubeImporter.bake(cube, id: "user-import-preview", name: "LUT Preview", options: request.options)
             }.value
             try Task.checkCancellation()
-            let image = try await films.importPreview(frame, stock: stock, space: request.space, pixels: pixels)
+            let image = try await films.importPreview(frame, stock: stock, space: request.space,
+                                                      gamut: model.outputGamut(for: frame), pixels: pixels)
             guard !Task.isCancelled else { return }
             preview = image
             if image == nil { previewError = "Could not render this frame." }

@@ -380,6 +380,9 @@ extension RollModel {
                 settings.manual = stripped
             }
         }
+        // A new merge is a new frame, whose recipe takes the current output gamut mapping (`MergeWriter`); Edit Merge keeps the
+        // merged frame's own.
+        if mergeDialog?.editing == nil { settings.outputGamut = .current }
         let key = "\(frame.url.lastPathComponent)|\(url.lastPathComponent)|\(index)|\(digest)|\(settings.hashValue)|\(output.space.rawValue)"
         return MergeLook(stock: stock, settings: settings, space: output.space, key: key)
     }

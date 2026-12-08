@@ -1375,6 +1375,20 @@ final class RollModel {
 
     func settings(for frame: Frame, stock: Stock, digest: String, manual: ManualEdit?,
                   recordedRender: Recipe.Render?) -> DevelopSettings {
+        var settings = resolvedSettings(for: frame, stock: stock, digest: digest, manual: manual, recordedRender: recordedRender)
+        settings.outputGamut = outputGamut(for: frame)
+        return settings
+    }
+
+    /// The output gamut mapping `frame`'s pictures take (`OutputGamut`), by its saved recipe (`Recipe.outputGamut(of:)`): the
+    /// one the recipe records, so a frame saved before the mapping keeps the clip, and the current one for a frame without a
+    /// recipe, as its first recipe records it.
+    func outputGamut(for frame: Frame) -> OutputGamut {
+        Recipe.outputGamut(of: manualRecipes[frame.url])
+    }
+
+    private func resolvedSettings(for frame: Frame, stock: Stock, digest: String, manual: ManualEdit?,
+                                  recordedRender: Recipe.Render?) -> DevelopSettings {
         let (resolvedStock, resolvedDigest) = archivedBaselineStock(for: manual, installed: stock, digest: digest)
         let aim = printAim(for: frame, stock: resolvedStock, digest: resolvedDigest)
         do {

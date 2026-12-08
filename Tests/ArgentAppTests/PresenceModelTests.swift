@@ -231,7 +231,8 @@ import Testing
 
             try await model.flushManualSaves()
             let saved = try #require(try await RecipeWriter.shared.load(for: frame, library: model.recipeLibrary))
-            #expect(saved.manual == edit && saved.version == 7)
+            // A frame new to the app records the output gamut mapping (v27); its Presence alone requires v7.
+            #expect(saved.manual == edit && saved.version == 27 && saved.versionWithoutTheMapping == 7)
             await model.open(fixture.roll)
             if let restoration = model.manualRestoreTask { await restoration.value }
             #expect(model.manualEdits[frame.url] == edit)
