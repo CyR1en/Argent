@@ -1,0 +1,34 @@
+# Kodak WRATTEN 2 Color Conversion Filter No. 85B, spectral density (log10 of 1 / transmittance) 400 to 700 nm at 10 nm, digitized from the No. 85B trace in Kodak's chart 'Color Conversion Filters 85 Series Spectral Transmittance' (https://www.kodak.com/content/products-brochures/Film/Color-Conversion-Filters-85-Series-Spectral-Transmittance.pdf, fetched 2026-12-08, sha256 f02612c4293561c2a7798db9ec69a5ac260405623aabf44759809176e2262889).
+# Published facts; the digitized values are the project's own. The trace is the page's eighth vector drawing, 31 points from 400 to 700 nm; density = (475.57 - y) / 114.39 in the page's coordinates (the chart's density axis), the scale tools/fit_capture_response.py has used since the schema 3 bake. Values are written to round-trip exactly. Outside 400 to 700 nm the nearest measured density is held. The PDF is not redistributed.
+wavelength_nm,density
+400,1.7985839096750973
+410,1.0302473885767713
+420,0.8099485714646713
+430,0.7207798311287044
+440,0.6819652280916709
+450,0.655739159379371
+460,0.6148265562166709
+470,0.5602764186664043
+480,0.5099222813674709
+490,0.4648134111680708
+500,0.4165575407801708
+510,0.39033147206787083
+520,0.3913804721307041
+530,0.39033147206787083
+540,0.38088993793163733
+550,0.3641054033555708
+560,0.327388800444204
+570,0.25185759449580375
+580,0.16688538798190394
+590,0.10708971654673698
+600,0.07037311363537016
+610,0.05568657918497022
+620,0.047294311896936954
+630,0.04414704492307014
+640,0.04204904479740356
+650,0.04100004473457027
+660,0.046245311834103665
+670,0.04519631177127038
+680,0.03951405024067876
+690,0.03951405024067876
+700,0.03951405024067876
