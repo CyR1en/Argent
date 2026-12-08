@@ -242,6 +242,10 @@ import Testing
             #expect(admission.everyFormat == cost, "\(format)")
             #expect(admission.filmPasses == (format == .heic
                 ? DevelopBudget.filmPassesCost(width: 9504, height: 6336, format: format) : 0), "\(format)")
+            // 16-bit TIFF's dye amounts in 32-bit floats: their texture's other 8 bytes a pixel, and the optics' strips again, which
+            // blur them; not the glare's, which blurs the half-float print. Nothing for the 8-bit formats.
+            #expect(admission.floatDyes == (format == .tiff16
+                ? 9504 * 6336 * 8 + DevelopBudget.opticsStripBytes(optics, filmFormat: .mm35, width: 9504, height: 6336) : 0), "\(format)")
         }
         // Optics off, or a stock that cannot render them, holds no strips.
         settings.spatialOptics = false

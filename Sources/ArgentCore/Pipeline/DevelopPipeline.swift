@@ -111,7 +111,9 @@ public final class DevelopPipeline {
                 encodedSpace = gpu.outputColorSpace
             case .stock(let renderer, let stored):
                 let activeSettings = settings ?? stored
-                let result = try renderer.render(frame, settings: activeSettings, densities: spare)
+                // A 16-bit file's dye amounts in 32-bit floats (`DyeStorage`), whose texture the decode's spare cannot be.
+                let result = try renderer.render(frame, settings: activeSettings, densities: format.dyes == .half ? spare : nil,
+                                                 dyes: format.dyes)
                 // Crop, rotate and warp after the film model; the uncropped render goes back to the pool before the encode.
                 if !activeSettings.geometry.isIdentity {
                     let resolved = try ResolvedGeometry(activeSettings.geometry, sourceWidth: result.image.width,

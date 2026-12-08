@@ -305,7 +305,13 @@ private func pins() -> DecodePins {
         #expect(!recipe.lastDevelopMatches(file: file, output: OutputSettings(quality: 80)))
         var tiff = recipe
         tiff.develops[0].output = OutputSettings(format: .tiff16, quality: 40)
+        // A 16-bit TIFF holds its dye amounts in 32-bit floats and names them (`DyeStorage`): one made before them is made again.
+        #expect(!tiff.lastDevelopMatches(file: file, output: OutputSettings(format: .tiff16)))
+        tiff.develops[0].renderVersion = RenderGraph.version + DyeStorage.float32.versionSuffix
         #expect(tiff.lastDevelopMatches(file: file, output: OutputSettings(format: .tiff16)))
+        #expect(RenderGraph.version(for: recipe.render.settings, stock: stock, dyes: OutputSettings.Format.tiff16.dyes)
+                == RenderGraph.version(for: recipe.render.settings, stock: stock) + "+float-dyes-1")
+        #expect(OutputSettings.Format.allCases.filter { $0.dyes == .float32 } == [.tiff16])
         // A develop made smaller, before every develop was full size, is made again.
         var smaller = recipe
         smaller.develops[0].output.size = .longEdge2048
@@ -848,7 +854,8 @@ private func pins() -> DecodePins {
     }
 
     /// The print written over the decoded frame's own texture, as a develop writes it, is the
-    /// print written to a texture of its own, sample for sample, at full size through each decoder.
+    /// print written to a texture of its own, sample for sample, at full size through each decoder,
+    /// from half-float dye amounts and from the 32-bit ones a 16-bit TIFF develop holds.
     @Test(.enabled(if: DevelopSampleTests.hasSamples))
     func aPrintWrittenOverItsFrameIsTheSame() throws {
         let stock = try toyStock()
@@ -858,10 +865,10 @@ private func pins() -> DecodePins {
             let decoder = ChosenDecoder(gpu: gpu, choices: DecoderChoices(route: route))
             let renderer = try FilmRenderer(gpu: gpu, stock: stock)
             let settings = DevelopSettings(printExposure: 0.3, grain: 1, grainSeed: 11, halation: true, sharpen: true)
-            func samples(inPlace: Bool) throws -> Data {
+            func samples(inPlace: Bool, dyes: DyeStorage) throws -> Data {
                 try autoreleasepool {
                     let decoded = try decoder.decode(file, options: DecodeOptions())
-                    let texture = try renderer.render(decoded, settings: settings, inPlace: inPlace).image.texture
+                    let texture = try renderer.render(decoded, settings: settings, inPlace: inPlace, dyes: dyes).image.texture
                     var data = Data(count: texture.width * texture.height * 8)
                     data.withUnsafeMutableBytes {
                         texture.getBytes($0.baseAddress!, bytesPerRow: texture.width * 8,
@@ -870,10 +877,47 @@ private func pins() -> DecodePins {
                     return data
                 }
             }
-            let separate = try samples(inPlace: false)
-            #expect(separate.count == 7008 * 4672 * 8)
-            #expect(try samples(inPlace: true) == separate, "route \(route)")
+            for dyes in [DyeStorage.half, .float32] {
+                let separate = try samples(inPlace: false, dyes: dyes)
+                #expect(separate.count == 7008 * 4672 * 8)
+                #expect(try samples(inPlace: true, dyes: dyes) == separate, "route \(route), \(dyes)")
+            }
         }
+    }
+
+    /// A 16-bit TIFF develop prints from 32-bit dye amounts and writes RGB at 48 bits a pixel, with
+    /// no alpha, in the output space's profile; its receipt names the 32-bit dyes, so the same
+    /// develop again finds its file.
+    @Test(.enabled(if: DevelopSampleTests.hasSamples))
+    func aSixteenBitDevelopWritesRGBFromThirtyTwoBitDyesAndIsFoundAgain() async throws {
+        let (roll, root) = try await roll(["ILCE-7M4_DSC06676_FullFrame-LossLess-Compressed-Small.ARW"])
+        defer { try? FileManager.default.removeItem(at: root) }
+        let frame = try #require(roll.frames.first)
+        let stock = try toyStock()
+        let library = root.appendingPathComponent("library")
+        let developer = try RollDeveloper(stocks: [stock], software: "Argent test", library: library)
+        let out = root.appendingPathComponent("out")
+        let output = OutputSettings(format: .tiff16, size: .longEdge2048, space: .displayP3)
+
+        let first = await developer.develop(jobs(roll, developer, stock), to: out, output: output)
+        guard case .developed(let file) = try #require(first.first) else { Issue.record("\(first)"); return }
+        let source = try #require(CGImageSourceCreateWithURL(file as CFURL, nil))
+        let properties = try #require(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
+        #expect(properties[kCGImagePropertyHasAlpha] as? Bool != true)
+        #expect(properties[kCGImagePropertyDepth] as? Int == 16)
+        #expect(properties[kCGImagePropertyProfileName] as? String == "Display P3")
+        let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        #expect(image.bitsPerPixel == 48 && image.alphaInfo == .none, "\(image.bitsPerPixel) \(image.alphaInfo)")
+        #expect(max(image.width, image.height) == 2048)
+
+        let recipe = try #require(RecipeStore.read(for: frame, library: library))
+        let lens = LensResolver.correction(for: frame.url, settings: .default)
+        #expect(recipe.develops.count == 1)
+        #expect(recipe.develops[0].renderVersion == RenderGraph.version(for: recipe.render.settings, stock: stock, lens: lens, dyes: .float32))
+        #expect(recipe.develops[0].renderVersion?.hasSuffix(DyeStorage.float32.versionSuffix) == true)
+
+        let second = await developer.develop(jobs(roll, developer, stock), to: out, output: output)
+        #expect(second == [.alreadyDeveloped(file)])
     }
 
     @Test(.enabled(if: DevelopSampleTests.hasSamples))
@@ -1383,6 +1427,53 @@ private final class InFlight: @unchecked Sendable {
         #expect(DevelopBudget.decodeCost(width: 7008, height: 4672, decoder: .inHouse, tile: 768) == pixels * 8 + pixels * 87 / 10)
         // The in-house decoder's buffers kept from its last decode are not allocated again.
         #expect(DevelopBudget.decodeCost(width: 7008, height: 4672, decoder: .inHouse, tile: 768, inHouseKept: 300 * mb) == pixels * 8)
+    }
+
+    /// A 16-bit develop holds its dye amounts in 32-bit floats (`DyeStorage`): 8 bytes a pixel more than half floats, 262 MB at
+    /// 33 MP, weighed with the frame as its render's cost (`MemoryGate.admit`'s `render`). JPEG and HEIC add nothing.
+    @Test func thirtyTwoBitDyesAreChargedToSixteenBitDevelops() throws {
+        let stock = try toyStock(), settings = DevelopSettings(), pixels = 7008 * 4672
+        #expect(DevelopBudget.floatDyesCost(format: .tiff16, stock: stock, settings: settings, width: 7008, height: 4672) == pixels * 8)
+        #expect(abs(Double(pixels * 8) / 1e6 - 262) < 1)
+        for format in [OutputSettings.Format.jpeg, .heic] {
+            #expect(DevelopBudget.floatDyesCost(format: format, stock: stock, settings: settings, width: 7008, height: 4672) == 0)
+            #expect(DevelopBudget.filmPassAdmission(format: format, width: 7008, height: 4672, stock: stock, settings: settings).floatDyes == 0)
+        }
+        let tiff = DevelopBudget.filmPassAdmission(format: .tiff16, width: 7008, height: 4672, stock: stock, settings: settings)
+        #expect(tiff == .init(filmPasses: 0, everyFormat: 0, floatDyes: pixels * 8))
+    }
+
+    /// A render's cost is weighed with its frame and counts for the frames after it until its film passes are done, but once
+    /// whatever the frames in flight: renders run one at a time, so the largest still to come counts, not their sum.
+    @Test func aRendersCostCountsOnceBesideTheFramesInFlight() {
+        let footprint = Footprint(500)
+        // The floor at the reference: no excess, and frames fit under 3000.
+        let gate = MemoryGate(ceiling: 3000, maxInFlight: 3, floorReference: 1 << 40, floorQuiet: 0.01,
+                              pendingWindow: 0, loneWait: 0.1, footprint: { footprint.value })
+        // Alone, weighed with its render: 2500 + 300 + 300 is over 3000.
+        footprint.value = 2500
+        #expect(!gate.admit(decode: 300, render: 300, frame: 0, stopped: { true }))
+        footprint.value = 2300
+        #expect(gate.admit(decode: 300, render: 300, frame: 0, stopped: { true }))
+        #expect(gate.renderStillToCome == 300)
+        // Beside frame 0, frame 1's render and frame 0's count once: 2400 + 300 + 300 fits, 2401 does not.
+        footprint.value = 2401
+        #expect(!gate.admit(decode: 300, render: 300, frame: 1, stopped: { true }))
+        footprint.value = 2400
+        #expect(gate.admit(decode: 300, render: 300, frame: 1, stopped: { true }))
+        // A smaller render beside them waits on the largest still to come.
+        footprint.value = 2401
+        #expect(!gate.admit(decode: 300, render: 100, frame: 2, stopped: { true }))
+        // Once their film passes are done, their renders are gone.
+        gate.filmPassesDone(frame: 0)
+        gate.filmPassesDone(frame: 1)
+        #expect(gate.renderStillToCome == 0)
+        footprint.value = 2600
+        #expect(gate.admit(decode: 300, render: 100, frame: 2, stopped: { true }))
+        #expect(gate.renderStillToCome == 100)
+        // Leaving takes a frame's render with it.
+        gate.leave(frame: 0); gate.leave(frame: 1); gate.leave(frame: 2)
+        #expect(gate.renderStillToCome == 0)
     }
 
     @Test func slowEncodersKeepTwoFramesInFlight() {

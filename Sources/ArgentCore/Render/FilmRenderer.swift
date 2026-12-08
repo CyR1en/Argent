@@ -21,7 +21,8 @@ public struct RenderedFrame {
 /// with masks names their compiler (`MaskSet.currentVersion`), and a frame with Presence its constants' version
 /// (`Presence.version`), so a develop without it keeps its version. 2026-11-19-1: scene gamut
 /// compression before Negative LUT log encoding, preserving extreme-color detail without a print-side mapping.
-/// A develop with halation names `HalationField.currentVersion` when the renderer builds its field.
+/// A develop with halation names `HalationField.currentVersion` when the renderer builds its field. A 16-bit develop names how it
+/// holds its dye amounts (`DyeStorage.versionSuffix`, 32-bit floats from 2026-12-08), so an 8-bit develop keeps its version.
 public enum RenderGraph {
     public static let version = "2026-11-19-1"
 
@@ -42,13 +43,14 @@ public enum RenderGraph {
         return lens.map { base + "+lens-" + $0.digest } ?? base
     }
 
-    public static func version(for settings: DevelopSettings, stock: Stock, lens: ResolvedLensCorrection? = nil) -> String {
+    public static func version(for settings: DevelopSettings, stock: Stock, lens: ResolvedLensCorrection? = nil,
+                               dyes: DyeStorage = .half) -> String {
         let legacy = version(for: settings, lens: lens)
-        if stock.negativeCoordinateSpace == .layerLog { return legacy + "+layer-log-1" }
+        if stock.negativeCoordinateSpace == .layerLog { return legacy + "+layer-log-1" + dyes.versionSuffix }
         if stock.monochrome != nil, settings.processID != nil || settings.printMediumID != nil
             || stock.resolvedProcessID != nil || stock.resolvedPrintMediumID != nil
-            || (settings.halation && stock.manifestSchema >= 3 && stock.halation != nil) { return legacy + "+silver-1" }
-        return legacy
+            || (settings.halation && stock.manifestSchema >= 3 && stock.halation != nil) { return legacy + "+silver-1" + dyes.versionSuffix }
+        return legacy + dyes.versionSuffix
     }
 
     public static func namesLens(_ version: String?) -> Bool { version?.contains("+lens-") == true }
@@ -229,23 +231,28 @@ public final class FilmRenderer {
     ///
     /// A smart mask's seeds come from `seeds` where given, as a develop gives what its lane loaded and checked (`MaskSeeds`), and from
     /// `GPU.maskRefiner.seeds` otherwise, as the previews set it.
+    ///
+    /// `dyes` is how the dye amounts are held between the two passes (`DyeStorage`): half floats for a preview or an 8-bit develop,
+    /// 32-bit floats for a 16-bit one, whose density texture is then twice the size and never `densities`, which is a frame's.
     public func render(_ frame: LinearFrame, settings: DevelopSettings, inPlace: Bool = false, reuseToneBase: Bool = false,
-                       seeds: (any MaskSeedProvider)? = nil, densities: PooledTexture? = nil, grainWindow: FilmGrainWindow? = nil) throws -> RenderedFrame {
+                       seeds: (any MaskSeedProvider)? = nil, densities: PooledTexture? = nil, grainWindow: FilmGrainWindow? = nil,
+                       dyes: DyeStorage = .half) throws -> RenderedFrame {
         try render(frame, settings: settings, inPlace: inPlace, reuseToneBase: reuseToneBase, seeds: seeds,
-                   presence: nil, densities: densities, grainWindow: grainWindow)
+                   presence: nil, densities: densities, grainWindow: grainWindow, dyes: dyes)
     }
 
-    private static func densityScratch(_ texture: PooledTexture?, for frame: LinearFrame) -> PooledTexture? {
+    private static func densityScratch(_ texture: PooledTexture?, for frame: LinearFrame, dyes: DyeStorage) -> PooledTexture? {
         texture.flatMap {
             $0 !== frame.image && $0.width == frame.width && $0.height == frame.height
-                && $0.texture.pixelFormat == frame.texture.pixelFormat ? $0 : nil
+                && $0.texture.pixelFormat == dyes.pixelFormat ? $0 : nil
         }
     }
 
     /// The same with Presence's inputs given rather than made (`presenceInputs`): a stage package's test renders its stage with fields,
     /// weights and a block it made by hand, and nothing of another package's.
     func render(_ input: LinearFrame, settings: DevelopSettings, inPlace: Bool = false, reuseToneBase: Bool = false, seeds: (any MaskSeedProvider)? = nil,
-                presence given: PresenceRenderInputs?, densities: PooledTexture? = nil, grainWindow: FilmGrainWindow? = nil) throws -> RenderedFrame {
+                presence given: PresenceRenderInputs?, densities: PooledTexture? = nil, grainWindow: FilmGrainWindow? = nil,
+                dyes: DyeStorage = .half) throws -> RenderedFrame {
         if settings.processID != stock.resolvedProcessID || settings.printMediumID != stock.resolvedPrintMediumID {
             let resolved = (try? stock.resolved(processID: settings.processID, printMediumID: settings.printMediumID)) ?? stock
             if resolved.resolvedProcessID != stock.resolvedProcessID || resolved.resolvedPrintMediumID != stock.resolvedPrintMediumID {
@@ -258,13 +265,14 @@ public final class FilmRenderer {
                     return made
                 }
                 return try renderer.render(input, settings: settings, inPlace: inPlace, reuseToneBase: reuseToneBase,
-                                           seeds: seeds, presence: given, densities: densities, grainWindow: grainWindow)
+                                           seeds: seeds, presence: given, densities: densities, grainWindow: grainWindow, dyes: dyes)
             }
         }
         try settings.manual.validateSupportedVersion()
         if inPlace { clearToneBase() }
         let frame = input
-        let densities = try Self.densityScratch(densities, for: frame) ?? gpu.texturePool.acquire(width: frame.width, height: frame.height)
+        let densities = try Self.densityScratch(densities, for: frame, dyes: dyes)
+            ?? gpu.texturePool.acquire(width: frame.width, height: frame.height, pixelFormat: dyes.pixelFormat)
         let output = inPlace ? frame.image : try gpu.texturePool.acquire(width: frame.width, height: frame.height)
 
         var negativeParams = stock.negative.params
