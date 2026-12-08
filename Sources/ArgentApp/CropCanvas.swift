@@ -381,7 +381,7 @@ final class CropCanvasView: NSView {
             let settings = try makeSettings()
             let width = drag.sourceWidth, height = drag.sourceHeight
             _ = try ResolvedGeometry(settings, sourceWidth: width, sourceHeight: height, applyCrop: false)
-            let constrained = settings.constrained(sourceWidth: width, sourceHeight: height)
+            let constrained = CropInteraction.constrained(settings, after: drag.settings, sourceWidth: width, sourceHeight: height)
             if settings.constrainToImage {
                 _ = try ResolvedGeometry(constrained, sourceWidth: width, sourceHeight: height)
             }

@@ -82,6 +82,26 @@ enum CropInteraction {
     private static let minimumExtent = Double(GeometrySettings.CropRect.minimumExtent)
     private static let polygonTolerance = 1e-6
 
+    /// Whether `crop` is `fit`, a crop the solver gave (`GeometrySettings.constrainedCrop`): the whole canvas exactly where `fit`
+    /// is, so a trim of a pixel is still a crop, and otherwise within a tenth of a percent of the canvas's side, six pixels of a
+    /// 6000-pixel frame, where the same fit solved again lands from another start or on another size of the same frame.
+    static func isFit(_ crop: GeometrySettings.CropRect, _ fit: GeometrySettings.CropRect) -> Bool {
+        guard !fit.isFull else { return crop.isFull }
+        return max(abs(crop.x - fit.x), abs(crop.y - fit.y), abs(crop.width - fit.width), abs(crop.height - fit.height)) < 1e-3
+    }
+
+    /// `next`, which is `previous` with its turn or its warp changed and its crop as it was, with the crop that change leaves
+    /// while Constrain to Image is on. A crop that was all of the canvas `previous`'s picture left, the whole canvas fitted
+    /// inside it as a turn leaves a frame no one cropped, is fitted again from the whole canvas, so it grows back as the turn
+    /// comes back and clearing a turn leaves no crop behind; a crop of the person's only comes inside, no larger than it was
+    /// (`GeometrySettings.constrained`).
+    static func constrained(_ next: GeometrySettings, after previous: GeometrySettings,
+                            sourceWidth: Int, sourceHeight: Int) -> GeometrySettings {
+        guard next.constrainToImage else { return next }
+        let fit = previous.settingCrop(.full).constrainedCrop(sourceWidth: sourceWidth, sourceHeight: sourceHeight)
+        return (isFit(previous.crop, fit) ? next.settingCrop(.full) : next).constrained(sourceWidth: sourceWidth, sourceHeight: sourceHeight)
+    }
+
     static func cropRectInArea(_ crop: GeometrySettings.CropRect, picture: CGRect) -> CGRect {
         CGRect(x: picture.minX + CGFloat(crop.x) * picture.width, y: picture.minY + CGFloat(crop.y) * picture.height,
                width: CGFloat(crop.width) * picture.width, height: CGFloat(crop.height) * picture.height)

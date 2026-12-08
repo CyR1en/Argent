@@ -1225,6 +1225,16 @@ final class RollModel {
         var values: ManualAdjustments
     }
 
+    /// The last crop a turn left of the whole picture, by the turn (the geometry with the whole canvas for its crop) and the
+    /// frame's size (`restingCrop(of:for:)`).
+    struct RestingCropMemo {
+        let turn: GeometrySettings
+        let width: Int
+        let height: Int
+        let crop: GeometrySettings.CropRect
+    }
+    @ObservationIgnored var restingCropMemo: RestingCropMemo?
+
     /// A refused transfer can leave values buffered. The print uses them only for the same RAW and roll session.
     var printedLight: PrintedLight? {
         guard let bufferedLight, bufferedLight.session == manualGeneration,

@@ -698,7 +698,7 @@ import Testing
         step { model.clearInspectorEdit(.crop, for: frame) }
         let cleared = model.geometrySettings(for: frame)
         #expect(cleared.straighten == 15 && cleared.constrainToImage && cleared.aspectLock == .original)
-        #expect(InspectorEdits.isSame(cleared.crop, turned.crop))
+        #expect(CropInteraction.isFit(cleared.crop, turned.crop))
         #expect(try covered(cleared))
         #expect(items() == [.slider(.geometry(.straighten))])
 
@@ -712,11 +712,81 @@ import Testing
         // Clearing that line turns the constraint back on, as its switch does, and the crop comes back inside the picture.
         step { model.clearInspectorEdit(.constrainToImage, for: frame) }
         let constrained = model.geometrySettings(for: frame)
-        #expect(constrained.constrainToImage && InspectorEdits.isSame(constrained.crop, turned.crop))
+        #expect(constrained.constrainToImage && CropInteraction.isFit(constrained.crop, turned.crop))
         #expect(try covered(constrained))
         #expect(items() == [.slider(.geometry(.straighten))])
         undo.undo()
         #expect(!model.geometrySettings(for: frame).constrainToImage)
+    }
+
+    /// A crop that is all a turn left of the whole picture follows the turn: it grows back as the turn comes back, so clearing
+    /// Straighten from Edits leaves no crop behind. A crop of the person's stays as it was, only kept inside the picture.
+    @Test func clearingATurnLeavesNoCropBehind() async throws {
+        let (model, frame, folder) = try await fixture()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let undo = try ready(model, frame)
+        let (width, height) = FrameAspect.sourceDimensions(for: frame)
+        func step(_ change: () -> Void) {
+            undo.beginUndoGrouping()
+            change()
+            undo.endUndoGrouping()
+        }
+        func drag(_ control: GeometrySettings.Control, through values: [Float]) {
+            step {
+                model.beginCropAdjusting(for: frame)
+                for value in values { model.moveGeometrySlider(control, to: value, for: frame) }
+                model.endCropAdjusting(for: frame)
+            }
+        }
+        func fit(_ degrees: Float) throws -> GeometrySettings.CropRect {
+            try GeometrySettings(straighten: degrees).constrainedCrop(sourceWidth: width, sourceHeight: height)
+        }
+        func geometry() -> GeometrySettings { model.geometrySettings(for: frame) }
+        func items() -> [InspectorEdits.Line.Item] {
+            model.inspectorEditLines(in: .crop, of: model.inspectorEdits(for: frame), for: frame).map(\.item)
+        }
+
+        // Straighten 15°, Edits' one line, then cleared: the whole picture again, and nothing of Crop's left.
+        drag(.straighten, through: [15])
+        #expect(CropInteraction.isFit(geometry().crop, try fit(15)) && items() == [.slider(.geometry(.straighten))])
+        step { model.clearInspectorEdit(.slider(.geometry(.straighten)), for: frame) }
+        #expect(geometry().straighten == 0 && geometry().crop.isFull)
+        #expect(model.inspectorEdits(for: frame).count(in: .crop) == 0)
+
+        // A drag past and back: the crop follows the angle both ways, to 15°'s, not kept at 20°'s.
+        drag(.straighten, through: [10, 20, 15])
+        #expect(CropInteraction.isFit(geometry().crop, try fit(15)) && items() == [.slider(.geometry(.straighten))])
+
+        // A crop of the person's is kept as the turn comes back: it is a line before and after.
+        let cut = try GeometrySettings.CropRect(x: 0.35, y: 0.35, width: 0.3, height: 0.3)
+        step { model.setGeometry(geometry().settingCrop(cut), for: frame) }
+        step { model.clearInspectorEdit(.slider(.geometry(.straighten)), for: frame) }
+        #expect(geometry().straighten == 0 && CropInteraction.isFit(geometry().crop, cut))
+        #expect(items() == [.crop])
+
+        // Clearing a warp gives back the crop the warp left, as clearing a turn does.
+        let quad = try GeometrySettings.CornerQuad(topLeft: MaskPoint(x: 0.1, y: 0.05), topRight: MaskPoint(x: 0.9, y: 0),
+                                                   bottomRight: MaskPoint(x: 1, y: 1), bottomLeft: MaskPoint(x: 0, y: 1))
+        let warped = try GeometrySettings(warpMode: .quad(quad))
+        let warpedFit = warped.constrainedCrop(sourceWidth: width, sourceHeight: height)
+        #expect(!warpedFit.isFull)
+        step { model.setGeometry(warped.settingCrop(warpedFit), for: frame) }
+        #expect(items() == [.warp])
+        step { model.clearInspectorEdit(.warp, for: frame) }
+        #expect(geometry().warpMode == .sliders && geometry().crop.isFull)
+        #expect(model.inspectorEdits(for: frame).count(in: .crop) == 0)
+
+        // Where the rest is the whole picture it is exact: a trim of a pixel a side is a crop.
+        let pixel = 1 / Float(width)
+        let trim = try GeometrySettings.CropRect(x: pixel, y: pixel, width: 1 - 2 * pixel, height: 1 - 2 * pixel)
+        #expect(InspectorEdits(ManualAdjustments.identity.settingGeometry(try GeometrySettings(crop: trim))).isCropped)
+
+        // The rest is solved once a turn: asked again for the same turn, at any crop, it is the memo's.
+        let turned = try GeometrySettings(crop: cut, straighten: 15)
+        let rest = model.restingCrop(of: turned, for: frame)
+        #expect(CropInteraction.isFit(rest, try fit(15)))
+        #expect(model.restingCropMemo?.turn == turned.settingCrop(.full))
+        #expect(model.restingCrop(of: turned.settingCrop(.full), for: frame) == rest)
     }
 
     /// A black-and-white stock has no balance to turn: Color is Vibrance and Saturation alone, unless the frame keeps a balance

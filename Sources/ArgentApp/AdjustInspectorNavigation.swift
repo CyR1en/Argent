@@ -262,14 +262,7 @@ struct InspectorEdits {
         removals = values.removals
         geometry = values.geometry
         geometryControls = GeometrySettings.Control.allCases.filter { values.geometry.value(for: $0) != $0.defaultValue }
-        isCropped = !values.geometry.crop.isFull && !Self.isSame(values.geometry.crop, restingCrop)
-    }
-
-    /// Two crops the same to within a tenth of a percent of the canvas's side, six pixels of a 6000-pixel frame: a fit solved
-    /// again for the same turn lands there, from another start or on the picture's own pixel dimensions (`AgentGeometryCodec`)
-    /// where the inspector takes a 3:2 frame's (`FrameAspect.sourceDimensions`).
-    static func isSame(_ a: GeometrySettings.CropRect, _ b: GeometrySettings.CropRect) -> Bool {
-        max(abs(a.x - b.x), abs(a.y - b.y), abs(a.width - b.width), abs(a.height - b.height)) < 1e-3
+        isCropped = !values.geometry.crop.isFull && !CropInteraction.isFit(values.geometry.crop, restingCrop)
     }
 
     var count: Int { AdjustInspectorTab.allCases.reduce(0) { $0 + count(in: $1) } }
@@ -510,8 +503,19 @@ extension RollModel {
         let geometry = values.geometry
         // Only a crop that is not the whole picture, kept inside it by Constrain to Image, can be the turn's own: nothing else
         // is worth solving for.
-        let resting = geometry.constrainToImage && !geometry.crop.isFull ? uncroppedGeometry(geometry, for: frame).crop : .full
-        return InspectorEdits(values, restingCrop: resting)
+        guard geometry.constrainToImage, !geometry.crop.isFull else { return InspectorEdits(values) }
+        return InspectorEdits(values, restingCrop: restingCrop(of: geometry, for: frame))
+    }
+
+    /// The crop `geometry`'s turn and warp leave of the whole picture in its own shape (`uncroppedGeometry`), solved once for
+    /// each turn: Edits, the spine's summary and each of its eight dots ask at every step of a drag of any slider, and the
+    /// answer moves only with the turn, the warp and the frame's size.
+    func restingCrop(of geometry: GeometrySettings, for frame: Frame) -> GeometrySettings.CropRect {
+        let turn = geometry.settingCrop(.full), (width, height) = FrameAspect.sourceDimensions(for: frame)
+        if let memo = restingCropMemo, memo.turn == turn, memo.width == width, memo.height == height { return memo.crop }
+        let crop = uncroppedGeometry(geometry, for: frame).crop
+        restingCropMemo = RestingCropMemo(turn: turn, width: width, height: height, crop: crop)
+        return crop
     }
 
     /// `geometry` with its crop back to the whole picture in the picture's own shape: fitted inside the turned and warped
@@ -572,7 +576,9 @@ extension RollModel {
     func clearWarp(for frame: Frame) {
         let current = geometrySettings(for: frame)
         if current.warpMode != .sliders, let updated = try? current.settingWarpMode(.sliders) {
-            setGeometry(updated, for: frame)
+            // The crop the warp left of the whole picture grows back with it gone; one of the person's stays, inside the picture.
+            let (width, height) = FrameAspect.sourceDimensions(for: frame)
+            setGeometry(CropInteraction.constrained(updated, after: current, sourceWidth: width, sourceHeight: height), for: frame)
         }
         cropEditor.pendingFirstGuide = nil
         cropEditor.validationMessage = nil
