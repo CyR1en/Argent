@@ -221,8 +221,7 @@ import Testing
             min(max((log2(max(adjusted.y, 1e-6) / encoding.midGray) + rated + encoding.stopsBelowMidGray) / encoding.range, 0), 1),
             min(max((log2(max(adjusted.z, 1e-6) / encoding.midGray) + rated + encoding.stopsBelowMidGray) / encoding.range, 0), 1))
         let negative = half(stock.negative.sample(encoded: encoded))
-        let shifted = (negative + settings.printOffset(densityRange: stock.densityRange,
-            exposurePerUnit: stock.exposurePerUnit)).clamped(lowerBound: .zero, upperBound: SIMD3(repeating: 1))
+        let shifted = (negative + settings.printOffset(for: stock)).clamped(lowerBound: .zero, upperBound: SIMD3(repeating: 1))
         return try settings.manual.applyingPrint(to: stock.print.sample(encoded: shifted))
     }
 

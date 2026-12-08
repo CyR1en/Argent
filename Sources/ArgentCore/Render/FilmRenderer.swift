@@ -270,9 +270,7 @@ public final class FilmRenderer {
         var negativeParams = stock.negative.params
         negativeParams.layer = LayerExposureParameters(stock: stock, illuminantID: settings.captureIlluminantID)
         negativeParams.exposureStops = settings.exposureStops(boxSpeed: stock.boxSpeed)
-        var printParams = PrintParams(offset: settings.printOffset(densityRange: stock.densityRange,
-                                                                   exposurePerUnit: stock.exposurePerUnit),
-                                      lutSize: stock.print.size)
+        var printParams = PrintParams(offset: settings.printOffset(for: stock), lutSize: stock.print.size)
         printParams.domainMin = SIMD4(stock.print.domainMin, 0)
         printParams.domainMax = SIMD4(stock.print.domainMax, 1)
         printParams.monochromeGrain = stock.monochromeGrain ? 1 : 0
@@ -461,11 +459,14 @@ public final class FilmRenderer {
                                      presence: finish, into: commandBuffer)
             }
             if let split {
-                let units=DevelopSettings.printUnits(densityRange:stock.densityRange,exposurePerUnit:stock.exposurePerUnit)
-                let stops=SIMD3(params.offsetR,params.offsetG,params.offsetB)/units
+                // The split route applies print exposure on the paper's own log exposure, so the offset goes back to the stops it
+                // was made from, through the same map; the tone table's offsets too, which with a Jacobian take the whole matrix.
+                let map=stock.printExposureMap, offset=SIMD3(params.offsetR,params.offsetG,params.offsetB)
+                let stops=map.isDiagonal ? offset/map.units : map.stops(offset:offset)
+                let tone=map.isDiagonal ? toneTable : toneTable.map { $0.map { SIMD4(map.stops(offset:SIMD3($0.x,$0.y,$0.z)),$0.w) } }
                 let pitch=settings.filmFormat.longEdgeMicrometres/Float(max(frame.width,frame.height))
-                try split.finish(target,pitch:pitch,stops:stops,units:units,settings:settings,tone:toneTable,presence:presence.print,
-                                 gpu:gpu,into:commandBuffer)
+                try split.finish(target,pitch:pitch,stops:stops,units:map.isDiagonal ? map.units : .one,settings:settings,tone:tone,
+                                 presence:presence.print,gpu:gpu,into:commandBuffer)
             }
         }
         try printDyes(to: output.texture, params: printParams)
@@ -517,7 +518,7 @@ public final class FilmRenderer {
         var inputs = LocalMaskInputs(pipelines: try gpu.localMaskPipelines(), coverage: coverage, tables: tables.buffer,
                                      parameters: LocalMaskParameters(masks: masks, sliceCount: coverage.sliceCount, start: tables.start,
                                                                      step: tables.step, referenceOffset: tables.referenceOffset, panel: panel,
-                                                                     printUnits: DevelopSettings.printUnits(densityRange: stock.densityRange, exposurePerUnit: stock.exposurePerUnit)),
+                                                                     printExposure: stock.printExposureMap),
                                      maximumExposure: LocalMaskBounds.maximumExposure(masks: masks.masks),
                                      maximumGain: tables.bounds.maximumGain(masks: masks.masks, panel: panel, panelGain: tone?.maximumGain ?? 0))
         if let refinement { try inputs.refinePerPixel(masks, session: refinement) }

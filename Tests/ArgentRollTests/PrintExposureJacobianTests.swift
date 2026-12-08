@@ -230,4 +230,27 @@ import Testing
 
     static let digestBeforeTheField = "d0e52490ef36c06127a74a6bddd64bb378e402b6f5c91cc90b8cd429b5e8e018"
     static let pushedEnduraDigestBeforeTheField = "d7124c49ffb413b6d71706461369a3aec37785337aecd77a7f7bf22499dc7f49"
+
+    /// Auto's level and filtration read a dye difference back as stops through the map the render turns them into an offset
+    /// with, so the offset cancels the difference exactly, on a stock with cross-talk as on one without.
+    @Test func autoLevelThroughTheJacobianPrintsMidGrayBackToItsDensity() throws {
+        let stock = Stock(id: "toy", displayName: "Toy", status: "synthetic", boxSpeed: 400, densityRange: 2.5,
+                          exposurePerUnit: SIMD3(0.8, 0.82, 0.79), exposureJacobian: Self.matrix(Self.base),
+                          negative: LUT3D.identity(size: 9), print: LUT3D.identity(size: 9))
+        let encoding = stock.negative.encoding
+        for position in RollControls.RatedAt.allCases where position != .boxSpeed {
+            let settings = RollControls(ratedAt: position).settings(for: stock)
+            let shift = encoding.encode(encoding.midGray * exp2(Float(position.stops))) - encoding.encode(encoding.midGray)
+            let offset = settings.printOffset(for: stock)
+            #expect(simd_reduce_max(abs(offset + SIMD3(repeating: shift))) < 1e-5, "\(position): \(offset) for \(shift)")
+        }
+        for stops in [SIMD3<Float>(0.4, -0.2, -0.7), SIMD3(-1.1, 0.3, 0.9)] {
+            let balance = RollControls.grayCompensation(stock, exposureStops: stops)
+            let offset = DevelopSettings(labBalance: balance).printOffset(for: stock)
+            let shifted = SIMD3(encoding.encode(encoding.midGray * exp2(stops.x)), encoding.encode(encoding.midGray * exp2(stops.y)),
+                                encoding.encode(encoding.midGray * exp2(stops.z)))
+            let difference = shifted - SIMD3(repeating: encoding.encode(encoding.midGray))
+            #expect(simd_reduce_max(abs(offset + difference)) < 1e-5, "\(stops): \(offset) for \(difference)")
+        }
+    }
 }

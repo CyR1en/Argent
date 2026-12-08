@@ -181,7 +181,8 @@ public struct PrintTone: Sendable, Equatable, Hashable {
         guard burn.isFinite, dodge.isFinite, referenceStops.isFinite, burn >= 0, dodge >= 0 else { throw PrintToneError.invalidValues }
         let stock = (try? stock.resolved(processID: settings.processID, printMediumID: settings.printMediumID)) ?? stock
         let rated = settings.exposureStops(boxSpeed: stock.boxSpeed)
-        let units = DevelopSettings.printUnits(densityRange: stock.densityRange, exposurePerUnit: stock.exposurePerUnit)
+        // Stops become dye offsets through the stock's map, so a burn or dodge is one on every paper layer (`PrintExposureMap`).
+        let map = stock.printExposureMap
         let encoding = stock.negative.encoding
         let luma = SIMD3<Float>(0.2627, 0.6780, 0.0593)
         let offset: SIMD3<Float>
@@ -192,9 +193,12 @@ public struct PrintTone: Sendable, Equatable, Hashable {
             let spread = chroma.max() - chroma.min()
             let t = min(max((spread - 0.20) / (0.60 - 0.20), 0), 1)
             let keep = 1 - t * t * (3 - 2 * t)
-            offset = (neutralStops + chroma * keep) * units
+            // Keeping all the chroma is the stops themselves. Through the Jacobian the split's last-bit rounding would move
+            // every channel's offset, so there they are taken as they are, and the table is the earlier versions' to the
+            // bit wherever the split does not act. The diagonal keeps the split's rounding, as every table had it.
+            offset = map.offset(along: keep == 1 && !map.isDiagonal ? paperStops : neutralStops + chroma * keep)
         } else {
-            offset = settings.printOffset(densityRange: stock.densityRange, exposurePerUnit: stock.exposurePerUnit)
+            offset = settings.printOffset(map)
         }
         let burnColour = try shape().burnColour
         let whiteHold = try whiteHold()
@@ -217,7 +221,7 @@ public struct PrintTone: Sendable, Equatable, Hashable {
                 ? stock.sampleNegative(scene: SIMD3(repeating: encoding.midGray * exp2(scene)), settings: settings)
                 : stock.negative.sample(encoded: SIMD3(repeating: encoding.encode(encoding.midGray * exp2(scene + rated))))
             let film = negative + offset
-            let plain = stopsHere * units
+            let plain = stopsHere * map.uniformStop
             guard holdsColour, stock.monochrome == nil else { values.append(SIMD4(plain, colourShare)); continue }
             let unmoved = printed(film)
             let wanted = dot(printed(film + plain), luma)
@@ -236,7 +240,11 @@ public struct PrintTone: Sendable, Equatable, Hashable {
             }
             if let whiteHold {
                 let here = printed(film + plain)
-                let atWhite = (0..<3).contains { c in column(c)[c] * units[c] <= whiteHold.slope && here[c] >= white[c] - whiteHold.margin }
+                let columns = map.isDiagonal ? [] : (0..<3).map(column)
+                let atWhite = (0..<3).contains { c in
+                    (map.isDiagonal ? column(c)[c] * map.units[c] : map.printSlopePerStop(c, columns: columns)) <= whiteHold.slope
+                        && here[c] >= white[c] - whiteHold.margin
+                }
                 if atWhite {
                     let kept = answered.map { plain * $0.value / $0.plain } ?? plain
                     values.append(SIMD4(kept.clamped(lowerBound: plain - limit, upperBound: plain + limit), colourShare))

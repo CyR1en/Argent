@@ -614,7 +614,7 @@ import UniformTypeIdentifiers
         let encoding = stock.negative.encoding
         let exposed = GamutCompression.compress(rgb * exp2(settings.exposureStops(boxSpeed: stock.boxSpeed)))
         let dyes = stock.negative.sample(encoded: SIMD3(encoding.encode(exposed.x), encoding.encode(exposed.y), encoding.encode(exposed.z)))
-        let offset = settings.printOffset(densityRange: stock.densityRange, exposurePerUnit: stock.exposurePerUnit)
+        let offset = settings.printOffset(for: stock)
         let printed = stock.print.sample(encoded: (dyes + offset).clamped(lowerBound: .zero, upperBound: SIMD3(repeating: 1)))
         return G.lightness(Double((printed * Rec2020.luma).sum()))
     }

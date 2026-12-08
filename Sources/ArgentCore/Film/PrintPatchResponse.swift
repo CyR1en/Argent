@@ -18,7 +18,7 @@ package struct PrintPatchResponse {
         filter = settings.monochromeFilter
         grade = settings.paperGrade
         gain = exp2(settings.exposureStops(boxSpeed: stock.boxSpeed))
-        offset = settings.printOffset(densityRange: stock.densityRange, exposurePerUnit: stock.exposurePerUnit)
+        offset = settings.printOffset(for: stock)
         tone = settings.tone.isActive ? try settings.tone.table(stock: stock, settings: settings) : []
     }
 

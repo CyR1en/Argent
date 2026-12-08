@@ -114,7 +114,7 @@ enum MaskRender {
         let panel = try LocalScene.Panel(settings.manual, tables: tables)
         let bases = ToneBaseField.reference(pixels: input, width: width, height: input.count / width, parameters: ToneBaseParameters.compiler2026_10_29_1)
         let encoding = stock.negative.encoding, rated = settings.exposureStops(boxSpeed: stock.boxSpeed)
-        let offset = settings.printOffset(densityRange: stock.densityRange, exposurePerUnit: stock.exposurePerUnit)
+        let offset = settings.printOffset(for: stock)
         return input.indices.map { i in
             let s = sliders(i)
             let adjusted = GamutCompression.compress(scene.applying(to: input[i], baseLog2: bases[i] + (exposedBase ? s.exposureEV : 0), sliders: s, panel: panel))
@@ -149,7 +149,7 @@ enum MaskRender {
             let stock = renderer.stock
             var params = stock.negative.params
             params.exposureStops = settings.exposureStops(boxSpeed: stock.boxSpeed)
-            let offset = settings.printOffset(densityRange: stock.densityRange, exposurePerUnit: stock.exposurePerUnit)
+            let offset = settings.printOffset(for: stock)
             var (scene, base) = try renderer.sceneInputs(frame, settings: settings, exposureStops: params.exposureStops, printOffset: offset)
             adjust(&scene)
             var field: PooledTexture?

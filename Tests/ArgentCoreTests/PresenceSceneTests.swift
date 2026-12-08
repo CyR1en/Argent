@@ -336,8 +336,7 @@ final class PresenceSceneRig {
             var settings = DevelopSettings(ratedAt: 200, labBalance: SIMD3(0.1, -0.05, 0.03), printExposure: 0.3)
             settings.manual = manual
             let (scene, base) = try renderer.sceneInputs(frame, settings: settings, exposureStops: settings.exposureStops(boxSpeed: stock.boxSpeed),
-                                                         printOffset: settings.printOffset(densityRange: stock.densityRange,
-                                                                                           exposurePerUnit: stock.exposurePerUnit))
+                                                         printOffset: settings.printOffset(for: stock))
             let field = try #require(base)
             let coefficients = ToneBaseField.coefficients(of: field)
             let tables = try manual.toneTables(stock: stock, settings: settings)

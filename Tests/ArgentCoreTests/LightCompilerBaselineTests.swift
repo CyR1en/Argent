@@ -137,6 +137,12 @@ import Testing
                        stock.exposurePerUnit.z, stock.halation?.strength ?? 0, stock.halation?.greenShare ?? 0,
                        stock.halation?.radiusMicrometres ?? 0]
         numbers.withUnsafeBufferPointer { hash.update(bufferPointer: UnsafeRawBufferPointer($0)) }
+        // Only where the bake wrote it (colour audit A2), so every stock recorded before keeps its fingerprint.
+        if let jacobian = stock.exposureJacobian {
+            hash.update(data: Data("exposure-jacobian".utf8))
+            let values = (0..<3).flatMap { column in [jacobian[column].x, jacobian[column].y, jacobian[column].z] }
+            values.withUnsafeBufferPointer { hash.update(bufferPointer: UnsafeRawBufferPointer($0)) }
+        }
         if let grain = stock.grain {
             let sampled = grain.sampled(count: 256).flatMap { [$0.x, $0.y, $0.z] }
             sampled.withUnsafeBufferPointer { hash.update(bufferPointer: UnsafeRawBufferPointer($0)) }

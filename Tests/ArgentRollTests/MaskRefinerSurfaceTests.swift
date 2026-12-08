@@ -206,7 +206,7 @@ struct MaskRefinerSurfaceTests {
         guard coverage else { return (rendered.image, nil) }
         let stock = renderer.stock
         let rated = settings.exposureStops(boxSpeed: stock.boxSpeed)
-        let offset = settings.printOffset(densityRange: stock.densityRange, exposurePerUnit: stock.exposurePerUnit)
+        let offset = settings.printOffset(for: stock)
         let scene = try renderer.sceneInputs(frame, settings: settings, exposureStops: rated, printOffset: offset).scene
         let masks = try #require(scene.masks)
         let count = frame.width * frame.height
@@ -452,7 +452,7 @@ struct MaskRefinerSurfaceTests {
         // Tier 1 of the same mask: the slice, read by the probe with tier 2 turned off.
         let stock = c.renderer.stock
         var scene = try c.renderer.sceneInputs(frame, settings: settings, exposureStops: settings.exposureStops(boxSpeed: stock.boxSpeed),
-                                               printOffset: settings.printOffset(densityRange: stock.densityRange, exposurePerUnit: stock.exposurePerUnit)).scene
+                                               printOffset: settings.printOffset(for: stock)).scene
         #expect(scene.masks?.refinement.composed == 1)
         scene.masks?.refinement = LocalMaskRefinement()
         let masks = try #require(scene.masks)
