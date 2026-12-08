@@ -25,6 +25,22 @@ CIE colour tables (CC BY-SA 4.0)
   adaptation of them, stay under CC BY-SA 4.0, not the Apache License. The stock LUTs the
   bake tool computes from them contain no CIE value and are not adaptations.
 
+Natural-object reflectances (CC BY 4.0)
+  bake/argent_bake/data/morimoto_natural_objects_reflectance_380-780_5nm.csv
+    Takuma Morimoto, Cong Zhang, Kazuho Fukuda and Keiji Uchikawa, "Spectral dataset of
+    daylights and surface properties of natural objects measured in Japan", version 1.2,
+    Zenodo, 2021, DOI 10.5281/zenodo.5217752. Licensed under the Creative Commons Attribution
+    4.0 International licence, https://creativecommons.org/licenses/by/4.0/. Changes: the 307
+    rows the authors used in their analysis, without the date column; values unchanged;
+    a comment line added.
+
+NIST skin reflectances (public domain in the United States)
+  bake/argent_bake/data/nist_skin_forearm_reflectance_379-781_3nm.csv
+    NIST Reference Data Set of Human Skin Reflectance (Cooksey, Allen and Tsai, J. Res. NIST
+    122:26, 2017), DOI 10.18434/M38597: each of the 100 subjects' average forearm reflectance
+    at 379 to 781 nm. Data of the National Institute of Standards and Technology, not subject
+    to copyright in the United States (https://www.nist.gov/open/license).
+
 ISO 5-3 densitometry weights
   bake/argent_bake/data/iso5-3_status_a_m_log_spectral_products.csv
     Status A and Status M log spectral products, ANSI/ISO 5-3:1995 (ANSI/NAPM IT2.18-1996)
@@ -116,7 +132,7 @@ raws (CC0); Cube++ (Ershov et al., CC BY 4.0); the NTIRE 2024 Night Photography 
 ratings (CC BY 4.0); natural-object reflectances and daylights by Morimoto et al. (CC BY 4.0);
 NIST skin reflectance (US public domain); film scans by Ivanova et al. (CC BY 4.0); RawNIND
 (CC BY-SA 4.0); and Kodak's published film and paper datasheets. No file from these sets is
-in this repository.
+in this repository except the Morimoto and NIST reflectance tables listed above.
 
 Research-only data. A few constants were chosen on data whose terms allow research or private
 use only: Auto's print aim and tone step (FittedPlacement, FittedTone) on the MIT-Adobe FiveK

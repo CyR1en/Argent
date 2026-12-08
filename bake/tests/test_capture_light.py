@@ -1,0 +1,72 @@
+"""Capture lights (captureResponse) against the tool that writes them and against spectral truth.
+
+Every number here comes from the profiles and the tables in argent_bake/data (CIE LED-B1, FL2 and FL11, Kodak's
+No. 85B, Morimoto et al.'s natural objects, NIST's forearms; see its README), so the gate runs in a fresh checkout
+with no bake and nothing downloaded.
+"""
+import hashlib
+
+import numpy as np
+import pytest
+
+from argent_bake.spectral import load_data_text
+from tests.conftest import NEW_STOCK_NAMES, STOCK_NAMES
+from tools import fit_capture_response as F
+from tools import verify_capture_light as V
+
+ALL_STOCKS = STOCK_NAMES + NEW_STOCK_NAMES
+
+# Two of the simplex matrices the native matrix replaced (bake/stocks at 08870c3e): the gate must reject them.
+SIMPLEX = {
+    ("portra400", "led-warm"): [[1.0, 0.0, 0.0], [1.283250216699511e-17, 0.9599289496303246, 0.040071050369675426],
+                                [0.0, 0.0, 1.0]],
+    ("superia400", "fluorescent"): [[1.0, 0.0, 0.0], [0.0, 0.9682878881649716, 0.03171211183502844],
+                                    [9.697076573597725e-19, 0.0017640865235991564, 0.9982359134764008]],
+}
+
+
+@pytest.fixture(scope="module")
+def reflectances():
+    return V.sets()
+
+
+def test_the_gate_reads_the_committed_sets_whole(reflectances):
+    assert reflectances["natural"].shape == (307, 81) and reflectances["skin"].shape == (100, 81)
+    assert np.all(np.isfinite(reflectances["natural"])) and np.all(np.isfinite(reflectances["skin"]))
+    digests = {name: hashlib.sha256(load_data_text(name).encode()).hexdigest()[:16]
+               for name in (V.NATURAL_OBJECTS, V.FOREARMS, F.CIE_LIGHTS, F.WRATTEN_85B)}
+    assert digests == {V.NATURAL_OBJECTS: "ff382d3ac30904e8", V.FOREARMS: "b4e6db4900cd8799",
+                       F.CIE_LIGHTS: "52f2aa08b3b25e84", F.WRATTEN_85B: "2bafd86965a700d6"}
+
+
+@pytest.mark.parametrize("name", ALL_STOCKS)
+def test_capture_response_is_what_the_tool_writes(stocks, name):
+    p = stocks[name]
+    expected, actual = F.capture_response(p), p.capture_response
+    assert (actual["nativeIlluminant"], actual["basis"]) == (expected["nativeIlluminant"], expected["basis"])
+    assert list(actual["illuminants"]) == list(expected["illuminants"])
+    for key, entry in expected["illuminants"].items():
+        got = actual["illuminants"][key]
+        assert (got["displayName"], got["matrix"]) == (entry["displayName"], entry["matrix"])
+        np.testing.assert_allclose(got["targetGain"], entry["targetGain"], rtol=1e-12, atol=0)
+        np.testing.assert_allclose(got["cameraGray"], entry["cameraGray"], rtol=1e-12, atol=0)
+
+
+@pytest.mark.parametrize("name", ALL_STOCKS)
+def test_every_capture_light_meets_the_colour_gate(stocks, name, reflectances):
+    p = stocks[name]
+    for stock in (p, *map(p.with_print_variant, p.print_variants)):
+        rows = V.measure(stock, reflectances)
+        assert {r["light"] for r in rows} == set(p.capture_response["illuminants"])
+        assert {r["set"] for r in rows} == {"natural", "skin"}
+        assert V.failures(rows) == [], (stock.id, V.failures(rows))
+
+
+def test_the_gate_rejects_the_simplex_matrices_it_replaced(stocks, reflectances):
+    for (name, key), matrix in SIMPLEX.items():
+        p = stocks[name]
+        entry = dict(p.capture_response["illuminants"][key], matrix=matrix)
+        rows = V.measure(p, reflectances, dict(illuminants={key: entry}))
+        skin = next(r for r in rows if r["set"] == "skin")
+        assert skin in V.failures(rows)
+        assert skin["median"] > V.GATE["skin"]["median"] and skin["hue"] > V.GATE["skin"]["hue"]
