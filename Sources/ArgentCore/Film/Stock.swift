@@ -213,8 +213,10 @@ public struct StructuralGrain: Sendable, Equatable, Codable {
     }
 }
 
-/// Phase 3 capture-light transforms: per scene illuminant, the positivity-constrained `K_L`, the layer gains
-/// `h_L` and the post-compression camera gray `g'_L` (docs/film-emulation-plan.md, section 2.7).
+/// Phase 3 capture-light transforms: per scene illuminant, the matrix `K_L`, the layer gains `h_L` and the
+/// post-compression camera gray `g'_L` (docs/film-emulation-plan.md, section 2.7). Stocks baked since 2026-12-08
+/// carry the stock's own exposure matrix as every light's `K_L`, so the native light's entry is the native transform
+/// (`Stock.captureIlluminant(_:)`); archived revisions keep the simplex fits they were released with.
 public struct CaptureResponse: Sendable, Equatable {
     public struct IlluminantTransform: Sendable, Equatable {
         public var displayName: String
@@ -240,6 +242,27 @@ public struct CaptureResponse: Sendable, Equatable {
     public init(nativeIlluminant: String, illuminants: [String: IlluminantTransform]) {
         self.nativeIlluminant = nativeIlluminant
         self.illuminants = illuminants
+    }
+}
+
+extension Stock {
+    /// The capture light a look naming `id` renders under: `nil`, the stock's native transform, for no light, for a light
+    /// the stock does not offer, and for its native light when that light's entry is the native transform itself. Every
+    /// stock baked since 2026-12-08 has that, so choosing its native light is choosing no light. An archived revision
+    /// whose native entry is a transform of its own keeps the id, and renders as it was released.
+    public func captureIlluminant(_ id: String?) -> String? {
+        guard let id, let response = captureResponse, let light = response.illuminants[id] else { return nil }
+        if id == response.nativeIlluminant, let native = exposureTransform, light.matrix == native.matrix,
+           light.cameraGray == native.nativeReferenceGray, light.targetGain == SIMD3(repeating: 1) {
+            return nil
+        }
+        return id
+    }
+
+    /// The capture transform a look naming `id` exposes through, `nil` for the stock's native transform
+    /// (`captureIlluminant(_:)`).
+    public func captureTransform(_ id: String?) -> CaptureResponse.IlluminantTransform? {
+        captureIlluminant(id).flatMap { captureResponse?.illuminants[$0] }
     }
 }
 

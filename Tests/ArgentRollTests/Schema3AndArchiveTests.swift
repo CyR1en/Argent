@@ -422,6 +422,34 @@ extension Schema3AndArchiveTests {
             #expect(schema3[0].digest != schema3[1].digest)
         }
 
+        /// Where the native light's entry is the native transform, as every stock baked since 2026-12-08 has, choosing it
+        /// is choosing no light: the look keeps `nil`, and the digest and settings are the stock's own. Where the entry is a
+        /// fit of its own, as in the fixture and the archived 2026-12-06-schema3 stocks, the choice stays as it was.
+        @Test func theNativeLightIsNoLightWhereItsEntryIsTheNativeTransform() throws {
+            let root = try scratch("native-light")
+            defer { try? FileManager.default.removeItem(at: root) }
+            let current = try Stock.load(from: Schema3Fixture.write(to: root.appendingPathComponent("current")) {
+                Schema3Fixture.set(&$0, ["captureResponse", "illuminants", "D55"], [
+                    "displayName": "Daylight", "matrix": [[0.9, 0.08, 0.02], [0.05, 0.9, 0.05], [0.01, 0.09, 0.9]],
+                    "targetGain": [1, 1, 1], "cameraGray": [1.367, 0.865, 0.478]])
+            })
+            let archived = try Stock.load(from: Schema3Fixture.write(to: root.appendingPathComponent("archived")))
+            let choice = RollControls(captureIlluminantID: "D55")
+
+            #expect(current.captureIlluminant("D55") == nil && current.captureIlluminant("tungsten-3200") == "tungsten-3200")
+            #expect(try current.resolvedLookDigest(captureIlluminantID: "D55") == current.digest)
+            #expect(choice.filmLook(for: current).captureIlluminantID == nil)
+            let settings = choice.settings(for: current)
+            #expect(settings.captureIlluminantID == nil && settings == RollControls().settings(for: current))
+            #expect(try current.lookDigest(for: settings) == current.digest)
+            #expect(RollControls(captureIlluminantID: "tungsten-3200").filmLook(for: current).captureIlluminantID == "tungsten-3200")
+
+            #expect(archived.captureIlluminant("D55") == "D55")
+            #expect(try archived.resolvedLookDigest(captureIlluminantID: "D55") != archived.digest)
+            #expect(choice.filmLook(for: archived).captureIlluminantID == "D55")
+            #expect(choice.settings(for: archived).captureIlluminantID == "D55")
+        }
+
         @Test func schema3DigestCoversEveryChoiceAndRenderAffectingField() throws {
             let root = try scratch("digest")
             defer { try? FileManager.default.removeItem(at: root) }
@@ -975,6 +1003,59 @@ extension Schema3AndArchiveTests {
             #expect(developer.rendererKeys.count == 1)
             developer.trim()
             #expect(developer.rendererKeys.isEmpty)
+        }
+    }
+}
+
+extension Schema3AndArchiveTests {
+    /// The released revisions `scripts/archive-legacy-stocks.sh` files under `build/stock-archives` (or
+    /// `ARGENT_STOCK_ARCHIVE_DIR`), which `scripts/build-app.sh` bundles; enabled where the script has run.
+    @Suite struct ArchivedRevisionTests {
+        private static var archiveRoot: URL {
+            if let folder = ProcessInfo.processInfo.environment["ARGENT_STOCK_ARCHIVE_DIR"] {
+                return URL(fileURLWithPath: folder).appendingPathComponent("Archive", isDirectory: true)
+            }
+            return URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+                .deletingLastPathComponent().appendingPathComponent("build/stock-archives/Archive", isDirectory: true)
+        }
+
+        /// Each archived revision of `emulationRevision`: its stock id and the folder its digest names.
+        private static func revisions(of emulationRevision: String) -> [(id: String, digest: String)] {
+            let fm = FileManager.default
+            let names = { (url: URL) in ((try? fm.contentsOfDirectory(atPath: url.path)) ?? []).filter { !$0.hasPrefix(".") }.sorted() }
+            return names(archiveRoot).flatMap { id in
+                names(archiveRoot.appendingPathComponent(id)).compactMap { digest -> (id: String, digest: String)? in
+                    let manifest = archiveRoot.appendingPathComponent("\(id)/\(digest)/\(Stock.manifestName)")
+                    guard let data = try? Data(contentsOf: manifest),
+                          let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                          object["emulationRevision"] as? String == emulationRevision else { return nil }
+                    return (id, digest)
+                }
+            }
+        }
+
+        private static var hasSchema3Archive: Bool { !revisions(of: "2026-12-06-schema3").isEmpty }
+
+        /// Edits pinned to a 2026-12-06-schema3 digest keep rendering as they did: each stock resolves by the digest the
+        /// script filed it under, and every capture light it offers, its native one included, keeps its id and exposes
+        /// through its own entry (a simplex fit then), as before every light took the stock's own matrix.
+        @Test(.enabled(if: Self.hasSchema3Archive)) func schema3RevisionsKeepEveryCaptureLightTheyWereReleasedWith() throws {
+            let archive = StockArchive(roots: [Self.archiveRoot])
+            let revisions = Self.revisions(of: "2026-12-06-schema3")
+            #expect(revisions.count == 15)
+            for (id, digest) in revisions {
+                let stock = try #require(archive.revision(id: id, digest: digest), "\(id)")
+                #expect(stock.digest == digest, "\(id)")
+                guard let response = stock.captureResponse else { continue }
+                for (key, entry) in response.illuminants {
+                    let layer = try #require(LayerExposure(stock: stock, captureIlluminantID: key), "\(id) \(key)")
+                    #expect(stock.captureIlluminant(key) == key, "\(id) \(key)")
+                    #expect(layer.matrix == entry.matrix && layer.cameraGray == entry.cameraGray
+                            && layer.targetGain == entry.targetGain, "\(id) \(key)")
+                    #expect(RollControls(captureIlluminantID: key).filmLook(for: stock).captureIlluminantID == key, "\(id) \(key)")
+                    #expect(try stock.resolvedLookDigest(captureIlluminantID: key) != stock.digest, "\(id) \(key)")
+                }
+            }
         }
     }
 }
