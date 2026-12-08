@@ -545,9 +545,8 @@ extension RollModel {
         endLightAdjusting(for: frame)
         switch item {
         case .slider(.geometry(let control)):
-            beginCropAdjusting(for: frame)
-            moveGeometrySlider(control, to: control.defaultValue, for: frame)
-            endCropAdjusting(for: frame)
+            let current = geometrySettings(for: frame)
+            if let cleared = try? current.setting(control, to: control.defaultValue) { clearTurn(to: cleared, from: current, for: frame) }
         case .slider(let slider):
             beginLightAdjusting(for: frame)
             moveLight(slider, to: AdjustmentSliderSpec.light(slider).defaultValue, for: frame)
@@ -563,7 +562,11 @@ extension RollModel {
         case .orientation:
             setGeometry(geometrySettings(for: frame).settingOrientation(.identity), for: frame)
         case .warp:
-            clearWarp(for: frame)
+            let current = geometrySettings(for: frame)
+            if current.warpMode != .sliders, let cleared = try? current.settingWarpMode(.sliders) {
+                clearTurn(to: cleared, from: current, for: frame)
+            }
+            letGoOfWarpTools()
         case .distortion:
             setDistortion(LensSettings.default.distortion.isOn, for: frame)
         case .hueRange(let low, let high):
@@ -571,15 +574,34 @@ extension RollModel {
         }
     }
 
-    /// The warp back to the Transform sliders, with any guide half drawn let go: Clear on Crop's Perspective face, and Edits'
-    /// clearing of its Warp line.
+    /// A turn or a warp cleared from Edits: `cleared` is `current` without it, in one undo step. Where the crop is all the turn
+    /// left of the whole picture (`restingCrop`), which Edits counts as no crop, the whole picture comes back with the turn
+    /// gone, fitted inside whatever turn is left, so the clearing leaves no crop that Edits would then list as the person's.
+    /// A crop Edits counted stays, kept inside the picture, as the turn's own control leaves it.
+    ///
+    /// Edits goes by what it shows. The crop tools themselves only ever shrink a crop (`GeometrySettings.constrained`): a crop
+    /// of the person's that a turn has cut down to just what the turn leaves is the same rectangle as one the turn made, and
+    /// only a crop's history, which the frame does not keep, could tell them apart.
+    private func clearTurn(to cleared: GeometrySettings, from current: GeometrySettings, for frame: Frame) {
+        let (width, height) = FrameAspect.sourceDimensions(for: frame)
+        let showedNoCrop = current.constrainToImage && !current.crop.isFull
+            && CropInteraction.isFit(current.crop, restingCrop(of: current, for: frame))
+        let next = (showedNoCrop ? cleared.settingCrop(.full) : cleared).constrained(sourceWidth: width, sourceHeight: height)
+        guard (try? ResolvedGeometry(next, sourceWidth: width, sourceHeight: height, applyCrop: false)) != nil else { return }
+        setGeometry(next, for: frame)
+    }
+
+    /// The warp back to the Transform sliders, with any guide half drawn let go: Clear on Crop's Perspective face.
     func clearWarp(for frame: Frame) {
         let current = geometrySettings(for: frame)
         if current.warpMode != .sliders, let updated = try? current.settingWarpMode(.sliders) {
-            // The crop the warp left of the whole picture grows back with it gone; one of the person's stays, inside the picture.
-            let (width, height) = FrameAspect.sourceDimensions(for: frame)
-            setGeometry(CropInteraction.constrained(updated, after: current, sourceWidth: width, sourceHeight: height), for: frame)
+            setGeometry(updated, for: frame)
         }
+        letGoOfWarpTools()
+    }
+
+    /// The warp's tools put down, and a guide half drawn let go, as a warp cleared leaves them.
+    private func letGoOfWarpTools() {
         cropEditor.pendingFirstGuide = nil
         cropEditor.validationMessage = nil
         cropEditor.activeTool = .crop

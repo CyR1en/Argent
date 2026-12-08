@@ -1395,8 +1395,8 @@ extension RollModel {
         if cropEditor.activeTool == .quad { cropEditor.activeTool = .crop }
         let (width, height) = FrameAspect.sourceDimensions(for: frame, nativeLongSide: nativeLongSide)
         do {
-            let current = geometrySettings(for: frame)
-            let next = CropInteraction.constrained(try current.setting(control, to: value), after: current, sourceWidth: width, sourceHeight: height)
+            var next = try geometrySettings(for: frame).setting(control, to: value)
+            if next.constrainToImage { next = next.constrained(sourceWidth: width, sourceHeight: height) }
             _ = try ResolvedGeometry(next, sourceWidth: width, sourceHeight: height, applyCrop: false)
             cropEditor.validationMessage = nil
             moveGeometry(next, for: frame)

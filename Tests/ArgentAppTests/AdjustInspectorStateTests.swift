@@ -719,8 +719,9 @@ import Testing
         #expect(!model.geometrySettings(for: frame).constrainToImage)
     }
 
-    /// A crop that is all a turn left of the whole picture follows the turn: it grows back as the turn comes back, so clearing
-    /// Straighten from Edits leaves no crop behind. A crop of the person's stays as it was, only kept inside the picture.
+    /// Edits goes by what it shows: clearing a turn whose crop Edits did not list, the crop being all the turn left of the whole
+    /// picture, leaves no crop behind; a crop it listed stays. The crop tools themselves only ever shrink a crop, so a crop of the
+    /// person's that a transform cut down is never replaced by the whole frame as the transform comes back (Devin on #142).
     @Test func clearingATurnLeavesNoCropBehind() async throws {
         let (model, frame, folder) = try await fixture()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -741,6 +742,9 @@ import Testing
         func fit(_ degrees: Float) throws -> GeometrySettings.CropRect {
             try GeometrySettings(straighten: degrees).constrainedCrop(sourceWidth: width, sourceHeight: height)
         }
+        func fit(scale: Float) throws -> GeometrySettings.CropRect {
+            try GeometrySettings(perspective: GeometrySettings.Perspective(scale: scale)).constrainedCrop(sourceWidth: width, sourceHeight: height)
+        }
         func geometry() -> GeometrySettings { model.geometrySettings(for: frame) }
         func items() -> [InspectorEdits.Line.Item] {
             model.inspectorEditLines(in: .crop, of: model.inspectorEdits(for: frame), for: frame).map(\.item)
@@ -753,18 +757,38 @@ import Testing
         #expect(geometry().straighten == 0 && geometry().crop.isFull)
         #expect(model.inspectorEdits(for: frame).count(in: .crop) == 0)
 
-        // A drag past and back: the crop follows the angle both ways, to 15°'s, not kept at 20°'s.
+        // A drag past and back only shrinks the crop: it keeps 20°'s, smaller than 15° needs, which Edits lists as a crop.
         drag(.straighten, through: [10, 20, 15])
-        #expect(CropInteraction.isFit(geometry().crop, try fit(15)) && items() == [.slider(.geometry(.straighten))])
-
-        // A crop of the person's is kept as the turn comes back: it is a line before and after.
-        let cut = try GeometrySettings.CropRect(x: 0.35, y: 0.35, width: 0.3, height: 0.3)
-        step { model.setGeometry(geometry().settingCrop(cut), for: frame) }
+        #expect(CropInteraction.isFit(geometry().crop, try fit(20)))
+        #expect(items() == [.crop, .slider(.geometry(.straighten))])
+        // A crop Edits lists stays as the turn is cleared.
         step { model.clearInspectorEdit(.slider(.geometry(.straighten)), for: frame) }
-        #expect(geometry().straighten == 0 && CropInteraction.isFit(geometry().crop, cut))
+        #expect(geometry().straighten == 0)
+        #expect(CropInteraction.isFit(geometry().crop, try fit(20)))
         #expect(items() == [.crop])
+        step { model.clearInspectorEdit(.crop, for: frame) }
+        #expect(geometry().crop.isFull && items().isEmpty)
 
-        // Clearing a warp gives back the crop the warp left, as clearing a turn does.
+        // A crop of the person's that Scale cuts down to just what the smaller picture leaves is kept as Scale comes back,
+        // within one drag and across two: never the whole frame again.
+        let cut = try GeometrySettings.CropRect(x: 0.1, y: 0.1, width: 0.8, height: 0.8), scaled = try fit(scale: 70)
+        #expect(scaled.width < cut.width && scaled.height < cut.height)
+        step { model.setGeometry(geometry().settingCrop(cut), for: frame) }
+        drag(.scale, through: [85, 70])
+        #expect(CropInteraction.isFit(geometry().crop, scaled) && items() == [.slider(.geometry(.scale))])
+        drag(.scale, through: [85, 100])
+        #expect(geometry().perspective.scale == 100 && !geometry().crop.isFull)
+        #expect(CropInteraction.isFit(geometry().crop, scaled) && items() == [.crop])
+        step { model.setGeometry(geometry().settingCrop(cut), for: frame) }
+        drag(.scale, through: [85, 70, 85, 100])
+        #expect(geometry().perspective.scale == 100 && CropInteraction.isFit(geometry().crop, scaled) && items() == [.crop])
+        // Clearing Scale from Edits where Edits showed no crop gives the whole picture: Edits goes by what it shows.
+        drag(.scale, through: [70])
+        #expect(items() == [.slider(.geometry(.scale))])
+        step { model.clearInspectorEdit(.slider(.geometry(.scale)), for: frame) }
+        #expect(geometry().perspective.scale == 100 && geometry().crop.isFull && items().isEmpty)
+
+        // Clearing a warp from Edits gives back the crop the warp left, as clearing a turn does; its Clear button keeps it.
         let quad = try GeometrySettings.CornerQuad(topLeft: MaskPoint(x: 0.1, y: 0.05), topRight: MaskPoint(x: 0.9, y: 0),
                                                    bottomRight: MaskPoint(x: 1, y: 1), bottomLeft: MaskPoint(x: 0, y: 1))
         let warped = try GeometrySettings(warpMode: .quad(quad))
@@ -775,11 +799,35 @@ import Testing
         step { model.clearInspectorEdit(.warp, for: frame) }
         #expect(geometry().warpMode == .sliders && geometry().crop.isFull)
         #expect(model.inspectorEdits(for: frame).count(in: .crop) == 0)
+        step { model.setGeometry(warped.settingCrop(warpedFit), for: frame) }
+        step { model.clearWarp(for: frame) }
+        #expect(geometry().warpMode == .sliders && geometry().crop == warpedFit)
 
         // Where the rest is the whole picture it is exact: a trim of a pixel a side is a crop.
         let pixel = 1 / Float(width)
         let trim = try GeometrySettings.CropRect(x: pixel, y: pixel, width: 1 - 2 * pixel, height: 1 - 2 * pixel)
         #expect(InspectorEdits(ManualAdjustments.identity.settingGeometry(try GeometrySettings(crop: trim))).isCropped)
+
+        // On a turned frame the fit the canvas and the agent solve at the camera's own size is still the fit Edits solves at
+        // 6000 pixels, at the largest gap the sizes leave (Scale 99) as at a straighten; a pixel trimmed from each side of the
+        // fit is a crop, kept as the turn is cleared (Kody on #142). The trim keeps the picture's shape, so it is kept as it is.
+        for long in [4240, 7008, 9504] {
+            let (w, h) = FrameAspect.sourceDimensions(for: frame, nativeLongSide: long)
+            for turn in [try GeometrySettings(straighten: 15), try GeometrySettings(perspective: GeometrySettings.Perspective(scale: 99))] {
+                let native = turn.settingCrop(turn.constrainedCrop(sourceWidth: w, sourceHeight: h))
+                #expect(!model.inspectorEdits(of: ManualAdjustments.identity.settingGeometry(native), for: frame).isCropped)
+            }
+        }
+        let fifteen = try fit(15), across = 1.5 / Float(width), down = 1 / Float(height)
+        let trimmed = try GeometrySettings.CropRect(x: fifteen.x + across, y: fifteen.y + down,
+                                                    width: fifteen.width - 2 * across, height: fifteen.height - 2 * down)
+        let trimmedTurn = try GeometrySettings(crop: trimmed, straighten: 15)
+        step { model.setGeometry(trimmedTurn, for: frame) }
+        #expect(items() == [.crop, .slider(.geometry(.straighten))])
+        step { model.clearInspectorEdit(.slider(.geometry(.straighten)), for: frame) }
+        let kept = geometry().crop
+        #expect(geometry().straighten == 0 && items() == [.crop])
+        #expect(max(abs(kept.x - trimmed.x), abs(kept.y - trimmed.y), abs(kept.width - trimmed.width), abs(kept.height - trimmed.height)) < 1e-6)
 
         // The rest is solved once a turn: asked again for the same turn, at any crop, it is the memo's.
         let turned = try GeometrySettings(crop: cut, straighten: 15)
