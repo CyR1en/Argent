@@ -21,7 +21,9 @@ public struct RenderedFrame {
 /// with masks names their compiler (`MaskSet.currentVersion`), and a frame with Presence its constants' version
 /// (`Presence.version`), so a develop without it keeps its version. 2026-11-19-1: scene gamut
 /// compression before Negative LUT log encoding, preserving extreme-color detail without a print-side mapping.
-/// A develop with halation names `HalationField.currentVersion` when the renderer builds its field.
+/// A develop with halation names `HalationField.currentVersion` when the renderer builds its field. The output gamut mapping
+/// after the graph (`OutputGamut`) is not named here: the render a receipt keeps records it (`Recipe.Render.outputGamut`), so a
+/// develop under another mapping is made again, and one under the clip keeps its version.
 public enum RenderGraph {
     public static let version = "2026-11-19-1"
 
