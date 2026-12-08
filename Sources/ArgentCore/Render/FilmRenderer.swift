@@ -21,7 +21,8 @@ public struct RenderedFrame {
 /// with masks names their compiler (`MaskSet.currentVersion`), and a frame with Presence its constants' version
 /// (`Presence.version`), so a develop without it keeps its version. 2026-11-19-1: scene gamut
 /// compression before Negative LUT log encoding, preserving extreme-color detail without a print-side mapping.
-/// A develop with halation names `HalationField.currentVersion` when the renderer builds its field.
+/// A develop with halation names `HalationField.currentVersion` when the renderer builds its field. A 16-bit develop names how it
+/// holds its dye amounts (`DyeStorage.versionSuffix`, 32-bit floats from 2026-12-08), so an 8-bit develop keeps its version.
 public enum RenderGraph {
     public static let version = "2026-11-19-1"
 
@@ -42,13 +43,14 @@ public enum RenderGraph {
         return lens.map { base + "+lens-" + $0.digest } ?? base
     }
 
-    public static func version(for settings: DevelopSettings, stock: Stock, lens: ResolvedLensCorrection? = nil) -> String {
+    public static func version(for settings: DevelopSettings, stock: Stock, lens: ResolvedLensCorrection? = nil,
+                               dyes: DyeStorage = .half) -> String {
         let legacy = version(for: settings, lens: lens)
-        if stock.negativeCoordinateSpace == .layerLog { return legacy + "+layer-log-1" }
+        if stock.negativeCoordinateSpace == .layerLog { return legacy + "+layer-log-1" + dyes.versionSuffix }
         if stock.monochrome != nil, settings.processID != nil || settings.printMediumID != nil
             || stock.resolvedProcessID != nil || stock.resolvedPrintMediumID != nil
-            || (settings.halation && stock.manifestSchema >= 3 && stock.halation != nil) { return legacy + "+silver-1" }
-        return legacy
+            || (settings.halation && stock.manifestSchema >= 3 && stock.halation != nil) { return legacy + "+silver-1" + dyes.versionSuffix }
+        return legacy + dyes.versionSuffix
     }
 
     public static func namesLens(_ version: String?) -> Bool { version?.contains("+lens-") == true }

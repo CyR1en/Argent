@@ -804,7 +804,8 @@ public final class RollDeveloper: @unchecked Sendable {
         let patchesNeeded = removals.filter(\.isOn).patches
         let patchBytes = min(patchesNeeded.reduce(0) { $0 + PatchStore.byteCount(of: $1) }, patches.maximumBytes)
         observe?(index, .admit, true)
-        let admitted = gate.admit(decode: decodeCost, filmPasses: filmPasses, masks: masks + presence + patchBytes + film.everyFormat, frame: index,
+        let admitted = gate.admit(decode: decodeCost, filmPasses: filmPasses, masks: masks + presence + patchBytes + film.everyFormat,
+                                  render: film.floatDyes, frame: index,
                                   showsOver: choice == .raw9 ? DevelopBudget.learnedShowsOver : nil, runsAlone: job.frame.isMerged,
                                   stopped: stopped)
         observe?(index, .admit, false)
@@ -896,12 +897,21 @@ public final class RollDeveloper: @unchecked Sendable {
             defer { observe?(index, .render, false) }
             picture = try renderLock.withLock {
                 // The scene takes the decode's place; its texture becomes the film's densities, keeping two frame-sized textures.
+                // A 16-bit develop holds them in 32-bit floats (`DyeStorage`), twice a half-float frame: the decode goes first,
+                // so it holds the scene and the densities, 24 bytes a pixel against 16 (`DevelopBudget.floatDyesCost`).
                 let settings = recipe.render.settings
+                let dyes = output.format.dyes
                 var rendered: PooledTexture
                 do {
-                    let (scene, spare) = try lensStage.correct(decoded, with: lens, reusingDecode: true)
+                    let scene: LinearFrame
+                    var spare: PooledTexture?
+                    (scene, spare) = try lensStage.correct(decoded, with: lens, reusingDecode: true)
+                    if dyes != .half {
+                        spare = nil
+                        decoded = nil
+                    }
                     rendered = try renderer.render(scene, settings: settings, inPlace: true, seeds: seeds,
-                                                   densities: spare).image
+                                                   densities: spare, dyes: dyes).image
                 }
                 // The render waited for the GPU; return its densities before GeometryStage or making the picture.
                 decoded = nil
@@ -961,7 +971,8 @@ public final class RollDeveloper: @unchecked Sendable {
                 written.develops.append(Recipe.Develop(
                     date: Date(), software: software, output: output, file: file.path,
                     width: picture.width, height: picture.height, render: recipe.render, decode: pins, readback: readback,
-                    stockDigest: stockDigest, renderVersion: RenderGraph.version(for: recipe.render.settings, stock: stock, lens: lens),
+                    stockDigest: stockDigest, renderVersion: RenderGraph.version(for: recipe.render.settings, stock: stock, lens: lens,
+                                                                                 dyes: output.format.dyes),
                     fallbackFrom: decodedBy == meant ? nil : meant, outputSource: SourceStamp.of(file),
                     autoRevision: job.autoRevision,
                     rawFile: job.frame.url.path, rawSource: source,

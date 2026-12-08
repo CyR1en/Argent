@@ -239,7 +239,8 @@ public enum DevelopBudget {
 
     /// What a frame's film passes add beside its decoded frame until it hands the frame back: a second
     /// frame-sized texture in half floats and the picture, 8 bits a channel or 16 for 16-bit TIFF; 394 MB
-    /// at 33 MP to HEIC, 524 to 16-bit TIFF. The lens stage adds no texture: the decode becomes the film's densities.
+    /// at 33 MP to HEIC, 524 to 16-bit TIFF, whose densities in 32-bit floats add `floatDyesCost` beside this.
+    /// The lens stage adds no texture: the decode becomes the film's densities, or for 16-bit TIFF goes first.
     /// `GeometryStage` stays within the two-texture peak by running after the decode and densities are released.
     /// The uncropped render is released before `ImageEncoder.picture` allocates its output.
     public static func filmPassesCost(width: Int, height: Int, format: OutputSettings.Format) -> Int {
@@ -372,17 +373,38 @@ public enum DevelopBudget {
     /// How a frame's film passes are weighed for admission, in `format`: `filmPasses`, its second frame and its picture,
     /// as HEIC's two frames in flight need beside another's decode (`filmPassesCost`; JPEG stays far under the target and
     /// counting 16-bit TIFF's halved its speed), and `everyFormat`, its film look's working memory past the margin
-    /// (`filmLookCost`), which JPEG, HEIC and 16-bit TIFF all charge, beside the frame's masks.
+    /// (`filmLookCost`), which JPEG, HEIC and 16-bit TIFF all charge, beside the frame's masks; and `floatDyes`, what a
+    /// 16-bit develop's dye amounts in 32-bit floats add while its render runs (`floatDyesCost`), the gate's `render`, which
+    /// counts once beside the frames in flight since renders run one at a time.
     public struct FilmPassAdmission: Sendable, Equatable {
         public var filmPasses: Int
         public var everyFormat: Int
+        public var floatDyes: Int = 0
     }
 
     /// The admission for a frame of `width` by `height` through `stock` with `settings`, to `format`; see `FilmPassAdmission`.
     public static func filmPassAdmission(format: OutputSettings.Format, width: Int, height: Int, stock: Stock,
                                          settings: DevelopSettings) -> FilmPassAdmission {
         FilmPassAdmission(filmPasses: format == .heic ? filmPassesCost(width: width, height: height, format: format) : 0,
-                          everyFormat: filmLookCost(stock: stock, settings: settings, width: width, height: height))
+                          everyFormat: filmLookCost(stock: stock, settings: settings, width: width, height: height),
+                          floatDyes: floatDyesCost(format: format, stock: stock, settings: settings, width: width, height: height))
+    }
+
+    /// What holding a frame's dye amounts in 32-bit floats adds to its film passes, as a 16-bit TIFF does (`DyeStorage`), past
+    /// the margin, which was set on half floats: the density texture's other 8 bytes a pixel, 262 MB at 33 MP, since the
+    /// develop lets the decode go before the render rather than make it the densities, so the render holds the scene and 16
+    /// bytes a pixel of densities, 24 bytes against 16; and the emulsion optics' strips again, where the frame renders them,
+    /// since they are 32-bit too (`opticsPassStripBytes`; the enlarger glare blurs the half-float print, so its strips are
+    /// not). Nothing for JPEG or HEIC, whose dye amounts stay half floats.
+    public static func floatDyesCost(format: OutputSettings.Format, stock: Stock, settings: DevelopSettings,
+                                     width: Int, height: Int) -> Int {
+        guard format.dyes == .float32 else { return 0 }
+        let extra = width * height * (DyeStorage.float32.bytesPerPixel - DyeStorage.half.bytesPerPixel)
+        let stock = (try? stock.resolved(processID: settings.processID, printMediumID: settings.printMediumID)) ?? stock
+        guard settings.spatialOptics, stock.negativeCoordinateSpace == .layerLog, let optics = stock.optics else { return extra }
+        return extra
+            + opticsPassStripBytes(optics, adjacency: false, filmFormat: settings.filmFormat, width: width, height: height)
+            + opticsPassStripBytes(optics, adjacency: true, filmFormat: settings.filmFormat, width: width, height: height)
     }
 
     /// What a frame's masks add to its film passes, in every format: their coverage array, the slices the frame's masks take at 2048
@@ -465,7 +487,8 @@ public enum DevelopBudget {
 /// shows gradually, RAW 9's, is counted for what of it has not shown yet however its frame went in. And while the
 /// floor is above the reference, the film passes still to come of the frames in flight it was told of
 /// count too: a frame let in as another's decode lets its surfaces go meets that frame's film passes.
-/// A frame's masks are weighed with it and counted for the frames after it until its film passes are done, always.
+/// A frame's masks are weighed with it and counted for the frames after it until its film passes are done, always;
+/// so is what its render adds while it runs, but once, since renders run one at a time.
 final class MemoryGate: @unchecked Sendable {
     let ceiling: Int
     let maxInFlight: Int
@@ -494,6 +517,8 @@ final class MemoryGate: @unchecked Sendable {
     private var filmPassesToCome: [Int: Int] = [:]
     /// Under `lock`: what the masks of the frames in flight will add when their film passes run, by frame (`DevelopBudget.maskCost`).
     private var masksToCome: [Int: Int] = [:]
+    /// Under `lock`: what the renders still to come of the frames in flight add while each runs, by frame (`admit`'s `render`).
+    private var renderToCome: [Int: Int] = [:]
     private let pendingWindow: TimeInterval
     private let loneWait: TimeInterval
     /// Under `lock`: the frame let in to run alone (`admit`'s `alone`), until it leaves; no frame is let in beside it.
@@ -524,9 +549,12 @@ final class MemoryGate: @unchecked Sendable {
     /// of it to none over that time, whether its frame went in alone or not. `masks` is what the frame's masks will add when its film
     /// passes run (`DevelopBudget.maskCost`): weighed with it, and counted beside the footprint for every frame weighed after it until
     /// `filmPassesDone(frame:)`, in every format and whatever the floor, since the margin was set on frames without them.
+    /// `render` is what the frame's render adds while it runs past what the margin was set on, a 16-bit develop's dye amounts
+    /// in 32-bit floats (`DevelopBudget.floatDyesCost`): counted as `masks` is, but renders run one at a time (the developer's
+    /// render lock), so beside the frames in flight only the largest render still to come counts, this frame's among them, not their sum.
     /// With `runsAlone`, as a merged frame is (`DevelopBudget.mergeCost`), the frame waits until no other is in flight and
     /// no other is let in until it leaves, so its merge never meets a second decode lane.
-    func admit(decode: Int, filmPasses: Int = 0, masks: Int = 0, frame: Int? = nil, showsOver: TimeInterval? = nil,
+    func admit(decode: Int, filmPasses: Int = 0, masks: Int = 0, render: Int = 0, frame: Int? = nil, showsOver: TimeInterval? = nil,
                runsAlone: Bool = false, stopped: () -> Bool) -> Bool {
         guard let floor = readFloor(stopped: stopped) else { return false }
         let (ceiling, maxInFlight, footprint, turns, reference) = (ceiling, maxInFlight, footprint, turns, floorReference)
@@ -548,14 +576,15 @@ final class MemoryGate: @unchecked Sendable {
                 // Weighed too, but it waits only for memory on its way back, so a develop never stalls.
                 let since = aloneSince ?? now
                 aloneSince = since
-                fits = now - since >= loneWait || footprint() + decode + masks <= ceiling - excess
+                fits = now - since >= loneWait || footprint() + decode + masks + render <= ceiling - excess
             } else {
                 aloneSince = nil
-                let toCome = lock.withLock {
-                    (excess > 0 ? filmPassesToCome.values.reduce(0, +) : 0) + masksToCome.values.reduce(0, +)
+                let (toCome, rendering) = lock.withLock {
+                    ((excess > 0 ? filmPassesToCome.values.reduce(0, +) : 0) + masksToCome.values.reduce(0, +),
+                     max(render, renderToCome.values.max() ?? 0))
                 }
                 fits = inFlight < maxInFlight
-                    && footprint() + pending(at: now, everyFrame: excess > 0) + toCome + decode + masks <= ceiling - excess
+                    && footprint() + pending(at: now, everyFrame: excess > 0) + toCome + rendering + decode + masks <= ceiling - excess
             }
             // Counted under the turns' lock, before another frame can be weighed beside it.
             if fits {
@@ -563,6 +592,7 @@ final class MemoryGate: @unchecked Sendable {
                     recent.append((now, decode, alone, showsOver ?? pendingWindow, showsOver != nil))
                     if let frame, filmPasses > 0 { filmPassesToCome[frame] = filmPasses }
                     if let frame, masks > 0 { masksToCome[frame] = masks }
+                    if let frame, render > 0 { renderToCome[frame] = render }
                     if runsAlone { aloneFrame = frame ?? -1 }
                 }
             }
@@ -606,16 +636,21 @@ final class MemoryGate: @unchecked Sendable {
         return read
     }
 
-    /// `frame`'s film passes are done: what they add shows in the footprint now, and its masks' coverage has gone with them.
+    /// `frame`'s film passes are done: what they add shows in the footprint now, and its masks' coverage and its render's
+    /// textures have gone with them.
     func filmPassesDone(frame: Int) {
         lock.withLock {
             _ = filmPassesToCome.removeValue(forKey: frame)
             _ = masksToCome.removeValue(forKey: frame)
+            _ = renderToCome.removeValue(forKey: frame)
         }
     }
 
     /// What the masks of the frames in flight will still add, for the tests.
     var masksStillToCome: Int { lock.withLock { masksToCome.values.reduce(0, +) } }
+
+    /// The largest render still to come of the frames in flight, for the tests.
+    var renderStillToCome: Int { lock.withLock { renderToCome.values.max() ?? 0 } }
 
     /// A frame is written, or failed.
     func leave(frame: Int? = nil) {

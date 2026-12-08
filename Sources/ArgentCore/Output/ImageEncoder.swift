@@ -34,6 +34,10 @@ public enum OutputFormat: Sendable, Equatable {
         }
     }
 
+    /// How a develop to this format holds the film's dye amounts: in 32-bit floats for 16 bits a channel, which half floats
+    /// cannot fill (`DyeStorage`), in half floats for 8.
+    public var dyes: DyeStorage { bitsPerChannel == 16 ? .float32 : .half }
+
     public var fileExtension: String {
         switch self {
         case .jpeg: return "jpg"

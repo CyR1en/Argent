@@ -20,6 +20,9 @@ public struct OutputSettings: Sendable, Equatable, Hashable, Codable {
         /// Whether the format is compressed at a quality: JPEG and HEIC, not the uncompressed TIFF.
         public var hasQuality: Bool { self != .tiff16 }
 
+        /// How a develop to the format holds the film's dye amounts (`OutputFormat.dyes`): 32-bit floats for 16-bit TIFF.
+        public var dyes: DyeStorage { encoding(quality: OutputSettings.defaultQuality).dyes }
+
         /// The quality a develop recorded before the slider existed was made at: JPEG at 92 and
         /// HEIC at 90, the qualities M0 measured.
         public var formerQuality: Int { self == .heic ? 90 : OutputSettings.defaultQuality }
@@ -639,16 +642,18 @@ public struct Recipe: Sendable, Equatable, Codable {
     /// decoder `InHouseDecoder.version`, and a develop from another decoder is made again, unless
     /// that decoder was meant and failed on the file (`Develop.fallbackFrom`). A develop at another
     /// settled Auto decision than `autoRevision` is made again; one that recorded none matches. A merged frame's develop
-    /// matches only one merged from the same document and members by the same law (`merge`); a raw's has none.
+    /// matches only one merged from the same document and members by the same law (`merge`); a raw's has none. A 16-bit
+    /// develop's version names its 32-bit dye amounts (`DyeStorage`), so one made before them is made again.
     public func lastDevelopMatches(file: URL, output: OutputSettings,
                                    decoderVersion: String = AppleRawDecoder.pinnedDecoderVersion,
                                    autoRevision: String? = nil, lens: ResolvedLensCorrection? = nil,
                                    merge: MergeReceipt? = nil, stock: Stock? = nil) -> Bool {
         guard let last = develops.last, last.merge == merge else { return false }
-        let expectedVersion = stock.map { RenderGraph.version(for: render.settings, stock: $0, lens: lens) }
-            ?? RenderGraph.version(for: render.settings, lens: lens)
-        let legacyNoLensVersion = stock.map { RenderGraph.version(for: render.settings, stock: $0) }
-            ?? RenderGraph.version(for: render.settings)
+        let dyes = output.format.dyes
+        let expectedVersion = stock.map { RenderGraph.version(for: render.settings, stock: $0, lens: lens, dyes: dyes) }
+            ?? RenderGraph.version(for: render.settings, lens: lens) + dyes.versionSuffix
+        let legacyNoLensVersion = stock.map { RenderGraph.version(for: render.settings, stock: $0, dyes: dyes) }
+            ?? RenderGraph.version(for: render.settings) + dyes.versionSuffix
         return last.file.canonicalPath == file.canonicalPath && last.output.makesTheSameFile(as: output) && last.render == render
             && last.stockDigest == self.stock.digest && last.decode?.version == DecodePins.currentVersion
             && (last.decode?.decoderVersion == decoderVersion || last.fallbackFrom == decoderVersion)
