@@ -3,18 +3,62 @@ import Foundation
 
 extension SequenceAims {
     /// Each candidate changes the tone reference as well as print exposure.
-    struct FramePrint {
-        let patches: [PrintPatchResponse]
+    struct FramePrint: Sendable {
+        let batch: PrintPatchBatch
         let first: Int
+        var levelCount: Int { batch.levelCount }
+
         init(stock: Stock, controls: RollControls, cast: SIMD3<Float>, burn: Float = 0,
              dodge: Float = 0, indoorBalance: Float = 0, reachable: ClosedRange<Float>? = nil) {
             let grid = Response.levels
             first = reachable.flatMap { range in grid.lastIndex { $0 <= range.lowerBound } } ?? 0
             let last = reachable.flatMap { range in grid.firstIndex { $0 >= range.upperBound } } ?? (grid.count - 1)
-            patches = (try? grid[first...last].map { level in
-                let aim = PrintAim(level: level, cast: cast, burn: burn, dodge: dodge, indoorBalance: indoorBalance)
-                return try PrintPatchResponse(stock: stock, settings: controls.settings(for: stock, aim: aim))
-            }) ?? []
+            let count = max(0, last - first + 1)
+            let firstAim = PrintAim(level: grid[first], cast: cast, burn: burn, dodge: dodge, indoorBalance: indoorBalance)
+            let baseSettings = controls.settings(for: stock, aim: firstAim)
+            let resolved = (try? stock.resolved(processID: baseSettings.processID, printMediumID: baseSettings.printMediumID)) ?? stock
+            let toneActive = baseSettings.tone.isActive
+            let negTable: [SIMD3<Float>]? = (toneActive && resolved.monochrome == nil)
+                ? PrintTone.negativeTable(resolvedStock: resolved, settings: baseSettings) : nil
+            let entries = PrintPatchBatch.toneTableEntries
+
+            var builtOffsets: [SIMD3<Float>] = []
+            builtOffsets.reserveCapacity(count)
+            var builtTones: [SIMD4<Float>] = []
+            if toneActive { builtTones.reserveCapacity(count * entries) }
+
+            var ok = true
+            for idx in 0..<count {
+                let settings: DevelopSettings
+                if idx == 0 {
+                    settings = baseSettings
+                } else {
+                    let aim = PrintAim(level: grid[first + idx], cast: cast, burn: burn, dodge: dodge, indoorBalance: indoorBalance)
+                    settings = controls.settings(for: stock, aim: aim)
+                }
+                builtOffsets.append(settings.printOffset(for: resolved))
+                if toneActive {
+                    guard let table = try? settings.tone.table(resolvedStock: resolved, settings: settings, precomputedNegatives: negTable) else {
+                        ok = false
+                        break
+                    }
+                    builtTones.append(contentsOf: table)
+                }
+            }
+            if ok {
+                batch = PrintPatchBatch(resolvedStock: resolved, baseSettings: baseSettings, burn: burn,
+                                        offsets: builtOffsets, toneTables: builtTones)
+            } else {
+                batch = PrintPatchBatch(resolvedStock: resolved, baseSettings: baseSettings, burn: burn,
+                                        offsets: [], toneTables: [])
+            }
+        }
+
+        fileprivate init(resolved: Stock, baseSettings: DevelopSettings, burn: Float,
+                         first: Int, offsets: [SIMD3<Float>], toneTables: [SIMD4<Float>]) {
+            self.first = first
+            batch = PrintPatchBatch(resolvedStock: resolved, baseSettings: baseSettings, burn: burn,
+                                    offsets: offsets, toneTables: toneTables)
         }
     }
 
@@ -38,26 +82,47 @@ extension SequenceAims {
         /// `samples` weighted by `weights`, paired by index, each finite and its weight finite and
         /// above zero (`RenderedLink.points`).
         init(samples: [SIMD3<Float>], weights: [Float], print: FramePrint, stock _: Stock? = nil, baseStops: [Float] = []) {
-            let bases = baseStops.count == samples.count ? baseStops : samples.map { log2(max(0.18 * exp2(ExposureAnalyzer.floorStops), ($0 * Rec2020.luma).sum()) / 0.18) }
-            let total = weights.reduce(0, +)
-            lightness = []
-            clipped = []
-            for patch in print.patches {
-                var sum: Float = 0, lost: Float = 0
-                for i in samples.indices {
-                    let sample = patch.sample(samples[i], baseStops: bases[i])
-                    sum += weights[i] * SequenceAims.lightness((sample.rgb * Rec2020.luma).sum())
-                    if sample.clamped { lost += weights[i] }
-                }
-                lightness.append(sum / total)
-                clipped.append(lost / total)
+            let levelCount = print.levelCount
+            guard levelCount > 0 else {
+                lightness = []
+                clipped = []
+                return
             }
-            // The optimizer never visits levels outside the reachable interval.
-            // Keep the common row layout for interpolation at fractional bounds.
-            if let low = lightness.first, let high = lightness.last, let lowClip = clipped.first, let highClip = clipped.last {
-                let suffix = Self.levels.count - lightness.count - print.first
-                lightness = Array(repeating: low, count: print.first) + lightness + Array(repeating: high, count: suffix)
-                clipped = Array(repeating: lowClip, count: print.first) + clipped + Array(repeating: highClip, count: suffix)
+            let sampleCount = samples.count
+            let bases: [Float]
+            if baseStops.count == sampleCount {
+                bases = baseStops
+            } else {
+                let floorLinear = 0.18 * exp2(ExposureAnalyzer.floorStops)
+                bases = [Float](unsafeUninitializedCapacity: sampleCount) { buf, initCount in
+                    for i in 0..<sampleCount {
+                        buf[i] = log2(max(floorLinear, (samples[i] * Rec2020.luma).sum()) / 0.18)
+                    }
+                    initCount = sampleCount
+                }
+            }
+            var total: Float = 0
+            for i in 0..<sampleCount { total += weights[i] }
+
+            let (sumL, sumC) = print.batch.evaluate(samples: samples, weights: weights, bases: bases)
+
+            let totalLevels = Self.levels.count
+            let prefix = print.first
+            let lowL = sumL[0] / total
+            let highL = sumL[levelCount - 1] / total
+            let lowC = sumC[0] / total
+            let highC = sumC[levelCount - 1] / total
+            lightness = [Float](unsafeUninitializedCapacity: totalLevels) { buf, initCount in
+                for i in 0..<prefix { buf[i] = lowL }
+                for i in 0..<levelCount { buf[prefix &+ i] = sumL[i] / total }
+                for i in (prefix + levelCount)..<totalLevels { buf[i] = highL }
+                initCount = totalLevels
+            }
+            clipped = [Float](unsafeUninitializedCapacity: totalLevels) { buf, initCount in
+                for i in 0..<prefix { buf[i] = lowC }
+                for i in 0..<levelCount { buf[prefix &+ i] = sumC[i] / total }
+                for i in (prefix + levelCount)..<totalLevels { buf[i] = highC }
+                initCount = totalLevels
             }
         }
 
@@ -65,6 +130,7 @@ extension SequenceAims {
         func clipped(at level: Float) -> Float { Self.interpolate(clipped, row: 0, at: level) }
 
         /// Row `row` of `table`, rows of `levels.count` values one after another, at `level`.
+        @inline(__always)
         static func interpolate(_ table: [Float], row: Int, at level: Float) -> Float {
             let t = (min(max(level, -AutoPrint.bound), AutoPrint.darkenLimit) + AutoPrint.bound) / step
             let index = min(Int(t), levels.count - 2), f = t - Float(index), base = row * levels.count + index
@@ -82,29 +148,37 @@ extension SequenceAims {
         /// the link's order; `nil` when none is, or their weights do not add up to a finite amount.
         static func points(_ link: Link) -> (earlier: [SIMD3<Float>], later: [SIMD3<Float>], weights: [Float],
                                              earlierBases: [Float], laterBases: [Float])? {
-            func finite(_ v: SIMD3<Float>) -> Bool { v.x.isFinite && v.y.isFinite && v.z.isFinite }
+            @inline(__always) func finite(_ v: SIMD3<Float>) -> Bool { v.x.isFinite && v.y.isFinite && v.z.isFinite }
+            let cap = min(link.weights.count, min(link.earlierSamples.count, link.laterSamples.count))
             var earlier: [SIMD3<Float>] = [], later: [SIMD3<Float>] = [], weights: [Float] = []
             var earlierBases: [Float] = [], laterBases: [Float] = []
-            func base(_ values: [Float], at k: Int, rgb: SIMD3<Float>) -> Float {
+            earlier.reserveCapacity(cap); later.reserveCapacity(cap); weights.reserveCapacity(cap)
+            earlierBases.reserveCapacity(cap); laterBases.reserveCapacity(cap)
+            let floorExp = exp2(ExposureAnalyzer.floorStops)
+            @inline(__always) func base(_ values: [Float], at k: Int, rgb: SIMD3<Float>) -> Float {
                 if k < values.count, values[k].isFinite { return values[k] }
-                return log2(max(exp2(ExposureAnalyzer.floorStops), (rgb * Rec2020.luma).sum() / 0.18))
+                return log2(max(floorExp, (rgb * Rec2020.luma).sum() / 0.18))
             }
-            for (k, weight) in link.weights.enumerated()
-            where weight > 0 && weight.isFinite && k < link.earlierSamples.count && k < link.laterSamples.count
-                && finite(link.earlierSamples[k]) && finite(link.laterSamples[k]) {
-                earlier.append(link.earlierSamples[k])
-                later.append(link.laterSamples[k])
+            var total: Float = 0
+            for k in 0..<cap {
+                let weight = link.weights[k]
+                guard weight > 0 && weight.isFinite else { continue }
+                let e = link.earlierSamples[k], l = link.laterSamples[k]
+                guard finite(e) && finite(l) else { continue }
+                earlier.append(e)
+                later.append(l)
                 weights.append(weight)
-                earlierBases.append(base(link.earlierBaseStops, at: k, rgb: link.earlierSamples[k]))
-                laterBases.append(base(link.laterBaseStops, at: k, rgb: link.laterSamples[k]))
+                earlierBases.append(base(link.earlierBaseStops, at: k, rgb: e))
+                laterBases.append(base(link.laterBaseStops, at: k, rgb: l))
+                total += weight
             }
-            let total = weights.reduce(0, +)
             return total > 0 && total.isFinite ? (earlier, later, weights, earlierBases, laterBases) : nil
         }
     }
 
     /// L* of display-linear luminance `y`, clamped to 0...1, by the gates' convention
     /// (`GateMeasureTests.lightness`).
+    @inline(__always)
     static func lightness(_ y: Float) -> Float {
         let v = min(max(y, 0), 1)
         return v > 0.008856 ? 116 * cbrt(v) - 16 : 903.3 * v
@@ -130,8 +204,8 @@ extension SequenceAims {
             remaining[link.later, default: 0] += 1
         }
         let batchSize = 64
-        let readInput = ParallelRead(value: input)
-        let readAims = ParallelRead(value: aims)
+        let grid = Response.levels
+        let entries = PrintPatchBatch.toneTableEntries
         var prints: [Int: FramePrint] = [:]
         var failedPrints = Set<Int>()
         var output: [RenderedLink] = []
@@ -149,26 +223,112 @@ extension SequenceAims {
             }
             let missing = missingSet.sorted()
             if !missing.isEmpty {
-                var built = [FramePrint?](repeating: nil, count: missing.count)
-                let readMissing = ParallelRead(value: missing)
-                built.withUnsafeMutableBufferPointer { buf in
-                    let out = ParallelOutput(storage: buf)
-                    DispatchQueue.concurrentPerform(iterations: missing.count) { k in
-                        guard !Task.isCancelled else { return }
-                        let index = readMissing.value[k]
-                        let inp = readInput.value
-                        let url = inp.frames[index].url
-                        guard let aim = readAims.value[url] else { return }
-                        let reachable = maximumMove.map { max(-AutoPrint.bound, aim.level - $0)...min(AutoPrint.darkenLimit, aim.level + $0) }
-                        let made = FramePrint(stock: inp.frameStocks[url] ?? inp.stock, controls: inp.controls(for: url),
-                                              cast: aim.cast, burn: aim.burn, dodge: aim.dodge, indoorBalance: aim.indoorBalance, reachable: reachable)
-                        guard !made.patches.isEmpty else { return }
-                        out.write(made, at: k)
+                struct FrameSetup: Sendable {
+                    let frameIndex: Int
+                    let stock: Stock
+                    let resolved: Stock
+                    let controls: RollControls
+                    let aim: PrintAim
+                    let baseSettings: DevelopSettings
+                    let negTable: [SIMD3<Float>]?
+                    let first: Int
+                    let count: Int
+                    let workOffset: Int
+                }
+                var setups: [FrameSetup] = []
+                setups.reserveCapacity(missing.count)
+                var totalWork = 0
+                for index in missing {
+                    let url = input.frames[index].url
+                    guard let aim = aims[url] else {
+                        failedPrints.insert(index)
+                        continue
                     }
+                    let reachable = maximumMove.map { max(-AutoPrint.bound, aim.level - $0)...min(AutoPrint.darkenLimit, aim.level + $0) }
+                    let first = reachable.flatMap { range in grid.lastIndex { $0 <= range.lowerBound } } ?? 0
+                    let last = reachable.flatMap { range in grid.firstIndex { $0 >= range.upperBound } } ?? (grid.count - 1)
+                    let count = max(0, last - first + 1)
+                    guard count > 0 else {
+                        failedPrints.insert(index)
+                        continue
+                    }
+                    let stock = input.frameStocks[url] ?? input.stock
+                    let controls = input.controls(for: url)
+                    let firstAim = PrintAim(level: grid[first], cast: aim.cast, burn: aim.burn, dodge: aim.dodge, indoorBalance: aim.indoorBalance)
+                    let baseSettings = controls.settings(for: stock, aim: firstAim)
+                    let resolved = (try? stock.resolved(processID: baseSettings.processID, printMediumID: baseSettings.printMediumID)) ?? stock
+                    let negTable: [SIMD3<Float>]? = (baseSettings.tone.isActive && resolved.monochrome == nil)
+                        ? PrintTone.negativeTable(resolvedStock: resolved, settings: baseSettings) : nil
+                    setups.append(FrameSetup(frameIndex: index, stock: stock, resolved: resolved, controls: controls, aim: aim,
+                                             baseSettings: baseSettings, negTable: negTable, first: first,
+                                             count: count, workOffset: totalWork))
+                    totalWork += count
                 }
                 if Task.isCancelled { return [] }
-                for (k, index) in missing.enumerated() {
-                    if let p = built[k] { prints[index] = p } else { failedPrints.insert(index) }
+                if !setups.isEmpty {
+                    var workMap = [(setupIndex: Int, levelOffset: Int)]()
+                    workMap.reserveCapacity(totalWork)
+                    for (si, s) in setups.enumerated() {
+                        for lo in 0..<s.count { workMap.append((si, lo)) }
+                    }
+                    var workOffsets = [SIMD3<Float>](repeating: .zero, count: totalWork)
+                    var workTones = [[SIMD4<Float>]?](repeating: nil, count: totalWork)
+                    var workFailed = [Bool](repeating: false, count: totalWork)
+                    let readSetups = ParallelRead(value: setups)
+                    let readMap = ParallelRead(value: workMap)
+                    workOffsets.withUnsafeMutableBufferPointer { offBuf in
+                        workTones.withUnsafeMutableBufferPointer { toneBuf in
+                            workFailed.withUnsafeMutableBufferPointer { failBuf in
+                                let outOff = ParallelOutput(storage: offBuf)
+                                let outTone = ParallelOutput(storage: toneBuf)
+                                let outFail = ParallelOutput(storage: failBuf)
+                                DispatchQueue.concurrentPerform(iterations: totalWork) { w in
+                                    guard !Task.isCancelled else { return }
+                                    let job = readMap.value[w]
+                                    let s = readSetups.value[job.setupIndex]
+                                    let settings: DevelopSettings
+                                    if job.levelOffset == 0 {
+                                        settings = s.baseSettings
+                                    } else {
+                                        let aim = PrintAim(level: grid[s.first + job.levelOffset], cast: s.aim.cast,
+                                                           burn: s.aim.burn, dodge: s.aim.dodge, indoorBalance: s.aim.indoorBalance)
+                                        settings = s.controls.settings(for: s.stock, aim: aim)
+                                    }
+                                    outOff.write(settings.printOffset(for: s.resolved), at: w)
+                                    if s.baseSettings.tone.isActive {
+                                        if let table = try? settings.tone.table(resolvedStock: s.resolved, settings: settings,
+                                                                                precomputedNegatives: s.negTable) {
+                                            outTone.write(table, at: w)
+                                        } else {
+                                            outFail.write(true, at: w)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if Task.isCancelled { return [] }
+                    for s in setups {
+                        let start = s.workOffset
+                        let end = start + s.count
+                        var failed = false
+                        for w in start..<end where workFailed[w] { failed = true; break }
+                        if failed {
+                            failedPrints.insert(s.frameIndex)
+                            continue
+                        }
+                        let offs = Array(workOffsets[start..<end])
+                        var flatTones: [SIMD4<Float>] = []
+                        if s.baseSettings.tone.isActive {
+                            flatTones.reserveCapacity(s.count * entries)
+                            for w in start..<end {
+                                if let t = workTones[w] { flatTones.append(contentsOf: t) }
+                            }
+                        }
+                        prints[s.frameIndex] = FramePrint(resolved: s.resolved, baseSettings: s.baseSettings,
+                                                          burn: s.aim.burn, first: s.first, offsets: offs,
+                                                          toneTables: flatTones)
+                    }
                 }
             }
 

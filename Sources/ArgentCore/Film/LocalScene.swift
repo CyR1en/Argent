@@ -191,36 +191,77 @@ public struct LocalScene: Sendable, Equatable {
         start = neutral.start
         step = neutral.step
 
-        var floats: [Float] = []
-        floats.reserveCapacity(Layout.count)
-        func gains(_ targets: [ManualToneTables.Target?]) -> [Float] {
-            ManualToneTables.gains(composing: targets.compactMap { $0 }, regularized: neutral.regularized, xs: neutral.xs, step: neutral.step)
-        }
-        let local: [(rows: [[Float]], negative: [Float], positive: [Float])] = [
-            (LightroomToneTargets.highlights, LightroomLocalToneTargets.highlightsScaleNegative, LightroomLocalToneTargets.highlightsScalePositive),
-            (LightroomToneTargets.shadows, LightroomLocalToneTargets.shadowsScaleNegative, LightroomLocalToneTargets.shadowsScalePositive),
-        ]
-        for control in local {
-            for knot in 0..<Layout.knots {
-                let value = Self.saturatingAxis.value(atKnot: knot)
-                let k = Self.scale(at: value, negative: control.negative, positive: control.positive)
-                floats += gains([ManualToneTables.Target(control.rows, value: value)]).map { $0 * k }
+        let samples = Layout.samples
+        tables = [Float](unsafeUninitializedCapacity: Layout.count) { outBuf, initialized in
+            let dst = outBuf.baseAddress!
+            neutral.regularized.withUnsafeBufferPointer { regBuf in
+                neutral.xs.withUnsafeBufferPointer { xsBuf in
+                    var cursor = 0
+                    let local: [(rows: [[Float]], negative: [Float], positive: [Float])] = [
+                        (LightroomToneTargets.highlights, LightroomLocalToneTargets.highlightsScaleNegative, LightroomLocalToneTargets.highlightsScalePositive),
+                        (LightroomToneTargets.shadows, LightroomLocalToneTargets.shadowsScaleNegative, LightroomLocalToneTargets.shadowsScalePositive),
+                    ]
+                    for control in local {
+                        for knot in 0..<Layout.knots {
+                            let value = Self.saturatingAxis.value(atKnot: knot)
+                            if let target = ManualToneTables.Target(control.rows, value: value) {
+                                let k = Self.scale(at: value, negative: control.negative, positive: control.positive)
+                                ManualToneTables.writeGains(target: target, scale: k, regularized: regBuf, xs: xsBuf,
+                                                            step: neutral.step, into: dst.advanced(by: cursor))
+                            } else {
+                                dst.advanced(by: cursor).initialize(repeating: 0, count: samples)
+                            }
+                            cursor += samples
+                        }
+                    }
+                    for rows in [LightroomLocalToneTargets.contrast, LightroomLocalToneTargets.whites, LightroomLocalToneTargets.blacks] {
+                        for knot in 0..<Layout.knots {
+                            let value = Self.extendingAxis.value(atKnot: knot)
+                            if let target = ManualToneTables.Target(rows, value: value,
+                                                                    values: LightroomLocalToneTargets.values,
+                                                                    lightness: LightroomLocalToneTargets.lightness) {
+                                ManualToneTables.writeGains(target: target, scale: 1, regularized: regBuf, xs: xsBuf,
+                                                            step: neutral.step, into: dst.advanced(by: cursor))
+                            } else {
+                                dst.advanced(by: cursor).initialize(repeating: 0, count: samples)
+                            }
+                            cursor += samples
+                        }
+                    }
+                    dst.advanced(by: cursor).initialize(from: regBuf.baseAddress!, count: samples)
+                    cursor += samples
+
+                    // Inverse row: lightness is strictly increasing in i, so walk regularized monotonically.
+                    let tPtr = regBuf.baseAddress!
+                    let last = samples - 1
+                    let t0 = tPtr[0], tLast = tPtr[last]
+                    let nStart = neutral.start, nStep = neutral.step
+                    let minSlope = ManualToneTables.minimumSlope
+                    var low = 0
+                    for i in 0..<Layout.inverseCount {
+                        let lightness = Layout.inverseStart + Float(i) / Layout.inverseScale
+                        let inv: Float
+                        if lightness <= t0 {
+                            inv = nStart + (lightness - t0) / minSlope
+                        } else if lightness >= tLast {
+                            inv = nStart + Float(last) * nStep + (lightness - tLast) / minSlope
+                        } else {
+                            while low < last &- 1 && tPtr[low &+ 1] <= lightness { low &+= 1 }
+                            inv = nStart + (Float(low) + (lightness - tPtr[low]) / (tPtr[low &+ 1] - tPtr[low])) * nStep
+                        }
+                        dst[cursor] = inv
+                        cursor += 1
+                    }
+                    for row in [LightroomLocalToneTargets.blackPoint, LightroomLocalToneTargets.outputFloor, LightroomLocalToneTargets.whitePoint] {
+                        row.withUnsafeBufferPointer { rowBuf in
+                            dst.advanced(by: cursor).initialize(from: rowBuf.baseAddress!, count: rowBuf.count)
+                            cursor += rowBuf.count
+                        }
+                    }
+                }
             }
+            initialized = Layout.count
         }
-        for rows in [LightroomLocalToneTargets.contrast, LightroomLocalToneTargets.whites, LightroomLocalToneTargets.blacks] {
-            for knot in 0..<Layout.knots {
-                floats += gains([ManualToneTables.Target(rows, value: Self.extendingAxis.value(atKnot: knot),
-                                                         values: LightroomLocalToneTargets.values,
-                                                         lightness: LightroomLocalToneTargets.lightness)])
-            }
-        }
-        floats += neutral.regularized
-        for i in 0..<Layout.inverseCount {
-            let lightness = Layout.inverseStart + Float(i) / Layout.inverseScale
-            floats.append(ManualToneTables.inverse(lightness, regularized: neutral.regularized, start: neutral.start, step: neutral.step))
-        }
-        floats += LightroomLocalToneTargets.blackPoint + LightroomLocalToneTargets.outputFloor + LightroomLocalToneTargets.whitePoint
-        tables = floats
     }
 
     /// `scene` with other floats, for a test to find out what an evaluation reads.

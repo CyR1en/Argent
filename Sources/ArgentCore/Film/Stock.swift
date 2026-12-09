@@ -633,9 +633,15 @@ public struct Stock: Sendable {
         } catch {
             throw StockError.unreadableManifest(manifestURL, reason: error.localizedDescription)
         }
-        struct Header: Decodable { var schema: Int }
-        if let header = try? JSONDecoder().decode(Header.self, from: data), header.schema == 3 {
+        let detectedSchema = Self.quickDetectSchema(data)
+        if detectedSchema == 3 {
             return try loadSchema3(data, from: directory, manifestURL: manifestURL, origin: origin, sharedAssets: sharedAssets)
+        }
+        if detectedSchema == nil {
+            struct Header: Decodable { var schema: Int }
+            if let header = try? JSONDecoder().decode(Header.self, from: data), header.schema == 3 {
+                return try loadSchema3(data, from: directory, manifestURL: manifestURL, origin: origin, sharedAssets: sharedAssets)
+            }
         }
         let manifest: Manifest
         do {
@@ -668,19 +674,43 @@ public struct Stock: Sendable {
         let characterLine = manifest.characterLine
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .flatMap { $0.isEmpty ? nil : $0 }
-        let hasSpec = FileManager.default.fileExists(atPath: directory.appendingPathComponent(specFileName).path)
+        let dirFD = open(directory.path, O_RDONLY | O_DIRECTORY)
+        defer { if dirFD >= 0 { close(dirFD) } }
+        var specStat = stat()
+        let hasSpec = dirFD >= 0 && fstatat(dirFD, specFileName, &specStat, 0) == 0
         try validatePresence(manifest.scenePresence, reference: manifest.scenePresenceReference)
         let captureIlluminantKelvin = try validatedKelvin(manifest.bake?.captureIlluminantKelvin)
 
         let declared = [manifest.negative.file, manifest.negative.binary, manifest.print.file, manifest.print.binary]
+        var negResult: Result<LUT3D, Error>!
+        var printResult: Result<LUT3D, Error>!
+        withUnsafeMutablePointer(to: &negResult) { negPtr in
+            withUnsafeMutablePointer(to: &printResult) { printPtr in
+                let outNeg = UncheckedBox(negPtr)
+                let outPrint = UncheckedBox(printPtr)
+                DispatchQueue.concurrentPerform(iterations: 2) { idx in
+                    if idx == 0 {
+                        outNeg.value.pointee = Result {
+                            try loadLUT(cube: manifest.negative.file, binary: manifest.negative.binary,
+                                        size: manifest.negative.size, encoding: encoding, in: directory, dirFD: dirFD)
+                        }
+                    } else {
+                        outPrint.value.pointee = Result {
+                            try loadLUT(cube: manifest.print.file, binary: manifest.print.binary,
+                                        size: manifest.print.size, encoding: LogEncoding(), in: directory, dirFD: dirFD)
+                        }
+                    }
+                }
+            }
+        }
+        let negativeLUT = try negResult.get()
+        let printLUT = try printResult.get()
         return Stock(
             id: manifest.id, displayName: manifest.displayName,
             modelledFilm: manifest.modelledFilm.flatMap { $0.isEmpty ? nil : $0 }, status: manifest.status,
             boxSpeed: manifest.boxSpeed, densityRange: manifest.densityRange, exposurePerUnit: exposurePerUnit,
-            negative: try loadLUT(cube: manifest.negative.file, binary: manifest.negative.binary,
-                                  size: manifest.negative.size, encoding: encoding, in: directory),
-            print: try loadLUT(cube: manifest.print.file, binary: manifest.print.binary,
-                               size: manifest.print.size, encoding: LogEncoding(), in: directory),
+            negative: negativeLUT,
+            print: printLUT,
             grain: grain, halation: halation, modelledPrint: manifest.modelledPrint,
             origin: origin, canisterColor: canister, characterLine: characterLine, hasSpec: hasSpec,
             monochromeGrain: manifest.monochromeGrain ?? false,
@@ -751,15 +781,83 @@ public struct Stock: Sendable {
         return "After \(modelledFilm): Argent's model of the film\(basis)."
     }
 
+    private struct UncheckedBox<T>: @unchecked Sendable {
+        let value: T
+        init(_ value: T) { self.value = value }
+    }
+
+    private static let hexDigits: [UInt8] = Array("0123456789abcdef".utf8)
+
+    /// Fast scan for top-level `"schema": <int>` in UTF-8 JSON to skip double `JSONDecoder` passes.
+    private static func quickDetectSchema(_ data: Data) -> Int? {
+        // Match ASCII `"schema"` followed by optional whitespace, `:`, optional whitespace, and a single integer.
+        return data.withUnsafeBytes { raw -> Int? in
+            let n = raw.count
+            guard n >= 12, let ptr = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return nil }
+            var i = 0
+            var depth = 0
+            var inString = false
+            while i < n {
+                let b = ptr[i]
+                if inString {
+                    if b == 0x5C { i &+= 2; continue } // backslash escape
+                    if b == 0x22 { inString = false }
+                    i &+= 1
+                    continue
+                }
+                if b == 0x7B { depth &+= 1; i &+= 1; continue } // '{'
+                if b == 0x7D { depth &-= 1; i &+= 1; continue } // '}'
+                if b == 0x22 {
+                    if depth == 1 && i &+ 9 < n &&
+                       ptr[i &+ 1] == 0x73 && ptr[i &+ 2] == 0x63 && ptr[i &+ 3] == 0x68 &&
+                       ptr[i &+ 4] == 0x65 && ptr[i &+ 5] == 0x6D && ptr[i &+ 6] == 0x61 &&
+                       ptr[i &+ 7] == 0x22 {
+                        var j = i &+ 8
+                        while j < n && (ptr[j] == 0x20 || ptr[j] == 0x09 || ptr[j] == 0x0A || ptr[j] == 0x0D) { j &+= 1 }
+                        if j < n && ptr[j] == 0x3A { // ':'
+                            j &+= 1
+                            while j < n && (ptr[j] == 0x20 || ptr[j] == 0x09 || ptr[j] == 0x0A || ptr[j] == 0x0D) { j &+= 1 }
+                            if j < n && ptr[j] >= 0x30 && ptr[j] <= 0x39 {
+                                var val = 0
+                                while j < n && ptr[j] >= 0x30 && ptr[j] <= 0x39 {
+                                    val = val * 10 + Int(ptr[j] - 0x30)
+                                    j &+= 1
+                                }
+                                if j < n && (ptr[j] == 0x2C || ptr[j] == 0x7D || ptr[j] == 0x20 || ptr[j] == 0x09 || ptr[j] == 0x0A || ptr[j] == 0x0D) {
+                                    return val
+                                }
+                            }
+                            return nil
+                        }
+                    }
+                    inString = true
+                }
+                i &+= 1
+            }
+            return nil
+        }
+    }
+
     /// Lowercase hex SHA-256 of `data`, the form `assets` declares.
     public static func sha256Hex(_ data: Data) -> String {
-        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        let digest = SHA256.hash(data: data)
+        var out = [UInt8](repeating: 0, count: 64)
+        var i = 0
+        for byte in digest {
+            out[i] = hexDigits[Int(byte >> 4)]
+            out[i &+ 1] = hexDigits[Int(byte & 0x0F)]
+            i &+= 2
+        }
+        return String(decoding: out, as: UTF8.self)
     }
 
     /// Whether `name` is a plain file name inside a stock folder, the only kind a manifest may name.
     public static func isPlainFileName(_ name: String) -> Bool {
-        !name.isEmpty && name == URL(fileURLWithPath: name).lastPathComponent && name != ".." && name != "."
-            && !name.contains("/") && !name.contains("\\")
+        guard !name.isEmpty, name != ".", name != ".." else { return false }
+        for b in name.utf8 {
+            if b == 0x2F || b == 0x5C || b == 0x00 { return false }
+        }
+        return true
     }
 
     // MARK: Loading helpers
@@ -829,12 +927,13 @@ public struct Stock: Sendable {
     /// the two are meant to hold the same table, and a broken one says the bake went wrong.
     /// With `assets`, the file read must be declared there and hold the bytes it declares.
     /// Opens `name` directly inside `directory` without following symlinks and requires a regular file.
-    private static func readRegularFileData(named name: String, in directory: URL) throws -> Data {
-        _ = try url(for: name, in: directory)
-        let dirFD = open(directory.path, O_RDONLY | O_DIRECTORY)
-        guard dirFD >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .ENOENT) }
-        defer { close(dirFD) }
-        let fd = openat(dirFD, name, O_RDONLY | O_NOFOLLOW)
+    private static func readRegularFileData(named name: String, in directory: URL, dirFD: Int32 = -1) throws -> Data {
+        try validatePlainFileName(name)
+        let ownFD = dirFD < 0
+        let activeDirFD = ownFD ? open(directory.path, O_RDONLY | O_DIRECTORY) : dirFD
+        guard activeDirFD >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .ENOENT) }
+        defer { if ownFD { close(activeDirFD) } }
+        let fd = openat(activeDirFD, name, O_RDONLY | O_NOFOLLOW)
         guard fd >= 0 else {
             if errno == ELOOP {
                 throw StockError.badValue("\(name) must be a regular file inside the stock folder, not a symbolic link")
@@ -846,18 +945,61 @@ public struct Stock: Sendable {
         guard fstat(fd, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else {
             throw StockError.badValue("\(name) must be a regular file inside the stock folder")
         }
-        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: false)
-        return try handle.readToEnd() ?? Data()
+        return try readAll(fd: fd, size: Int(st.st_size))
+    }
+
+    /// Opens `name` if it exists as a regular file inside `directory` without following symlinks; throws if it is a symlink.
+    private static func openRegularFileIfPresent(named name: String, in directory: URL, dirFD: Int32 = -1) throws -> (fd: Int32, size: Int)? {
+        try validatePlainFileName(name)
+        let ownFD = dirFD < 0
+        let activeDirFD = ownFD ? open(directory.path, O_RDONLY | O_DIRECTORY) : dirFD
+        guard activeDirFD >= 0 else { return nil }
+        defer { if ownFD { close(activeDirFD) } }
+        let fd = openat(activeDirFD, name, O_RDONLY | O_NOFOLLOW)
+        guard fd >= 0 else {
+            if errno == ELOOP {
+                throw StockError.badValue("\(name) must be a regular file inside the stock folder, not a symbolic link")
+            }
+            return nil
+        }
+        var st = stat()
+        guard fstat(fd, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else {
+            close(fd)
+            return nil
+        }
+        return (fd, Int(st.st_size))
+    }
+
+    private static func readAll(fd: Int32, size: Int) throws -> Data {
+        guard size > 0 else { return Data() }
+        guard let raw = malloc(size) else { throw POSIXError(.ENOMEM) }
+        var total = 0
+        while total < size {
+            let n = Darwin.read(fd, raw.advanced(by: total), size - total)
+            if n > 0 {
+                total += n
+            } else if n == 0 {
+                break
+            } else if errno == EINTR {
+                continue
+            } else {
+                let err = errno
+                free(raw)
+                throw POSIXError(POSIXErrorCode(rawValue: err) ?? .EIO)
+            }
+        }
+        return Data(bytesNoCopy: raw, count: total, deallocator: .free)
     }
 
     /// Checks whether `name` exists directly inside `directory` without following symlinks; rejects symlinks.
-    private static func hasRegularFile(named name: String, in directory: URL) throws -> Bool {
-        _ = try url(for: name, in: directory)
-        let dirFD = open(directory.path, O_RDONLY | O_DIRECTORY)
-        guard dirFD >= 0 else { return false }
-        defer { close(dirFD) }
+    private static func hasRegularFile(named name: String, in directory: URL, dirFD: Int32 = -1) throws -> Bool {
+        try validatePlainFileName(name)
+        let ownFD = dirFD < 0
+        let activeDirFD = ownFD ? open(directory.path, O_RDONLY | O_DIRECTORY) : dirFD
+        guard activeDirFD >= 0 else { return false }
+        defer { if ownFD { close(activeDirFD) } }
         var st = stat()
-        guard fstatat(dirFD, name, &st, AT_SYMLINK_NOFOLLOW) == 0 else { return false }
+        guard fstatat(activeDirFD, name, &st, AT_SYMLINK_NOFOLLOW) == 0 else { return false }
         if (st.st_mode & S_IFMT) == S_IFLNK {
             throw StockError.badValue("\(name) must be a regular file inside the stock folder, not a symbolic link")
         }
@@ -865,25 +1007,38 @@ public struct Stock: Sendable {
     }
 
     private static func loadLUT(cube: String, binary: String?, size: Int, encoding: LogEncoding,
-                                in directory: URL, assets: [String: String] = [:], shared: SharedAssets? = nil) throws -> LUT3D {
+                                in directory: URL, dirFD: Int32 = -1, assets: [String: String] = [:], shared: SharedAssets? = nil) throws -> LUT3D {
         // Both names are checked whichever one is read: a manifest that points outside its
         // folder is not a stock even when the other file would do.
-        _ = try url(for: cube, in: directory)
-        if let binary { _ = try url(for: binary, in: directory) }
+        try validatePlainFileName(cube)
+        if let binary { try validatePlainFileName(binary) }
         let lut: LUT3D
         let file: String
-        if let binary, try hasRegularFile(named: binary, in: directory) {
+        if let binary, let opened = try openRegularFileIfPresent(named: binary, in: directory, dirFD: dirFD) {
             file = binary
+            defer { close(opened.fd) }
             do {
-                let data = try readRegularFileData(named: binary, in: directory)
-                try verify(data, file: binary, assets: assets)
-                lut = try LUT3D.parseBinary(data, encoding: encoding)
+                let needDigest = !assets.isEmpty
+                if needDigest && assets[binary] == nil {
+                    throw StockError.assetMismatch(file: binary, reason: "is read but not declared in assets")
+                }
+                let parsed = try LUT3D.parseBinary(fd: opened.fd, fileSize: opened.size, encoding: encoding, computeDigest: needDigest)
+                if let digest = parsed.digest {
+                    try verifyDigest(digest, file: binary, assets: assets)
+                }
+                lut = parsed.lut
             } catch let error as StockError {
                 throw error
             } catch {
+                // If an asset digest was declared, verify the file's digest before reporting a parse error so
+                // tampered/corrupt bytes still raise `assetMismatch` when expected.
+                if !assets.isEmpty, lseek(opened.fd, 0, SEEK_SET) == 0,
+                   let raw = try? readAll(fd: opened.fd, size: opened.size) {
+                    try verify(raw, file: binary, assets: assets)
+                }
                 throw StockError.unreadableBinary(binary, reason: "\(error)")
             }
-        } else if let shared, let binary, try !hasRegularFile(named: cube, in: directory) {
+        } else if let shared, let binary, try !hasRegularFile(named: cube, in: directory, dirFD: dirFD) {
             // Neither file is in the folder: the binary from a shared folder, by the digest `assets` declares for it.
             guard let data = shared.data(named: binary, assets: assets) else {
                 throw StockError.assetMismatch(
@@ -900,7 +1055,7 @@ public struct Stock: Sendable {
         } else {
             file = cube
             do {
-                let data = try readRegularFileData(named: cube, in: directory)
+                let data = try readRegularFileData(named: cube, in: directory, dirFD: dirFD)
                 try verify(data, file: cube, assets: assets)
                 guard let text = String(data: data, encoding: .utf8) else {
                     throw StockError.unreadableCube(cube, reason: "not UTF-8 text")
@@ -918,18 +1073,36 @@ public struct Stock: Sendable {
 
     private static func verify(_ data: Data, file: String, assets: [String: String]) throws {
         guard !assets.isEmpty else { return }
+        try verifyDigest(SHA256.hash(data: data), file: file, assets: assets)
+    }
+
+    private static func verifyDigest(_ digest: SHA256.Digest, file: String, assets: [String: String]) throws {
+        guard !assets.isEmpty else { return }
         guard let expected = assets[file] else {
             throw StockError.assetMismatch(file: file, reason: "is read but not declared in assets")
         }
-        guard sha256Hex(data) == expected else {
+        var matches = expected.utf8.count == 64
+        if matches {
+            var iter = expected.utf8.makeIterator()
+            for byte in digest {
+                let hi = hexDigits[Int(byte >> 4)]
+                let lo = hexDigits[Int(byte & 0x0F)]
+                if iter.next() != hi || iter.next() != lo {
+                    matches = false
+                    break
+                }
+            }
+        }
+        guard matches else {
             throw StockError.assetMismatch(file: file, reason: "does not match its declared SHA-256")
         }
     }
 
     /// The stock folders a load shares files with, each one's manifest read once, when first asked, for the files it declares
     /// and their SHA-256.
-    private final class SharedAssets {
+    private final class SharedAssets: @unchecked Sendable {
         private let folders: [URL]
+        private let lock = NSLock()
         private var declared: [Int: [String: String]] = [:]
 
         init(_ folders: [URL], preferring id: String) {
@@ -955,22 +1128,33 @@ public struct Stock: Sendable {
         }
 
         private func declaredFiles(_ index: Int, in folder: URL) -> [String: String] {
-            if let known = declared[index] { return known }
+            lock.lock()
+            if let known = declared[index] {
+                lock.unlock()
+                return known
+            }
+            lock.unlock()
             struct Declared: Decodable { var assets: [String: String]? }
             let files = ((try? Stock.readRegularFileData(named: Stock.manifestName, in: folder))
                 .flatMap { try? JSONDecoder().decode(Declared.self, from: $0) }?.assets ?? [:])
                 .filter { Stock.isPlainFileName($0.key) && $0.key != Stock.manifestName && $0.key != Stock.specFileName }
+            lock.lock()
             declared[index] = files
+            lock.unlock()
             return files
         }
     }
 
     /// The manifest names files beside it; a path that leaves the folder is not a stock.
-    private static func url(for file: String, in directory: URL) throws -> URL {
-        guard !file.isEmpty, file == URL(fileURLWithPath: file).lastPathComponent, file != "..", file != "." else {
+    private static func validatePlainFileName(_ file: String) throws {
+        guard !file.isEmpty, file != "..", file != "." else {
             throw StockError.badValue("\(file) is not a plain file name")
         }
-        return directory.appendingPathComponent(file)
+        for b in file.utf8 {
+            if b == 0x2F || b == 0x00 {
+                throw StockError.badValue("\(file) is not a plain file name")
+            }
+        }
     }
 
     fileprivate struct Manifest: Codable {
@@ -1239,32 +1423,22 @@ extension Stock {
             exposureTransform = nil
         }
 
-        var negativeCache: [String: LUT3D] = [:]
-        var printCache: [String: LUT3D] = [:]
-        func negativeLUT(_ file: String, _ binary: String?, size: Int) throws -> LUT3D {
-            let key = "\(file)\0\(binary ?? "")\0\(size)"
-            if let cached = negativeCache[key] { return cached }
-            let lut = try loadLUT(cube: file, binary: binary, size: size, encoding: encoding, in: directory, assets: assets,
-                                  shared: shared)
-            if space == .layerLog {
-                // Addressed once through the v2 trailer, in raw stops: the trailer must hold the declared domain.
-                let low = SIMD3<Float>(repeating: -encoding.stopsBelowMidGray)
-                let high = SIMD3<Float>(repeating: encoding.stopsAboveMidGray)
-                guard simd_reduce_max(simd_abs(lut.domainMin - low)) <= 1e-4,
-                      simd_reduce_max(simd_abs(lut.domainMax - high)) <= 1e-4 else {
-                    throw StockError.badValue("\(binary ?? file) needs an ARGLUT3D v2 domain of [-\(encoding.stopsBelowMidGray), +\(encoding.stopsAboveMidGray)] stops")
-                }
-            }
-            negativeCache[key] = lut
-            return lut
+        struct LUTRequest: Sendable {
+            let key: String
+            let file: String
+            let binary: String?
+            let size: Int
+            let isNegative: Bool
         }
-        func printLUT(_ file: String, _ binary: String?, size: Int) throws -> LUT3D {
-            let key = "\(file)\0\(binary ?? "")\0\(size)"
-            if let cached = printCache[key] { return cached }
-            let lut = try loadLUT(cube: file, binary: binary, size: size, encoding: LogEncoding(), in: directory, assets: assets,
-                                  shared: shared)
-            printCache[key] = lut
-            return lut
+        var lutRequests: [LUTRequest] = []
+        var lutIndex: [String: Int] = [:]
+        func scheduleLUT(_ file: String, _ binary: String?, size: Int, isNegative: Bool) -> Int {
+            let key = "\(isNegative ? "N" : "P")\0\(file)\0\(binary ?? "")\0\(size)"
+            if let existing = lutIndex[key] { return existing }
+            let idx = lutRequests.count
+            lutIndex[key] = idx
+            lutRequests.append(LUTRequest(key: key, file: file, binary: binary, size: size, isNegative: isNegative))
+            return idx
         }
 
         let exposurePerUnit = try positiveTriple(manifest.print.exposurePerUnit, "print.exposurePerUnit")
@@ -1325,8 +1499,16 @@ extension Stock {
             captureResponse = nil
         }
 
+        struct ValidatedProcess {
+            let entry: ManifestV3.Process
+            let exposure: SIMD3<Float>?
+            let jacobian: simd_float3x3?
+            let grain: GrainTable?
+            let negIdx: Int
+            let printIdx: Int?
+        }
         var processIDs = Set<String>()
-        let processes = try (manifest.processVariants ?? []).map { entry -> ProcessVariant in
+        let validatedProcesses = try (manifest.processVariants ?? []).map { entry -> ValidatedProcess in
             guard isVariantID(entry.id), processIDs.insert(entry.id).inserted else {
                 throw StockError.badValue("process variant '\(entry.id)' needs a unique plain id")
             }
@@ -1341,21 +1523,24 @@ extension Stock {
             guard entry.exposureJacobian == nil || exposure != nil else {
                 throw StockError.badValue("process variant '\(entry.id)' exposureJacobian needs its exposurePerUnit")
             }
-            return ProcessVariant(
-                id: entry.id, displayName: entry.displayName, provenance: entry.provenance, densityRange: entry.densityRange,
-                negative: try negativeLUT(entry.negative.file, entry.negative.binary, size: entry.negative.size),
-                print: try entry.print.map { try printLUT($0.file, $0.binary, size: $0.size) },
-                exposurePerUnit: exposure,
-                exposureJacobian: try exposure.flatMap {
-                    try validatedJacobian(entry.exposureJacobian, exposurePerUnit: $0, densityRange: entry.densityRange,
-                                          "process \(entry.id) exposureJacobian")
-                },
-                grain: try entry.grain.map { try grainTable($0, ordered: true) },
-                negativeFile: entry.negative.file, negativeBinary: entry.negative.binary,
-                printFile: entry.print?.file, printBinary: entry.print?.binary)
+            let jac = try exposure.flatMap {
+                try validatedJacobian(entry.exposureJacobian, exposurePerUnit: $0, densityRange: entry.densityRange,
+                                      "process \(entry.id) exposureJacobian")
+            }
+            let g = try entry.grain.map { try grainTable($0, ordered: true) }
+            let negIdx = scheduleLUT(entry.negative.file, entry.negative.binary, size: entry.negative.size, isNegative: true)
+            let printIdx = entry.print.map { scheduleLUT($0.file, $0.binary, size: $0.size, isNegative: false) }
+            return ValidatedProcess(entry: entry, exposure: exposure, jacobian: jac, grain: g, negIdx: negIdx, printIdx: printIdx)
+        }
+
+        struct ValidatedPrint {
+            let entry: ManifestV3.PrintVariant
+            let exposure: SIMD3<Float>
+            let jacobian: simd_float3x3?
+            let printIdx: Int
         }
         var printIDs = Set<String>()
-        let prints = try (manifest.printVariants ?? []).map { entry -> PrintMediumVariant in
+        let validatedPrints = try (manifest.printVariants ?? []).map { entry -> ValidatedPrint in
             guard isVariantID(entry.id), printIDs.insert(entry.id).inserted else {
                 throw StockError.badValue("print variant '\(entry.id)' needs a unique plain id")
             }
@@ -1368,43 +1553,104 @@ extension Stock {
                 }
             }
             let exposure = try positiveTriple(entry.exposurePerUnit, "print variant \(entry.id) exposurePerUnit")
-            return PrintMediumVariant(
-                id: entry.id, displayName: entry.displayName, medium: entry.medium,
-                modelledPrint: entry.modelledPrint.flatMap { $0.isEmpty ? nil : $0 },
-                print: try printLUT(entry.file, entry.binary, size: entry.size),
-                exposurePerUnit: exposure,
-                exposureJacobian: try validatedJacobian(entry.exposureJacobian, exposurePerUnit: exposure,
-                                                        densityRange: manifest.densityRange,
-                                                        "print variant \(entry.id) exposureJacobian"),
-                enlargerGlare: entry.enlargerGlare, file: entry.file, binary: entry.binary)
+            let jac = try validatedJacobian(entry.exposureJacobian, exposurePerUnit: exposure,
+                                            densityRange: manifest.densityRange,
+                                            "print variant \(entry.id) exposureJacobian")
+            let printIdx = scheduleLUT(entry.file, entry.binary, size: entry.size, isNegative: false)
+            return ValidatedPrint(entry: entry, exposure: exposure, jacobian: jac, printIdx: printIdx)
         }
+
+        let baseNegIdx = scheduleLUT(manifest.negative.file, manifest.negative.binary, size: manifest.negative.size, isNegative: true)
+        let basePrintIdx = scheduleLUT(manifest.print.file, manifest.print.binary, size: manifest.print.size, isNegative: false)
 
         let characterLine = manifest.characterLine
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .flatMap { $0.isEmpty ? nil : $0 }
         try validatePresence(manifest.scenePresence, reference: manifest.scenePresenceReference)
         let modelledPrint = manifest.modelledPrint.flatMap { $0.isEmpty ? nil : $0 }
+        let canister = try manifest.canisterColor.map(canisterColor(_:))
+        let kelvin = try validatedKelvin(manifest.bake?.captureIlluminantKelvin)
 
         var declared: Set<String> = Set(assets.keys)
-        let lutFiles: [String?] = [manifest.negative.file, manifest.negative.binary, manifest.print.file, manifest.print.binary]
-            + processes.flatMap { [$0.negativeFile, $0.negativeBinary, $0.printFile, $0.printBinary] }
-            + prints.flatMap { [$0.file, $0.binary] }
+        var lutFiles: [String?] = [manifest.negative.file, manifest.negative.binary, manifest.print.file, manifest.print.binary]
+        for p in validatedProcesses {
+            lutFiles.append(p.entry.negative.file)
+            lutFiles.append(p.entry.negative.binary)
+            lutFiles.append(p.entry.print?.file)
+            lutFiles.append(p.entry.print?.binary)
+        }
+        for p in validatedPrints {
+            lutFiles.append(p.entry.file)
+            lutFiles.append(p.entry.binary)
+        }
         declared.formUnion(lutFiles.compactMap { $0 })
         for file in declared where !isPlainFileName(file) { throw StockError.badValue("\(file) is not a plain file name") }
+
+        let dirFD = open(directory.path, O_RDONLY | O_DIRECTORY)
+        defer { if dirFD >= 0 { close(dirFD) } }
+        var specStat = stat()
+        let hasSpec = dirFD >= 0 && fstatat(dirFD, specFileName, &specStat, 0) == 0
+
+        let defaultEncoding = LogEncoding()
+        var loadedLUTs = [Result<LUT3D, Error>?](repeating: nil, count: lutRequests.count)
+        let requests = lutRequests
+        loadedLUTs.withUnsafeMutableBufferPointer { buf in
+            let out = UncheckedBox(buf)
+            DispatchQueue.concurrentPerform(iterations: requests.count) { idx in
+                let req = requests[idx]
+                out.value[idx] = Result {
+                    let lut = try loadLUT(cube: req.file, binary: req.binary, size: req.size,
+                                          encoding: req.isNegative ? encoding : defaultEncoding,
+                                          in: directory, dirFD: dirFD, assets: assets, shared: shared)
+                    if req.isNegative && space == .layerLog {
+                        // Addressed once through the v2 trailer, in raw stops: the trailer must hold the declared domain.
+                        let low = SIMD3<Float>(repeating: -encoding.stopsBelowMidGray)
+                        let high = SIMD3<Float>(repeating: encoding.stopsAboveMidGray)
+                        guard simd_reduce_max(simd_abs(lut.domainMin - low)) <= 1e-4,
+                              simd_reduce_max(simd_abs(lut.domainMax - high)) <= 1e-4 else {
+                            throw StockError.badValue("\(req.binary ?? req.file) needs an ARGLUT3D v2 domain of [-\(encoding.stopsBelowMidGray), +\(encoding.stopsAboveMidGray)] stops")
+                        }
+                    }
+                    return lut
+                }
+            }
+        }
+        let resolvedLUTs = try loadedLUTs.map { try $0!.get() }
+
+        let processes = validatedProcesses.map { p in
+            ProcessVariant(
+                id: p.entry.id, displayName: p.entry.displayName, provenance: p.entry.provenance, densityRange: p.entry.densityRange,
+                negative: resolvedLUTs[p.negIdx],
+                print: p.printIdx.map { resolvedLUTs[$0] },
+                exposurePerUnit: p.exposure,
+                exposureJacobian: p.jacobian,
+                grain: p.grain,
+                negativeFile: p.entry.negative.file, negativeBinary: p.entry.negative.binary,
+                printFile: p.entry.print?.file, printBinary: p.entry.print?.binary)
+        }
+        let prints = validatedPrints.map { p in
+            PrintMediumVariant(
+                id: p.entry.id, displayName: p.entry.displayName, medium: p.entry.medium,
+                modelledPrint: p.entry.modelledPrint.flatMap { $0.isEmpty ? nil : $0 },
+                print: resolvedLUTs[p.printIdx],
+                exposurePerUnit: p.exposure,
+                exposureJacobian: p.jacobian,
+                enlargerGlare: p.entry.enlargerGlare, file: p.entry.file, binary: p.entry.binary)
+        }
 
         return Stock(
             id: manifest.id, displayName: manifest.displayName,
             modelledFilm: manifest.modelledFilm.flatMap { $0.isEmpty ? nil : $0 }, status: manifest.status,
             boxSpeed: manifest.boxSpeed, densityRange: manifest.densityRange, exposurePerUnit: exposurePerUnit,
             exposureJacobian: exposureJacobian,
-            negative: try negativeLUT(manifest.negative.file, manifest.negative.binary, size: manifest.negative.size),
-            print: try printLUT(manifest.print.file, manifest.print.binary, size: manifest.print.size),
+            negative: resolvedLUTs[baseNegIdx],
+            print: resolvedLUTs[basePrintIdx],
             grain: grain, halation: halation, modelledPrint: modelledPrint, monochrome: manifest.monochrome, origin: origin,
-            canisterColor: try manifest.canisterColor.map(canisterColor(_:)), characterLine: characterLine,
-            hasSpec: FileManager.default.fileExists(atPath: directory.appendingPathComponent(specFileName).path),
+            canisterColor: canister, characterLine: characterLine,
+            hasSpec: hasSpec,
             monochromeGrain: manifest.monochromeGrain ?? false,
             scenePresence: manifest.scenePresence, scenePresenceReference: manifest.scenePresenceReference,
-            captureIlluminantKelvin: try validatedKelvin(manifest.bake?.captureIlluminantKelvin),
+            captureIlluminantKelvin: kelvin,
             manifestSchema: 3, emulationRevision: revision, negativeCoordinateSpace: space,
             exposureTransform: exposureTransform, printMedium: manifest.print.medium,
             optics: manifest.optics, structuralGrain: manifest.structuralGrain, captureResponse: captureResponse,

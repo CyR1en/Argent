@@ -68,8 +68,8 @@ struct SceneColorFeatures: Sendable {
     /// Sequence rescue shares the feature extractor with bracket registration. At 240 px the
     /// four octave-spaced levels cover 1…4×; their budgets sum to 256 points.
     init(sequence raster: SequenceRaster) {
-        self.init(level: Level(width: raster.width, height: raster.height, light: raster.light),
-                  minimumSide: 38, limits: [128, 64, 40, 24], shrink: 0.63, gridLimit: 4, stopped: { false })
+        self.init(levels: Level(width: raster.width, height: raster.height, light: raster.light),
+                  minimumSide: 38, limits: [128, 64, 40, 24], shrink: 0.63, gridLimit: 4)
     }
 
     var descriptorBytes: Int { (oriented.capacity + upright.capacity) * MemoryLayout<Float>.stride }
@@ -77,18 +77,22 @@ struct SceneColorFeatures: Sendable {
     private init(level base: Level, minimumSide: Int, limits: [Int], shrink: Float = 0.8, gridLimit: Int = 15, stopped: () -> Bool) {
         // A progressive pyramid keeps features attached to comparable image structure at a new zoom.
         var level = base
+        var rotated = [Float](repeating: 0, count: Self.bins), fixed = rotated
         for (index, limit) in limits.enumerated() {
             if stopped() { return }
             if index > 0 { level = level.smaller(by: shrink) }
             guard min(level.width, level.height) >= minimumSide else { break }
             let pixelScale = SIMD2(Float(base.width) / Float(level.width), Float(base.height) / Float(level.height))
             let gradients = level.gradients()
-            for corner in level.corners(gradients, limit: limit, gridLimit: gridLimit) {
+            let corners = level.corners(gradients, limit: limit, gridLimit: gridLimit)
+            guard !corners.isEmpty else { continue }
+            // Every pixel's gradient direction and length, read by each corner's histograms around it.
+            let polar = Polar(gradients)
+            for corner in corners {
                 if stopped() { return }
-                guard let angle = level.orientation(corner, gradients: gradients) else { continue }
-                let rotated = level.descriptor(corner, gradients: gradients, angle: angle)
-                let fixed = level.descriptor(corner, gradients: gradients, angle: 0)
-                guard !rotated.isEmpty, !fixed.isEmpty else { continue }
+                guard let angle = level.orientation(corner, polar: polar),
+                      level.descriptor(corner, polar: polar, angle: angle, into: &rotated),
+                      level.descriptor(corner, polar: polar, angle: 0, into: &fixed) else { continue }
                 points.append(Point(position: (SIMD2(Float(corner % level.width), Float(corner / level.width))
                     + SIMD2(repeating: 0.5)) * pixelScale - SIMD2(repeating: 0.5)))
                 oriented += rotated
@@ -97,10 +101,80 @@ struct SceneColorFeatures: Sendable {
         }
     }
 
+    /// What `init(level:...)` makes, unstopped, the same points and descriptors in the same order, worked side by side:
+    /// the pyramid first, then each level's corners and gradient directions at once, then every corner's orientation
+    /// and descriptors, each corner on its own. They are appended as that loop appends them.
+    private init(levels base: Level, minimumSide: Int, limits: [Int], shrink: Float, gridLimit: Int) {
+        var built: [(level: Level, limit: Int)] = []
+        var level = base
+        for (index, limit) in limits.enumerated() {
+            if index > 0 { level = level.smaller(by: shrink) }
+            guard min(level.width, level.height) >= minimumSide else { break }
+            built.append((level, limit))
+        }
+        let levels = built
+        let gradients = levels.map { $0.level.gradients() }
+        var corners = [[Int]](repeating: [], count: levels.count)
+        var polars = [Polar?](repeating: nil, count: levels.count)
+        corners.withUnsafeMutableBufferPointer { cornersOut in
+            polars.withUnsafeMutableBufferPointer { polarsOut in
+                let cornersOut = Shared(base: cornersOut.baseAddress!), polarsOut = Shared(base: polarsOut.baseAddress!)
+                DispatchQueue.concurrentPerform(iterations: 2 * levels.count) { job in
+                    let k = job / 2
+                    if job % 2 == 0 {
+                        cornersOut.base[k] = levels[k].level.corners(gradients[k], limit: levels[k].limit, gridLimit: gridLimit)
+                    } else {
+                        polarsOut.base[k] = Polar(gradients[k])
+                    }
+                }
+            }
+        }
+        let items = corners.indices.flatMap { k in corners[k].map { (level: k, corner: $0) } }
+        let polarsBuilt = polars
+        let bins = Self.bins, chunk = 4
+        var described = [Float](repeating: 0, count: items.count * 2 * bins)
+        var kept = [Bool](repeating: false, count: items.count)
+        described.withUnsafeMutableBufferPointer { describedOut in
+            kept.withUnsafeMutableBufferPointer { keptOut in
+                let describedOut = Shared(base: describedOut.baseAddress!), keptOut = Shared(base: keptOut.baseAddress!)
+                DispatchQueue.concurrentPerform(iterations: (items.count + chunk - 1) / chunk) { c in
+                    var rotated = [Float](repeating: 0, count: bins), fixed = rotated
+                    for item in (c * chunk)..<min(items.count, (c + 1) * chunk) {
+                        let level = levels[items[item].level].level, corner = items[item].corner
+                        guard let polar = polarsBuilt[items[item].level],
+                              let angle = level.orientation(corner, polar: polar),
+                              level.descriptor(corner, polar: polar, angle: angle, into: &rotated),
+                              level.descriptor(corner, polar: polar, angle: 0, into: &fixed) else { continue }
+                        let slot = describedOut.base + item * 2 * bins
+                        rotated.withUnsafeBufferPointer { slot.update(from: $0.baseAddress!, count: bins) }
+                        fixed.withUnsafeBufferPointer { (slot + bins).update(from: $0.baseAddress!, count: bins) }
+                        keptOut.base[item] = true
+                    }
+                }
+            }
+        }
+        var rotated = [Float](repeating: 0, count: bins), fixed = rotated
+        for (item, entry) in items.enumerated() where kept[item] {
+            let level = levels[entry.level].level, corner = entry.corner
+            let pixelScale = SIMD2(Float(base.width) / Float(level.width), Float(base.height) / Float(level.height))
+            points.append(Point(position: (SIMD2(Float(corner % level.width), Float(corner / level.width))
+                + SIMD2(repeating: 0.5)) * pixelScale - SIMD2(repeating: 0.5)))
+            for b in 0..<bins {
+                rotated[b] = described[item * 2 * bins + b]
+                fixed[b] = described[item * 2 * bins + bins + b]
+            }
+            oriented += rotated
+            upright += fixed
+        }
+    }
+
+    private struct Shared<Element>: @unchecked Sendable {
+        let base: UnsafeMutablePointer<Element>
+    }
+
     func matches(_ other: Self, ratio: Float = 0.78) -> [Match] {
         guard points.count >= 2, other.points.count >= 2 else { return [] }
-        let matchesByAppearance = (mutualMatches(other, descriptors: oriented, against: other.oriented, ratio: ratio)
-            + mutualMatches(other, descriptors: upright, against: other.upright, ratio: ratio)).sorted {
+        let matchesByAppearance = mutualMatches(other, ratio: ratio).sorted {
                 $0.distance == $1.distance ? ($0.a, $0.b) < ($1.a, $1.b) : $0.distance < $1.distance
             }
         var matches: [Match] = []
@@ -114,27 +188,136 @@ struct SceneColorFeatures: Sendable {
         return matches
     }
 
-    private func mutualMatches(_ other: Self, descriptors: [Float], against targets: [Float], ratio: Float)
-        -> [(a: Int, b: Int, distance: Float)] {
-        let m = points.count, n = other.points.count, k = Self.bins
+    /// The mutual matches of the oriented descriptors, then of the upright ones. The four scans, each set's nearest
+    /// both ways, are independent, so a large enough pair runs them at once; each takes its offers in the same order
+    /// either way.
+    private func mutualMatches(_ other: Self, ratio: Float) -> [(a: Int, b: Int, distance: Float)] {
+        let m = points.count, n = other.points.count
+        let sets = [(oriented, other.oriented), (upright, other.upright)]
+        let points = points, targets = other.points
+        var nearest = [[Nearest]](repeating: [], count: 4)
+        if m * n >= 4096 {
+            nearest.withUnsafeMutableBufferPointer { nearest in
+                let output = Shared(base: nearest.baseAddress!)
+                DispatchQueue.concurrentPerform(iterations: 4) { job in
+                    output.base[job] = Self.nearest(job, sets: sets, m: m, n: n, points: points, targets: targets)
+                }
+            }
+        } else {
+            for job in 0..<4 { nearest[job] = Self.nearest(job, sets: sets, m: m, n: n, points: points, targets: targets) }
+        }
+        return (0..<2).flatMap { set in
+            let forward = nearest[2 * set], backward = nearest[2 * set + 1]
+            return forward.indices.compactMap { i -> (a: Int, b: Int, distance: Float)? in
+                let best = forward[i]
+                guard best.distinct(ratio), backward[best.index].distinct(ratio), backward[best.index].index == i else { return nil }
+                return (i, best.index, best.distance)
+            }
+        }
+    }
+
+    /// Scan `job`: the nearest targets of `sets[job / 2]`'s descriptors when `job` is even, else its targets' nearest
+    /// descriptors.
+    private static func nearest(_ job: Int, sets: [([Float], [Float])], m: Int, n: Int, points: [Point], targets: [Point])
+        -> [Nearest] {
+        let (descriptors, against) = sets[job / 2]
+        let scores = scores(descriptors, against: against, m: m, n: n)
+        return job % 2 == 0 ? forwardNearest(scores, m: m, n: n, targets: targets)
+            : backwardNearest(scores, m: m, n: n, points: points)
+    }
+
+    /// Every descriptor's score against every target, row by row.
+    private static func scores(_ descriptors: [Float], against targets: [Float], m: Int, n: Int) -> [Float] {
+        let k = Self.bins
         var scores = [Float](repeating: 0, count: m * n)
         var transposed = [Float](repeating: 0, count: n * k)
         vDSP_mtrans(targets, 1, &transposed, 1, vDSP_Length(k), vDSP_Length(n))
         vDSP_mmul(descriptors, 1, transposed, 1, &scores, 1, vDSP_Length(m), vDSP_Length(n), vDSP_Length(k))
-        var forward = [Nearest](repeating: Nearest(), count: m)
+        return scores
+    }
+
+    /// The distance of a score, `max(0, 1 - score)`, eight at a time: `max(0, raw)` is `raw >= 0 ? raw : 0`.
+    @inline(__always)
+    private static func distances(_ scores: UnsafePointer<Float>) -> SIMD8<Float> {
+        let raw = 1 - UnsafeRawPointer(scores).loadUnaligned(as: SIMD8<Float>.self)
+        return SIMD8<Float>.zero.replacing(with: raw, where: raw .>= 0)
+    }
+
+    /// The lanes of `mask` as the bits of an integer, the first lane lowest.
+    @inline(__always)
+    private static func bits(_ mask: SIMDMask<SIMD8<Int32>>) -> Int32 {
+        SIMD8<Int32>.zero.replacing(with: SIMD8<Int32>(1, 2, 4, 8, 16, 32, 64, 128), where: mask).wrappedSum()
+    }
+
+    // Each `Nearest` takes its offers in the order of the scan, and one at or past its `second` changes nothing, so
+    // eight distances are compared with the seconds first and only those that can count are offered, in order. A
+    // second only falls, so a distance at or past it when its eight are compared never counts later.
+
+    /// Each descriptor's nearest targets, offered along its row.
+    private static func forwardNearest(_ scores: [Float], m: Int, n: Int, targets: [Point]) -> [Nearest] {
+        [Nearest](unsafeUninitializedCapacity: m) { forward, initialized in
+            scores.withUnsafeBufferPointer { scores in
+                targets.withUnsafeBufferPointer { targets in
+                    for i in 0..<m {
+                        var nearest = Nearest()
+                        let row = scores.baseAddress! + i * n
+                        var j = 0
+                        while j + 8 <= n {
+                            let distance = distances(row + j)
+                            var ahead = bits(distance .< nearest.second)
+                            while ahead != 0 {
+                                let lane = Int(ahead.trailingZeroBitCount)
+                                ahead &= ahead &- 1
+                                nearest.offer(j + lane, distance[lane], points: targets)
+                            }
+                            j += 8
+                        }
+                        while j < n {
+                            nearest.offer(j, max(0, 1 - row[j]), points: targets)
+                            j += 1
+                        }
+                        (forward.baseAddress! + i).initialize(to: nearest)
+                    }
+                }
+            }
+            initialized = m
+        }
+    }
+
+    /// Each target's nearest descriptors, offered down its column, the rows taken in order.
+    private static func backwardNearest(_ scores: [Float], m: Int, n: Int, points: [Point]) -> [Nearest] {
         var backward = [Nearest](repeating: Nearest(), count: n)
-        for i in 0..<m {
-            for j in 0..<n {
-                let distance = max(0, 1 - scores[i * n + j])
-                forward[i].offer(j, distance, points: other.points)
-                backward[j].offer(i, distance, points: points)
+        var seconds = [Float](repeating: .infinity, count: n)
+        scores.withUnsafeBufferPointer { scores in
+            points.withUnsafeBufferPointer { points in
+                backward.withUnsafeMutableBufferPointer { backward in
+                    seconds.withUnsafeMutableBufferPointer { seconds in
+                        let seconds = seconds.baseAddress!
+                        for i in 0..<m {
+                            let row = scores.baseAddress! + i * n
+                            var j = 0
+                            while j + 8 <= n {
+                                let distance = distances(row + j)
+                                var behind = bits(distance .< UnsafeRawPointer(seconds + j).loadUnaligned(as: SIMD8<Float>.self))
+                                while behind != 0 {
+                                    let lane = Int(behind.trailingZeroBitCount)
+                                    behind &= behind &- 1
+                                    backward[j + lane].offer(i, distance[lane], points: points)
+                                    seconds[j + lane] = backward[j + lane].second
+                                }
+                                j += 8
+                            }
+                            while j < n {
+                                backward[j].offer(i, max(0, 1 - row[j]), points: points)
+                                seconds[j] = backward[j].second
+                                j += 1
+                            }
+                        }
+                    }
+                }
             }
         }
-        return forward.indices.compactMap { i in
-            let best = forward[i]
-            guard best.distinct(ratio), backward[best.index].distinct(ratio), backward[best.index].index == i else { return nil }
-            return (i, best.index, best.distance)
-        }
+        return backward
     }
 
     private struct Nearest {
@@ -144,7 +327,10 @@ struct SceneColorFeatures: Sendable {
 
         func distinct(_ ratio: Float) -> Bool { distance < ratio * ratio * second && second < .infinity }
 
-        mutating func offer(_ next: Int, _ value: Float, points: [Point]) {
+        /// A value at or past `second` changes neither, as `distance` never passes `second`.
+        @inline(__always)
+        mutating func offer(_ next: Int, _ value: Float, points: UnsafeBufferPointer<Point>) {
+            guard value < second else { return }
             // Other scales of the same physical corner are not independent alternatives.
             let separate = simd_distance_squared(points[index].position, points[next].position) > 25
             if value < distance {
@@ -154,6 +340,59 @@ struct SceneColorFeatures: Sendable {
             } else if separate, value < second {
                 second = value
             }
+        }
+    }
+
+    /// Each pixel's gradient direction, `atan2(g.y, g.x)`, and length.
+    private struct Polar {
+        let angle: [Float]
+        let length: [Float]
+
+        init(_ gradients: [SIMD2<Float>]) {
+            angle = gradients.map { atan2($0.y, $0.x) }
+            length = gradients.map { simd_length($0) }
+        }
+    }
+
+    /// The orientation histogram's weight of each tap, rows from -8 to 8 and in each the columns.
+    private static let orientationWeights: [Float] = (-8...8).flatMap { y in (-8...8).map { x in exp(-Float(x * x + y * y) / 32) } }
+
+    /// A descriptor tap, rows from -10 to 10 and in each the columns: its offset, its weight, and the cells it votes
+    /// in with each one's two shares, in the order the histogram adds them.
+    private struct DescriptorTap {
+        struct Cell { var base: Int; var x: Float; var y: Float }
+        let x: Int, y: Int
+        let u: Float, v: Float
+        let gauss: Float
+        let count: Int
+        let cells: (Cell, Cell, Cell, Cell)
+
+        @inline(__always)
+        func cell(_ c: Int) -> Cell {
+            switch c {
+            case 0: cells.0
+            case 1: cells.1
+            case 2: cells.2
+            default: cells.3
+            }
+        }
+    }
+
+    private static let descriptorTaps: [DescriptorTap] = (-10...10).flatMap { y in
+        (-10...10).map { x in
+            let u = Float(x), v = Float(y)
+            let cellX = u / 4.5 + 1.5, cellY = v / 4.5 + 1.5
+            let x0 = Int(floor(cellX)), y0 = Int(floor(cellY))
+            var cells: [DescriptorTap.Cell] = []
+            for cy in y0...(y0 + 1) where (0..<4).contains(cy) {
+                for cx in x0...(x0 + 1) where (0..<4).contains(cx) {
+                    cells.append(.init(base: (cy * 4 + cx) * 8, x: 1 - abs(Float(cx) - cellX), y: 1 - abs(Float(cy) - cellY)))
+                }
+            }
+            let count = cells.count
+            while cells.count < 4 { cells.append(.init(base: 0, x: 0, y: 0)) }
+            return DescriptorTap(x: x, y: y, u: u, v: v, gauss: exp(-Float(x * x + y * y) / 128), count: count,
+                                 cells: (cells[0], cells[1], cells[2], cells[3]))
         }
     }
 
@@ -248,14 +487,22 @@ struct SceneColorFeatures: Sendable {
 
         private func tensor(_ g: SIMD2<Float>) -> SIMD3<Float> { SIMD3(g.x * g.x, g.y * g.y, g.x * g.y) }
 
-        func orientation(_ index: Int, gradients: [SIMD2<Float>]) -> Float? {
+        func orientation(_ index: Int, polar: Polar) -> Float? {
             let binSize = 2 * Float.pi / 36
             var directions = [Float](repeating: 0, count: 36)
-            for y in -8...8 {
-                for x in -8...8 {
-                    let g = gradients[index + y * width + x]
-                    let bin = Int((atan2(g.y, g.x) + 2 * Float.pi) / binSize) % 36
-                    directions[bin] += simd_length(g) * exp(-Float(x * x + y * y) / 32)
+            polar.angle.withUnsafeBufferPointer { angle in
+                polar.length.withUnsafeBufferPointer { length in
+                    SceneColorFeatures.orientationWeights.withUnsafeBufferPointer { weights in
+                        var k = 0
+                        for y in -8...8 {
+                            for x in -8...8 {
+                                let p = index + y * width + x
+                                let bin = Int((angle[p] + 2 * Float.pi) / binSize) % 36
+                                directions[bin] += length[p] * weights[k]
+                                k += 1
+                            }
+                        }
+                    }
                 }
             }
             let smooth = directions.indices.map { i in
@@ -268,36 +515,48 @@ struct SceneColorFeatures: Sendable {
             return (Float(peak) + 0.5 + fraction) * binSize
         }
 
-        func descriptor(_ index: Int, gradients: [SIMD2<Float>], angle: Float) -> [Float] {
+        /// The corner's histogram turned by `angle` into `result`, `false` where it is empty. Upright, each tap reads
+        /// the pixel it lies on, as turning by 0 lands it there.
+        func descriptor(_ index: Int, polar: Polar, angle: Float, into result: inout [Float]) -> Bool {
             let centerX = index % width, centerY = index / width
             let a = cos(angle), b = sin(angle)
-            var result = [Float](repeating: 0, count: SceneColorFeatures.bins)
-            for y in -10...10 {
-                for x in -10...10 {
-                    let u = Float(x), v = Float(y)
-                    let rx = Float(centerX) + a * u - b * v, ry = Float(centerY) + b * u + a * v
-                    let xx = Int(rx.rounded()), yy = Int(ry.rounded())
-                    let g = gradients[yy * width + xx]
-                    var orientation = (atan2(g.y, g.x) - angle) * (4 / Float.pi)
-                    orientation.formTruncatingRemainder(dividingBy: 8)
-                    if orientation < 0 { orientation += 8 }
-                    let orientationBin = Int(orientation) % 8
-                    let t = orientation - floor(orientation)
-                    let weight = simd_length(g) * exp(-Float(x * x + y * y) / 128)
-                    let cellX = u / 4.5 + 1.5, cellY = v / 4.5 + 1.5
-                    let x0 = Int(floor(cellX)), y0 = Int(floor(cellY))
-                    for cy in y0...(y0 + 1) where (0..<4).contains(cy) {
-                        for cx in x0...(x0 + 1) where (0..<4).contains(cx) {
-                            let base = (cy * 4 + cx) * 8
-                            let vote = weight * (1 - abs(Float(cx) - cellX)) * (1 - abs(Float(cy) - cellY))
-                            result[base + orientationBin] += vote * (1 - t)
-                            result[base + (orientationBin + 1) % 8] += vote * t
+            let upright = angle == 0
+            return polar.angle.withUnsafeBufferPointer { gradientAngle in
+                polar.length.withUnsafeBufferPointer { length in
+                    SceneColorFeatures.descriptorTaps.withUnsafeBufferPointer { taps in
+                        result.withUnsafeMutableBufferPointer { result in
+                            result.update(repeating: 0)
+                            for tap in taps {
+                                let p: Int
+                                if upright {
+                                    p = (centerY + tap.y) * width + centerX + tap.x
+                                } else {
+                                    let u = tap.u, v = tap.v
+                                    let rx = Float(centerX) + a * u - b * v, ry = Float(centerY) + b * u + a * v
+                                    p = Int(ry.rounded()) * width + Int(rx.rounded())
+                                }
+                                var orientation = (gradientAngle[p] - angle) * (4 / Float.pi)
+                                orientation.formTruncatingRemainder(dividingBy: 8)
+                                if orientation < 0 { orientation += 8 }
+                                let orientationBin = Int(orientation) % 8, nextBin = (orientationBin + 1) % 8
+                                let t = orientation - floor(orientation)
+                                let weight = length[p] * tap.gauss
+                                for c in 0..<tap.count {
+                                    let cell = tap.cell(c)
+                                    let vote = weight * cell.x * cell.y
+                                    result[cell.base + orientationBin] += vote * (1 - t)
+                                    result[cell.base + nextBin] += vote * t
+                                }
+                            }
+                            var total: Float = 0
+                            for value in result { total += value }
+                            guard total > 0 else { return false }
+                            for i in result.indices { result[i] = sqrt(result[i] / total) }
+                            return true
                         }
                     }
                 }
             }
-            let total = result.reduce(0, +)
-            return total > 0 ? result.map { sqrt($0 / total) } : []
         }
     }
 }
@@ -309,9 +568,17 @@ struct SequenceRaster {
     let light: [Float]
     var size: SIMD2<Double> { SIMD2(Double(width), Double(height)) }
 
+    private static let grayLogLUT: [Float] = (0...255).map { log2(max(Float($0) / 255, 1.0 / 255)) }
+
     init?(width: Int, height: Int, light: [Float]) {
         guard min(width, height) >= 38, max(width, height) <= 240,
               light.count == width * height, light.allSatisfy(\.isFinite) else { return nil }
+        self.width = width
+        self.height = height
+        self.light = light
+    }
+
+    private init(validatedWidth width: Int, height: Int, light: [Float]) {
         self.width = width
         self.height = height
         self.light = light
@@ -322,7 +589,8 @@ struct SequenceRaster {
               let image = try? EmbeddedJPEG.image(at: range, in: frame.baseURL, maxPixelSize: 240, orientation: frame.info.orientation)
         else { return nil }
         let w = image.width, h = image.height
-        var gray = [UInt8](repeating: 0, count: w * h)
+        guard min(w, h) >= 38, max(w, h) <= 240 else { return nil }
+        var gray = [UInt8](unsafeUninitializedCapacity: w * h) { _, initCount in initCount = w * h }
         let drawn = gray.withUnsafeMutableBytes { bytes -> Bool in
             guard let context = CGContext(data: bytes.baseAddress, width: w, height: h, bitsPerComponent: 8,
                                           bytesPerRow: w, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0) else { return false }
@@ -331,25 +599,53 @@ struct SequenceRaster {
         }
         guard drawn else { return nil }
         // Quartz bitmap rows start at the visual top; RAW descriptor rows start at the bottom.
-        let lut = (0...255).map { log2(max(Float($0) / 255, 1.0 / 255)) }
-        return Self(width: w, height: h, light: (0..<h).reversed().flatMap { y in gray[(y*w)..<((y+1)*w)].map { lut[Int($0)] } })
+        let light = [Float](unsafeUninitializedCapacity: w * h) { dst, initCount in
+            gray.withUnsafeBufferPointer { gBuf in
+                Self.grayLogLUT.withUnsafeBufferPointer { lutBuf in
+                    let gPtr = gBuf.baseAddress!, lut = lutBuf.baseAddress!, out = dst.baseAddress!
+                    for dstY in 0..<h {
+                        let srcRow = (h &- 1 &- dstY) &* w
+                        let dstRow = dstY &* w
+                        for x in 0..<w {
+                            out[dstRow &+ x] = lut[Int(gPtr[srcRow &+ x])]
+                        }
+                    }
+                }
+            }
+            initCount = w * h
+        }
+        return Self(validatedWidth: w, height: h, light: light)
     }
 
     /// Sample the wide view at the tighter one's angular scale before extracting
     /// descriptors. Pixel centers are integral in both feature and registration coordinates.
     func projected(width w: Int, height h: Int, map: (SIMD2<Double>) -> SIMD2<Double>) -> Self? {
-        var values = [Float](repeating: 0, count: w * h)
-        for y in 0..<h {
-            for x in 0..<w {
-                let p = map(SIMD2(Double(x), Double(y)))
-                guard p.x.isFinite, p.y.isFinite else { return nil }
-                let px = min(max(p.x, 0), Double(width - 1)), py = min(max(p.y, 0), Double(height - 1))
-                let i = min(Int(px), width - 2), j = min(Int(py), height - 2)
-                let u = Float(px - Double(i)), v = Float(py - Double(j)), k = j * width + i
-                values[y * w + x] = (1-u)*(1-v)*light[k] + u*(1-v)*light[k+1]
-                    + (1-u)*v*light[k+width] + u*v*light[k+width+1]
+        guard min(w, h) >= 38, max(w, h) <= 240 else { return nil }
+        let maxX = Double(width - 1), maxY = Double(height - 1)
+        let maxI = width - 2, maxJ = height - 2
+        let srcW = width
+        var valid = true
+        let values = [Float](unsafeUninitializedCapacity: w * h) { outBuf, initCount in
+            light.withUnsafeBufferPointer { lBuf in
+                let src = lBuf.baseAddress!, dst = outBuf.baseAddress!
+                outer: for y in 0..<h {
+                    let row = y &* w
+                    let dy = Double(y)
+                    for x in 0..<w {
+                        let p = map(SIMD2(Double(x), dy))
+                        guard p.x.isFinite, p.y.isFinite else { valid = false; break outer }
+                        let px = min(max(p.x, 0), maxX), py = min(max(p.y, 0), maxY)
+                        let i = min(Int(px), maxI), j = min(Int(py), maxJ)
+                        let u = Float(px - Double(i)), v = Float(py - Double(j)), k = j &* srcW &+ i
+                        let oneU = 1 - u, oneV = 1 - v
+                        dst[row &+ x] = oneU * oneV * src[k] + u * oneV * src[k &+ 1]
+                            + oneU * v * src[k &+ srcW] + u * v * src[k &+ srcW &+ 1]
+                    }
+                }
             }
+            initCount = valid ? w * h : 0
         }
-        return Self(width: w, height: h, light: values)
+        guard valid else { return nil }
+        return Self(validatedWidth: w, height: h, light: values)
     }
 }
