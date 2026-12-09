@@ -235,8 +235,10 @@ private struct RollLookRequest {
         try validateFilmLook(for: target)
     }
 
-    /// The controls the call leaves the roll with, its look rendering on `stock` (`nil` when the roll's stock is missing).
-    private func controls(applyingTo current: RollControls, on stock: Stock?) -> RollControls {
+    /// The controls the call leaves the roll with. A capture light is kept by the id the call names, the stock's native
+    /// light too: the roll's light is every frame's, and each frame renders it through its own stock
+    /// (`RollControls.filmLook(for:)`), where the native light renders as none.
+    private func controls(applyingTo current: RollControls) -> RollControls {
         var updated = current
         if let rating { updated.ratedAt = rating }
         if let balance { updated.labBalance = balance }
@@ -245,13 +247,7 @@ private struct RollLookRequest {
         if let process { updated.processID = process }
         if let printMedium { updated.printMediumID = printMedium }
         if let format { updated.filmFormat = format }
-        if let captureIlluminant {
-            // A native light that renders as no light is kept as none, as the picker keeps it (`Stock.captureIlluminant`).
-            updated.captureIlluminantID = captureIlluminant.flatMap { id in
-                guard let stock else { return id }
-                return stock.captureIlluminant(id)
-            }
-        }
+        if let captureIlluminant { updated.captureIlluminantID = captureIlluminant }
         if let optics { updated.spatialOptics = optics }
         return updated
     }
@@ -261,13 +257,7 @@ private struct RollLookRequest {
                actionName: String, record: (AgentUndoHistory.LookCapture) -> Void) throws -> RollLookResult {
         guard transaction.idleUndoManager != nil else { throw AgentCode.appBusy }
         let model = transaction.context.model
-        let lookStock: Stock?
-        if let stock {
-            lookStock = model.installedStocks.first { $0.id == stock.id }
-        } else {
-            lookStock = model.missingRollStockID == nil ? model.currentStock : nil
-        }
-        let planned = controls(applyingTo: current.controls, on: lookStock)
+        let planned = controls(applyingTo: current.controls)
         try checkStockChange(in: transaction.context, controls: planned)
         func setLook() throws -> RollLookResult {
             do {

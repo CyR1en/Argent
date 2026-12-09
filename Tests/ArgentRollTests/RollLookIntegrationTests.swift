@@ -82,8 +82,10 @@ import Testing
         var controls = Self.filmLook
         controls.ratedAt = .oneStopOver
         #expect(controls.filmLook(for: stock) == controls)
+        #expect(controls.offeredFilmLook(for: stock) == controls)
         let dropped = controls.filmLook(for: legacy)
         #expect(dropped == RollControls(ratedAt: .oneStopOver))
+        #expect(controls.offeredFilmLook(for: legacy) == dropped)
         var unknown = controls
         unknown.processID = "push9"
         unknown.printMediumID = "glossy"
@@ -91,6 +93,7 @@ import Testing
         let kept = unknown.filmLook(for: stock)
         #expect(kept.processID == nil && kept.printMediumID == nil && kept.captureIlluminantID == nil)
         #expect(kept.filmFormat == .mm120 && kept.spatialOptics && kept.ratedAt == .oneStopOver)
+        #expect(unknown.offeredFilmLook(for: stock) == kept)
     }
 
     @Test func aFrameFollowsTheRollsFilmLook() throws {

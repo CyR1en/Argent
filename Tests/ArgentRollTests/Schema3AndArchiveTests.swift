@@ -423,8 +423,9 @@ extension Schema3AndArchiveTests {
         }
 
         /// Where the native light's entry is the native transform, as every stock baked since 2026-12-08 has, choosing it
-        /// is choosing no light: the look keeps `nil`, and the digest and settings are the stock's own. Where the entry is a
-        /// fit of its own, as in the fixture and the archived 2026-12-06-schema3 stocks, the choice stays as it was.
+        /// is choosing no light: a frame's look resolves it to `nil`, and the digest and settings are the stock's own. The
+        /// roll keeps it by id (`offeredFilmLook`), since a frame on another stock may render it. Where the entry is a fit of
+        /// its own, as in the fixture and the archived 2026-12-06-schema3 stocks, the choice stays as it was.
         @Test func theNativeLightIsNoLightWhereItsEntryIsTheNativeTransform() throws {
             let root = try scratch("native-light")
             defer { try? FileManager.default.removeItem(at: root) }
@@ -439,6 +440,7 @@ extension Schema3AndArchiveTests {
             #expect(current.captureIlluminant("D55") == nil && current.captureIlluminant("tungsten-3200") == "tungsten-3200")
             #expect(try current.resolvedLookDigest(captureIlluminantID: "D55") == current.digest)
             #expect(choice.filmLook(for: current).captureIlluminantID == nil)
+            #expect(choice.offeredFilmLook(for: current) == choice)
             let settings = choice.settings(for: current)
             #expect(settings.captureIlluminantID == nil && settings == RollControls().settings(for: current))
             #expect(try current.lookDigest(for: settings) == current.digest)

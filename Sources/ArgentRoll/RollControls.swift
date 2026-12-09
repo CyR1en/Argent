@@ -402,16 +402,27 @@ extension RollControls {
 
     /// The controls with each film look choice `stock` does not offer put back to the stock's own: an unknown process,
     /// print medium or capture light to `nil`, a film format it does not scale to 35 mm, and optics off where it has none.
-    /// The native capture light goes to `nil` too where choosing it renders as choosing none (`Stock.captureIlluminant`).
     /// Every other control is kept, so switching stock keeps the roll's Rated at and Lab balance and drops only what the
-    /// new stock cannot render.
-    public func filmLook(for stock: Stock) -> RollControls {
+    /// new stock cannot render. A capture light the stock offers is kept by id, its native light too: the roll's light is
+    /// every frame's, and a frame on a stock of its own renders it through that stock (`filmLook(for:)`). This is what a
+    /// roll keeps when its stock changes.
+    public func offeredFilmLook(for stock: Stock) -> RollControls {
         var look = self
         if let id = processID, stock.processVariant(id) == nil { look.processID = nil }
         if let id = printMediumID, stock.printVariant(id) == nil { look.printMediumID = nil }
-        look.captureIlluminantID = stock.captureIlluminant(captureIlluminantID)
+        if let id = captureIlluminantID, stock.captureResponse?.illuminants[id] == nil { look.captureIlluminantID = nil }
         if !Self.filmFormats(for: stock).contains(filmFormat) { look.filmFormat = .mm35 }
         if spatialOptics, !Self.offersOptics(stock) { look.spatialOptics = false }
+        return look
+    }
+
+    /// The film look a frame renders through `stock`: the choices it offers (`offeredFilmLook(for:)`), with its native
+    /// capture light as `nil` where choosing it renders as choosing none (`Stock.captureIlluminant`), so that light
+    /// renders, digests and is recorded in the render exactly as none. It resolves the roll's choices against the stock
+    /// that renders the frame and is never saved as the roll's: a frame on another stock may need the light by id.
+    public func filmLook(for stock: Stock) -> RollControls {
+        var look = offeredFilmLook(for: stock)
+        look.captureIlluminantID = stock.captureIlluminant(captureIlluminantID)
         return look
     }
 
