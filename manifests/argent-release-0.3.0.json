@@ -1,0 +1,15 @@
+{
+  "build_number": "5752",
+  "channel": "stable",
+  "commit": "623b777",
+  "ed_signature": "JGimof7OWz3wWaB9GBJmobQ8cyoFtA+w4cOaREwj2ZKcBZgUmcZLNsEDLimrZE0DuqUMm4vObE63DfehZdkZCw==",
+  "kind": "release",
+  "length": 180435767,
+  "min_system_version": "27.0",
+  "pub_date": "Wed, 09 Dec 2026 04:00:06 +0000",
+  "release_notes_url": "https://github.com/CyR1en/Argent/releases/tag/v0.3.0",
+  "short_version": "0.3.0",
+  "title": "Argent 0.3.0",
+  "url": "https://github.com/CyR1en/Argent/releases/download/v0.3.0/Argent-0.3.0.dmg",
+  "version": "0.3.0"
+}
