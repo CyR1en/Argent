@@ -226,7 +226,10 @@ public final class RollDeveloper: @unchecked Sendable {
         patches = PatchStore.Cache(PatchStore(library: library))
         lensStage = try LensStage(gpu: gpu, patches: patches)
         geometryStage = try GeometryStage(gpu: gpu)
-        self.stocks = Dictionary(stocks.map { ($0.id, ($0, $0.digest)) }, uniquingKeysWith: { first, _ in first })
+        // Each stock's tables hashed at once, on this thread and others, rather than one stock after another.
+        let digests = Slots<String>(Array(repeating: "", count: stocks.count))
+        DispatchQueue.concurrentPerform(iterations: stocks.count) { digests.set($0, stocks[$0].digest) }
+        self.stocks = Dictionary(zip(stocks, digests.all).map { ($0.0.id, ($0.0, $0.1)) }, uniquingKeysWith: { first, _ in first })
         // Without one given, the archive beside the bundled stocks' own folder.
         self.archive = archive ?? StockArchive.inferred(from: stocks)
         laneQueue.maxConcurrentOperationCount = lanes
@@ -271,9 +274,13 @@ public final class RollDeveloper: @unchecked Sendable {
 
     /// The film passes for `stock` resolved by `settings` (its process and print medium), made on first use and kept by
     /// `(id, resolved digest, render graph)` up to `maxCachedRenderers`.
-    func renderer(for stock: Stock, settings: DevelopSettings) throws -> FilmRenderer {
+    /// `knownDigest` is `stock`'s own digest where the caller has it (a develop has the recipe's, which found the stock), so a frame
+    /// on the stock as it is installed does not hash its tables again.
+    func renderer(for stock: Stock, settings: DevelopSettings, knownDigest: String? = nil) throws -> FilmRenderer {
         let resolved = try stock.resolved(processID: settings.processID, printMediumID: settings.printMediumID)
-        let key = RendererKey(stockID: stock.id, resolvedDigest: resolved.digest, renderGraphVersion: RenderGraph.version)
+        let choosesVariant = settings.processID != nil || settings.printMediumID != nil
+        let resolvedDigest = choosesVariant ? resolved.digest : knownDigest ?? resolved.digest
+        let key = RendererKey(stockID: stock.id, resolvedDigest: resolvedDigest, renderGraphVersion: RenderGraph.version)
         return try renderersLock.withLock {
             if let made = renderers[key] {
                 if let index = rendererOrder.firstIndex(of: key) {
@@ -772,7 +779,7 @@ public final class RollDeveloper: @unchecked Sendable {
         }
         let renderer: FilmRenderer
         do {
-            renderer = try self.renderer(for: stock, settings: recipe.render.settings)
+            renderer = try self.renderer(for: stock, settings: recipe.render.settings, knownDigest: stockDigest)
         } catch {
             finish(.failed("\(job.frame.name): \(error)"))
             return

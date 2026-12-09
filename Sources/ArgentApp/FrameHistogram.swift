@@ -61,18 +61,43 @@ struct FrameHistogram: Sendable, Equatable {
         let count = pixels.count / 4
         guard count > 0 else { return nil }
         let limits = (0..<3).allSatisfy { limits.white[$0] > limits.black[$0] } ? limits : .display
-        var counts = [[Float]](repeating: .init(repeating: 0, count: binCount), count: 4)
-        var black = 0, white = 0
-        for i in stride(from: 0, to: count * 4, by: 4) {
-            let r = pixels[i], g = pixels[i + 1], b = pixels[i + 2]
-            counts[0][bin(r)] += 1
-            counts[1][bin(g)] += 1
-            counts[2][bin(b)] += 1
-            counts[3][bin(luma(r, g, b))] += 1
-            if r <= limits.black.x || g <= limits.black.y || b <= limits.black.z { black += 1 }
-            if r >= limits.white.x || g >= limits.white.y || b >= limits.white.z { white += 1 }
+        let black = SIMD3<Int>(truncatingIfNeeded: limits.black), white = SIMD3<Int>(truncatingIfNeeded: limits.white)
+        // Whole counts of each code, red, green, blue then luminance, 256 each, a table to each part of the picture, counted
+        // at once and summed into bins after; `lumaTerms` give `luma`'s sums. Whole counts add up the same in any order.
+        let parts = count >= 1 << 14 ? 4 : 1
+        var codes = [UInt32](repeating: 0, count: parts * 1024)
+        var clipped = [Int](repeating: 0, count: parts * 2)
+        codes.withUnsafeMutableBufferPointer { codes in
+            clipped.withUnsafeMutableBufferPointer { clipped in
+                pixels.withUnsafeBufferPointer { pixels in
+                    lumaTerms.withUnsafeBufferPointer { terms in
+                        let tables = Tables(pixels: pixels.baseAddress!, terms: terms.baseAddress!, codes: codes.baseAddress!,
+                                            clipped: clipped.baseAddress!)
+                        DispatchQueue.concurrentPerform(iterations: parts) { part in
+                            let pixels = tables.pixels, terms = tables.terms, codes = tables.codes + part * 1024
+                            var blacks = 0, whites = 0
+                            for i in stride(from: count * part / parts * 4, to: count * (part + 1) / parts * 4, by: 4) {
+                                let r = Int(pixels[i]), g = Int(pixels[i + 1]), b = Int(pixels[i + 2])
+                                let sum: Float = terms[r] + terms[256 + g] + terms[512 + b]
+                                codes[r] &+= 1
+                                codes[256 + g] &+= 1
+                                codes[512 + b] &+= 1
+                                codes[768 + min(255, Int(sum + 0.5))] &+= 1
+                                if r <= black.x || g <= black.y || b <= black.z { blacks += 1 }
+                                if r >= white.x || g >= white.y || b >= white.z { whites += 1 }
+                            }
+                            tables.clipped[2 * part] = blacks
+                            tables.clipped[2 * part + 1] = whites
+                        }
+                    }
+                }
+            }
         }
-        let smoothed = counts.map(smooth)
+        var counts = [UInt32](repeating: 0, count: binCount * 4)
+        for (index, n) in codes.enumerated() { counts[index % 1024 / 256 * binCount + bin(UInt8(index % 256))] &+= n }
+        let blacks = stride(from: 0, to: clipped.count, by: 2).reduce(0) { $0 + clipped[$1] }
+        let whites = stride(from: 1, to: clipped.count, by: 2).reduce(0) { $0 + clipped[$1] }
+        let smoothed = (0..<4).map { smooth(counts[$0 * binCount..<($0 + 1) * binCount]) }
         // One scale for the three, from the tallest bin between the print's ends and clear of their
         // spikes' reach, so a crushed black or a paper white does not flatten everything else; the
         // spike is cut at the top instead. A picture all at its ends scales by its spike. Luminance
@@ -83,7 +108,15 @@ struct FrameHistogram: Sendable, Equatable {
         let scale = interior > 0 ? interior : max(1, channels.flatMap { $0 }.max() ?? 1)
         let heights = smoothed.map { channel in channel.map { min(1, $0 / scale) } }
         return Self(red: heights[0], green: heights[1], blue: heights[2], luma: heights[3],
-                    shadowsClipped: Double(black) / Double(count), highlightsClipped: Double(white) / Double(count))
+                    shadowsClipped: Double(blacks) / Double(count), highlightsClipped: Double(whites) / Double(count))
+    }
+
+    /// What each part of `measure(rgbx:)` reads and writes, its own table and its own pair of clipped counts.
+    private struct Tables: @unchecked Sendable {
+        let pixels: UnsafePointer<UInt8>
+        let terms: UnsafePointer<Float>
+        let codes: UnsafeMutablePointer<UInt32>
+        let clipped: UnsafeMutablePointer<Int>
     }
 
     /// The bin of an 8-bit code: two codes to a bin.
@@ -94,14 +127,19 @@ struct FrameHistogram: Sendable, Equatable {
         UInt8(min(255, (0.2126 * Float(r) + 0.7152 * Float(g) + 0.0722 * Float(b)).rounded()))
     }
 
+    /// `luma`'s three products for every code, red's, green's then blue's: their sum, plus a half and truncated, is `luma`'s
+    /// code for every one of the 16.7 million pixels (checked whole, 2026-12-09), without its three multiplies and its rounding.
+    private static let lumaTerms: [Float] = (0..<256).map { 0.2126 * Float($0) } + (0..<256).map { 0.7152 * Float($0) }
+        + (0..<256).map { 0.0722 * Float($0) }
+
     /// A five-bin binomial average, so a downscaled picture's comb of empty bins and its noise read as
-    /// the shape they are, not as a row of spikes.
-    private static func smooth(_ bins: [Float]) -> [Float] {
-        let weights: [Float] = [1, 4, 6, 4, 1]
+    /// the shape they are, not as a row of spikes. Whole counts below 2^24 sum exactly in `Float`, in any order.
+    private static func smooth(_ bins: ArraySlice<UInt32>) -> [Float] {
+        // A closure, not `Float.init`: that would name `Float(bitPattern:)`, the one overload that takes a `UInt32` as it is.
+        let bins = bins.map { Float($0) }
+        let last = bins.count - 1
         return bins.indices.map { i in
-            weights.indices.reduce(Float(0)) { sum, k in
-                sum + weights[k] * bins[min(bins.count - 1, max(0, i + k - 2))]
-            } / 16
+            (bins[max(0, i - 2)] + 4 * bins[max(0, i - 1)] + 6 * bins[i] + 4 * bins[min(last, i + 1)] + bins[min(last, i + 2)]) / 16
         }
     }
 
