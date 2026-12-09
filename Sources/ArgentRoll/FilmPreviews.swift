@@ -4,6 +4,7 @@ import CoreImage
 import CryptoKit
 import Foundation
 import Metal
+import os
 import QuartzCore
 import simd
 
@@ -47,6 +48,7 @@ import simd
 /// too, and what they hold, so the develop's memory gate reads the floor it starts from once they are
 /// quiet (`MemoryGate`).
 public final class FilmPreviews: @unchecked Sendable {
+    private static let log = Logger(subsystem: "camera.argent.Argent", category: "previews")
     /// Long side of the decoded linear preview: the largest contact-sheet cell is 336 points,
     /// 672 pixels on a Retina display, with room for the frame view's first paint.
     public static let previewLongSide = 960
@@ -375,7 +377,7 @@ public final class FilmPreviews: @unchecked Sendable {
         decodeQueue.maxConcurrentOperationCount = Self.concurrentDecodes
         decodeQueue.qualityOfService = .userInitiated
         decodeQueue.name = "Argent film previews: decode"
-        renderQueue.maxConcurrentOperationCount = ProcessInfo.processInfo.activeProcessorCount
+        renderQueue.maxConcurrentOperationCount = min(3, max(2, ProcessInfo.processInfo.activeProcessorCount))
         renderQueue.qualityOfService = .userInitiated
         renderQueue.name = "Argent film previews: render"
         refineQueue.maxConcurrentOperationCount = 1
@@ -637,9 +639,14 @@ public final class FilmPreviews: @unchecked Sendable {
                 decodeTurns.endRender()
                 note("sheet-render \(frame.name) \(maxPixelSize) -")
             }
-            guard let renderer = try? renderer(for: stockInfo, settings: settings),
-                  let image = try? render(preview.frame, with: renderer, settings: settings, space: space, maxPixelSize: maxPixelSize)
-            else { return nil }
+            let image: CGImage
+            do {
+                let renderer = try renderer(for: stockInfo, settings: settings)
+                image = try render(preview.frame, with: renderer, settings: settings, space: space, maxPixelSize: maxPixelSize)
+            } catch {
+                if !stopped() { Self.log.error("sheet render failed for \(frame.name, privacy: .public) at \(maxPixelSize)px: \(error, privacy: .public)") }
+                return nil
+            }
             guard !stopped(), isCurrentDecode(generation), renderedImages.isCurrent(ticket) else { return nil }
             if let source = preview.source, SourceStamp.of(frame.url) == source {
                 let scene = settings.manual.adjustments.masks.isEmpty ? nil : OffWindowPreviews.Scene(preview)
@@ -919,10 +926,15 @@ public final class FilmPreviews: @unchecked Sendable {
                 decodeTurns.endRender()
                 note("frame-render \(frame.name) \(pixels) -")
             }
-            guard let renderer = try? renderer(for: stockInfo, settings: settings),
-                  let image = try? renderFrame(entry, stockInfo: stockInfo, with: renderer, settings: settings, space: space,
-                                               maxPixelSize: pixels, cropped: cropped, generation: generation)
-            else { return nil }
+            let image: CGImage
+            do {
+                let renderer = try renderer(for: stockInfo, settings: settings)
+                image = try renderFrame(entry, stockInfo: stockInfo, with: renderer, settings: settings, space: space,
+                                        maxPixelSize: pixels, cropped: cropped, generation: generation)
+            } catch {
+                if !stopped() { Self.log.error("frame render failed for \(frame.name, privacy: .public) at \(pixels)px: \(error, privacy: .public)") }
+                return nil
+            }
             guard !stopped(), renderedImages.isCurrent(ticket) else { return nil }
             let sourceMatches = entry.source.map { SourceStamp.of(frame.url) == $0 } ?? false
             return lock.withLock {
@@ -1054,8 +1066,16 @@ public final class FilmPreviews: @unchecked Sendable {
                 note("frame-decode \(frame.name) \(longSide) +")
                 var options = Self.frameDecodeOptions(longSide: longSide)
                 options.lensCorrection = false
-                let result = try? frames.decode(frame, with: decoder, options: options,
-                                                stopped: { stopped() || !self.isCurrentDecode(generation) })
+                let result: LinearFrame?
+                do {
+                    result = try frames.decode(frame, with: decoder, options: options,
+                                               stopped: { stopped() || !self.isCurrentDecode(generation) })
+                } catch {
+                    if !stopped(), isCurrentDecode(generation) {
+                        Self.log.error("frame decode failed for \(frame.name, privacy: .public) at \(longSide)px: \(error, privacy: .public)")
+                    }
+                    result = nil
+                }
                 decodeTurns.endPreview()
                 note("frame-decode \(frame.name) \(longSide) -")
                 trimWhenIdle()
@@ -1860,7 +1880,7 @@ public final class FilmPreviews: @unchecked Sendable {
         let rendered = try renderer.render(frame, settings: settings, reuseToneBase: true)
         let output = try applyGeometry(rendered.image, geometry: settings.geometry, applyCrop: applyCrop)
         let image = try withExtendedLifetime(output) {
-            try displayImage(output.texture, space: space, gamut: settings.outputGamut, maxPixelSize: maxPixelSize)
+            try displayImage(output.texture, space: space, gamut: settings.outputGamut, maxPixelSize: maxPixelSize, ownsTexture: true)
         }
         recordRenderTime(since: began, gpuSeconds: rendered.gpuSeconds)
         return image
@@ -1882,6 +1902,7 @@ public final class FilmPreviews: @unchecked Sendable {
         }
         let baseTexture: PooledTexture
         let gpuSeconds: Double
+        var cachedBase = cachedTexture != nil
         if let cachedTexture {
             baseTexture = cachedTexture
             gpuSeconds = 0
@@ -1894,12 +1915,14 @@ public final class FilmPreviews: @unchecked Sendable {
                     guard decodeGeneration == generation, cropSessionGeneration == sessionGeneration else { return }
                     cropSessionFilm = (sessionKey, baseTexture)
                     cropSessionMisses += 1
+                    cachedBase = true
                 }
             }
         }
         let output = try applyGeometry(baseTexture, geometry: settings.geometry, applyCrop: cropped)
+        let ownsTexture = !cachedBase || output.texture !== baseTexture.texture
         let image = try withExtendedLifetime(output) {
-            try displayImage(output.texture, space: space, gamut: settings.outputGamut, maxPixelSize: maxPixelSize)
+            try displayImage(output.texture, space: space, gamut: settings.outputGamut, maxPixelSize: maxPixelSize, ownsTexture: ownsTexture)
         }
         recordRenderTime(since: began, gpuSeconds: gpuSeconds)
         return image
@@ -1922,18 +1945,22 @@ public final class FilmPreviews: @unchecked Sendable {
     /// most `maxPixelSize`, area-resized in linear light as a long-edge develop is. Colours `space`
     /// cannot hold, light above display white among them, come into it by `gamut` as a develop's do
     /// (`OutputGamut`): a film's by its frame's mapping, the neutral scene's by the clip.
-    func displayImage(_ texture: MTLTexture, space: OutputSpace, gamut: OutputGamut, maxPixelSize: Int) throws -> CGImage {
+    func displayImage(_ texture: MTLTexture, space: OutputSpace, gamut: OutputGamut, maxPixelSize: Int,
+                      ownsTexture: Bool = false) throws -> CGImage {
         // While a develop runs, a context of its own, whose surfaces go with it.
         try Self.displayImage(texture, space: space, gamut: gamut, maxPixelSize: maxPixelSize, gpu: gpu, resize: resize,
-                              context: decodeTurns.isDevelopRunning ? gpu.makeContext() : gpu.ciContext)
+                              context: decodeTurns.isDevelopRunning ? gpu.makeContext() : gpu.ciContext,
+                              ownsTexture: ownsTexture)
     }
 
     static func displayImage(_ texture: MTLTexture, space: OutputSpace, gamut: OutputGamut, maxPixelSize: Int,
-                             gpu: GPU, resize: AreaResize, context: @autoclosure () -> CIContext) throws -> CGImage {
+                             gpu: GPU, resize: AreaResize, context: @autoclosure () -> CIContext,
+                             ownsTexture: Bool = false) throws -> CGImage {
         let scale = Double(maxPixelSize) / Double(max(texture.width, texture.height))
         let resized = scale < 1 ? try resize.resized(texture, scale: scale) : nil
-        // Mapped as `ImageEncoder.picture` maps a develop: the resized picture in place, the caller's into a copy.
-        let mapped = try gpu.mapOutputGamut(resized?.texture ?? texture, into: space, gamut: gamut, inPlace: resized != nil)
+        // Mapped as `ImageEncoder.picture` maps a develop: the resized or privately-owned picture in place, a shared caller's into a copy.
+        let mapped = try gpu.mapOutputGamut(resized?.texture ?? texture, into: space, gamut: gamut,
+                                            inPlace: resized != nil || ownsTexture)
         guard let image = CIImage(mtlTexture: mapped?.texture ?? resized?.texture ?? texture, options: [.colorSpace: gpu.workingColorSpace])
         else { throw EncodeError.imageCreation }
         let cgImage = context().createCGImage(image, from: image.extent, format: .RGBA8, colorSpace: space.colorSpace,

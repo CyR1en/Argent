@@ -1208,8 +1208,15 @@ extension SequenceEvidence {
             absent = absent.filter { $0 >= index - Self.reach }
         }
 
-        mutating func entry(_ i: Int, load: () -> SequenceRaster?) -> Entry? {
+        func contains(_ i: Int) -> Bool { entries[i] != nil || absent.contains(i) }
+
+        mutating func entry(_ i: Int, preloaded: Entry? = nil, load: () -> SequenceRaster?) -> Entry? {
             if let existing = entries[i] { return existing }
+            if let preloaded {
+                entries[i] = preloaded
+                account()
+                return preloaded
+            }
             guard !absent.contains(i), let raster = load() else { absent.insert(i); return nil }
             let entry = Entry(raster: raster, features: SceneColorFeatures(sequence: raster))
             entries[i] = entry
@@ -1250,9 +1257,18 @@ extension SequenceEvidence {
         return registration(matches.map { (XY($0.a.position), XY($0.b.position)) }, sizeA: x.size, sizeB: y.size, seed: seed)
     }
 
+    private struct ParallelOutput<Element>: @unchecked Sendable {
+        let storage: UnsafeMutableBufferPointer<Element>
+        func write(_ value: Element, at index: Int) { storage[index] = value }
+    }
+
+    private struct ParallelRead<Element>: @unchecked Sendable {
+        let value: Element
+    }
+
     static func consistentLinks(_ input: SequenceAims.Input, parameters: SequenceAims.Parameters) -> [SequenceAims.Link] {
         var window = SparseWindow()
-        return consistentLinks(input, parameters: parameters, load: SequenceRaster.preview, window: &window)
+        return consistentLinks(input, parameters: parameters, load: SequenceRaster.preview, window: &window, parallelLoad: true)
     }
 
     /// Rank rescue candidates by low-frequency structure in their predicted common
@@ -1279,71 +1295,231 @@ extension SequenceEvidence {
 
     static func consistentLinks(_ input: SequenceAims.Input, parameters: SequenceAims.Parameters,
                                 load: (Frame) -> SequenceRaster?, window: inout SparseWindow) -> [SequenceAims.Link] {
+        consistentLinks(input, parameters: parameters, load: load, window: &window, parallelLoad: false)
+    }
+
+    private static func consistentLinks(_ input: SequenceAims.Input, parameters: SequenceAims.Parameters,
+                                        load: (Frame) -> SequenceRaster?, window: inout SparseWindow,
+                                        parallelLoad: Bool) -> [SequenceAims.Link] {
         let frames = input.frames
-        var links: [SequenceAims.Link] = [], sides: [Int: Side] = [:]
-        var localUsed = Set<Int>(), skipUsed = Set<Int>(), segment = 0
+        guard !frames.isEmpty, !Task.isCancelled else { return [] }
+        let count = frames.count
+        var segments = [Int](repeating: 0, count: count)
+        var segment = 0
         var lastBias: Double?
         for j in frames.indices {
-            if Task.isCancelled { return [] }
-            window.advance(to: j)
-            sides[j - SparseWindow.reach - 1] = nil
             let frame = frames[j]
-            if j > 0, captureBoundary(frames[j-1], frame, confirmed: input.confirmedBracketMembers) { segment = j }
+            if j > 0, captureBoundary(frames[j - 1], frame, confirmed: input.confirmedBracketMembers) { segment = j }
             if let bias = frame.info.exposureBias, bias.isFinite {
                 if let previous = lastBias, abs(bias - previous) > 0.01 { segment = j }
                 lastBias = bias
             }
-            guard let end = frame.info.captureDate, frame.info.sceneEV100?.isFinite == true,
-                  let analysis = input.analyses[frame.url], let d = input.descriptors[frame.url],
-                  let pyramid = Pyramid(d, minimumDetail: parameters.minimumDetail) else { continue }
-            let b: Side = (j, frame.info, analysis, pyramid)
-            sides[j] = b
-            guard j > segment else { continue }
-            var local: [(Int, Warp?)] = [], skip: [(Int, Warp?)] = []
-            let start = max(segment, j - SparseWindow.reach)
+            segments[j] = segment
+        }
+
+        // Build all valid frame pyramids in parallel.
+        var sidesArray = [Side?](repeating: nil, count: count)
+        let readInput = ParallelRead(value: input)
+        sidesArray.withUnsafeMutableBufferPointer { buf in
+            let out = ParallelOutput(storage: buf)
+            DispatchQueue.concurrentPerform(iterations: count) { j in
+                let inp = readInput.value
+                let frame = inp.frames[j]
+                guard frame.info.captureDate != nil, frame.info.sceneEV100?.isFinite == true,
+                      let analysis = inp.analyses[frame.url], let d = inp.descriptors[frame.url],
+                      let pyramid = Pyramid(d, minimumDetail: parameters.minimumDetail) else { return }
+                out.write((j, frame.info, analysis, pyramid), at: j)
+            }
+        }
+        guard !Task.isCancelled else { return [] }
+
+        // Collect all dense pairs (i, j) with j - i <= 6 and evaluate match + denseRegistration + verified in parallel.
+        struct DensePair { let i, j: Int }
+        enum DenseOutcome { case edge(SequenceAims.Link), rescue(Warp?) }
+        var densePairs: [DensePair] = []
+        var pairRanges = [Range<Int>](repeating: 0..<0, count: count)
+        let maxDenseGap = min(600, parameters.maximumGap)
+        for j in frames.indices {
+            guard let b = sidesArray[j], let end = b.info.captureDate, j > segments[j] else { continue }
+            let lower = densePairs.count
+            let start = max(segments[j], j - 6)
             for i in (start..<j).reversed() {
-                if Task.isCancelled { return [] }
-                guard let a = sides[i], let date = a.info.captureDate,
-                      !captureBoundary(frames[i], frame, confirmed: input.confirmedBracketMembers) else { continue }
-                let gap = abs(end.timeIntervalSince(date))
-                if j-i > 6 {
-                    if gap <= 120 && !skipUsed.contains(i) { skip.append((i, nil)) }
-                    continue
-                }
-                guard gap <= min(600, parameters.maximumGap) else { continue }
-                let ratio = focalRatio(a.info, b.info)
-                let candidate = match(a.pyramid, b.pyramid, parameters: parameters, tuning: .standard, focalRatio: ratio)
-                if let candidate, let r = denseRegistration(candidate, a: a.pyramid, b: b.pyramid),
-                   let edge = verified(r, a: a, b: b, sizeA: rasterSize(a.pyramid), sizeB: rasterSize(b.pyramid),
-                                       limit: parameters.maximumSamples) {
-                    links.append(edge)
-                } else if !localUsed.contains(i) {
-                    local.append((i, candidate.map { warp($0, a: a.pyramid, b: b.pyramid) }))
+                guard let a = sidesArray[i], let date = a.info.captureDate,
+                      !captureBoundary(frames[i], frames[j], confirmed: input.confirmedBracketMembers),
+                      abs(end.timeIntervalSince(date)) <= maxDenseGap else { continue }
+                densePairs.append(DensePair(i: i, j: j))
+            }
+            pairRanges[j] = lower..<densePairs.count
+        }
+        var denseOutcomes = [DenseOutcome?](repeating: nil, count: densePairs.count)
+        if !densePairs.isEmpty {
+            let readSides = ParallelRead(value: sidesArray)
+            let readPairs = ParallelRead(value: densePairs)
+            denseOutcomes.withUnsafeMutableBufferPointer { buf in
+                let out = ParallelOutput(storage: buf)
+                DispatchQueue.concurrentPerform(iterations: densePairs.count) { p in
+                    let pair = readPairs.value[p]
+                    guard let a = readSides.value[pair.i], let b = readSides.value[pair.j] else { return }
+                    let ratio = focalRatio(a.info, b.info)
+                    let candidate = match(a.pyramid, b.pyramid, parameters: parameters, tuning: .standard, focalRatio: ratio)
+                    if let candidate, let r = denseRegistration(candidate, a: a.pyramid, b: b.pyramid),
+                       let edge = verified(r, a: a, b: b, sizeA: rasterSize(a.pyramid), sizeB: rasterSize(b.pyramid),
+                                           limit: parameters.maximumSamples) {
+                        out.write(.edge(edge), at: p)
+                    } else {
+                        out.write(.rescue(candidate.map { warp($0, a: a.pyramid, b: b.pyramid) }), at: p)
+                    }
                 }
             }
-            // A structural proposal wins first, then correlated coarse structure.
-            // Each endpoint has one independent slot for each range.
-            for isSkip in [false, true] {
+        }
+        guard !Task.isCancelled else { return [] }
+
+        // Walk frames in deterministic capture order for SparseWindow & rescue slots.
+        // In production (`parallelLoad`), pre-extract each bounded 12-frame chunk's sparse entries and run its
+        // sparse registrations in parallel while preserving identical SparseWindow bounds and link selection.
+        var links: [SequenceAims.Link] = []
+        var localUsed = Set<Int>(), skipUsed = Set<Int>()
+        let chunkStep = parallelLoad ? SparseWindow.reach : count
+
+        for chunkStart in stride(from: 0, to: count, by: max(1, chunkStep)) {
+            if Task.isCancelled { return [] }
+            let chunkEnd = min(count, chunkStart + max(1, chunkStep))
+
+            var preloaded: [Int: SparseWindow.Entry] = [:]
+            if parallelLoad {
+                var toExtract = Set<Int>()
+                var simLocalUsed = localUsed, simSkipUsed = skipUsed
+                for j in chunkStart..<chunkEnd {
+                    guard let b = sidesArray[j], let end = b.info.captureDate, j > segments[j] else { continue }
+                    var local: [(Int, Warp?)] = [], skip: [(Int, Warp?)] = []
+                    let skipStart = max(segments[j], j - SparseWindow.reach)
+                    if j - 6 > skipStart {
+                        for i in (skipStart..<(j - 6)).reversed() {
+                            guard let a = sidesArray[i], let date = a.info.captureDate,
+                                  !captureBoundary(frames[i], frames[j], confirmed: input.confirmedBracketMembers) else { continue }
+                            if abs(end.timeIntervalSince(date)) <= 120 && !simSkipUsed.contains(i) { skip.append((i, nil)) }
+                        }
+                    }
+                    for p in pairRanges[j] {
+                        let i = densePairs[p].i
+                        if case .rescue(let seed) = denseOutcomes[p], !simLocalUsed.contains(i) {
+                            local.append((i, seed))
+                        }
+                    }
+                    for isSkip in [false, true] {
+                        guard !(isSkip ? simSkipUsed : simLocalUsed).contains(j) else { continue }
+                        let candidates = isSkip ? skip : local
+                        let ranked = candidates.compactMap { (i, seed) -> (Int, Float)? in
+                            guard let a = sidesArray[i] else { return nil }
+                            return (i, rescuePriority(a, b) + (seed == nil ? 0 : 3))
+                        }
+                        if let best = ranked.max(by: { ($0.1, $0.0) < ($1.1, $1.0) }) {
+                            toExtract.insert(j)
+                            toExtract.insert(best.0)
+                            if isSkip { simSkipUsed.formUnion([best.0, j]) } else { simLocalUsed.formUnion([best.0, j]) }
+                        }
+                    }
+                }
+                let needed = toExtract.filter { !window.contains($0) }.sorted()
+                if !needed.isEmpty {
+                    var extracted = [SparseWindow.Entry?](repeating: nil, count: needed.count)
+                    let readFrames = ParallelRead(value: frames)
+                    let readNeeded = ParallelRead(value: needed)
+                    extracted.withUnsafeMutableBufferPointer { buf in
+                        let out = ParallelOutput(storage: buf)
+                        DispatchQueue.concurrentPerform(iterations: needed.count) { k in
+                            let idx = readNeeded.value[k]
+                            guard let raster = SequenceRaster.preview(readFrames.value[idx]) else { return }
+                            out.write(SparseWindow.Entry(raster: raster, features: SceneColorFeatures(sequence: raster)), at: k)
+                        }
+                    }
+                    for (k, idx) in needed.enumerated() {
+                        if let entry = extracted[k] { preloaded[idx] = entry }
+                    }
+                }
+            }
+
+            struct SparseJob {
+                let a, b: Side
+                let x, y: SparseWindow.Entry
+                let seed: Warp?
+            }
+            var sparseJobs: [SparseJob] = []
+
+            for j in chunkStart..<chunkEnd {
                 if Task.isCancelled { return [] }
-                let candidates = isSkip ? skip : local
-                guard !(isSkip ? skipUsed : localUsed).contains(j) else { continue }
-                let ranked = candidates.compactMap { (i, seed) -> (Int, Warp?, Float)? in
-                    guard let a = sides[i] else { return nil }
-                    return (i, seed, rescuePriority(a,b) + (seed == nil ? 0 : 3))
+                window.advance(to: j)
+                guard let b = sidesArray[j], let end = b.info.captureDate, j > segments[j] else { continue }
+                var local: [(Int, Warp?)] = [], skip: [(Int, Warp?)] = []
+                let skipStart = max(segments[j], j - SparseWindow.reach)
+                if j - 6 > skipStart {
+                    for i in (skipStart..<(j - 6)).reversed() {
+                        guard let a = sidesArray[i], let date = a.info.captureDate,
+                              !captureBoundary(frames[i], frames[j], confirmed: input.confirmedBracketMembers) else { continue }
+                        if abs(end.timeIntervalSince(date)) <= 120 && !skipUsed.contains(i) { skip.append((i, nil)) }
+                    }
                 }
-                guard !ranked.isEmpty, let y = window.entry(j, load: { load(frame) }) else { continue }
-                var selected: (Int, Warp?, Side, SparseWindow.Entry)? = nil
-                for (i, seed, _) in ranked.sorted(by: { ($0.2, $0.0) > ($1.2, $1.0) }) {
-                    guard let a = sides[i], let x = window.entry(i, load: { load(frames[i]) }) else { continue }
-                    selected = (i, seed, a, x)
-                    break
+                for p in pairRanges[j] {
+                    let i = densePairs[p].i
+                    switch denseOutcomes[p] {
+                    case .edge(let edge):
+                        links.append(edge)
+                    case .rescue(let seed):
+                        if !localUsed.contains(i) { local.append((i, seed)) }
+                    case nil:
+                        break
+                    }
                 }
-                guard let (i, seed, a, x) = selected else { continue }
-                if isSkip { skipUsed.formUnion([i,j]) } else { localUsed.formUnion([i,j]) }
-                guard let r = sparseRegistration(x, y, zoom: focalRatio(a.info, b.info), seed: seed, window: &window),
-                      let edge = verified(r, a: a, b: b, sizeA: x.raster.size, sizeB: y.raster.size, limit: parameters.maximumSamples)
-                else { continue }
-                links.append(edge)
+                // A structural proposal wins first, then correlated coarse structure.
+                // Each endpoint has one independent slot for each range.
+                for isSkip in [false, true] {
+                    if Task.isCancelled { return [] }
+                    let candidates = isSkip ? skip : local
+                    guard !(isSkip ? skipUsed : localUsed).contains(j) else { continue }
+                    let ranked = candidates.compactMap { (i, seed) -> (Int, Warp?, Float)? in
+                        guard let a = sidesArray[i] else { return nil }
+                        return (i, seed, rescuePriority(a, b) + (seed == nil ? 0 : 3))
+                    }
+                    guard !ranked.isEmpty,
+                          let y = window.entry(j, preloaded: preloaded[j], load: { load(frames[j]) }) else { continue }
+                    var selected: (Int, Warp?, Side, SparseWindow.Entry)? = nil
+                    for (i, seed, _) in ranked.sorted(by: { ($0.2, $0.0) > ($1.2, $1.0) }) {
+                        guard let a = sidesArray[i],
+                              let x = window.entry(i, preloaded: preloaded[i], load: { load(frames[i]) }) else { continue }
+                        selected = (i, seed, a, x)
+                        break
+                    }
+                    guard let (i, seed, a, x) = selected else { continue }
+                    if isSkip { skipUsed.formUnion([i, j]) } else { localUsed.formUnion([i, j]) }
+                    if parallelLoad {
+                        sparseJobs.append(SparseJob(a: a, b: b, x: x, y: y, seed: seed))
+                    } else {
+                        guard let r = sparseRegistration(x, y, zoom: focalRatio(a.info, b.info), seed: seed, window: &window),
+                              let edge = verified(r, a: a, b: b, sizeA: x.raster.size, sizeB: y.raster.size,
+                                                  limit: parameters.maximumSamples)
+                        else { continue }
+                        links.append(edge)
+                    }
+                }
+            }
+
+            if !sparseJobs.isEmpty {
+                var sparseResults = [SequenceAims.Link?](repeating: nil, count: sparseJobs.count)
+                let readJobs = ParallelRead(value: sparseJobs)
+                sparseResults.withUnsafeMutableBufferPointer { buf in
+                    let out = ParallelOutput(storage: buf)
+                    DispatchQueue.concurrentPerform(iterations: sparseJobs.count) { k in
+                        let job = readJobs.value[k]
+                        var scratchWindow = SparseWindow()
+                        guard let r = sparseRegistration(job.x, job.y, zoom: focalRatio(job.a.info, job.b.info),
+                                                         seed: job.seed, window: &scratchWindow),
+                              let edge = verified(r, a: job.a, b: job.b, sizeA: job.x.raster.size,
+                                                  sizeB: job.y.raster.size, limit: parameters.maximumSamples)
+                        else { return }
+                        out.write(edge, at: k)
+                    }
+                }
+                for edge in sparseResults.compactMap({ $0 }) { links.append(edge) }
             }
         }
         return cycleChecked(links).sorted(by: SequenceAims.precedes)

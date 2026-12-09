@@ -240,10 +240,16 @@ public struct PrintTone: Sendable, Equatable, Hashable {
             }
             if let whiteHold {
                 let here = printed(film + plain)
-                let columns = map.isDiagonal ? [] : (0..<3).map(column)
-                let atWhite = (0..<3).contains { c in
-                    (map.isDiagonal ? column(c)[c] * map.units[c] : map.printSlopePerStop(c, columns: columns)) <= whiteHold.slope
-                        && here[c] >= white[c] - whiteHold.margin
+                let nearWhite = (0..<3).contains { here[$0] >= white[$0] - whiteHold.margin }
+                let atWhite: Bool
+                if nearWhite {
+                    let columns = map.isDiagonal ? [] : (0..<3).map(column)
+                    atWhite = (0..<3).contains { c in
+                        here[c] >= white[c] - whiteHold.margin
+                            && (map.isDiagonal ? column(c)[c] * map.units[c] : map.printSlopePerStop(c, columns: columns)) <= whiteHold.slope
+                    }
+                } else {
+                    atWhite = false
                 }
                 if atWhite {
                     let kept = answered.map { plain * $0.value / $0.plain } ?? plain

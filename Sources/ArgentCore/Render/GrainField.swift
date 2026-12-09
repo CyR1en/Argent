@@ -294,6 +294,67 @@ struct DyeCloudPrint {
         guard let weights = gpu.device.makeBuffer(bytes: taps, length: taps.count * 8),
             let samples = gpu.device.makeBuffer(bytes: table, length: table.count * 16)
         else { throw GPUError.textureAllocation }
+        let pipes = try gpu.filmPipelines()
+        let curves = settings.manual.adjustments.curves
+        var (curveTexture, cp) = try Self.finishCurves(curves, gpu: gpu, placeholder: densities)
+        var printParams = params, manual = try settings.manual.parameters, presence = presence,
+            info = PrintToneTableInfo()
+        let tone = tone ?? [.zero]
+        let sharpWeights = sharpening ?? [1]
+
+        func bindFast(_ e: MTLComputeCommandEncoder) {
+            for (i, t) in [densities, output, lut, curveTexture, pipes.cloudGammaLUT].enumerated() {
+                e.setTexture(t, index: i)
+            }
+            e.setBytes(&brick, length: MemoryLayout<Brick>.stride, index: 0)
+            e.setBuffer(weights, offset: 0, index: 1)
+            e.setBuffer(samples, offset: 0, index: 2)
+            e.setBytes(&printParams, length: MemoryLayout<PrintParams>.stride, index: 3)
+            e.setBytes(&manual, length: MemoryLayout<ManualCurveParameters>.stride, index: 4)
+            e.setBytes(&cp, length: MemoryLayout<ToneCurveParameters>.stride, index: 5)
+            e.setBytes(&presence, length: MemoryLayout<PresencePrintParameters>.stride, index: 6)
+            e.setBytes(tone, length: tone.count * 16, index: 7)
+            e.setBytes(&info, length: MemoryLayout<PrintToneTableInfo>.stride, index: 8)
+            e.setBytes(sharpWeights, length: sharpWeights.count * MemoryLayout<Float>.stride, index: 9)
+        }
+
+        if radius <= 16, fw == frame.width, fh == frame.height, pipes.cloudPrintNative.maxTotalThreadsPerThreadgroup >= 256 {
+            guard let e = cb.makeComputeCommandEncoder() else { throw GPUError.noEncoder }
+            e.setComputePipelineState(pipes.cloudPrintNative)
+            bindFast(e)
+            let groups = MTLSize(width: (frame.width + 15) / 16, height: (frame.height + 15) / 16, depth: 1)
+            e.dispatchThreadgroups(groups, threadsPerThreadgroup: MTLSize(width: 16, height: 16, depth: 1))
+            e.endEncoding()
+            return samples.allocatedSize + weights.allocatedSize
+        }
+
+        let maxFineFor8X = (8 * fw + frame.width - 1) / frame.width + 1
+        let maxFineFor8Y = (8 * fh + frame.height - 1) / frame.height + 1
+        if radius <= 8, maxFineFor8X <= 28, maxFineFor8Y <= 28, pipes.cloudPrintOutputTile.maxTotalThreadsPerThreadgroup >= 64 {
+            guard let e = cb.makeComputeCommandEncoder() else { throw GPUError.noEncoder }
+            e.setComputePipelineState(pipes.cloudPrintOutputTile)
+            bindFast(e)
+            let groups = MTLSize(width: (frame.width + 7) / 8, height: (frame.height + 7) / 8, depth: 1)
+            e.dispatchThreadgroups(groups, threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
+            e.endEncoding()
+            return samples.allocatedSize + weights.allocatedSize
+        }
+
+        if radius <= 16, pipes.cloudPrintFineReduce.maxTotalThreadsPerThreadgroup >= 256 {
+            let maxFineFor2X = (2 * fw + frame.width - 1) / frame.width + 1
+            let maxFineFor2Y = (2 * fh + frame.height - 1) / frame.height + 1
+            let tileSide = (maxFineFor2X <= 16 && maxFineFor2Y <= 16) ? 2 : 1
+            brick.tileWidth = Int32(tileSide)
+            guard let e = cb.makeComputeCommandEncoder() else { throw GPUError.noEncoder }
+            e.setComputePipelineState(pipes.cloudPrintFineReduce)
+            bindFast(e)
+            let groups = MTLSize(width: (frame.width + tileSide - 1) / tileSide,
+                                 height: (frame.height + tileSide - 1) / tileSide, depth: 1)
+            e.dispatchThreadgroups(groups, threadsPerThreadgroup: MTLSize(width: 16, height: 16, depth: 1))
+            e.endEncoding()
+            return samples.allocatedSize + weights.allocatedSize
+        }
+
         let span = max(1, 256 - 2 * max(0, radius - 16))
         let tw = max(1, (span - 1) * frame.width / fw), th = max(1, (span - 1) * frame.height / fh)
         func end(_ pos: Int, _ full: Int, _ n: Int) -> Int { (pos * full + n - 1) / n }
@@ -306,13 +367,6 @@ struct DyeCloudPrint {
         guard let partial = gpu.device.makeBuffer(length: splitsFootprint ? tw * th * 16 : 16) else {
             throw GPUError.textureAllocation
         }
-        let pipes = try gpu.filmPipelines()
-        let curves = settings.manual.adjustments.curves
-        var (curveTexture, cp) = try Self.finishCurves(curves, gpu: gpu, placeholder: a)
-        var printParams = params, manual = try settings.manual.parameters, presence = presence,
-            info = PrintToneTableInfo()
-        let tone = tone ?? [.zero]
-        let sharpWeights = sharpening ?? [1]
         for y in stride(from: 0, to: frame.height, by: th) {
             for x in stride(from: 0, to: frame.width, by: tw) {
                 let w = min(tw, frame.width - x), h = min(th, frame.height - y)

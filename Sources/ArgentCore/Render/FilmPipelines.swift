@@ -16,12 +16,14 @@ struct FilmPipelines {
     let halationMix: MTLComputePipelineState
     let opticalPaper: MTLComputePipelineState
     let cloudHorizontal, cloudPrint: MTLComputePipelineState
+    let cloudPrintNative, cloudPrintOutputTile, cloudPrintFineReduce: MTLComputePipelineState
+    let cloudGammaLUT: MTLTexture
     let opticalHorizontal, opticalVertical: MTLComputePipelineState
     let restrictLayer, scatterLayer, accumulateLayer, developLayer: MTLComputePipelineState
     let toneBase: ToneBaseField.Kernels
     let toneBaseMap: MTLComputePipelineState
 
-    init(library: MTLLibrary, device: MTLDevice) throws {
+    init(library: MTLLibrary, device: MTLDevice, queue: MTLCommandQueue) throws {
         func pipeline(_ name: String) throws -> MTLComputePipelineState {
             guard let function = library.makeFunction(name: name) else { throw GPUError.shaderFunctionMissing(name) }
             return try device.makeComputePipelineState(function: function)
@@ -39,6 +41,21 @@ struct FilmPipelines {
         opticalPaper = try pipeline("optical_paper")
         cloudHorizontal = try pipeline("cloud_horizontal")
         cloudPrint = try pipeline("cloud_print")
+        cloudPrintNative = try pipeline("cloud_print_native")
+        cloudPrintOutputTile = try pipeline("cloud_print_output_tile")
+        cloudPrintFineReduce = try pipeline("cloud_print_fine_reduce")
+        let gammaPipe = try pipeline("cloud_gamma_lut")
+        let gammaTex = try GPU.makeTexture(device: device, width: 256, height: 128,
+                                           usage: [.shaderRead, .shaderWrite], pixelFormat: .r32Float)
+        guard let cb = queue.makeCommandBuffer(), let enc = cb.makeComputeCommandEncoder() else { throw GPUError.noCommandQueue }
+        enc.setComputePipelineState(gammaPipe)
+        enc.setTexture(gammaTex, index: 0)
+        enc.dispatchPixels(gammaPipe, width: 256, height: 128)
+        enc.endEncoding()
+        cb.commit()
+        cb.waitUntilCompleted()
+        if let error = cb.error { throw error }
+        cloudGammaLUT = gammaTex
         opticalHorizontal = try pipeline("optical_horizontal")
         opticalVertical = try pipeline("optical_vertical")
         restrictLayer = try pipeline("layer_restrict")

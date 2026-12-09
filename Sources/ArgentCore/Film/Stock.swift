@@ -463,6 +463,8 @@ public struct Stock: Sendable {
     /// The process and print medium `resolved(processID:printMediumID:)` applied; `nil` on the stock as loaded.
     public private(set) var resolvedProcessID: String?
     public private(set) var resolvedPrintMediumID: String?
+    /// How the stock turns stops of print exposure and lab balance into Print LUT offsets, and offsets back into stops.
+    public private(set) var printExposureMap: PrintExposureMap
 
     public var isUserStock: Bool { origin != .bundled }
 
@@ -553,6 +555,7 @@ public struct Stock: Sendable {
         self.assetDigests = assetDigests
         self.sourceDirectory = sourceDirectory
         self.declaredAssetFiles = declaredAssetFiles
+        self.printExposureMap = PrintExposureMap(densityRange: densityRange, exposurePerUnit: exposurePerUnit, jacobian: exposureJacobian)
     }
 
     /// What a stock that names no medium prints on: silver for black and white, a projection print film where the
@@ -605,12 +608,9 @@ public struct Stock: Sendable {
         if let jacobian = view.exposureJacobian, jacobianRange != view.densityRange {
             view.exposureJacobian = jacobian * (view.densityRange / jacobianRange)
         }
+        view.printExposureMap = PrintExposureMap(densityRange: view.densityRange, exposurePerUnit: view.exposurePerUnit,
+                                                 jacobian: view.exposureJacobian)
         return view
-    }
-
-    /// How the stock turns stops of print exposure and lab balance into Print LUT offsets, and offsets back into stops.
-    public var printExposureMap: PrintExposureMap {
-        PrintExposureMap(densityRange: densityRange, exposurePerUnit: exposurePerUnit, jacobian: exposureJacobian)
     }
 
     /// The process variant `processID` names, or `nil`.

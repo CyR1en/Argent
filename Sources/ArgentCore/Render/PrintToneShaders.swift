@@ -99,12 +99,13 @@ extension ShaderSource {
         float v=1.f/t, v2=v*v;
         return correction+(t-.5f)*log(t)-t+.918938533205f+v*(1.f/12.f+v2*(-1.f/360.f+v2/1260.f));
     }
-    static inline float gamma_cdf(float k,float x,float lg) {
-        float pref=exp(k*log(x)-x-lg);
+    static inline float2 gamma_cdf_val_pref(float k, float m, float lg) {
+        float x=exp(m);
+        float pref=exp(k*m-x-lg);
         if(x<k+1.f) {
             float t=1.f,sum=t;
             for(int i=1;i<=96;i++) { t*=x/(k+i); sum+=t; if(t<sum*2e-7f) break; }
-            return pref*sum;
+            return float2(pref*sum, pref);
         }
         float b=x+1.f-k, c=1e25f, d=1.f/b, h=d;
         for(int i=1;i<=64;i++) {
@@ -112,7 +113,7 @@ extension ShaderSource {
             d=1.f/(an*d+b); c=b+an/c;
             float f=d*c; h*=f; if(abs(f-1.f)<3e-7f) break;
         }
-        return 1.f-k*pref*h;
+        return float2(1.f-k*pref*h, pref);
     }
     static inline float cloud_positive(float a,float sigma,float z) {
         if(a<=0.f || sigma<=0.f) return max(a,0.f);
@@ -127,12 +128,67 @@ extension ShaderSource {
         float lo=min(-80.f,(log(u)+lg)/k-1.f), hi=log(k+14.f*sqrt(k)+24.f);
         if(hi<=lo) return 0.f;
         lo=max(lo,-88.f);
-        for(int i=0;i<24;i++) {
-            float m=.5f*(lo+hi);
-            if(gamma_cdf(k,exp(m),lg)<u) lo=m; else hi=m;
+        float m;
+        if(k>=0.5f && w>0.1f) {
+            m=log(k)+3.f*log(w);
+        } else if(u<0.5f) {
+            m=(log(u)+lg)/k;
+        } else {
+            float q=max(1e-7f,1.f-u);
+            float e=-log(q);
+            m=log(max(1e-12f,e+(k-1.f)*log(max(1.f,e))));
         }
-        float exact=a*(exp(.5f*(lo+hi))/k);
+        m=clamp(m,lo+1e-4f,hi-1e-4f);
+        for(int i=0;i<24;i++) {
+            float2 vp=gamma_cdf_val_pref(k,m,lg);
+            float err=vp.x-u;
+            if(err<0.f) lo=m; else hi=m;
+            if(hi-lo<2e-6f) { m=.5f*(lo+hi); break; }
+            float d1=k*vp.y;
+            float next=.5f*(lo+hi);
+            if(d1>1e-20f) {
+                float dm=-err/d1;
+                float cand=m+dm;
+                if(cand>lo && cand<hi) {
+                    next=cand;
+                    if(abs(dm)<2e-6f) { m=cand; break; }
+                }
+            }
+            m=next;
+        }
+        float exact=a*(exp(m)/k);
         return mix(exact,wh,smoothstep(24.f,32.f,k));
+    }
+
+    kernel void cloud_gamma_lut(texture2d<float,access::write> out [[texture(0)]],
+                                uint2 id [[thread_position_in_grid]]) {
+        if(id.x>=out.get_width() || id.y>=out.get_height()) return;
+        float z=-5.5f+11.f*float(id.x)/255.f;
+        float k=exp2(-2.f+7.f*float(id.y)/127.f);
+        float q=cloud_positive(1.f,rsqrt(k),z);
+        out.write(float4(powr(max(q,0.f),1.f/3.f),0.f,0.f,0.f),id);
+    }
+
+    static inline float cloud_positive_fast(float a,float sigma,float z,texture2d<float,access::read> qlut) {
+        if(a<=0.f || sigma<=0.f) return max(a,0.f);
+        float cv=sigma/a, k=1.f/(cv*cv);
+        if(k>=32.f) {
+            float w=max(0.f,1.f-cv*cv/9.f+cv*z/3.f);
+            return a*w*w*w;
+        }
+        if(k>=0.25f && abs(z)<=5.5f) {
+            float fx=(z+5.5f)*(255.f/11.f);
+            float fy=(log2(k)+2.f)*(127.f/7.f);
+            uint x0=min(uint(fx),254u), y0=min(uint(fy),126u);
+            float tx=fx-float(x0), ty=fy-float(y0);
+            float c00=qlut.read(uint2(x0,y0)).r;
+            float c10=qlut.read(uint2(x0+1u,y0)).r;
+            float c01=qlut.read(uint2(x0,y0+1u)).r;
+            float c11=qlut.read(uint2(x0+1u,y0+1u)).r;
+            float c=mix(mix(c00,c10,tx),mix(c01,c11,tx),ty);
+            return a*c*c*c;
+        }
+        return cloud_positive(a,sigma,z);
     }
 
     static inline float cloud_blurred_luma(texture2d<float,access::read> dye, int2 id, int radius,
@@ -207,6 +263,482 @@ extension ShaderSource {
         if (!p.last) { partial[index]=float4(rgb,0.f); return; }
         half3 stored=print_storage(tone_curves(manual_print(presence_print(rgb,presence),manual),curves,cp),cp);
         out.write(float4(float3(stored),p.toned ? 1.f : pixel.a),uint2(id));
+    }
+
+    kernel void cloud_print_native(texture2d<float,access::read> dye [[texture(0)]],
+                                   texture2d<float,access::write> out [[texture(1)]],
+                                   texture3d<half,access::read> lut [[texture(2)]],
+                                   texture2d<float,access::read> curves [[texture(3)]],
+                                   texture2d<float,access::read> qlut [[texture(4)]],
+                                   constant CloudBrick &p [[buffer(0)]], device const float2 *tap [[buffer(1)]],
+                                   device const float4 *grain [[buffer(2)]], constant PrintParams &print [[buffer(3)]],
+                                   constant ManualCurveParameters &manual [[buffer(4)]], constant ToneCurveParameters &cp [[buffer(5)]],
+                                   constant PresencePrintParameters &presence [[buffer(6)]], constant float4 *tone [[buffer(7)]],
+                                   constant PrintToneTableInfo &info [[buffer(8)]], constant float *sharpWeights [[buffer(9)]],
+                                   uint2 tgid [[threadgroup_position_in_grid]], uint2 tid [[thread_position_in_threadgroup]]) {
+        threadgroup half4 tgSmall[16 * 48];
+        threadgroup half4 tgLarge[16 * 48];
+        threadgroup float4 tgInnovS[4 * 48];
+        threadgroup float4 tgInnovL[4 * 48];
+        threadgroup float tgLuma[28 * 28];
+        threadgroup float tgHBlur[16 * 28];
+
+        uint linear = tid.y * 16u + tid.x;
+        int2 tileOrigin = int2(tgid) * 16;
+        int2 id = tileOrigin + int2(tid);
+        int rows = 16 + 2 * p.radius;
+        int innovW = 16 + 2 * p.radius;
+        int baseX = tileOrigin.x + p.grainOrigin.x;
+        int baseY = tileOrigin.y + p.grainOrigin.y - p.radius;
+
+        for (int r0 = 0; r0 < rows; r0 += 4) {
+            int rc = min(4, rows - r0);
+            int totalInnov = rc * innovW;
+            if (int(linear) < totalInnov) {
+                int dr = int(linear) / innovW;
+                int dx = int(linear) - dr * innovW;
+                int2 c = int2(baseX + dx - p.radius, baseY + r0 + dr);
+                tgInnovS[dr * 48 + dx] = float4(cloud_innovation(c, p.seed), 0.f);
+                tgInnovL[dr * 48 + dx] = float4(cloud_innovation(c, p.seed ^ 0xc2b2ae35u), 0.f);
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            if (int(linear) < rc * 16) {
+                int dr = int(linear) >> 4;
+                int col = int(linear) & 15;
+                float3 a(0.f), b(0.f);
+                int center = dr * 48 + col + p.radius;
+                for (int i = -p.radius; i <= p.radius; i++) {
+                    float2 w = tap[abs(i)];
+                    a += w.x * tgInnovS[center + i].xyz;
+                    b += w.y * tgInnovL[center + i].xyz;
+                }
+                int outIdx = (r0 + dr) * 16 + col;
+                tgSmall[outIdx] = half4(half3(a), half(0));
+                tgLarge[outIdx] = half4(half3(b), half(0));
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+        }
+
+        float3 sharpenOffset(0.f);
+        int r1 = int(print.sharpenRadius), r2 = int(print.scalingRadius);
+        int sr = max(r1, r2);
+        if (sr > 0 && sr <= 6) {
+            float3 luma = float3(print.lumaR, print.lumaG, print.lumaB);
+            int lumaW = 16 + 2 * sr;
+            int totalLuma = lumaW * lumaW;
+            int2 last = int2(dye.get_width() - 1, dye.get_height() - 1);
+            for (int idx = int(linear); idx < totalLuma; idx += 256) {
+                int ly = idx / lumaW;
+                int lx = idx - ly * lumaW;
+                uint2 loc = uint2(clamp(tileOrigin + int2(lx - sr, ly - sr), int2(0), last));
+                tgLuma[idx] = dot(luma, dye.read(loc).rgb);
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            float center = tgLuma[(int(tid.y) + sr) * lumaW + (int(tid.x) + sr)];
+            float sensor = center;
+            if (r1 > 0) {
+                int hRows = 16 + 2 * r1;
+                for (int idx = int(linear); idx < hRows * 16; idx += 256) {
+                    int hy = idx >> 4;
+                    int hx = idx & 15;
+                    int srcY = hy + (sr - r1);
+                    float s = 0.f;
+                    for (int x = -r1; x <= r1; x++) { s += sharpWeights[x + r1] * tgLuma[srcY * lumaW + (hx + sr + x)]; }
+                    tgHBlur[idx] = s;
+                }
+                threadgroup_barrier(mem_flags::mem_threadgroup);
+                sensor = 0.f;
+                for (int y = -r1; y <= r1; y++) { sensor += sharpWeights[y + r1] * tgHBlur[(int(tid.y) + r1 + y) * 16 + int(tid.x)]; }
+            }
+            float scaling = center;
+            if (r2 > 0) {
+                threadgroup_barrier(mem_flags::mem_threadgroup);
+                constant float *sw2 = sharpWeights + 2 * r1 + 1;
+                int hRows = 16 + 2 * r2;
+                for (int idx = int(linear); idx < hRows * 16; idx += 256) {
+                    int hy = idx >> 4;
+                    int hx = idx & 15;
+                    int srcY = hy + (sr - r2);
+                    float s = 0.f;
+                    for (int x = -r2; x <= r2; x++) { s += sw2[x + r2] * tgLuma[srcY * lumaW + (hx + sr + x)]; }
+                    tgHBlur[idx] = s;
+                }
+                threadgroup_barrier(mem_flags::mem_threadgroup);
+                scaling = 0.f;
+                for (int y = -r2; y <= r2; y++) { scaling += sw2[y + r2] * tgHBlur[(int(tid.y) + r2 + y) * 16 + int(tid.x)]; }
+            }
+            float detail = print.sharpenAmount * (center - sensor) + print.scalingAmount * (center - scaling);
+            float squared = detail * detail;
+            sharpenOffset = float3(detail * squared / max(squared + print.sharpenThreshold * print.sharpenThreshold, 1e-20f));
+        }
+
+        if (id.x >= p.outputSize.x || id.y >= p.outputSize.y) return;
+        float4 pixel = dye.read(uint2(id));
+        float3 offset = float3(print.offsetR, print.offsetG, print.offsetB) + sharpenOffset;
+        if (sr > 6) {
+            float3 luma = float3(print.lumaR, print.lumaG, print.lumaB);
+            float center = dot(pixel.rgb, luma);
+            float sensor = r1 > 0 ? cloud_blurred_luma(dye, id, r1, luma, sharpWeights) : center;
+            float scaling = r2 > 0 ? cloud_blurred_luma(dye, id, r2, luma, sharpWeights + 2 * r1 + 1) : center;
+            float detail = print.sharpenAmount * (center - sensor) + print.scalingAmount * (center - scaling);
+            float squared = detail * detail;
+            offset += detail * squared / max(squared + print.sharpenThreshold * print.sharpenThreshold, 1e-20f);
+        }
+        if (p.toned) offset += print_tone_amounts(half4(pixel), tone, info);
+
+        float3 sigma, share;
+        for (int c = 0; c < 3; c++) {
+            float x = saturate(pixel[c]) * 255.f; int i = min(int(x), 254);
+            sigma[c] = mix(grain[i][c], grain[i + 1][c], x - i) * p.amount;
+            share[c] = mix(grain[i].w, grain[i + 1].w, x - i);
+        }
+        float3 f = sqrt(share) * p.ratios.x, g = sqrt(1.f - share) * p.ratios.y;
+        float3 rms = sqrt(f * f + g * g);
+
+        float3 za(0.f), zb(0.f);
+        int baseRow = int(tid.y) + p.radius;
+        for (int i = -p.radius; i <= p.radius; i++) {
+            float2 w = tap[abs(i)];
+            int idx = (baseRow + i) * 16 + int(tid.x);
+            za += w.x * float3(tgSmall[idx].xyz);
+            zb += w.y * float3(tgLarge[idx].xyz);
+        }
+        float3 z = (f * za + g * zb) / max(rms, 1e-12f), amount;
+        for (int c = 0; c < 3; c++) amount[c] = cloud_positive_fast(pixel[c], sigma[c] * rms[c], z[c], qlut);
+        float3 d = saturate(amount + offset);
+        float3 rgb = paper_light(unit_lut_domain(d, print.domainMin.xyz, print.domainMax.xyz), lut, print);
+        half3 stored = print_storage(tone_curves(manual_print(presence_print(rgb, presence), manual), curves, cp), cp);
+        out.write(float4(float3(stored), p.toned ? 1.f : pixel.a), uint2(id));
+    }
+
+    kernel void cloud_print_output_tile(texture2d<float,access::read> dye [[texture(0)]],
+                                        texture2d<float,access::write> out [[texture(1)]],
+                                        texture3d<half,access::read> lut [[texture(2)]],
+                                        texture2d<float,access::read> curves [[texture(3)]],
+                                        texture2d<float,access::read> qlut [[texture(4)]],
+                                        constant CloudBrick &p [[buffer(0)]], device const float2 *tap [[buffer(1)]],
+                                        device const float4 *grain [[buffer(2)]], constant PrintParams &print [[buffer(3)]],
+                                        constant ManualCurveParameters &manual [[buffer(4)]], constant ToneCurveParameters &cp [[buffer(5)]],
+                                        constant PresencePrintParameters &presence [[buffer(6)]], constant float4 *tone [[buffer(7)]],
+                                        constant PrintToneTableInfo &info [[buffer(8)]], constant float *sharpWeights [[buffer(9)]],
+                                        uint2 tgid [[threadgroup_position_in_grid]], uint2 tid [[thread_position_in_threadgroup]]) {
+        threadgroup half4 tgSmall[28 * 44];
+        threadgroup half4 tgLarge[28 * 44];
+        threadgroup float4 tgInnovS[2 * 44];
+        threadgroup float4 tgInnovL[2 * 44];
+        threadgroup float tgLuma[20 * 20];
+        threadgroup float tgHBlur[8 * 20];
+
+        uint linear = tid.y * 8u + tid.x;
+        int2 tileOrigin = int2(tgid) * 8;
+        int2 tileEnd = min(tileOrigin + 8, p.outputSize);
+        long2 outSz = long2(p.outputSize), fullSz = long2(p.full);
+        int2 fineMin = int2((long2(tileOrigin) * fullSz) / outSz);
+        int2 fineMax = int2((long2(tileEnd) * fullSz + outSz - 1) / outSz);
+        int fineW = fineMax.x - fineMin.x;
+        int fineH = fineMax.y - fineMin.y;
+        int rows = fineH + 2 * p.radius;
+        int innovW = fineW + 2 * p.radius;
+        int baseX = fineMin.x + p.grainOrigin.x;
+        int baseY = fineMin.y + p.grainOrigin.y - p.radius;
+
+        for (int r0 = 0; r0 < rows; r0 += 2) {
+            int rc = min(2, rows - r0);
+            int totalInnov = rc * innovW;
+            for (int idx = int(linear); idx < totalInnov; idx += 64) {
+                int dr = idx / innovW;
+                int dx = idx - dr * innovW;
+                int2 c = int2(baseX + dx - p.radius, baseY + r0 + dr);
+                tgInnovS[dr * 44 + dx] = float4(cloud_innovation(c, p.seed), 0.f);
+                tgInnovL[dr * 44 + dx] = float4(cloud_innovation(c, p.seed ^ 0xc2b2ae35u), 0.f);
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            int totalOut = rc * fineW;
+            for (int idx = int(linear); idx < totalOut; idx += 64) {
+                int dr = idx / fineW;
+                int col = idx - dr * fineW;
+                float3 a(0.f), b(0.f);
+                int center = dr * 44 + col + p.radius;
+                for (int i = -p.radius; i <= p.radius; i++) {
+                    float2 w = tap[abs(i)];
+                    a += w.x * tgInnovS[center + i].xyz;
+                    b += w.y * tgInnovL[center + i].xyz;
+                }
+                int outIdx = (r0 + dr) * 28 + col;
+                tgSmall[outIdx] = half4(half3(a), half(0));
+                tgLarge[outIdx] = half4(half3(b), half(0));
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+        }
+
+        float3 sharpenOffset(0.f);
+        int r1 = int(print.sharpenRadius), r2 = int(print.scalingRadius);
+        int sr = max(r1, r2);
+        if (sr > 0 && sr <= 6) {
+            float3 luma = float3(print.lumaR, print.lumaG, print.lumaB);
+            int lumaW = 8 + 2 * sr;
+            int totalLuma = lumaW * lumaW;
+            int2 last = int2(dye.get_width() - 1, dye.get_height() - 1);
+            for (int idx = int(linear); idx < totalLuma; idx += 64) {
+                int ly = idx / lumaW;
+                int lx = idx - ly * lumaW;
+                uint2 loc = uint2(clamp(tileOrigin + int2(lx - sr, ly - sr), int2(0), last));
+                tgLuma[idx] = dot(luma, dye.read(loc).rgb);
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            float center = tgLuma[(int(tid.y) + sr) * lumaW + (int(tid.x) + sr)];
+            float sensor = center;
+            if (r1 > 0) {
+                int hRows = 8 + 2 * r1;
+                for (int idx = int(linear); idx < hRows * 8; idx += 64) {
+                    int hy = idx >> 3;
+                    int hx = idx & 7;
+                    int srcY = hy + (sr - r1);
+                    float s = 0.f;
+                    for (int x = -r1; x <= r1; x++) { s += sharpWeights[x + r1] * tgLuma[srcY * lumaW + (hx + sr + x)]; }
+                    tgHBlur[idx] = s;
+                }
+                threadgroup_barrier(mem_flags::mem_threadgroup);
+                sensor = 0.f;
+                for (int y = -r1; y <= r1; y++) { sensor += sharpWeights[y + r1] * tgHBlur[(int(tid.y) + r1 + y) * 8 + int(tid.x)]; }
+            }
+            float scaling = center;
+            if (r2 > 0) {
+                threadgroup_barrier(mem_flags::mem_threadgroup);
+                constant float *sw2 = sharpWeights + 2 * r1 + 1;
+                int hRows = 8 + 2 * r2;
+                for (int idx = int(linear); idx < hRows * 8; idx += 64) {
+                    int hy = idx >> 3;
+                    int hx = idx & 7;
+                    int srcY = hy + (sr - r2);
+                    float s = 0.f;
+                    for (int x = -r2; x <= r2; x++) { s += sw2[x + r2] * tgLuma[srcY * lumaW + (hx + sr + x)]; }
+                    tgHBlur[idx] = s;
+                }
+                threadgroup_barrier(mem_flags::mem_threadgroup);
+                scaling = 0.f;
+                for (int y = -r2; y <= r2; y++) { scaling += sw2[y + r2] * tgHBlur[(int(tid.y) + r2 + y) * 8 + int(tid.x)]; }
+            }
+            float detail = print.sharpenAmount * (center - sensor) + print.scalingAmount * (center - scaling);
+            float squared = detail * detail;
+            sharpenOffset = float3(detail * squared / max(squared + print.sharpenThreshold * print.sharpenThreshold, 1e-20f));
+        }
+
+        int2 id = tileOrigin + int2(tid);
+        if (id.x >= p.outputSize.x || id.y >= p.outputSize.y) return;
+        float4 pixel = dye.read(uint2(id));
+        float3 offset = float3(print.offsetR, print.offsetG, print.offsetB) + sharpenOffset;
+        if (sr > 6) {
+            float3 luma = float3(print.lumaR, print.lumaG, print.lumaB);
+            float center = dot(pixel.rgb, luma);
+            float sensor = r1 > 0 ? cloud_blurred_luma(dye, id, r1, luma, sharpWeights) : center;
+            float scaling = r2 > 0 ? cloud_blurred_luma(dye, id, r2, luma, sharpWeights + 2 * r1 + 1) : center;
+            float detail = print.sharpenAmount * (center - sensor) + print.scalingAmount * (center - scaling);
+            float squared = detail * detail;
+            offset += detail * squared / max(squared + print.sharpenThreshold * print.sharpenThreshold, 1e-20f);
+        }
+        if (p.toned) offset += print_tone_amounts(half4(pixel), tone, info);
+
+        float3 sigma, share;
+        for (int c = 0; c < 3; c++) {
+            float x = saturate(pixel[c]) * 255.f; int i = min(int(x), 254);
+            sigma[c] = mix(grain[i][c], grain[i + 1][c], x - i) * p.amount;
+            share[c] = mix(grain[i].w, grain[i + 1].w, x - i);
+        }
+        float3 f = sqrt(share) * p.ratios.x, g = sqrt(1.f - share) * p.ratios.y;
+        float3 rms = sqrt(f * f + g * g);
+        float3 invRms = 1.f / max(rms, 1e-12f);
+        float3 sigmaRms = sigma * rms;
+
+        long2 l = long2(id) * fullSz, r = l + fullSz;
+        int2 lo = int2(l / outSz), hi = int2((r + outSz - 1) / outSz);
+        float3 rgb(0.f);
+        float2 invFull = 1.f / float2(p.full);
+        for (int y = lo.y; y < hi.y; y++) {
+            int ty = y - fineMin.y + p.radius;
+            for (int x = lo.x; x < hi.x; x++) {
+                int tx = x - fineMin.x;
+                float3 za(0.f), zb(0.f);
+                for (int i = -p.radius; i <= p.radius; i++) {
+                    float2 w = tap[abs(i)];
+                    int idx = (ty + i) * 28 + tx;
+                    za += w.x * float3(tgSmall[idx].xyz);
+                    zb += w.y * float3(tgLarge[idx].xyz);
+                }
+                float3 z = (f * za + g * zb) * invRms, amount;
+                for (int c = 0; c < 3; c++) amount[c] = cloud_positive_fast(pixel[c], sigmaRms[c], z[c], qlut);
+                float3 d = saturate(amount + offset);
+                float3 light = paper_light(unit_lut_domain(d, print.domainMin.xyz, print.domainMax.xyz), lut, print);
+                long2 cell = long2(x, y);
+                long2 overlap = min((cell + 1) * outSz, r) - max(cell * outSz, l);
+                float2 weight = float2(overlap) * invFull;
+                rgb += light * (weight.x * weight.y);
+            }
+        }
+        half3 stored = print_storage(tone_curves(manual_print(presence_print(rgb, presence), manual), curves, cp), cp);
+        out.write(float4(float3(stored), p.toned ? 1.f : pixel.a), uint2(id));
+    }
+
+    kernel void cloud_print_fine_reduce(texture2d<float,access::read> dye [[texture(0)]],
+                                        texture2d<float,access::write> out [[texture(1)]],
+                                        texture3d<half,access::read> lut [[texture(2)]],
+                                        texture2d<float,access::read> curves [[texture(3)]],
+                                        texture2d<float,access::read> qlut [[texture(4)]],
+                                        constant CloudBrick &p [[buffer(0)]], device const float2 *tap [[buffer(1)]],
+                                        device const float4 *grain [[buffer(2)]], constant PrintParams &print [[buffer(3)]],
+                                        constant ManualCurveParameters &manual [[buffer(4)]], constant ToneCurveParameters &cp [[buffer(5)]],
+                                        constant PresencePrintParameters &presence [[buffer(6)]], constant float4 *tone [[buffer(7)]],
+                                        constant PrintToneTableInfo &info [[buffer(8)]], constant float *sharpWeights [[buffer(9)]],
+                                        uint2 tgid [[threadgroup_position_in_grid]], uint2 tid [[thread_position_in_threadgroup]],
+                                        uint simdId [[simdgroup_index_in_threadgroup]], uint laneId [[thread_index_in_simdgroup]],
+                                        uint simdCount [[simdgroups_per_threadgroup]]) {
+        threadgroup half4 tgSmall[16 * 48];
+        threadgroup half4 tgLarge[16 * 48];
+        threadgroup float4 tgInnovS[4 * 48];
+        threadgroup float4 tgInnovL[4 * 48];
+        threadgroup float4 tgPixel[4];
+        threadgroup float3 tgOffset[4];
+        threadgroup float3 tgSigmaRms[4];
+        threadgroup float3 tgF[4];
+        threadgroup float3 tgG[4];
+        threadgroup float3 tgInvRms[4];
+        threadgroup long2 tgL[4];
+        threadgroup long2 tgR[4];
+        threadgroup int2 tgLo[4];
+        threadgroup int2 tgHi[4];
+        threadgroup float3 tgReduce[32 * 4];
+
+        uint linear = tid.y * 16u + tid.x;
+        int tileSide = p.tileWidth;
+        int2 tileOrigin = int2(tgid) * tileSide;
+        int2 tileEnd = min(tileOrigin + tileSide, p.outputSize);
+        int countX = tileEnd.x - tileOrigin.x;
+        int countY = tileEnd.y - tileOrigin.y;
+        int nPix = countX * countY;
+        long2 outSz = long2(p.outputSize), fullSz = long2(p.full);
+
+        if (int(linear) < nPix) {
+            int k = int(linear);
+            int2 id = tileOrigin + int2(k % countX, k / countX);
+            float4 pixel = dye.read(uint2(id));
+            float3 offset = float3(print.offsetR, print.offsetG, print.offsetB);
+            if (print.sharpenRadius || print.scalingRadius) {
+                float3 luma = float3(print.lumaR, print.lumaG, print.lumaB);
+                float center = dot(pixel.rgb, luma);
+                int r = int(print.sharpenRadius);
+                float sensor = r > 0 ? cloud_blurred_luma(dye, id, r, luma, sharpWeights) : center;
+                float scaling = print.scalingRadius > 0 ? cloud_blurred_luma(dye, id, int(print.scalingRadius), luma, sharpWeights + 2 * r + 1) : center;
+                float detail = print.sharpenAmount * (center - sensor) + print.scalingAmount * (center - scaling);
+                float squared = detail * detail;
+                offset += detail * squared / max(squared + print.sharpenThreshold * print.sharpenThreshold, 1e-20f);
+            }
+            if (p.toned) offset += print_tone_amounts(half4(pixel), tone, info);
+            float3 sigma, share;
+            for (int c = 0; c < 3; c++) {
+                float x = saturate(pixel[c]) * 255.f; int i = min(int(x), 254);
+                sigma[c] = mix(grain[i][c], grain[i + 1][c], x - i) * p.amount;
+                share[c] = mix(grain[i].w, grain[i + 1].w, x - i);
+            }
+            float3 f = sqrt(share) * p.ratios.x, g = sqrt(1.f - share) * p.ratios.y;
+            float3 rms = sqrt(f * f + g * g);
+            long2 l = long2(id) * fullSz, r = l + fullSz;
+            tgPixel[k] = pixel;
+            tgOffset[k] = offset;
+            tgSigmaRms[k] = sigma * rms;
+            tgF[k] = f;
+            tgG[k] = g;
+            tgInvRms[k] = 1.f / max(rms, 1e-12f);
+            tgL[k] = l;
+            tgR[k] = r;
+            tgLo[k] = int2(l / outSz);
+            tgHi[k] = int2((r + outSz - 1) / outSz);
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        int2 fineMin = int2((long2(tileOrigin) * fullSz) / outSz);
+        int2 fineMax = int2((long2(tileEnd) * fullSz + outSz - 1) / outSz);
+        float3 acc[4] = { float3(0.f), float3(0.f), float3(0.f), float3(0.f) };
+        float2 invFull = 1.f / float2(p.full);
+
+        for (int fy0 = fineMin.y; fy0 < fineMax.y; fy0 += 16) {
+            int chunkH = min(16, fineMax.y - fy0);
+            int rows = chunkH + 2 * p.radius;
+            for (int fx0 = fineMin.x; fx0 < fineMax.x; fx0 += 16) {
+                int chunkW = min(16, fineMax.x - fx0);
+                int innovW = chunkW + 2 * p.radius;
+                int baseX = fx0 + p.grainOrigin.x;
+                int baseY = fy0 + p.grainOrigin.y - p.radius;
+                for (int r0 = 0; r0 < rows; r0 += 4) {
+                    int rc = min(4, rows - r0);
+                    int totalInnov = rc * innovW;
+                    if (int(linear) < totalInnov) {
+                        int dr = int(linear) / innovW;
+                        int dx = int(linear) - dr * innovW;
+                        int2 c = int2(baseX + dx - p.radius, baseY + r0 + dr);
+                        tgInnovS[dr * 48 + dx] = float4(cloud_innovation(c, p.seed), 0.f);
+                        tgInnovL[dr * 48 + dx] = float4(cloud_innovation(c, p.seed ^ 0xc2b2ae35u), 0.f);
+                    }
+                    threadgroup_barrier(mem_flags::mem_threadgroup);
+                    if (int(linear) < rc * chunkW) {
+                        int dr = int(linear) / chunkW;
+                        int col = int(linear) - dr * chunkW;
+                        float3 a(0.f), b(0.f);
+                        int center = dr * 48 + col + p.radius;
+                        for (int i = -p.radius; i <= p.radius; i++) {
+                            float2 w = tap[abs(i)];
+                            a += w.x * tgInnovS[center + i].xyz;
+                            b += w.y * tgInnovL[center + i].xyz;
+                        }
+                        int outIdx = (r0 + dr) * 16 + col;
+                        tgSmall[outIdx] = half4(half3(a), half(0));
+                        tgLarge[outIdx] = half4(half3(b), half(0));
+                    }
+                    threadgroup_barrier(mem_flags::mem_threadgroup);
+                }
+
+                if (int(tid.x) < chunkW && int(tid.y) < chunkH) {
+                    int2 cell = int2(fx0 + int(tid.x), fy0 + int(tid.y));
+                    float3 za(0.f), zb(0.f);
+                    int baseRow = int(tid.y) + p.radius;
+                    for (int i = -p.radius; i <= p.radius; i++) {
+                        float2 w = tap[abs(i)];
+                        int idx = (baseRow + i) * 16 + int(tid.x);
+                        za += w.x * float3(tgSmall[idx].xyz);
+                        zb += w.y * float3(tgLarge[idx].xyz);
+                    }
+                    long2 lcell = long2(cell);
+                    for (int k = 0; k < nPix; k++) {
+                        if (cell.x >= tgLo[k].x && cell.x < tgHi[k].x && cell.y >= tgLo[k].y && cell.y < tgHi[k].y) {
+                            float3 z = (tgF[k] * za + tgG[k] * zb) * tgInvRms[k], amount;
+                            float4 px = tgPixel[k];
+                            float3 sr = tgSigmaRms[k];
+                            for (int c = 0; c < 3; c++) amount[c] = cloud_positive_fast(px[c], sr[c], z[c], qlut);
+                            float3 d = saturate(amount + tgOffset[k]);
+                            float3 light = paper_light(unit_lut_domain(d, print.domainMin.xyz, print.domainMax.xyz), lut, print);
+                            long2 overlap = min((lcell + 1) * outSz, tgR[k]) - max(lcell * outSz, tgL[k]);
+                            float2 weight = float2(overlap) * invFull;
+                            acc[k] += light * (weight.x * weight.y);
+                        }
+                    }
+                }
+                threadgroup_barrier(mem_flags::mem_threadgroup);
+            }
+        }
+
+        for (int k = 0; k < nPix; k++) {
+            float3 s = simd_sum(acc[k]);
+            if (laneId == 0u) tgReduce[simdId * 4u + uint(k)] = s;
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        if (int(linear) < nPix) {
+            int k = int(linear);
+            float3 rgb(0.f);
+            for (uint g = 0u; g < simdCount; g++) rgb += tgReduce[g * 4u + uint(k)];
+            half3 stored = print_storage(tone_curves(manual_print(presence_print(rgb, presence), manual), curves, cp), cp);
+            int2 id = tileOrigin + int2(k % countX, k / countX);
+            out.write(float4(float3(stored), p.toned ? 1.f : tgPixel[k].a), uint2(id));
+        }
     }
 
     kernel void optical_paper(texture2d<float,access::read_write> paper [[texture(0)]],
