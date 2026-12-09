@@ -47,12 +47,17 @@ public enum RenderGraph {
 
     public static func version(for settings: DevelopSettings, stock: Stock, lens: ResolvedLensCorrection? = nil,
                                dyes: DyeStorage = .half) -> String {
+        let effective = (try? stock.resolved(processID: settings.processID, printMediumID: settings.printMediumID)) ?? stock
+        let structuralGrain = settings.grain > 0 && effective.structuralGrain != nil && effective.grain != nil
+            ? "+cloud-grain-2" : ""
         let legacy = version(for: settings, lens: lens)
-        if stock.negativeCoordinateSpace == .layerLog { return legacy + "+layer-log-1" + dyes.versionSuffix }
+        if stock.negativeCoordinateSpace == .layerLog { return legacy + "+layer-log-1" + structuralGrain + dyes.versionSuffix }
         if stock.monochrome != nil, settings.processID != nil || settings.printMediumID != nil
             || stock.resolvedProcessID != nil || stock.resolvedPrintMediumID != nil
-            || (settings.halation && stock.manifestSchema >= 3 && stock.halation != nil) { return legacy + "+silver-1" + dyes.versionSuffix }
-        return legacy + dyes.versionSuffix
+            || (settings.halation && stock.manifestSchema >= 3 && stock.halation != nil) {
+            return legacy + "+silver-1" + structuralGrain + dyes.versionSuffix
+        }
+        return legacy + structuralGrain + dyes.versionSuffix
     }
 
     public static func namesLens(_ version: String?) -> Bool { version?.contains("+lens-") == true }

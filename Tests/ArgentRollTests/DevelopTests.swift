@@ -356,6 +356,51 @@ private func pins() -> DecodePins {
         #expect(!unrecorded.lastDevelopMatches(file: file, output: OutputSettings()))
     }
 
+    @Test func structuralGrainRevisionInvalidatesOldReceiptsOnlyWhenActive() throws {
+        let base = try toyStock()
+        let grain = GrainTable(amounts: [[0, 0, 0], [1, 1, 1]], sigma48: [[0.01, 0.01, 0.01], [0.02, 0.02, 0.02]])
+        let structural = StructuralGrain(modelVersion: 1, positiveToeLaw: "gammaQuantile",
+                                         bandCloudDiametersUm: [6.5, 15], fineVarianceShare48: [0.5, 0.5],
+                                         densityKnotsNet: [0, 1], fogSigma48: .zero)
+        let stock = Stock(id: "cloud-test", displayName: "Cloud", status: "synthetic", boxSpeed: base.boxSpeed,
+                          densityRange: base.densityRange, exposurePerUnit: base.exposurePerUnit,
+                          negative: base.negative, print: base.print, grain: grain,
+                          manifestSchema: 3, emulationRevision: "test", negativeCoordinateSpace: .layerLog,
+                          structuralGrain: structural)
+        let legacyStock = Stock(id: "legacy-test", displayName: "Legacy", status: "synthetic", boxSpeed: base.boxSpeed,
+                                densityRange: base.densityRange, exposurePerUnit: base.exposurePerUnit,
+                                negative: base.negative, print: base.print, grain: grain)
+        let file = URL(fileURLWithPath: "/tmp/DSC00601.jpg")
+        let withGrain = FrameControls(grain: .natural, halation: 0)
+        let withoutGrain = FrameControls(grain: .off, halation: 0)
+
+        var recipe = Recipe(frame: frame(), byteCount: 1, stock: stock, stockDigest: stock.digest,
+                            roll: RollControls(), own: withGrain)
+        let prePRVersion = RenderGraph.version(for: recipe.render.settings) + "+layer-log-1"
+        let currentVersion = RenderGraph.version(for: recipe.render.settings, stock: stock)
+        #expect(currentVersion == prePRVersion + "+cloud-grain-2")
+        #expect(RenderGraph.version(for: recipe.render.settings, stock: stock, dyes: .float32)
+                == currentVersion + "+float-dyes-1")
+
+        recipe.develops.append(.init(date: Date(), software: "Argent", output: OutputSettings(), file: file.path,
+                                     width: 10, height: 10, render: recipe.render, decode: pins(), readback: nil,
+                                     stockDigest: stock.digest, renderVersion: prePRVersion))
+        #expect(!recipe.lastDevelopMatches(file: file, output: OutputSettings(), stock: stock))
+
+        recipe.develops[0].renderVersion = currentVersion
+        #expect(recipe.lastDevelopMatches(file: file, output: OutputSettings(), stock: stock))
+
+        let offRecipe = Recipe(frame: frame(), byteCount: 1, stock: stock, stockDigest: stock.digest,
+                               roll: RollControls(), own: withoutGrain)
+        #expect(RenderGraph.version(for: offRecipe.render.settings, stock: stock)
+                == RenderGraph.version(for: offRecipe.render.settings) + "+layer-log-1")
+
+        let legacyRecipe = Recipe(frame: frame(), byteCount: 1, stock: legacyStock, stockDigest: legacyStock.digest,
+                                  roll: RollControls(), own: withGrain)
+        #expect(RenderGraph.version(for: legacyRecipe.render.settings, stock: legacyStock)
+                == RenderGraph.version(for: legacyRecipe.render.settings))
+    }
+
     @Test func qualityReachesTheEncoderAndOlderSettingsKeepTheirs() throws {
         #expect(OutputSettings().quality == 92)
         #expect(OutputSettings(quality: 75).encoding == .jpeg(quality: 0.75))
