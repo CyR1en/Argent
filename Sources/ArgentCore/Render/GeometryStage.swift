@@ -1,5 +1,6 @@
 import Foundation
 import Metal
+import simd
 
 /// Crop, quarter turns, flips, straighten and warp in one resample of the film model's display-linear output
 /// (`ResolvedGeometry`). After the film model, so grain, halation and sharpening are made at the frame's own pitch and a crop
@@ -28,6 +29,18 @@ public final class GeometryStage {
         var row0: SIMD4<Float>, row1: SIMD4<Float>, row2: SIMD4<Float>
         var limit: Float, threshold: Float
         var firstRow: UInt32, clampEdge: UInt32 = 0
+        var samples: UInt32 = 0
+    }
+
+    /// How many samples every output texel of an affine map takes, 1 or 4, when its one Jacobian is clear of `threshold` by more
+    /// than any rounding of the kernel's own measure of it; 0, each texel measures its own, for a perspective map or one near it.
+    static func uniformSamples(_ m: simd_float3x3, threshold: Float) -> UInt32 {
+        guard m[0][2] == 0, m[1][2] == 0, m[2][2] == 1 else { return 0 }
+        let a = Double(m[0][0]), b = Double(m[1][0]), c = Double(m[0][1]), d = Double(m[1][1])
+        let largest = 0.5 * ((a + d) * (a + d) + (c - b) * (c - b)).squareRoot() + 0.5 * ((a - d) * (a - d) + (c + b) * (c + b)).squareRoot()
+        if largest < Double(threshold) * 0.999 { return 1 }
+        if largest > Double(threshold) * 1.001 { return 4 }
+        return 0
     }
 
     private let gpu: GPU
@@ -66,7 +79,8 @@ public final class GeometryStage {
         }
         let output = try gpu.texturePool.acquire(width: resolved.outputWidth, height: resolved.outputHeight)
         guard let commandBuffer = gpu.queue.makeCommandBuffer() else { throw GPUError.noCommandQueue }
-        guard let encoder = commandBuffer.makeComputeCommandEncoder() else { throw GPUError.noEncoder }
+        // The bands write rows of their own, so they may run at once.
+        guard let encoder = commandBuffer.makeComputeCommandEncoder(dispatchType: .concurrent) else { throw GPUError.noEncoder }
         encoder.setTexture(input.texture, index: 0)
         encoder.setTexture(output.texture, index: 1)
         let height = resolved.outputHeight, width = resolved.outputWidth
@@ -76,7 +90,8 @@ public final class GeometryStage {
             for first in stride(from: 0, to: height, by: bandRows) {
                 parameters.firstRow = UInt32(first)
                 encoder.setBytes(&parameters, length: MemoryLayout<CopyParameters>.stride, index: 0)
-                encoder.dispatchPixels(copyPipeline, width: width, height: min(bandRows, height - first))
+                encoder.dispatchThreads(MTLSize(width: width, height: min(bandRows, height - first), depth: 1),
+                                        threadsPerThreadgroup: MTLSize(width: 16, height: 16, depth: 1))
             }
         } else {
             encoder.setComputePipelineState(warpPipeline)
@@ -85,11 +100,13 @@ public final class GeometryStage {
             var parameters = WarpParameters(row0: row(0), row1: row(1), row2: row(2),
                                             limit: (Self.limiterRatio - 1) / (Self.limiterRatio + 1),
                                             threshold: Self.supersampleThreshold, firstRow: 0,
-                                            clampEdge: resolved.clampEdgeCoverage ? 1 : 0)
+                                            clampEdge: resolved.clampEdgeCoverage ? 1 : 0,
+                                            samples: Self.uniformSamples(m, threshold: Self.supersampleThreshold))
             for first in stride(from: 0, to: height, by: bandRows) {
                 parameters.firstRow = UInt32(first)
                 encoder.setBytes(&parameters, length: MemoryLayout<WarpParameters>.stride, index: 0)
-                encoder.dispatchPixels(warpPipeline, width: width, height: min(bandRows, height - first))
+                encoder.dispatchThreads(MTLSize(width: width, height: min(bandRows, height - first), depth: 1),
+                                        threadsPerThreadgroup: MTLSize(width: 16, height: 16, depth: 1))
             }
         }
         encoder.endEncoding()

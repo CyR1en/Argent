@@ -12,8 +12,14 @@ public final class LensStage {
         var maps: UInt32, firstRow: UInt32
     }
 
+    private static let pipelineLock = NSLock()
+    nonisolated(unsafe) private static var cachedPipelines: [ObjectIdentifier: MTLComputePipelineState] = [:]
+
     private let gpu: GPU
     private let pipeline: MTLComputePipelineState
+    /// The tables of the last few corrections, by digest, so a preview's repeated warps upload none.
+    private let tableLock = NSLock()
+    private var tableCache: [(digest: String, buffer: MTLBuffer)] = []
     private let defringe: Defringe
     /// Where a removal's pixels come from; `nil` for a stage that is given no frame with one (docs/remove-plan.md, section 4.3).
     let patches: (any RemovalPatchSource)?
@@ -27,9 +33,16 @@ public final class LensStage {
     public static let defaultKeptPatchBytes = RemovalComposite.defaultMaximumBytes
 
     public init(gpu: GPU, patches: (any RemovalPatchSource)? = nil) throws {
-        let library = try gpu.device.makeLibrary(source: ShaderSource.lensStage, options: nil)
-        guard let function = library.makeFunction(name: "lens_stage") else { throw GPUError.shaderFunctionMissing("lens_stage") }
-        pipeline = try gpu.device.makeComputePipelineState(function: function)
+        let device = gpu.device
+        let key = ObjectIdentifier(device)
+        pipeline = try Self.pipelineLock.withLock {
+            if let existing = Self.cachedPipelines[key] { return existing }
+            let library = try device.makeLibrary(source: ShaderSource.lensStage, options: nil)
+            guard let function = library.makeFunction(name: "lens_stage") else { throw GPUError.shaderFunctionMissing("lens_stage") }
+            let made = try device.makeComputePipelineState(function: function)
+            Self.cachedPipelines[key] = made
+            return made
+        }
         self.gpu = gpu
         self.patches = patches
         defringe = try Defringe(gpu: gpu)
@@ -134,17 +147,39 @@ public final class LensStage {
         return (scene(output), reusingDecode ? warped : nil)
     }
 
+    private func tablesBuffer(for correction: ResolvedLensCorrection) throws -> MTLBuffer {
+        let digest = correction.digest
+        if let hit = tableLock.withLock({ tableCache.first(where: { $0.digest == digest })?.buffer }) {
+            return hit
+        }
+        let count = correction.red.samples.count + correction.green.samples.count + correction.blue.samples.count + correction.gain.samples.count
+        guard let buffer = gpu.device.makeBuffer(length: count * MemoryLayout<Float>.stride, options: .storageModeShared) else {
+            throw GPUError.textureAllocation
+        }
+        let dst = buffer.contents().bindMemory(to: Float.self, capacity: count)
+        var offset = 0
+        for table in [correction.red.samples, correction.green.samples, correction.blue.samples, correction.gain.samples] {
+            table.withUnsafeBufferPointer { src in
+                dst.advanced(by: offset).update(from: src.baseAddress!, count: src.count)
+            }
+            offset += table.count
+        }
+        tableLock.withLock {
+            if tableCache.count >= 4 { tableCache.removeFirst() }
+            tableCache.append((digest: digest, buffer: buffer))
+        }
+        return buffer
+    }
+
     private func warp(_ frame: PooledTexture, with correction: ResolvedLensCorrection) throws -> PooledTexture {
         guard frame.texture.pixelFormat == .rgba16Float else {
             throw NSError(domain: "LensStage", code: 1, userInfo: [NSLocalizedDescriptionKey: "LensStage requires rgba16Float."])
         }
         let output = try gpu.texturePool.acquire(width: frame.width, height: frame.height)
-        let samples = correction.red.samples + correction.green.samples + correction.blue.samples + correction.gain.samples
-        guard let tables = samples.withUnsafeBytes({
-            gpu.device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared)
-        }) else { throw GPUError.textureAllocation }
+        let tables = try tablesBuffer(for: correction)
         guard let commandBuffer = gpu.queue.makeCommandBuffer() else { throw GPUError.noCommandQueue }
-        guard let encoder = commandBuffer.makeComputeCommandEncoder() else { throw GPUError.noEncoder }
+        // The bands write rows of their own, so they may run at once.
+        guard let encoder = commandBuffer.makeComputeCommandEncoder(dispatchType: .concurrent) else { throw GPUError.noEncoder }
         encoder.setComputePipelineState(pipeline)
         encoder.setTexture(frame.texture, index: 0)
         encoder.setTexture(output.texture, index: 1)
@@ -158,7 +193,8 @@ public final class LensStage {
         for first in stride(from: 0, to: frame.height, by: bandRows) {
             parameters.firstRow = UInt32(first)
             encoder.setBytes(&parameters, length: MemoryLayout<Parameters>.stride, index: 0)
-            encoder.dispatchPixels(pipeline, width: frame.width, height: min(bandRows, frame.height - first))
+            encoder.dispatchThreads(MTLSize(width: frame.width, height: min(bandRows, frame.height - first), depth: 1),
+                                    threadsPerThreadgroup: MTLSize(width: 16, height: 16, depth: 1))
         }
         encoder.endEncoding()
         commandBuffer.commit()

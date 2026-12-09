@@ -110,18 +110,27 @@ public final class ImageEncoder {
     public func picture(_ texture: MTLTexture, colorSpace: CGColorSpace, format: OutputFormat,
                         space: OutputSpace = .sRGB, longEdge: Int? = nil, gamut: OutputGamut = .clip,
                         consumingTexture: Bool = false) throws -> CGImage {
+        if format.bitsPerChannel == 8, colorSpace.name == gpu.workingColorSpace.name {
+            return try gpu.displayConvertStage().surfacePicture(texture, gpu: gpu, resize: resize,
+                                                                space: space, longEdge: longEdge, gamut: gamut,
+                                                                consumingTexture: consumingTexture)
+        }
+        if format.bitsPerChannel == 16 {
+            return try gpu.displayConvertStage().memoryPicture16(texture, colorSpace: colorSpace, gpu: gpu, resize: resize,
+                                                                 space: space, longEdge: longEdge, gamut: gamut,
+                                                                 consumingTexture: consumingTexture,
+                                                                 linearize: { try self.linear($0, colorSpace: $1) })
+        }
         var source = texture, sourceSpace = colorSpace
         var resized: PooledTexture?
         if let longEdge {
             let scale = Double(longEdge) / Double(max(texture.width, texture.height))
-            if scale < 1, colorSpace.name == gpu.workingColorSpace.name {
-                resized = try resize.resized(texture, scale: scale)
-            } else if scale < 1 {
+            if scale < 1 {
                 let linear = try self.linear(texture, colorSpace: colorSpace)
                 resized = try withExtendedLifetime(linear) { try resize.resized(linear.texture, scale: scale) }
                 sourceSpace = gpu.workingColorSpace
+                source = resized!.texture
             }
-            if let resized { source = resized.texture }
         }
         var mapped: PooledTexture?
         if sourceSpace.name == gpu.workingColorSpace.name {
@@ -132,7 +141,7 @@ public final class ImageEncoder {
             throw EncodeError.imageCreation
         }
         return try withExtendedLifetime((resized, mapped)) {
-            format.bitsPerChannel == 8 ? try surfacePicture(image, space: space) : try memoryPicture(image, format: format, space: space)
+            try surfacePicture(image, space: space)
         }
     }
 
@@ -146,19 +155,13 @@ public final class ImageEncoder {
     /// and profile, 25 percent smaller and no slower (measured on a 7008 by 4672 picture: 196 MB against
     /// 262, written in 89 ms against 145).
     func memoryPicture(_ image: CIImage, format: OutputFormat, space: OutputSpace) throws -> CGImage {
-        let pixelFormat: CIFormat = format.bitsPerChannel == 16 ? .RGBA16 : .RGBA8
-        guard let cgImage = gpu.ciContext.createCGImage(image, from: image.extent, format: pixelFormat,
+        if format.bitsPerChannel == 16 {
+            return try gpu.displayConvertStage().memoryPicture16(from: image, gpu: gpu, space: space)
+        }
+        guard let cgImage = gpu.ciContext.createCGImage(image, from: image.extent, format: .RGBA8,
                                                         colorSpace: space.colorSpace, deferred: false)
         else { throw EncodeError.imageCreation }
-        guard format.bitsPerChannel == 16 else { return cgImage }
-        let order = cgImage.bitmapInfo.rawValue & CGBitmapInfo.byteOrderMask.rawValue
-        guard let provider = cgImage.dataProvider,
-              let opaque = CGImage(width: cgImage.width, height: cgImage.height, bitsPerComponent: 16, bitsPerPixel: 64,
-                                   bytesPerRow: cgImage.bytesPerRow, space: space.colorSpace,
-                                   bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue | order),
-                                   provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
-        else { throw EncodeError.imageCreation }
-        return opaque
+        return cgImage
     }
 
     /// A JPEG's or HEIC's picture: rendered now into an IOSurface, then handed to ImageIO through

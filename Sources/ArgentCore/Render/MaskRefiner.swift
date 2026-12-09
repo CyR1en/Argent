@@ -190,16 +190,32 @@ public final class MaskRefiner: @unchecked Sendable {
     private struct Pipelines {
         let field: MTLComputePipelineState
         let guideFrame: MTLComputePipelineState
+        let guideFrameDirect: MTLComputePipelineState
         let down: MTLComputePipelineState
-        let terms: MTLComputePipelineState
+        let termsBoxH: MTLComputePipelineState
         let boxH: MTLComputePipelineState
-        let boxV: MTLComputePipelineState
-        let solve: MTLComputePipelineState
+        let boxVSolve: MTLComputePipelineState
         let out: MTLComputePipelineState
-        let feather: MTLComputePipelineState
+        let featherH: MTLComputePipelineState
+        let featherV: MTLComputePipelineState
+        let featherDirect: MTLComputePipelineState
         let contrast: MTLComputePipelineState
         let alphaField: MTLComputePipelineState
     }
+
+    private static let sharedPipelineLock = NSLock()
+    nonisolated(unsafe) private static var sharedPipelinesByDevice: [ObjectIdentifier: Pipelines] = [:]
+
+    /// Mirrors `MaskGuideTile` in `ShaderSource.maskRefiner`.
+    struct GuideTile {
+        var stride: UInt32
+        var tw: UInt32
+        var th: UInt32
+        var unused: UInt32
+    }
+
+    /// The widest Feather kernel the tiled passes hold (`mask_feather_h`, `mask_feather_v`); a wider one reads its texels directly.
+    static let featherTileRadius = 64
 
     /// Mirrors `MaskFeatherPass` in `ShaderSource.maskRefiner`.
     struct FeatherPass {
@@ -225,6 +241,9 @@ public final class MaskRefiner: @unchecked Sendable {
 
     private let device: MTLDevice
     private let queue: MTLCommandQueue
+    /// Where a build's and a Feather's passing textures come from and go back to, if the GPU's: a new texture's pages cost about as
+    /// much to bring in as the passes that fill it. Nil makes them new each time.
+    private let pool: TexturePool?
     private let lock = NSLock()
     private var pipelines: Pipelines?
     private var resample: MTLComputePipelineState?
@@ -234,9 +253,10 @@ public final class MaskRefiner: @unchecked Sendable {
     private var counts = Statistics()
     private var store: MaskSeedProvider?
 
-    public init(device: MTLDevice, queue: MTLCommandQueue, maximumBytes: Int = MaskRefiner.defaultMaximumBytes) {
+    public init(device: MTLDevice, queue: MTLCommandQueue, maximumBytes: Int = MaskRefiner.defaultMaximumBytes, pool: TexturePool? = nil) {
         self.device = device
         self.queue = queue
+        self.pool = pool
         self.limit = maximumBytes
     }
 
@@ -374,14 +394,20 @@ public final class MaskRefiner: @unchecked Sendable {
         descriptor.storageMode = .shared
         guard let texture = device.makeTexture(descriptor: descriptor) else { throw GPUError.textureAllocation }
         texture.label = "Mask seed"
-        var flipped = [UInt8](repeating: 0, count: raster.plane.count)
-        for row in 0..<raster.height {
-            let from = row * raster.width, to = (raster.height - 1 - row) * raster.width
-            flipped[to..<(to + raster.width)] = raster.plane[from..<(from + raster.width)]
+        let w = raster.width, h = raster.height
+        let flipped = [UInt8](unsafeUninitializedCapacity: w * h) { dst, initialized in
+            raster.plane.withUnsafeBytes { src in
+                let srcBase = src.baseAddress!
+                let dstBase = UnsafeMutableRawPointer(dst.baseAddress!)
+                for row in 0..<h {
+                    memcpy(dstBase.advanced(by: (h - 1 - row) * w), srcBase.advanced(by: row * w), w)
+                }
+            }
+            initialized = w * h
         }
         flipped.withUnsafeBytes {
-            texture.replace(region: MTLRegionMake2D(0, 0, raster.width, raster.height), mipmapLevel: 0, withBytes: $0.baseAddress!,
-                            bytesPerRow: raster.width)
+            texture.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: $0.baseAddress!,
+                            bytesPerRow: w)
         }
         return texture
     }
@@ -394,16 +420,25 @@ public final class MaskRefiner: @unchecked Sendable {
 
     private func pipeline() throws -> Pipelines {
         if let pipelines { return pipelines }
-        let library = try device.makeLibrary(source: ShaderSource.maskRefiner, options: nil)
-        func state(_ name: String) throws -> MTLComputePipelineState {
-            guard let function = library.makeFunction(name: name) else { throw GPUError.shaderFunctionMissing(name) }
-            return try device.makeComputePipelineState(function: function)
+        let key = ObjectIdentifier(device)
+        let made = try Self.sharedPipelineLock.withLock {
+            if let existing = Self.sharedPipelinesByDevice[key] { return existing }
+            let library = try device.makeLibrary(source: ShaderSource.maskRefiner, options: nil)
+            func state(_ name: String) throws -> MTLComputePipelineState {
+                guard let function = library.makeFunction(name: name) else { throw GPUError.shaderFunctionMissing(name) }
+                return try device.makeComputePipelineState(function: function)
+            }
+            let built = Pipelines(field: try state("mask_refine_field"), guideFrame: try state("mask_refine_guide_frame"),
+                                  guideFrameDirect: try state("mask_refine_guide_frame_direct"),
+                                  down: try state("mask_refine_down"), termsBoxH: try state("mask_refine_terms_box_h"),
+                                  boxH: try state("mask_refine_box_h"), boxVSolve: try state("mask_refine_box_v_solve"),
+                                  out: try state("mask_refine_out"), featherH: try state("mask_feather_h"),
+                                  featherV: try state("mask_feather_v"),
+                                  featherDirect: try state("mask_feather_pass"), contrast: try state("mask_refine_contrast"),
+                                  alphaField: try state("mask_refine_alpha_field"))
+            Self.sharedPipelinesByDevice[key] = built
+            return built
         }
-        let made = Pipelines(field: try state("mask_refine_field"), guideFrame: try state("mask_refine_guide_frame"), down: try state("mask_refine_down"),
-                             terms: try state("mask_refine_terms"), boxH: try state("mask_refine_box_h"),
-                             boxV: try state("mask_refine_box_v"), solve: try state("mask_refine_solve"), out: try state("mask_refine_out"),
-                             feather: try state("mask_feather_pass"), contrast: try state("mask_refine_contrast"),
-                             alphaField: try state("mask_refine_alpha_field"))
         pipelines = made
         return made
     }
@@ -421,10 +456,27 @@ public final class MaskRefiner: @unchecked Sendable {
         texture.label = "Mask guide frame"
         guard let commandBuffer = queue.makeCommandBuffer() else { throw GPUError.noCommandQueue }
         guard let encoder = commandBuffer.makeComputeCommandEncoder() else { throw GPUError.noEncoder }
-        encoder.setComputePipelineState(made.guideFrame)
         encoder.setTexture(frame.texture, index: 0)
         encoder.setTexture(texture, index: 1)
-        encoder.dispatchPixels(made.guideFrame, width: size.width, height: size.height)
+        // The largest threadgroup whose source tile fits threadgroup memory: its outputs' span on each axis, with two texels for the
+        // ends' partial cover and two for rounding.
+        func tile(_ tw: Int, _ th: Int) -> (stride: Int, bytes: Int) {
+            let stride = (tw * frame.width + size.width - 1) / size.width + 4, rows = (th * frame.height + size.height - 1) / size.height + 4
+            return (stride, (stride * rows * 8 + 15) / 16 * 16)
+        }
+        if let (tw, th) = [(16, 8), (8, 8), (8, 4)].first(where: { tile($0.0, $0.1).bytes <= device.maxThreadgroupMemoryLength }) {
+            let (stride, bytes) = tile(tw, th)
+            var params = GuideTile(stride: UInt32(stride), tw: UInt32(tw), th: UInt32(th), unused: 0)
+            encoder.setComputePipelineState(made.guideFrame)
+            encoder.setBytes(&params, length: MemoryLayout<GuideTile>.stride, index: 0)
+            encoder.setThreadgroupMemoryLength(bytes, index: 0)
+            encoder.dispatchThreadgroups(MTLSize(width: (size.width + tw - 1) / tw, height: (size.height + th - 1) / th, depth: 1),
+                                         threadsPerThreadgroup: MTLSize(width: tw, height: th, depth: 1))
+        } else {
+            encoder.setComputePipelineState(made.guideFrameDirect)
+            encoder.dispatchThreads(MTLSize(width: size.width, height: size.height, depth: 1),
+                                    threadsPerThreadgroup: MTLSize(width: 16, height: 8, depth: 1))
+        }
         encoder.endEncoding()
         commandBuffer.commit()
         withExtendedLifetime(frame) { commandBuffer.waitUntilCompleted() }
@@ -498,15 +550,16 @@ public final class MaskRefiner: @unchecked Sendable {
     func featheredLocked(_ field: MTLTexture, feather: Float, size: MaskFieldSize) throws -> MTLTexture {
         let made = try pipeline()
         let sigma = MaskFeather.texelSigma(feather, size: size)
-        let across = try GPU.makeTexture(device: device, width: size.width, height: size.height, usage: [.shaderRead, .shaderWrite],
-                                         pixelFormat: .r32Float)
+        // The pass along rows into an `r32Float` texture, or the pool's `rg32Float`, whose first channel holds the same float.
+        let pooledAcross = try pool?.acquire(width: size.width, height: size.height, pixelFormat: .rg32Float)
+        let across = try pooledAcross?.texture
+            ?? GPU.makeTexture(device: device, width: size.width, height: size.height, usage: [.shaderRead, .shaderWrite], pixelFormat: .r32Float)
         across.label = "Mask feather pass"
         let texture = try GPU.makeTexture(device: device, width: size.width, height: size.height, usage: [.shaderRead, .shaderWrite],
                                           pixelFormat: .r16Float)
         texture.label = "Mask feathered field"
         guard let commandBuffer = queue.makeCommandBuffer() else { throw GPUError.noCommandQueue }
         guard let encoder = commandBuffer.makeComputeCommandEncoder() else { throw GPUError.noEncoder }
-        encoder.setComputePipelineState(made.feather)
         for (vertical, from, to, s) in [(false, field, across, sigma.x), (true, across, texture, sigma.y)] {
             let weights = MaskFeather.weights(sigma: s)
             var pass = FeatherPass(radius: UInt32(weights.count - 1), vertical: vertical ? 1 : 0)
@@ -514,11 +567,22 @@ public final class MaskRefiner: @unchecked Sendable {
             encoder.setTexture(to, index: 1)
             encoder.setBytes(&pass, length: MemoryLayout<FeatherPass>.stride, index: 0)
             weights.withUnsafeBytes { encoder.setBytes($0.baseAddress!, length: $0.count, index: 1) }
-            encoder.dispatchPixels(made.feather, width: size.width, height: size.height)
+            if pass.radius > UInt32(Self.featherTileRadius) {
+                encoder.setComputePipelineState(made.featherDirect)
+                encoder.dispatchPixels(made.featherDirect, width: size.width, height: size.height)
+            } else if vertical {
+                encoder.setComputePipelineState(made.featherV)
+                encoder.dispatchThreadgroups(MTLSize(width: (size.width + 15) / 16, height: (size.height + 63) / 64, depth: 1),
+                                             threadsPerThreadgroup: MTLSize(width: 16, height: 16, depth: 1))
+            } else {
+                encoder.setComputePipelineState(made.featherH)
+                encoder.dispatchThreadgroups(MTLSize(width: (size.width + 127) / 128, height: size.height, depth: 1),
+                                             threadsPerThreadgroup: MTLSize(width: 32, height: 1, depth: 1))
+            }
         }
         encoder.endEncoding()
         commandBuffer.commit()
-        withExtendedLifetime((field, across)) { commandBuffer.waitUntilCompleted() }
+        withExtendedLifetime((field, across, pooledAcross)) { commandBuffer.waitUntilCompleted() }
         if let error = commandBuffer.error { throw error }
         counts.feathers += 1
         counts.lastFeatherSeconds = commandBuffer.gpuEndTime - commandBuffer.gpuStartTime
@@ -554,7 +618,15 @@ public final class MaskRefiner: @unchecked Sendable {
         var rows = min(max(requested ?? Self.bandRows(seedWidth: w, seedHeight: h, radius: r, grid: grid), 1), h)
         if grid == 2, rows < h { rows = max(2, rows & ~1) }
         let textureRows = min(h, rows + 2 * margin)
+        // Every pass reads only rows of its band that an earlier pass of the band wrote, so a pooled texture's old contents are
+        // never read.
+        var pooled: [PooledTexture] = []
         func working(_ format: MTLPixelFormat, _ label: String) throws -> MTLTexture {
+            if let pool, format == .rgba32Float {
+                let held = try pool.acquire(width: w, height: textureRows, pixelFormat: format)
+                pooled.append(held)
+                return held.texture
+            }
             let texture = try GPU.makeTexture(device: device, width: w, height: textureRows, usage: [.shaderRead, .shaderWrite],
                                               pixelFormat: format)
             texture.label = label
@@ -576,6 +648,9 @@ public final class MaskRefiner: @unchecked Sendable {
         // Every band in one command buffer and one serial encoder: the working textures are reused band after band, and Metal orders
         // the reads after the writes.
         var y0 = 0
+        let hGroupsX = (w + 255) / 256
+        let vGroupsX = (w + 7) / 8
+        let outGroupsX = (size.width + 7) / 8
         while y0 < h {
             let y1 = min(h, y0 + rows)
             let s = max(0, y0 - margin), e = min(h, y1 + margin)
@@ -584,21 +659,54 @@ public final class MaskRefiner: @unchecked Sendable {
             band.outRow0 = UInt32(y0 / grid)
             band.outRows = UInt32((y1 + grid - 1) / grid - y0 / grid)
             let bandHeight = e - s
-            func dispatch(_ state: MTLComputePipelineState, _ textures: [MTLTexture], width: Int = w, height: Int) {
-                encoder.setComputePipelineState(state)
-                for (index, texture) in textures.enumerated() { encoder.setTexture(texture, index: index) }
-                encoder.setBytes(&band, length: MemoryLayout<Band>.stride, index: 0)
-                encoder.dispatchPixels(state, width: width, height: height)
+            // 1. Downsample guide + seed into a.
+            encoder.setComputePipelineState(made.down)
+            encoder.setTexture(guideFrame, index: 0)
+            encoder.setTexture(seed, index: 1)
+            encoder.setTexture(a, index: 2)
+            encoder.setBytes(&band, length: MemoryLayout<Band>.stride, index: 0)
+            encoder.dispatchThreads(MTLSize(width: w, height: bandHeight, depth: 1),
+                                    threadsPerThreadgroup: MTLSize(width: 16, height: 8, depth: 1))
+            // 2. Fused terms + horizontal box: a -> (scratch=boxH(A), b=boxH(B), c=boxH(C), d=boxH(D)).
+            encoder.setComputePipelineState(made.termsBoxH)
+            encoder.setTexture(a, index: 0)
+            encoder.setTexture(scratch, index: 1)
+            encoder.setTexture(b, index: 2)
+            encoder.setTexture(c, index: 3)
+            encoder.setTexture(d, index: 4)
+            encoder.setBytes(&band, length: MemoryLayout<Band>.stride, index: 0)
+            encoder.dispatchThreadgroups(MTLSize(width: hGroupsX, height: bandHeight, depth: 1),
+                                         threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
+            // 3. Fused vertical box for A, B, C, D + 3x3 solve: (scratch, b, c, d) -> a (= E).
+            encoder.setComputePipelineState(made.boxVSolve)
+            encoder.setTexture(scratch, index: 0)
+            encoder.setTexture(b, index: 1)
+            encoder.setTexture(c, index: 2)
+            encoder.setTexture(d, index: 3)
+            encoder.setTexture(a, index: 4)
+            encoder.setBytes(&band, length: MemoryLayout<Band>.stride, index: 0)
+            encoder.dispatchThreadgroups(MTLSize(width: vGroupsX, height: (bandHeight + 31) / 32, depth: 1),
+                                         threadsPerThreadgroup: MTLSize(width: 8, height: 32, depth: 1))
+            // 4. Horizontal box on E: a -> scratch.
+            encoder.setComputePipelineState(made.boxH)
+            encoder.setTexture(a, index: 0)
+            encoder.setTexture(scratch, index: 1)
+            encoder.setBytes(&band, length: MemoryLayout<Band>.stride, index: 0)
+            encoder.dispatchThreadgroups(MTLSize(width: hGroupsX, height: bandHeight, depth: 1),
+                                         threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
+            // 5. Final vertical box + optional 2x2 downsample: scratch -> output.
+            encoder.setComputePipelineState(made.out)
+            encoder.setTexture(scratch, index: 0)
+            encoder.setTexture(output, index: 1)
+            encoder.setBytes(&band, length: MemoryLayout<Band>.stride, index: 0)
+            let outRowsInt = Int(band.outRows)
+            if grid == 1 {
+                encoder.dispatchThreadgroups(MTLSize(width: outGroupsX, height: (outRowsInt + 31) / 32, depth: 1),
+                                             threadsPerThreadgroup: MTLSize(width: 8, height: 32, depth: 1))
+            } else {
+                encoder.dispatchThreadgroups(MTLSize(width: outGroupsX, height: (outRowsInt + 15) / 16, depth: 1),
+                                             threadsPerThreadgroup: MTLSize(width: 8, height: 16, depth: 1))
             }
-            dispatch(made.down, [guideFrame, seed, a], height: bandHeight)
-            dispatch(made.terms, [a, b, c, d], height: bandHeight)
-            for term in [a, b, c, d] {
-                dispatch(made.boxH, [term, scratch], height: bandHeight)
-                dispatch(made.boxV, [scratch, term], height: bandHeight)
-            }
-            dispatch(made.solve, [a, b, c, d, scratch], height: bandHeight)
-            dispatch(made.boxH, [scratch, a], height: bandHeight)
-            dispatch(made.out, [a, output], width: size.width, height: Int(band.outRows))
             y0 = y1
         }
         if parameters.contrast != 1 {
@@ -611,7 +719,7 @@ public final class MaskRefiner: @unchecked Sendable {
         }
         encoder.endEncoding()
         commandBuffer.commit()
-        withExtendedLifetime((seed, guideFrame, a, b, c, d, scratch)) { commandBuffer.waitUntilCompleted() }
+        withExtendedLifetime((seed, guideFrame, a, b, c, d, scratch, pooled)) { commandBuffer.waitUntilCompleted() }
         if let error = commandBuffer.error { throw error }
         report.gpuSeconds = commandBuffer.gpuEndTime - commandBuffer.gpuStartTime
         counts.builds += 1
