@@ -158,7 +158,7 @@ public final class GPU {
     func filmPipelines() throws -> FilmPipelines {
         try filmPipelineLock.withLock {
             if let filmPipelineSet { return filmPipelineSet }
-            let made = try FilmPipelines(library: try shaderLibrary(), device: device)
+            let made = try FilmPipelines(library: try shaderLibrary(), device: device, queue: queue)
             filmPipelineSet = made
             return made
         }

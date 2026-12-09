@@ -36,17 +36,34 @@ extension ShaderSource {
     static float3 output_gamut_map(float3 rgb, constant OutputGamutParameters& p, thread bool& changed) {
         changed = false;
         float3 lms = p.lmsFromWorking * rgb;
-        float3 lab = p.labFromRoots * float3(copysign(powr(abs(lms.x), 1.0f / 3.0f), lms.x),
-                                             copysign(powr(abs(lms.y), 1.0f / 3.0f), lms.y),
-                                             copysign(powr(abs(lms.z), 1.0f / 3.0f), lms.z));
+        float3 roots = float3(copysign(powr(abs(lms.x), 1.0f / 3.0f), lms.x),
+                              copysign(powr(abs(lms.y), 1.0f / 3.0f), lms.y),
+                              copysign(powr(abs(lms.z), 1.0f / 3.0f), lms.z));
+        float3 lab = p.labFromRoots * roots;
         float lightness = lab.x;
         float chroma = sqrt(lab.y * lab.y + lab.z * lab.z);
         if (!(chroma > 1e-5f) || !isfinite(lightness) || !isfinite(chroma)) { return rgb; }
+
+        float reach = 1.0f / p.threshold;
+        float3 white = p.rootsFromLab[0];
+        float3 rHi = reach * roots;
+        float3 rLo = rHi - (reach - 1.0f) * white;
+        float3 vLo = output_gamut_cube(rLo);
+        float3 vHi = output_gamut_cube(rHi);
+        float3 c0 = p.spaceFromLMS[0], c1 = p.spaceFromLMS[1], c2 = p.spaceFromLMS[2];
+        float3 spaceLo = max(c0, 0.0f) * vLo.x + min(c0, 0.0f) * vHi.x
+                       + max(c1, 0.0f) * vLo.y + min(c1, 0.0f) * vHi.y
+                       + max(c2, 0.0f) * vLo.z + min(c2, 0.0f) * vHi.z;
+        float3 spaceHi = max(c0, 0.0f) * vHi.x + min(c0, 0.0f) * vLo.x
+                       + max(c1, 0.0f) * vHi.y + min(c1, 0.0f) * vLo.y
+                       + max(c2, 0.0f) * vHi.z + min(c2, 0.0f) * vLo.z;
+        if (min3(spaceLo.x, spaceLo.y, spaceLo.z) >= 1e-5f && max3(spaceHi.x, spaceHi.y, spaceHi.z) <= 1.0f - 1e-5f) {
+            return rgb;
+        }
         int steps = p.marchSteps, halvings = p.halvings;
 
         // The hue's cusp.
         float hueA = lab.y / chroma, hueB = lab.z / chroma;
-        float3 white = p.rootsFromLab[0];
         float3 step = p.rootsFromLab[1] * hueA + p.rootsFromLab[2] * hueB;
         float lo = 0.0f, hi = p.saturationReach;
         for (int i = 1; i <= steps; i++) {
@@ -71,7 +88,6 @@ extension ShaderSource {
         float focal = min(max(cuspL + 0.5f * side * (e1 - sqrt(max(e1 * e1 - 2.0f * k * abs(offset), 0.0f))), 1e-4f), 1.0f - 1e-4f);
 
         float3 toward = float3(lightness - focal, lab.y, lab.z);
-        float reach = 1.0f / p.threshold;
         if (output_gamut_inside(output_gamut_light(reach, focal, toward, p.spaceFromLMS, p))) { return rgb; }
         lo = 0.0f;
         hi = reach;
