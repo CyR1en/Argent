@@ -184,6 +184,54 @@ enum EmulsionFilter {
 
     static let maxPixelHalo = 512
 
+    private struct WeightsKey: Hashable {
+        let deviceID: UInt64
+        let narrowBits: SIMD3<UInt32>
+        let wideBits: SIMD3<UInt32>
+        let pitchBits: UInt32
+    }
+
+    private struct CachedWeights {
+        let buffer: MTLBuffer
+        let count: Int
+        let countSmall: Int
+    }
+
+    private final class Cache: @unchecked Sendable {
+        let lock = NSLock()
+        var weights: [WeightsKey: CachedWeights] = [:]
+    }
+
+    private static let cache = Cache()
+
+    private static func cachedWeights(device: MTLDevice, narrow: SIMD3<Float>, wide: SIMD3<Float>, pitch: Float) throws -> CachedWeights {
+        let key = WeightsKey(deviceID: device.registryID,
+                             narrowBits: SIMD3(narrow.x.bitPattern, narrow.y.bitPattern, narrow.z.bitPattern),
+                             wideBits: SIMD3(wide.x.bitPattern, wide.y.bitPattern, wide.z.bitPattern),
+                             pitchBits: pitch.bitPattern)
+        if let hit = cache.lock.withLock({ cache.weights[key] }) { return hit }
+        let narrowChannels = (0..<3).map { taps(sigma: narrow[$0] / pitch) }
+        let wideChannels = (0..<3).map { taps(sigma: wide[$0] / pitch) }
+        let countSmall = narrowChannels.map(\.count).max()!
+        let count = max(countSmall, wideChannels.map(\.count).max()!)
+        let channels = narrowChannels + wideChannels
+        let packed = (0..<2 * count).map { i -> SIMD4<Float> in
+            let band = i / count, k = i % count
+            var entry = SIMD4<Float>.zero
+            for c in 0..<3 where k < channels[band * 3 + c].count { entry[c] = channels[band * 3 + c][k] }
+            return entry
+        }
+        guard let buffer = device.makeBuffer(bytes: packed, length: packed.count * 16, options: .storageModeShared) else {
+            throw GPUError.textureAllocation
+        }
+        let entry = CachedWeights(buffer: buffer, count: count, countSmall: countSmall)
+        cache.lock.withLock {
+            if cache.weights.count >= 32 { cache.weights.removeAll() }
+            cache.weights[key] = entry
+        }
+        return entry
+    }
+
     static func apply(
         narrow: SIMD3<Float>, wide: SIMD3<Float>, mixture: SIMD4<Float>, pitch: Float,
         to surface: MTLTexture, gpu: GPU, into cb: MTLCommandBuffer
@@ -193,47 +241,76 @@ enum EmulsionFilter {
         guard maxSigma.isFinite, maxSigma >= 0, Int(ceil(4 * Double(maxSigma))) <= maxPixelHalo else {
             throw StockError.badValue("optics kernel exceeds supported pixel radius of \(maxPixelHalo)")
         }
-        let channels = [narrow, wide].flatMap { s in (0..<3).map { taps(sigma: s[$0] / pitch) } }
-        let count = channels.map(\.count).max()!
-        let packed = (0..<2 * count).map { i -> SIMD4<Float> in
-            let band = i / count, k = i % count
-            var entry = SIMD4<Float>.zero
-            for c in 0..<3 where k < channels[band * 3 + c].count { entry[c] = channels[band * 3 + c][k] }
-            return entry
-        }
-        guard let weights = gpu.device.makeBuffer(bytes: packed, length: packed.count * 16) else {
-            throw GPUError.textureAllocation
-        }
+        let wCache = try cachedWeights(device: gpu.device, narrow: narrow, wide: wide, pitch: pitch)
+        let weights = wCache.buffer
+        let count = wCache.count, countSmall = wCache.countSmall
         let strip = 128, halo = count - 1, span = min(surface.height, strip + 2 * halo)
         // A 16-bit render's dye amounts (`DyeStorage.float32`) are blurred through 32-bit strips by kernels that keep the sums as
         // they are; every other surface through half-float strips, each sum rounded to the nearest half float, as always.
         let floats = surface.pixelFormat == DyeStorage.float32.pixelFormat
-        let first = try GPU.makeTexture(device: gpu.device, width: surface.width, height: span, usage: [.shaderRead, .shaderWrite],
-                                        pixelFormat: floats ? .rgba32Float : .rgba16Float)
-        let second = try GPU.makeTexture(device: gpu.device, width: surface.width, height: span, usage: [.shaderRead, .shaderWrite],
-                                         pixelFormat: floats ? .rgba32Float : .rgba16Float)
+        let stripFormat: MTLPixelFormat = floats ? .rgba32Float : .rgba16Float
+        let first = try gpu.texturePool.acquire(width: surface.width, height: span, pixelFormat: stripFormat)
+        let second = try gpu.texturePool.acquire(width: surface.width, height: span, pixelFormat: stripFormat)
         let kernels = try gpu.filmPipelines()
         let floatKernels = floats ? try gpu.floatDyePipelines() : nil
+        let hPipe = floatKernels?.opticalHorizontal ?? kernels.opticalHorizontal
+        let vPipe = floatKernels?.opticalVertical ?? kernels.opticalVertical
+        let maxTG = gpu.device.maxThreadgroupMemoryLength
+        let elemBytes = floats ? 16 : 8
+        let hTileCols = halo <= 64 ? (256 - 2 * halo) : 256
+        let hTGBytes = ((hTileCols + 2 * halo) * elemBytes + 15) & ~15
+        let softCap = min(16384, maxTG)
+        var rowsPerTG = 0
+        var vTGBytes = 16
+        for candidate in [64, 32, 16] {
+            let needed = ((candidate + 2 * halo) * 16 * elemBytes + 15) & ~15
+            if needed <= softCap {
+                rowsPerTG = candidate; vTGBytes = needed; break
+            }
+        }
+        if rowsPerTG == 0 {
+            let needed = ((16 + 2 * halo) * 16 * elemBytes + 15) & ~15
+            if needed <= maxTG { rowsPerTG = 16; vTGBytes = needed }
+        }
+        let vPackedW = Int32((rowsPerTG << 16) | countSmall)
+        let vDispatchStep = rowsPerTG > 0 ? rowsPerTG : 16
         var mixture = mixture
         var completed = 0
         for y in stride(from: 0, to: surface.height, by: strip) {
             let rows = min(strip, surface.height - y)
             let next = min(surface.height, y + rows + halo)
-            func encode(_ pipe: MTLComputePipelineState, start: Int, length: Int) throws {
-                guard length > 0 else { return }
+            let hLen = next - completed
+            if hLen > 0 {
                 guard let e = cb.makeComputeCommandEncoder() else { throw GPUError.noEncoder }
-                var params = SIMD4<Int32>(Int32(start), Int32(count), Int32(span), 0)
-                e.setComputePipelineState(pipe)
-                e.setTexture(surface, index: 0); e.setTexture(first, index: 1); e.setTexture(second, index: 2)
-                e.setBuffer(weights, offset: 0, index: 0); e.setBytes(&params, length: 16, index: 1);
-                e.setBytes(&mixture, length: 16, index: 2)
-                e.dispatchPixels(pipe, width: surface.width, height: length)
+                var params = SIMD4<Int32>(Int32(completed), Int32(count), Int32(span), Int32(countSmall))
+                e.setComputePipelineState(hPipe)
+                e.setTexture(surface, index: 0); e.setTexture(first.texture, index: 1); e.setTexture(second.texture, index: 2)
+                e.setBuffer(weights, offset: 0, index: 0); e.setBytes(&params, length: 16, index: 1)
+                e.setThreadgroupMemoryLength(hTGBytes, index: 0)
+                e.dispatchThreadgroups(MTLSize(width: (surface.width + hTileCols - 1) / hTileCols, height: hLen, depth: 1),
+                                       threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
                 e.endEncoding()
             }
-            try encode(floatKernels?.opticalHorizontal ?? kernels.opticalHorizontal, start: completed, length: next - completed)
-            try encode(floatKernels?.opticalVertical ?? kernels.opticalVertical, start: y, length: rows)
+            if rows > 0 {
+                guard let e = cb.makeComputeCommandEncoder() else { throw GPUError.noEncoder }
+                var params = SIMD4<Int32>(Int32(y), Int32(count), Int32(span), vPackedW)
+                e.setComputePipelineState(vPipe)
+                e.setTexture(surface, index: 0); e.setTexture(first.texture, index: 1); e.setTexture(second.texture, index: 2)
+                e.setBuffer(weights, offset: 0, index: 0); e.setBytes(&params, length: 16, index: 1)
+                e.setBytes(&mixture, length: 16, index: 2)
+                e.setThreadgroupMemoryLength(vTGBytes, index: 0)
+                e.dispatchThreadgroups(MTLSize(width: (surface.width + 15) / 16, height: (rows + vDispatchStep - 1) / vDispatchStep, depth: 1),
+                                       threadsPerThreadgroup: MTLSize(width: 16, height: 16, depth: 1))
+                e.endEncoding()
+            }
             completed = next
         }
+        final class OpticalKeepAlive: @unchecked Sendable {
+            let textures: [PooledTexture]
+            init(_ textures: [PooledTexture]) { self.textures = textures }
+        }
+        let retained = OpticalKeepAlive([first, second])
+        cb.addCompletedHandler { _ in withExtendedLifetime(retained) {} }
     }
 }
 

@@ -352,13 +352,16 @@ public final class FilmRenderer {
         // density's alpha, and the print pass looks up its offset there.
         let toneTable = settings.tone.isActive ? try printToneTable(settings) : nil
 
+        guard let commandBuffer = gpu.queue.makeCommandBuffer() else { throw GPUError.noCommandQueue }
         // The scene mapping: for a gain-table Light compiler's tone controls, its tables for this
         // stock and these settings, and for Highlights and Shadows the frame's local base field, at
         // low resolution and from the frame before Exposure, so preview and file agree. The field is
-        // made once here and read by both the halation source and the Negative LUT pass.
+        // made once here (fused into `commandBuffer` when uncached) and read by both the halation
+        // source and the Negative LUT pass.
         let printOffset = SIMD3(printParams.offsetR, printParams.offsetG, printParams.offsetB)
-        var (scene, toneBase) = try sceneInputs(frame, settings: settings, exposureStops: negativeParams.exposureStops, seeds: seeds,
-                                                printOffset: printOffset, reuseToneBase: reuseToneBase && !inPlace)
+        var (scene, toneBase, toneBaseScratch, commitToneBase) = try sceneInputs(
+            frame, settings: settings, exposureStops: negativeParams.exposureStops, seeds: seeds,
+            printOffset: printOffset, reuseToneBase: reuseToneBase && !inPlace, into: commandBuffer)
         // Presence's analysis is made from the untouched decode, so it is asked for before any pass writes over the frame.
         let presence = try given ?? presenceInputs(frame, settings: settings, exposureStops: negativeParams.exposureStops,
                                                    printOffset: printOffset)
@@ -369,18 +372,18 @@ public final class FilmRenderer {
         // The Halation control scales the stock's strength: at 1 the stock's own, to the bit, and at 0
         // no field is made, so the render is the one without halation.
         var halation: PooledTexture?
+        var halationScratch: [PooledTexture] = []
         let scalarHalo = stock.monochrome != nil && stock.manifestSchema >= 3 && stock.halation != nil && settings.halation
         let layerLog = negativeParams.layer.mode != 0 || scalarHalo
         var activeHalo = settings.halation && settings.halationAmount > 0 ? stock.halation : nil
         activeHalo?.strength *= settings.halationAmount
-        var haloSeconds = 0.0
-        if !layerLog, let h = activeHalo {
-            let field = try halationField.timedField(for: frame, exposureStops: negativeParams.exposureStops, halation: h, scene: scene)
-            halation = field.texture
-            haloSeconds = field.seconds
-        }
 
-        guard let commandBuffer = gpu.queue.makeCommandBuffer() else { throw GPUError.noCommandQueue }
+        if !layerLog, let h = activeHalo {
+            let encoded = try halationField.encodeField(for: frame, exposureStops: negativeParams.exposureStops,
+                                                        halation: h, scene: scene, into: commandBuffer)
+            halation = encoded.texture
+            halationScratch = encoded.keepAlive
+        }
         let spatial = layerLog && (activeHalo != nil || optics != nil)
         if spatial {
             if scalarHalo {
@@ -407,6 +410,7 @@ public final class FilmRenderer {
         }
         try negativePass.encode(input: frame.texture, output: densities.texture, lut: negativeTexture,
                                 params: negativeParams, halation: halation?.texture, scene: scene, toneTable: toneTable, into: commandBuffer)
+        var spatialField: HalationField.ReturnedExposure?
         if spatial {
             let pitch = settings.filmFormat.longEdgeMicrometres / Float(max(frame.width,frame.height))
             if let optics {
@@ -416,29 +420,24 @@ public final class FilmRenderer {
                 try halationField.returnedExposure(from: densities.texture, scale: negativeParams.layer.storageScale,
                                                    gate: settings.filmFormat.longEdgeMicrometres, halation: $0, into: commandBuffer)
             }
-            if let field, optics == nil {
-                negativeParams.layer.mode = 1
-                negativeParams.layer.transport = field.transport
-                try negativePass.encode(input:frame.texture,output:densities.texture,lut:negativeTexture,params:negativeParams,
-                                        halation:field.texture,scene:scene,toneTable:toneTable,into:commandBuffer)
-            } else {
-                guard let e = commandBuffer.makeComputeCommandEncoder() else { throw GPUError.noEncoder }
-                let pipeline = try gpu.filmPipelines().developLayer
-                e.setComputePipelineState(pipeline)
-                e.setTexture(densities.texture,index:0)
-                e.setTexture(field?.texture ?? negativeTexturePlaceholder,index:1)
-                e.setTexture(negativeTexture,index:2)
-                var transport = field?.transport ?? .zero
-                e.setBytes(&negativeParams,length:MemoryLayout<LUTParams>.stride,index:0)
-                e.setBytes(&transport,length:MemoryLayout<SIMD4<Float>>.stride,index:1)
-                e.dispatchPixels(pipeline,width:frame.width,height:frame.height)
-                e.endEncoding()
-            }
+            spatialField = field
+            guard let e = commandBuffer.makeComputeCommandEncoder() else { throw GPUError.noEncoder }
+            let pipelines = try gpu.filmPipelines()
+            let pipeline = dyes == .float32 ? pipelines.developLayer : pipelines.developLayerHalf
+            e.setComputePipelineState(pipeline)
+            e.setTexture(densities.texture, index: 0)
+            e.setTexture(field?.texture ?? negativeTexturePlaceholder, index: 1)
+            e.setTexture(negativeTexture, index: 2)
+            var transport = field?.transport ?? .zero
+            e.setBytes(&negativeParams, length: MemoryLayout<LUTParams>.stride, index: 0)
+            e.setBytes(&transport, length: MemoryLayout<SIMD4<Float>>.stride, index: 1)
+            e.dispatchPixels(pipeline, width: frame.width, height: frame.height)
+            e.endEncoding()
             if let optics {
                 try EmulsionFilter.apply(optics, adjacency: true, pitch: pitch, to: densities.texture, gpu: gpu, into: commandBuffer)
             }
         }
-        if optics != nil, stock.monochrome == nil, let masks = scene.masks, masks.parameters.balanceAny != 0 {
+        if spatial, stock.monochrome == nil, let masks = scene.masks, masks.parameters.balanceAny != 0 {
             let pipe = try toneLock.withLock {
                 if let layerBalancePipeline { return layerBalancePipeline }
                 let source = try ShaderSource.strippingKernels(ShaderSource.localMaskLibrary()) + ShaderSource.layerBalance
@@ -489,10 +488,11 @@ public final class FilmRenderer {
         // The GPU reads these textures until the buffer finishes, so ARC must not hand
         // them back to the pool before then. `scene` holds a frame with masks' coverage, so a field cannot be written over under this
         // render; it lets go here (`MaskCoverage`).
-        withExtendedLifetime((frame, densities, halation, toneBase, scene)) { commandBuffer.waitUntilCompleted() }
+        withExtendedLifetime((frame, densities, halation, halationScratch, spatialField, toneBase, toneBaseScratch, scene)) { commandBuffer.waitUntilCompleted() }
         if let error = commandBuffer.error { throw error }
+        commitToneBase()
 
-        return RenderedFrame(image: output, gpuSeconds: haloSeconds + commandBuffer.gpuEndTime - commandBuffer.gpuStartTime)
+        return RenderedFrame(image: output, gpuSeconds: commandBuffer.gpuEndTime - commandBuffer.gpuStartTime)
     }
 
     /// What the Negative LUT pass and the halation source read of the scene for `frame` under `settings`, and the base field they share.
@@ -513,6 +513,33 @@ public final class FilmRenderer {
         }
         scene.base = toneBase?.texture
         return (scene, toneBase)
+    }
+
+    private func sceneInputs(
+        _ frame: LinearFrame, settings: DevelopSettings, exposureStops: Float, seeds: (any MaskSeedProvider)? = nil,
+        printOffset: SIMD3<Float>, reuseToneBase: Bool = false, into commandBuffer: MTLCommandBuffer
+    ) throws -> (scene: ManualSceneInputs, base: PooledTexture?, scratch: [PooledTexture], commitCache: () -> Void) {
+        var toneBase: PooledTexture?
+        var scratch: [PooledTexture] = []
+        var commit: () -> Void = {}
+        if settings.manual.needsToneBase || settings.tone.isActive {
+            let encoded = try toneBaseField.encodeOrReuse(for: frame, parameters: .compiler2026_10_29_1,
+                                                          reuse: reuseToneBase, into: commandBuffer)
+            toneBase = encoded.field
+            scratch = encoded.keepAlive
+            commit = encoded.commitCache
+        }
+        let tone = try toneInputs(settings, exposureStops: exposureStops, printOffset: printOffset)
+        let masks = try maskInputs(frame, settings: settings, exposureStops: exposureStops, printOffset: printOffset, seeds: seeds,
+                                   tone: tone?.tables)
+        var scene: ManualSceneInputs
+        if let tone {
+            scene = try ManualSceneInputs(settings.manual, tables: tone.tables, buffer: tone.buffer, base: toneBase?.texture, masks: masks)
+        } else {
+            scene = try ManualSceneInputs(settings.manual, masks: masks)
+        }
+        scene.base = toneBase?.texture
+        return (scene, toneBase, scratch, commit)
     }
 
     /// A frame's masks ready to bind, or `nil` when none changes a pixel, so the render takes today's kernels and asks for no coverage.

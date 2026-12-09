@@ -16,10 +16,11 @@ struct FilmPipelines {
     let halationMix: MTLComputePipelineState
     let opticalPaper: MTLComputePipelineState
     let cloudHorizontal, cloudPrint: MTLComputePipelineState
-    let cloudPrintNative, cloudPrintOutputTile, cloudPrintFineReduce: MTLComputePipelineState
+    let cloudPrintNative, cloudPrintReduced: MTLComputePipelineState
+    let cloudStripH, cloudStripV, cloudStripPrintNative, cloudStripPrintReduced: MTLComputePipelineState
     let cloudGammaLUT: MTLTexture
     let opticalHorizontal, opticalVertical: MTLComputePipelineState
-    let restrictLayer, scatterLayer, accumulateLayer, developLayer: MTLComputePipelineState
+    let restrictLayer, restrictLayerTile, scatterLayer, scatterLayerX, scatterLayerY, accumulateLayer, developLayer, developLayerHalf: MTLComputePipelineState
     let toneBase: ToneBaseField.Kernels
     let toneBaseMap: MTLComputePipelineState
 
@@ -42,11 +43,15 @@ struct FilmPipelines {
         cloudHorizontal = try pipeline("cloud_horizontal")
         cloudPrint = try pipeline("cloud_print")
         cloudPrintNative = try pipeline("cloud_print_native")
-        cloudPrintOutputTile = try pipeline("cloud_print_output_tile")
-        cloudPrintFineReduce = try pipeline("cloud_print_fine_reduce")
+        cloudPrintReduced = try pipeline("cloud_print_reduced")
+        cloudStripH = try pipeline("cloud_strip_h")
+        cloudStripV = try pipeline("cloud_strip_v")
+        cloudStripPrintNative = try pipeline("cloud_strip_print_native")
+        cloudStripPrintReduced = try pipeline("cloud_strip_print_reduced")
         let gammaPipe = try pipeline("cloud_gamma_lut")
+        let gammaFormat: MTLPixelFormat = device.supports32BitFloatFiltering ? .r32Float : .r16Float
         let gammaTex = try GPU.makeTexture(device: device, width: 256, height: 128,
-                                           usage: [.shaderRead, .shaderWrite], pixelFormat: .r32Float)
+                                           usage: [.shaderRead, .shaderWrite], pixelFormat: gammaFormat)
         guard let cb = queue.makeCommandBuffer(), let enc = cb.makeComputeCommandEncoder() else { throw GPUError.noCommandQueue }
         enc.setComputePipelineState(gammaPipe)
         enc.setTexture(gammaTex, index: 0)
@@ -59,9 +64,13 @@ struct FilmPipelines {
         opticalHorizontal = try pipeline("optical_horizontal")
         opticalVertical = try pipeline("optical_vertical")
         restrictLayer = try pipeline("layer_restrict")
+        restrictLayerTile = try pipeline("layer_restrict_tile")
         scatterLayer = try pipeline("layer_scatter")
+        scatterLayerX = try pipeline("layer_scatter_x")
+        scatterLayerY = try pipeline("layer_scatter_y")
         accumulateLayer = try pipeline("layer_accumulate")
         developLayer = try pipeline("layer_develop")
+        developLayerHalf = try pipeline("layer_develop_half")
         toneBase = try ToneBaseField.Kernels(library: library, device: device)
         toneBaseMap = try pipeline("tone_base_map")
     }

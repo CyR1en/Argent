@@ -131,10 +131,16 @@ extension ShaderSource {
         }
         switch base {
         case "optical_horizontal":
-            return [("small.write(float4(half4(half3(a),1.h)),at); large.write(float4(half4(half3(b),1.h)),at);",
+            return [("threadgroup half4 *tgRow [[threadgroup(0)]],", "threadgroup float4 *tgRow [[threadgroup(0)]],"),
+                    ("tgRow[tid.x] = half4(input.read(uint2(sx, y)));", "tgRow[tid.x] = input.read(uint2(sx, y));"),
+                    ("tgRow[gx] = half4(input.read(uint2(sx, y)));", "tgRow[gx] = input.read(uint2(sx, y));"),
+                    ("small.write(float4(half4(half3(a),1.h)),at); large.write(float4(half4(half3(b),1.h)),at);",
                      "small.write(float4(a,1.f),at); large.write(float4(b,1.f),at);")]
         case "optical_vertical":
-            return [("surface.write(float4(half4(half3(v),half(orig.a))),at);", "surface.write(float4(v,orig.a),at);")]
+            return [("threadgroup half4 *tg [[threadgroup(0)]],", "threadgroup float4 *tg [[threadgroup(0)]],"),
+                    ("inX ? half4(small.read(uint2(x, sy))) : half4(0.h);", "inX ? small.read(uint2(x, sy)) : float4(0.f);"),
+                    ("inX ? half4(large.read(uint2(x, sy))) : half4(0.h);", "inX ? large.read(uint2(x, sy)) : float4(0.f);"),
+                    ("surface.write(float4(half4(half3(v),half(orig.a))),at);", "surface.write(float4(v,orig.a),at);")]
         default:
             throw FloatDyeShaderError.kernelMissing(base)
         }

@@ -225,31 +225,207 @@ struct DyeCloudPrint {
         var tileWidth: Int32 = 0
         var first: UInt32 = 1
         var last: UInt32 = 1
+        var radiusS: Int32 = 0
+        var radiusL: Int32 = 0
+        var tileHeight: Int32 = 0
+        var shiftM: UInt32 = 0
+        var chunkW: Int32 = 0
+        var chunkH: Int32 = 0
     }
+
+    private struct WeightsKey: Hashable {
+        let deviceID: UInt64
+        let pitchBits: UInt64
+        let d0Bits: UInt32
+        let d1Bits: UInt32
+    }
+
+    private struct CachedWeights {
+        let buffer: MTLBuffer
+        let radius: Int
+        let radiusS: Int
+        let radiusL: Int
+        let ratios: SIMD2<Float>
+    }
+
+    private struct SamplesKey: Hashable {
+        let deviceID: UInt64
+        let stockID: String
+        let processID: String?
+        let mediumID: String?
+        let densityRangeBits: UInt32
+        let sigmaSampleBits: UInt32
+        let knotsCount: Int
+    }
+
+    private struct CurveKey: Hashable {
+        let deviceID: UInt64
+        let curves: ToneCurves
+    }
+
+    private final class ResourceCache: @unchecked Sendable {
+        let lock = NSLock()
+        var weights: [WeightsKey: CachedWeights] = [:]
+        var samples: [SamplesKey: MTLBuffer] = [:]
+        var curves: [CurveKey: (texture: MTLTexture, parameters: ToneCurveParameters)] = [:]
+    }
+
+    private static let cache = ResourceCache()
 
     static func finishCurves(_ curves: ToneCurves, gpu: GPU, placeholder: MTLTexture) throws -> (
         MTLTexture, ToneCurveParameters
     ) {
+        guard curves.hasEffect else { return (placeholder, ToneCurveParameters()) }
+        let key = CurveKey(deviceID: gpu.device.registryID, curves: curves)
+        if let hit = cache.lock.withLock({ cache.curves[key] }) {
+            return (hit.texture, hit.parameters)
+        }
         var cp = ToneCurveParameters()
-        var curveTexture = placeholder
-        if curves.hasEffect {
-            let channels = try curves.compiled().channels
-            let count = channels[0].samples.count
-            cp.tableSize = UInt32(count)
-            cp.finiteOutput = curves.version == "2026-10-09-curves-2" ? 1 : 0
-            for c in channels.indices {
-                cp.startSlope[c] = channels[c].startSlope; cp.endSlope[c] = channels[c].endSlope
-                if channels[c].active { cp.activeMask |= 1 << UInt32(c) }
-            }
-            curveTexture = try GPU.makeTexture(
-                device: gpu.device, width: count, height: 1, usage: .shaderRead, pixelFormat: .rgba32Float)
-            let values = (0..<count).map { i in
-                SIMD4(channels[0].samples[i], channels[1].samples[i], channels[2].samples[i], channels[3].samples[i])
-            }
-            curveTexture.replace(
-                region: MTLRegionMake2D(0, 0, count, 1), mipmapLevel: 0, withBytes: values, bytesPerRow: count * 16)
+        let channels = try curves.compiled().channels
+        let count = channels[0].samples.count
+        cp.tableSize = UInt32(count)
+        cp.finiteOutput = curves.version == "2026-10-09-curves-2" ? 1 : 0
+        for c in channels.indices {
+            cp.startSlope[c] = channels[c].startSlope; cp.endSlope[c] = channels[c].endSlope
+            if channels[c].active { cp.activeMask |= 1 << UInt32(c) }
+        }
+        let curveTexture = try GPU.makeTexture(
+            device: gpu.device, width: count, height: 1, usage: .shaderRead, pixelFormat: .rgba32Float)
+        let values = (0..<count).map { i in
+            SIMD4(channels[0].samples[i], channels[1].samples[i], channels[2].samples[i], channels[3].samples[i])
+        }
+        curveTexture.replace(
+            region: MTLRegionMake2D(0, 0, count, 1), mipmapLevel: 0, withBytes: values, bytesPerRow: count * 16)
+        cache.lock.withLock {
+            if cache.curves.count >= 8 { cache.curves.removeAll() }
+            cache.curves[key] = (curveTexture, cp)
         }
         return (curveTexture, cp)
+    }
+
+    private static func cachedWeights(device: MTLDevice, diameters: [Float], pitch: Double) throws -> CachedWeights {
+        let key = WeightsKey(deviceID: device.registryID, pitchBits: pitch.bitPattern,
+                             d0Bits: diameters[0].bitPattern, d1Bits: diameters[1].bitPattern)
+        if let hit = cache.lock.withLock({ cache.weights[key] }) { return hit }
+        let kernels = diameters.map { diameter in
+            let taps = GrainField.kernel(sigma: Float(Double(diameter) * sqrt(4.082) / (2 * Double.pi * pitch)))
+            let norm = sqrt(taps.reduce(0) { $0 + $1 * $1 })
+            return taps.suffix(from: taps.count / 2).map { $0 / norm }
+        }
+        let radiusS = kernels[0].count - 1
+        let radiusL = kernels[1].count - 1
+        let radius = max(radiusS, radiusL)
+        let taps = (0...radius).map { i in
+            SIMD2(i < kernels[0].count ? kernels[0][i] : 0, i < kernels[1].count ? kernels[1][i] : 0)
+        }
+        guard let buffer = device.makeBuffer(bytes: taps, length: taps.count * 8, options: .storageModeShared) else {
+            throw GPUError.textureAllocation
+        }
+        let ratios = SIMD2(diameters.map { Float(GrainModel.apertureRatio(diameter: Double($0), pitch: pitch)) })
+        let entry = CachedWeights(buffer: buffer, radius: radius, radiusS: radiusS, radiusL: radiusL, ratios: ratios)
+        cache.lock.withLock {
+            if cache.weights.count >= 16 { cache.weights.removeAll() }
+            cache.weights[key] = entry
+        }
+        return entry
+    }
+
+    private static func cachedSamples(device: MTLDevice, stock: Stock, grain: GrainTable, model: StructuralGrain) throws -> MTLBuffer {
+        let midSigma = grain.sigma48[grain.sigma48.count / 2].first ?? 0
+        let key = SamplesKey(deviceID: device.registryID, stockID: stock.id,
+                             processID: stock.resolvedProcessID, mediumID: stock.resolvedPrintMediumID,
+                             densityRangeBits: stock.densityRange.bitPattern,
+                             sigmaSampleBits: midSigma.bitPattern, knotsCount: model.densityKnotsNet.count)
+        if let hit = cache.lock.withLock({ cache.samples[key] }) { return hit }
+        var table = grain.sampled().enumerated().map { i, sigma -> SIMD4<Float> in
+            let d = Float(i) / 255 * stock.densityRange, knots = model.densityKnotsNet,
+                shares = model.fineVarianceShare48
+            let high = knots.firstIndex(where: { $0 >= d }) ?? knots.count - 1, low = max(0, high - 1)
+            let t = low == high ? 0 : min(1, max(0, (d - knots[low]) / (knots[high] - knots[low])))
+            return SIMD4(sigma, shares[low] + t * (shares[high] - shares[low]))
+        }
+        table[0] = SIMD4(.zero, table[0].w)  // A positive variable with zero mean has zero variance.
+        guard let buffer = device.makeBuffer(bytes: table, length: table.count * 16, options: .storageModeShared) else {
+            throw GPUError.textureAllocation
+        }
+        cache.lock.withLock {
+            if cache.samples.count >= 24 { cache.samples.removeAll() }
+            cache.samples[key] = buffer
+        }
+        return buffer
+    }
+
+    private static func align16(_ bytes: Int) -> Int { (bytes + 15) & ~15 }
+
+    private static func nativeTGBytes(radius: Int, sr: Int) -> Int {
+        let horizHalfs = ((16 + 2 * radius) * 32 * 3 + 7) & ~7
+        let grainBytes = horizHalfs * 2 + 256 * 3 * 4
+        var sharpBytes = 0
+        if sr > 0 && sr <= 6 {
+            let totalLuma = (32 + 2 * sr) * (16 + 2 * sr)
+            let lumaFloats = (totalLuma + 3) & ~3
+            let hBlurFloats = 32 * (16 + 2 * sr)
+            sharpBytes = (lumaFloats + hBlurFloats) * 4
+        }
+        return align16(max(grainBytes, sharpBytes))
+    }
+
+    private static func reducedTGBytes(ow: Int, oh: Int, cW: Int, cH: Int, radius: Int, sr: Int, shiftM: UInt32) -> Int {
+        let zaHalfs = (cW * cH * 3 + 7) & ~7
+        let horizHalfs = (((cH + 2 * radius) * cW * 3) + 7) & ~7
+        let grainBytes = (2 * zaHalfs + horizHalfs + 256 * 3) * 2
+        var sharpBytes = 0
+        if sr > 0 && sr <= 6 {
+            let totalLuma = (ow + 2 * sr) * (oh + 2 * sr)
+            let lumaFloats = (totalLuma + 3) & ~3
+            let hBlurFloats = ow * (oh + 2 * sr)
+            sharpBytes = (lumaFloats + hBlurFloats) * 4
+        }
+        let reduceBytes = shiftM > 5 ? 32 * 16 : 0
+        return align16(max(grainBytes, max(sharpBytes, reduceBytes)))
+    }
+
+    /// Pick `(ow, oh, shiftM, chunkW, chunkH, tgBytes)` maximizing GPU occupancy (`<= 16 KB` TG memory when possible)
+    /// and minimizing halo redundancy for any downsampled ratio.
+    private static func reducedTilePlan(
+        outW: Int, outH: Int, fw: Int, fh: Int, radius: Int, sr: Int, maxTGMem: Int
+    ) -> (ow: Int, oh: Int, shiftM: UInt32, cW: Int, cH: Int, tgBytes: Int)? {
+        let candidates: [(ow: Int, oh: Int, shiftM: UInt32)] = [
+            (16, 16, 0), (16, 8, 1), (8, 16, 1),
+            (8, 8, 2), (8, 4, 3), (4, 8, 3),
+            (4, 4, 4), (4, 2, 5), (2, 4, 5),
+            (1, 1, 8),
+        ]
+        // Prefer 1-chunk plans fitting in 16 KB (2+ concurrent threadgroups per core on Apple Silicon).
+        let softCap = min(16384, maxTGMem)
+        var best: (ow: Int, oh: Int, shiftM: UInt32, cW: Int, cH: Int, tgBytes: Int, score: Double)?
+        for cap in [softCap, maxTGMem] {
+            for c in candidates {
+                let maxFineX = (c.ow * fw + outW - 1) / outW + 1
+                let maxFineY = (c.oh * fh + outH - 1) / outH + 1
+                if c.ow == 1 && c.oh == 1 { continue }
+                let cW = min(maxFineX, 40)
+                let cH = min(maxFineY, 32)
+                guard maxFineX <= cW, maxFineY <= cH else { continue } // single-chunk fit
+                let tg = reducedTGBytes(ow: c.ow, oh: c.oh, cW: cW, cH: cH, radius: radius, sr: sr, shiftM: c.shiftM)
+                guard tg <= cap else { continue }
+                // Score: maximize useful fine pixels per (innov halo area * TG memory slot)
+                let haloArea = Double((cW + 2 * radius) * (cH + 2 * radius))
+                let fineArea = Double(cW * cH)
+                let eff = fineArea / haloArea
+                let slots = Double(max(1, maxTGMem / max(1, tg)))
+                let score = eff * min(slots, 2.0) * (1.0 + 0.05 * Double(c.ow * c.oh) / 256.0)
+                if best == nil || score > best!.score {
+                    best = (c.ow, c.oh, c.shiftM, cW, cH, tg, score)
+                }
+            }
+            if let best { return (best.ow, best.oh, best.shiftM, best.cW, best.cH, best.tgBytes) }
+        }
+        // Extreme downscale (e.g. 1x1 thumbnail): 1x1 output pixel with M = 256, chunked in 24x16 fine blocks.
+        let cW = min(24, fw), cH = min(16, fh)
+        let tg = reducedTGBytes(ow: 1, oh: 1, cW: cW, cH: cH, radius: radius, sr: sr, shiftM: 8)
+        guard tg <= maxTGMem else { return nil }
+        return (1, 1, 8, cW, cH, tg)
     }
 
     @discardableResult static func encode(
@@ -269,31 +445,18 @@ struct DyeCloudPrint {
             ?? max(frame.height, Int((Double(frame.height) * Double(developed) / Double(n)).rounded()))
         let pitch = Double(settings.filmFormat.longEdgeMicrometres) / Double(window?.fullLongSide ?? max(fw, fh))
         let diameters = [model.bandCloudDiametersUm[0], model.bandCloudDiametersUm.last!]
-        let kernels = diameters.map { diameter in
-            let taps = GrainField.kernel(sigma: Float(Double(diameter) * sqrt(4.082) / (2 * Double.pi * pitch)))
-            let norm = sqrt(taps.reduce(0) { $0 + $1 * $1 })
-            return taps.suffix(from: taps.count / 2).map { $0 / norm }
-        }
-        let radius = kernels.map(\.count).max()! - 1
-        let taps = (0...radius).map { i in
-            SIMD2(i < kernels[0].count ? kernels[0][i] : 0, i < kernels[1].count ? kernels[1][i] : 0)
-        }
+        let wCache = try cachedWeights(device: gpu.device, diameters: diameters, pitch: pitch)
+        let weights = wCache.buffer
+        let radius = wCache.radius
+        let samples = try cachedSamples(device: gpu.device, stock: stock, grain: grain, model: model)
         var brick = Brick(
             full: SIMD2(Int32(fw), Int32(fh)), outputSize: SIMD2(Int32(frame.width), Int32(frame.height)),
             radius: Int32(radius), seed: settings.grainSeed, amount: settings.grain, toned: tone == nil ? 0 : 1,
-            ratios: SIMD2(diameters.map { Float(GrainModel.apertureRatio(diameter: Double($0), pitch: pitch)) }))
+            ratios: wCache.ratios)
         brick.grainOrigin = SIMD2(Int32(window?.x ?? 0), Int32(window?.y ?? 0))
-        var table = grain.sampled().enumerated().map { i, sigma -> SIMD4<Float> in
-            let d = Float(i) / 255 * stock.densityRange, knots = model.densityKnotsNet,
-                shares = model.fineVarianceShare48
-            let high = knots.firstIndex(where: { $0 >= d }) ?? knots.count - 1, low = max(0, high - 1)
-            let t = low == high ? 0 : min(1, max(0, (d - knots[low]) / (knots[high] - knots[low])))
-            return SIMD4(sigma, shares[low] + t * (shares[high] - shares[low]))
-        }
-        table[0] = SIMD4(.zero, table[0].w)  // A positive variable with zero mean has zero variance.
-        guard let weights = gpu.device.makeBuffer(bytes: taps, length: taps.count * 8),
-            let samples = gpu.device.makeBuffer(bytes: table, length: table.count * 16)
-        else { throw GPUError.textureAllocation }
+        brick.radiusS = Int32(wCache.radiusS)
+        brick.radiusL = Int32(wCache.radiusL)
+
         let pipes = try gpu.filmPipelines()
         let curves = settings.manual.adjustments.curves
         var (curveTexture, cp) = try Self.finishCurves(curves, gpu: gpu, placeholder: densities)
@@ -301,6 +464,8 @@ struct DyeCloudPrint {
             info = PrintToneTableInfo()
         let tone = tone ?? [.zero]
         let sharpWeights = sharpening ?? [1]
+        let sr = max(Int(printParams.sharpenRadius), Int(printParams.scalingRadius))
+        let maxTGMem = gpu.device.maxThreadgroupMemoryLength
 
         func bindFast(_ e: MTLComputeCommandEncoder) {
             for (i, t) in [densities, output, lut, curveTexture, pipes.cloudGammaLUT].enumerated() {
@@ -318,39 +483,166 @@ struct DyeCloudPrint {
             e.setBytes(sharpWeights, length: sharpWeights.count * MemoryLayout<Float>.stride, index: 9)
         }
 
-        if radius <= 16, fw == frame.width, fh == frame.height, pipes.cloudPrintNative.maxTotalThreadsPerThreadgroup >= 256 {
-            guard let e = cb.makeComputeCommandEncoder() else { throw GPUError.noEncoder }
-            e.setComputePipelineState(pipes.cloudPrintNative)
-            bindFast(e)
-            let groups = MTLSize(width: (frame.width + 15) / 16, height: (frame.height + 15) / 16, depth: 1)
-            e.dispatchThreadgroups(groups, threadsPerThreadgroup: MTLSize(width: 16, height: 16, depth: 1))
-            e.endEncoding()
-            return samples.allocatedSize + weights.allocatedSize
+        // Large-frame SLC-resident strip pipeline: 1.03x innovation halo, zero TG grain bloat, max GPU occupancy.
+        if radius <= 16, max(fw, fh) > 1024,
+           pipes.cloudStripH.maxTotalThreadsPerThreadgroup >= 256,
+           pipes.cloudStripPrintNative.maxTotalThreadsPerThreadgroup >= 256,
+           pipes.cloudStripPrintReduced.maxTotalThreadsPerThreadgroup >= 256,
+           pipes.cloudStripPrintReduced.threadExecutionWidth >= 32 {
+            final class StripKeepAlive: @unchecked Sendable {
+                let textures: [PooledTexture]
+                init(_ textures: [PooledTexture]) { self.textures = textures }
+            }
+            let isNative = (fw == frame.width && fh == frame.height)
+            let targetFineStrip = isNative ? 128 : 64
+            let stripOutRows = isNative ? targetFineStrip : max(1, (targetFineStrip * frame.height) / fh)
+            let maxFineRows = isNative ? min(targetFineStrip, fh)
+                : min(fh, (stripOutRows * fh + frame.height - 1) / frame.height + 1)
+            let hHeight = maxFineRows + 2 * radius
+            let stripHA = try gpu.texturePool.acquire(width: fw, height: hHeight)
+            let stripHB = try gpu.texturePool.acquire(width: fw, height: hHeight)
+            var keepAlive: [PooledTexture] = [stripHA, stripHB]
+            let stripHCols = max(1, 256 - 2 * radius)
+            brick.chunkW = Int32(stripHCols)
+
+            if isNative {
+                let vTGBytes = align16(max((16 + 2 * radius) * 32 * 8,
+                                           sr > 0 && sr <= 6 ? (((32 + 2 * sr) * (16 + 2 * sr) + 3) & ~3 + 32 * (16 + 2 * sr)) * 4 : 16))
+                if vTGBytes <= maxTGMem {
+                    for y0 in stride(from: 0, to: frame.height, by: stripOutRows) {
+                        let y1 = min(frame.height, y0 + stripOutRows)
+                        let fineRows = y1 - y0
+                        brick.origin = SIMD2(0, Int32(y0))
+                        brick.fineOrigin = SIMD2(0, Int32(y0))
+                        brick.fineLimit = SIMD2(Int32(fw), Int32(y1))
+                        guard let eh = cb.makeComputeCommandEncoder() else { throw GPUError.noEncoder }
+                        eh.setComputePipelineState(pipes.cloudStripH)
+                        eh.setTexture(stripHA.texture, index: 0)
+                        eh.setTexture(stripHB.texture, index: 1)
+                        eh.setBytes(&brick, length: MemoryLayout<Brick>.stride, index: 0)
+                        eh.setBuffer(weights, offset: 0, index: 1)
+                        eh.dispatchThreadgroups(MTLSize(width: (fw + stripHCols - 1) / stripHCols, height: fineRows + 2 * radius, depth: 1),
+                                                threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
+                        eh.endEncoding()
+
+                        guard let ep = cb.makeComputeCommandEncoder() else { throw GPUError.noEncoder }
+                        ep.setComputePipelineState(pipes.cloudStripPrintNative)
+                        bindFast(ep)
+                        ep.setTexture(stripHA.texture, index: 5)
+                        ep.setTexture(stripHB.texture, index: 6)
+                        ep.setThreadgroupMemoryLength(vTGBytes, index: 0)
+                        ep.dispatchThreadgroups(MTLSize(width: (frame.width + 31) / 32, height: (fineRows + 15) / 16, depth: 1),
+                                                threadsPerThreadgroup: MTLSize(width: 32, height: 8, depth: 1))
+                        ep.endEncoding()
+                    }
+                    let retained = StripKeepAlive(keepAlive)
+                    cb.addCompletedHandler { _ in withExtendedLifetime(retained) {} }
+                    return samples.allocatedSize + weights.allocatedSize + stripHA.texture.allocatedSize + stripHB.texture.allocatedSize
+                }
+            } else if frame.width >= 32, frame.height >= 32 {
+                // Choose M cooperating threads per output pixel matching horizontal footprint width for coalesced reads & zero tail divergence.
+                let ratio = Double(fw) / Double(frame.width)
+                let (ow, oh, shiftM): (Int, Int, UInt32) =
+                    ratio >= 6.0 ? (8, 4, 3) :
+                    ratio >= 3.0 ? (8, 8, 2) :
+                    ratio >= 1.7 ? (16, 8, 1) :
+                    (32, 8, 0)
+                let sharpTG = sr > 0 && sr <= 6
+                    ? align16((((ow + 2 * sr) * (oh + 2 * sr) + 3) & ~3 + ow * (oh + 2 * sr)) * 4) : 16
+                let vTG = align16((16 + 2 * radius) * 32 * 8)
+                if sharpTG <= maxTGMem, vTG <= maxTGMem {
+                    let stripA = try gpu.texturePool.acquire(width: fw, height: maxFineRows)
+                    let stripB = try gpu.texturePool.acquire(width: fw, height: maxFineRows)
+                    keepAlive.append(stripA)
+                    keepAlive.append(stripB)
+                    brick.tileWidth = Int32(ow)
+                    brick.tileHeight = Int32(oh)
+                    brick.shiftM = shiftM
+                    for y0 in stride(from: 0, to: frame.height, by: stripOutRows) {
+                        let y1 = min(frame.height, y0 + stripOutRows)
+                        let fineTop = y0 * fh / frame.height
+                        let fineBot = (y1 * fh + frame.height - 1) / frame.height
+                        let fineRows = fineBot - fineTop
+                        brick.origin = SIMD2(0, Int32(y0))
+                        brick.fineOrigin = SIMD2(0, Int32(fineTop))
+                        brick.fineLimit = SIMD2(Int32(fw), Int32(fineBot))
+                        brick.chunkH = Int32(y1)
+
+                        guard let eh = cb.makeComputeCommandEncoder() else { throw GPUError.noEncoder }
+                        eh.setComputePipelineState(pipes.cloudStripH)
+                        eh.setTexture(stripHA.texture, index: 0)
+                        eh.setTexture(stripHB.texture, index: 1)
+                        eh.setBytes(&brick, length: MemoryLayout<Brick>.stride, index: 0)
+                        eh.setBuffer(weights, offset: 0, index: 1)
+                        eh.dispatchThreadgroups(MTLSize(width: (fw + stripHCols - 1) / stripHCols, height: fineRows + 2 * radius, depth: 1),
+                                                threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
+                        eh.endEncoding()
+
+                        guard let ev = cb.makeComputeCommandEncoder() else { throw GPUError.noEncoder }
+                        ev.setComputePipelineState(pipes.cloudStripV)
+                        ev.setTexture(stripHA.texture, index: 0)
+                        ev.setTexture(stripHB.texture, index: 1)
+                        ev.setTexture(stripA.texture, index: 2)
+                        ev.setTexture(stripB.texture, index: 3)
+                        ev.setBytes(&brick, length: MemoryLayout<Brick>.stride, index: 0)
+                        ev.setBuffer(weights, offset: 0, index: 1)
+                        ev.setThreadgroupMemoryLength(vTG, index: 0)
+                        ev.dispatchThreadgroups(MTLSize(width: (fw + 31) / 32, height: (fineRows + 15) / 16, depth: 1),
+                                                threadsPerThreadgroup: MTLSize(width: 32, height: 8, depth: 1))
+                        ev.endEncoding()
+
+                        guard let ep = cb.makeComputeCommandEncoder() else { throw GPUError.noEncoder }
+                        ep.setComputePipelineState(pipes.cloudStripPrintReduced)
+                        bindFast(ep)
+                        ep.setTexture(stripA.texture, index: 5)
+                        ep.setTexture(stripB.texture, index: 6)
+                        ep.setThreadgroupMemoryLength(sharpTG, index: 0)
+                        ep.dispatchThreadgroups(MTLSize(width: (frame.width + ow - 1) / ow,
+                                                        height: ((y1 - y0) + oh - 1) / oh, depth: 1),
+                                                threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
+                        ep.endEncoding()
+                    }
+                    let retained = StripKeepAlive(keepAlive)
+                    cb.addCompletedHandler { _ in withExtendedLifetime(retained) {} }
+                    return samples.allocatedSize + weights.allocatedSize
+                        + stripHA.texture.allocatedSize + stripHB.texture.allocatedSize
+                        + stripA.texture.allocatedSize + stripB.texture.allocatedSize
+                }
+            }
         }
 
-        let maxFineFor8X = (8 * fw + frame.width - 1) / frame.width + 1
-        let maxFineFor8Y = (8 * fh + frame.height - 1) / frame.height + 1
-        if radius <= 8, maxFineFor8X <= 28, maxFineFor8Y <= 28, pipes.cloudPrintOutputTile.maxTotalThreadsPerThreadgroup >= 64 {
-            guard let e = cb.makeComputeCommandEncoder() else { throw GPUError.noEncoder }
-            e.setComputePipelineState(pipes.cloudPrintOutputTile)
-            bindFast(e)
-            let groups = MTLSize(width: (frame.width + 7) / 8, height: (frame.height + 7) / 8, depth: 1)
-            e.dispatchThreadgroups(groups, threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
-            e.endEncoding()
-            return samples.allocatedSize + weights.allocatedSize
+        if radius <= 16, fw == frame.width, fh == frame.height,
+           pipes.cloudPrintNative.maxTotalThreadsPerThreadgroup >= 256 {
+            let tgBytes = nativeTGBytes(radius: radius, sr: sr)
+            if tgBytes <= maxTGMem {
+                guard let e = cb.makeComputeCommandEncoder() else { throw GPUError.noEncoder }
+                e.setComputePipelineState(pipes.cloudPrintNative)
+                bindFast(e)
+                e.setThreadgroupMemoryLength(tgBytes, index: 0)
+                let groups = MTLSize(width: (frame.width + 31) / 32, height: (frame.height + 15) / 16, depth: 1)
+                e.dispatchThreadgroups(groups, threadsPerThreadgroup: MTLSize(width: 32, height: 8, depth: 1))
+                e.endEncoding()
+                return samples.allocatedSize + weights.allocatedSize
+            }
         }
 
-        if radius <= 16, pipes.cloudPrintFineReduce.maxTotalThreadsPerThreadgroup >= 256 {
-            let maxFineFor2X = (2 * fw + frame.width - 1) / frame.width + 1
-            let maxFineFor2Y = (2 * fh + frame.height - 1) / frame.height + 1
-            let tileSide = (maxFineFor2X <= 16 && maxFineFor2Y <= 16) ? 2 : 1
-            brick.tileWidth = Int32(tileSide)
+        if radius <= 16,
+           pipes.cloudPrintReduced.maxTotalThreadsPerThreadgroup >= 256,
+           pipes.cloudPrintReduced.threadExecutionWidth >= 32,
+           let plan = reducedTilePlan(outW: frame.width, outH: frame.height, fw: fw, fh: fh,
+                                      radius: radius, sr: sr, maxTGMem: maxTGMem) {
+            brick.tileWidth = Int32(plan.ow)
+            brick.tileHeight = Int32(plan.oh)
+            brick.shiftM = plan.shiftM
+            brick.chunkW = Int32(plan.cW)
+            brick.chunkH = Int32(plan.cH)
             guard let e = cb.makeComputeCommandEncoder() else { throw GPUError.noEncoder }
-            e.setComputePipelineState(pipes.cloudPrintFineReduce)
+            e.setComputePipelineState(pipes.cloudPrintReduced)
             bindFast(e)
-            let groups = MTLSize(width: (frame.width + tileSide - 1) / tileSide,
-                                 height: (frame.height + tileSide - 1) / tileSide, depth: 1)
-            e.dispatchThreadgroups(groups, threadsPerThreadgroup: MTLSize(width: 16, height: 16, depth: 1))
+            e.setThreadgroupMemoryLength(plan.tgBytes, index: 0)
+            let groups = MTLSize(width: (frame.width + plan.ow - 1) / plan.ow,
+                                 height: (frame.height + plan.oh - 1) / plan.oh, depth: 1)
+            e.dispatchThreadgroups(groups, threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
             e.endEncoding()
             return samples.allocatedSize + weights.allocatedSize
         }

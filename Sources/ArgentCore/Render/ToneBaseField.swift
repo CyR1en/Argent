@@ -115,7 +115,9 @@ public final class ToneBaseField {
     /// and Texture's band a band of rows at a time, from the same kernels as the base's own field.
     struct Kernels {
         let guide: MTLComputePipelineState
+        let guideTile: MTLComputePipelineState
         let box: MTLComputePipelineState
+        let boxRow: MTLComputePipelineState
 
         init(library: MTLLibrary, device: MTLDevice) throws {
             func pipeline(_ name: String) throws -> MTLComputePipelineState {
@@ -123,11 +125,22 @@ public final class ToneBaseField {
                 return try device.makeComputePipelineState(function: function)
             }
             guide = try pipeline("tone_base_guide")
+            guideTile = try pipeline("tone_base_guide_tile")
             box = try pipeline("tone_base_box")
+            boxRow = try pipeline("tone_base_box_row")
         }
 
         /// `frame`'s luminance area-averaged into `guide`, which sets the field's size, then its log.
         func encodeGuide(_ encoder: MTLComputeCommandEncoder, frame: MTLTexture, into guide: MTLTexture) {
+            if frame.width >= 2 * guide.width, frame.height >= 2 * guide.height,
+               guideTile.maxTotalThreadsPerThreadgroup >= 256, guideTile.threadExecutionWidth >= 16 {
+                encoder.setComputePipelineState(guideTile)
+                encoder.setTexture(frame, index: 0)
+                encoder.setTexture(guide, index: 1)
+                encoder.dispatchThreadgroups(MTLSize(width: (guide.width + 3) / 4, height: (guide.height + 7) / 8, depth: 1),
+                                             threadsPerThreadgroup: MTLSize(width: 16, height: 16, depth: 1))
+                return
+            }
             encoder.setComputePipelineState(self.guide)
             encoder.setTexture(frame, index: 0)
             encoder.setTexture(guide, index: 1)
@@ -137,6 +150,17 @@ public final class ToneBaseField {
         /// One box pass of `input`'s every line into `output`. A thread's x is its row or column, so a SIMD group's reads are neighbours.
         func encodeBox(_ encoder: MTLComputeCommandEncoder, _ params: Params, _ pass: Pass, input: MTLTexture, output: MTLTexture) {
             var params = params, pass = pass
+            let r = Int(pass.stage == 0 ? params.radius : params.coefficientRadius)
+            if pass.columns == 0, input.width >= 256, r <= 32, boxRow.maxTotalThreadsPerThreadgroup >= 256 {
+                encoder.setComputePipelineState(boxRow)
+                encoder.setBytes(&params, length: MemoryLayout<Params>.stride, index: 0)
+                encoder.setBytes(&pass, length: MemoryLayout<Pass>.stride, index: 1)
+                encoder.setTexture(input, index: 0)
+                encoder.setTexture(output, index: 1)
+                encoder.dispatchThreadgroups(MTLSize(width: (input.width + 255) / 256, height: input.height, depth: 1),
+                                             threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
+                return
+            }
             let (lines, length) = pass.columns == 0 ? (input.height, input.width) : (input.width, input.height)
             encoder.setComputePipelineState(box)
             encoder.setBytes(&params, length: MemoryLayout<Params>.stride, index: 0)
@@ -185,6 +209,35 @@ public final class ToneBaseField {
             cached = nil
             cacheGeneration &+= 1
         }
+    }
+
+    /// Returns the cached field or encodes building it into `commandBuffer` so callers avoid an extra sync stall.
+    func encodeOrReuse(for frame: LinearFrame, parameters: ToneBaseParameters, reuse: Bool,
+                       into commandBuffer: MTLCommandBuffer) throws -> (field: PooledTexture, keepAlive: [PooledTexture], commitCache: () -> Void) {
+        let (hit, generation) = cacheLock.withLock { () -> (PooledTexture?, UInt64) in
+            if reuse, let cached, cached.image === frame.image, cached.parameters == parameters {
+                return (cached.field, cacheGeneration)
+            }
+            return (nil, cacheGeneration)
+        }
+        if let hit { return (hit, [], {}) }
+        let size = parameters.fieldSize(width: frame.width, height: frame.height)
+        func texture() throws -> PooledTexture {
+            try gpu.texturePool.acquire(width: size.width, height: size.height, pixelFormat: .rg32Float)
+        }
+        let first = try texture(), second = try texture(), output = try texture()
+        guard let encoder = commandBuffer.makeComputeCommandEncoder() else { throw GPUError.noEncoder }
+        kernels.encodeGuide(encoder, frame: frame.texture, into: first.texture)
+        kernels.encodeBoxes(encoder, parameters: parameters, guide: first.texture, scratch: second.texture, output: output.texture)
+        encoder.endEncoding()
+        let commit: () -> Void = { [weak self] in
+            guard let self else { return }
+            self.cacheLock.withLock {
+                self.builds += 1
+                if reuse, generation == self.cacheGeneration { self.cached = (frame.image, parameters, output) }
+            }
+        }
+        return (output, [first, second], commit)
     }
 
     /// The field for `frame` under `parameters`: an `rg32Float` texture of the field's size from
