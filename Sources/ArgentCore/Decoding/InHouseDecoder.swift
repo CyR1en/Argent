@@ -224,12 +224,17 @@ public final class InHouseDecoder: RawDecoder, @unchecked Sendable {
 
     /// The file's raw layout and frame information when the decoder takes it, else why not.
     static func check(_ url: URL) throws -> (raw: InHouseRaw, info: ARWFrameInfo) {
-        let layout: ARWLayout
+        let reader: TIFFReader
+        let ifd0Result: (entries: [UInt16: TIFFReader.Entry], nextOffset: Int?)
+        let parsed: (layout: ARWLayout, rawIFD: [UInt16: TIFFReader.Entry])
         do {
-            layout = try ARWLayout.read(from: url)
+            reader = try TIFFReader(url: url)
+            ifd0Result = try reader.readIFDWithNext(at: reader.firstIFDOffset)
+            parsed = try ARWLayout.parseWithRawIFD(reader, ifd0: ifd0Result.entries)
         } catch {
             throw refusal(url, error)
         }
+        let layout = parsed.layout
         guard layout.model == InHouseColor.model else {
             throw InHouseDecodeError.unsupported(url, "the camera is \(layout.model.isEmpty ? "unnamed" : layout.model), not the a7 IV")
         }
@@ -241,9 +246,10 @@ public final class InHouseDecoder: RawDecoder, @unchecked Sendable {
         }
         let raw: InHouseRaw, info: ARWFrameInfo
         do {
-            raw = layout.encoding == .losslessBayer ? .lossless(try SonyLosslessRaw.read(from: url))
-                : .uncompressed(try SonyUncompressedRaw.read(from: url))
-            info = try ARWFrameInfo.read(from: url)
+            raw = layout.encoding == .losslessBayer
+                ? .lossless(try SonyLosslessRaw.parseRawIFD(parsed.rawIFD, reader: reader))
+                : .uncompressed(try SonyUncompressedRaw.parseRawIFD(parsed.rawIFD, reader: reader))
+            info = try ARWFrameInfo.parse(reader, ifd0: ifd0Result)
         } catch {
             throw refusal(url, error)
         }

@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// What a Sony ARW's raw IFD says about how the frame was recorded.
@@ -78,23 +79,26 @@ public struct ARWLayout: Sendable, Equatable {
     /// Reads the layout of the ARW at `url`. Throws for a file that is not TIFF-structured,
     /// has no recognizable raw IFD, or describes invalid stored or crop dimensions.
     public static func read(from url: URL) throws -> ARWLayout {
-        let handle = try FileHandle(forReadingFrom: url)
-        defer { try? handle.close() }
-        return try parse(TIFFReader(handle: handle))
+        let reader = try TIFFReader(url: url)
+        return try parse(reader)
     }
 
     static func parse(_ reader: TIFFReader) throws -> ARWLayout {
         let ifd0 = try reader.readIFD(at: reader.firstIFDOffset)
+        return try parseWithRawIFD(reader, ifd0: ifd0).layout
+    }
+
+    static func parseWithRawIFD(_ reader: TIFFReader, ifd0: [UInt16: TIFFReader.Entry]) throws -> (layout: ARWLayout, rawIFD: [UInt16: TIFFReader.Entry]) {
         let model = try ifd0[0x0110].map { try reader.string($0) } ?? ""
         let subIFDs = try ifd0[0x014A].map { try reader.integers($0) } ?? []
 
         for offset in subIFDs {
             let ifd = try reader.readIFD(at: offset)
             // NewSubfileType 0 is the full-resolution image; a reduced preview is 1.
-            let subfileType = try ifd[0x00FE].map { try reader.integers($0).first ?? 0 } ?? 0
+            let subfileType = try ifd[0x00FE].flatMap { try reader.firstInteger($0) } ?? 0
             guard subfileType == 0, let compressionEntry = ifd[0x0103] else { continue }
-            let compression = try reader.integers(compressionEntry).first ?? 0
-            let photometric = try ifd[0x0106].map { try reader.integers($0).first ?? 0 } ?? 0
+            let compression = try reader.firstInteger(compressionEntry) ?? 0
+            let photometric = try ifd[0x0106].flatMap { try reader.firstInteger($0) } ?? 0
 
             let encoding: Encoding
             switch (compression, photometric) {
@@ -105,108 +109,312 @@ public struct ARWLayout: Sendable, Equatable {
             default: throw ReadError.unknownEncoding(compression: compression, photometric: photometric)
             }
 
-            func pair(_ tags: [UInt16]) throws -> (Int, Int)? {
-                for tag in tags {
-                    if let entry = ifd[tag] {
-                        let values = try reader.integers(entry)
-                        if values.count >= 2 { return (values[0], values[1]) }
-                    }
+            func pair(_ tagA: UInt16, _ tagB: UInt16 = 0) throws -> (Int, Int)? {
+                if let entry = ifd[tagA] {
+                    let values = try reader.integers(entry)
+                    if values.count >= 2 { return (values[0], values[1]) }
+                }
+                if tagB != 0, let entry = ifd[tagB] {
+                    let values = try reader.integers(entry)
+                    if values.count >= 2 { return (values[0], values[1]) }
                 }
                 return nil
             }
-            let width = try ifd[0x0100].map { try reader.integers($0).first ?? 0 } ?? 0
-            let height = try ifd[0x0101].map { try reader.integers($0).first ?? 0 } ?? 0
+            let width = try ifd[0x0100].flatMap { try reader.firstInteger($0) } ?? 0
+            let height = try ifd[0x0101].flatMap { try reader.firstInteger($0) } ?? 0
             let supportedSides = 1...SonyLosslessRaw.largestSide
             guard supportedSides.contains(width), supportedSides.contains(height) else { throw ReadError.invalidDimensions }
 
-            let origin = try pair([0xC61F, 0x74C7]) ?? (0, 0)
-            let size = try pair([0xC620, 0x74C8]) ?? (width, height)
-            let valid = try pair([0x7038])
+            let origin = try pair(0xC61F, 0x74C7) ?? (0, 0)
+            let size = try pair(0xC620, 0x74C8) ?? (width, height)
+            let valid = try pair(0x7038)
             let (validWidth, validHeight) = valid ?? (width, height)
             guard (1...width).contains(validWidth), (1...height).contains(validHeight),
                   (1...validWidth).contains(size.0), (1...validHeight).contains(size.1),
                   (0...(validWidth - size.0)).contains(origin.0), (0...(validHeight - size.1)).contains(origin.1)
             else { throw ReadError.invalidDimensions }
-            return ARWLayout(model: model, encoding: encoding,
-                             cropOrigin: Point(x: origin.0, y: origin.1),
-                             cropSize: Size(width: size.0, height: size.1),
-                             validSize: valid.map { Size(width: $0.0, height: $0.1) })
+            let layout = ARWLayout(model: model, encoding: encoding,
+                                   cropOrigin: Point(x: origin.0, y: origin.1),
+                                   cropSize: Size(width: size.0, height: size.1),
+                                   validSize: valid.map { Size(width: $0.0, height: $0.1) })
+            return (layout, ifd)
         }
         throw ReadError.noRawIFD
     }
 }
 
-/// Just enough TIFF to walk IFDs and read short integer, rational and ASCII values.
-struct TIFFReader {
+/// Just enough TIFF to walk IFDs and read short integer, rational and ASCII values,
+/// backed by POSIX `pread` with a 2-slot demand window cache so walking IFDs takes 2-3 syscalls.
+final class TIFFReader {
     struct Entry {
         var type: UInt16
         var count: UInt32
         /// The four value bytes as stored: the value itself when it fits, else an offset.
         var valueField: UInt32
-        var valueFieldBytes: [UInt8]
+        /// The raw four value bytes in file byte order, inline with no heap allocation.
+        var b0: UInt8
+        var b1: UInt8
+        var b2: UInt8
+        var b3: UInt8
+
+        @inline(__always)
+        func inlineByte(_ i: Int) -> UInt8 {
+            switch i {
+            case 0: return b0
+            case 1: return b1
+            case 2: return b2
+            default: return b3
+            }
+        }
     }
 
-    private let handle: FileHandle
+    private struct Window {
+        var start: Int = -1
+        var length: Int = 0
+        var buffer: [UInt8] = []
+
+        @inline(__always)
+        func contains(offset: Int, count: Int) -> Bool {
+            start >= 0 && offset >= start && offset + count <= start + length
+        }
+    }
+
+    private let fd: Int32
+    private let ownsDescriptor: Bool
+    private var win0 = Window()
+    private var win1 = Window()
+    private var nextSlot = 1
     let fileSize: UInt64
     let littleEndian: Bool
     let firstIFDOffset: Int
 
-    init(handle: FileHandle) throws {
-        self.handle = handle
-        fileSize = try handle.seekToEnd()
-        try handle.seek(toOffset: 0)
-        guard let header = try handle.read(upToCount: 8), header.count == 8 else { throw ARWLayout.ReadError.notTIFF }
-        switch (header[0], header[1]) {
+    convenience init(url: URL) throws {
+        let fd = open(url.path, O_RDONLY)
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        do {
+            try self.init(descriptor: fd, ownsDescriptor: true)
+        } catch {
+            close(fd)
+            throw error
+        }
+    }
+
+    convenience init(handle: FileHandle) throws {
+        try self.init(descriptor: handle.fileDescriptor, ownsDescriptor: false)
+    }
+
+    private init(descriptor: Int32, ownsDescriptor: Bool) throws {
+        self.fd = descriptor
+        self.ownsDescriptor = ownsDescriptor
+        var st = stat()
+        guard fstat(descriptor, &st) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        let size = UInt64(max(0, st.st_size))
+        self.fileSize = size
+        guard size >= 8 else { throw ARWLayout.ReadError.notTIFF }
+
+        // Prefetch the first 4 KB (header + IFD0 + small files in one pread).
+        let initialLen = Int(min(size, 4096))
+        var buf = try Self.preadExact(fd: descriptor, offset: 0, count: initialLen)
+        switch (buf[0], buf[1]) {
         case (0x49, 0x49): littleEndian = true
         case (0x4D, 0x4D): littleEndian = false
         default: throw ARWLayout.ReadError.notTIFF
         }
-        let bytes = [UInt8](header)
-        let magic = littleEndian ? UInt16(bytes[2]) | UInt16(bytes[3]) << 8 : UInt16(bytes[2]) << 8 | UInt16(bytes[3])
+        let magic = littleEndian ? UInt16(buf[2]) | UInt16(buf[3]) << 8 : UInt16(buf[2]) << 8 | UInt16(buf[3])
         guard magic == 42 else { throw ARWLayout.ReadError.notTIFF }
-        firstIFDOffset = Int(Self.uint32(bytes, 4, littleEndian: littleEndian))
+        firstIFDOffset = Int(Self.uint32(buf, 4, littleEndian: littleEndian))
+        win0 = Window(start: 0, length: initialLen, buffer: buf)
+        buf = []
+    }
+
+    deinit {
+        if ownsDescriptor { close(fd) }
+    }
+
+    private static func preadExact(fd: Int32, offset: Int, count: Int) throws -> [UInt8] {
+        guard count > 0 else { return [] }
+        var out = [UInt8](unsafeUninitializedCapacity: count) { ptr, initializedCount in
+            initializedCount = count
+        }
+        var done = 0
+        try out.withUnsafeMutableBytes { raw in
+            let base = raw.baseAddress!
+            while done < count {
+                let n = pread(fd, base + done, count - done, off_t(offset + done))
+                if n < 0 {
+                    if errno == EINTR { continue }
+                    throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+                }
+                if n == 0 { throw ARWLayout.ReadError.truncated }
+                done += n
+            }
+        }
+        return out
+    }
+
+    private func fillWindow(for offset: Int, count: Int) throws -> Int {
+        // Align window start down to 4 KB so nearby IFDs (e.g. IFD2 @ 138170 and SubIFD @ 138478)
+        // share one single 16-48 KB read.
+        let aligned = offset & ~4095
+        let desiredEnd: Int
+        if aligned >= 4096 && aligned < 65536 {
+            // Exif + MakerNote + IFD1 region (typically 4 KB..44 KB on Sony ARW).
+            desiredEnd = max(offset + count, aligned + 49152)
+        } else {
+            desiredEnd = max(offset + count, aligned + 16384)
+        }
+        let clampedEnd = Int(min(UInt64(desiredEnd), fileSize))
+        let readLen = clampedEnd - aligned
+        let data = try Self.preadExact(fd: fd, offset: aligned, count: readLen)
+        let window = Window(start: aligned, length: readLen, buffer: data)
+        if nextSlot == 0 {
+            win0 = window
+            nextSlot = 1
+            return 0
+        } else {
+            win1 = window
+            nextSlot = 0
+            return 1
+        }
+    }
+
+    @inline(__always)
+    private func withSpan<R>(at offset: Int, count: Int, _ body: (UnsafePointer<UInt8>) throws -> R) throws -> R {
+        guard offset >= 0, count >= 0, UInt64(offset) + UInt64(count) <= fileSize else {
+            throw ARWLayout.ReadError.truncated
+        }
+        if count == 0 {
+            var dummy: UInt8 = 0
+            return try body(&dummy)
+        }
+        if win0.contains(offset: offset, count: count) {
+            let rel = offset - win0.start
+            return try win0.buffer.withUnsafeBufferPointer { try body($0.baseAddress! + rel) }
+        }
+        if win1.contains(offset: offset, count: count) {
+            let rel = offset - win1.start
+            return try win1.buffer.withUnsafeBufferPointer { try body($0.baseAddress! + rel) }
+        }
+        let slot = try fillWindow(for: offset, count: count)
+        if slot == 0 {
+            let rel = offset - win0.start
+            return try win0.buffer.withUnsafeBufferPointer { try body($0.baseAddress! + rel) }
+        } else {
+            let rel = offset - win1.start
+            return try win1.buffer.withUnsafeBufferPointer { try body($0.baseAddress! + rel) }
+        }
     }
 
     func bytes(at offset: Int, count: Int) throws -> [UInt8] {
-        guard offset >= 0, count >= 0, UInt64(offset) + UInt64(count) <= fileSize else { throw ARWLayout.ReadError.truncated }
-        try handle.seek(toOffset: UInt64(offset))
-        guard let data = try handle.read(upToCount: count), data.count == count else { throw ARWLayout.ReadError.truncated }
-        return [UInt8](data)
+        try withSpan(at: offset, count: count) { ptr in
+            Array(UnsafeBufferPointer(start: ptr, count: count))
+        }
     }
 
     func readIFD(at offset: Int) throws -> [UInt16: Entry] {
-        let countBytes = try bytes(at: offset, count: 2)
-        let count = Int(Self.uint16(countBytes, 0, littleEndian: littleEndian))
-        let raw = try bytes(at: offset + 2, count: count * 12)
-        var entries: [UInt16: Entry] = [:]
-        for i in 0..<count {
-            let base = i * 12
-            let tag = Self.uint16(raw, base, littleEndian: littleEndian)
-            entries[tag] = Entry(type: Self.uint16(raw, base + 2, littleEndian: littleEndian),
-                                 count: Self.uint32(raw, base + 4, littleEndian: littleEndian),
-                                 valueField: Self.uint32(raw, base + 8, littleEndian: littleEndian),
-                                 valueFieldBytes: Array(raw[(base + 8)..<(base + 12)]))
+        try readIFDWithNext(at: offset).entries
+    }
+
+    /// The IFD at `offset` and the offset of the one after it, 0 at the end of the chain, read at once; `nil` for the
+    /// next when the file ends before it, where `nextIFDOffset` throws.
+    func readIFDWithNext(at offset: Int) throws -> (entries: [UInt16: Entry], nextOffset: Int?) {
+        let le = littleEndian
+        let count = try withSpan(at: offset, count: 2) { p in
+            Int(Self.uint16(p, 0, littleEndian: le))
         }
-        return entries
+        let bodyBytes = count * 12
+        let hasNext = UInt64(offset + 2 + bodyBytes + 4) <= fileSize
+        return try withSpan(at: offset + 2, count: bodyBytes + (hasNext ? 4 : 0)) { p in
+            var entries = [UInt16: Entry](minimumCapacity: count)
+            for i in 0..<count {
+                let base = i * 12
+                let tag = Self.uint16(p, base, littleEndian: le)
+                entries[tag] = Entry(
+                    type: Self.uint16(p, base + 2, littleEndian: le),
+                    count: Self.uint32(p, base + 4, littleEndian: le),
+                    valueField: Self.uint32(p, base + 8, littleEndian: le),
+                    b0: p[base + 8], b1: p[base + 9], b2: p[base + 10], b3: p[base + 11])
+            }
+            let nextOffset = hasNext ? Int(Self.uint32(p, bodyBytes, littleEndian: le)) : nil
+            return (entries, nextOffset)
+        }
     }
 
     /// The offset of the IFD after the one at `offset`, or 0 at the end of the chain.
     func nextIFDOffset(after offset: Int) throws -> Int {
-        let count = Int(Self.uint16(try bytes(at: offset, count: 2), 0, littleEndian: littleEndian))
-        return Int(Self.uint32(try bytes(at: offset + 2 + count * 12, count: 4), 0, littleEndian: littleEndian))
+        let le = littleEndian
+        let count = try withSpan(at: offset, count: 2) { Int(Self.uint16($0, 0, littleEndian: le)) }
+        return try withSpan(at: offset + 2 + count * 12, count: 4) { Int(Self.uint32($0, 0, littleEndian: le)) }
+    }
+
+    /// Single RATIONAL/SRATIONAL or integer value as Double without allocating an array.
+    func firstDouble(_ entry: Entry) throws -> Double? {
+        guard entry.count > 0 else { return nil }
+        guard entry.type == 5 || entry.type == 10 else { return try firstInteger(entry).map(Double.init) }
+        let total = 8 * Int(entry.count)
+        guard total <= 1 << 16 else { return nil }
+        let le = littleEndian
+        return try withSpan(at: Int(entry.valueField), count: 8) { p in
+            let r0 = Self.uint32(p, 0, littleEndian: le)
+            let r1 = Self.uint32(p, 4, littleEndian: le)
+            let numerator = entry.type == 5 ? Double(r0) : Double(Int32(bitPattern: r0))
+            let denominator = entry.type == 5 ? Double(r1) : Double(Int32(bitPattern: r1))
+            return denominator == 0 ? 0 : numerator / denominator
+        }
     }
 
     /// RATIONAL and SRATIONAL values as doubles; integers pass through.
     func doubles(_ entry: Entry) throws -> [Double] {
         guard entry.type == 5 || entry.type == 10 else { return try integers(entry).map(Double.init) }
-        let total = 8 * Int(entry.count)
+        let count = Int(entry.count)
+        let total = 8 * count
         guard total <= 1 << 16 else { return [] }
-        let data = try bytes(at: Int(entry.valueField), count: total)
-        return (0..<Int(entry.count)).map { i in
-            let raw = (Self.uint32(data, i * 8, littleEndian: littleEndian), Self.uint32(data, i * 8 + 4, littleEndian: littleEndian))
-            let numerator = entry.type == 5 ? Double(raw.0) : Double(Int32(bitPattern: raw.0))
-            let denominator = entry.type == 5 ? Double(raw.1) : Double(Int32(bitPattern: raw.1))
-            return denominator == 0 ? 0 : numerator / denominator
+        let le = littleEndian
+        return try withSpan(at: Int(entry.valueField), count: total) { p in
+            var out: [Double] = []
+            out.reserveCapacity(count)
+            for i in 0..<count {
+                let r0 = Self.uint32(p, i * 8, littleEndian: le)
+                let r1 = Self.uint32(p, i * 8 + 4, littleEndian: le)
+                let numerator = entry.type == 5 ? Double(r0) : Double(Int32(bitPattern: r0))
+                let denominator = entry.type == 5 ? Double(r1) : Double(Int32(bitPattern: r1))
+                out.append(denominator == 0 ? 0 : numerator / denominator)
+            }
+            return out
+        }
+    }
+
+    /// Single BYTE, SHORT, LONG, IFD or RATIONAL value as an Int without allocating an array.
+    func firstInteger(_ entry: Entry) throws -> Int? {
+        guard entry.count > 0 else { return nil }
+        let size: Int
+        switch entry.type {
+        case 1, 6, 7: size = 1
+        case 3, 8: size = 2
+        case 4, 9, 13: size = 4
+        case 5, 10: size = 8
+        default: return nil
+        }
+        let total = size * Int(entry.count)
+        guard total <= 1 << 16 else { return nil }
+        let le = littleEndian
+        if total <= 4 {
+            switch entry.type {
+            case 1, 7: return Int(entry.b0)
+            case 6: return Int(Int8(bitPattern: entry.b0))
+            case 3: return Int(le ? UInt16(entry.b0) | UInt16(entry.b1) << 8 : UInt16(entry.b0) << 8 | UInt16(entry.b1))
+            case 8:
+                let u = le ? UInt16(entry.b0) | UInt16(entry.b1) << 8 : UInt16(entry.b0) << 8 | UInt16(entry.b1)
+                return Int(Int16(bitPattern: u))
+            case 4, 13: return Int(entry.valueField)
+            case 9: return Int(Int32(bitPattern: entry.valueField))
+            default: return nil
+            }
+        }
+        return try withSpan(at: Int(entry.valueField), count: size) { p in
+            Self.decodeInt(p, 0, type: entry.type, littleEndian: le)
         }
     }
 
@@ -220,23 +428,41 @@ struct TIFFReader {
         case 5, 10: size = 8
         default: return []
         }
-        let total = size * Int(entry.count)
+        let count = Int(entry.count)
+        let total = size * count
         guard total <= 1 << 16 else { return [] }  // tile and strip tables, never needed here
-        let data = total <= 4 ? Array(entry.valueFieldBytes.prefix(total)) : try bytes(at: Int(entry.valueField), count: total)
-        return (0..<Int(entry.count)).map { i in
-            let at = i * size
-            switch entry.type {
-            case 1, 7: return Int(data[at])
-            case 6: return Int(Int8(bitPattern: data[at]))
-            case 3: return Int(Self.uint16(data, at, littleEndian: littleEndian))
-            case 8: return Int(Int16(bitPattern: Self.uint16(data, at, littleEndian: littleEndian)))
-            case 4, 13: return Int(Self.uint32(data, at, littleEndian: littleEndian))
-            case 9: return Int(Int32(bitPattern: Self.uint32(data, at, littleEndian: littleEndian)))
-            default:
-                let numerator = Double(Self.uint32(data, at, littleEndian: littleEndian))
-                let denominator = Double(Self.uint32(data, at + 4, littleEndian: littleEndian))
-                return denominator == 0 ? 0 : Int((numerator / denominator).rounded())
+        let le = littleEndian
+        if total <= 4 {
+            var inline = (entry.b0, entry.b1, entry.b2, entry.b3)
+            return withUnsafeBytes(of: &inline) { raw in
+                let p = raw.baseAddress!.assumingMemoryBound(to: UInt8.self)
+                var out: [Int] = []
+                out.reserveCapacity(count)
+                for i in 0..<count { out.append(Self.decodeInt(p, i * size, type: entry.type, littleEndian: le)) }
+                return out
             }
+        }
+        return try withSpan(at: Int(entry.valueField), count: total) { p in
+            var out: [Int] = []
+            out.reserveCapacity(count)
+            for i in 0..<count { out.append(Self.decodeInt(p, i * size, type: entry.type, littleEndian: le)) }
+            return out
+        }
+    }
+
+    @inline(__always)
+    private static func decodeInt(_ p: UnsafePointer<UInt8>, _ at: Int, type: UInt16, littleEndian: Bool) -> Int {
+        switch type {
+        case 1, 7: return Int(p[at])
+        case 6: return Int(Int8(bitPattern: p[at]))
+        case 3: return Int(uint16(p, at, littleEndian: littleEndian))
+        case 8: return Int(Int16(bitPattern: uint16(p, at, littleEndian: littleEndian)))
+        case 4, 13: return Int(uint32(p, at, littleEndian: littleEndian))
+        case 9: return Int(Int32(bitPattern: uint32(p, at, littleEndian: littleEndian)))
+        default:
+            let numerator = Double(uint32(p, at, littleEndian: littleEndian))
+            let denominator = Double(uint32(p, at + 4, littleEndian: littleEndian))
+            return denominator == 0 ? 0 : Int((numerator / denominator).rounded())
         }
     }
 
@@ -245,16 +471,55 @@ struct TIFFReader {
         let count = Int(entry.count)
         // Use the numeric metadata limit so a string cannot force a large read before its NUL.
         guard count <= 1 << 16 else { return "" }
-        let data = count <= 4 ? Array(entry.valueFieldBytes.prefix(count)) : try bytes(at: Int(entry.valueField), count: count)
-        return String(decoding: data.prefix { $0 != 0 }, as: UTF8.self).trimmingCharacters(in: .whitespaces)
+        func decodeASCII(_ p: UnsafePointer<UInt8>, _ n: Int) -> String {
+            var len = 0
+            var ascii = true
+            while len < n && p[len] != 0 {
+                if p[len] >= 0x80 { ascii = false }
+                len += 1
+            }
+            // Past ASCII, `.whitespaces` also holds Unicode's spaces; within it, only the space and the tab.
+            guard ascii else {
+                return String(decoding: UnsafeBufferPointer(start: p, count: len), as: UTF8.self)
+                    .trimmingCharacters(in: .whitespaces)
+            }
+            var lo = 0
+            while lo < len && (p[lo] == 0x20 || p[lo] == 0x09) { lo += 1 }
+            var hi = len
+            while hi > lo && (p[hi - 1] == 0x20 || p[hi - 1] == 0x09) { hi -= 1 }
+            if lo == hi { return "" }
+            return String(decoding: UnsafeBufferPointer(start: p + lo, count: hi - lo), as: UTF8.self)
+        }
+        if count <= 4 {
+            var inline = (entry.b0, entry.b1, entry.b2, entry.b3)
+            return withUnsafeBytes(of: &inline) { raw in
+                decodeASCII(raw.baseAddress!.assumingMemoryBound(to: UInt8.self), count)
+            }
+        }
+        return try withSpan(at: Int(entry.valueField), count: count) { p in
+            decodeASCII(p, count)
+        }
     }
 
+    @inline(__always)
+    static func uint16(_ bytes: UnsafePointer<UInt8>, _ at: Int, littleEndian: Bool) -> UInt16 {
+        littleEndian ? UInt16(bytes[at]) | UInt16(bytes[at + 1]) << 8 : UInt16(bytes[at]) << 8 | UInt16(bytes[at + 1])
+    }
+
+    @inline(__always)
+    static func uint32(_ bytes: UnsafePointer<UInt8>, _ at: Int, littleEndian: Bool) -> UInt32 {
+        let b0 = UInt32(bytes[at]), b1 = UInt32(bytes[at + 1]), b2 = UInt32(bytes[at + 2]), b3 = UInt32(bytes[at + 3])
+        return littleEndian ? b0 | b1 << 8 | b2 << 16 | b3 << 24 : b0 << 24 | b1 << 16 | b2 << 8 | b3
+    }
+
+    @inline(__always)
     static func uint16(_ bytes: [UInt8], _ at: Int, littleEndian: Bool) -> UInt16 {
         littleEndian ? UInt16(bytes[at]) | UInt16(bytes[at + 1]) << 8 : UInt16(bytes[at]) << 8 | UInt16(bytes[at + 1])
     }
 
+    @inline(__always)
     static func uint32(_ bytes: [UInt8], _ at: Int, littleEndian: Bool) -> UInt32 {
-        let b = (0..<4).map { UInt32(bytes[at + $0]) }
-        return littleEndian ? b[0] | b[1] << 8 | b[2] << 16 | b[3] << 24 : b[0] << 24 | b[1] << 16 | b[2] << 8 | b[3]
+        let b0 = UInt32(bytes[at]), b1 = UInt32(bytes[at + 1]), b2 = UInt32(bytes[at + 2]), b3 = UInt32(bytes[at + 3])
+        return littleEndian ? b0 | b1 << 8 | b2 << 16 | b3 << 24 : b0 << 24 | b1 << 16 | b2 << 8 | b3
     }
 }

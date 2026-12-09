@@ -306,9 +306,11 @@ public struct BracketMerge {
                 }
             }
             if !isBase {
-                let report = cellReport(Self.read(memberStats, count: 3 * grid.count), grid: grid, member: members[i],
-                                        stops: members[i].stops - baseStops, base: members[base], scale: scale,
-                                        slack: slack)
+                // Read where the GPU wrote them, before the next member's cells take the buffer.
+                let report = withExtendedLifetime(memberStats) {
+                    cellReport(Self.stats(memberStats, count: 3 * grid.count), grid: grid, member: members[i],
+                               stops: members[i].stops - baseStops, base: members[base], scale: scale, slack: slack)
+                }
                 cellsOf[i] = report
                 let keep = Self.feathered(report.moved, grid: grid, grow: Law.growCells, feather: Law.featherCells).map { 1 - $0 }
                 keeps[i] = keep
@@ -356,12 +358,18 @@ public struct BracketMerge {
 
         // Step 4's regions: every member's moved cells, grown, in connected regions. The base keeps a region it
         // holds; any other goes whole to the member that holds most of it.
-        let movedAny = (0..<grid.count).map { c in cellsOf.values.contains { $0.moved[c] } }
+        var movedAny = [Bool](repeating: false, count: grid.count)
+        for report in cellsOf.values where report.moved.contains(true) {
+            for c in 0..<grid.count where report.moved[c] { movedAny[c] = true }
+        }
         let regionCells = Self.grown(movedAny, grid: grid, by: Law.growCells)
         let (labels, regionCount) = Self.regions(regionCells, grid: grid)
+        // Each region's cells in order, gathered in one pass over the grid.
+        var cellsOfRegion = [[Int]](repeating: [], count: regionCount)
+        for c in 0..<grid.count where labels[c] >= 0 { cellsOfRegion[labels[c]].append(c) }
         var painted: [Int: [Bool]] = [:]
         for region in 0..<regionCount {
-            let cells = (0..<grid.count).filter { labels[$0] == region }
+            let cells = cellsOfRegion[region]
             let baseN = cells.reduce(Float(0)) { $0 + baseCellStats[$1].w }
             let baseHolds = cells.reduce(Float(0)) { $0 + baseCellStats[grid.count + $1].x }
             guard baseN > 0, baseHolds < Law.baseHoldsShare * baseN else { continue }
@@ -516,81 +524,139 @@ public struct BracketMerge {
         // The mean of the larger of a pixel's two differences along an axis, for independent pixels of variance
         // v, is 1.542 sqrt(v) (by simulation, 400,000 draws); two axes.
         let perDeviation: Float = 2 * 1.542
-        return (0..<grid.count).map { c in
-            let s = baseStats[c], change = baseStats[2 * grid.count + c]
-            guard s.w > 0 else { return .zero }
-            let mean = SIMD3(s.x, s.y, s.z) / s.w
-            let noise = perDeviation * (Self.channelVariance(mean, terms) * share).squareRoot()
-            return Law.alignmentPixels * simd_max(SIMD3(change.x, change.y, change.z) / s.w - noise, .zero)
+        let basis = Self.clipBasis, rows = Self.varianceRows
+        let count = grid.count
+        guard count > 0 else { return [] }
+        precondition(baseStats.count >= 3 * count, "three statistics for every cell")
+        return baseStats.withUnsafeBufferPointer { stats in
+            [SIMD3<Float>](unsafeUninitializedCapacity: count) { out, initialized in
+                let cells = SlackCells(stats: stats.baseAddress!, out: out.baseAddress!)
+                Self.forEachBand(count) { range in
+                    for c in range {
+                        let s = cells.stats[c], change = cells.stats[2 * count + c]
+                        guard s.w > 0 else { cells.out[c] = .zero; continue }
+                        let mean = SIMD3(s.x, s.y, s.z) / s.w
+                        let noise = perDeviation * (Self.channelVariance(mean, terms, basis: basis, rows: rows) * share).squareRoot()
+                        cells.out[c] = Law.alignmentPixels * simd_max(SIMD3(change.x, change.y, change.z) / s.w - noise, .zero)
+                    }
+                }
+                initialized = count
+            }
         }
     }
 
-    func cellReport(_ stats: [SIMD4<Float>], grid: Grid, member: Member, stops: Double, base: Member,
+    /// Runs `body` over `count` cells in contiguous bands at once, one band for a small grid. Each cell
+    /// is worked out alone, so the bands give what one pass gives.
+    static func forEachBand(_ count: Int, _ body: (Range<Int>) -> Void) {
+        let bands = min(2 * ProcessInfo.processInfo.activeProcessorCount, max(1, count / 4_096))
+        guard bands > 1 else {
+            if count > 0 { body(0..<count) }
+            return
+        }
+        DispatchQueue.concurrentPerform(iterations: bands) { band in
+            let lower = band * count / bands, upper = (band + 1) * count / bands
+            if lower < upper { body(lower..<upper) }
+        }
+    }
+
+    func cellReport(_ stats: UnsafeBufferPointer<SIMD4<Float>>, grid: Grid, member: Member, stops: Double, base: Member,
                     scale: Float, slack: [SIMD3<Float>]) -> CellReport {
         let count = grid.count
         let baseTerms = noiseTerms(base, stops: 0), memberTerms = noiseTerms(member, stops: stops)
         var report = CellReport(moved: [Bool](repeating: false, count: count), covered: [Float](repeating: 0, count: count),
                                 holds: [Float](repeating: 0, count: count))
         let floor = exp2(Law.movedStops) - 1
-        for c in 0..<count {
-            let a = stats[c], b = stats[count + c], d = stats[2 * count + c]
-            let n = b.w
-            report.covered[c] = n
-            report.holds[c] = d.z
-            guard n > 0 else { continue }
-            var moved = d.x >= Law.inconsistentShare * n
-            let both = a.w
-            if !moved, both >= max(1, Law.comparableShare * n) {
-                let meanB = SIMD3(a.x, a.y, a.z) / both, meanM = SIMD3(b.x, b.y, b.z) / both
-                let effective = max(1, both / (Law.correlatedSamples * scale * scale))
-                let variance = (Self.channelVariance(meanB, baseTerms) + Self.channelVariance(meanM, memberTerms)) / effective
-                let light = max(simd_dot(meanB, Rec2020.luma), simd_dot(meanM, Rec2020.luma), 1e-6)
-                let difference = simd_abs(meanM - meanB)
-                let allowed = Law.movedZ * variance.squareRoot() + slack[c]
-                for ch in 0..<3 where difference[ch] > allowed[ch] && difference[ch] > floor * light {
-                    moved = true
+        let basis = Self.clipBasis, rows = Self.varianceRows
+        guard count > 0 else { return report }
+        precondition(stats.count >= 3 * count && slack.count >= count, "three statistics and a slack for every cell")
+        slack.withUnsafeBufferPointer { slack in
+            report.moved.withUnsafeMutableBufferPointer { movedOut in
+                report.covered.withUnsafeMutableBufferPointer { coveredOut in
+                    report.holds.withUnsafeMutableBufferPointer { holdsOut in
+                        let cells = ReportCells(stats: stats.baseAddress!, slack: slack.baseAddress!, moved: movedOut.baseAddress!,
+                                                covered: coveredOut.baseAddress!, holds: holdsOut.baseAddress!)
+                        Self.forEachBand(count) { range in
+                            for c in range {
+                                let a = cells.stats[c], b = cells.stats[count + c], d = cells.stats[2 * count + c]
+                                let n = b.w
+                                cells.covered[c] = n
+                                cells.holds[c] = d.z
+                                guard n > 0 else { continue }
+                                var moved = d.x >= Law.inconsistentShare * n
+                                let both = a.w
+                                if !moved, both >= max(1, Law.comparableShare * n) {
+                                    let meanB = SIMD3(a.x, a.y, a.z) / both, meanM = SIMD3(b.x, b.y, b.z) / both
+                                    let effective = max(1, both / (Law.correlatedSamples * scale * scale))
+                                    let variance = (Self.channelVariance(meanB, baseTerms, basis: basis, rows: rows)
+                                                    + Self.channelVariance(meanM, memberTerms, basis: basis, rows: rows)) / effective
+                                    let light = max(simd_dot(meanB, Rec2020.luma), simd_dot(meanM, Rec2020.luma), 1e-6)
+                                    let difference = simd_abs(meanM - meanB)
+                                    let allowed = Law.movedZ * variance.squareRoot() + cells.slack[c]
+                                    for ch in 0..<3 where difference[ch] > allowed[ch] && difference[ch] > floor * light {
+                                        moved = true
+                                    }
+                                }
+                                cells.moved[c] = moved
+                            }
+                        }
+                    }
                 }
             }
-            report.moved[c] = moved
         }
         return report
     }
 
+    /// `channelVarianceRows`, held apart so a cell's variance takes no array.
+    private static let varianceRows: (SIMD3<Float>, SIMD3<Float>, SIMD3<Float>) =
+        (channelVarianceRows[0], channelVarianceRows[1], channelVarianceRows[2])
+
     /// The modelled variance of each working channel of a full-size pixel whose light is `rgb` at the base's exposure.
     static func channelVariance(_ rgb: SIMD3<Float>, _ t: NoiseTerms) -> SIMD3<Float> {
-        let dn = simd_max(clipBasis * rgb, .zero) / t.units
+        channelVariance(rgb, t, basis: clipBasis, rows: varianceRows)
+    }
+
+    /// The same with the basis and the rows at hand, for a loop over the cells.
+    @inline(__always)
+    static func channelVariance(_ rgb: SIMD3<Float>, _ t: NoiseTerms, basis: simd_float3x3,
+                                rows: (SIMD3<Float>, SIMD3<Float>, SIMD3<Float>)) -> SIMD3<Float> {
+        let dn = simd_max(basis * rgb, .zero) / t.units
         let v = t.shot * dn + t.read
-        return SIMD3(channelVarianceRows.map { t.units * t.units * simd_dot($0, v) })
+        return SIMD3(t.units * t.units * simd_dot(rows.0, v), t.units * t.units * simd_dot(rows.1, v),
+                     t.units * t.units * simd_dot(rows.2, v))
     }
 
     /// Chessboard distance from every cell to the nearest set one, capped at `cap`.
     static func distances(_ set: [Bool], grid: Grid, cap: Int) -> [Int] {
         let w = grid.width, h = grid.height
         var d = set.map { $0 ? 0 : cap }
-        for y in 0..<h {
-            for x in 0..<w {
-                let i = y * w + x
-                var v = d[i]
-                if x > 0 { v = min(v, d[i - 1] + 1) }
-                if y > 0 {
-                    v = min(v, d[i - w] + 1)
-                    if x > 0 { v = min(v, d[i - w - 1] + 1) }
-                    if x < w - 1 { v = min(v, d[i - w + 1] + 1) }
+        d.withUnsafeMutableBufferPointer { buffer in
+            guard w > 0, h > 0, let d = buffer.baseAddress else { return }
+            precondition(buffer.count >= w * h, "a distance for every cell")
+            for y in 0..<h {
+                for x in 0..<w {
+                    let i = y * w + x
+                    var v = d[i]
+                    if x > 0 { v = min(v, d[i - 1] + 1) }
+                    if y > 0 {
+                        v = min(v, d[i - w] + 1)
+                        if x > 0 { v = min(v, d[i - w - 1] + 1) }
+                        if x < w - 1 { v = min(v, d[i - w + 1] + 1) }
+                    }
+                    d[i] = min(v, cap)
                 }
-                d[i] = min(v, cap)
             }
-        }
-        for y in stride(from: h - 1, through: 0, by: -1) {
-            for x in stride(from: w - 1, through: 0, by: -1) {
-                let i = y * w + x
-                var v = d[i]
-                if x < w - 1 { v = min(v, d[i + 1] + 1) }
-                if y < h - 1 {
-                    v = min(v, d[i + w] + 1)
-                    if x < w - 1 { v = min(v, d[i + w + 1] + 1) }
-                    if x > 0 { v = min(v, d[i + w - 1] + 1) }
+            for y in stride(from: h - 1, through: 0, by: -1) {
+                for x in stride(from: w - 1, through: 0, by: -1) {
+                    let i = y * w + x
+                    var v = d[i]
+                    if x < w - 1 { v = min(v, d[i + 1] + 1) }
+                    if y < h - 1 {
+                        v = min(v, d[i + w] + 1)
+                        if x < w - 1 { v = min(v, d[i + w + 1] + 1) }
+                        if x > 0 { v = min(v, d[i + w - 1] + 1) }
+                    }
+                    d[i] = min(v, cap)
                 }
-                d[i] = min(v, cap)
             }
         }
         return d
@@ -613,24 +679,30 @@ public struct BracketMerge {
     static func regions(_ set: [Bool], grid: Grid) -> (labels: [Int], count: Int) {
         var labels = [Int](repeating: -1, count: set.count)
         var count = 0
-        for start in set.indices where set[start] && labels[start] < 0 {
-            var stack = [start]
-            labels[start] = count
-            while let i = stack.popLast() {
-                let x = i % grid.width, y = i / grid.width
-                for dy in -1...1 {
-                    for dx in -1...1 {
-                        let nx = x + dx, ny = y + dy
-                        guard nx >= 0, ny >= 0, nx < grid.width, ny < grid.height else { continue }
-                        let j = ny * grid.width + nx
-                        if set[j] && labels[j] < 0 {
-                            labels[j] = count
-                            stack.append(j)
+        var stack: [Int] = []
+        precondition(set.count >= grid.count, "a cell for every grid cell")
+        set.withUnsafeBufferPointer { set in
+            labels.withUnsafeMutableBufferPointer { labels in
+                for start in set.indices where set[start] && labels[start] < 0 {
+                    stack.append(start)
+                    labels[start] = count
+                    while let i = stack.popLast() {
+                        let x = i % grid.width, y = i / grid.width
+                        for dy in -1...1 {
+                            for dx in -1...1 {
+                                let nx = x + dx, ny = y + dy
+                                guard nx >= 0, ny >= 0, nx < grid.width, ny < grid.height else { continue }
+                                let j = ny * grid.width + nx
+                                if set[j] && labels[j] < 0 {
+                                    labels[j] = count
+                                    stack.append(j)
+                                }
+                            }
                         }
                     }
+                    count += 1
                 }
             }
-            count += 1
         }
         return (labels, count)
     }
@@ -640,6 +712,11 @@ public struct BracketMerge {
     static func check(_ frame: LinearFrame, member: Int, against base: LinearFrame?) throws {
         if frame.lens != nil || frame.pins?.lensCorrection == true { throw Failure.lensApplied(member: member) }
         if let base, frame.width != base.width || frame.height != base.height { throw Failure.sizesDiffer(member: member) }
+    }
+
+    /// The buffer's first `count` statistics where they lie; hold the buffer while reading them.
+    static func stats(_ buffer: MTLBuffer, count: Int) -> UnsafeBufferPointer<SIMD4<Float>> {
+        UnsafeBufferPointer(start: buffer.contents().bindMemory(to: SIMD4<Float>.self, capacity: count), count: count)
     }
 
     static func read(_ buffer: MTLBuffer, count: Int) -> [SIMD4<Float>] {
@@ -718,4 +795,19 @@ public struct BracketMerge {
             moved = try pipeline("merge_moved")
         }
     }
+}
+
+/// The pointers a band of `alignmentSlack` reads and writes; each band writes only its own cells.
+private struct SlackCells: @unchecked Sendable {
+    let stats: UnsafePointer<SIMD4<Float>>
+    let out: UnsafeMutablePointer<SIMD3<Float>>
+}
+
+/// The pointers a band of `cellReport` reads and writes; each band writes only its own cells.
+private struct ReportCells: @unchecked Sendable {
+    let stats: UnsafePointer<SIMD4<Float>>
+    let slack: UnsafePointer<SIMD3<Float>>
+    let moved: UnsafeMutablePointer<Bool>
+    let covered: UnsafeMutablePointer<Float>
+    let holds: UnsafeMutablePointer<Float>
 }
