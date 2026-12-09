@@ -46,7 +46,7 @@ private func identityStock(boxSpeed: Float = 400) throws -> Stock {
             let settings = RollControls(ratedAt: position).settings(for: stock)
             #expect(settings.exposureStops(boxSpeed: stock.boxSpeed) == Float(position.stops))
             let shift = encoding.encode(encoding.midGray * exp2(Float(position.stops))) - encoding.encode(encoding.midGray)
-            let offset = settings.printOffset(densityRange: stock.densityRange, exposurePerUnit: stock.exposurePerUnit)
+            let offset = settings.printOffset(for: stock)
             for channel in 0..<3 {
                 #expect(abs(offset[channel] + shift) < 1e-5, "\(position) channel \(channel)")
             }
@@ -168,7 +168,7 @@ private func identityStock(boxSpeed: Float = 400) throws -> Stock {
         func printed(_ linear: Float, _ settings: DevelopSettings) -> SIMD3<Float> {
             let exposed = linear * exp2(settings.exposureStops(boxSpeed: stock.boxSpeed))
             let dyes = stock.negative.sample(encoded: SIMD3(repeating: encoding.encode(exposed)))
-            let offset = settings.printOffset(densityRange: stock.densityRange, exposurePerUnit: stock.exposurePerUnit)
+            let offset = settings.printOffset(for: stock)
             return stock.print.sample(encoded: (dyes + offset).clamped(lowerBound: .zero, upperBound: SIMD3(repeating: 1)))
         }
         let box = RollControls().settings(for: stock)
@@ -253,7 +253,7 @@ private func identityStock(boxSpeed: Float = 400) throws -> Stock {
         func printed(_ settings: DevelopSettings) -> SIMD3<Float> {
             let exposed = GamutCompression.compress(SIMD3<Float>(repeating: 0.18) * SIMD3(exp2(cast.x), exp2(cast.y), exp2(cast.z)))
             let dyes = stock.negative.sample(encoded: SIMD3(encoding.encode(exposed.x), encoding.encode(exposed.y), encoding.encode(exposed.z)))
-            let offset = settings.printOffset(densityRange: stock.densityRange, exposurePerUnit: stock.exposurePerUnit)
+            let offset = settings.printOffset(for: stock)
             return stock.print.sample(encoded: (dyes + offset).clamped(lowerBound: .zero, upperBound: SIMD3(repeating: 1)))
         }
         func warmth(_ p: SIMD3<Float>) -> Float { log2(p.x / p.z) }
@@ -424,8 +424,8 @@ private func identityStock(boxSpeed: Float = 400) throws -> Stock {
             let encoding = stock.negative.encoding
             let compressed = GamutCompression.compress(encoding.midGray * SIMD3(exp2(exposure.x), exp2(exposure.y), exp2(exposure.z)))
             let neg = stock.negative.sample(encoded: SIMD3(encoding.encode(compressed.x), encoding.encode(compressed.y), encoding.encode(compressed.z)))
-            let units = DevelopSettings.printUnits(densityRange: stock.densityRange, exposurePerUnit: stock.exposurePerUnit)
-            return stock.print.sample(encoded: (neg + labBalance * units).clamped(lowerBound: .zero, upperBound: SIMD3(repeating: 1)))
+            let balance = stock.printExposureMap.offset(along: labBalance)
+            return stock.print.sample(encoded: (neg + balance).clamped(lowerBound: .zero, upperBound: SIMD3(repeating: 1)))
         }
 
         let sceneWarm = AutoBalance.luminanceNormalized(candle)
@@ -473,7 +473,7 @@ private func identityStock(boxSpeed: Float = 400) throws -> Stock {
             let enc = stock.negative.encoding
             let compressed = GamutCompression.compress(linear)
             let dyes = stock.negative.sample(encoded: SIMD3(enc.encode(compressed.x), enc.encode(compressed.y), enc.encode(compressed.z)))
-            let offset = settings.printOffset(densityRange: stock.densityRange, exposurePerUnit: stock.exposurePerUnit)
+            let offset = settings.printOffset(for: stock)
             return stock.print.sample(encoded: (dyes + offset).clamped(lowerBound: .zero, upperBound: SIMD3(repeating: 1)))
         }
 

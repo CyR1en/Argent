@@ -281,7 +281,7 @@ import Testing
             let live = neutral.settings(for: baked, level: measured.level)
             #expect(live.labBalance == expected)
             let dye = SIMD3<Float>(repeating: stock.negative.encoding.encode(0.36))
-            let offset = live.printOffset(densityRange: baked.densityRange, exposurePerUnit: baked.exposurePerUnit)
+            let offset = live.printOffset(for: baked)
             let actual = baked.print.sample(encoded: dye + offset)
             let original = stock.print.sample(encoded: dye + offset)
             #expect(abs(actual.x - original.x) < 0.0001)

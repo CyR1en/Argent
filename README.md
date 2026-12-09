@@ -139,6 +139,7 @@ falling back to ad-hoc on fork pull requests.
 ```sh
 swift test
 scripts/test-regression-tooling.sh
+python3 scripts/test-stock-archive.py
 scripts/fetch-samples.sh && scripts/regression.sh
 (cd bake && ../.venv/bin/python -m pytest)
 scripts/build-app.sh

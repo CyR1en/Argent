@@ -121,7 +121,8 @@ import Testing
             options.lensCorrection = false
             let decoded = try decoder.decode(frame.url, options: options)
             let sheet = try stage.correct(decoded, with: lens)
-            let expected = try films.displayImage(renderer.render(sheet, settings: settings).image.texture, space: .displayP3, maxPixelSize: 336)
+            let expected = try films.displayImage(renderer.render(sheet, settings: settings).image.texture, space: .displayP3,
+                                                  gamut: settings.outputGamut, maxPixelSize: 336)
             let shown = try #require(await films.film(frame, stock: 0, settings: settings, maxPixelSize: 336))
             #expect(try bytes(shown) == bytes(expected), "\(arguments)")
             let without = try #require(await films.film(frame, stock: 0, settings: plain, maxPixelSize: 336))
@@ -137,9 +138,10 @@ import Testing
             #expect(held.lens == lens)
             #expect(ExposureAnalyzer.pixels(of: held.texture) == ExposureAnalyzer.pixels(of: scene.texture), "\(arguments)")
             #expect(ExposureAnalyzer.pixels(of: scene.texture) != ExposureAnalyzer.pixels(of: try stage.correct(input, with: lens.removing([])).texture))
-            #expect(try bytes(neutral) == bytes(films.displayImage(scene.texture, space: .displayP3, maxPixelSize: pixels)))
+            #expect(try bytes(neutral) == bytes(films.displayImage(scene.texture, space: .displayP3, gamut: .clip, maxPixelSize: pixels)))
             let film = try #require(await films.frameFilm(frame, stock: 0, settings: settings, pixels: pixels))
-            #expect(try bytes(film) == bytes(films.displayImage(renderer.render(scene, settings: settings).image.texture, space: .displayP3, maxPixelSize: pixels)))
+            #expect(try bytes(film) == bytes(films.displayImage(renderer.render(scene, settings: settings).image.texture, space: .displayP3,
+                                                                     gamut: settings.outputGamut, maxPixelSize: pixels)))
             // Hidden, the frame view stages the decode it kept again, and that decode is still the raw's own: the removal went
             // into a copy.
             let hidden = try develop(removals.map { $0.setting(isOn: false) }, lens: arguments)

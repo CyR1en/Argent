@@ -250,6 +250,63 @@ struct AgentSetRollLookTests {
         #expect(fixture.state.changes.isEmpty && !fixture.undo.canUndo)
     }
 
+    /// The native capture light renders as no light on a stock whose native entry is its exposure transform, yet the roll
+    /// keeps the light the call names by id, since a frame on a stock of its own renders the roll's light through that
+    /// stock. On the roll's stock the frame's render is the stock's own.
+    @Test func theNativeCaptureLightIsKeptByIDAndRendersAsNoLight() async throws {
+        let fixture = try await RollLookFixture.open()
+        defer { fixture.remove() }
+        let model = fixture.model
+        let id = try fixture.installLayerLogStock()
+        let switched = try await fixture.call(["stock": try fixture.stock(id), "capture_illuminant_id": .string("daylight")])
+        #expect(switched.code == nil)
+        #expect(model.currentStock?.id == id && model.controls.captureIlluminantID == "daylight")
+        let stock = try #require(model.currentStock)
+        var none = model.controls
+        none.captureIlluminantID = nil
+        #expect(model.controls.settings(for: stock).captureIlluminantID == nil)
+        #expect(model.controls.settings(for: stock) == none.settings(for: stock))
+        let tungsten = try await fixture.call(["capture_illuminant_id": .string("tungsten-3200k")])
+        #expect(tungsten.code == nil && model.controls.captureIlluminantID == "tungsten-3200k")
+        let native = try await fixture.call(["capture_illuminant_id": .string("daylight")])
+        #expect(native.code == nil && model.controls.captureIlluminantID == "daylight")
+        #expect(try native.lookFields()["capture_illuminant_id"] == .string("daylight"))
+        let unknown = try await fixture.call(["capture_illuminant_id": .string("sodium")])
+        #expect(unknown.code == .invalidArguments && unknown.fields["field"] == .string("capture_illuminant_id"))
+    }
+
+    /// The roll's capture light is every frame's. Switching the roll to a stock whose native light it is keeps it by id,
+    /// so a frame on a stock of its own, where that light is not native, still renders under it rather than under its own
+    /// native light; on the roll's stock it renders as no light.
+    @Test func aStockSwitchKeepsTheRollsLightForAFrameOnAStockOfItsOwn() async throws {
+        let fixture = try await RollLookFixture.open()
+        defer { fixture.remove() }
+        let model = fixture.model
+        let frame = try #require(model.roll?.frames.first)
+        let daylight = try fixture.installLayerLogStock()
+        let tungsten = try fixture.installLayerLogStock(id: "fixture-layer-log-tungsten", name: "Fixture Tungsten",
+                                                        native: "tungsten-3200k")
+        try model.setRollLook(for: fixture.files.roll, stockID: tungsten,
+                              controls: RollControls(captureIlluminantID: "daylight"))
+        #expect(model.controls.captureIlluminantID == "daylight")
+        model.setRestoredFrameControls(FrameControls(stock: tungsten), url: frame.url)
+
+        try model.setRollLook(for: fixture.files.roll, stockID: daylight)
+        #expect(model.currentStock?.id == daylight && model.controls.captureIlluminantID == "daylight")
+        let roll = try #require(model.currentStock)
+        let own = try #require(model.stock(for: frame))
+        #expect(own.id == tungsten)
+        #expect(model.controls(for: frame).settings(for: own).captureIlluminantID == "daylight")
+        #expect(model.controls.settings(for: roll).captureIlluminantID == nil)
+
+        // The agent names the roll stock's native light the same way.
+        let cleared = try await fixture.call(["capture_illuminant_id": .null])
+        #expect(cleared.code == nil && model.controls(for: frame).settings(for: own).captureIlluminantID == nil)
+        let named = try await fixture.call(["capture_illuminant_id": .string("daylight")])
+        #expect(named.code == nil && model.controls.captureIlluminantID == "daylight")
+        #expect(model.controls(for: frame).settings(for: own).captureIlluminantID == "daylight")
+    }
+
     @Test func aPristineRollKeepsItsLookAfterReopen() async throws {
         let fixture = try await RollLookFixture.open()
         defer { fixture.remove() }
@@ -631,6 +688,46 @@ private struct RollLookFixture {
         stock["displayName"] = "Fixture Alternate"
         try JSONSerialization.data(withJSONObject: stock).write(to: manifest)
         model.reloadUserStocks()
+        return id
+    }
+
+    /// A schema 3 layer-log stock whose native light's entry is its exposure transform, as every stock is baked since
+    /// 2026-12-08, with the other of daylight and tungsten 3200 K besides, as a transform of its own.
+    func installLayerLogStock(id: String = "fixture-layer-log", name: String = "Fixture Layer Log",
+                              native: String = "daylight") throws -> String {
+        let folder = files.stocks.appendingPathComponent(id)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let ramp = LUT3D.identity(size: 3)
+        let negative = try LUT3D.parseCube("DOMAIN_MIN -12 -12 -12\nDOMAIN_MAX 11 11 11\n" + ramp.cubeText(title: "negative"))
+            .binaryData()
+        let print = ramp.binaryData()
+        try negative.write(to: folder.appendingPathComponent("negative.lut3d"))
+        try print.write(to: folder.appendingPathComponent("print.lut3d"))
+        let rows: [[Double]] = [[1.55, -0.68, 0.13], [-0.03, 0.88, 0.15], [0.01, 0, 0.99]]
+        var illuminants: [String: Any] = [:]
+        for (light, displayName) in [("daylight", "D55"), ("tungsten-3200k", "Tungsten 3200 K")] {
+            let own = light == native
+            illuminants[light] = ["displayName": displayName, "matrix": rows,
+                                  "targetGain": own ? [1, 1, 1] : [0.7, 0.45, 0.2],
+                                  "cameraGray": own ? [1, 1, 1] : [1.29, 0.92, 0.47]]
+        }
+        let manifest: [String: Any] = [
+            "schema": 3, "id": id, "displayName": name, "modelledFilm": "Synthetic 400", "status": "datasheet",
+            "boxSpeed": 400, "densityRange": 2.5, "emulationRevision": "fixture",
+            "negative": ["file": "negative.cube", "binary": "negative.lut3d", "size": 3, "coordinateSpace": "layerLog",
+                         "exposureEncoding": ["stopsBelowMidGray": 12, "stopsAboveMidGray": 11, "midGray": 0.18],
+                         "exposureTransform": ["matrix": rows, "softFloorEpsilon": 0.02, "nativeReferenceGray": [1, 1, 1]]],
+            "print": ["file": "print.cube", "binary": "print.lut3d", "size": 3, "exposurePerUnit": [0.8, 0.82, 0.79],
+                      "medium": "reflection"],
+            "captureResponse": ["nativeIlluminant": native, "illuminants": illuminants],
+            "assets": ["negative.lut3d": Stock.sha256Hex(negative), "print.lut3d": Stock.sha256Hex(print)],
+        ]
+        try JSONSerialization.data(withJSONObject: manifest, options: [.sortedKeys])
+            .write(to: folder.appendingPathComponent(Stock.manifestName))
+        model.reloadUserStocks()
+        let stock = try #require(model.installedStocks.first { $0.id == id })
+        try #require(stock.captureIlluminant(native) == nil)
+        try #require(illuminants.keys.allSatisfy { $0 == native || stock.captureIlluminant($0) == $0 })
         return id
     }
 

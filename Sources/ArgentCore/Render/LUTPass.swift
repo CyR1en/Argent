@@ -39,10 +39,18 @@ public final class LUTPass {
                 halation: MTLTexture? = nil, scene: ManualSceneInputs, toneTable: [SIMD4<Float>]? = nil,
                 into commandBuffer: MTLCommandBuffer) throws {
         var refinements = scene.parameters
+        let pipeline: MTLComputePipelineState
+        if output.pixelFormat == DyeStorage.float32.pixelFormat {
+            // A 16-bit render's dye amounts, in 32-bit floats (`DyeStorage`): the same kernels, made from today's text.
+            pipeline = scene.masks != nil
+                ? try gpu.floatDyeMaskPipelines().negative(halation: halation != nil, toned: toneTable != nil)
+                : try gpu.floatDyePipelines().negative(halation: halation != nil, toned: toneTable != nil)
+        } else {
+            pipeline = scene.masks?.pipelines.negative(halation: halation != nil, toned: toneTable != nil)
+                ?? (toneTable == nil ? (halation == nil ? self.pipeline : halationPipeline)
+                    : (halation == nil ? tonedPipeline : tonedHalationPipeline))
+        }
         guard let encoder = commandBuffer.makeComputeCommandEncoder() else { throw GPUError.noEncoder }
-        let pipeline = scene.masks?.pipelines.negative(halation: halation != nil, toned: toneTable != nil)
-            ?? (toneTable == nil ? (halation == nil ? self.pipeline : halationPipeline)
-                : (halation == nil ? tonedPipeline : tonedHalationPipeline))
         encoder.setComputePipelineState(pipeline)
         encoder.setTexture(input, index: 0)
         encoder.setTexture(output, index: 1)

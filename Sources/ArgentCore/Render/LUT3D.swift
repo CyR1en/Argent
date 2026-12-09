@@ -53,7 +53,7 @@ public struct LUTParams: Sendable {
 
 /// Shared layout with Metal. Mode 1 addresses the negative directly. Mode 2 stores a scaled
 /// exposure in the existing density surface for spatial transport, before any LUT ceiling.
-struct LayerExposureParameters: Sendable {
+struct LayerExposureParameters: Sendable, Equatable {
     var matrix = matrix_identity_float3x3
     var cameraGray = SIMD3<Float>(repeating: 1)
     var targetGain = SIMD3<Float>(repeating: 1)
@@ -67,7 +67,7 @@ struct LayerExposureParameters: Sendable {
     init(stock: Stock, illuminantID: String?) {
         guard stock.negativeCoordinateSpace == .layerLog else { return }
         let native = stock.exposureTransform
-        let light = illuminantID.flatMap { stock.captureResponse?.illuminants[$0] }
+        let light = stock.captureTransform(illuminantID)
         matrix = light?.matrix ?? native?.matrix ?? matrix_identity_float3x3
         cameraGray = light?.cameraGray ?? native?.nativeReferenceGray ?? cameraGray
         targetGain = light?.targetGain ?? targetGain

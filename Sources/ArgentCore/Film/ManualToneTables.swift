@@ -105,7 +105,7 @@ public struct ManualToneTables: Sendable, Equatable {
             let count = ManualToneTables.sampleCount
             let encoding = stock.negative.encoding
             let rated = settings.exposureStops(boxSpeed: stock.boxSpeed)
-            let offset = settings.printOffset(densityRange: stock.densityRange, exposurePerUnit: stock.exposurePerUnit)
+            let offset = settings.printOffset(for: stock)
             // The Negative LUT's range in stops from the reference 0.18 * 2^-referenceStops.
             let shift = referenceStops - rated - log2(0.18 / encoding.midGray)
             let start = -encoding.stopsBelowMidGray + shift - ManualToneTables.gainLimit

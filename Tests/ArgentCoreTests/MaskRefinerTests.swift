@@ -133,7 +133,7 @@ enum Refine {
     static func scene(_ renderer: FilmRenderer, _ frame: LinearFrame, _ settings: DevelopSettings) throws -> ManualSceneInputs {
         let stock = renderer.stock
         let rated = settings.exposureStops(boxSpeed: stock.boxSpeed)
-        let offset = settings.printOffset(densityRange: stock.densityRange, exposurePerUnit: stock.exposurePerUnit)
+        let offset = settings.printOffset(for: stock)
         return try renderer.sceneInputs(frame, settings: settings, exposureStops: rated, printOffset: offset).scene
     }
 

@@ -86,6 +86,22 @@ import Testing
         "393215fc847deb50": "349b1255c855bbb78df7443289c96c9a056125c636cbf8ca4aa90b8956cdfbf3", // kodak-ultramax-400
         "d98d2bd54711ead4": "b96bbaa1028f777fdc9274dfe8ac53f1720a34b01ec17915e6388eba44d403a6", // kodak-vision3-500t
         "633300ec4211c37f": "8c3d492a176ed62189627d30c04253d53f3c787aa87af511fe06794687a1ea18", // kodak-vision3-500t-cinema
+        // Schema 3 bake with print.exposureJacobian (2026-12-08, colour audit A2): new fingerprints, recorded on
+        // fix/print-exposure-jacobian from the worktree's own bake; regenerate after integrating with the capture-light rebake.
+        "fa3a1299355b5f19": "696a13e51cdcbdc1e0ed1ce7e0a642cbc5896a4c790b1918fb78d396c0517d26", // cinestill-800t
+        "d26312686d8452f9": "b17a18f2fa6ced2cb824684e564c94c801371a4c94f9411ca6e4cb1ca7687b14", // fujifilm-c200
+        "902a0c07752589c8": "55a63ddea36c5f428ac21e205b162da4401ffc6efbc8e229bb0481fc50de9fa6", // fujifilm-pro-400h
+        "88ecb1652da5f2c2": "6c9dd04dbab2ba9bc82c6c60680d828ed4116bf3b57ae0b0ddcf6da2976c427b", // fujifilm-superia-400
+        "1b501590171e9fe9": "177227499b8a234e1c61d98a417bfaf9e5556da6e382ec1a97a93a49a25ce7cf", // kodak-colorplus-200
+        "5cb0552aa20fe5e7": "93d03f807334cbdbe7aa3e11138f82f5522855892634c559552a18db7cf01395", // kodak-ektar-100
+        "fb653927b821a552": "dd81df0f1f35c61ec5e8c7ad2b1b6d3d67534c300fd911a3c265a2a83fb9947c", // kodak-gold-200
+        "726b65c3e8814643": "e37790aa5aa2be58901da2d7fa3f477eed7961e8d1177c0b1b4cb5afec42e4e4", // kodak-portra-160
+        "72f687542c5fe472": "e37790aa5aa2be58901da2d7fa3f477eed7961e8d1177c0b1b4cb5afec42e4e4", // kodak-portra-160-natural
+        "baea7b9f35989cbe": "a2a9b3d7bb6d47cae6b3732e532fb63dbae49d60524b1a40723d32a5e39b9b14", // kodak-portra-400
+        "a4c4dc3a449ef004": "b5be6b0a094d77fb0b99a4d98d97c8506be40dd7992c41b23e3c1285c2513f75", // kodak-portra-800
+        "5d92b3a9e03e7945": "3574b514fd2c645294df26e60bb78d12bc1f7bd0ece03040318c018e2f65030c", // kodak-ultramax-400
+        "68cea9cb1de55610": "fa8d78ad7a2d80a328a7a50a28fe0917642b4931e1fecc88bf388a430199d960", // kodak-vision3-500t
+        "10f0d70c4880afe2": "110af0a3f693b1d59dbfdda5d4ed3df4202ad6ce989baf1127b790ce186210e2", // kodak-vision3-500t-cinema
     ]
 
     /// The toy stock and every baked stock in `build/stocks` hold their recorded digests. A fresh checkout with no

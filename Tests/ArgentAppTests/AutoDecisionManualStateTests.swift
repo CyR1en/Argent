@@ -46,7 +46,10 @@ import Testing
             model.setManualAdjustments(try ManualAdjustments(exposureEV: 0.5), for: frame)
             let edit = try #require(model.manualEdits[frame.url])
             #expect(edit.baseline.aim == settledAim)
-            #expect(edit.baseline.baseRender == Recipe.Render(settings: shownSettings, grain: model.output.grain))
+            // The pin keeps no output gamut mapping, which is the frame's and not the edit's (`AutomaticBaseline`).
+            var shownRender = Recipe.Render(settings: shownSettings, grain: model.output.grain)
+            shownRender.outputGamut = nil
+            #expect(edit.baseline.baseRender == shownRender)
             #expect(!model.hasUpdatedAuto(frame))
 
             // Switching this pin to Auto lab balance must use the settled cast, not the provisional one

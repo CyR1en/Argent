@@ -1,8 +1,8 @@
 import Foundation
 import Metal
 
-/// Hands out full-frame `rgba16Float` textures, and fields in `rg32Float`, and takes them back
-/// when the lease ends.
+/// Hands out full-frame `rgba16Float` textures, fields in `rg32Float` and a 16-bit render's dye amounts in
+/// `rgba32Float` (`DyeStorage.float32`), and takes them back when the lease ends.
 ///
 /// A 33 MP frame is 262 MB. Allocating one per pass cost 20 to 110 ms of wall time
 /// against 7 ms of GPU time in the M0 spike, so a roll allocates its working set once
@@ -14,8 +14,8 @@ public final class TexturePool: @unchecked Sendable {
         let usage: UInt
         let pixelFormat: UInt
 
-        /// `rgba16Float` and `rg32Float` are both eight bytes a pixel.
-        var byteCount: Int { width * height * 8 }
+        /// `rgba16Float` and `rg32Float` are both eight bytes a pixel, `rgba32Float` sixteen.
+        var byteCount: Int { width * height * (pixelFormat == MTLPixelFormat.rgba32Float.rawValue ? 16 : 8) }
     }
 
     private let device: MTLDevice
@@ -43,10 +43,10 @@ public final class TexturePool: @unchecked Sendable {
     /// The bytes of the textures waiting for reuse.
     public var idleByteCount: Int { lock.withLock { idleBytes } }
 
-    /// `pixelFormat` is `rgba16Float`, or `rg32Float` for two channels at full precision.
+    /// `pixelFormat` is `rgba16Float`, `rg32Float` for two channels at full precision, or `rgba32Float` for four.
     public func acquire(width: Int, height: Int, usage: MTLTextureUsage = [.shaderRead, .shaderWrite],
                         pixelFormat: MTLPixelFormat = .rgba16Float) throws -> PooledTexture {
-        precondition(pixelFormat == .rgba16Float || pixelFormat == .rg32Float, "unsupported pool format")
+        precondition(pixelFormat == .rgba16Float || pixelFormat == .rg32Float || pixelFormat == .rgba32Float, "unsupported pool format")
         let key = Key(width: width, height: height, usage: usage.rawValue, pixelFormat: pixelFormat.rawValue)
         let reused: MTLTexture? = lock.withLock {
             guard let texture = idle[key]?.popLast() else { return nil }

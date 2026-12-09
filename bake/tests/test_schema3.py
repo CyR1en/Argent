@@ -58,11 +58,19 @@ def test_native_gray_capture_and_grain_over_schema3_domain(stocks, name):
     if p.capture_illuminant_kelvin:
         assert np.allclose(gains, 1, atol=1e-12, rtol=0)
         assert not np.allclose(p.exposure_matrix.sum(axis=1), 1, atol=.1)
+    # Every capture light exposes through the stock's own matrix in the manifest's unit-row form; a light changes
+    # only the gray it decodes to and the gain the film sees (colour audit A1, tools/fit_capture_response.py).
+    unit_rows = negative.exposure_matrix(p) * p.native_reference_gray
+    assert np.linalg.det(unit_rows) > 0
+    np.testing.assert_allclose(unit_rows.sum(axis=1), 1, rtol=0, atol=1e-5)
     for light in p.capture_response["illuminants"].values():
-        matrix = np.array(light["matrix"])
-        assert min(np.linalg.det(matrix), np.min(light["targetGain"]), np.min(light["cameraGray"])) > 0
-        assert np.min(matrix) >= 0
-        np.testing.assert_allclose(matrix.sum(axis=1), 1, rtol=0, atol=1e-12)
+        assert np.array_equal(np.array(light["matrix"]), unit_rows)
+        assert min(np.min(light["targetGain"]), np.min(light["cameraGray"])) > 0
+    # The native light's entry is the native transform as the app reads it (Float), so choosing it renders exactly
+    # as choosing no light.
+    native = p.capture_response["illuminants"][p.capture_response["nativeIlluminant"]]
+    assert native["targetGain"] == [1.0, 1.0, 1.0]
+    assert np.array_equal(np.float32(native["cameraGray"]), np.float32(p.native_reference_gray))
     record = grain.grain_table(p, 3.)
     assert (record["stops"][0], record["stops"][-1]) == (-12, 11)
     assert np.min(np.diff(record["amounts"], axis=0)) >= 0
@@ -167,8 +175,16 @@ def test_dpii_and_push_traces_and_process_assets(stocks, tmp_path):
     assert [pr["id"] for pr in manifest["processes"]] == ["push-1","push-2"]
     for pr in manifest["processes"]:
         assert pr["densityRange"] == manifest["densityRange"]
+        # Each process prints through its own Jacobian, beside its exposurePerUnit, as the base print does.
+        assert pr["exposureJacobian"] == pr["print"]["exposureJacobian"]
+        assert -np.diag(pr["exposureJacobian"]) == pytest.approx(np.array(pr["exposurePerUnit"]) * pr["densityRange"], abs=1e-5)
+        assert pr["exposureJacobian"] != manifest["print"]["exposureJacobian"]
         assert pr["grain"]["sigma48"] != manifest["grain"]["sigma48"]
         assert pr["negative"]["binary"] in manifest["assets"] and pr["print"]["binary"] in manifest["assets"]
+    assert manifest["printVariants"]
+    for medium in manifest["printVariants"]:
+        assert -np.diag(medium["exposureJacobian"]) == pytest.approx(
+            np.array(medium["exposurePerUnit"]) * manifest["densityRange"], abs=1e-5)
 
 
 def test_halation_polarized_indices_discrete_ring_and_multibounce_tails(stocks):

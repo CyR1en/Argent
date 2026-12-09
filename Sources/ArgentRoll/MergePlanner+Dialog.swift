@@ -75,7 +75,7 @@ extension FilmPreviews {
         let renderer = try FilmRenderer(gpu: gpu, stock: stock)
         let rendered = try renderer.render(input, settings: settings)
         return try withExtendedLifetime(rendered) {
-            try displayImage(rendered.image.texture, space: space, maxPixelSize: maxPixelSize, gpu: gpu,
+            try displayImage(rendered.image.texture, space: space, gamut: settings.outputGamut, maxPixelSize: maxPixelSize, gpu: gpu,
                              resize: try AreaResize(gpu: gpu), context: gpu.ciContext)
         }
     }

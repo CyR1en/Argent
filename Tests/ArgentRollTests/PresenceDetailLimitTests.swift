@@ -151,8 +151,7 @@ import Testing
                     for values in Self.cases(name) {
                         settings.manual = try ManualRenderSettings(adjustments: ManualAdjustments(presence: try Presence(values)), referenceStops: aim.level)
                         let limited = try renderer.presenceInputs(frame, settings: settings, exposureStops: settings.exposureStops(boxSpeed: stock.boxSpeed),
-                                                                  printOffset: settings.printOffset(densityRange: stock.densityRange,
-                                                                                                    exposurePerUnit: stock.exposurePerUnit))
+                                                                  printOffset: settings.printOffset(for: stock))
                         var unlimited = limited
                         unlimited.scene.parameters.detailLimit = .greatestFiniteMagnitude
                         let found = try Self.extremes(gpu, kernels.extremes, frame, unlimited.scene, limit, placeholders)

@@ -34,6 +34,10 @@ public enum OutputFormat: Sendable, Equatable {
         }
     }
 
+    /// How a develop to this format holds the film's dye amounts: in 32-bit floats for 16 bits a channel, which half floats
+    /// cannot fill (`DyeStorage`), in half floats for 8.
+    public var dyes: DyeStorage { bitsPerChannel == 16 ? .float32 : .half }
+
     public var fileExtension: String {
         switch self {
         case .jpeg: return "jpg"
@@ -100,9 +104,12 @@ public final class ImageEncoder {
     /// `colorSpace` says what the texture's values mean: a stock ends in display-linear light
     /// in the working primaries, an M0 LUT in sRGB-encoded values. A smaller size is
     /// area-resized in linear light (`AreaResize`), `round(width * scale)` by `round(height *
-    /// scale)` with the longer side exactly `longEdge`.
+    /// scale)` with the longer side exactly `longEdge`. Light in the working space then comes into
+    /// `space` by `gamut` (`OutputGamut`), on the resized picture or, with `consumingTexture`, on
+    /// `texture` itself, which the caller lets go after; the clip leaves Core Image to clip it.
     public func picture(_ texture: MTLTexture, colorSpace: CGColorSpace, format: OutputFormat,
-                        space: OutputSpace = .sRGB, longEdge: Int? = nil) throws -> CGImage {
+                        space: OutputSpace = .sRGB, longEdge: Int? = nil, gamut: OutputGamut = .clip,
+                        consumingTexture: Bool = false) throws -> CGImage {
         var source = texture, sourceSpace = colorSpace
         var resized: PooledTexture?
         if let longEdge {
@@ -116,22 +123,42 @@ public final class ImageEncoder {
             }
             if let resized { source = resized.texture }
         }
+        var mapped: PooledTexture?
+        if sourceSpace.name == gpu.workingColorSpace.name {
+            mapped = try gpu.mapOutputGamut(source, into: space, gamut: gamut, inPlace: resized != nil || consumingTexture)
+            if let mapped { source = mapped.texture }
+        }
         guard let image = CIImage(mtlTexture: source, options: [.colorSpace: sourceSpace]) else {
             throw EncodeError.imageCreation
         }
-        return try withExtendedLifetime(resized) {
+        return try withExtendedLifetime((resized, mapped)) {
             format.bitsPerChannel == 8 ? try surfacePicture(image, space: space) : try memoryPicture(image, format: format, space: space)
         }
     }
 
     /// A 16-bit TIFF's picture, rendered now into plain memory. Through an IOSurface it encodes
     /// slower (docs/M3-auto.md section 15).
+    ///
+    /// Red, green and blue only: the render's alpha is always opaque, and written as a fourth sample it
+    /// made the file a third larger for nothing. Core Image renders RGBA, and its RGBX formats round
+    /// through half floats, up to 32 codes off (measured), so the picture is the RGBA render's own bytes
+    /// read with the fourth sample skipped, which ImageIO writes as 48-bit RGB with the same samples
+    /// and profile, 25 percent smaller and no slower (measured on a 7008 by 4672 picture: 196 MB against
+    /// 262, written in 89 ms against 145).
     func memoryPicture(_ image: CIImage, format: OutputFormat, space: OutputSpace) throws -> CGImage {
         let pixelFormat: CIFormat = format.bitsPerChannel == 16 ? .RGBA16 : .RGBA8
         guard let cgImage = gpu.ciContext.createCGImage(image, from: image.extent, format: pixelFormat,
                                                         colorSpace: space.colorSpace, deferred: false)
         else { throw EncodeError.imageCreation }
-        return cgImage
+        guard format.bitsPerChannel == 16 else { return cgImage }
+        let order = cgImage.bitmapInfo.rawValue & CGBitmapInfo.byteOrderMask.rawValue
+        guard let provider = cgImage.dataProvider,
+              let opaque = CGImage(width: cgImage.width, height: cgImage.height, bitsPerComponent: 16, bitsPerPixel: 64,
+                                   bytesPerRow: cgImage.bytesPerRow, space: space.colorSpace,
+                                   bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue | order),
+                                   provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+        else { throw EncodeError.imageCreation }
+        return opaque
     }
 
     /// A JPEG's or HEIC's picture: rendered now into an IOSurface, then handed to ImageIO through

@@ -281,10 +281,10 @@ public struct RollControls: Sendable, Equatable, Hashable, Codable {
             atBox = stock.negative.sample(encoded: SIMD3(repeating: encoding.encode(encoding.midGray)))
         }
         let shifted = negativeDye(stock, exposureStops: exposureStops, captureIlluminantID: captureIlluminantID)
-        // The Print LUT reads dye amounts plus an offset of stops * log10(2) / (perUnit * range)
-        // (DevelopSettings.printOffset); more dye means a lighter print, so cancelling the extra
-        // dye takes the negative of it in those units.
-        return -(shifted - atBox) * stock.exposurePerUnit * stock.densityRange / Float(log10(2.0))
+        // The Print LUT reads dye amounts plus the offset the stops make through the stock's map (DevelopSettings.printOffset);
+        // more dye means a lighter print, so cancelling the extra dye is the negative of it, read back as stops through the
+        // same map, so the render's offset is that dye difference exactly.
+        return stock.printExposureMap.stops(offset: -(shifted - atBox))
     }
 
     /// The dye amounts `stock`'s Negative LUT gives a gray whose channels were exposed `exposureStops` off a metered
@@ -333,10 +333,10 @@ public struct RollControls: Sendable, Equatable, Hashable, Codable {
         func scaled(_ scale: Float) -> SIMD3<Float> {
             AutoBalance.luminanceNormalized(AutoBalance.cast(redBlue: rb * scale, greenMagenta: locusShare * scale + duv))
         }
-        let units = DevelopSettings.printUnits(densityRange: stock.densityRange, exposurePerUnit: stock.exposurePerUnit)
+        let map = stock.printExposureMap
         func printed(_ exposure: SIMD3<Float>, labBalance: SIMD3<Float>) -> SIMD3<Float> {
             let neg = negativeDye(stock, exposureStops: exposure, captureIlluminantID: captureIlluminantID)
-            return stock.print.sample(encoded: (neg + labBalance * units).clamped(lowerBound: .zero, upperBound: SIMD3(repeating: 1)))
+            return stock.print.sample(encoded: (neg + map.offset(along: labBalance)).clamped(lowerBound: .zero, upperBound: SIMD3(repeating: 1)))
         }
         let baseVec = SIMD3<Float>(repeating: baseLevel)
         let baseBalance = grayCompensation(stock, exposureStops: baseVec, captureIlluminantID: captureIlluminantID)
@@ -403,14 +403,26 @@ extension RollControls {
     /// The controls with each film look choice `stock` does not offer put back to the stock's own: an unknown process,
     /// print medium or capture light to `nil`, a film format it does not scale to 35 mm, and optics off where it has none.
     /// Every other control is kept, so switching stock keeps the roll's Rated at and Lab balance and drops only what the
-    /// new stock cannot render.
-    public func filmLook(for stock: Stock) -> RollControls {
+    /// new stock cannot render. A capture light the stock offers is kept by id, its native light too: the roll's light is
+    /// every frame's, and a frame on a stock of its own renders it through that stock (`filmLook(for:)`). This is what a
+    /// roll keeps when its stock changes.
+    public func offeredFilmLook(for stock: Stock) -> RollControls {
         var look = self
         if let id = processID, stock.processVariant(id) == nil { look.processID = nil }
         if let id = printMediumID, stock.printVariant(id) == nil { look.printMediumID = nil }
         if let id = captureIlluminantID, stock.captureResponse?.illuminants[id] == nil { look.captureIlluminantID = nil }
         if !Self.filmFormats(for: stock).contains(filmFormat) { look.filmFormat = .mm35 }
         if spatialOptics, !Self.offersOptics(stock) { look.spatialOptics = false }
+        return look
+    }
+
+    /// The film look a frame renders through `stock`: the choices it offers (`offeredFilmLook(for:)`), with its native
+    /// capture light as `nil` where choosing it renders as choosing none (`Stock.captureIlluminant`), so that light
+    /// renders, digests and is recorded in the render exactly as none. It resolves the roll's choices against the stock
+    /// that renders the frame and is never saved as the roll's: a frame on another stock may need the light by id.
+    public func filmLook(for stock: Stock) -> RollControls {
+        var look = offeredFilmLook(for: stock)
+        look.captureIlluminantID = stock.captureIlluminant(captureIlluminantID)
         return look
     }
 
@@ -446,7 +458,7 @@ struct LayerExposure {
     init?(stock: Stock, captureIlluminantID: String?) {
         guard stock.negativeCoordinateSpace == .layerLog else { return nil }
         let native = stock.exposureTransform
-        let light = captureIlluminantID.flatMap { stock.captureResponse?.illuminants[$0] }
+        let light = stock.captureTransform(captureIlluminantID)
         matrix = light?.matrix ?? native?.matrix ?? matrix_identity_float3x3
         cameraGray = light?.cameraGray ?? native?.nativeReferenceGray ?? SIMD3(repeating: 1)
         targetGain = light?.targetGain ?? SIMD3(repeating: 1)

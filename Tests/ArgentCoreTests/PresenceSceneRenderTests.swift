@@ -27,8 +27,7 @@ import Testing
                        inputs: PresenceSceneInputs) throws -> [SIMD3<Float>] {
         let stock = renderer.stock
         let (scene, base) = try renderer.sceneInputs(frame, settings: settings, exposureStops: settings.exposureStops(boxSpeed: stock.boxSpeed),
-                                                     printOffset: settings.printOffset(densityRange: stock.densityRange,
-                                                                                       exposurePerUnit: stock.exposurePerUnit))
+                                                     printOffset: settings.printOffset(for: stock))
         return try withExtendedLifetime(base) {
             scene.masks == nil ? try rig.sceneAt(scene, inputs: inputs, pixels: PresenceSceneRig.pixels)
                 : try rig.maskedAt(scene, inputs: inputs, pixels: PresenceSceneRig.pixels).scene

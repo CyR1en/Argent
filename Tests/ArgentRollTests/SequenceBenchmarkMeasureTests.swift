@@ -846,7 +846,7 @@ import Testing
             let settings = SequenceBenchmarkMeasureTests.controls.settings(for: stock, aim: aim)
             self.stock = stock
             gain = exp2(settings.exposureStops(boxSpeed: stock.boxSpeed))
-            offset = settings.printOffset(densityRange: stock.densityRange, exposurePerUnit: stock.exposurePerUnit)
+            offset = settings.printOffset(for: stock)
         }
 
         var key: Key { Key(stock: stock.id, gain: gain.bitPattern) }

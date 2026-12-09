@@ -936,6 +936,8 @@ extension RollModel {
         let edit = saved.edit, hold = saved.held
         let released = releasedHeldEdits[frame.url]?.sha256
         let previous = manualRecipes[frame.url], digest = stockDigests[stockIndex(for: frame)]
+        // The mapping the frame's pictures are shown with, so the recipe records the one its preview has.
+        let gamut = outputGamut(for: frame)
         let preceding = manualSaveTasks[frame.url]
         manualSaveMessage = "Saving adjustments…"
         manualSaveTasks[frame.url] = Task {
@@ -955,7 +957,7 @@ extension RollModel {
                         stock: saveStock, stockDigest: saveDigest, roll: rollControls, own: own, rollStock: rollStock, analysis: analysis, aim: aim,
                         grain: output.grain, halation: output.halation, sharpen: true, previous: previous, manual: manual,
                         editRevision: revision, editLineage: lineage, heldManual: held, sourceSHA256: verified.sha256,
-                        decoderVersion: decoder)
+                        decoderVersion: decoder, outputGamut: gamut)
                 } catch {
                     // Preserve undo intent for an unavailable baseline without pretending it
                     // can be re-resolved. Rendering/export remain blocked until explicit update.
@@ -971,7 +973,7 @@ extension RollModel {
                         stock: saveStock, stockDigest: saveDigest, roll: rollControls, own: own, rollStock: rollStock, analysis: analysis,
                         aim: manual.baseline.aim,
                         grain: output.grain, halation: output.halation, sharpen: true, previous: previous, manual: manual,
-                        editRevision: revision, editLineage: lineage, heldManual: held, resolved: recorded)
+                        editRevision: revision, editLineage: lineage, heldManual: held, resolved: recorded, outputGamut: gamut)
                 }
                 if let manual, manual.baseline.sourceSHA256 != verified.sha256 { throw ManualSaveError.sourceChanged }
                 // When the roll's stock is missing, keep its original stock reference in recipes for

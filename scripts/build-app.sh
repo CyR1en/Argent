@@ -10,7 +10,9 @@
 #
 # The stocks are baked with the Python bake tool at 65 cubed into build/stocks, and baked
 # again only when bake/ changes. Only the manifests and the binary LUTs go into the bundle;
-# the .cube text stays in build/stocks for inspection. The bake needs .venv with NumPy:
+# the .cube text stays in build/stocks for inspection. The archived revisions go in beside them,
+# each its manifest and only the LUTs no bundled stock holds (scripts/stock-archive.py).
+# The bake needs .venv with NumPy:
 #   python3 -m venv .venv && .venv/bin/pip install numpy
 #
 #   scripts/build-app.sh            debug build into build/Argent.app
@@ -132,14 +134,23 @@ for stock in build/stocks/*(/N); do
   mkdir -p "$app/Contents/Resources/Stocks/${stock:t}"
   cp "$stock"/stock.json "$stock"/*.lut3d "$app/Contents/Resources/Stocks/${stock:t}/"
 done
+# The archived revisions (StockArchive), each folder its manifest and only the files no bundled stock holds byte for byte:
+# Stock.load reads every other asset a revision declares from a bundled stock by its SHA-256 and verifies it, and a
+# revision whose LUT a later bake changed keeps its own copy. The check fails the build if any revision would not load.
 archive_base="${ARGENT_STOCK_ARCHIVE_DIR:-build/stock-archives}"
 for archive_name in Archive LegacyStocks; do
+  archive_source=
   if [[ -d "$archive_base/$archive_name" ]]; then
-    cp -R "$archive_base/$archive_name" "$app/Contents/Resources/Stocks/$archive_name"
+    archive_source="$archive_base/$archive_name"
   elif [[ -d "build/stocks/$archive_name" ]]; then
-    cp -R "build/stocks/$archive_name" "$app/Contents/Resources/Stocks/$archive_name"
+    archive_source="build/stocks/$archive_name"
+  fi
+  if [[ -n $archive_source ]]; then
+    "$python" scripts/stock-archive.py bundle --stocks "$app/Contents/Resources/Stocks" \
+      --source "$archive_source" --into "$app/Contents/Resources/Stocks/$archive_name"
   fi
 done
+"$python" scripts/stock-archive.py check --stocks "$app/Contents/Resources/Stocks"
 # The smart masks' models (docs/masking-plan.md section 7), built once by scripts/convert-da3-sky.zsh, scripts/convert-eomt.zsh,
 # scripts/convert-s3od.zsh and scripts/convert-vitmatte.zsh into build/models, never in Git, and cloned here: cp -c shares the
 # 1.5 GB of blocks with build/models (2 ms, no new disk), where a copy took 0.25 to 0.45 s a model and its size again. Signing

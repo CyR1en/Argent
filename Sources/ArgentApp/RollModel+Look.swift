@@ -192,9 +192,11 @@ extension RollModel {
         }
         if let controls { after.controls = controls }
         // A new stock keeps the roll's film look only where it offers it: an unknown process, print medium or capture
-        // light goes back to the stock's own, a format it does not scale to 35 mm, and optics off where it has none.
+        // light goes back to the stock's own, a format it does not scale to 35 mm, and optics off where it has none. A
+        // light it offers stays by id even where it is the new stock's native light, since a frame on a stock of its own
+        // still renders the roll's light through that stock.
         if let stockID, stockID != before.stockID, let stock = installedStocks.first(where: { $0.id == stockID }) {
-            after.controls = after.controls.filmLook(for: stock)
+            after.controls = after.controls.offeredFilmLook(for: stock)
         }
         let changed = after.changedFields(from: before)
         var requested = selecting ?? (controls == nil ? [] : .controls)

@@ -235,6 +235,9 @@ private struct RollLookRequest {
         try validateFilmLook(for: target)
     }
 
+    /// The controls the call leaves the roll with. A capture light is kept by the id the call names, the stock's native
+    /// light too: the roll's light is every frame's, and each frame renders it through its own stock
+    /// (`RollControls.filmLook(for:)`), where the native light renders as none.
     private func controls(applyingTo current: RollControls) -> RollControls {
         var updated = current
         if let rating { updated.ratedAt = rating }

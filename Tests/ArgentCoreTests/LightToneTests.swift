@@ -406,7 +406,7 @@ private func single(_ control: ManualAdjustments.Control, _ value: Float) throws
             ? ToneBaseField.reference(pixels: input, width: Self.width, height: input.count / Self.width, parameters: ToneBaseParameters.compiler2026_10_29_1)
             : input.map(ManualRenderSettings.guideLog2)
         let encoding = stock.negative.encoding, rated = settings.exposureStops(boxSpeed: stock.boxSpeed)
-        let offset = settings.printOffset(densityRange: stock.densityRange, exposurePerUnit: stock.exposurePerUnit)
+        let offset = settings.printOffset(for: stock)
         return try zip(input, bases).map { rgb, base in
             let adjusted = GamutCompression.compress(try settings.manual.applyingScene(to: rgb, baseLog2: base, tables: tables))
             func encode(_ v: Float) -> Float {

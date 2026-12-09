@@ -71,6 +71,7 @@ public final class PrintPass {
     let tonedSharpenedPipeline: MTLComputePipelineState
     private let placeholder: MTLTexture
     private let device: MTLDevice
+    private let gpu: GPU
     private let curveLock = NSLock()
     private var curveCache: (curves: ToneCurves, texture: MTLTexture, parameters: ToneCurveParameters)?
     /// The sharpened pipeline's threadgroup side, `SHARPEN_TILE` in the Metal source.
@@ -85,6 +86,7 @@ public final class PrintPass {
 
     public init(gpu: GPU) throws {
         device = gpu.device
+        self.gpu = gpu
         placeholder = try gpu.makeTexture(width: 1, height: 1, usage: .shaderRead)
         let pipelines = try gpu.filmPipelines()
         self.pipeline = pipelines.print
@@ -111,6 +113,8 @@ public final class PrintPass {
         var presenceBlock = presence
         let curves = try curveInputs(manual.adjustments.curves)
         var curveParameters = curves.parameters
+        // A 16-bit render's dye amounts come in 32-bit floats (`DyeStorage`), read by the same kernels made from today's text.
+        let floats = input.pixelFormat == DyeStorage.float32.pixelFormat ? try gpu.floatDyePipelines() : nil
         guard let encoder = commandBuffer.makeComputeCommandEncoder() else { throw GPUError.noEncoder }
         // The kernels must be the size the parameters say and fit the shader's margin; anything
         // else is a caller's mistake, which would otherwise cache a soft render as sharpened.
@@ -120,9 +124,13 @@ public final class PrintPass {
                          && sharpening.count == 2 * radii.0 + 2 * radii.1 + 2,
                          "sharpening kernels do not match their radii")
         }
-        let kernel = (toneTable == nil ? canSharpen : canSharpenToned) ? sharpening : nil
-        let plain = toneTable == nil ? pipeline : tonedPipeline
-        encoder.setComputePipelineState(kernel == nil ? plain : (toneTable == nil ? sharpenedPipeline : tonedSharpenedPipeline))
+        let sharpened = floats.map { toneTable == nil ? $0.printSharpened : $0.printTonedSharpened }
+            ?? (toneTable == nil ? sharpenedPipeline : tonedSharpenedPipeline)
+        let canSharpenThis = floats == nil ? (toneTable == nil ? canSharpen : canSharpenToned)
+            : sharpened.maxTotalThreadsPerThreadgroup >= Self.sharpenTile * Self.sharpenTile
+        let kernel = canSharpenThis ? sharpening : nil
+        let plain = floats.map { toneTable == nil ? $0.print : $0.printToned } ?? (toneTable == nil ? pipeline : tonedPipeline)
+        encoder.setComputePipelineState(kernel == nil ? plain : sharpened)
         if let toneTable {
             var info = PrintToneTableInfo()
             toneTable.withUnsafeBytes { encoder.setBytes($0.baseAddress!, length: $0.count, index: 4) }

@@ -6,7 +6,7 @@ import pytest
 from argent_bake import synthetic
 from argent_bake.negative import MID_GRAY, dye_amounts
 from argent_bake.printing import (CalibrationError, GRAY_TARGET, PaperModel, Printer, bake_print, calibrate,
-                                  exposure_per_unit)
+                                  exposure_jacobian, exposure_per_unit)
 from argent_bake.spectral import WAVELENGTHS
 
 profile = synthetic.profile()
@@ -90,6 +90,26 @@ def test_exposure_per_unit_is_the_slope_of_paper_exposure_against_each_dye():
         step[k] = 0.01
         slope = (printer.log_exposure(gray_amounts + step) - printer.log_exposure(gray_amounts - step))[k] / 0.02
         assert per_unit[k] == pytest.approx(-slope, abs=1e-3)  # more dye, less exposure
+
+
+def test_exposure_jacobian_has_a_row_per_paper_layer_and_a_column_per_dye_in_print_lut_units():
+    jacobian = exposure_jacobian(printer, gray_amounts, 3.0)
+    assert jacobian.shape == (3, 3)
+    for c in range(3):
+        step = np.zeros(3)
+        step[c] = 0.01
+        slope = (printer.log_exposure(gray_amounts + step) - printer.log_exposure(gray_amounts - step)) / 0.02
+        assert jacobian[:, c] == pytest.approx(3.0 * slope, abs=3e-3)  # per unit of amount / density range
+    # The diagonal is exposure_per_unit's, to the bit, in the Print LUT's units.
+    assert np.array_equal(-np.diag(jacobian), exposure_per_unit(printer, gray_amounts) * 3.0)
+
+
+def test_the_jacobian_inverse_offset_is_a_stop_on_every_layer():
+    jacobian = exposure_jacobian(printer, gray_amounts, 3.0)
+    offset = -np.log10(2) * np.linalg.solve(jacobian, np.ones(3))  # in Print LUT units
+    moved = (printer.log_exposure(gray_amounts + 3.0 * offset) - printer.log_exposure(gray_amounts)) / -np.log10(2)
+    assert moved == pytest.approx(np.ones(3), rel=0.03)
+    assert np.all(offset > 0)  # a lighter print: more of every dye
 
 
 def test_baked_print_lut_orientation_and_range():

@@ -1,13 +1,13 @@
-import ArgentCore
 import Foundation
 import Testing
+@testable import ArgentCore
 
 @Suite struct CubeImporterTests {
     private let identity = LUT3D.identity(size: 2)
 
     @Test func displayIdentityMatchesNeutralForInGamutColors() throws {
         let stock = try CubeImporter.bake(identity, id: "user-neutral-look", name: "Neutral Look")
-        #expect(stock.print.size == 65)
+        #expect(CubeImporter.gridSize == 97 && stock.print.size == CubeImporter.gridSize)
         #expect(stock.negative.encoding == LogEncoding(stopsBelowMidGray: 8, stopsAboveMidGray: 5, midGray: 0.18))
         #expect(stock.negative.sample(encoded: SIMD3(0.25, 0.5, 0.75)) == SIMD3(0.25, 0.5, 0.75))
         #expect(stock.exposurePerUnit == SIMD3(repeating: 1))
@@ -84,6 +84,34 @@ import Testing
                                   options: .init(halation: .custom(.init(strength: .nan, greenShare: 0, radiusMicrometres: 180))),
                                   size: 2)
         }
+    }
+
+    /// Between its nodes the grid departs most where a channel meets the cube's domain, which in scene light is saturated
+    /// highlights, and does so even for the identity. Over scene light from three stops under mid-gray to four over, each
+    /// channel apart, the import's grid against the look it holds, in display values with a 2.2 gamma: 97 points a side hold
+    /// the p99 to about 0.54 and the worst to about 0.62 of 65's (0.022 and 0.145 at 65; measured in NumPy, 2026-12-08).
+    @Test func theImportGridHoldsTheSaturatedHighlightTail() throws {
+        let encoding = LogEncoding()
+        var state: UInt64 = 0x2026_1208
+        func uniform() -> Float {
+            state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            return Float(state >> 40) / Float(1 << 24)
+        }
+        let points = (0..<20_000).map { _ in
+            SIMD3((0..<3).map { _ in (-3 + 7 * uniform() + encoding.stopsBelowMidGray) / encoding.range })
+        }
+        let wanted = points.map { CubeImporter.printValue(at: $0, of: identity, from: .displaySRGB, encoding: encoding) }
+        func departures(_ stock: Stock) -> (p99: Float, worst: Float) {
+            let errors = zip(points, wanted).map { point, want in
+                let got = stock.print.sample(encoded: point)
+                return (0..<3).map { abs(pow(max(got[$0], 0), 1 / 2.2) - pow(max(want[$0], 0), 1 / 2.2)) }.max()!
+            }.sorted()
+            return (errors[errors.count * 99 / 100], errors[errors.count - 1])
+        }
+        let coarse = departures(try CubeImporter.bake(identity, id: "user-coarse", name: "Coarse", size: 65))
+        let fine = departures(try CubeImporter.bake(identity, id: "user-fine", name: "Fine"))
+        #expect(fine.p99 < 0.7 * coarse.p99, "p99 \(fine.p99) at 97 against \(coarse.p99) at 65")
+        #expect(fine.worst < 0.75 * coarse.worst, "worst \(fine.worst) at 97 against \(coarse.worst) at 65")
     }
 
     private func expectSample(_ stock: Stock, at input: SIMD3<Float>, near expected: SIMD3<Float>) {
