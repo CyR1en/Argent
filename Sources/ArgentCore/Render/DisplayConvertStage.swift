@@ -66,6 +66,31 @@ final class SharedDisplayBufferPool: @unchecked Sendable {
         }
     }
 
+    /// Buffers waiting for reuse, for tests.
+    var idleCount: Int { lock.withLock { idle.count } }
+
+    /// A `CGImage` `make` lays over a zero-copy provider of `buffer`'s first `size` bytes, which gives `buffer` back to the
+    /// pool when the image goes. Where the image cannot be made the provider gives it back as it goes, and only it: `buffer`
+    /// is the pool's again exactly once, never twice, which would hand it to two pictures at the same time.
+    func image(over buffer: MTLBuffer, size: Int, _ make: (CGDataProvider) -> CGImage?) throws -> CGImage {
+        guard let provider = makeDataProvider(for: buffer, size: size) else {
+            recycle(buffer)
+            throw EncodeError.imageCreation
+        }
+        guard let image = make(provider) else { throw EncodeError.imageCreation }
+        return image
+    }
+
+    /// Zeroes the bytes past each of `rows` rows' first `used` in `buffer`, laid out `bytesPerRow` apart: the GPU writes only a
+    /// row's pixels, and a pooled buffer's padding would otherwise keep what an earlier picture of another width left there,
+    /// in the bytes `CGImage.dataProvider` gives.
+    static func clearPadding(of buffer: MTLBuffer, rows: Int, bytesPerRow: Int, used: Int) {
+        let padding = bytesPerRow - used
+        guard padding > 0 else { return }
+        let base = buffer.contents()
+        for row in 0..<rows { memset(base + row * bytesPerRow + used, 0, padding) }
+    }
+
     /// Wraps `buffer` in a zero-copy `CGDataProvider` that recycles `buffer` back into this pool when the `CGImage` drops.
     func makeDataProvider(for buffer: MTLBuffer, size: Int) -> CGDataProvider? {
         let box = ReleaseBox(buffer: buffer, pool: self)
@@ -93,6 +118,9 @@ final class DisplaySurfacePool: @unchecked Sendable {
     private struct Key: Hashable {
         let width: Int
         let height: Int
+
+        /// A buffer's pixels, four bytes each.
+        var byteCount: Int { width * height * 4 }
     }
 
     private let device: MTLDevice
@@ -107,8 +135,16 @@ final class DisplaySurfacePool: @unchecked Sendable {
         self.maxIdleBytes = maxIdleBytes
     }
 
+    /// Bytes of a buffer of each size pooled, for tests: what the pools keep idle once their buffers are given back, the most
+    /// `maxIdleBytes` lets them.
+    var pooledByteCount: Int { lock.withLock { order.reduce(0) { $0 + $1.byteCount } } }
+
+    /// A surface of `width` by `height`: from a pool of its size, made where none is and the pools' sizes, a buffer of each,
+    /// fit in `maxIdleBytes` with it (the oldest sizes' pools let go to make room); a surface of its own where they do not
+    /// keep idle surfaces, or one of this size is larger than they may keep.
     func acquire(width: Int, height: Int) throws -> DisplaySurface {
-        guard maxIdleBytes() > 0 else {
+        let key = Key(width: width, height: height), limit = maxIdleBytes()
+        guard limit > 0, key.byteCount <= limit else {
             var buffer: CVPixelBuffer?
             let attributes: [CFString: Any] = [kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary]
             guard CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_32BGRA,
@@ -123,7 +159,6 @@ final class DisplaySurfacePool: @unchecked Sendable {
             }
             return DisplaySurface(pixelBuffer: buffer, texture: texture, mapping: nil)
         }
-        let key = Key(width: width, height: height)
         let (pool, cache): (CVPixelBufferPool, CVMetalTextureCache) = try lock.withLock {
             if textureCache == nil {
                 var made: CVMetalTextureCache?
@@ -154,7 +189,7 @@ final class DisplaySurfacePool: @unchecked Sendable {
             guard CVPixelBufferPoolCreate(nil, poolAttrs as CFDictionary, pixelAttrs as CFDictionary, &created) == kCVReturnSuccess,
                   let created
             else { throw EncodeError.imageCreation }
-            while order.count >= 3 {
+            while !order.isEmpty, order.count >= 3 || order.reduce(key.byteCount, { $0 + $1.byteCount }) > limit {
                 let oldest = order.removeFirst()
                 if let removed = pools.removeValue(forKey: oldest) {
                     CVPixelBufferPoolFlush(removed, .excessBuffers)
@@ -298,14 +333,14 @@ final class DisplayConvertStage: @unchecked Sendable {
         withExtendedLifetime((texture, resized, mapped, destination, context)) { commandBuffer.waitUntilCompleted() }
         if let error = commandBuffer.error { throw error }
 
+        SharedDisplayBufferPool.clearPadding(of: buffer, rows: height, bytesPerRow: bytesPerRow, used: width * 4)
         let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue)
-        guard let provider = bufferPool.makeDataProvider(for: buffer, size: length),
-              let picture = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: bytesPerRow,
-                                    space: space.colorSpace, bitmapInfo: bitmapInfo, provider: provider, decode: nil,
-                                    shouldInterpolate: false, intent: .defaultIntent)
-        else { throw EncodeError.imageCreation }
         handedOver = true
-        return picture
+        return try bufferPool.image(over: buffer, size: length) { provider in
+            CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: bytesPerRow,
+                    space: space.colorSpace, bitmapInfo: bitmapInfo, provider: provider, decode: nil,
+                    shouldInterpolate: false, intent: .defaultIntent)
+        }
     }
 
     func removeAllCached() {
@@ -347,18 +382,15 @@ final class DisplayConvertStage: @unchecked Sendable {
         let bytesPerRow = ((width * 8) + align - 1) & ~(align - 1)
         let totalBytes = bytesPerRow * height
         let buffer = try bufferPool.acquire(length: totalBytes)
+        var handedOver = false
+        defer { if !handedOver { bufferPool.recycle(buffer) } }
         let outDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Unorm, width: width, height: height, mipmapped: false)
         outDesc.usage = [.shaderWrite, .renderTarget]
         outDesc.storageMode = .shared
         guard let outTex = buffer.makeTexture(descriptor: outDesc, offset: 0, bytesPerRow: bytesPerRow) else {
-            bufferPool.recycle(buffer)
             throw EncodeError.imageCreation
         }
-
-        guard let commandBuffer = queue.makeCommandBuffer() else {
-            bufferPool.recycle(buffer)
-            throw GPUError.noCommandQueue
-        }
+        guard let commandBuffer = queue.makeCommandBuffer() else { throw GPUError.noCommandQueue }
 
         if needsResizeEncode, let resized {
             let resizeSrc = linearized?.texture ?? texture
@@ -376,7 +408,6 @@ final class DisplayConvertStage: @unchecked Sendable {
         }
 
         guard let ciImage = CIImage(mtlTexture: source, options: [.colorSpace: sourceSpace]) else {
-            bufferPool.recycle(buffer)
             throw EncodeError.imageCreation
         }
         let flipped = ciImage.transformed(by: CGAffineTransform(scaleX: 1, y: -1).translatedBy(x: 0, y: -ciImage.extent.height))
@@ -385,19 +416,15 @@ final class DisplayConvertStage: @unchecked Sendable {
         withExtendedLifetime((texture, linearized, resized, mapped, outTex)) {
             commandBuffer.waitUntilCompleted()
         }
-        if let error = commandBuffer.error {
-            bufferPool.recycle(buffer)
-            throw error
-        }
+        if let error = commandBuffer.error { throw error }
 
+        SharedDisplayBufferPool.clearPadding(of: buffer, rows: height, bytesPerRow: bytesPerRow, used: width * 8)
         let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue | CGBitmapInfo.byteOrder16Little.rawValue)
-        guard let provider = bufferPool.makeDataProvider(for: buffer, size: totalBytes),
-              let cgImage = CGImage(width: width, height: height, bitsPerComponent: 16, bitsPerPixel: 64,
-                                    bytesPerRow: bytesPerRow, space: space.colorSpace, bitmapInfo: bitmapInfo,
-                                    provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
-        else {
-            throw EncodeError.imageCreation
+        handedOver = true
+        return try bufferPool.image(over: buffer, size: totalBytes) { provider in
+            CGImage(width: width, height: height, bitsPerComponent: 16, bitsPerPixel: 64,
+                    bytesPerRow: bytesPerRow, space: space.colorSpace, bitmapInfo: bitmapInfo,
+                    provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
         }
-        return cgImage
     }
 }
