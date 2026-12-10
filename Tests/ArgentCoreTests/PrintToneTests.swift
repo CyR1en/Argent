@@ -188,7 +188,7 @@ import Testing
                     let scene = PrintToneTableInfo.firstStops + Float(i) * PrintToneTableInfo.stepStops
                     // Where the negative's encoding ends the print cannot move, so the check stops with it.
                     guard scene + rated > -encoding.stopsBelowMidGray, scene + rated < encoding.stopsAboveMidGray else { continue }
-                    let film = stock.negative.sample(encoded: SIMD3(repeating: encoding.encode(encoding.midGray * exp2(scene + rated)))) + offset
+                    let film = Self.negativeGray(stock, scene: scene, rated: rated, settings: settings) + offset
                     func printed(_ a: SIMD3<Float>) -> SIMD3<Float> { stock.print.sample(encoded: a.clamped(lowerBound: .zero, upperBound: SIMD3(repeating: 1))) }
                     let unmoved = printed(film)
                     guard 0.2627 * unmoved.x + 0.6780 * unmoved.y + 0.0593 * unmoved.z > 0.01 else { continue }
@@ -390,6 +390,16 @@ import Testing
         #expect(throws: PrintToneError.unsupportedVersion("future")) { try future.table(stock: ToyStock.make(), settings: DevelopSettings()) }
     }
 
+    /// The negative's dye amounts for a gray `scene` stops from mid-gray at `settings`' rating, as the tone solve reads them:
+    /// through the layer exposure on a layer-log stock (`Stock.sampleNegative`), which a schema 3 bake is, and by the log
+    /// encoding on any other. `rated` is the rating's stops, which the layer exposure takes from `settings` itself.
+    private static func negativeGray(_ stock: Stock, scene: Float, rated: Float, settings: DevelopSettings) -> SIMD3<Float> {
+        let encoding = stock.negative.encoding
+        return stock.negativeCoordinateSpace == .layerLog
+            ? stock.sampleNegative(scene: SIMD3(repeating: encoding.midGray * exp2(scene)), settings: settings)
+            : stock.negative.sample(encoded: SIMD3(repeating: encoding.encode(encoding.midGray * exp2(scene + rated))))
+    }
+
     /// The first version's table as it was solved until 2026-11-23, kept here so `2026-11-05-2` is held to it.
     private static func firstVersionTable(_ tone: PrintTone, stock: Stock, settings: DevelopSettings) throws -> [SIMD4<Float>] {
         let rated = settings.exposureStops(boxSpeed: stock.boxSpeed)
@@ -407,7 +417,7 @@ import Testing
             let stopsHere = try tone.stops(baseLog2: log2(Float(0.18)) + scene, ratedStops: rated)
             guard stopsHere != 0 else { values.append(.zero); continue }
             let colourShare = min(max(-stopsHere, 0) * burnColour, 1)
-            let film = stock.negative.sample(encoded: SIMD3(repeating: encoding.encode(encoding.midGray * exp2(scene + rated)))) + offset
+            let film = Self.negativeGray(stock, scene: scene, rated: rated, settings: settings) + offset
             let plain = stopsHere * units
             let unmoved = printed(film)
             let wanted = dot(printed(film + plain), luma)
@@ -497,7 +507,7 @@ import Testing
                         if second.values[i] != first[i] { moved += 1 }
                         let scene = PrintToneTableInfo.firstStops + Float(i) * PrintToneTableInfo.stepStops
                         let plain = try tone.stops(baseLog2: log2(Float(0.18)) + scene, ratedStops: rated) * units
-                        let film = stock.negative.sample(encoded: SIMD3(repeating: encoding.encode(encoding.midGray * exp2(scene + rated)))) + offset
+                        let film = Self.negativeGray(stock, scene: scene, rated: rated, settings: settings) + offset
                         let print = stock.print.sample(encoded: (film + plain).clamped(lowerBound: .zero, upperBound: SIMD3(repeating: 1)))
                         #expect(simd_reduce_min(white - print) <= 0.05, "\(stock.id) entry \(i) is held with no channel near the paper's white")
                         #expect(0.2627 * print.x + 0.6780 * print.y + 0.0593 * print.z > 0.9, "\(stock.id) entry \(i) is held off the paper's white")

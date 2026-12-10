@@ -611,9 +611,15 @@ import UniformTypeIdentifiers
     /// LUT passes print it without halation, sharpening or grain: the rating's exposure, the Negative
     /// LUT, the print offset, the Print LUT; its L* (`GateMeasureTests.lightness`).
     static func printedLightness(_ rgb: SIMD3<Float>, _ settings: DevelopSettings, stock: Stock) -> Double {
-        let encoding = stock.negative.encoding
-        let exposed = GamutCompression.compress(rgb * exp2(settings.exposureStops(boxSpeed: stock.boxSpeed)))
-        let dyes = stock.negative.sample(encoded: SIMD3(encoding.encode(exposed.x), encoding.encode(exposed.y), encoding.encode(exposed.z)))
+        let dyes: SIMD3<Float>
+        if stock.negativeCoordinateSpace == .layerLog {
+            // A layer-log stock, which a schema 3 bake is, reads its negative through the layer exposure, as the film pass does.
+            dyes = stock.sampleNegative(scene: rgb, settings: settings)
+        } else {
+            let encoding = stock.negative.encoding
+            let exposed = GamutCompression.compress(rgb * exp2(settings.exposureStops(boxSpeed: stock.boxSpeed)))
+            dyes = stock.negative.sample(encoded: SIMD3(encoding.encode(exposed.x), encoding.encode(exposed.y), encoding.encode(exposed.z)))
+        }
         let offset = settings.printOffset(for: stock)
         let printed = stock.print.sample(encoded: (dyes + offset).clamped(lowerBound: .zero, upperBound: SIMD3(repeating: 1)))
         return G.lightness(Double((printed * Rec2020.luma).sum()))
