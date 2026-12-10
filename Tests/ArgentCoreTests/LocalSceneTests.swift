@@ -840,12 +840,16 @@ private func samples(reference: Float) -> [(rgb: SIMD3<Float>, base: Float)] {
     /// with a panel at most 0.130 (`fujifilm-c200`, opposed), the toy 0.075 and the Portras 0.030 at most. The bounds were
     /// 0.03, 0.3 and 0.55 against 0.023, 0.23 and 0.49 on Portra 160's shoulder, the print curve's misread point;
     /// before it was read again Portra 800 fell 0.084, 0.35 and 1.02.
+    /// Neutral, 2026-12-10: a mask alone falls 0.0257 L* on one control and 0.0312 on both, more than any film (its Shadows row,
+    /// `highlightsAndShadowsBarelyLoseOrderInASmoothArea`), and 0.048 at most with a panel. Its bounds for a mask alone are those
+    /// plus a third, 0.034 and 0.042; with a panel it keeps the films' bound.
     @Test(arguments: orderStocks)
     func thePanelAndAMaskKeepOrderWhereTheBaseFollowsThePixel(url: URL?) throws {
         let stock = try url.map { try Stock.load(from: $0) } ?? LightCompilerBaselineTests.toyStock()
         let falls = try Self.panelAndMaskFalls(stock)
-        #expect(falls.alone < 0.022, "\(stock.id): \(falls)")
-        #expect(falls.aloneBoth < 0.022, "\(stock.id): \(falls)")
+        let (alone, aloneBoth): (Float, Float) = stock.id == "argent-neutral" ? (0.034, 0.042) : (0.022, 0.022)
+        #expect(falls.alone < alone, "\(stock.id): \(falls)")
+        #expect(falls.aloneBoth < aloneBoth, "\(stock.id): \(falls)")
         #expect(falls.sameSign < 0.18 && falls.opposed < 0.18 && falls.both < 0.18, "\(stock.id): \(falls)")
         // The test's teeth: the form it replaced falls this far on the Portras, at least 2.85 L* (Portra 160, 2026-11-23),
         // held a quarter lower, and twelve times the bound above. It was > 3 against 3.49 to 5.55 while the misread point
@@ -995,9 +999,11 @@ private func samples(reference: Float) -> [(rgb: SIMD3<Float>, base: Float)] {
     /// `kodak-vision3-500t` and −0.0302 to −0.0427 on the others; no baked stock's Highlights row dips (the toy's −0.036).
     /// A third over the worst is −0.058, so the bound stays −0.06. It had been set on Portra 160's Highlights, −0.0567, at
     /// the print curve's misread point, which reached −0.078 before the point was read again.
+    /// Neutral, 2026-12-10: its Shadows at knot 3 dips 0.0257 stops at box speed and 0.0248 rated at 200, slope −0.0438, deeper
+    /// than any film's and inside the slope's bound. It is held under 0.032 stops, a quarter over, as `kodak-vision3-500t` is.
     @Test func highlightsAndShadowsBarelyLoseOrderInASmoothArea() throws {
         for stock in try sceneStocks() {
-            let depthLimit: Float = stock.id == "kodak-vision3-500t" ? 0.025 : 0.02
+            let depthLimit: Float = stock.id == "argent-neutral" ? 0.032 : stock.id == "kodak-vision3-500t" ? 0.025 : 0.02
             for settings in sceneSettings {
                 let scene = LocalScene(referenceStops: 0, stock: stock, settings: settings)
                 for table in [LocalScene.Table.highlights, .shadows] {

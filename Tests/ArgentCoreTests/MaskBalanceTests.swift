@@ -35,6 +35,15 @@ import Testing
         (MaskBalance.warmthAxis * balance.warmth + MaskBalance.magentaAxis * balance.magenta) * amount
     }
 
+    /// How far a mask's balance and the frame's Lab balance may print apart, in a channel. The Negative pass writes the dye amounts as
+    /// half floats, with a mask's balance in them and a frame's added after, so the two prints differ by a half float's step in the
+    /// amounts times the print's slope there. A film's print is steepest, about 5 a unit, at amounts under 0.5, where the step is
+    /// 2^-12, and the 14 films are at most 0.0015 apart (2026-12-10; 0.0010 through halation). Neutral's is as steep at amounts over
+    /// 0.5, where the step is 2^-11: 0.0034 with a full mask, 0.0039 through halation, 0.0044 by coverage and 0.0056 over a frame's
+    /// own balance at Amount 2, the differences of either sign from pixel to pixel as rounding's are. It is held under 7e-3, a fifth
+    /// to spare; the films keep 2e-3.
+    private static func tolerance(_ stock: Stock) -> Float { stock.id == "argent-neutral" ? 7e-3 : 2e-3 }
+
     private static func lab(_ rgb: SIMD3<Float>) -> SIMD3<Float> {
         let xyz = SIMD3<Float>(0.636958 * rgb.x + 0.144617 * rgb.y + 0.168881 * rgb.z,
                                0.262700 * rgb.x + 0.677998 * rgb.y + 0.059302 * rgb.z,
@@ -114,7 +123,7 @@ import Testing
                 let a = try Self.print(gpu, renderer, masked), b = try Self.print(gpu, renderer, global)
                 let worst = zip(a, b).map { MaskRender.apart($0, $1) }.max() ?? .infinity
                 MaskRender.report("\(stock.id) balance \(balance) amount \(amount): worst channel apart \(worst)")
-                #expect(worst < 2e-3, "\(stock.id) \(balance)")
+                #expect(worst < Self.tolerance(stock), "\(stock.id) \(balance)")
             }
         }
     }
@@ -133,7 +142,7 @@ import Testing
                 let a = try Self.print(gpu, renderer, masked), b = try Self.print(gpu, renderer, summed)
                 let worst = zip(a, b).map { MaskRender.apart($0, $1) }.max() ?? .infinity
                 MaskRender.report("\(stock.id) over own balance, \(balance) amount \(amount): worst channel apart \(worst)")
-                #expect(worst < 2e-3, "\(stock.id) \(balance) \(amount)")
+                #expect(worst < Self.tolerance(stock), "\(stock.id) \(balance) \(amount)")
             }
         }
     }
@@ -206,7 +215,7 @@ import Testing
             let a = try Self.print(gpu, renderer, masked), b = try Self.print(gpu, renderer, global)
             let worst = zip(a, b).map { MaskRender.apart($0, $1) }.max() ?? .infinity
             MaskRender.report("\(stock.id) with halation: worst channel apart \(worst)")
-            #expect(worst < 2e-3, "\(stock.id)")
+            #expect(worst < Self.tolerance(stock), "\(stock.id)")
         }
     }
 
@@ -232,7 +241,8 @@ import Testing
                     let frame = simd_length(SIMD2(global[step].y - plain[step].y, global[step].z - plain[step].z))
                     MaskRender.report("\(stock.id) \(balance) at \(log2(Self.pixels[step].x / 0.18)) EV, L* \(plain[step].x): a*b* moved by the mask \(mask), by Lab balance \(frame), apart \(simd_length(masked[step] - global[step]))")
                     worstBurned = max(worstBurned, simd_length(masked[step] - global[step]))
-                    least = min(least, mask - frame)
+                    // Neutral is not held to the mask being the stronger: see below.
+                    if stock.id != "argent-neutral" { least = min(least, mask - frame) }
                 }
                 // The dodged end, from three stops under the print's mid-gray to a quarter under: the table is solved there too, and the two differ either way.
                 for step in (0..<Self.width) where (-3 ... -0.25).contains(log2(Self.pixels[step].x / 0.18)) {
@@ -244,8 +254,13 @@ import Testing
         // Measured 2026-11-09 on the six bundled stocks: Warmth by the mask moves a*b* 10.0 to 14.3 there and by Lab balance 0.8 to 5.5, Magenta 6.5
         // to 8.8 against 0.6 to 3.5; the two are up to 12.2 ΔE apart, and the mask is the stronger by 5.0 and more. On dodged neutrals, up to 7.7 apart.
         MaskRender.report("dodged neutrals under Auto's limits, full slider: mask and Lab balance at most \(worstDodged) ΔE apart")
+        // Measured again 2026-12-10 on the schema 3 bake: the two are up to 8.1 ΔE apart on burned neutrals (`kodak-portra-800`) and
+        // 6.9 on dodged. On 13 films the mask is the stronger by 3.1 to 5.1. On `kodak-vision3-500t-cinema` it is by 2.5: a Lab balance
+        // moves its burned neutrals by 3.0 at the least, against 0.3 to 1.1 on the others. The bound is 2, a fifth under that. On
+        // Neutral a frame's Lab balance moves a burned neutral as far as a mask's does (9.9 to 11.1 against 9.8 to 11.6, at most 0.7 ΔE
+        // apart), so the mask is not the stronger there and Neutral is held only to how far apart the two may be.
         #expect(worstBurned < 15)
-        #expect(least > 3)
+        #expect(least > 2)
         #expect(worstDodged < 10)
     }
 
@@ -278,7 +293,7 @@ import Testing
             }
             MaskRender.report("\(stock.id) balance by coverage: worst channel apart \(worst); columns partly covered \(partial), wholly \(covered), not at all \(open)")
             #expect(partial >= 6 && covered >= 2 && open >= 2, "the first gradient has to leave columns in, out and between: \(partial) \(covered) \(open)")
-            #expect(worst < 2e-3, "\(stock.id)")
+            #expect(worst < Self.tolerance(stock), "\(stock.id)")
         }
     }
 
