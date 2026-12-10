@@ -23,9 +23,14 @@ public final class LinearDiskCache: @unchecked Sendable {
     private static let magicBytes: [UInt8] = Array("ARGENT-LINEAR-1\n".utf8)
     private static let magicLength = 16
     private static let osVersion = ProcessInfo.processInfo.operatingSystemVersionString
-    private static let tempCounter = Atomic<UInt64>(0)
+    static let tempCounter = Atomic<UInt64>(0)
     private static let processPID = getpid()
     private let lock = NSLock()
+    /// Held by a trim from its scan to its last deletion and by each write's rename, so a trim never deletes an entry written
+    /// over since it read the entry's size and time: one queue wrote and trimmed, and a write ran wholly before or after a trim.
+    private let renameLock = NSLock()
+    /// Called by a trim between its scan and its deletions, holding `renameLock`, for tests.
+    var trimScanned: (@Sendable () -> Void)?
     private let pending = NSCondition()
     private var pendingByteCount = 0
     private var nextWriteID: UInt64 = 0
@@ -60,6 +65,10 @@ public final class LinearDiskCache: @unchecked Sendable {
         var pictureHeight: Int?
     }
 
+    /// The longest header `load` reads. Each header this cache writes is a few hundred bytes; a longer one is a damaged or
+    /// foreign file, read as a miss rather than allocated for.
+    static let maxHeaderBytes = 64 << 10
+
     /// At most 64 MiB of pending payloads by default: about thirteen 960 by 640 frames.
     public convenience init(folder: URL = LinearDiskCache.defaultFolder, limitBytes: Int = 3 << 30,
                             pendingLimitBytes: Int = 64 << 20) {
@@ -87,20 +96,27 @@ public final class LinearDiskCache: @unchecked Sendable {
     }
 
     private static func atomicWrite(_ data: Data, to url: URL) throws {
-        try atomicWrite(data, toPath: url.path)
+        try atomicWrite(data, toPath: url.path, renameLock: nil)
     }
 
-    private static func atomicWrite(_ data: Data, toPath destPath: String) throws {
-        let seq = tempCounter.wrappingAdd(1, ordering: .relaxed).newValue
-        let tmpPath: String
-        if let slash = destPath.lastIndex(of: "/") {
-            let dir = destPath[...slash]
-            let name = destPath[destPath.index(after: slash)...]
-            tmpPath = "\(dir).\(name).tmp-\(processPID)-\(seq)"
-        } else {
-            tmpPath = ".\(destPath).tmp-\(processPID)-\(seq)"
+    /// Writes `data` to a temporary file of its own beside `destPath` and renames it there, holding `renameLock` for the rename.
+    /// The temporary file is always made new (`O_EXCL`), as `Data.write(to:options: .atomic)` made it: a name left by a process
+    /// that ended, or a link someone put there, is passed over for the next, never truncated or written through.
+    private static func atomicWrite(_ data: Data, toPath destPath: String, renameLock: NSLock?) throws {
+        var tmpPath = ""
+        var fd: Int32 = -1
+        for _ in 0..<64 {
+            let seq = tempCounter.wrappingAdd(1, ordering: .relaxed).newValue
+            if let slash = destPath.lastIndex(of: "/") {
+                let dir = destPath[...slash]
+                let name = destPath[destPath.index(after: slash)...]
+                tmpPath = "\(dir).\(name).tmp-\(processPID)-\(seq)"
+            } else {
+                tmpPath = ".\(destPath).tmp-\(processPID)-\(seq)"
+            }
+            fd = open(tmpPath, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o644)
+            if fd >= 0 || errno != EEXIST { break }
         }
-        let fd = open(tmpPath, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0o644)
         guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         let writeError: Int32 = data.withUnsafeBytes { bytes in
             guard let base = bytes.baseAddress else { return 0 }
@@ -122,8 +138,12 @@ public final class LinearDiskCache: @unchecked Sendable {
             unlink(tmpPath)
             throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
         }
-        if rename(tmpPath, destPath) != 0 {
-            let code = errno
+        renameLock?.lock()
+        let renamed = rename(tmpPath, destPath)
+        let renameError = errno
+        renameLock?.unlock()
+        if renamed != 0 {
+            let code = renameError
             unlink(tmpPath)
             throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
         }
@@ -211,7 +231,7 @@ public final class LinearDiskCache: @unchecked Sendable {
             var offset = Self.magicLength
             let length = Int(UInt32(littleEndian: prefixBuf.loadUnaligned(fromByteOffset: offset, as: UInt32.self)))
             offset += 4
-            guard length <= fileSize - offset else { return nil }
+            guard length <= Self.maxHeaderBytes, length <= fileSize - offset else { return nil }
 
             let header: Header
             if offset + length <= prefixCap {
@@ -359,7 +379,7 @@ public final class LinearDiskCache: @unchecked Sendable {
                 writeGroup.leave()
             }
             if usesConcurrentWrites {
-                try? Self.atomicWrite(payload, toPath: destPath)
+                try? Self.atomicWrite(payload, toPath: destPath, renameLock: renameLock)
             } else if let destURL {
                 try? write(payload, destURL)
             }
@@ -411,6 +431,8 @@ public final class LinearDiskCache: @unchecked Sendable {
     }
 
     private func performTrim() {
+        renameLock.lock()
+        defer { renameLock.unlock() }
         guard let dir = opendir(folderPath) else { return }
         defer { closedir(dir) }
         let dirFD = dirfd(dir)
@@ -434,6 +456,7 @@ public final class LinearDiskCache: @unchecked Sendable {
                 }
             }
         }
+        trimScanned?()
         guard total > limitBytes else { return }
         entries.sort { ($0.mtimeSec, $0.mtimeNsec) < ($1.mtimeSec, $1.mtimeNsec) }
         for item in entries where total > limitBytes {

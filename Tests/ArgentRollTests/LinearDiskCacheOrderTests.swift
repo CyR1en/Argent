@@ -31,6 +31,12 @@ import Testing
             cache.flush()
             let kept = try #require(cache.load("a-key-stored-twice", pool: gpu.texturePool))
             #expect(kept.width == 64 && kept.height == 64, "trial \(trial): kept \(kept.width) by \(kept.height)")
+            // The size alone would pass on an earlier trial's small picture if both of this trial's writes were lost.
+            var texel = [UInt16](repeating: 0, count: 4)
+            texel.withUnsafeMutableBytes {
+                kept.texture.getBytes($0.baseAddress!, bytesPerRow: 8, from: MTLRegionMake2D(0, 0, 1, 1), mipmapLevel: 0)
+            }
+            #expect(texel == [UInt16](repeating: UInt16(2 * trial + 1), count: 4), "trial \(trial): kept \(texel)")
         }
     }
 }
