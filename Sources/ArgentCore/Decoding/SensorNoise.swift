@@ -103,168 +103,171 @@ public struct SensorNoise: Sendable, Equatable, Codable {
         let g2RowOff = g2y * pitch
         let rowStride = 2 * pitch
 
-        var blockBins = [Int8](unsafeUninitializedCapacity: totalBlocks) { _, count in count = totalBlocks }
-        var variances = [Float](unsafeUninitializedCapacity: totalBlocks) { _, count in count = totalBlocks }
+        // Scratch the workers fill: every block's bin, -1 for a clipped block, and the variance of
+        // every block that is not clipped, the only ones read. Allocated rather than arrays, which
+        // would have to be filled first to count as initialized.
+        let binScratch = UnsafeMutableBufferPointer<Int8>.allocate(capacity: totalBlocks)
+        let varianceScratch = UnsafeMutableBufferPointer<Float>.allocate(capacity: totalBlocks)
+        defer {
+            binScratch.deallocate()
+            varianceScratch.deallocate()
+        }
         var workerCounts = [Int](repeating: 0, count: workers * numBins)
         var workerLevelSums = [Double](repeating: 0, count: workers * numBins)
 
-        blockBins.withUnsafeMutableBufferPointer { binOut in
-            variances.withUnsafeMutableBufferPointer { varianceOut in
-                workerCounts.withUnsafeMutableBufferPointer { wcOut in
-                    workerLevelSums.withUnsafeMutableBufferPointer { wlOut in
-                        let out = BlockOutput(bins: binOut.baseAddress!, variances: varianceOut.baseAddress!,
-                                              workerCounts: wcOut.baseAddress!, workerLevelSums: wlOut.baseAddress!)
-                        let source = UncheckedSamples(pointer: samples)
-                        DispatchQueue.concurrentPerform(iterations: workers) { w in
-                            let byStart = w * rowsPerWorker
-                            let byEnd = min(down, byStart + rowsPerWorker)
-                            guard byStart < byEnd else { return }
-                            let myCounts = out.workerCounts + w * numBins
-                            let mySums = out.workerLevelSums + w * numBins
-                            let mask16 = SIMD8<UInt32>(repeating: 0xFFFF)
+        workerCounts.withUnsafeMutableBufferPointer { wcOut in
+            workerLevelSums.withUnsafeMutableBufferPointer { wlOut in
+                let out = BlockOutput(bins: binScratch.baseAddress!, variances: varianceScratch.baseAddress!,
+                                      workerCounts: wcOut.baseAddress!, workerLevelSums: wlOut.baseAddress!)
+                let source = UncheckedSamples(pointer: samples)
+                DispatchQueue.concurrentPerform(iterations: workers) { w in
+                    let byStart = w * rowsPerWorker
+                    let byEnd = min(down, byStart + rowsPerWorker)
+                    guard byStart < byEnd else { return }
+                    let myCounts = out.workerCounts + w * numBins
+                    let mySums = out.workerLevelSums + w * numBins
+                    let mask16 = SIMD8<UInt32>(repeating: 0xFFFF)
 
-                            // 16-block tile (4 cache lines per row, 2 KB L1 accumulator tile):
-                            // streams contiguous cache lines across qy = 0..<8 with zero horizontal
-                            // reductions inside the inner loop and zero register spills.
-                            let tile = 16
-                            let tSum = UnsafeMutablePointer<SIMD8<Int32>>.allocate(capacity: tile)
-                            let tSq = UnsafeMutablePointer<SIMD8<Int32>>.allocate(capacity: tile)
-                            let tLevel = UnsafeMutablePointer<SIMD8<Int32>>.allocate(capacity: tile)
-                            let tTop = UnsafeMutablePointer<SIMD8<Int32>>.allocate(capacity: tile)
-                            defer {
-                                tSum.deallocate(); tSq.deallocate(); tLevel.deallocate(); tTop.deallocate()
-                            }
+                    // 16-block tile (4 cache lines per row, 2 KB L1 accumulator tile):
+                    // streams contiguous cache lines across qy = 0..<8 with zero horizontal
+                    // reductions inside the inner loop and zero register spills.
+                    let tile = 16
+                    let tSum = UnsafeMutablePointer<SIMD8<Int32>>.allocate(capacity: tile)
+                    let tSq = UnsafeMutablePointer<SIMD8<Int32>>.allocate(capacity: tile)
+                    let tLevel = UnsafeMutablePointer<SIMD8<Int32>>.allocate(capacity: tile)
+                    let tTop = UnsafeMutablePointer<SIMD8<Int32>>.allocate(capacity: tile)
+                    defer {
+                        tSum.deallocate(); tSq.deallocate(); tLevel.deallocate(); tTop.deallocate()
+                    }
 
-                            for by in byStart..<byEnd {
-                                let baseRow = (y0 + by * block) * pitch + x0
-                                let rowIndexBase = by * across
+                    for by in byStart..<byEnd {
+                        let baseRow = (y0 + by * block) * pitch + x0
+                        let rowIndexBase = by * across
 
-                                if fitsInt32Squares && (shift1 != shift2) {
-                                    var bx0 = 0
-                                    while bx0 < across {
-                                        let count = min(tile, across - bx0)
-                                        let r1Row0 = source.pointer + baseRow + (bx0 &<< 4) + g1RowOff
-                                        let r2Row0 = source.pointer + baseRow + (bx0 &<< 4) + g2RowOff
-                                        if shift1 {
-                                            for k in 0..<count {
-                                                let off = k &<< 4
-                                                let r1 = UnsafeRawPointer(r1Row0 + off).loadUnaligned(as: SIMD8<UInt32>.self)
-                                                let r2 = UnsafeRawPointer(r2Row0 + off).loadUnaligned(as: SIMD8<UInt32>.self)
-                                                let a = SIMD8<Int32>(truncatingIfNeeded: r1 &>> 16)
-                                                let b = SIMD8<Int32>(truncatingIfNeeded: r2 & mask16)
-                                                let d = a &- b
-                                                tTop[k] = simd_max(a, b)
-                                                tSum[k] = d
-                                                tSq[k] = d &* d
-                                                tLevel[k] = a &+ b
-                                            }
-                                            for qy in 1..<8 {
-                                                let r1Base = r1Row0 + qy * rowStride
-                                                let r2Base = r2Row0 + qy * rowStride
-                                                for k in 0..<count {
-                                                    let off = k &<< 4
-                                                    let r1 = UnsafeRawPointer(r1Base + off).loadUnaligned(as: SIMD8<UInt32>.self)
-                                                    let r2 = UnsafeRawPointer(r2Base + off).loadUnaligned(as: SIMD8<UInt32>.self)
-                                                    let a = SIMD8<Int32>(truncatingIfNeeded: r1 &>> 16)
-                                                    let b = SIMD8<Int32>(truncatingIfNeeded: r2 & mask16)
-                                                    let d = a &- b
-                                                    tTop[k] = simd_max(tTop[k], simd_max(a, b))
-                                                    tSum[k] &+= d
-                                                    tSq[k] &+= d &* d
-                                                    tLevel[k] &+= a &+ b
-                                                }
-                                            }
-                                        } else {
-                                            for k in 0..<count {
-                                                let off = k &<< 4
-                                                let r1 = UnsafeRawPointer(r1Row0 + off).loadUnaligned(as: SIMD8<UInt32>.self)
-                                                let r2 = UnsafeRawPointer(r2Row0 + off).loadUnaligned(as: SIMD8<UInt32>.self)
-                                                let a = SIMD8<Int32>(truncatingIfNeeded: r1 & mask16)
-                                                let b = SIMD8<Int32>(truncatingIfNeeded: r2 &>> 16)
-                                                let d = a &- b
-                                                tTop[k] = simd_max(a, b)
-                                                tSum[k] = d
-                                                tSq[k] = d &* d
-                                                tLevel[k] = a &+ b
-                                            }
-                                            for qy in 1..<8 {
-                                                let r1Base = r1Row0 + qy * rowStride
-                                                let r2Base = r2Row0 + qy * rowStride
-                                                for k in 0..<count {
-                                                    let off = k &<< 4
-                                                    let r1 = UnsafeRawPointer(r1Base + off).loadUnaligned(as: SIMD8<UInt32>.self)
-                                                    let r2 = UnsafeRawPointer(r2Base + off).loadUnaligned(as: SIMD8<UInt32>.self)
-                                                    let a = SIMD8<Int32>(truncatingIfNeeded: r1 & mask16)
-                                                    let b = SIMD8<Int32>(truncatingIfNeeded: r2 &>> 16)
-                                                    let d = a &- b
-                                                    tTop[k] = simd_max(tTop[k], simd_max(a, b))
-                                                    tSum[k] &+= d
-                                                    tSq[k] &+= d &* d
-                                                    tLevel[k] &+= a &+ b
-                                                }
-                                            }
-                                        }
+                        if fitsInt32Squares && (shift1 != shift2) {
+                            var bx0 = 0
+                            while bx0 < across {
+                                let count = min(tile, across - bx0)
+                                let r1Row0 = source.pointer + baseRow + (bx0 &<< 4) + g1RowOff
+                                let r2Row0 = source.pointer + baseRow + (bx0 &<< 4) + g2RowOff
+                                if shift1 {
+                                    for k in 0..<count {
+                                        let off = k &<< 4
+                                        let r1 = UnsafeRawPointer(r1Row0 + off).loadUnaligned(as: SIMD8<UInt32>.self)
+                                        let r2 = UnsafeRawPointer(r2Row0 + off).loadUnaligned(as: SIMD8<UInt32>.self)
+                                        let a = SIMD8<Int32>(truncatingIfNeeded: r1 &>> 16)
+                                        let b = SIMD8<Int32>(truncatingIfNeeded: r2 & mask16)
+                                        let d = a &- b
+                                        tTop[k] = simd_max(a, b)
+                                        tSum[k] = d
+                                        tSq[k] = d &* d
+                                        tLevel[k] = a &+ b
+                                    }
+                                    for qy in 1..<8 {
+                                        let r1Base = r1Row0 + qy * rowStride
+                                        let r2Base = r2Row0 + qy * rowStride
                                         for k in 0..<count {
-                                            let index = rowIndexBase + bx0 + k
-                                            if tTop[k].max() >= clipInt32 {
-                                                out.bins[index] = -1
-                                            } else {
-                                                let sum = Double(tSum[k].wrappedSum())
-                                                let level = Double(tLevel[k].wrappedSum())
-                                                let qv = tSq[k]
-                                                let squares = Double(qv[0]) + Double(qv[1]) + Double(qv[2]) + Double(qv[3])
-                                                    + Double(qv[4]) + Double(qv[5]) + Double(qv[6]) + Double(qv[7])
-                                                let mean = level * inv128 - blackMean
-                                                let bin = Self.quarterStopBin(mean)
-                                                out.bins[index] = Int8(bin)
-                                                out.variances[index] = Float((squares - sum * sum * inv64) / 63 / 2)
-                                                myCounts[bin] &+= 1
-                                                mySums[bin] += Double(Float(mean))
-                                            }
+                                            let off = k &<< 4
+                                            let r1 = UnsafeRawPointer(r1Base + off).loadUnaligned(as: SIMD8<UInt32>.self)
+                                            let r2 = UnsafeRawPointer(r2Base + off).loadUnaligned(as: SIMD8<UInt32>.self)
+                                            let a = SIMD8<Int32>(truncatingIfNeeded: r1 &>> 16)
+                                            let b = SIMD8<Int32>(truncatingIfNeeded: r2 & mask16)
+                                            let d = a &- b
+                                            tTop[k] = simd_max(tTop[k], simd_max(a, b))
+                                            tSum[k] &+= d
+                                            tSq[k] &+= d &* d
+                                            tLevel[k] &+= a &+ b
                                         }
-                                        bx0 &+= tile
                                     }
                                 } else {
-                                    for bx in 0..<across {
-                                        var p1 = source.pointer + baseRow + (bx &<< 4) + g1RowOff
-                                        var p2 = source.pointer + baseRow + (bx &<< 4) + g2RowOff
-                                        var sumVec = SIMD8<Int32>.zero
-                                        var levelVec = SIMD8<Int32>.zero
-                                        var topVec = SIMD8<Int32>.zero
-                                        var sqLo = SIMD4<Int64>.zero
-                                        var sqHi = SIMD4<Int64>.zero
-                                        for _ in 0..<8 {
-                                            let r1 = UnsafeRawPointer(p1).loadUnaligned(as: SIMD8<UInt32>.self)
-                                            let r2 = UnsafeRawPointer(p2).loadUnaligned(as: SIMD8<UInt32>.self)
-                                            let a = SIMD8<Int32>(truncatingIfNeeded: shift1 ? (r1 &>> 16) : (r1 & mask16))
-                                            let b = SIMD8<Int32>(truncatingIfNeeded: shift2 ? (r2 &>> 16) : (r2 & mask16))
-                                            topVec = simd_max(topVec, simd_max(a, b))
+                                    for k in 0..<count {
+                                        let off = k &<< 4
+                                        let r1 = UnsafeRawPointer(r1Row0 + off).loadUnaligned(as: SIMD8<UInt32>.self)
+                                        let r2 = UnsafeRawPointer(r2Row0 + off).loadUnaligned(as: SIMD8<UInt32>.self)
+                                        let a = SIMD8<Int32>(truncatingIfNeeded: r1 & mask16)
+                                        let b = SIMD8<Int32>(truncatingIfNeeded: r2 &>> 16)
+                                        let d = a &- b
+                                        tTop[k] = simd_max(a, b)
+                                        tSum[k] = d
+                                        tSq[k] = d &* d
+                                        tLevel[k] = a &+ b
+                                    }
+                                    for qy in 1..<8 {
+                                        let r1Base = r1Row0 + qy * rowStride
+                                        let r2Base = r2Row0 + qy * rowStride
+                                        for k in 0..<count {
+                                            let off = k &<< 4
+                                            let r1 = UnsafeRawPointer(r1Base + off).loadUnaligned(as: SIMD8<UInt32>.self)
+                                            let r2 = UnsafeRawPointer(r2Base + off).loadUnaligned(as: SIMD8<UInt32>.self)
+                                            let a = SIMD8<Int32>(truncatingIfNeeded: r1 & mask16)
+                                            let b = SIMD8<Int32>(truncatingIfNeeded: r2 &>> 16)
                                             let d = a &- b
-                                            sumVec &+= d
-                                            let dLo = SIMD4<Int64>(Int64(d[0]), Int64(d[1]), Int64(d[2]), Int64(d[3]))
-                                            let dHi = SIMD4<Int64>(Int64(d[4]), Int64(d[5]), Int64(d[6]), Int64(d[7]))
-                                            sqLo &+= dLo &* dLo
-                                            sqHi &+= dHi &* dHi
-                                            levelVec &+= a &+ b
-                                            p1 += rowStride
-                                            p2 += rowStride
-                                        }
-                                        let index = rowIndexBase + bx
-                                        if topVec.max() >= clipInt32 {
-                                            out.bins[index] = -1
-                                        } else {
-                                            let sum = Double(sumVec.wrappedSum())
-                                            let level = Double(levelVec.wrappedSum())
-                                            let sqSum = sqLo &+ sqHi
-                                            let squares = Double(sqSum[0] &+ sqSum[1] &+ sqSum[2] &+ sqSum[3])
-                                            let mean = level * inv128 - blackMean
-                                            let bin = Self.quarterStopBin(mean)
-                                            out.bins[index] = Int8(bin)
-                                            out.variances[index] = Float((squares - sum * sum * inv64) / 63 / 2)
-                                            myCounts[bin] &+= 1
-                                            mySums[bin] += Double(Float(mean))
+                                            tTop[k] = simd_max(tTop[k], simd_max(a, b))
+                                            tSum[k] &+= d
+                                            tSq[k] &+= d &* d
+                                            tLevel[k] &+= a &+ b
                                         }
                                     }
+                                }
+                                for k in 0..<count {
+                                    let index = rowIndexBase + bx0 + k
+                                    if tTop[k].max() >= clipInt32 {
+                                        out.bins[index] = -1
+                                    } else {
+                                        let sum = Double(tSum[k].wrappedSum())
+                                        let level = Double(tLevel[k].wrappedSum())
+                                        let qv = tSq[k]
+                                        let squares = Double(qv[0]) + Double(qv[1]) + Double(qv[2]) + Double(qv[3])
+                                            + Double(qv[4]) + Double(qv[5]) + Double(qv[6]) + Double(qv[7])
+                                        let mean = level * inv128 - blackMean
+                                        let bin = Self.quarterStopBin(mean)
+                                        out.bins[index] = Int8(bin)
+                                        out.variances[index] = Float((squares - sum * sum * inv64) / 63 / 2)
+                                        myCounts[bin] &+= 1
+                                        mySums[bin] += Double(Float(mean))
+                                    }
+                                }
+                                bx0 &+= tile
+                            }
+                        } else {
+                            for bx in 0..<across {
+                                var p1 = source.pointer + baseRow + (bx &<< 4) + g1RowOff
+                                var p2 = source.pointer + baseRow + (bx &<< 4) + g2RowOff
+                                var sumVec = SIMD8<Int32>.zero
+                                var levelVec = SIMD8<Int32>.zero
+                                var topVec = SIMD8<Int32>.zero
+                                var sqLo = SIMD4<Int64>.zero
+                                var sqHi = SIMD4<Int64>.zero
+                                for _ in 0..<8 {
+                                    let r1 = UnsafeRawPointer(p1).loadUnaligned(as: SIMD8<UInt32>.self)
+                                    let r2 = UnsafeRawPointer(p2).loadUnaligned(as: SIMD8<UInt32>.self)
+                                    let a = SIMD8<Int32>(truncatingIfNeeded: shift1 ? (r1 &>> 16) : (r1 & mask16))
+                                    let b = SIMD8<Int32>(truncatingIfNeeded: shift2 ? (r2 &>> 16) : (r2 & mask16))
+                                    topVec = simd_max(topVec, simd_max(a, b))
+                                    let d = a &- b
+                                    sumVec &+= d
+                                    let dLo = SIMD4<Int64>(Int64(d[0]), Int64(d[1]), Int64(d[2]), Int64(d[3]))
+                                    let dHi = SIMD4<Int64>(Int64(d[4]), Int64(d[5]), Int64(d[6]), Int64(d[7]))
+                                    sqLo &+= dLo &* dLo
+                                    sqHi &+= dHi &* dHi
+                                    levelVec &+= a &+ b
+                                    p1 += rowStride
+                                    p2 += rowStride
+                                }
+                                let index = rowIndexBase + bx
+                                if topVec.max() >= clipInt32 {
+                                    out.bins[index] = -1
+                                } else {
+                                    let sum = Double(sumVec.wrappedSum())
+                                    let level = Double(levelVec.wrappedSum())
+                                    let sqSum = sqLo &+ sqHi
+                                    let squares = Double(sqSum[0] &+ sqSum[1] &+ sqSum[2] &+ sqSum[3])
+                                    let mean = level * inv128 - blackMean
+                                    let bin = Self.quarterStopBin(mean)
+                                    out.bins[index] = Int8(bin)
+                                    out.variances[index] = Float((squares - sum * sum * inv64) / 63 / 2)
+                                    myCounts[bin] &+= 1
+                                    mySums[bin] += Double(Float(mean))
                                 }
                             }
                         }
@@ -299,30 +302,27 @@ public struct SensorNoise: Sendable, Equatable, Codable {
             }
         }
 
-        var grouped = [Float](unsafeUninitializedCapacity: totalValid) { _, count in count = totalValid }
-        blockBins.withUnsafeBufferPointer { binIn in
-            variances.withUnsafeBufferPointer { varIn in
-                grouped.withUnsafeMutableBufferPointer { groupOut in
-                    workerStarts.withUnsafeMutableBufferPointer { wsOut in
-                        let scatter = ScatterContext(bins: binIn.baseAddress!, variances: varIn.baseAddress!,
-                                                     grouped: groupOut.baseAddress!, workerStarts: wsOut.baseAddress!)
-                        DispatchQueue.concurrentPerform(iterations: workers) { w in
-                            let byStart = w * rowsPerWorker
-                            let byEnd = min(down, byStart + rowsPerWorker)
-                            guard byStart < byEnd else { return }
-                            let fill = scatter.workerStarts + w * numBins
-                            let startIdx = byStart * across
-                            let endIdx = byEnd * across
-                            let bp = scatter.bins, vp = scatter.variances, gp = scatter.grouped
-                            for i in startIdx..<endIdx {
-                                let b = Int(bp[i])
-                                if b >= 0 {
-                                    let pos = fill[b]
-                                    gp[pos] = vp[i]
-                                    fill[b] = pos &+ 1
-                                }
-                            }
-                        }
+        // Every non-clipped block's variance grouped by bin: the scatter writes each of its
+        // `totalValid` places once, and the selection reads only those.
+        let grouped = UnsafeMutableBufferPointer<Float>.allocate(capacity: totalValid)
+        defer { grouped.deallocate() }
+        workerStarts.withUnsafeMutableBufferPointer { wsOut in
+            let scatter = ScatterContext(bins: UnsafePointer(binScratch.baseAddress!), variances: UnsafePointer(varianceScratch.baseAddress!),
+                                         grouped: grouped.baseAddress!, workerStarts: wsOut.baseAddress!)
+            DispatchQueue.concurrentPerform(iterations: workers) { w in
+                let byStart = w * rowsPerWorker
+                let byEnd = min(down, byStart + rowsPerWorker)
+                guard byStart < byEnd else { return }
+                let fill = scatter.workerStarts + w * numBins
+                let startIdx = byStart * across
+                let endIdx = byEnd * across
+                let bp = scatter.bins, vp = scatter.variances, gp = scatter.grouped
+                for i in startIdx..<endIdx {
+                    let b = Int(bp[i])
+                    if b >= 0 {
+                        let pos = fill[b]
+                        gp[pos] = vp[i]
+                        fill[b] = pos &+ 1
                     }
                 }
             }
@@ -333,14 +333,12 @@ public struct SensorNoise: Sendable, Equatable, Codable {
         let finalStarts = starts
         let finalCounts = counts
         var quantiles = [Double](repeating: 0, count: activeBins.count)
-        grouped.withUnsafeMutableBufferPointer { all in
-            quantiles.withUnsafeMutableBufferPointer { qOut in
-                let selectCtx = SelectContext(grouped: all.baseAddress!, quantiles: qOut.baseAddress!)
-                DispatchQueue.concurrentPerform(iterations: activeBins.count) { idx in
-                    let b = activeBins[idx]
-                    let group = UnsafeMutableBufferPointer(start: selectCtx.grouped + finalStarts[b], count: finalCounts[b])
-                    selectCtx.quantiles[idx] = Double(select(group, Int(flatShare * Double(finalCounts[b] - 1))))
-                }
+        quantiles.withUnsafeMutableBufferPointer { qOut in
+            let selectCtx = SelectContext(grouped: grouped.baseAddress!, quantiles: qOut.baseAddress!)
+            DispatchQueue.concurrentPerform(iterations: activeBins.count) { idx in
+                let b = activeBins[idx]
+                let group = UnsafeMutableBufferPointer(start: selectCtx.grouped + finalStarts[b], count: finalCounts[b])
+                selectCtx.quantiles[idx] = Double(select(group, Int(flatShare * Double(finalCounts[b] - 1))))
             }
         }
         var out: [Bin] = []
