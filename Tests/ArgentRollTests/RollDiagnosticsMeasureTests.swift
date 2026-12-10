@@ -1,4 +1,4 @@
-import ArgentCore
+@testable import ArgentCore
 import CoreGraphics
 import CoreImage
 import CoreText
@@ -621,7 +621,10 @@ import UniformTypeIdentifiers
             dyes = stock.negative.sample(encoded: SIMD3(encoding.encode(exposed.x), encoding.encode(exposed.y), encoding.encode(exposed.z)))
         }
         let offset = settings.printOffset(for: stock)
-        let printed = stock.print.sample(encoded: (dyes + offset).clamped(lowerBound: .zero, upperBound: SIMD3(repeating: 1)))
+        let address = (dyes + offset).clamped(lowerBound: .zero, upperBound: SIMD3(repeating: 1))
+        // A layer-log stock's print is read as the film pass stores it, in half floats at the LUT's nodes and at the pixel
+        // (`LUT3D.storedSample`), which `PrintPatchResponse` has done since schema 3.
+        let printed = stock.negativeCoordinateSpace == .layerLog ? stock.print.storedSample(address) : stock.print.sample(encoded: address)
         return G.lightness(Double((printed * Rec2020.luma).sum()))
     }
 
