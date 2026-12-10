@@ -32,15 +32,9 @@ package struct PrintPatchResponse {
             let t = min(max((baseStops - PrintToneTableInfo.firstStops) / PrintToneTableInfo.stepStops, 0), Float(tone.count - 1))
             let low = min(Int(t), tone.count - 2)
             adjustment = tone[low] + (t - Float(low)) * (tone[low + 1] - tone[low])
-            // As `print_tone_colour` in the Metal source: on the light as a share of the stock's own gray where that is not the
-            // scene's and the entry has a share of colour to take. Light with none is left as it is, to the bit.
-            let gray = adjustment.w > 0 ? toneGray : nil
-            if let gray { scene /= gray }
-            let y = (scene * Rec2020.luma).sum()
-            let spread = (scene.max() - scene.min()) / max(y, 1e-4)
-            let x = min(max((spread - 0.5) * 2, 0), 1)
-            scene += adjustment.w * (1 - x * x * (3 - 2 * x)) * (SIMD3(repeating: y) - scene)
-            if let gray { scene *= gray }
+            // As `print_tone_colour` in the Metal source: against the stock's own gray where that is not the scene's and the entry
+            // has a share of colour to take. Light with none is left as it is, to the bit.
+            scene = PrintTone.takingColour(from: scene, share: adjustment.w, gray: adjustment.w > 0 ? toneGray : nil)
         }
         let exposed = GamutCompression.compress(scene * gain)
         let dye = stock.negativeAmounts(exposed: exposed, filter: filter, illuminantID: illuminant)

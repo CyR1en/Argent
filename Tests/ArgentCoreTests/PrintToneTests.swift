@@ -672,10 +672,66 @@ import Testing
     /// render's under the tone step on every baked stock: a dodged and a burned flat field of the stock's gray, and of a pale
     /// colour against it, whose colour the burn takes toward that gray on both paths (`print_tone_colour`). Measured
     /// 2026-12-10: 0.0005 apart at the most on the 14 films, one half-float step of the print there, and 0.0017 on Neutral. A
-    /// CPU path that took the colour toward the scene's gray is 0.016 to 0.037 apart on the tungsten stocks' burned fields.
+    /// CPU path that took the colour toward the scene's gray is 0.023 to 0.037 apart on the tungsten stocks' burned fields.
     @Test func theCPUResponseIsTheRendersUnderTheToneStepOnEveryBakedStock() throws {
         let gpu = try GPU()
         var worst: Float = 0
+    /// A burn takes pale light's colour and not its exposure (`PrintTone.takingColour`, which `print_tone_colour` mirrors): the
+    /// light keeps its luminance whatever share it gives, against the scene's gray and against a stock's own, where the colour
+    /// goes toward that gray. Light of that gray is left as it is, and so is light whose brightest channel is its luminance
+    /// above its darkest, as a share of that gray. Checked on the step itself, apart from how the CPU and the render agree.
+    @Test func aBurnTakesPaleLightsColourAndKeepsItsLuminance() throws {
+        func luminance(_ light: SIMD3<Float>) -> Float { simd_dot(light, Rec2020.luma) }
+        func range(_ light: SIMD3<Float>) -> Float { light.max() - light.min() }
+        // The scene's gray, a tungsten stock's and one a little off the scene's, of luminance 1 as `Stock.toneGray` gives them,
+        // and every gray the bake has that is not the scene's.
+        var grays: [SIMD3<Float>?] = [nil]
+        for gray in [SIMD3<Float>(1.2903513, 0.9227914, 0.4699929), SIMD3(0.907, 1.013, 1.269)] { grays.append(gray / luminance(gray)) }
+        for stock in try Self.everyStock {
+            for light in Self.captureLights(stock) {
+                let gray = stock.toneGray(illuminantID: light)
+                if gray != SIMD3(repeating: 1) { grays.append(gray) }
+            }
+        }
+        let pale = [SIMD3<Float>(1.1, 1, 0.95), SIMD3(0.95, 1, 1.1), SIMD3(1.2, 1, 0.85), SIMD3(0.9, 1.1, 0.9)]
+        let between = [SIMD3<Float>(1.45, 1, 0.75)], coloured = [SIMD3<Float>(2.2, 1, 0.4), SIMD3(0.3, 1, 2.5)]
+        var worst: Float = 0
+        for gray in grays {
+            let neutral = gray ?? SIMD3(repeating: 1), name = "against \(gray.map { "\($0)" } ?? "the scene's gray")"
+            for level in [Float(0.02), 0.18, 1.4, 6] {
+                for share in [Float(0.25), 0.6, 1] {
+                    for tint in pale + between + coloured + [SIMD3(repeating: 1)] {
+                        let light = neutral * tint * level
+                        let left = PrintTone.takingColour(from: light, share: share, gray: gray)
+                        let moved = abs(luminance(left) / luminance(light) - 1)
+                        worst = max(worst, moved)
+                        #expect(moved < 2e-6, "\(name), tint \(tint) at \(level), share \(share): luminance \(luminance(light)) became \(luminance(left))")
+                        if coloured.contains(tint) {
+                            #expect(left == light, "\(name): coloured light \(tint) keeps its colour")
+                        } else if tint == SIMD3(repeating: 1) {
+                            #expect(simd_reduce_max(abs(left - light)) <= 2e-6 * level, "\(name): the gray itself, \(light), became \(left)")
+                        } else {
+                            // Nearer the gray, as a share of it, by the share it gave: all the way for pale light that gives it all,
+                            // and by less for light half its luminance and more from channel to channel.
+                            let before = range(light / neutral), after = range(left / neutral)
+                            #expect(after < before, "\(name), tint \(tint), share \(share): \(before) apart became \(after)")
+                            if pale.contains(tint) {
+                                #expect(abs(after - (1 - share) * before) < 1e-5 * level, "\(name), tint \(tint), share \(share): \(before) apart became \(after)")
+                            } else {
+                                #expect(after > (1 - share) * before + 1e-3 * level, "\(name), tint \(tint), share \(share): \(before) apart became \(after)")
+                            }
+                        }
+                    }
+                }
+                // No share to give: the light as it is, to the bit.
+                let light = neutral * SIMD3<Float>(1.1, 1, 0.95) * level
+                #expect(PrintTone.takingColour(from: light, share: 0, gray: gray) == light, "\(name) at \(level)")
+            }
+        }
+        #expect(grays.count >= 3)
+        print("TONEKEEP a burn's share of colour moves the light's luminance by \(worst) of itself at the most, over \(grays.count) grays")
+    }
+
         for url in LightCompilerBaselineTests.bakedStocks {
             let stock = try Stock.load(from: url)
             let renderer = try FilmRenderer(gpu: gpu, stock: stock)
