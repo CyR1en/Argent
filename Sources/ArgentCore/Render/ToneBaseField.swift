@@ -115,6 +115,7 @@ public final class ToneBaseField {
     /// and Texture's band a band of rows at a time, from the same kernels as the base's own field.
     struct Kernels {
         let guide: MTLComputePipelineState
+        let guideRows: MTLComputePipelineState
         let box: MTLComputePipelineState
 
         init(library: MTLLibrary, device: MTLDevice) throws {
@@ -123,11 +124,25 @@ public final class ToneBaseField {
                 return try device.makeComputePipelineState(function: function)
             }
             guide = try pipeline("tone_base_guide")
+            guideRows = try pipeline("tone_base_guide_rows")
             box = try pipeline("tone_base_box")
         }
 
         /// `frame`'s luminance area-averaged into `guide`, which sets the field's size, then its log.
         func encodeGuide(_ encoder: MTLComputeCommandEncoder, frame: MTLTexture, into guide: MTLTexture) {
+            // A field pixel's frame rows, at most this many, a threadgroup's 32 pixels' sums in its memory.
+            var maxRows = UInt32((frame.height + guide.height - 1) / guide.height + 1)
+            let memory = (32 * Int(maxRows) * 4 + 15) / 16 * 16
+            if guideRows.maxTotalThreadsPerThreadgroup >= 256, memory <= 16384 {
+                encoder.setComputePipelineState(guideRows)
+                encoder.setTexture(frame, index: 0)
+                encoder.setTexture(guide, index: 1)
+                encoder.setBytes(&maxRows, length: 4, index: 0)
+                encoder.setThreadgroupMemoryLength(memory, index: 0)
+                encoder.dispatchThreadgroups(MTLSize(width: (guide.width + 7) / 8, height: (guide.height + 3) / 4, depth: 1),
+                                             threadsPerThreadgroup: MTLSize(width: 8, height: 4, depth: 8))
+                return
+            }
             encoder.setComputePipelineState(self.guide)
             encoder.setTexture(frame, index: 0)
             encoder.setTexture(guide, index: 1)
@@ -219,6 +234,38 @@ public final class ToneBaseField {
             if reuse, generation == cacheGeneration { cached = (frame.image, parameters, output) }
         }
         return output
+    }
+
+    /// `field(for:parameters:reuse:)` for a render that runs the field's passes in its own command buffer, ahead of the passes
+    /// that read it, so the render waits once: the cached field, or one encoded into `commandBuffer` with the textures it is made
+    /// through, which must outlive the buffer, and what to call once the buffer has completed, which caches the field under
+    /// `reuse` as `field` does. The same kernels in the same order, so the same field to the bit.
+    func encodeOrReuse(for frame: LinearFrame, parameters: ToneBaseParameters, reuse: Bool,
+                       into commandBuffer: MTLCommandBuffer) throws -> (field: PooledTexture, keepAlive: [PooledTexture], commitCache: () -> Void) {
+        let (hit, generation) = cacheLock.withLock { () -> (PooledTexture?, UInt64) in
+            if reuse, let cached, cached.image === frame.image, cached.parameters == parameters {
+                return (cached.field, cacheGeneration)
+            }
+            return (nil, cacheGeneration)
+        }
+        if let hit { return (hit, [], {}) }
+        let size = parameters.fieldSize(width: frame.width, height: frame.height)
+        func texture() throws -> PooledTexture {
+            try gpu.texturePool.acquire(width: size.width, height: size.height, pixelFormat: .rg32Float)
+        }
+        let first = try texture(), second = try texture(), output = try texture()
+        guard let encoder = commandBuffer.makeComputeCommandEncoder() else { throw GPUError.noEncoder }
+        kernels.encodeGuide(encoder, frame: frame.texture, into: first.texture)
+        kernels.encodeBoxes(encoder, parameters: parameters, guide: first.texture, scratch: second.texture, output: output.texture)
+        encoder.endEncoding()
+        let commit: () -> Void = { [weak self] in
+            guard let self else { return }
+            self.cacheLock.withLock {
+                self.builds += 1
+                if reuse, generation == self.cacheGeneration { self.cached = (frame.image, parameters, output) }
+            }
+        }
+        return (output, [first, second], commit)
     }
 
     /// Each pixel of `frame`'s base from `field`, as `tone_base_log2` gives it to a kernel, read

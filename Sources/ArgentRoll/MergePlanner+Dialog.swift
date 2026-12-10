@@ -73,7 +73,7 @@ extension FilmPreviews {
             input = frame
         }
         let renderer = try FilmRenderer(gpu: gpu, stock: stock)
-        let rendered = try renderer.render(input, settings: settings)
+        let rendered = try renderer.render(input, settings: settings, mayHoldGrainStrips: true)
         return try withExtendedLifetime(rendered) {
             try displayImage(rendered.image.texture, space: space, gamut: settings.outputGamut, maxPixelSize: maxPixelSize, gpu: gpu,
                              resize: try AreaResize(gpu: gpu), context: gpu.ciContext)

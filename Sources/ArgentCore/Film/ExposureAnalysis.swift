@@ -152,14 +152,24 @@ public struct GrayGamut: Sendable, Equatable {
     public static let plausibleLight = GrayGamut(redBlue: -1.3...2.7, greenMagenta: 0.35, followsLocus: true)
 
     public func contains(_ rgb: SIMD3<Float>) -> Bool {
-        let r = log2(rgb.x), g = log2(rgb.y), b = log2(rgb.z)
+        contains(logRed: log2(rgb.x), logGreen: log2(rgb.y), logBlue: log2(rgb.z))
+    }
+
+    /// `contains` of the light whose channels' log2 are given, so a caller that has them takes no log twice.
+    @inline(__always)
+    func contains(logRed r: Float, logGreen g: Float, logBlue b: Float) -> Bool {
         let rb = r - b
         let center = followsLocus ? Self.locusGreenMagenta(redBlue: rb) : 0
         return redBlue.contains(rb) && abs(g - (r + b) / 2 - center) <= greenMagenta
     }
 
     public static func containsDeepWarm(_ rgb: SIMD3<Float>) -> Bool {
-        let r = log2(rgb.x), g = log2(rgb.y), b = log2(rgb.z)
+        containsDeepWarm(logRed: log2(rgb.x), logGreen: log2(rgb.y), logBlue: log2(rgb.z))
+    }
+
+    /// `containsDeepWarm` of the light whose channels' log2 are given.
+    @inline(__always)
+    static func containsDeepWarm(logRed r: Float, logGreen g: Float, logBlue b: Float) -> Bool {
         let rb = r - b
         guard (-1.3...4.3).contains(rb) else { return false }
         let gm = g - (r + b) / 2
@@ -253,17 +263,17 @@ public enum ExposureAnalyzer {
     public static func measure(_ frame: LinearFrame, workingSpace: CGColorSpace? = nil,
                                info: ARWFrameInfo? = nil,
                                clipFloorStops: Float = ExposureAnalyzer.clipFloorStops) -> (analysis: ExposureAnalysis, descriptor: SequenceDescriptor) {
-        let values = pixels(of: frame.texture)
         let noise = info.flatMap { DecodedNoise.appleDecode(model: $0.model, iso: $0.iso, pins: frame.pins) }
-        let grid = grid(pixels: values, width: frame.width, height: frame.height, noise: noise, clipFloorStops: clipFloorStops)
-        var analysis = analyze(grid: grid)
+        // The analysis' histogram and the descriptor's detail take the same log of each cell's light.
+        let (grid, stops) = gridAndStops(texture: frame.texture, noise: noise, clipFloorStops: clipFloorStops)
+        var analysis = analyze(grid: grid, allStops: stops)
         analysis.asShotTemperature = frame.readback?.asShotTemperature
         analysis.sceneEV100 = info?.sceneEV100.map(Float.init)
         if let workingSpace {
             let faces = FaceMeter.detections(frame.texture, workingSpace: workingSpace)
             analysis.faces = FaceMeter.meter(faces, grid: grid)
         }
-        return (analysis, SequenceDescriptor(grid: grid, noise: noise))
+        return (analysis, SequenceDescriptor(grid: grid, noise: noise, stops: stops))
     }
 
     /// Analyses `texture`, an `rgba16Float` frame in the working space.
@@ -274,12 +284,31 @@ public enum ExposureAnalyzer {
     /// The texture's RGBA half floats, row by row.
     public static func pixels(of texture: MTLTexture) -> [Float16] {
         let width = texture.width, height = texture.height
-        var pixels = [Float16](repeating: 0, count: width * height * 4)
-        pixels.withUnsafeMutableBytes { buffer in
-            texture.getBytes(buffer.baseAddress!, bytesPerRow: width * 8,
-                             from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0)
+        let count = width * height * 4
+        guard count > 0 else { return [] }
+        // The read writes every element, so the array is not cleared first.
+        return [Float16](unsafeUninitializedCapacity: count) { buffer, initialized in
+            read(texture, into: UnsafeMutableRawPointer(buffer.baseAddress!))
+            initialized = count
         }
-        return pixels
+    }
+
+    /// Reads `texture`, `rgba16Float`, into `target` row by row, in bands of rows at once: the texture's
+    /// layout is undone on the CPU, so the read is the measurement's longest step when one thread makes it.
+    /// A band starts on a multiple of 32 rows, the texture's blocks: a read that starts inside a block
+    /// can take ten times as long as the whole frame read by one thread.
+    static func read(_ texture: MTLTexture, into target: UnsafeMutableRawPointer) {
+        let width = texture.width, height = texture.height
+        guard width > 0, height > 0 else { return }
+        let blocks = (height + 31) / 32
+        let bands = min(blocks, 16, 2 * processors, max(1, width * height / 65_536))
+        let destination = UncheckedRaw(pointer: target)
+        let source = UncheckedTexture(texture: texture)
+        forEachBand(blocks, bands: bands) { _, range in
+            let top = range.lowerBound * 32, bottom = min(height, range.upperBound * 32)
+            source.texture.getBytes(destination.pointer + top * width * 8, bytesPerRow: width * 8,
+                                    from: MTLRegionMake2D(0, top, width, bottom - top), mipmapLevel: 0)
+        }
     }
 
     /// Analyses `pixels`, RGBA half floats in the working space, row by row.
@@ -298,7 +327,237 @@ public enum ExposureAnalyzer {
     public static func grid(pixels: [Float16], width: Int, height: Int, sampling: Sampling = .cells,
                             noise: DecodedNoise? = nil,
                             clipFloorStops: Float = ExposureAnalyzer.clipFloorStops) -> Grid {
-        let step = max(1, max(width, height) / samplesOnLongSide)
+        let layout = GridLayout(width: width, height: height)
+        guard sampling == .cells, layout.count > 0 else {
+            return pointGrid(pixels: pixels, layout: layout, sampling: sampling, noise: noise, clipFloorStops: clipFloorStops)
+        }
+        let framed = width * height * 4
+        precondition(pixels.count >= framed, "\(pixels.count) half floats for a frame of \(width) by \(height)")
+        // Light the array holds past the frame's pixels still counts towards the brightest, as it always has.
+        var beyond: Float = 0
+        for index in stride(from: framed, to: pixels.count, by: 4) {
+            let v = SIMD3(Float(pixels[index]), Float(pixels[index + 1]), Float(pixels[index + 2]))
+            if v.x.isFinite && v.y.isFinite && v.z.isFinite { beyond = max(beyond, v.max()) }
+        }
+        return pixels.withUnsafeBufferPointer { buffer in
+            cellGrid(layout, pixels: UnsafeRawPointer(buffer.baseAddress!), noise: noise,
+                     clipFloorStops: clipFloorStops, brightestBeyond: beyond)
+        }
+    }
+
+    /// The analysis grid of `texture`, an `rgba16Float` frame in the working space, as `grid(pixels:)`
+    /// makes it of the texture's `pixels(of:)`.
+    static func grid(texture: MTLTexture, noise: DecodedNoise? = nil,
+                     clipFloorStops: Float = ExposureAnalyzer.clipFloorStops) -> Grid {
+        gridAndStops(texture: texture, noise: noise, clipFloorStops: clipFloorStops).grid
+    }
+
+    /// `grid(texture:)` and its `luminanceStops`, taken as the grid is made.
+    static func gridAndStops(texture: MTLTexture, noise: DecodedNoise?, clipFloorStops: Float) -> (grid: Grid, stops: [Float]) {
+        let width = texture.width, height = texture.height
+        let layout = GridLayout(width: width, height: height)
+        guard layout.count > 0 else {
+            let grid = grid(pixels: pixels(of: texture), width: width, height: height, noise: noise, clipFloorStops: clipFloorStops)
+            return (grid, luminanceStops(grid))
+        }
+        let storage = UnsafeMutableRawPointer.allocate(byteCount: width * height * 8, alignment: 64)
+        defer { storage.deallocate() }
+        read(texture, into: storage)
+        var grid: Grid?
+        let stops = [Float](unsafeUninitializedCapacity: layout.count) { buffer, initialized in
+            grid = cellGrid(layout, pixels: UnsafeRawPointer(storage), noise: noise, clipFloorStops: clipFloorStops,
+                            brightestBeyond: 0, stops: buffer.baseAddress!)
+            initialized = layout.count
+        }
+        return (grid!, stops)
+    }
+
+    /// The grid's shape for a frame of `width` by `height`: one sample a `step` by `step` cell.
+    struct GridLayout {
+        let width: Int, height: Int, step: Int, columns: Int, rows: Int
+        var count: Int { columns * rows }
+
+        init(width: Int, height: Int) {
+            self.width = width
+            self.height = height
+            step = max(1, max(width, height) / samplesOnLongSide)
+            // The samples sit at step / 2 and every step after, as many as fit, and one at least on a
+            // side narrower than half a step.
+            columns = width < 1 ? 0 : max(1, width > step / 2 ? (width - step / 2 + step - 1) / step : 0)
+            rows = height < 1 ? 0 : max(1, height > step / 2 ? (height - step / 2 + step - 1) / step : 0)
+        }
+
+        /// Cell `column`, `row`'s centre weight: rings of 1, 0.5 and 0.25 by the elliptical radius of its sample.
+        @inline(__always)
+        func ringWeight(column: Int, row: Int) -> Float {
+            let cx = Float(width - 1) / 2, cy = Float(height - 1) / 2
+            let x = min(column * step + step / 2, width - 1), y = min(row * step + step / 2, height - 1)
+            let dx = (Float(x) - cx) / max(cx, 1), dy = (Float(y) - cy) / max(cy, 1)
+            let radius = (dx * dx + dy * dy).squareRoot()
+            return radius < 1.0 / 3 ? 1 : radius < 2.0 / 3 ? 0.5 : 0.25
+        }
+    }
+
+    static let processors = max(1, ProcessInfo.processInfo.activeProcessorCount)
+
+    /// Runs `body` over `count` items in `bands` contiguous ranges, at once when there are several.
+    @inline(__always)
+    static func forEachBand(_ count: Int, bands: Int, _ body: @Sendable (Int, Range<Int>) -> Void) {
+        guard bands > 1 else {
+            if count > 0 { body(0, 0..<count) }
+            return
+        }
+        DispatchQueue.concurrentPerform(iterations: bands) { band in
+            let lower = band * count / bands, upper = (band + 1) * count / bands
+            if lower < upper { body(band, lower..<upper) }
+        }
+    }
+
+    /// Bands for a pass over `cells` cells, one only for a small grid.
+    static func cellBands(_ cells: Int) -> Int { min(2 * processors, max(1, cells / 2_048)) }
+
+    /// A cell's pixels, each RGBA half floats at 8 bytes, `rowBytes` apart.
+    @inline(__always)
+    private static func pixel(_ base: UnsafeRawPointer, _ offset: Int) -> SIMD4<Float> {
+        // Lane by lane: the vector conversion asks the OS version at every call, and takes twice as long.
+        let h = base.load(fromByteOffset: offset, as: SIMD4<Float16>.self)
+        return SIMD4<Float>(Float(h.x), Float(h.y), Float(h.z), Float(h.w))
+    }
+
+    /// The grid of `layout`'s cells over `pixels`, the frame's RGBA half floats row by row, each cell's
+    /// light the mean of its pixels. `brightestBeyond` is the brightest finite light the caller's array
+    /// holds past the frame. With `stops`, each cell's `luminanceStops` too, written there.
+    ///
+    /// The same sums as one pass that adds a cell's pixels in rows from its first: the bands of cell
+    /// rows are summed at once, all their finite light with its brightest, and each cell is finished as
+    /// though it kept all of it, which a cell whose brightest is under the frame's clip does, the same
+    /// sum; only a cell that holds a clipped pixel is read again for what it keeps once the clip is known.
+    private static func cellGrid(_ layout: GridLayout, pixels: UnsafeRawPointer, noise: DecodedNoise?,
+                                 clipFloorStops: Float, brightestBeyond: Float,
+                                 stops: UnsafeMutablePointer<Float>? = nil) -> Grid {
+        let width = layout.width, height = layout.height, step = layout.step
+        let columns = layout.columns, rows = layout.rows, count = layout.count
+        let rowBytes = width * 8
+        let counts = UnsafeMutablePointer<Int32>.allocate(capacity: count)
+        let maxima = UnsafeMutablePointer<Float>.allocate(capacity: count)
+        let bands = min(rows, max(1, min(2 * processors, width * height / 32_768)))
+        let bandBrightest = UnsafeMutablePointer<Float>.allocate(capacity: bands)
+        bandBrightest.initialize(repeating: 0, count: bands)
+        defer { counts.deallocate(); maxima.deallocate(); bandBrightest.deallocate() }
+        let covered = min(columns * step, width)
+        let stopsFloor = 0.18 * exp2(ExposureAnalyzer.floorStops)
+
+        var allCells: [SIMD3<Float>] = [], unclippedCells: [Float] = [], weights: [Float] = []
+        let lightCells = [SIMD3<Float>](unsafeUninitializedCapacity: count) { light, lightCount in
+            allCells = [SIMD3<Float>](unsafeUninitializedCapacity: count) { all, allCount in
+                unclippedCells = [Float](unsafeUninitializedCapacity: count) { unclipped, unclippedCount in
+                    weights = [Float](unsafeUninitializedCapacity: count) { weight, weightCount in
+                        let out = CellOutput(light: light.baseAddress!, all: all.baseAddress!,
+                                             unclipped: unclipped.baseAddress!, weight: weight.baseAddress!)
+                        let work = CellWork(pixels: pixels, counts: counts, maxima: maxima, bandBrightest: bandBrightest,
+                                            stops: stops)
+                        // Each cell's finite light, how many pixels hold it and the brightest of them, the cell
+                        // finished as though it kept all of it; and the brightest of the pixels in the band's
+                        // rows that no cell holds.
+                        forEachBand(rows, bands: bands) { band, cellRows in
+                            let pixels = work.pixels
+                            var outside: Float = 0
+                            for row in cellRows {
+                                let y0 = row * step, y1 = min(y0 + step, height)
+                                for column in 0..<columns {
+                                    let x0 = column * step, x1 = min(x0 + step, width)
+                                    var sum = SIMD4<Float>(repeating: 0), n: Int32 = 0, brightest: Float = 0
+                                    for y in y0..<y1 {
+                                        let start = y * rowBytes + x0 * 8
+                                        for offset in stride(from: start, to: start + (x1 - x0) * 8, by: 8) {
+                                            let v = pixel(pixels, offset)
+                                            guard v.x.isFinite && v.y.isFinite && v.z.isFinite else { continue }
+                                            sum += v; n &+= 1
+                                            brightest = max(brightest, max(max(v.x, v.y), v.z))
+                                        }
+                                    }
+                                    let index = row * columns + column
+                                    work.counts[index] = n; work.maxima[index] = brightest
+                                    let keptCount = Float(n)
+                                    var cellLight = n > 0 ? SIMD3(sum.x, sum.y, sum.z) / keptCount : SIMD3<Float>(repeating: 0)
+                                    out.weight[index] = n > 0 ? layout.ringWeight(column: column, row: row) : 0
+                                    let pixelCount = max(Float(n), 1)
+                                    var cellAll = SIMD3(sum.x, sum.y, sum.z) / pixelCount
+                                    if let noise {
+                                        if n > 0 { cellLight = noise.unlifted(cellLight) }
+                                        cellAll = noise.unlifted(cellAll)
+                                    }
+                                    out.light[index] = cellLight
+                                    out.all[index] = cellAll
+                                    out.unclipped[index] = keptCount / pixelCount
+                                    work.stops?[index] = log2(max((cellAll * Rec2020.luma).sum(), stopsFloor))
+                                }
+                                if covered < width {
+                                    for y in y0..<y1 {
+                                        for x in covered..<width {
+                                            let v = pixel(pixels, y * rowBytes + x * 8)
+                                            if v.x.isFinite && v.y.isFinite && v.z.isFinite { outside = max(outside, max(max(v.x, v.y), v.z)) }
+                                        }
+                                    }
+                                }
+                            }
+                            work.bandBrightest[band] = outside
+                        }
+                        var brightest = brightestBeyond
+                        for band in 0..<bands { brightest = max(brightest, bandBrightest[band]) }
+                        for index in 0..<count { brightest = max(brightest, maxima[index]) }
+                        for y in min(rows * step, height)..<height {
+                            for x in 0..<width {
+                                let v = pixel(pixels, y * rowBytes + x * 8)
+                                if v.x.isFinite && v.y.isFinite && v.z.isFinite { brightest = max(brightest, max(max(v.x, v.y), v.z)) }
+                            }
+                        }
+                        // A frame whose brightest light could not have clipped keeps all of it.
+                        let clip = brightest >= 0.18 * exp2(clipFloorStops) ? brightest * 0.97 : .infinity
+                        // The cells that hold a clipped pixel: their light without them.
+                        var clipped: [Int] = []
+                        for index in 0..<count where !(maxima[index] < clip) { clipped.append(index) }
+                        clipped.withUnsafeBufferPointer { clippedCells in
+                            let list = UncheckedIndices(indices: clippedCells.baseAddress)
+                            forEachBand(clippedCells.count, bands: cellBands(clippedCells.count)) { _, range in
+                                for item in range {
+                                    let index = list.indices![item]
+                                    let row = index / columns, column = index % columns
+                                    let y0 = row * step, y1 = min(y0 + step, height)
+                                    let x0 = column * step, x1 = min(x0 + step, width)
+                                    var kept = SIMD4<Float>(repeating: 0), k: Int32 = 0
+                                    for y in y0..<y1 {
+                                        for x in x0..<x1 {
+                                            let v = pixel(work.pixels, y * rowBytes + x * 8)
+                                            guard v.x.isFinite && v.y.isFinite && v.z.isFinite else { continue }
+                                            if max(max(v.x, v.y), v.z) < clip { kept += v; k &+= 1 }
+                                        }
+                                    }
+                                    let keptCount = Float(k)
+                                    var cellLight = k > 0 ? SIMD3(kept.x, kept.y, kept.z) / keptCount : SIMD3<Float>(repeating: 0)
+                                    if let noise, k > 0 { cellLight = noise.unlifted(cellLight) }
+                                    out.light[index] = cellLight
+                                    out.unclipped[index] = keptCount / max(Float(work.counts[index]), 1)
+                                }
+                            }
+                        }
+                        weightCount = count
+                    }
+                    unclippedCount = count
+                }
+                allCount = count
+            }
+            lightCount = count
+        }
+        return Grid(width: columns, height: rows, step: step, frameWidth: width, frameHeight: height,
+                    light: lightCells, all: allCells, unclipped: unclippedCells, weight: weights)
+    }
+
+    /// The grid as the analysis read it until 2026-10-07, one pixel a cell (`Sampling.points`), and
+    /// the grid of a frame with no pixels.
+    private static func pointGrid(pixels: [Float16], layout: GridLayout, sampling: Sampling, noise: DecodedNoise?,
+                                  clipFloorStops: Float) -> Grid {
+        let width = layout.width, height = layout.height, step = layout.step
         // Only pixels with finite RGB contribute to a cell's light and exposure weight.
         func finite(_ v: SIMD3<Float>) -> Bool { v.x.isFinite && v.y.isFinite && v.z.isFinite }
         var brightest: Float = 0
@@ -308,16 +567,12 @@ public enum ExposureAnalyzer {
         }
         // A frame whose brightest light could not have clipped keeps all of it.
         let clip = brightest >= 0.18 * exp2(clipFloorStops) ? brightest * 0.97 : .infinity
-        // The samples sit at step / 2 and every step after, as many as fit, and one at least on a
-        // side narrower than half a step.
-        let columns = width < 1 ? 0 : max(1, width > step / 2 ? (width - step / 2 + step - 1) / step : 0)
-        let rows = height < 1 ? 0 : max(1, height > step / 2 ? (height - step / 2 + step - 1) / step : 0)
+        let columns = layout.columns, rows = layout.rows
         var grid = Grid(width: columns, height: rows, step: step, frameWidth: width, frameHeight: height,
                         light: [], all: [], unclipped: [], weight: [])
         let count = columns * rows
         grid.light.reserveCapacity(count); grid.all.reserveCapacity(count)
         grid.unclipped.reserveCapacity(count); grid.weight.reserveCapacity(count)
-        let cx = Float(width - 1) / 2, cy = Float(height - 1) / 2
         func rgb(_ x: Int, _ y: Int) -> SIMD3<Float> {
             let i = (y * width + x) * 4
             return SIMD3(Float(pixels[i]), Float(pixels[i + 1]), Float(pixels[i + 2]))
@@ -325,9 +580,6 @@ public enum ExposureAnalyzer {
         for row in 0..<rows {
             for column in 0..<columns {
                 let x = min(column * step + step / 2, width - 1), y = min(row * step + step / 2, height - 1)
-                let dx = (Float(x) - cx) / max(cx, 1), dy = (Float(y) - cy) / max(cy, 1)
-                let radius = (dx * dx + dy * dy).squareRoot()
-                let weight: Float = radius < 1.0 / 3 ? 1 : radius < 2.0 / 3 ? 0.5 : 0.25
                 var all = SIMD3<Float>(repeating: 0), kept = SIMD3<Float>(repeating: 0), n: Float = 0, k: Float = 0
                 switch sampling {
                 case .points:
@@ -347,7 +599,7 @@ public enum ExposureAnalyzer {
                     }
                 }
                 var light = k > 0 ? kept / k : SIMD3<Float>(repeating: 0)
-                grid.weight.append(n > 0 ? weight : 0)
+                grid.weight.append(n > 0 ? layout.ringWeight(column: column, row: row) : 0)
                 n = max(n, 1)
                 all /= n
                 if let noise {
@@ -362,44 +614,155 @@ public enum ExposureAnalyzer {
         return grid
     }
 
+    /// Each cell's log2 luminance over all its finite pixels, floored at `floorStops` under mid-gray:
+    /// the histogram's light and the descriptor's detail (`SequenceDescriptor`).
+    static func luminanceStops(_ grid: Grid, floorStops: Float = ExposureAnalyzer.floorStops) -> [Float] {
+        let floor = 0.18 * exp2(floorStops)
+        let count = grid.all.count
+        guard count > 0 else { return [] }
+        return grid.all.withUnsafeBufferPointer { all in
+            [Float](unsafeUninitializedCapacity: count) { out, initialized in
+                let io = UncheckedCells(all: all.baseAddress!, stops: out.baseAddress!)
+                forEachBand(count, bands: cellBands(count)) { _, cells in
+                    for i in cells { io.stops[i] = log2(max((io.all[i] * Rec2020.luma).sum(), floor)) }
+                }
+                initialized = count
+            }
+        }
+    }
+
     /// Analyses a frame's grid.
     public static func analyze(grid: Grid, floorStops: Float = ExposureAnalyzer.floorStops,
                                grayGamut: GrayGamut? = .plausibleLight,
                                grayGamutFallback: Bool = true) -> ExposureAnalysis {
+        analyze(grid: grid, allStops: nil, floorStops: floorStops, grayGamut: grayGamut, grayGamutFallback: grayGamutFallback)
+    }
+
+    /// A cell's level and its weight in the trimmed mean.
+    struct LevelSample { var value: Float; var weight: Float }
+
+    /// Analyses a frame's grid, given `allStops`, its `luminanceStops`, when the caller has them.
+    ///
+    /// The cells' logs are taken at once, band by band, and everything summed over them is summed in
+    /// the cells' order, one by one, so the measurement has the bits of a pass that takes each cell in turn.
+    static func analyze(grid: Grid, allStops: [Float]?, floorStops: Float = ExposureAnalyzer.floorStops,
+                        grayGamut: GrayGamut? = .plausibleLight,
+                        grayGamutFallback: Bool = true) -> ExposureAnalysis {
+        let count = grid.light.count
+        precondition(grid.weight.count >= count && grid.all.count >= count && grid.unclipped.count >= count,
+                     "a grid's cells hold a weight, light and a share each")
         let floor = 0.18 * exp2(floorStops)
-        struct Sample { var value: Float; var weight: Float }
-        var histogram = [Float](repeating: 0, count: ExposureAnalysis.histogramBins)
+        let lowest = 0.18 * exp2(ExposureAnalysis.histogramLowStops)
+        // The descriptor's stops are floored where the histogram is, so the histogram takes them.
+        let shared = allStops.flatMap { $0.count >= count && ExposureAnalysis.histogramLowStops == ExposureAnalyzer.floorStops ? $0 : nil }
         let midLow: Float = 0.18 * exp2(-4), midHigh: Float = 0.18 * exp2(3)
-        var samples: [Sample] = []
-        samples.reserveCapacity(grid.light.count)
-        var totalWeight: Float = 0
-        for index in grid.light.indices {
-            let weight = grid.weight[index]
-            guard weight > 0 else { continue }
-            totalWeight += weight
-            let lowest = 0.18 * exp2(ExposureAnalysis.histogramLowStops)
-            let stops = log2(max((grid.all[index] * Rec2020.luma).sum(), lowest)) - log2(0.18)
-            let bin = stops.isFinite ? Int((stops - ExposureAnalysis.histogramLowStops) / ExposureAnalysis.histogramBinStops)
-                : ExposureAnalysis.histogramBins - 1
-            histogram[min(max(bin, 0), ExposureAnalysis.histogramBins - 1)] += weight
-            let share = grid.unclipped[index]
-            guard share > 0 else { continue }
-            let rgb = grid.light[index]
-            let luminance = (rgb * Rec2020.luma).sum()
-            samples.append(Sample(value: log2(max(luminance, floor)), weight: weight * share))
+        let darkFloor = min(midLow, 0.18 * exp2(floorStops))
+        let bands = cellBands(count)
+        let useDeepWarm = grayGamut == .plausibleLight && grayGamutFallback
+        let logMidGray = log2(0.18 as Double)
+        let isCandidate: UInt8 = 1, inGamut: UInt8 = 2, inDeepWarm: UInt8 = 4
+        let needsGamutLogs = grayGamut != nil || useDeepWarm
+
+        // Each weighed cell's light in stops for the histogram, and the level and luminance of what it keeps;
+        // and the mid-tone cells, from the darkest floor either pass of the gray estimate reads: each one's
+        // log light against mid-gray, its area, the root of its luminance, and whether it lies in the gray
+        // gamut and the deep warm one.
+        let capacity = max(count, 1)
+        let histogramLog = UnsafeMutablePointer<Float>.allocate(capacity: capacity)
+        let levels = UnsafeMutablePointer<Float>.allocate(capacity: capacity)
+        let luminances = UnsafeMutablePointer<Float>.allocate(capacity: capacity)
+        let candidates = UnsafeMutablePointer<UInt8>.allocate(capacity: capacity)
+        let logLight = UnsafeMutablePointer<SIMD3<Double>>.allocate(capacity: capacity)
+        let areas = UnsafeMutablePointer<Double>.allocate(capacity: capacity)
+        let roots = UnsafeMutablePointer<Double>.allocate(capacity: capacity)
+        defer {
+            histogramLog.deallocate(); levels.deallocate(); luminances.deallocate()
+            candidates.deallocate(); logLight.deallocate(); areas.deallocate(); roots.deallocate()
         }
+        grid.light.withUnsafeBufferPointer { light in
+            grid.all.withUnsafeBufferPointer { all in
+                grid.weight.withUnsafeBufferPointer { weight in
+                    grid.unclipped.withUnsafeBufferPointer { unclipped in
+                        (shared ?? []).withUnsafeBufferPointer { stops in
+                            let cells = AnalysisCells(light: light.baseAddress, all: all.baseAddress, weight: weight.baseAddress,
+                                                      unclipped: unclipped.baseAddress, stops: shared == nil ? nil : stops.baseAddress,
+                                                      histogramLog: histogramLog, levels: levels, luminances: luminances,
+                                                      candidates: candidates, logLight: logLight, areas: areas, roots: roots)
+                            forEachBand(count, bands: bands) { _, range in
+                                for i in range {
+                                    cells.candidates[i] = 0
+                                    let cellWeight = cells.weight![i]
+                                    guard cellWeight > 0 else { continue }
+                                    cells.histogramLog[i] = cells.stops.map { $0[i] }
+                                        ?? log2(max((cells.all![i] * Rec2020.luma).sum(), lowest))
+                                    let share = cells.unclipped![i]
+                                    guard share > 0 else { continue }
+                                    let rgb = cells.light![i]
+                                    let luminance = (rgb * Rec2020.luma).sum()
+                                    cells.luminances[i] = luminance
+                                    cells.levels[i] = log2(max(luminance, floor))
+                                    guard luminance > darkFloor && luminance < midHigh && rgb.min() > 0 else { continue }
+                                    cells.areas[i] = Double(cellWeight * share)
+                                    // The luminance weight, area times the root of the luminance held to the
+                                    // bright cap, needs the cap the sorted levels give: its root is taken now.
+                                    cells.roots[i] = Double(luminance).squareRoot()
+                                    cells.logLight[i] = SIMD3<Double>(log2(Double(rgb.x)) - logMidGray,
+                                                                      log2(Double(rgb.y)) - logMidGray,
+                                                                      log2(Double(rgb.z)) - logMidGray)
+                                    var flags = isCandidate
+                                    if needsGamutLogs {
+                                        let r = log2(rgb.x), g = log2(rgb.y), b = log2(rgb.z)
+                                        if grayGamut?.contains(logRed: r, logGreen: g, logBlue: b) ?? true { flags |= inGamut }
+                                        if useDeepWarm && GrayGamut.containsDeepWarm(logRed: r, logGreen: g, logBlue: b) { flags |= inDeepWarm }
+                                    } else {
+                                        flags |= inGamut
+                                    }
+                                    cells.candidates[i] = flags
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        var histogram = [Float](repeating: 0, count: ExposureAnalysis.histogramBins)
+        var totalWeight: Float = 0
+        var used = histogram.withUnsafeMutableBufferPointer { bins in
+            grid.weight.withUnsafeBufferPointer { weights in
+                grid.unclipped.withUnsafeBufferPointer { shares in
+                    [LevelSample](unsafeUninitializedCapacity: count) { samples, initialized in
+                        var n = 0
+                        for index in 0..<count {
+                            let weight = weights[index]
+                            guard weight > 0 else { continue }
+                            totalWeight += weight
+                            let stops = histogramLog[index] - log2(0.18)
+                            let bin = stops.isFinite ? Int((stops - ExposureAnalysis.histogramLowStops) / ExposureAnalysis.histogramBinStops)
+                                : ExposureAnalysis.histogramBins - 1
+                            bins[min(max(bin, 0), ExposureAnalysis.histogramBins - 1)] += weight
+                            let share = shares[index]
+                            guard share > 0 else { continue }
+                            (samples.baseAddress! + n).initialize(to: LevelSample(value: levels[index], weight: weight * share))
+                            n += 1
+                        }
+                        initialized = n
+                    }
+                }
+            }
+        }
+        let hasSamples = !used.isEmpty
         // A frame clipped everywhere is measured from all its finite light.
-        var used = samples
-        if used.isEmpty {
+        if !hasSamples {
             used = zip(grid.all, grid.weight).compactMap { rgb, weight in
                 guard weight > 0 else { return nil }
-                return Sample(value: log2(max((rgb * Rec2020.luma).sum(), floor)), weight: 1)
+                return LevelSample(value: log2(max((rgb * Rec2020.luma).sum(), floor)), weight: 1)
             }
         }
         let usedWeight = used.reduce(0) { $0 + $1.weight }
         guard usedWeight > 0 else { return ExposureAnalysis(meanStops: 0, validWeight: 0) }
 
-        used.sort { $0.value < $1.value }
+        sortByLevel(&used)
         let lower = usedWeight * darkTrim, upper = usedWeight * (1 - brightTrim)
         var cumulative: Float = 0, sum: Float = 0, kept: Float = 0
         let midLowLog2 = log2(midLow)
@@ -427,34 +790,34 @@ public enum ExposureAnalyzer {
             }
         }
         let brightCap = min(midHigh, exp2(capLog2))
-        let useDeepWarm = grayGamut == .plausibleLight && grayGamutFallback
-        let logMidGray = log2(0.18 as Double)
+        // A candidate's luminance lies below midHigh and is finite, so its luminance held to the cap,
+        // min(luminance, brightCap), is the cap exactly where the cap is the lower.
+        let capRoot = Double(brightCap).squareRoot()
+
         func accumulate(low: Float) -> (gamutSum: SIMD3<Double>, gamutLum: Double, gamutArea: Double,
                                         deepSum: SIMD3<Double>, deepLum: Double, deepArea: Double,
                                         allSum: SIMD3<Double>, allLum: Double, allArea: Double) {
             var gamutSum = SIMD3<Double>(repeating: 0), gamutLum: Double = 0, gamutArea: Double = 0
             var deepSum = SIMD3<Double>(repeating: 0), deepLum: Double = 0, deepArea: Double = 0
             var allSum = SIMD3<Double>(repeating: 0), allLum: Double = 0, allArea: Double = 0
-            for index in grid.light.indices {
-                let cellWeight = grid.weight[index], share = grid.unclipped[index]
-                guard cellWeight > 0, share > 0 else { continue }
-                let rgb = grid.light[index]
-                let luminance = (rgb * Rec2020.luma).sum()
-                guard luminance > low && luminance < midHigh && rgb.min() > 0 else { continue }
-                let area = Double(cellWeight * share)
-                let lumWeight = area * Double(min(luminance, brightCap)).squareRoot()
-                let logRGB = SIMD3<Double>(log2(Double(rgb.x)) - logMidGray,
-                                           log2(Double(rgb.y)) - logMidGray,
-                                           log2(Double(rgb.z)) - logMidGray)
+            for index in 0..<count {
+                // A luminance is written only for a weighed cell with unclipped light (above), and only such a cell is a
+                // candidate, so it is read once the flags say the cell is one.
+                let flags = candidates[index]
+                guard flags != 0 else { continue }
+                let luminance = luminances[index]
+                guard luminance > low else { continue }
+                let area = areas[index], logRGB = logLight[index]
+                let lumWeight = area * (brightCap < luminance ? capRoot : roots[index])
                 allSum += logRGB * lumWeight
                 allLum += lumWeight
                 allArea += area
-                if grayGamut?.contains(rgb) ?? true {
+                if flags & inGamut != 0 {
                     gamutSum += logRGB * lumWeight
                     gamutLum += lumWeight
                     gamutArea += area
                 }
-                if useDeepWarm && GrayGamut.containsDeepWarm(rgb) {
+                if flags & inDeepWarm != 0 {
                     deepSum += logRGB * lumWeight
                     deepLum += lumWeight
                     deepArea += area
@@ -463,8 +826,7 @@ public enum ExposureAnalyzer {
             return (gamutSum, gamutLum, gamutArea, deepSum, deepLum, deepArea, allSum, allLum, allArea)
         }
         var acc = accumulate(low: midLow)
-        let darkFloor = min(midLow, 0.18 * exp2(floorStops))
-        if !samples.isEmpty && darkFloor < midLow && acc.allArea < 0.15 * Double(usedWeight) {
+        if hasSamples && darkFloor < midLow && acc.allArea < 0.15 * Double(usedWeight) {
             let extended = accumulate(low: darkFloor)
             if extended.allArea > acc.allArea { acc = extended }
         }
@@ -486,8 +848,127 @@ public enum ExposureAnalyzer {
             gray = [Float(estimate.x), Float(estimate.y), Float(estimate.z)]
         }
         if !gray.allSatisfy(\.isFinite) { gray = [] }
-        return ExposureAnalysis(meanStops: mean - log2(0.18), validWeight: samples.isEmpty ? 0 : usedWeight / totalWeight,
+        return ExposureAnalysis(meanStops: mean - log2(0.18), validWeight: hasSamples ? usedWeight / totalWeight : 0,
                                 histogram: histogramTotal > 0 ? histogram.map { $0 / histogramTotal } : histogram,
                                 grayEstimate: gray)
     }
+
+    /// Sorts `samples` by level as the standard library's sort by `<` does, which keeps equal levels in
+    /// their order: an LSD radix sort of the levels' bits, which is stable, and -0 taken as +0 as `<`
+    /// takes it. Levels that are not a number, which `<` does not order, take the standard sort.
+    static func sortByLevel(_ samples: inout [LevelSample]) {
+        let n = samples.count
+        guard n >= 256 else {
+            samples.sort { $0.value < $1.value }
+            return
+        }
+        let digitBits = 11, buckets = 1 << digitBits, passes = 3
+        let keys = UnsafeMutablePointer<UInt32>.allocate(capacity: 2 * n)
+        let histograms = UnsafeMutablePointer<Int>.allocate(capacity: passes * buckets)
+        defer { keys.deallocate(); histograms.deallocate() }
+        histograms.initialize(repeating: 0, count: passes * buckets)
+        var ordered = true
+        let orderable = samples.withUnsafeBufferPointer { source -> Bool in
+            var previous: UInt32 = 0
+            for i in 0..<n {
+                let value = source[i].value
+                if value.isNaN { return false }
+                let bits = (value == 0 ? Float(0) : value).bitPattern
+                let key = bits & 0x8000_0000 != 0 ? ~bits : bits | 0x8000_0000
+                keys[i] = key
+                if key < previous { ordered = false }
+                previous = key
+                for pass in 0..<passes {
+                    histograms[pass * buckets + Int((key >> UInt32(pass * digitBits)) & UInt32(buckets - 1))] += 1
+                }
+            }
+            return true
+        }
+        guard orderable else {
+            samples.sort { $0.value < $1.value }
+            return
+        }
+        guard !ordered else { return }
+        // Initialized whole, as an array's elements must be: the passes' scatters overwrite every element anyway.
+        var scratch = [LevelSample](repeating: LevelSample(value: 0, weight: 0), count: n)
+        var sourceKeys = keys, targetKeys = keys + n
+        var inSamples = true
+        samples.withUnsafeMutableBufferPointer { a in
+            scratch.withUnsafeMutableBufferPointer { b in
+                var source = a.baseAddress!, target = b.baseAddress!
+                for pass in 0..<passes {
+                    let counts = histograms + pass * buckets
+                    // A digit every key shares moves nothing.
+                    if (0..<buckets).contains(where: { counts[$0] == n }) { continue }
+                    var offset = 0
+                    for bucket in 0..<buckets {
+                        let c = counts[bucket]
+                        counts[bucket] = offset
+                        offset += c
+                    }
+                    let shift = UInt32(pass * digitBits), mask = UInt32(buckets - 1)
+                    for i in 0..<n {
+                        let key = sourceKeys[i]
+                        let bucket = Int((key >> shift) & mask)
+                        let at = counts[bucket]
+                        counts[bucket] = at + 1
+                        targetKeys[at] = key
+                        target[at] = source[i]
+                    }
+                    swap(&sourceKeys, &targetKeys)
+                    swap(&source, &target)
+                    inSamples.toggle()
+                }
+            }
+        }
+        if !inSamples { samples = scratch }
+    }
+}
+
+/// The pointers a band of the grid's passes reads and writes; each band writes only its own cells.
+private struct CellWork: @unchecked Sendable {
+    let pixels: UnsafeRawPointer
+    let counts: UnsafeMutablePointer<Int32>
+    let maxima: UnsafeMutablePointer<Float>
+    let bandBrightest: UnsafeMutablePointer<Float>
+    let stops: UnsafeMutablePointer<Float>?
+}
+
+private struct UncheckedIndices: @unchecked Sendable {
+    let indices: UnsafePointer<Int>?
+}
+
+private struct CellOutput: @unchecked Sendable {
+    let light: UnsafeMutablePointer<SIMD3<Float>>
+    let all: UnsafeMutablePointer<SIMD3<Float>>
+    let unclipped: UnsafeMutablePointer<Float>
+    let weight: UnsafeMutablePointer<Float>
+}
+
+private struct UncheckedRaw: @unchecked Sendable {
+    let pointer: UnsafeMutableRawPointer
+}
+
+private struct UncheckedTexture: @unchecked Sendable {
+    let texture: MTLTexture
+}
+
+private struct UncheckedCells: @unchecked Sendable {
+    let all: UnsafePointer<SIMD3<Float>>
+    let stops: UnsafeMutablePointer<Float>
+}
+
+private struct AnalysisCells: @unchecked Sendable {
+    let light: UnsafePointer<SIMD3<Float>>?
+    let all: UnsafePointer<SIMD3<Float>>?
+    let weight: UnsafePointer<Float>?
+    let unclipped: UnsafePointer<Float>?
+    let stops: UnsafePointer<Float>?
+    let histogramLog: UnsafeMutablePointer<Float>
+    let levels: UnsafeMutablePointer<Float>
+    let luminances: UnsafeMutablePointer<Float>
+    let candidates: UnsafeMutablePointer<UInt8>
+    let logLight: UnsafeMutablePointer<SIMD3<Double>>
+    let areas: UnsafeMutablePointer<Double>
+    let roots: UnsafeMutablePointer<Double>
 }

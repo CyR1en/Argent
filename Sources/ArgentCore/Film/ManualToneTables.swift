@@ -110,53 +110,166 @@ public struct ManualToneTables: Sendable, Equatable {
             let shift = referenceStops - rated - log2(0.18 / encoding.midGray)
             let start = -encoding.stopsBelowMidGray + shift - ManualToneTables.gainLimit
             let step = (encoding.range + 2 * ManualToneTables.gainLimit) / Float(count - 1)
-            let xs = (0..<count).map { start + Float($0) * step }
+            let xs = [Float](unsafeUninitializedCapacity: count) { buf, initialized in
+                for i in 0..<count { buf[i] = start + Float(i) * step }
+                initialized = count
+            }
             self.start = start
             self.step = step
             self.xs = xs
 
-            let transfer = xs.map { x in
-                let negative: SIMD3<Float>
-                if stock.negativeCoordinateSpace == .layerLog {
-                    negative = stock.sampleNegative(scene: SIMD3(repeating: 0.18 * exp2(x - referenceStops)), settings: settings)
-                } else {
-                    let encoded = min(max((x - shift + encoding.stopsBelowMidGray) / encoding.range, 0), 1)
-                    negative = stock.negative.sample(encoded: SIMD3(repeating: encoded))
+            let isLayerLog = stock.negativeCoordinateSpace == .layerLog
+            let layerExposure = isLayerLog ? LayerExposureFast(stock: stock, illuminantID: settings.captureIlluminantID) : nil
+            let ratedGain = exp2(rated)
+            let isMonochrome = stock.monochrome != nil
+            let silverPaper = stock.silverPaper
+            let densityRange = stock.densityRange
+            let grade = settings.paperGrade
+            let gradeContrast = grade.contrast
+            let encBelow = encoding.stopsBelowMidGray
+            let encRange = encoding.range
+
+            let transfer = [Float](unsafeUninitializedCapacity: count) { buf, initialized in
+                xs.withUnsafeBufferPointer { xsBuf in
+                    let xsPtr = xsBuf.baseAddress!
+                    stock.negative.withSampler { negSampler in
+                        stock.print.withSampler { printSampler in
+                            for i in 0..<count {
+                                let x = xsPtr[i]
+                                let negative: SIMD3<Float>
+                                if let layerExposure {
+                                    let scene = SIMD3<Float>(repeating: 0.18 * exp2(x - referenceStops))
+                                    let exposed = GamutCompression.compress(scene) * ratedGain
+                                    negative = negSampler.storedSample(layerExposure.address(exposed: exposed))
+                                } else {
+                                    let encoded = min(max((x - shift + encBelow) / encRange, 0), 1)
+                                    negative = negSampler.sample(encoded: SIMD3(repeating: encoded))
+                                }
+                                let printRGB: SIMD3<Float>
+                                if let paper = silverPaper {
+                                    let amount = (negative + offset).x
+                                    printRGB = SIMD3(repeating: paper.light(amount: amount, range: densityRange, grade: grade))
+                                } else {
+                                    let raw = negative + offset
+                                    let adjusted = isMonochrome ? SIMD3(repeating: 0.5 + (raw.x - 0.5) * gradeContrast) : raw
+                                    let density = LUT3D.clamp(adjusted, .zero, SIMD3(repeating: 1))
+                                    printRGB = printSampler.sample(encoded: density)
+                                }
+                                buf[i] = ManualToneTables.lightness(ManualRenderSettings.luminance(printRGB))
+                            }
+                        }
+                    }
                 }
-                let printRGB: SIMD3<Float>
-                if let paper = stock.silverPaper {
-                    let amount = (negative + offset).x
-                    printRGB = SIMD3(repeating: paper.light(amount: amount, range: stock.densityRange, grade: settings.paperGrade))
-                } else {
-                    let density = stock.paperAmounts(negative + offset, grade: settings.paperGrade)
-                        .clamped(lowerBound: .zero, upperBound: SIMD3(repeating: 1))
-                    printRGB = stock.print.sample(encoded: density)
-                }
-                return ManualToneTables.lightness(ManualRenderSettings.luminance(printRGB))
+                initialized = count
             }
             lightness = transfer
             let black = transfer[0], span = max(transfer[count - 1] - black, 1)
-            let own = transfer.map { 100 * ($0 - black) / span }
-            let rises = zip(own, own.dropFirst()).map { $1 - $0 }
-            let anchor = rises.indices.max { rises[$0] < rises[$1] } ?? 0
-            var regularized = own
             let least = ManualToneTables.minimumSlope * step
-            for i in stride(from: anchor + 1, to: count, by: 1) { regularized[i] = regularized[i - 1] + max(rises[i - 1], least) }
-            for i in stride(from: anchor - 1, through: 0, by: -1) { regularized[i] = regularized[i + 1] - max(rises[i], least) }
-            self.regularized = regularized
+            self.regularized = [Float](unsafeUninitializedCapacity: count) { reg, initialized in
+                transfer.withUnsafeBufferPointer { tBuf in
+                    let tPtr = tBuf.baseAddress!
+                    for i in 0..<count {
+                        reg[i] = 100 * (tPtr[i] - black) / span
+                    }
+                }
+                var anchor = 0
+                var bestRise = -Float.infinity
+                for i in 0..<(count - 1) {
+                    let rise = reg[i &+ 1] - reg[i]
+                    if rise > bestRise {
+                        bestRise = rise
+                        anchor = i
+                    }
+                }
+                var prevOwn = reg[anchor]
+                var i = anchor + 1
+                while i < count {
+                    let curOwn = reg[i]
+                    let rise = curOwn - prevOwn
+                    prevOwn = curOwn
+                    reg[i] = reg[i &- 1] + max(rise, least)
+                    i &+= 1
+                }
+                prevOwn = reg[anchor]
+                i = anchor - 1
+                while i >= 0 {
+                    let curOwn = reg[i]
+                    let rise = prevOwn - curOwn
+                    prevOwn = curOwn
+                    reg[i] = reg[i &+ 1] - max(rise, least)
+                    i &-= 1
+                }
+                initialized = count
+            }
         }
     }
 
     /// `x' − x` at every sample, `x'` where T̃ reaches the composed targets of T̃(x), softly limited.
     static func gains(composing targets: [Target], regularized: [Float], xs: [Float], step: Float) -> [Float] {
-        guard !targets.isEmpty else { return [Float](repeating: 0, count: xs.count) }
+        let count = xs.count
+        guard !targets.isEmpty else { return [Float](repeating: 0, count: count) }
+        return [Float](unsafeUninitializedCapacity: count) { out, initialized in
+            regularized.withUnsafeBufferPointer { regBuf in
+                xs.withUnsafeBufferPointer { xsBuf in
+                    let t = regBuf.baseAddress!
+                    let xPtr = xsBuf.baseAddress!
+                    let last = count - 1
+                    let t0 = t[0], tLast = t[last]
+                    let start = xPtr[0]
+                    var previous = -Float.infinity
+                    var low = 0
+                    for i in 0..<count {
+                        let regI = t[i]
+                        var aim = regI
+                        for target in targets { aim += target.change(at: aim) }
+                        if i > 0 { aim = max(aim, previous + minimumTargetSlope * (regI - t[i &- 1])) }
+                        previous = aim
+                        let inv: Float
+                        if aim <= t0 {
+                            inv = start + (aim - t0) / minimumSlope
+                        } else if aim >= tLast {
+                            inv = start + Float(last) * step + (aim - tLast) / minimumSlope
+                        } else {
+                            while low < last &- 1 && t[low &+ 1] <= aim { low &+= 1 }
+                            inv = start + (Float(low) + (aim - t[low]) / (t[low &+ 1] - t[low])) * step
+                        }
+                        out[i] = limited(inv - xPtr[i])
+                    }
+                }
+            }
+            initialized = count
+        }
+    }
+
+    /// Writes scaled single-target gains directly into `destination` with monotone cursor walking.
+    static func writeGains(target: Target, scale: Float, regularized: UnsafeBufferPointer<Float>,
+                           xs: UnsafeBufferPointer<Float>, step: Float,
+                           into destination: UnsafeMutablePointer<Float>) {
+        let count = xs.count
+        let t = regularized.baseAddress!
+        let xPtr = xs.baseAddress!
+        let last = count - 1
+        let t0 = t[0], tLast = t[last]
+        let start = xPtr[0]
         var previous = -Float.infinity
-        return xs.indices.map { i in
-            var aim = regularized[i]
-            for target in targets { aim += target.change(at: aim) }
-            if i > 0 { aim = max(aim, previous + minimumTargetSlope * (regularized[i] - regularized[i - 1])) }
+        var low = 0
+        var knot = 0
+        for i in 0..<count {
+            let regI = t[i]
+            var aim = regI + target.changeMonotone(at: regI, cursor: &knot)
+            if i > 0 { aim = max(aim, previous + minimumTargetSlope * (regI - t[i &- 1])) }
             previous = aim
-            return limited(inverse(aim, regularized: regularized, start: xs[0], step: step) - xs[i])
+            let inv: Float
+            if aim <= t0 {
+                inv = start + (aim - t0) / minimumSlope
+            } else if aim >= tLast {
+                inv = start + Float(last) * step + (aim - tLast) / minimumSlope
+            } else {
+                while low < last &- 1 && t[low &+ 1] <= aim { low &+= 1 }
+                inv = start + (Float(low) + (aim - t[low]) / (t[low &+ 1] - t[low])) * step
+            }
+            let g = limited(inv - xPtr[i])
+            destination[i] = scale == 1 ? g : g * scale
         }
     }
 
@@ -174,6 +287,7 @@ public struct ManualToneTables: Sendable, Equatable {
     }
 
     /// Identity up to the knee, then a tanh easing toward the limit with the same slope at the join.
+    @inline(__always)
     static func limited(_ gain: Float) -> Float {
         let size = abs(gain)
         guard size > gainKnee else { return gain }
@@ -182,6 +296,7 @@ public struct ManualToneTables: Sendable, Equatable {
     }
 
     /// CIE L* of a relative luminance, white 1 at 100; continued linearly below zero.
+    @inline(__always)
     static func lightness(_ y: Float) -> Float {
         y <= 216 / 24389 ? y * 24389 / 27 : 116 * cbrt(y) - 16
     }
@@ -197,18 +312,43 @@ public struct ManualToneTables: Sendable, Equatable {
         init?(_ rows: [[Float]], value: Float, values rowValues: [Float] = LightroomToneTargets.values,
               lightness grid: [Float] = LightroomToneTargets.lightness) {
             guard value != 0 else { return nil }
-            var values = rowValues, table = rows
-            let zero = values.firstIndex { $0 > 0 } ?? values.count
-            values.insert(0, at: zero)
-            table.insert([Float](repeating: 0, count: grid.count), at: zero)
-            let clamped = min(max(value, values[0]), values[values.count - 1])
-            let upper = max(1, min(values.count - 1, values.firstIndex { $0 >= clamped } ?? values.count - 1))
-            let t = (clamped - values[upper - 1]) / (values[upper] - values[upper - 1])
+            let gridCount = grid.count
+            let totalValues = rowValues.count + 1
+            let zeroIdx = rowValues.firstIndex { $0 > 0 } ?? rowValues.count
+            @inline(__always)
+            func valueAt(_ idx: Int) -> Float {
+                if idx < zeroIdx { return rowValues[idx] }
+                if idx == zeroIdx { return 0 }
+                return rowValues[idx &- 1]
+            }
+            let minVal = valueAt(0)
+            let maxVal = valueAt(totalValues - 1)
+            let clamped = min(max(value, minVal), maxVal)
+            var upper = totalValues - 1
+            for idx in 0..<totalValues where valueAt(idx) >= clamped {
+                upper = idx
+                break
+            }
+            upper = max(1, min(totalValues - 1, upper))
+            let lowVal = valueAt(upper - 1)
+            let highVal = valueAt(upper)
+            let t = (clamped - lowVal) / (highVal - lowVal)
             lightness = grid
-            change = zip(table[upper - 1], table[upper]).map { $0 + ($1 - $0) * t }
-            tangents = Self.tangents(x: lightness, y: change)
+            let lowRow: [Float]? = (upper - 1 == zeroIdx) ? nil : rows[upper - 1 < zeroIdx ? upper - 1 : upper - 2]
+            let highRow: [Float]? = (upper == zeroIdx) ? nil : rows[upper < zeroIdx ? upper : upper - 1]
+            let ch = [Float](unsafeUninitializedCapacity: gridCount) { buf, initialized in
+                for k in 0..<gridCount {
+                    let a = lowRow?[k] ?? 0
+                    let b = highRow?[k] ?? 0
+                    buf[k] = a + (b - a) * t
+                }
+                initialized = gridCount
+            }
+            change = ch
+            tangents = Self.tangents(x: lightness, y: ch)
         }
 
+        @inline(__always)
         func change(at l: Float) -> Float {
             let last = lightness.count - 1
             if l <= lightness[0] { return change[0] }
@@ -221,18 +361,33 @@ public struct ManualToneTables: Sendable, Equatable {
                 + (-2 * u3 + 3 * u2) * change[i + 1] + (u3 - u2) * h * tangents[i + 1]
         }
 
+        @inline(__always)
+        func changeMonotone(at l: Float, cursor i: inout Int) -> Float {
+            let last = lightness.count - 1
+            if l <= lightness[0] { return change[0] }
+            if l >= lightness[last] { return change[last] }
+            while i < last &- 1 && l > lightness[i &+ 1] { i &+= 1 }
+            let h = lightness[i &+ 1] - lightness[i], u = (l - lightness[i]) / h
+            let u2 = u * u, u3 = u2 * u
+            return (2 * u3 - 3 * u2 + 1) * change[i] + (u3 - 2 * u2 + u) * h * tangents[i]
+                + (-2 * u3 + 3 * u2) * change[i &+ 1] + (u3 - u2) * h * tangents[i &+ 1]
+        }
+
         /// `ToneCurves`' tangents: weighted harmonic means of the neighbouring slopes, zero at a
         /// local extremum, scaled into the monotone region.
         private static func tangents(x: [Float], y: [Float]) -> [Float] {
-            let slopes = (0..<(x.count - 1)).map { (y[$0 + 1] - y[$0]) / (x[$0 + 1] - x[$0]) }
-            var tangents = [Float](repeating: 0, count: x.count)
-            tangents[0] = slopes[0]; tangents[x.count - 1] = slopes[slopes.count - 1]
-            for i in 1..<(x.count - 1) where slopes[i - 1] * slopes[i] > 0 {
+            let n = x.count
+            let slopeCount = n - 1
+            var slopes = [Float](repeating: 0, count: slopeCount)
+            for i in 0..<slopeCount { slopes[i] = (y[i + 1] - y[i]) / (x[i + 1] - x[i]) }
+            var tangents = [Float](repeating: 0, count: n)
+            tangents[0] = slopes[0]; tangents[n - 1] = slopes[slopeCount - 1]
+            for i in 1..<(n - 1) where slopes[i - 1] * slopes[i] > 0 {
                 let h0 = x[i] - x[i - 1], h1 = x[i + 1] - x[i]
                 let w0 = 2 * h1 + h0, w1 = h1 + 2 * h0
                 tangents[i] = (w0 + w1) / (w0 / slopes[i - 1] + w1 / slopes[i])
             }
-            for i in slopes.indices {
+            for i in 0..<slopeCount {
                 if slopes[i] == 0 { tangents[i] = 0; tangents[i + 1] = 0; continue }
                 let a = tangents[i] / slopes[i], b = tangents[i + 1] / slopes[i], length = a * a + b * b
                 if length > 9 {

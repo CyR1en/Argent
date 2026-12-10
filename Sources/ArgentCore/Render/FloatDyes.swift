@@ -48,7 +48,7 @@ extension ShaderSource {
     static let floatDyePrintKernels = ["apply_print_lut", "apply_print_lut_sharpened", "apply_print_lut_toned",
                                        "apply_print_lut_sharpened_toned"]
     /// The emulsion optics' two passes, which blur them in place through two strips (`EmulsionFilter`).
-    static let floatDyeOpticalKernels = ["optical_horizontal", "optical_vertical"]
+    static let floatDyeOpticalKernels = ["optical_horizontal", "optical_vertical", "optical_horizontal_tile", "optical_vertical_tile"]
 
     /// `name` with the suffix a 32-bit dye-amount kernel has.
     static func floatDyeName(_ name: String) -> String { name + "_float_dyes" }
@@ -130,10 +130,10 @@ extension ShaderSource {
             return edits
         }
         switch base {
-        case "optical_horizontal":
+        case "optical_horizontal", "optical_horizontal_tile":
             return [("small.write(float4(half4(half3(a),1.h)),at); large.write(float4(half4(half3(b),1.h)),at);",
                      "small.write(float4(a,1.f),at); large.write(float4(b,1.f),at);")]
-        case "optical_vertical":
+        case "optical_vertical", "optical_vertical_tile":
             return [("surface.write(float4(half4(half3(v),half(orig.a))),at);", "surface.write(float4(v,orig.a),at);")]
         default:
             throw FloatDyeShaderError.kernelMissing(base)
@@ -154,6 +154,7 @@ struct FloatDyePipelines {
     let printToned: MTLComputePipelineState
     let printTonedSharpened: MTLComputePipelineState
     let opticalHorizontal, opticalVertical: MTLComputePipelineState
+    let opticalHorizontalTile, opticalVerticalTile: MTLComputePipelineState
 
     init(device: MTLDevice) throws {
         let library = try device.makeLibrary(source: try ShaderSource.floatDyeLibrary(), options: nil)
@@ -172,6 +173,8 @@ struct FloatDyePipelines {
         printTonedSharpened = try pipeline("apply_print_lut_sharpened_toned")
         opticalHorizontal = try pipeline("optical_horizontal")
         opticalVertical = try pipeline("optical_vertical")
+        opticalHorizontalTile = try pipeline("optical_horizontal_tile")
+        opticalVerticalTile = try pipeline("optical_vertical_tile")
     }
 
     func negative(halation: Bool, toned: Bool) -> MTLComputePipelineState {

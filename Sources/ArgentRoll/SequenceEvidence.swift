@@ -115,29 +115,61 @@ public enum SequenceEvidence {
         let frames = input.frames
         let reach = min(max(parameters.neighbours, 0), frames.count)
         guard reach > 0 else { return [] }
-        let pyramids: [Pyramid?] = frames.enumerated().map { index, frame in
-            if let sceneSegments, sceneSegments[index] == nil { return nil }
-            guard input.analyses[frame.url] != nil, let descriptor = input.descriptors[frame.url] else { return nil }
-            return Pyramid(descriptor, minimumDetail: parameters.minimumDetail)
+        // Each frame's pyramid reads only its own descriptor, so they are built side by side.
+        var pyramids = [Pyramid?](repeating: nil, count: frames.count)
+        let readInput = ParallelRead(value: input), readSegments = ParallelRead(value: sceneSegments)
+        pyramids.withUnsafeMutableBufferPointer { buffer in
+            let out = ParallelOutput(storage: buffer)
+            DispatchQueue.concurrentPerform(iterations: frames.count) { index in
+                if let segments = readSegments.value, segments[index] == nil { return }
+                let input = readInput.value, frame = input.frames[index]
+                guard input.analyses[frame.url] != nil, let descriptor = input.descriptors[frame.url] else { return }
+                out.write(Pyramid(descriptor, minimumDetail: parameters.minimumDetail), at: index)
+            }
         }
-        var links: [SequenceAims.Link] = []
+        // The pairs in the order they are linked, each with the earlier frame it starts from; every pair's link
+        // reads only its two frames, so they are found side by side and kept in this order.
+        struct Pair { let i, j: Int; let gap: Double }
+        var pairs: [Pair] = []
         for i in frames.indices {
-            if sceneSegments != nil && Task.isCancelled { break }
-            guard let earlier = pyramids[i], let start = frames[i].info.captureDate else { continue }
+            guard pyramids[i] != nil, let start = frames[i].info.captureDate else { continue }
             for j in (i + 1)..<min(frames.count, i + 1 + reach) {
                 if let sceneSegments, sceneSegments[i] != sceneSegments[j] { break }
                 if sceneSegments != nil && SceneColor.captureBoundary(frames[i], frames[j], analyses: input.analyses) {
                     continue
                 }
-                guard let later = pyramids[j], let end = frames[j].info.captureDate else { continue }
+                guard pyramids[j] != nil, let end = frames[j].info.captureDate else { continue }
                 let gap = abs(end.timeIntervalSince(start))
-                guard gap <= parameters.maximumGap,
-                      let link = link(earlier: (i, frames[i].info, input.analyses[frames[i].url]!, earlier),
-                                      later: (j, frames[j].info, input.analyses[frames[j].url]!, later),
-                                      gap: gap, parameters: parameters, tuning: tuning, sceneColor: sceneSegments != nil)
-                else { continue }
-                links.append(link)
+                guard gap <= parameters.maximumGap else { continue }
+                pairs.append(Pair(i: i, j: j, gap: gap))
             }
+        }
+        guard !pairs.isEmpty else { return [] }
+        let stops = sceneSegments != nil
+        // `nil` for a pair the search stopped before; a pair searched gives its link, if any.
+        var found = [SequenceAims.Link??](repeating: nil, count: pairs.count)
+        let readPyramids = ParallelRead(value: pyramids), readPairs = ParallelRead(value: pairs)
+        found.withUnsafeMutableBufferPointer { buffer in
+            let out = ParallelOutput(storage: buffer)
+            DispatchQueue.concurrentPerform(iterations: pairs.count) { k in
+                if stops && Task.isCancelled { return }
+                let pair = readPairs.value[k], input = readInput.value, pyramids = readPyramids.value
+                let frames = input.frames
+                out.write(.some(link(earlier: (pair.i, frames[pair.i].info, input.analyses[frames[pair.i].url]!, pyramids[pair.i]!),
+                                     later: (pair.j, frames[pair.j].info, input.analyses[frames[pair.j].url]!, pyramids[pair.j]!),
+                                     gap: pair.gap, parameters: parameters, tuning: tuning, sceneColor: stops)), at: k)
+            }
+        }
+        // Stopped, the links are those of the earlier frames searched before the first pair that was not, as a
+        // search frame by frame would have kept on stopping there.
+        var links: [SequenceAims.Link] = []
+        for (k, pair) in pairs.enumerated() {
+            guard let outcome = found[k] else {
+                let row = pair.i
+                while let last = links.last, last.earlier >= row { links.removeLast() }
+                break
+            }
+            if let link = outcome { links.append(link) }
         }
         return links
     }
@@ -194,12 +226,26 @@ public enum SequenceEvidence {
             /// The valid cells: their middles in level-0 cells from the frame's bottom-left corner,
             /// their log2 luminance and their index on this level.
             var cells: [(point: SIMD2<Float>, log: Float, index: Int)]
+            /// The level's cells are `scale` level-0 cells wide.
+            var scale: Float
+            /// Whether any cell is not valid.
+            var hasInvalid: Bool
+            /// For each valid cell, in `cells`' order: its column, its log2 luminance as a Double and that squared.
+            var cellColumn: [Int32]
+            var cellLog: [Double]
+            var cellLogSquared: [Double]
+            /// `(width + 1)` entries a row: the first of the row's valid cells in `cells` at or right of each column, the
+            /// last entry the row's end, so the cells from column `a` to `b` of row `y` are `firstCell[y * (width + 1) + a]`
+            /// up to `firstCell[y * (width + 1) + b + 1]`.
+            var firstCell: [Int32]
         }
 
         var levels: [Level]
         /// Level 0's cells whose detail is at least the minimum, where valid, and every cell's detail.
         var structured: [Bool]
         var detail: [Float]
+        /// Each level-0 cell's log2 detail as `verify` reads it: under 0.005 stop, or not a number, is 0.005.
+        var logDetail: [Double]
 
         var width: Int { levels[0].width }
         var height: Int { levels[0].height }
@@ -210,42 +256,68 @@ public enum SequenceEvidence {
             guard width > 0, height > 0, descriptor.rgb.count == 3 * count, descriptor.unclipped.count == count,
                   descriptor.detail.count == count else { return nil }
             let floor = 0.18 * exp2(ExposureAnalyzer.floorStops)
-            let rgb = (0..<count).map { SIMD3(descriptor.rgb[3 * $0], descriptor.rgb[3 * $0 + 1], descriptor.rgb[3 * $0 + 2]) }
-            let masked = rgb.map { $0 == .zero }
+            let rgb = [SIMD3<Float>](unsafeUninitializedCapacity: count) { buffer, initialized in
+                descriptor.rgb.withUnsafeBufferPointer { source in
+                    for i in 0..<count { buffer[i] = SIMD3(source[3 * i], source[3 * i + 1], source[3 * i + 2]) }
+                }
+                initialized = count
+            }
             var log = [Float](repeating: .nan, count: count), structured = [Bool](repeating: false, count: count)
-            for v in 0..<height {
-                for u in 0..<width {
-                    let cell = v * width + u, light = rgb[cell], luma = (light * Rec2020.luma).sum()
-                    // A cell beside a masked one holds part of the mask.
-                    let besideMask = (u > 0 && masked[cell - 1]) || (u + 1 < width && masked[cell + 1])
-                        || (v > 0 && masked[cell - width]) || (v + 1 < height && masked[cell + width])
-                    guard light.x.isFinite, light.y.isFinite, light.z.isFinite, !masked[cell], !besideMask,
-                          descriptor.unclipped[cell] >= 0.9, luma > floor, luma.isFinite else { continue }
-                    log[cell] = log2(luma)
-                    structured[cell] = descriptor.detail[cell] >= minimumDetail
+            rgb.withUnsafeBufferPointer { rgb in
+                descriptor.unclipped.withUnsafeBufferPointer { unclipped in
+                    descriptor.detail.withUnsafeBufferPointer { detail in
+                        log.withUnsafeMutableBufferPointer { log in
+                            structured.withUnsafeMutableBufferPointer { structured in
+                                func masked(_ cell: Int) -> Bool { rgb[cell] == .zero }
+                                for v in 0..<height {
+                                    for u in 0..<width {
+                                        let cell = v * width + u, light = rgb[cell]
+                                        // A cell beside a masked one holds part of the mask.
+                                        guard light.x.isFinite, light.y.isFinite, light.z.isFinite, !masked(cell),
+                                              !((u > 0 && masked(cell - 1)) || (u + 1 < width && masked(cell + 1))
+                                                || (v > 0 && masked(cell - width)) || (v + 1 < height && masked(cell + width))),
+                                              unclipped[cell] >= 0.9 else { continue }
+                                        let luma = (light * Rec2020.luma).sum()
+                                        guard luma > floor, luma.isFinite else { continue }
+                                        log[cell] = log2(luma)
+                                        structured[cell] = detail[cell] >= minimumDetail
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
             self.structured = structured
             detail = descriptor.detail
+            logDetail = descriptor.detail.map { log2(Double($0.isFinite ? max($0, 0.005) : 0.005)) }
             levels = [Self.level(width: width, height: height, log: log, rgb: rgb, scale: 1)]
             // Each coarser level's cell holds the four below it, valid when three are.
             while levels.count < 4, levels[levels.count - 1].width >= 4, levels[levels.count - 1].height >= 4 {
                 let fine = levels[levels.count - 1]
                 let w = fine.width / 2, h = fine.height / 2
                 var coarseLog = [Float](repeating: .nan, count: w * h), coarseRGB = [SIMD3<Float>](repeating: .zero, count: w * h)
-                for v in 0..<h {
-                    for u in 0..<w {
-                        var n: Float = 0, sum: Float = 0, light = SIMD3<Float>(repeating: 0)
-                        for (du, dv) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-                            let child = (2 * v + dv) * fine.width + 2 * u + du
-                            guard !fine.log[child].isNaN else { continue }
-                            n += 1
-                            sum += fine.log[child]
-                            light += fine.rgb[child]
+                fine.log.withUnsafeBufferPointer { fineLog in
+                    fine.rgb.withUnsafeBufferPointer { fineRGB in
+                        for v in 0..<h {
+                            for u in 0..<w {
+                                var n: Float = 0, sum: Float = 0, light = SIMD3<Float>(repeating: 0)
+                                func add(_ child: Int) {
+                                    guard !fineLog[child].isNaN else { return }
+                                    n += 1
+                                    sum += fineLog[child]
+                                    light += fineRGB[child]
+                                }
+                                let low = (2 * v) * fine.width + 2 * u, high = low + fine.width
+                                add(low)
+                                add(low + 1)
+                                add(high)
+                                add(high + 1)
+                                guard n >= 3 else { continue }
+                                coarseLog[v * w + u] = sum / n
+                                coarseRGB[v * w + u] = light / n
+                            }
                         }
-                        guard n >= 3 else { continue }
-                        coarseLog[v * w + u] = sum / n
-                        coarseRGB[v * w + u] = light / n
                     }
                 }
                 levels.append(Self.level(width: w, height: h, log: coarseLog, rgb: coarseRGB, scale: Float(1 << levels.count)))
@@ -255,10 +327,28 @@ public enum SequenceEvidence {
         /// A level of `width` by `height` cells, each `scale` level-0 cells wide.
         static func level(width: Int, height: Int, log: [Float], rgb: [SIMD3<Float>], scale: Float) -> Level {
             var cells: [(point: SIMD2<Float>, log: Float, index: Int)] = []
-            for index in log.indices where !log[index].isNaN {
-                cells.append((SIMD2(Float(index % width) + 0.5, Float(index / width) + 0.5) * scale, log[index], index))
+            var column: [Int32] = [], logs: [Double] = [], squares: [Double] = []
+            var firstCell = [Int32](repeating: 0, count: height * (width + 1))
+            cells.reserveCapacity(log.count)
+            column.reserveCapacity(log.count)
+            logs.reserveCapacity(log.count)
+            squares.reserveCapacity(log.count)
+            var hasInvalid = false
+            for v in 0..<height {
+                for u in 0..<width {
+                    firstCell[v * (width + 1) + u] = Int32(cells.count)
+                    let index = v * width + u
+                    guard !log[index].isNaN else { hasInvalid = true; continue }
+                    cells.append((SIMD2(Float(index % width) + 0.5, Float(index / width) + 0.5) * scale, log[index], index))
+                    let a = Double(log[index])
+                    column.append(Int32(u))
+                    logs.append(a)
+                    squares.append(a * a)
+                }
+                firstCell[v * (width + 1) + width] = Int32(cells.count)
             }
-            return Level(width: width, height: height, log: log, rgb: rgb, cells: cells)
+            return Level(width: width, height: height, log: log, rgb: rgb, cells: cells, scale: scale, hasInvalid: hasInvalid,
+                         cellColumn: column, cellLog: logs, cellLogSquared: squares, firstCell: firstCell)
         }
 
         var isPortrait: Bool { height > width }
@@ -348,66 +438,188 @@ public enum SequenceEvidence {
         return (indices, weights)
     }
 
-    /// `taps`' log2 luminance, `nil` when a cell it reads is not valid.
-    @inline(__always)
-    static func sampledLog(_ l: Pyramid.Level, level: Int, at q: SIMD2<Float>) -> Float? {
-        guard let (i, w) = taps(l, level: level, at: q) else { return nil }
-        var value: Float = 0
-        for k in 0..<4 where w[k] > 0 {
-            let v = l.log[Int(i[k])]
-            if v.isNaN { return nil }
-            value += w[k] * v
+    /// One axis of `taps`: whether the coordinate `f`, in cells of a level `count` cells along it, lies on the level,
+    /// and the two cells read along it with the far one's weight, as `taps` finds them.
+    struct Tap {
+        var valid: Bool
+        var low: Int
+        var high: Int
+        var weight: Float
+
+        @inline(__always)
+        init(_ f: Float, count: Int) {
+            guard f >= -0.5, f <= Float(count) - 0.5 else {
+                valid = false; low = 0; high = 0; weight = 0
+                return
+            }
+            let c = min(max(f, 0), Float(count - 1))
+            let i = Int(c)
+            valid = true
+            low = i
+            high = min(i + 1, count - 1)
+            weight = c - Float(i)
         }
+    }
+
+    /// `sampledLog` from its two axes' taps on a level `width` cells wide: `nil` when a cell read is not valid,
+    /// which only a level with invalid cells (`checksValid`) can hold.
+    @inline(__always)
+    static func read(_ log: UnsafePointer<Float>, width: Int, x: Tap, y: Tap, checksValid: Bool) -> Float? {
+        let wx = x.weight, wy = y.weight
+        let w00 = (1 - wx) * (1 - wy), w10 = wx * (1 - wy), w01 = (1 - wx) * wy, w11 = wx * wy
+        let r0 = y.low * width, r1 = y.high * width
+        var value: Float = 0
+        if w00 > 0 { let v = log[r0 + x.low]; if checksValid && v.isNaN { return nil }; value += w00 * v }
+        if w10 > 0 { let v = log[r0 + x.high]; if checksValid && v.isNaN { return nil }; value += w10 * v }
+        if w01 > 0 { let v = log[r1 + x.low]; if checksValid && v.isNaN { return nil }; value += w01 * v }
+        if w11 > 0 { let v = log[r1 + x.high]; if checksValid && v.isNaN { return nil }; value += w11 * v }
         return value
     }
 
+    /// `taps`' log2 luminance, `nil` when a cell it reads is not valid.
+    @inline(__always)
+    static func sampledLog(_ l: Pyramid.Level, level: Int, at q: SIMD2<Float>) -> Float? {
+        let unit = Float(1 << level)
+        let x = Tap(q.x / unit - 0.5, count: l.width), y = Tap(q.y / unit - 0.5, count: l.height)
+        guard x.valid, y.valid else { return nil }
+        return l.log.withUnsafeBufferPointer { read($0.baseAddress!, width: l.width, x: x, y: y, checksValid: true) }
+    }
+
     static func sampledLight(_ l: Pyramid.Level, level: Int, at q: SIMD2<Float>) -> SIMD3<Float> {
-        guard let (i, w) = taps(l, level: level, at: q) else { return .zero }
-        var value = SIMD3<Float>(repeating: 0)
-        for k in 0..<4 where w[k] > 0 { value += w[k] * l.rgb[Int(i[k])] }
-        return value
+        let unit = Float(1 << level)
+        let x = Tap(q.x / unit - 0.5, count: l.width), y = Tap(q.y / unit - 0.5, count: l.height)
+        guard x.valid, y.valid else { return .zero }
+        let wx = x.weight, wy = y.weight
+        let w = SIMD4<Float>((1 - wx) * (1 - wy), wx * (1 - wy), (1 - wx) * wy, wx * wy)
+        let r0 = y.low * l.width, r1 = y.high * l.width
+        let i = SIMD4<Int>(r0 + x.low, r0 + x.high, r1 + x.low, r1 + x.high)
+        return l.rgb.withUnsafeBufferPointer { rgb in
+            var value = SIMD3<Float>(repeating: 0)
+            for k in 0..<4 where w[k] > 0 { value += w[k] * rgb[i[k]] }
+            return value
+        }
+    }
+
+    /// Where `alignment` lands a source level's cells, `levelScale` level-0 cells wide, column by column and row by
+    /// row: a column fixes one coordinate of `Alignment.map` and a row the other, `true` when a quarter turn has the
+    /// columns fix the target's rows. Each is the coordinate `map` gives a cell there.
+    @inline(__always)
+    static func mapped(_ alignment: Alignment, width: Int, height: Int, levelScale: Float, columns: Int, rows: Int,
+                       intoColumns: UnsafeMutablePointer<Float>, intoRows: UnsafeMutablePointer<Float>) -> Bool {
+        let half = alignment.turnedSize(width, height) / 2
+        let full = SIMD2(Float(width), Float(height))
+        let turns = alignment.turns & 3, scale = alignment.scale, centre = alignment.centre
+        for x in 0..<columns {
+            let p = (Float(x) + 0.5) * levelScale
+            switch turns {
+            case 1: intoColumns[x] = centre.y + scale * (p - half.y)
+            case 2: intoColumns[x] = centre.x + scale * ((full.x - p) - half.x)
+            case 3: intoColumns[x] = centre.y + scale * ((full.x - p) - half.y)
+            default: intoColumns[x] = centre.x + scale * (p - half.x)
+            }
+        }
+        for y in 0..<rows {
+            let p = (Float(y) + 0.5) * levelScale
+            switch turns {
+            case 1: intoRows[y] = centre.x + scale * ((full.y - p) - half.x)
+            case 2: intoRows[y] = centre.y + scale * ((full.y - p) - half.y)
+            case 3: intoRows[y] = centre.x + scale * (p - half.x)
+            default: intoRows[y] = centre.y + scale * (p - half.y)
+            }
+        }
+        return turns & 1 == 1
     }
 
     /// Every alignment of `source` onto `target` on the coarse `level`, with scales 2^(k/8) for `ks`,
     /// translations a target cell apart and the source's cells read at the nearest target cell.
+    ///
+    /// A source cell's target cell is its column's offset along one axis and its row's along the other, each moving
+    /// one way with it, so the cells a translation keeps on the target are a run of rows and, in each, a run of
+    /// columns: they are summed in the cells' own order, as reading every cell and passing over the rest would.
     static func coarse(_ source: Pyramid, onto target: Pyramid, level: Int, turns: [Int], ks: ClosedRange<Int>,
                        minimumOverlap: Float, earlierIsSource: Bool, into candidates: inout [Candidate]) {
-        let cells = source.levels[level].cells
-        guard cells.count >= 12 else { return }
+        let from = source.levels[level]
+        guard from.cells.count >= 12 else { return }
         let sourceSize = SIMD2(Float(source.width), Float(source.height))
-        var bx = [Int](repeating: 0, count: cells.count), by = bx
-        for turn in turns {
-            for k in ks {
-                let scale = exp2(Float(k) / 8)
-                let l = Self.level(for: scale, in: target, above: level)
-                let map = target.levels[l], unit = Float(1 << l)
-                let turned = turn % 2 == 0 ? sourceSize : SIMD2(sourceSize.y, sourceSize.x)
-                // The source cell's target cell with its turned frame's corner on the target's.
-                for (n, cell) in cells.enumerated() {
-                    let q = scale * Alignment.turned(cell.point, turns: turn, size: sourceSize) / unit
-                    bx[n] = Int(q.x.rounded(.down))
-                    by[n] = Int(q.y.rounded(.down))
+        let columns = from.width, rows = from.height
+        var columnOffset = [Int](repeating: 0, count: columns), rowOffset = [Int](repeating: 0, count: rows)
+        var columnRuns: [(Int, Int)] = [], rowRuns: [(Int, Int)] = []
+        /// For each translation from `low` through `high`, the first and last of `offsets` whose cell it keeps within
+        /// `count` cells: `offsets` runs one way, so those between do too.
+        func runs(_ offsets: [Int], from low: Int, through high: Int, count: Int, into result: inout [(Int, Int)]) {
+            result.removeAll(keepingCapacity: true)
+            for t in low...high {
+                var first = -1, last = -2
+                for (i, offset) in offsets.enumerated() where offset + t >= 0 && offset + t < count {
+                    if first < 0 { first = i }
+                    last = i
                 }
-                let lowX = Int((-scale * turned.x / unit).rounded(.down)), highX = Int((Float(target.width) / unit).rounded(.up))
-                let lowY = Int((-scale * turned.y / unit).rounded(.down)), highY = Int((Float(target.height) / unit).rounded(.up))
-                map.log.withUnsafeBufferPointer { log in
-                    for ty in lowY...highY {
-                        for tx in lowX...highX {
-                            let corner = SIMD2(Float(tx), Float(ty)) * unit
-                            let alignment = Alignment(turns: turn, scale: scale, centre: corner + scale * turned / 2)
-                            guard alignment.overlap(source: (source.width, source.height), target: (target.width, target.height))
-                                    >= minimumOverlap else { continue }
-                            var n = 0.0, sa = 0.0, sb = 0.0, saa = 0.0, sbb = 0.0, sab = 0.0
-                            for c in 0..<cells.count {
-                                let x = bx[c] + tx, y = by[c] + ty
-                                guard x >= 0, y >= 0, x < map.width, y < map.height else { continue }
-                                let b = log[y * map.width + x]
-                                guard !b.isNaN else { continue }
-                                let a = Double(cells[c].log), bb = Double(b)
-                                n += 1; sa += a; sb += bb; saa += a * a; sbb += bb * bb; sab += a * bb
+                result.append((first, last))
+            }
+        }
+        from.firstCell.withUnsafeBufferPointer { firstCell in
+            from.cellColumn.withUnsafeBufferPointer { cellColumn in
+                from.cellLog.withUnsafeBufferPointer { cellLog in
+                    from.cellLogSquared.withUnsafeBufferPointer { cellLogSquared in
+                        for turn in turns {
+                            for k in ks {
+                                let scale = exp2(Float(k) / 8)
+                                let l = Self.level(for: scale, in: target, above: level)
+                                let map = target.levels[l], unit = Float(1 << l)
+                                let turned = turn % 2 == 0 ? sourceSize : SIMD2(sourceSize.y, sourceSize.x)
+                                // The source cell's target cell with its turned frame's corner on the target's: the
+                                // offsets `scale * Alignment.turned(cell.point) / unit` rounds down to, by column and row.
+                                let swapped = turn & 1 == 1
+                                for x in 0..<columns {
+                                    let p = (Float(x) + 0.5) * from.scale
+                                    let t = turn & 2 == 0 ? p : sourceSize.x - p
+                                    columnOffset[x] = Int(((scale * t) / unit).rounded(.down))
+                                }
+                                for y in 0..<rows {
+                                    let p = (Float(y) + 0.5) * from.scale
+                                    let t = (turn & 3 == 1 || turn & 3 == 2) ? sourceSize.y - p : p
+                                    rowOffset[y] = Int(((scale * t) / unit).rounded(.down))
+                                }
+                                let lowX = Int((-scale * turned.x / unit).rounded(.down)), highX = Int((Float(target.width) / unit).rounded(.up))
+                                let lowY = Int((-scale * turned.y / unit).rounded(.down)), highY = Int((Float(target.height) / unit).rounded(.up))
+                                // Columns move with the target's x unless turned a quarter, rows with the other axis.
+                                if swapped {
+                                    runs(columnOffset, from: lowY, through: highY, count: map.height, into: &columnRuns)
+                                    runs(rowOffset, from: lowX, through: highX, count: map.width, into: &rowRuns)
+                                } else {
+                                    runs(columnOffset, from: lowX, through: highX, count: map.width, into: &columnRuns)
+                                    runs(rowOffset, from: lowY, through: highY, count: map.height, into: &rowRuns)
+                                }
+                                let checksValid = map.hasInvalid, mapWidth = map.width, stride = columns + 1
+                                map.log.withUnsafeBufferPointer { log in
+                                    for ty in lowY...highY {
+                                        for tx in lowX...highX {
+                                            let corner = SIMD2(Float(tx), Float(ty)) * unit
+                                            let alignment = Alignment(turns: turn, scale: scale, centre: corner + scale * turned / 2)
+                                            guard alignment.overlap(source: (source.width, source.height), target: (target.width, target.height))
+                                                    >= minimumOverlap else { continue }
+                                            let (firstColumn, lastColumn) = columnRuns[swapped ? ty - lowY : tx - lowX]
+                                            let (firstRow, lastRow) = rowRuns[swapped ? tx - lowX : ty - lowY]
+                                            guard firstColumn <= lastColumn, firstRow <= lastRow else { continue }
+                                            var n = 0.0, sa = 0.0, sb = 0.0, saa = 0.0, sbb = 0.0, sab = 0.0
+                                            for y in firstRow...lastRow {
+                                                let begin = Int(firstCell[y * stride + firstColumn]), end = Int(firstCell[y * stride + lastColumn + 1])
+                                                guard begin < end else { continue }
+                                                let along = rowOffset[y] + (swapped ? tx : ty)
+                                                for c in begin..<end {
+                                                    let across = columnOffset[Int(cellColumn[c])] + (swapped ? ty : tx)
+                                                    let b = swapped ? log[across * mapWidth + along] : log[along * mapWidth + across]
+                                                    guard !checksValid || !b.isNaN else { continue }
+                                                    let a = cellLog[c], bb = Double(b)
+                                                    n += 1; sa += a; sb += bb; saa += cellLogSquared[c]; sbb += bb * bb; sab += a * bb
+                                                }
+                                            }
+                                            guard let s = score(n: n, sa: sa, sb: sb, saa: saa, sbb: sbb, sab: sab, minimum: 12), s.r > 0 else { continue }
+                                            candidates.append(Candidate(alignment: alignment, score: s.z, earlierIsSource: earlierIsSource, k: k))
+                                        }
+                                    }
+                                }
                             }
-                            guard let s = score(n: n, sa: sa, sb: sb, saa: saa, sbb: sbb, sab: sab, minimum: 12), s.r > 0 else { continue }
-                            candidates.append(Candidate(alignment: alignment, score: s.z, earlierIsSource: earlierIsSource, k: k))
                         }
                     }
                 }
@@ -417,17 +629,57 @@ public enum SequenceEvidence {
 
     /// The score of `alignment` on `level`: the source's cells there against the target read
     /// bilinearly at the matching level; `nil` when too little is shared.
+    ///
+    /// A cell's two taps are its column's along one axis and its row's along the other (`mapped`), each found once;
+    /// the cells are read and summed in their own order, those landing off the target passed over.
     static func evaluate(_ alignment: Alignment, source: Pyramid, target: Pyramid, level: Int, minimumOverlap: Float, maximumScale: Float = 2.1) -> Double? {
         guard alignment.scale >= 0.99, alignment.scale <= maximumScale,
               alignment.overlap(source: (source.width, source.height), target: (target.width, target.height)) >= minimumOverlap
         else { return nil }
         let l = Self.level(for: alignment.scale, in: target, above: level)
-        let map = target.levels[l]
+        let map = target.levels[l], from = source.levels[level]
+        let unit = Float(1 << l), columns = from.width, rows = from.height
         var n = 0.0, sa = 0.0, sb = 0.0, saa = 0.0, sbb = 0.0, sab = 0.0
-        for cell in source.levels[level].cells {
-            guard let b = sampledLog(map, level: l, at: alignment.map(cell.point, width: source.width, height: source.height)) else { continue }
-            let a = Double(cell.log), bb = Double(b)
-            n += 1; sa += a; sb += bb; saa += a * a; sbb += bb * bb; sab += a * bb
+        withUnsafeTemporaryAllocation(of: Float.self, capacity: columns + rows) { q in
+            withUnsafeTemporaryAllocation(of: Tap.self, capacity: columns + rows) { taps in
+                let columnQ = q.baseAddress!, rowQ = columnQ + columns
+                let columnTap = taps.baseAddress!, rowTap = columnTap + columns
+                let swapped = mapped(alignment, width: source.width, height: source.height, levelScale: from.scale,
+                                     columns: columns, rows: rows, intoColumns: columnQ, intoRows: rowQ)
+                var first = columns, last = -1
+                for x in 0..<columns {
+                    let tap = Tap(columnQ[x] / unit - 0.5, count: swapped ? map.height : map.width)
+                    columnTap[x] = tap
+                    if tap.valid { first = min(first, x); last = x }
+                }
+                guard first <= last else { return }
+                for y in 0..<rows { rowTap[y] = Tap(rowQ[y] / unit - 0.5, count: swapped ? map.width : map.height) }
+                let checksValid = map.hasInvalid, mapWidth = map.width, stride = columns + 1
+                from.firstCell.withUnsafeBufferPointer { firstCell in
+                    from.cellColumn.withUnsafeBufferPointer { cellColumn in
+                        from.cellLog.withUnsafeBufferPointer { cellLog in
+                            from.cellLogSquared.withUnsafeBufferPointer { cellLogSquared in
+                                map.log.withUnsafeBufferPointer { log in
+                                    let log = log.baseAddress!
+                                    for y in 0..<rows where rowTap[y].valid {
+                                        let row = rowTap[y]
+                                        let begin = Int(firstCell[y * stride + first]), end = Int(firstCell[y * stride + last + 1])
+                                        for c in begin..<end {
+                                            let column = columnTap[Int(cellColumn[c])]
+                                            guard column.valid,
+                                                  let b = swapped ? read(log, width: mapWidth, x: row, y: column, checksValid: checksValid)
+                                                                  : read(log, width: mapWidth, x: column, y: row, checksValid: checksValid)
+                                            else { continue }
+                                            let a = cellLog[c], bb = Double(b)
+                                            n += 1; sa += a; sb += bb; saa += cellLogSquared[c]; sbb += bb * bb; sab += a * bb
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
         return score(n: n, sa: sa, sb: sb, saa: saa, sbb: sbb, sab: sab, minimum: 24)?.z
     }
@@ -437,9 +689,22 @@ public enum SequenceEvidence {
     /// then a quarter of a cell and a 64th.
     static func refine(_ alignment: Alignment, source: Pyramid, target: Pyramid, from level: Int,
                        minimumOverlap: Float, maximumScale: Float = 2.1) -> (Alignment, Double)? {
+        // Each alignment's score on a level once: a step back lands where the search has already been.
+        struct Key: Hashable {
+            let turns: Int, level: Int
+            let scale: UInt32, x: UInt32, y: UInt32
+        }
+        var scores: [Key: Double?] = [:]
+        func evaluated(_ a: Alignment, _ l: Int) -> Double? {
+            let key = Key(turns: a.turns, level: l, scale: a.scale.bitPattern, x: a.centre.x.bitPattern, y: a.centre.y.bitPattern)
+            if let known = scores[key] { return known }
+            let s = evaluate(a, source: source, target: target, level: l, minimumOverlap: minimumOverlap, maximumScale: maximumScale)
+            scores[key] = s
+            return s
+        }
         var best = alignment, bestScore = -Double.infinity
         for l in stride(from: max(level - 1, 0), through: 0, by: -1) {
-            bestScore = evaluate(best, source: source, target: target, level: l, minimumOverlap: minimumOverlap, maximumScale: maximumScale) ?? -.infinity
+            bestScore = evaluated(best, l) ?? -.infinity
             let steps: [(Float, Float)] = l == 0 ? [(0.5, 1.0 / 32), (0.25, 1.0 / 64)] : [(0.5, 1.0 / 16)]
             for (fraction, octave) in steps {
                 let move = fraction * Float(1 << l) * best.scale
@@ -450,7 +715,7 @@ public enum SequenceEvidence {
                         var a = best
                         a.centre += SIMD2(trial.x, trial.y)
                         a.scale *= exp2(trial.z)
-                        if let s = evaluate(a, source: source, target: target, level: l, minimumOverlap: minimumOverlap, maximumScale: maximumScale), s > nextScore {
+                        if let s = evaluated(a, l), s > nextScore {
                             next = a
                             nextScore = s
                         }
@@ -540,14 +805,92 @@ public enum SequenceEvidence {
         return s.isEmpty ? .nan : s.count % 2 == 1 ? s[s.count / 2] : (s[s.count / 2 - 1] + s[s.count / 2]) / 2
     }
 
+    /// `median` of `values`, which it reorders. Without NaN or -0, equal values are the same bits, so the middle
+    /// ones are the same whatever sorts them: here a selection. With either, `median` itself.
+    static func median(of values: UnsafeMutableBufferPointer<Float>) -> Float {
+        let count = values.count
+        guard count > 0, !values.contains(where: { $0.isNaN || ($0 == 0 && $0.sign == .minus) }) else {
+            return median(Array(values))
+        }
+        /// The `k`th smallest of `values[low...high]`, those below it moved before it and those above after.
+        func select(_ k: Int, _ low: Int, _ high: Int) -> Float {
+            var low = low, high = high
+            while low < high {
+                let pivot = values[(low + high) / 2]
+                var i = low, j = high
+                while i <= j {
+                    while values[i] < pivot { i += 1 }
+                    while values[j] > pivot { j -= 1 }
+                    if i <= j { values.swapAt(i, j); i += 1; j -= 1 }
+                }
+                if k <= j { high = j } else if k >= i { low = i } else { break }
+            }
+            return values[k]
+        }
+        let upper = select(count / 2, 0, count - 1)
+        guard count % 2 == 0 else { return upper }
+        // The next lower one is the largest of those moved before the middle.
+        var lower = values[0]
+        for i in 1..<(count / 2) where values[i] > lower { lower = values[i] }
+        return (lower + upper) / 2
+    }
+
     /// The value at which `weights` reach half their sum, in the order of `values`; NaN when empty.
+    ///
+    /// The order is the values' and, among equal ones, their indices'. Without NaN that is a total order, so any sort
+    /// gives it: here a stable radix sort of each value's bits made to sort as the value does, both zeros as one.
     static func weightedMedian(_ values: [Float], _ weights: [Float]) -> Float {
-        let order = values.indices.sorted { values[$0] < values[$1] || (values[$0] == values[$1] && $0 < $1) }
+        let count = values.count
+        guard count > 0, count < Int(UInt32.max), !values.contains(where: \.isNaN) else {
+            let order = values.indices.sorted { values[$0] < values[$1] || (values[$0] == values[$1] && $0 < $1) }
+            let total = weights.reduce(0, +)
+            var sum: Float = 0
+            for index in order {
+                sum += weights[index]
+                if sum >= total / 2 { return values[index] }
+            }
+            return .nan
+        }
+        var keys = [UInt32](repeating: 0, count: count), order = [UInt32](repeating: 0, count: count)
+        var nextKeys = keys, nextOrder = order
+        values.withUnsafeBufferPointer { values in
+            for i in 0..<count {
+                let bits = values[i] == 0 ? 0 : values[i].bitPattern
+                keys[i] = bits & 0x8000_0000 != 0 ? ~bits : bits | 0x8000_0000
+                order[i] = UInt32(i)
+            }
+        }
+        var starts = [Int](repeating: 0, count: 257)
+        for shift: UInt32 in [0, 8, 16, 24] {
+            starts.withUnsafeMutableBufferPointer { starts in
+                starts.update(repeating: 0)
+                for key in keys { starts[Int((key >> shift) & 0xFF) + 1] += 1 }
+                // A byte every key shares leaves the order as it is.
+                guard !starts.contains(count) else { return }
+                for bucket in 1...256 { starts[bucket] += starts[bucket - 1] }
+                keys.withUnsafeBufferPointer { keys in
+                    order.withUnsafeBufferPointer { order in
+                        nextKeys.withUnsafeMutableBufferPointer { nextKeys in
+                            nextOrder.withUnsafeMutableBufferPointer { nextOrder in
+                                for i in 0..<count {
+                                    let bucket = Int((keys[i] >> shift) & 0xFF), to = starts[bucket]
+                                    starts[bucket] = to + 1
+                                    nextKeys[to] = keys[i]
+                                    nextOrder[to] = order[i]
+                                }
+                            }
+                        }
+                    }
+                }
+                swap(&keys, &nextKeys)
+                swap(&order, &nextOrder)
+            }
+        }
         let total = weights.reduce(0, +)
         var sum: Float = 0
         for index in order {
-            sum += weights[index]
-            if sum >= total / 2 { return values[index] }
+            sum += weights[Int(index)]
+            if sum >= total / 2 { return values[Int(index)] }
         }
         return .nan
     }
@@ -571,25 +914,46 @@ public enum SequenceEvidence {
         let map = target.levels[l], base = source.levels[0]
         var cells: [Int] = [], points: [SIMD2<Float>] = [], a: [Float] = [], b: [Float] = []
         var uRange = (Int.max, Int.min), vRange = (Int.max, Int.min)
-        for cell in base.cells {
-            let q = alignment.map(cell.point, width: source.width, height: source.height)
-            guard let value = sampledLog(map, level: l, at: q) else { continue }
-            cells.append(cell.index); points.append(q); a.append(cell.log); b.append(value)
-            let u = cell.index % base.width, v = cell.index / base.width
-            uRange = (min(uRange.0, u), max(uRange.1, u))
-            vRange = (min(vRange.0, v), max(vRange.1, v))
+        // Each cell where `alignment.map` lands it, from its column's and row's coordinates (`mapped`), read as
+        // `sampledLog` reads it.
+        let unit = Float(1 << l), baseColumns = base.width, baseRows = base.height
+        withUnsafeTemporaryAllocation(of: Float.self, capacity: baseColumns + baseRows) { q in
+            withUnsafeTemporaryAllocation(of: Tap.self, capacity: baseColumns + baseRows) { taps in
+                let columnQ = q.baseAddress!, rowQ = columnQ + baseColumns
+                let columnTap = taps.baseAddress!, rowTap = columnTap + baseColumns
+                let swapped = mapped(alignment, width: source.width, height: source.height, levelScale: base.scale,
+                                     columns: baseColumns, rows: baseRows, intoColumns: columnQ, intoRows: rowQ)
+                for x in 0..<baseColumns { columnTap[x] = Tap(columnQ[x] / unit - 0.5, count: swapped ? map.height : map.width) }
+                for y in 0..<baseRows { rowTap[y] = Tap(rowQ[y] / unit - 0.5, count: swapped ? map.width : map.height) }
+                let checksValid = map.hasInvalid, mapWidth = map.width
+                map.log.withUnsafeBufferPointer { log in
+                    let log = log.baseAddress!
+                    for (c, cell) in base.cells.enumerated() {
+                        let u = Int(base.cellColumn[c]), v = cell.index / baseColumns
+                        let column = columnTap[u], row = rowTap[v]
+                        guard column.valid, row.valid,
+                              let value = swapped ? read(log, width: mapWidth, x: row, y: column, checksValid: checksValid)
+                                                  : read(log, width: mapWidth, x: column, y: row, checksValid: checksValid)
+                        else { continue }
+                        cells.append(cell.index)
+                        points.append(swapped ? SIMD2(rowQ[v], columnQ[u]) : SIMD2(columnQ[u], rowQ[v]))
+                        a.append(cell.log); b.append(value)
+                        uRange = (min(uRange.0, u), max(uRange.1, u))
+                        vRange = (min(vRange.0, v), max(vRange.1, v))
+                    }
+                }
+            }
         }
         guard cells.count >= tuning.blockCells * tuning.agreeingBlocks else { return nil }
 
         // The texture inside the cells, which the search never read, must line up too: the two frames'
         // log detail correlated over the shared cells, the target's at the nearest cell. Two unrelated
         // textures the search lined up by chance agree in their means, not in this.
-        // Detail under 0.005 stop, or not a number, is flat.
-        func logDetail(_ d: Float) -> Double { log2(Double(d.isFinite ? max(d, 0.005) : 0.005)) }
+        // Detail under 0.005 stop, or not a number, is flat (`Pyramid.logDetail`).
         var detail = (n: 0.0, x: 0.0, y: 0.0, xx: 0.0, yy: 0.0, xy: 0.0)
         for (k, cell) in cells.enumerated() {
             let u = min(max(Int(points[k].x), 0), target.width - 1), v = min(max(Int(points[k].y), 0), target.height - 1)
-            add(logDetail(source.detail[cell]), logDetail(target.detail[v * target.width + u]), to: &detail)
+            add(source.logDetail[cell], target.logDetail[v * target.width + u], to: &detail)
         }
         let detailCorrelation = correlation(detail)
         guard detailCorrelation >= tuning.detailCorrelation else { return nil }
@@ -598,20 +962,36 @@ public enum SequenceEvidence {
         let uSpan = uRange.1 - uRange.0 + 1, vSpan = vRange.1 - vRange.0 + 1
         let columns = max(1, Int((Float(uSpan) / Float(tuning.blockSide)).rounded()))
         let rows = max(1, Int((Float(vSpan) / Float(tuning.blockSide)).rounded()))
-        var members = [[Int]](repeating: [], count: columns * rows)
-        for (k, cell) in cells.enumerated() {
-            let column = (cell % base.width - uRange.0) * columns / uSpan, row = (cell / base.width - vRange.0) * rows / vSpan
-            members[row * columns + column].append(k)
+        // Each block's cells, in their order, `memberList[memberStart[index]..<memberStart[index + 1]]`.
+        let blockOf = cells.map { cell in
+            (cell / base.width - vRange.0) * rows / vSpan * columns + (cell % base.width - uRange.0) * columns / uSpan
         }
+        var memberStart = [Int](repeating: 0, count: columns * rows + 1)
+        for index in blockOf { memberStart[index + 1] += 1 }
+        for index in 0..<(columns * rows) { memberStart[index + 1] += memberStart[index] }
+        var memberList = [Int](repeating: 0, count: cells.count), filled = memberStart
+        for (k, index) in blockOf.enumerated() {
+            memberList[filled[index]] = k
+            filled[index] += 1
+        }
+        func members(_ index: Int) -> ArraySlice<Int> { memberList[memberStart[index]..<memberStart[index + 1]] }
         struct Block { var structured: Bool; var shift: Float; var correlation: Float }
-        let blocks: [Block?] = members.map { block in
+        let blocks: [Block?] = (0..<(columns * rows)).map { index in
+            let block = members(index)
             guard block.count >= tuning.blockCells else { return nil }
             var sums = (n: 0.0, x: 0.0, y: 0.0, xx: 0.0, yy: 0.0, xy: 0.0)
-            for k in block { add(Double(a[k]), Double(b[k]), to: &sums) }
-            let detailed = block.filter { source.structured[cells[$0]] }.count
+            var detailed = 0
+            for k in block {
+                add(Double(a[k]), Double(b[k]), to: &sums)
+                if source.structured[cells[k]] { detailed += 1 }
+            }
             let spread = Float(max(min(sums.xx - sums.x * sums.x / sums.n, sums.yy - sums.y * sums.y / sums.n), 0) / sums.n).squareRoot()
+            let shift = withUnsafeTemporaryAllocation(of: Float.self, capacity: block.count) { shifts in
+                for (n, k) in block.enumerated() { shifts[n] = b[k] - a[k] }
+                return median(of: shifts)
+            }
             return Block(structured: Float(detailed) >= tuning.structuredShare * Float(block.count) && spread >= tuning.blockSpread,
-                         shift: median(block.map { b[$0] - a[$0] }), correlation: correlation(sums))
+                         shift: shift, correlation: correlation(sums))
         }
         let structured = blocks.compactMap { $0 }.filter(\.structured)
         guard structured.count >= tuning.agreeingBlocks else { return nil }
@@ -627,7 +1007,7 @@ public enum SequenceEvidence {
                 guard let block, abs(block.shift - region) <= tuning.blockShift else { continue }
                 let agrees = block.structured && block.correlation >= parameters.minimumCorrelation
                 if agrees { agreeing += 1 } else if block.structured { continue }
-                for k in members[index] where abs(b[k] - a[k] - region) <= tuning.cellShift {
+                for k in members(index) where abs(b[k] - a[k] - region) <= tuning.cellShift {
                     matched.append((k, agrees ? 1 : 0.5))
                 }
             }
@@ -638,7 +1018,7 @@ public enum SequenceEvidence {
         // The matched cells' correlation, and the light's colour.
         var sums = (n: 0.0, x: 0.0, y: 0.0, xx: 0.0, yy: 0.0, xy: 0.0)
         var redBlue: [Float] = [], greenMagenta: [Float] = [], weights: [Float] = []
-        var chromaTiles = Set<Int>()
+        var chromaTiles: UInt16 = 0
         for (k, weight) in matched {
             add(Double(a[k]), Double(b[k]), to: &sums)
             let p = base.rgb[cells[k]], q = sampledLight(map, level: l, at: points[k])
@@ -647,13 +1027,13 @@ public enum SequenceEvidence {
             let point = points[k]
             let col = min(3, Int(4 * point.x / Float(target.width)))
             let row = min(3, Int(4 * point.y / Float(target.height)))
-            chromaTiles.insert(4 * row + col)
+            chromaTiles |= 1 << (4 * row + col)
             redBlue.append(d.x - d.z)
             greenMagenta.append(d.y - (d.x + d.z) / 2)
             weights.append(weight)
         }
         let sign: Float = earlierIsSource ? 1 : -1
-        guard chromaTiles.count >= 2 else { return nil }
+        guard chromaTiles.nonzeroBitCount >= 2 else { return nil }
         let colour = SIMD2(weightedMedian(redBlue, weights), weightedMedian(greenMagenta, weights)) * sign
         return Match(alignment: alignment, earlierIsSource: earlierIsSource, overlap: min(overlap, 1), shift: region * sign,
                      correlation: correlation(sums), structuredBlocks: structured.count, agreeingBlocks: agreeing,
@@ -928,12 +1308,19 @@ extension SequenceEvidence {
         let tiles = Set(pairs.map(region)).sorted(), holdout = Set(tiles.enumerated().compactMap { $0.offset % 3 == 0 ? $0.element : nil })
         let train = pairs.filter { !holdout.contains(region($0)) }, valid = pairs.filter { holdout.contains(region($0)) }
         guard train.count >= 4, valid.count >= 3 else { return nil }
+        // Each model's errors, counted and summed in `train`'s order as `errors` gives them; its inliers are gathered
+        // only for a model that does better.
+        var e = [Double](repeating: 0, count: train.count)
         func consider(_ model: Warp) {
-            let e = errors(model, train)
-            let inliers = train.indices.filter { e[$0] <= 6 }
-            let cost = inliers.reduce(0.0) { $0 + e[$1] }
-            if inliers.count > best.count || (inliers.count == best.count && cost < bestCost) {
-                best = inliers.map { train[$0] }; bestCost = cost
+            let inv = Warp(model.m.inverse)
+            var count = 0, cost = 0.0
+            for (k, (p, q)) in train.enumerated() {
+                let error = sqrt(0.5 * (simd_distance_squared(model.apply(p), q) + simd_distance_squared(inv.apply(q), p)))
+                e[k] = error
+                if error <= 6 { count += 1; cost += error }
+            }
+            if count > best.count || (count == best.count && cost < bestCost) {
+                best = train.indices.compactMap { e[$0] <= 6 ? train[$0] : nil }; bestCost = cost
             }
         }
         if let seed { consider(seed) }
@@ -1317,14 +1704,24 @@ extension SequenceEvidence {
             segments[j] = segment
         }
 
-        // Process frames in bounded `SparseWindow.reach`-frame chunks so pyramids and sparse entries
-        // stay within a sliding window while pyramids, dense pairs, and sparse rescue run in parallel.
+        // Process frames in bounded `SparseWindow.reach`-frame chunks so pyramids and sparse entries stay within a
+        // sliding window while pyramids, dense pairs, and sparse rescue run in parallel. The chunks overlap: one
+        // parallel step extracts chunk k's rescue features, registers chunk k - 1's sparse jobs, matches chunk
+        // k + 1's dense pairs (and decodes its previews) and builds chunk k + 2's pyramids, none reading what another
+        // writes. Then chunk k's selection, the one step that reads and moves the window, runs in order; and links
+        // are appended in the order the chunks give them, as one chunk after another would.
         struct DensePair { let i, j: Int }
         enum DenseOutcome { case edge(SequenceAims.Link), rescue(Warp?) }
         struct SparseJob {
             let a, b: Side
             let x, y: SparseWindow.Entry
             let seed: Warp?
+        }
+        /// A chunk's dense pairs, each frame's range of them, and their outcomes once matched.
+        struct Matched {
+            var pairs: [DensePair] = []
+            var ranges: [Range<Int>] = []
+            var outcomes: [DenseOutcome?] = []
         }
 
         let maxDenseGap = min(600, parameters.maximumGap)
@@ -1333,136 +1730,207 @@ extension SequenceEvidence {
         var sides: [Int: Side] = [:]
         var links: [SequenceAims.Link] = []
         var localUsed = Set<Int>(), skipUsed = Set<Int>()
+        // With parallel loading, each frame's preview is decoded while the dense pairs are matched, ahead of knowing
+        // whether a rescue reads it: the same raster `SequenceRaster.preview` gives later (`nil` inside where it gives none).
+        var previews: [Int: SequenceRaster?] = [:]
+        let chunkStarts = Array(stride(from: 0, to: count, by: SparseWindow.reach))
+        func bounds(_ k: Int) -> Range<Int> { chunkStarts[k]..<min(count, chunkStarts[k] + SparseWindow.reach) }
 
-        for chunkStart in stride(from: 0, to: count, by: SparseWindow.reach) {
-            if Task.isCancelled { return [] }
-            let chunkEnd = min(count, chunkStart + SparseWindow.reach)
-            let chunkCount = chunkEnd - chunkStart
-            sides = sides.filter { $0.key >= chunkStart - SparseWindow.reach }
-
-            // Build only this chunk's pyramids in parallel.
-            var chunkSides = [Side?](repeating: nil, count: chunkCount)
-            chunkSides.withUnsafeMutableBufferPointer { buf in
-                let out = ParallelOutput(storage: buf)
-                DispatchQueue.concurrentPerform(iterations: chunkCount) { offset in
-                    guard !Task.isCancelled else { return }
-                    let j = chunkStart + offset
-                    let inp = readInput.value
-                    let frame = inp.frames[j]
-                    guard frame.info.captureDate != nil, frame.info.sceneEV100?.isFinite == true,
-                          let analysis = inp.analyses[frame.url], let d = inp.descriptors[frame.url],
-                          let pyramid = Pyramid(d, minimumDetail: parameters.minimumDetail) else { return }
-                    out.write((j, frame.info, analysis, pyramid), at: offset)
-                }
-            }
-            if Task.isCancelled { return [] }
-            for offset in 0..<chunkCount {
-                if let side = chunkSides[offset] { sides[chunkStart + offset] = side }
-            }
-
-            // Collect and evaluate only this chunk's dense pairs (j - i <= 6) in parallel.
-            var densePairs: [DensePair] = []
-            var pairRanges = [Range<Int>](repeating: 0..<0, count: chunkCount)
-            for offset in 0..<chunkCount {
-                let j = chunkStart + offset
+        /// Chunk `k`'s dense pairs (j - i <= 6) and, with parallel loading, the previews a rescue may read that are not
+        /// decoded yet.
+        func pairs(_ k: Int) -> (Matched, decode: [Int]) {
+            let chunk = bounds(k)
+            var matched = Matched()
+            matched.ranges = [Range<Int>](repeating: 0..<0, count: chunk.count)
+            for j in chunk {
                 guard let b = sides[j], let end = b.info.captureDate, j > segments[j] else { continue }
-                let lower = densePairs.count
+                let lower = matched.pairs.count
                 let start = max(segments[j], j - 6)
                 for i in (start..<j).reversed() {
                     guard let a = sides[i], let date = a.info.captureDate,
                           !captureBoundary(frames[i], frames[j], confirmed: input.confirmedBracketMembers),
                           abs(end.timeIntervalSince(date)) <= maxDenseGap else { continue }
-                    densePairs.append(DensePair(i: i, j: j))
+                    matched.pairs.append(DensePair(i: i, j: j))
                 }
-                pairRanges[offset] = lower..<densePairs.count
+                matched.ranges[j - chunk.lowerBound] = lower..<matched.pairs.count
             }
-            var denseOutcomes = [DenseOutcome?](repeating: nil, count: densePairs.count)
-            if !densePairs.isEmpty {
-                let readSides = ParallelRead(value: sides)
-                let readPairs = ParallelRead(value: densePairs)
-                denseOutcomes.withUnsafeMutableBufferPointer { buf in
-                    let out = ParallelOutput(storage: buf)
-                    DispatchQueue.concurrentPerform(iterations: densePairs.count) { p in
-                        guard !Task.isCancelled else { return }
-                        let pair = readPairs.value[p]
-                        guard let a = readSides.value[pair.i], let b = readSides.value[pair.j] else { return }
-                        let ratio = focalRatio(a.info, b.info)
-                        let candidate = match(a.pyramid, b.pyramid, parameters: parameters, tuning: .standard, focalRatio: ratio)
-                        guard !Task.isCancelled else { return }
-                        if let candidate, let r = denseRegistration(candidate, a: a.pyramid, b: b.pyramid),
-                           !Task.isCancelled,
-                           let edge = verified(r, a: a, b: b, sizeA: rasterSize(a.pyramid), sizeB: rasterSize(b.pyramid),
-                                               limit: parameters.maximumSamples) {
-                            out.write(.edge(edge), at: p)
-                        } else {
-                            out.write(.rescue(candidate.map { warp($0, a: a.pyramid, b: b.pyramid) }), at: p)
+            matched.outcomes = [DenseOutcome?](repeating: nil, count: matched.pairs.count)
+            // A rescue reads only the two frames of a dense pair or of a skip pair.
+            var mayRead = Set<Int>()
+            if parallelLoad {
+                for j in chunk {
+                    guard let b = sides[j], let end = b.info.captureDate, j > segments[j] else { continue }
+                    for p in matched.ranges[j - chunk.lowerBound] { mayRead.formUnion([matched.pairs[p].i, j]) }
+                    let skipStart = max(segments[j], j - SparseWindow.reach)
+                    guard j - 6 > skipStart else { continue }
+                    for i in skipStart..<(j - 6) {
+                        guard let a = sides[i], let date = a.info.captureDate,
+                              !captureBoundary(frames[i], frames[j], confirmed: input.confirmedBracketMembers),
+                              abs(end.timeIntervalSince(date)) <= 120 else { continue }
+                        mayRead.formUnion([i, j])
+                    }
+                }
+            }
+            return (matched, mayRead.filter { !window.contains($0) && previews[$0] == nil }.sorted())
+        }
+
+        /// The frames chunk `k`'s selection will read whose entries the window does not hold, as it will select them.
+        func needed(_ k: Int, _ matched: Matched) -> [Int] {
+            guard parallelLoad else { return [] }
+            let chunk = bounds(k)
+            var toExtract = Set<Int>()
+            var simLocalUsed = localUsed, simSkipUsed = skipUsed
+            for j in chunk {
+                guard let b = sides[j], let end = b.info.captureDate, j > segments[j] else { continue }
+                var local: [(Int, Warp?)] = [], skip: [(Int, Warp?)] = []
+                let skipStart = max(segments[j], j - SparseWindow.reach)
+                if j - 6 > skipStart {
+                    for i in (skipStart..<(j - 6)).reversed() {
+                        guard let a = sides[i], let date = a.info.captureDate,
+                              !captureBoundary(frames[i], frames[j], confirmed: input.confirmedBracketMembers) else { continue }
+                        if abs(end.timeIntervalSince(date)) <= 120 && !simSkipUsed.contains(i) { skip.append((i, nil)) }
+                    }
+                }
+                for p in matched.ranges[j - chunk.lowerBound] {
+                    let i = matched.pairs[p].i
+                    if case .rescue(let seed) = matched.outcomes[p], !simLocalUsed.contains(i) {
+                        local.append((i, seed))
+                    }
+                }
+                for isSkip in [false, true] {
+                    guard !(isSkip ? simSkipUsed : simLocalUsed).contains(j) else { continue }
+                    let candidates = isSkip ? skip : local
+                    let ranked = candidates.compactMap { (i, seed) -> (Int, Float)? in
+                        guard let a = sides[i] else { return nil }
+                        return (i, rescuePriority(a, b) + (seed == nil ? 0 : 3))
+                    }
+                    if let best = ranked.max(by: { ($0.1, $0.0) < ($1.1, $1.0) }) {
+                        toExtract.insert(j)
+                        toExtract.insert(best.0)
+                        if isSkip { simSkipUsed.formUnion([best.0, j]) } else { simLocalUsed.formUnion([best.0, j]) }
+                    }
+                }
+            }
+            return toExtract.filter { !window.contains($0) }.sorted()
+        }
+
+        // The chunk whose dense pairs are matched, and its pairs; the sparse jobs the last selection left.
+        var matched: [Int: Matched] = [:]
+        var sparseJobs: [SparseJob] = []
+        // Step k selects chunk k, after the parallel work above; steps -2 and -1 only start the pipeline, and step
+        // `chunkStarts.count` only finishes the last chunk's sparse jobs.
+        for k in -2...chunkStarts.count {
+            if Task.isCancelled { return [] }
+            if chunkStarts.indices.contains(k) {
+                let chunkStart = chunkStarts[k]
+                sides = sides.filter { $0.key >= chunkStart - SparseWindow.reach }
+                previews = previews.filter { $0.key >= chunkStart - SparseWindow.reach }
+            }
+            // This step's parallel work, in four parts.
+            let extract = chunkStarts.indices.contains(k) ? needed(k, matched[k]!) : []
+            var next = Matched(), decode: [Int] = []
+            if chunkStarts.indices.contains(k + 1) { (next, decode) = pairs(k + 1) }
+            let built = chunkStarts.indices.contains(k + 2) ? bounds(k + 2) : 0..<0
+            let jobs = sparseJobs
+            sparseJobs = []
+
+            var decoded = [SequenceRaster?](repeating: nil, count: decode.count)
+            var extracted = [SparseWindow.Entry?](repeating: nil, count: extract.count)
+            var sparseResults = [SequenceAims.Link?](repeating: nil, count: jobs.count)
+            var chunkSides = [Side?](repeating: nil, count: built.count)
+            let items = decode.count + extract.count + next.pairs.count + jobs.count + built.count
+            if items > 0 {
+                let readSides = ParallelRead(value: sides), readPreviews = ParallelRead(value: previews)
+                let readPairs = ParallelRead(value: next.pairs), readDecode = ParallelRead(value: decode)
+                let readExtract = ParallelRead(value: extract), readJobs = ParallelRead(value: jobs)
+                decoded.withUnsafeMutableBufferPointer { decodedBuffer in
+                    extracted.withUnsafeMutableBufferPointer { extractedBuffer in
+                        next.outcomes.withUnsafeMutableBufferPointer { outcomesBuffer in
+                            sparseResults.withUnsafeMutableBufferPointer { sparseBuffer in
+                                chunkSides.withUnsafeMutableBufferPointer { sidesBuffer in
+                                    let outDecoded = ParallelOutput(storage: decodedBuffer)
+                                    let outExtracted = ParallelOutput(storage: extractedBuffer)
+                                    let outOutcomes = ParallelOutput(storage: outcomesBuffer)
+                                    let outSparse = ParallelOutput(storage: sparseBuffer)
+                                    let outSides = ParallelOutput(storage: sidesBuffer)
+                                    // The decodes and extractions, each one long, go first.
+                                    DispatchQueue.concurrentPerform(iterations: items) { item in
+                                        guard !Task.isCancelled else { return }
+                                        var item = item
+                                        if item < readDecode.value.count {
+                                            outDecoded.write(SequenceRaster.preview(readFrames.value[readDecode.value[item]]), at: item)
+                                            return
+                                        }
+                                        item -= readDecode.value.count
+                                        if item < readExtract.value.count {
+                                            let idx = readExtract.value[item]
+                                            guard let raster = readPreviews.value[idx] ?? SequenceRaster.preview(readFrames.value[idx]) else { return }
+                                            outExtracted.write(SparseWindow.Entry(raster: raster, features: SceneColorFeatures(sequence: raster)),
+                                                               at: item)
+                                            return
+                                        }
+                                        item -= readExtract.value.count
+                                        if item < readPairs.value.count {
+                                            let pair = readPairs.value[item]
+                                            guard let a = readSides.value[pair.i], let b = readSides.value[pair.j] else { return }
+                                            let ratio = focalRatio(a.info, b.info)
+                                            let candidate = match(a.pyramid, b.pyramid, parameters: parameters, tuning: .standard, focalRatio: ratio)
+                                            guard !Task.isCancelled else { return }
+                                            if let candidate, let r = denseRegistration(candidate, a: a.pyramid, b: b.pyramid),
+                                               !Task.isCancelled,
+                                               let edge = verified(r, a: a, b: b, sizeA: rasterSize(a.pyramid), sizeB: rasterSize(b.pyramid),
+                                                                   limit: parameters.maximumSamples) {
+                                                outOutcomes.write(.edge(edge), at: item)
+                                            } else {
+                                                outOutcomes.write(.rescue(candidate.map { warp($0, a: a.pyramid, b: b.pyramid) }), at: item)
+                                            }
+                                            return
+                                        }
+                                        item -= readPairs.value.count
+                                        if item < readJobs.value.count {
+                                            let job = readJobs.value[item]
+                                            var scratchWindow = SparseWindow()
+                                            guard let r = sparseRegistration(job.x, job.y, zoom: focalRatio(job.a.info, job.b.info),
+                                                                             seed: job.seed, window: &scratchWindow),
+                                                  !Task.isCancelled,
+                                                  let edge = verified(r, a: job.a, b: job.b, sizeA: job.x.raster.size,
+                                                                      sizeB: job.y.raster.size, limit: parameters.maximumSamples)
+                                            else { return }
+                                            outSparse.write(edge, at: item)
+                                            return
+                                        }
+                                        item -= readJobs.value.count
+                                        // Chunk k + 2's pyramids.
+                                        let j = built.lowerBound + item
+                                        let inp = readInput.value
+                                        let frame = inp.frames[j]
+                                        guard frame.info.captureDate != nil, frame.info.sceneEV100?.isFinite == true,
+                                              let analysis = inp.analyses[frame.url], let d = inp.descriptors[frame.url],
+                                              let pyramid = Pyramid(d, minimumDetail: parameters.minimumDetail) else { return }
+                                        outSides.write((j, frame.info, analysis, pyramid), at: item)
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
             if Task.isCancelled { return [] }
-
+            // Chunk k - 1's sparse links, after its dense ones.
+            for edge in sparseResults.compactMap({ $0 }) { links.append(edge) }
+            for (n, index) in decode.enumerated() { previews.updateValue(decoded[n], forKey: index) }
+            for (n, j) in built.enumerated() {
+                if let side = chunkSides[n] { sides[j] = side }
+            }
+            if chunkStarts.indices.contains(k + 1) { matched[k + 1] = next }
+            guard chunkStarts.indices.contains(k), let current = matched.removeValue(forKey: k) else { continue }
             var preloaded: [Int: SparseWindow.Entry] = [:]
-            if parallelLoad {
-                var toExtract = Set<Int>()
-                var simLocalUsed = localUsed, simSkipUsed = skipUsed
-                for offset in 0..<chunkCount {
-                    let j = chunkStart + offset
-                    guard let b = sides[j], let end = b.info.captureDate, j > segments[j] else { continue }
-                    var local: [(Int, Warp?)] = [], skip: [(Int, Warp?)] = []
-                    let skipStart = max(segments[j], j - SparseWindow.reach)
-                    if j - 6 > skipStart {
-                        for i in (skipStart..<(j - 6)).reversed() {
-                            guard let a = sides[i], let date = a.info.captureDate,
-                                  !captureBoundary(frames[i], frames[j], confirmed: input.confirmedBracketMembers) else { continue }
-                            if abs(end.timeIntervalSince(date)) <= 120 && !simSkipUsed.contains(i) { skip.append((i, nil)) }
-                        }
-                    }
-                    for p in pairRanges[offset] {
-                        let i = densePairs[p].i
-                        if case .rescue(let seed) = denseOutcomes[p], !simLocalUsed.contains(i) {
-                            local.append((i, seed))
-                        }
-                    }
-                    for isSkip in [false, true] {
-                        guard !(isSkip ? simSkipUsed : simLocalUsed).contains(j) else { continue }
-                        let candidates = isSkip ? skip : local
-                        let ranked = candidates.compactMap { (i, seed) -> (Int, Float)? in
-                            guard let a = sides[i] else { return nil }
-                            return (i, rescuePriority(a, b) + (seed == nil ? 0 : 3))
-                        }
-                        if let best = ranked.max(by: { ($0.1, $0.0) < ($1.1, $1.0) }) {
-                            toExtract.insert(j)
-                            toExtract.insert(best.0)
-                            if isSkip { simSkipUsed.formUnion([best.0, j]) } else { simLocalUsed.formUnion([best.0, j]) }
-                        }
-                    }
-                }
-                let needed = toExtract.filter { !window.contains($0) }.sorted()
-                if !needed.isEmpty {
-                    var extracted = [SparseWindow.Entry?](repeating: nil, count: needed.count)
-                    let readNeeded = ParallelRead(value: needed)
-                    extracted.withUnsafeMutableBufferPointer { buf in
-                        let out = ParallelOutput(storage: buf)
-                        DispatchQueue.concurrentPerform(iterations: needed.count) { k in
-                            guard !Task.isCancelled else { return }
-                            let idx = readNeeded.value[k]
-                            guard let raster = SequenceRaster.preview(readFrames.value[idx]) else { return }
-                            out.write(SparseWindow.Entry(raster: raster, features: SceneColorFeatures(sequence: raster)), at: k)
-                        }
-                    }
-                    if Task.isCancelled { return [] }
-                    for (k, idx) in needed.enumerated() {
-                        if let entry = extracted[k] { preloaded[idx] = entry }
-                    }
-                }
+            for (n, idx) in extract.enumerated() {
+                if let entry = extracted[n] { preloaded[idx] = entry }
             }
 
-            var sparseJobs: [SparseJob] = []
-
-            for offset in 0..<chunkCount {
+            for j in bounds(k) {
                 if Task.isCancelled { return [] }
-                let j = chunkStart + offset
                 window.advance(to: j)
                 guard let b = sides[j], let end = b.info.captureDate, j > segments[j] else { continue }
                 var local: [(Int, Warp?)] = [], skip: [(Int, Warp?)] = []
@@ -1474,9 +1942,9 @@ extension SequenceEvidence {
                         if abs(end.timeIntervalSince(date)) <= 120 && !skipUsed.contains(i) { skip.append((i, nil)) }
                     }
                 }
-                for p in pairRanges[offset] {
-                    let i = densePairs[p].i
-                    switch denseOutcomes[p] {
+                for p in current.ranges[j - chunkStarts[k]] {
+                    let i = current.pairs[p].i
+                    switch current.outcomes[p] {
                     case .edge(let edge):
                         links.append(edge)
                     case .rescue(let seed):
@@ -1516,28 +1984,6 @@ extension SequenceEvidence {
                         links.append(edge)
                     }
                 }
-            }
-
-            if !sparseJobs.isEmpty {
-                var sparseResults = [SequenceAims.Link?](repeating: nil, count: sparseJobs.count)
-                let readJobs = ParallelRead(value: sparseJobs)
-                sparseResults.withUnsafeMutableBufferPointer { buf in
-                    let out = ParallelOutput(storage: buf)
-                    DispatchQueue.concurrentPerform(iterations: sparseJobs.count) { k in
-                        guard !Task.isCancelled else { return }
-                        let job = readJobs.value[k]
-                        var scratchWindow = SparseWindow()
-                        guard let r = sparseRegistration(job.x, job.y, zoom: focalRatio(job.a.info, job.b.info),
-                                                         seed: job.seed, window: &scratchWindow),
-                              !Task.isCancelled,
-                              let edge = verified(r, a: job.a, b: job.b, sizeA: job.x.raster.size,
-                                                  sizeB: job.y.raster.size, limit: parameters.maximumSamples)
-                        else { return }
-                        out.write(edge, at: k)
-                    }
-                }
-                if Task.isCancelled { return [] }
-                for edge in sparseResults.compactMap({ $0 }) { links.append(edge) }
             }
         }
         return cycleChecked(links).sorted(by: SequenceAims.precedes)

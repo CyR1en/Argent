@@ -1,5 +1,6 @@
 import ArgentCore
 import CryptoKit
+import Darwin
 import Foundation
 import simd
 
@@ -704,9 +705,13 @@ public struct Recipe: Sendable, Equatable, Codable {
         guard let milliseconds = Self.milliseconds(date) else { return nil }
         var seconds = milliseconds / 1000, fraction = milliseconds % 1000
         if fraction < 0 { seconds -= 1; fraction += 1000 }
+        if let fast = FastUTCDate.string(seconds: seconds, milliseconds: fraction) { return fast }
         let whole = Date(timeIntervalSince1970: Double(seconds)).formatted(wholeSecondsStyle)
         return String(whole.dropLast()) + String(format: ".%03lldZ", fraction)
     }
+
+    /// A recipe's date as `dateString` writes it, `nil` for anything else (`dateStyle` reads those).
+    private static func parsedDate(_ text: String) -> Date? { FastUTCDate.date(text) }
 
     /// Receipts are serialized with millisecond dates. Compare that same identity when
     /// retrying an operation, so an in-memory nanosecond date does not duplicate its record.
@@ -717,7 +722,12 @@ public struct Recipe: Sendable, Equatable, Codable {
         return compared == b && aMilliseconds == bMilliseconds
     }
 
-    public func encoded() throws -> Data {
+    private static let threadEncoderKey = "Argent.Recipe.JSONEncoder"
+    private static let threadDecoderKey = "Argent.Recipe.JSONDecoder"
+
+    private static func threadEncoder() -> JSONEncoder {
+        let dict = Thread.current.threadDictionary
+        if let cached = dict[threadEncoderKey] as? JSONEncoder { return cached }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         encoder.dateEncodingStrategy = .custom { date, encoder in
@@ -728,8 +738,29 @@ public struct Recipe: Sendable, Equatable, Codable {
             }
             try container.encode(timestamp)
         }
+        dict[threadEncoderKey] = encoder
+        return encoder
+    }
+
+    private static func threadDecoder() -> JSONDecoder {
+        let dict = Thread.current.threadDictionary
+        if let cached = dict[threadDecoderKey] as? JSONDecoder { return cached }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .custom { decoder in
+            let text = try decoder.singleValueContainer().decode(String.self)
+            if let fast = parsedDate(text) { return fast }
+            if let date = try? Date(text, strategy: dateStyle) { return date }
+            return try Date(text, strategy: .iso8601)
+        }
+        dict[threadDecoderKey] = decoder
+        return decoder
+    }
+
+    public func encoded() throws -> Data {
+        let encoder = Self.threadEncoder()
         // Receipts keep the digest of a mask set and never the set: a develop's comparison needs no more, and twenty
         // copies of a brush's points would be twenty times the record.
+        if develops.isEmpty { return try encoder.encode(self) }
         var written = self
         written.develops = develops.map { develop in
             var receipt = develop
@@ -758,18 +789,20 @@ public struct Recipe: Sendable, Equatable, Codable {
 
     /// The read of a build whose newest recipe version is `readerVersion`: what an older build does with a record this one writes.
     static func decodeStrict(_ data: Data, readerVersion: Int) throws -> Recipe {
-        struct Header: Decodable { var format: String; var version: Int }
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .custom { decoder in
-            let text = try decoder.singleValueContainer().decode(String.self)
-            if let date = try? Date(text, strategy: dateStyle) { return date }
-            return try Date(text, strategy: .iso8601)
+        /// The format and version are read and checked before the body, as a read of the header first did, from the one parse.
+        struct Checked: DecodableWithConfiguration {
+            struct Header: Decodable { var format: String; var version: Int }
+            let recipe: Recipe
+
+            init(from decoder: any Decoder, configuration readerVersion: Int) throws {
+                let header = try Header(from: decoder)
+                guard header.format == Recipe.formatName else { throw ReadFailure.wrongFormat }
+                guard (1...readerVersion).contains(header.version) else { throw ReadFailure.unsupportedVersion(header.version) }
+                recipe = try Recipe(from: decoder)
+            }
         }
         do {
-            let header = try decoder.decode(Header.self, from: data)
-            guard header.format == formatName else { throw ReadFailure.wrongFormat }
-            guard (1...readerVersion).contains(header.version) else { throw ReadFailure.unsupportedVersion(header.version) }
-            let recipe = try decoder.decode(Recipe.self, from: data)
+            let recipe = try Self.threadDecoder().decode(Checked.self, from: data, configuration: readerVersion).recipe
             try recipe.validate()
             return recipe
         } catch let failure as ReadFailure {
@@ -779,38 +812,55 @@ public struct Recipe: Sendable, Equatable, Codable {
         }
     }
 
+    @inline(__always)
+    private func anyVersionedRender(_ predicate: (Render) -> Bool) -> Bool {
+        if predicate(render) { return true }
+        if let base = manual?.baseline.baseRender, predicate(base) { return true }
+        if let base = heldManual?.baseline.baseRender, predicate(base) { return true }
+        for dev in develops {
+            if predicate(dev.render) { return true }
+        }
+        return false
+    }
+
+    @inline(__always)
+    private func allVersionedRenders(_ predicate: (Render) -> Bool) -> Bool {
+        !anyVersionedRender { !predicate($0) }
+    }
+
     public func validate() throws {
         guard format == Self.formatName else { throw ReadFailure.wrongFormat }
         guard (1...Self.currentVersion).contains(version) else { throw ReadFailure.unsupportedVersion(version) }
-        guard version >= requiredVersion || (version == 1 && requiredVersion == 2) else {
+        let needed = requiredVersion
+        guard version >= needed || (version == 1 && needed == 2) else {
             let version15Reason = requiresAutoPresenceVersion ? "Automatic Presence requires recipe version 15"
                 : "monochrome controls require recipe version 15"
             let version21Reason = hasNonNeutralBalance ? "Balance requires recipe version 21"
                 : "indoor balance requires recipe version 21"
-            throw ReadFailure.invalid(requiredVersion == 27 ? "an output gamut mapping requires recipe version 27"
-                                      : requiredVersion == 26 ? "a capture light requires recipe version 26"
-                                      : requiredVersion == 25 ? "emulsion optics require recipe version 25"
-                                      : requiredVersion == 24 ? "a schema 3 film look requires recipe version 24"
-                                      : requiredVersion == 23 ? "Crop and Transform requires recipe version 23"
-                                      : requiredVersion == 22 ? "a merged frame requires recipe version 22"
-                                      : requiredVersion == 21 ? version21Reason
-                                      : requiredVersion == 20 ? "material print requires recipe version 20"
-                                      : requiredVersion == 19 ? "common print gamut protection requires recipe version 19"
-                                      : requiredVersion == 18 ? "common print requires recipe version 18"
-                                      : requiredVersion == 17 ? "a local print cast requires recipe version 17"
-                                      : requiredVersion == 16 ? "a selected scene-color match requires recipe version 16"
-                                      : requiredVersion == 15 ? version15Reason
-                                      : requiredVersion == 14 ? "a Halation amount requires recipe version 14"
-                                      : requiredVersion == 13 ? "a frame's own stock or grain requires recipe version 13"
-                                      : requiredVersion == 12 ? "a removal requires recipe version 12"
-                                      : requiredVersion == 11 ? "Vignetting requires recipe version 11"
-                                      : requiredVersion == 10 ? "Defringe requires recipe version 10"
-                                      : requiredVersion == 9 ? "Lens settings require recipe version 9"
-                                      : requiredVersion == 8 ? "the lens stage requires recipe version 8"
-                                      : requiredVersion == 7 ? "Presence requires recipe version 7"
-                                      : requiredVersion == 6 ? "masks require recipe version 6"
-                                      : requiredVersion == 5 ? "a tone step requires recipe version 5"
-                                      : requiredVersion == 4 ? "an Original starting point requires recipe version 4"
+            throw ReadFailure.invalid(needed == 27 ? "an output gamut mapping requires recipe version 27"
+                                      : needed == 26 ? "a capture light requires recipe version 26"
+                                      : needed == 25 ? "emulsion optics require recipe version 25"
+                                      : needed == 24 ? "a schema 3 film look requires recipe version 24"
+                                      : needed == 23 ? "Crop and Transform requires recipe version 23"
+                                      : needed == 22 ? "a merged frame requires recipe version 22"
+                                      : needed == 21 ? version21Reason
+                                      : needed == 20 ? "material print requires recipe version 20"
+                                      : needed == 19 ? "common print gamut protection requires recipe version 19"
+                                      : needed == 18 ? "common print requires recipe version 18"
+                                      : needed == 17 ? "a local print cast requires recipe version 17"
+                                      : needed == 16 ? "a selected scene-color match requires recipe version 16"
+                                      : needed == 15 ? version15Reason
+                                      : needed == 14 ? "a Halation amount requires recipe version 14"
+                                      : needed == 13 ? "a frame's own stock or grain requires recipe version 13"
+                                      : needed == 12 ? "a removal requires recipe version 12"
+                                      : needed == 11 ? "Vignetting requires recipe version 11"
+                                      : needed == 10 ? "Defringe requires recipe version 10"
+                                      : needed == 9 ? "Lens settings require recipe version 9"
+                                      : needed == 8 ? "the lens stage requires recipe version 8"
+                                      : needed == 7 ? "Presence requires recipe version 7"
+                                      : needed == 6 ? "masks require recipe version 6"
+                                      : needed == 5 ? "a tone step requires recipe version 5"
+                                      : needed == 4 ? "an Original starting point requires recipe version 4"
                                       : "curve refinements require recipe version 3")
         }
         if let match = frame.sceneColorMatch, !match.isValid || match.rawSHA256 != raw.sha256 {
@@ -818,28 +868,32 @@ public struct Recipe: Sendable, Equatable, Codable {
         }
         // Halation inside the control's range: a frame's own, and every amount a render records, which is that range over 100.
         let range = OutputSettings.halationRange
-        let amounts = ([render] + develops.map(\.render) + [manual, heldManual].compactMap { $0?.baseline.baseRender })
-            .compactMap(\.halationAmount)
         let most = OutputSettings.halationAmount(range.upperBound)
-        guard frame.halation.map(range.contains) ?? true, amounts.allSatisfy({ $0 >= 0 && $0 <= most }) else {
+        guard frame.halation.map(range.contains) ?? true,
+              allVersionedRenders({ $0.halationAmount.map { $0 >= 0 && $0 <= most } ?? true }) else {
             throw ReadFailure.invalid("Halation must be from \(range.lowerBound) to \(range.upperBound)")
         }
         func valid(_ render: Render) -> Bool {
-            render.labBalance.count == 3 && render.labBalance.allSatisfy(\.isFinite)
+            render.labBalance.count == 3 && render.labBalance[0].isFinite && render.labBalance[1].isFinite && render.labBalance[2].isFinite
                 && render.printExposure.isFinite && (render.ratedAt.map { $0.isFinite && $0 > 0 } ?? true)
                 && (render.autoPresence.map { $0.referenceStops.isFinite && (-32...32).contains($0.referenceStops) } ?? true)
         }
         guard valid(render), develops.allSatisfy({ valid($0.render) }) else { throw ReadFailure.invalid("non-finite render values") }
-        guard versionedRenders.allSatisfy({ render in
-            [render.processID, render.printMediumID, render.captureIlluminantID].allSatisfy { $0.map(Self.isChoiceID) ?? true }
+        guard allVersionedRenders({ render in
+            (render.processID.map(Self.isChoiceID) ?? true)
+                && (render.printMediumID.map(Self.isChoiceID) ?? true)
+                && (render.captureIlluminantID.map(Self.isChoiceID) ?? true)
                 && (render.optics.map { $0 == "on" } ?? true)
         }) else { throw ReadFailure.invalid("invalid film look choice") }
-        guard versionedRenders.allSatisfy({ render in render.outputGamut.map { OutputGamut(version: $0) != nil } ?? true }) else {
+        guard allVersionedRenders({ render in render.outputGamut.map { OutputGamut(version: $0) != nil } ?? true }) else {
             throw ReadFailure.invalid("an output gamut mapping this build does not know")
         }
         // Only a receipt may hold a digest: what the frame renders now keeps its masks in full.
-        let current = [manual?.adjustments.masks, heldManual?.adjustments.masks, render.manual?.adjustments.masks].compactMap { $0 }
-        guard !current.contains(where: \.isDigestOnly) else { throw ReadFailure.invalid("an edit's masks are missing") }
+        if manual?.adjustments.masks.isDigestOnly == true
+            || heldManual?.adjustments.masks.isDigestOnly == true
+            || render.manual?.adjustments.masks.isDigestOnly == true {
+            throw ReadFailure.invalid("an edit's masks are missing")
+        }
         func validateBaseline(_ manual: ManualEdit) throws {
             let baseline = manual.baseline
             guard baseline.sourceSHA256.count == 64, baseline.sourceSHA256.allSatisfy({ $0.isHexDigit }),
@@ -875,16 +929,16 @@ public struct Recipe: Sendable, Equatable, Codable {
     /// the recipe back without what it does not know (docs/bracket-merge-plan.md, section 3.5).
     /// Crop and Transform (`geometry`) requires v23 so an older build cannot silently drop it.
     private var hasNonNeutralBalance: Bool {
-        let balances = [manual?.adjustments.balance, heldManual?.adjustments.balance].compactMap { $0 }
-            + versionedRenders.compactMap { $0.manual?.adjustments.balance }
-        return balances.contains(where: { !$0.isNeutral })
+        if let b = manual?.adjustments.balance, !b.isNeutral { return true }
+        if let b = heldManual?.adjustments.balance, !b.isNeutral { return true }
+        return anyVersionedRender { $0.manual?.adjustments.balance.isNeutral == false }
     }
 
     private var hasGeometry: Bool {
-        let geometries = [manual?.adjustments.geometry, heldManual?.adjustments.geometry].compactMap { $0 }
-            + versionedRenders.compactMap { $0.manual?.adjustments.geometry }
-        return geometries.contains(where: { $0 != .identity })
-            || develops.contains(where: { $0.renderVersion?.contains("+geometry-") == true })
+        if let g = manual?.adjustments.geometry, g != .identity { return true }
+        if let g = heldManual?.adjustments.geometry, g != .identity { return true }
+        if anyVersionedRender({ ($0.manual?.adjustments.geometry ?? .identity) != .identity }) { return true }
+        return develops.contains(where: { $0.renderVersion?.contains("+geometry-") == true })
     }
 
     private var hasIndoorBalanceIntent: Bool {
@@ -897,12 +951,11 @@ public struct Recipe: Sendable, Equatable, Codable {
     /// film format choice v24, emulsion optics or glare v25, a capture light v26. Each counts wherever a render is kept:
     /// the frame's, a manual or held baseline's, and every develop receipt's; 0 where none is.
     private var filmLookVersion: Int {
-        let renders = versionedRenders
-        if roll.captureIlluminantID != nil || renders.contains(where: { $0.captureIlluminantID != nil }) { return 26 }
-        if roll.spatialOptics || renders.contains(where: { $0.optics != nil }) { return 25 }
+        if roll.captureIlluminantID != nil || anyVersionedRender({ $0.captureIlluminantID != nil }) { return 26 }
+        if roll.spatialOptics || anyVersionedRender({ $0.optics != nil }) { return 25 }
         if stock.emulationRevision != nil
             || roll.processID != nil || roll.printMediumID != nil || roll.filmFormat != .mm35
-            || renders.contains(where: {
+            || anyVersionedRender({
                 $0.processID != nil || $0.printMediumID != nil || ($0.filmFormat ?? .mm35) != .mm35
             }) { return 24 }
         return 0
@@ -910,73 +963,230 @@ public struct Recipe: Sendable, Equatable, Codable {
 
     /// A process, print medium or capture light id as a manifest gives it.
     private static func isChoiceID(_ id: String) -> Bool {
-        !id.isEmpty && id.utf8.count <= 64
-            && id.unicodeScalars.allSatisfy { $0.isASCII && (CharacterSet.alphanumerics.contains($0) || "-_.".unicodeScalars.contains($0)) }
+        let count = id.utf8.count
+        guard count > 0, count <= 64 else { return false }
+        for b in id.utf8 {
+            let ok = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 45 || b == 95 || b == 46
+            if !ok { return false }
+        }
+        return true
     }
 
-    public var requiredVersion: Int { max(filmLookVersion, featureVersion, outputGamutVersion) }
+    public var requiredVersion: Int {
+        if outputGamutVersion == 27 { return 27 }
+        let fl = filmLookVersion
+        if fl >= 24 { return fl }
+        return max(fl, featureVersion)
+    }
 
     /// A render that names its output gamut mapping, anywhere one is kept, requires v27: an older build would print the frame
     /// clipped, and could save it back without its mapping.
-    private var outputGamutVersion: Int { versionedRenders.contains(where: { $0.outputGamut != nil }) ? 27 : 0 }
+    private var outputGamutVersion: Int { anyVersionedRender({ $0.outputGamut != nil }) ? 27 : 0 }
 
     /// The version every feature before schema 3 requires.
     private var featureVersion: Int {
         if hasGeometry { return 23 }
         if isMergedFrame { return 22 }
-        let renders = versionedRenders
-        let controls = [roll, manual?.baseline.controls, heldManual?.baseline.controls].compactMap { $0 }
         if hasNonNeutralBalance || hasIndoorBalanceIntent { return 21 }
-        if renders.contains(where: { $0.retiredPrintCorrections?.materialPrint != nil }) { return 20 }
-        if renders.contains(where: { $0.retiredPrintCorrections?.commonPrintDetail != nil }) { return 19 }
-        if renders.contains(where: { $0.retiredPrintCorrections?.sceneInputStops != nil }) { return 18 }
-        if renders.contains(where: { $0.retiredPrintCorrections?.localPrintCast != nil }) { return 17 }
+        if anyVersionedRender({ $0.retiredPrintCorrections?.materialPrint != nil }) { return 20 }
+        if anyVersionedRender({ $0.retiredPrintCorrections?.commonPrintDetail != nil }) { return 19 }
+        if anyVersionedRender({ $0.retiredPrintCorrections?.sceneInputStops != nil }) { return 18 }
+        if anyVersionedRender({ $0.retiredPrintCorrections?.localPrintCast != nil }) { return 17 }
         if frame.sceneColorMatch != nil { return 16 }
         if requiresAutoPresenceVersion { return 15 }
         if frame.monochromeFilter != nil || frame.paperGrade != nil
-            || controls.contains(where: { $0.monochromeFilter != nil || $0.paperGrade != nil })
-            || renders.contains(where: { $0.monochromeFilter != nil || $0.paperGrade != nil }) { return 15 }
-        if frame.halation != nil || renders.contains(where: { ($0.halationAmount ?? 1) != 1 }) { return 14 }
+            || roll.monochromeFilter != nil || roll.paperGrade != nil
+            || manual?.baseline.controls.monochromeFilter != nil || manual?.baseline.controls.paperGrade != nil
+            || heldManual?.baseline.controls.monochromeFilter != nil || heldManual?.baseline.controls.paperGrade != nil
+            || anyVersionedRender({ $0.monochromeFilter != nil || $0.paperGrade != nil }) { return 15 }
+        if frame.halation != nil || anyVersionedRender({ ($0.halationAmount ?? 1) != 1 }) { return 14 }
         if frame.stock != nil || frame.grain != nil || rollStock != nil { return 13 }
-        let lenses = [manual?.adjustments.lens, heldManual?.adjustments.lens].compactMap { $0 }
-            + renders.compactMap { $0.manual?.adjustments.lens }
+        func anyLens(_ predicate: (LensSettings) -> Bool) -> Bool {
+            if let l = manual?.adjustments.lens, predicate(l) { return true }
+            if let l = heldManual?.adjustments.lens, predicate(l) { return true }
+            return anyVersionedRender { $0.manual.map { predicate($0.adjustments.lens) } ?? false }
+        }
         // A build without Remove would print such a recipe with the object back in it, and could save it without its removals.
-        if lenses.contains(where: { !$0.removals.isEmpty }) { return 12 }
-        if lenses.contains(where: { $0.vignetting.amount != 0 }) { return 11 }
-        if lenses.contains(where: { !$0.defringe.isDefault }) { return 10 }
-        if lenses.contains(where: { !$0.isDefault }) { return 9 }
+        if anyLens({ !$0.removals.isEmpty }) { return 12 }
+        if anyLens({ $0.vignetting.amount != 0 }) { return 11 }
+        if anyLens({ !$0.defringe.isDefault }) { return 10 }
+        if anyLens({ !$0.isDefault }) { return 9 }
         if develops.contains(where: { RenderGraph.namesLens($0.renderVersion) }) { return 8 }
         // A build without Presence would print such a recipe without it, and could save it back without it, unnoticed.
-        let presence = [manual?.adjustments.presence, heldManual?.adjustments.presence].compactMap { $0 }
-            + renders.compactMap { $0.manual?.adjustments.presence }
-        if presence.contains(where: { !$0.isIdentity }) { return 7 }
+        if manual?.adjustments.presence.isIdentity == false
+            || heldManual?.adjustments.presence.isIdentity == false
+            || anyVersionedRender({ $0.manual?.adjustments.presence.isIdentity == false }) { return 7 }
         // A build without masks would print such a recipe without them, unnoticed.
-        let masks = [manual?.adjustments.masks, heldManual?.adjustments.masks].compactMap { $0 }
-            + renders.compactMap { $0.manual?.adjustments.masks }
-        if masks.contains(where: { !$0.isEmpty }) { return 6 }
+        if manual?.adjustments.masks.isEmpty == false
+            || heldManual?.adjustments.masks.isEmpty == false
+            || anyVersionedRender({ $0.manual?.adjustments.masks.isEmpty == false }) { return 6 }
         // A build without the tone step would print such a recipe without it, unnoticed.
-        if renders.contains(where: { $0.tone != nil }) { return 5 }
+        if anyVersionedRender({ $0.tone != nil }) { return 5 }
         if manual?.baseline.origin == .original || heldManual?.baseline.origin == .original { return 4 }
-        let curves = [manual?.adjustments.curves, heldManual?.adjustments.curves].compactMap { $0 }
-            + renders.compactMap { $0.manual?.adjustments.curves }
-        return curves.contains(where: { !$0.isIdentity }) ? 3 : 2
+        if manual?.adjustments.curves.isIdentity == false
+            || heldManual?.adjustments.curves.isIdentity == false
+            || anyVersionedRender({ $0.manual?.adjustments.curves.isIdentity == false }) { return 3 }
+        return 2
     }
 
     /// Whether the recipe's source is a merge document, by its file name's extension.
     var isMergedFrame: Bool { MergeDocument.isDocument(URL(fileURLWithPath: raw.fileName)) }
 
-    private var versionedRenders: [Render] {
-        [render, manual?.baseline.baseRender, heldManual?.baseline.baseRender].compactMap { $0 } + develops.map(\.render)
-    }
-
     private var requiresAutoPresenceVersion: Bool {
-        versionedRenders.contains { $0.autoPresence != nil }
+        anyVersionedRender { $0.autoPresence != nil }
     }
 
     /// The record in `data`, or `nil` when it cannot be read: for callers that treat an unreadable
     /// record as none, as `RecipeStore.stored(for:byteCount:library:)` does.
     public static func decoded(_ data: Data) -> Recipe? { try? decodeStrict(data) }
 
+}
+
+/// A recipe's dates as `Recipe` writes them, `yyyy-MM-ddTHH:mm:ss.SSSZ` in UTC, made and read without Foundation's ISO 8601
+/// styles and to the bit what those give (`RollAppPerfTests.fastUTCDateMatchesFoundation`). Only for the years after
+/// Foundation's calendar turns from Julian to Gregorian (1582), where the two calendars agree; `nil` for any other year or
+/// shape, which the caller gives to Foundation.
+enum FastUTCDate {
+    static let years: ClosedRange<Int64> = 1600...9999
+    /// Seconds from 1970 to 2001, `Date`'s reference date: 11,323 whole days.
+    private static let referenceSeconds: Int64 = 978_307_200
+
+    /// The text for `seconds` from 1970 and `milliseconds` past them, 0 to 999.
+    static func string(seconds: Int64, milliseconds: Int64) -> String? {
+        guard (0..<1000).contains(milliseconds) else { return nil }
+        // Floor division, so a second before 1970 falls in the day before.
+        let days = seconds >= 0 ? seconds / 86_400 : (seconds - 86_399) / 86_400
+        let secondOfDay = seconds - days * 86_400
+        // Howard Hinnant's civil_from_days, on the proleptic Gregorian calendar.
+        let z = days + 719_468
+        let era = (z >= 0 ? z : z - 146_096) / 146_097
+        let dayOfEra = z - era * 146_097
+        let yearOfEra = (dayOfEra - dayOfEra / 1460 + dayOfEra / 36524 - dayOfEra / 146_096) / 365
+        let dayOfYear = dayOfEra - (365 * yearOfEra + yearOfEra / 4 - yearOfEra / 100)
+        let mp = (5 * dayOfYear + 2) / 153
+        let day = dayOfYear - (153 * mp + 2) / 5 + 1
+        let month = mp < 10 ? mp + 3 : mp - 9
+        let year = yearOfEra + era * 400 + (month <= 2 ? 1 : 0)
+        guard years.contains(year) else { return nil }
+        let hour = secondOfDay / 3600, minute = secondOfDay % 3600 / 60, second = secondOfDay % 60
+        return String(unsafeUninitializedCapacity: 24) { out in
+            func put(_ value: Int64, _ digits: Int, at index: Int) {
+                var value = value
+                for i in stride(from: index + digits - 1, through: index, by: -1) {
+                    out[i] = UInt8(48 + value % 10)
+                    value /= 10
+                }
+            }
+            put(year, 4, at: 0); out[4] = 0x2D
+            put(month, 2, at: 5); out[7] = 0x2D
+            put(day, 2, at: 8); out[10] = 0x54
+            put(hour, 2, at: 11); out[13] = 0x3A
+            put(minute, 2, at: 14); out[16] = 0x3A
+            put(second, 2, at: 17); out[19] = 0x2E
+            put(milliseconds, 3, at: 20); out[23] = 0x5A
+            return 24
+        }
+    }
+
+    /// The date `text` names, when it is in `string`'s shape, or the same without the milliseconds.
+    static func date(_ text: String) -> Date? {
+        text.utf8.withContiguousStorageIfAvailable { bytes -> Date? in
+            let count = bytes.count
+            guard count == 20 || count == 24, bytes[4] == 0x2D, bytes[7] == 0x2D, bytes[10] == 0x54, bytes[13] == 0x3A,
+                  bytes[16] == 0x3A, bytes[count - 1] == 0x5A, count == 20 || bytes[19] == 0x2E else { return nil }
+            var failed = false
+            func number(_ start: Int, _ digits: Int) -> Int64 {
+                var value: Int64 = 0
+                for i in start..<(start + digits) {
+                    let digit = Int64(bytes[i]) - 48
+                    if digit < 0 || digit > 9 { failed = true }
+                    value = value * 10 + digit
+                }
+                return value
+            }
+            let year = number(0, 4), month = number(5, 2), day = number(8, 2)
+            let hour = number(11, 2), minute = number(14, 2), second = number(17, 2)
+            let milliseconds = count == 24 ? number(20, 3) : 0
+            guard !failed, years.contains(year), (1...12).contains(month), hour <= 23, minute <= 59, second <= 59 else { return nil }
+            let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+            let monthDays: Int64 = month == 2 ? (leap ? 29 : 28) : ([4, 6, 9, 11].contains(month) ? 30 : 31)
+            guard (1...monthDays).contains(day) else { return nil }
+            // Howard Hinnant's days_from_civil, then days from the reference date.
+            let y = month <= 2 ? year - 1 : year
+            let era = (y >= 0 ? y : y - 399) / 400
+            let yearOfEra = y - era * 400
+            let dayOfYear = (153 * (month > 2 ? month - 3 : month + 9) + 2) / 5 + day - 1
+            let dayOfEra = yearOfEra * 365 + yearOfEra / 4 - yearOfEra / 100 + dayOfYear
+            let days = era * 146_097 + dayOfEra - 719_468 - referenceSeconds / 86_400
+            // Foundation's sum, the day's seconds and their fraction first: the same bits near the reference date too.
+            let secondOfDay = Double(hour * 3600 + minute * 60 + second) + Double(milliseconds) / 1000
+            return Date(timeIntervalSinceReferenceDate: Double(days * 86_400) + secondOfDay)
+        } ?? nil
+    }
+}
+
+extension SHA256.Digest {
+    /// Lowercase hex encoding without `String(format:)` / `NSString` bridging.
+    var hexString: String {
+        withUnsafeBytes { bytes in
+            String(unsafeUninitializedCapacity: bytes.count * 2) { out in
+                @inline(__always) func hex(_ nibble: UInt8) -> UInt8 {
+                    nibble < 10 ? 48 &+ nibble : 87 &+ nibble
+                }
+                for i in 0..<bytes.count {
+                    let b = bytes[i]
+                    out[i * 2] = hex(b >> 4)
+                    out[i * 2 + 1] = hex(b & 0x0F)
+                }
+                return bytes.count * 2
+            }
+        }
+    }
+}
+
+extension LUT3D {
+    /// Feeds `hash` the bytes `binaryData()` lays out, from the table as it stands: `binaryData` copies a 65-point table's
+    /// 3.3 MB first. `RollAppPerfTests.streamedLUTDigestMatchesBinaryData` holds the two to the same digest.
+    fileprivate func updateBinaryHash(_ hash: inout SHA256) {
+        let hasDomain = domainMin != .zero || domainMax != SIMD3(repeating: 1)
+        let version: UInt32 = hasDomain ? 2 : 1
+        var header: (UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt32, UInt32) = (
+            0x41, 0x52, 0x47, 0x4C, 0x55, 0x54, 0x33, 0x44, // "ARGLUT3D"
+            version.littleEndian,
+            UInt32(size).littleEndian
+        )
+        withUnsafeBytes(of: &header) { hash.update(bufferPointer: $0) }
+        #if _endian(little)
+        values.withUnsafeBytes { hash.update(bufferPointer: $0) }
+        #else
+        var chunk = [UInt32](repeating: 0, count: min(values.count, 4096))
+        var offset = 0
+        while offset < values.count {
+            let n = min(chunk.count, values.count - offset)
+            for i in 0..<n { chunk[i] = values[offset + i].bitPattern.littleEndian }
+            chunk.withUnsafeBytes { hash.update(bufferPointer: UnsafeRawBufferPointer(rebasing: $0.prefix(n * 4))) }
+            offset += n
+        }
+        #endif
+        if hasDomain {
+            var trailer: (UInt32, UInt32, UInt32, UInt32, UInt32, UInt32) = (
+                domainMin.x.bitPattern.littleEndian,
+                domainMin.y.bitPattern.littleEndian,
+                domainMin.z.bitPattern.littleEndian,
+                domainMax.x.bitPattern.littleEndian,
+                domainMax.y.bitPattern.littleEndian,
+                domainMax.z.bitPattern.littleEndian
+            )
+            withUnsafeBytes(of: &trailer) { hash.update(bufferPointer: $0) }
+        }
+    }
+
+    /// The SHA-256 of `binaryData()`, the table's asset digest.
+    func binarySHA256Digest() -> SHA256.Digest {
+        var hash = SHA256()
+        updateBinaryHash(&hash)
+        return hash.finalize()
+    }
 }
 
 extension Stock {
@@ -997,8 +1207,9 @@ extension Stock {
     /// (`StockArchive`), whose manifest keeps what the digest leaves out.
     public var legacyDigest: String {
         var hash = SHA256()
-        hash.update(data: negative.binaryData())
-        hash.update(data: print.binaryData())
+        // Each table streamed as `binaryData` lays it out, without the 3.3 MB copy a table that makes.
+        negative.updateBinaryHash(&hash)
+        print.updateBinaryHash(&hash)
         let numbers = [boxSpeed, densityRange, exposurePerUnit.x, exposurePerUnit.y, exposurePerUnit.z]
         numbers.withUnsafeBufferPointer { hash.update(bufferPointer: UnsafeRawBufferPointer($0)) }
         // No schema 1 or 2 manifest carries it (`Stock.write` refuses to drop it), so only a stock made in code can reach here
@@ -1038,7 +1249,7 @@ extension Stock {
             let values = [scenePresence.texture, scenePresence.clarity, scenePresence.dehaze, scenePresenceReference ?? 0]
             values.withUnsafeBufferPointer { hash.update(bufferPointer: UnsafeRawBufferPointer($0)) }
         }
-        return hash.finalize().map { String(format: "%02x", $0) }.joined()
+        return hash.finalize().hexString
     }
 
     /// A matrix's rows, first to last, as the manifest writes them.
@@ -1093,8 +1304,23 @@ extension Stock {
         if let exposureJacobian { look.field("exposureJacobian", floats: Self.rows(exposureJacobian)) }
         let encoding = negative.encoding
         look.field("negativeEncoding", floats: [encoding.stopsBelowMidGray, encoding.stopsAboveMidGray, encoding.midGray])
-        look.lut("negative", negative)
-        look.lut("print", print)
+        let negativeDigest: SHA256.Digest
+        let printDigest: SHA256.Digest
+        if negative.values.count >= 16_384, print.values.count >= 16_384 {
+            let negLUT = negative, prnLUT = print
+            let pair = Slots<SHA256.Digest?>(Array(repeating: nil, count: 2))
+            DispatchQueue.concurrentPerform(iterations: 2) { idx in
+                pair.set(idx, (idx == 0 ? negLUT : prnLUT).binarySHA256Digest())
+            }
+            let both = pair.all
+            negativeDigest = both[0]!
+            printDigest = both[1]!
+        } else {
+            negativeDigest = negative.binarySHA256Digest()
+            printDigest = print.binarySHA256Digest()
+        }
+        look.lut("negative", negative, digest: negativeDigest)
+        look.lut("print", print, digest: printDigest)
         look.field("printMedium", printMedium.rawValue)
         look.field("captureIlluminantKelvin", floats: captureIlluminantKelvin.map { [$0] })
         look.field("exposureTransform", floats: exposureTransform.map {
@@ -1175,15 +1401,27 @@ extension Stock {
 private struct LookHasher {
     private var hash = SHA256()
 
-    private mutating func bytes(_ data: Data) {
-        var count = UInt64(data.count).littleEndian
+    private mutating func rawBytes(_ buffer: UnsafeRawBufferPointer) {
+        var count = UInt64(buffer.count).littleEndian
         withUnsafeBytes(of: &count) { hash.update(bufferPointer: $0) }
-        hash.update(data: data)
+        hash.update(bufferPointer: buffer)
+    }
+
+    private mutating func stringBytes(_ text: String) {
+        let handled = text.utf8.withContiguousStorageIfAvailable { bytes -> Bool in
+            rawBytes(UnsafeRawBufferPointer(bytes))
+            return true
+        } ?? false
+        if !handled {
+            let utf8 = Array(text.utf8)
+            utf8.withUnsafeBytes { rawBytes($0) }
+        }
     }
 
     private mutating func name(_ name: String, present: Bool) {
-        bytes(Data(name.utf8))
-        hash.update(data: Data([present ? 1 : 0]))
+        stringBytes(name)
+        var flag: UInt8 = present ? 1 : 0
+        withUnsafeBytes(of: &flag) { hash.update(bufferPointer: $0) }
     }
 
     mutating func field(_ label: String) { name(label, present: true) }
@@ -1192,34 +1430,44 @@ private struct LookHasher {
 
     mutating func field(_ label: String, optional text: String?) {
         name(label, present: text != nil)
-        if let text { bytes(Data(text.utf8)) }
+        if let text { stringBytes(text) }
     }
 
     mutating func field(_ label: String, ints: [Int]) {
         name(label, present: true)
-        var data = Data()
-        for value in ints { withUnsafeBytes(of: Int64(value).littleEndian) { data.append(contentsOf: $0) } }
-        bytes(data)
+        var count = UInt64(ints.count * 8).littleEndian
+        withUnsafeBytes(of: &count) { hash.update(bufferPointer: $0) }
+        for value in ints {
+            var le = Int64(value).littleEndian
+            withUnsafeBytes(of: &le) { hash.update(bufferPointer: $0) }
+        }
     }
 
     mutating func field(_ label: String, floats: [Float]?) {
         name(label, present: floats != nil)
         guard let floats else { return }
-        var data = Data(capacity: floats.count * 4)
-        for value in floats { withUnsafeBytes(of: value.bitPattern.littleEndian) { data.append(contentsOf: $0) } }
-        bytes(data)
+        #if _endian(little)
+        floats.withUnsafeBytes { rawBytes($0) }
+        #else
+        var count = UInt64(floats.count * 4).littleEndian
+        withUnsafeBytes(of: &count) { hash.update(bufferPointer: $0) }
+        for value in floats {
+            var le = value.bitPattern.littleEndian
+            withUnsafeBytes(of: &le) { hash.update(bufferPointer: $0) }
+        }
+        #endif
     }
 
     /// A LUT by its asset digest, the SHA-256 of its `.lut3d` bytes, with its size and v2 domain.
-    mutating func lut(_ label: String, _ lut: LUT3D) {
+    mutating func lut(_ label: String, _ lut: LUT3D, digest: SHA256.Digest) {
         name(label, present: true)
-        bytes(Data(SHA256.hash(data: lut.binaryData())))
+        digest.withUnsafeBytes { rawBytes($0) }
         field("\(label)Size", ints: [lut.size])
         field("\(label)Domain", floats: [lut.domainMin.x, lut.domainMin.y, lut.domainMin.z,
                                          lut.domainMax.x, lut.domainMax.y, lut.domainMax.z])
     }
 
-    var hex: String { hash.finalize().map { String(format: "%02x", $0) }.joined() }
+    var hex: String { hash.finalize().hexString }
 }
 
 /// Where recipes live: beside the raw, or, where the raw's folder cannot be written (a
@@ -1257,8 +1505,13 @@ public enum RecipeStore {
 
     /// The file's size as it is now. A URL keeps the resource values it was asked for, so the
     /// frame's own URL would give a raw replaced since it was asked the old raw's size.
+    ///
+    /// The size `URLResourceValues.fileSize` gives, as recipes have always recorded it and the library names them by
+    /// (`inLibrary`): the item's own, not followed, so a link's is the link's and not its target's, and a folder has none.
     public static func byteCount(of url: URL) -> Int {
-        (try? URL(fileURLWithPath: url.path).resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        var info = stat()
+        guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT != S_IFDIR else { return 0 }
+        return Int(info.st_size)
     }
 
     /// The frame's recipe, from beside the raw or else from the library, with only what still

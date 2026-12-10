@@ -27,24 +27,25 @@ struct RenderedImageKey: Hashable, Sendable {
     var familyDecode: String? = nil
     var geometry: GeometrySettings = .identity
     var cropped: Bool = true
+    let isManual: Bool
 
     static func film(_ decode: String, stock: Int, stockID: String, stockDigest: String? = nil, settings: DevelopSettings, space: OutputSpace,
                      pixels: Int, frameSized: Bool = false, refined: Bool = false, cropped: Bool = true, familyDecode: String? = nil) -> Self {
         var settings = settings
         settings.manual = settings.manual.ignoringInactiveLensHue()
+        let manual = settings.manual.adjustments.clearing([.lens, .geometry]).isIdentity == false
         return Self(decode: decode, stock: stock, stockID: stockID, stockDigest: stockDigest, settings: settings, space: space, pixels: pixels,
                     frameSized: frameSized, renderVersion: RenderGraph.version(for: settings), refined: refined,
-                    familyDecode: familyDecode, geometry: .identity, cropped: cropped)
+                    familyDecode: familyDecode, geometry: .identity, cropped: cropped, isManual: manual)
     }
 
     static func neutral(_ decode: String, space: OutputSpace, pixels: Int, refined: Bool = false,
                         geometry: GeometrySettings = .identity, cropped: Bool = true, familyDecode: String? = nil) -> Self {
         Self(decode: decode, stock: nil, stockID: nil, stockDigest: nil, settings: nil, space: space, pixels: pixels,
              frameSized: true, renderVersion: nil, refined: refined, familyDecode: familyDecode,
-             geometry: geometry.ignoringInactiveState, cropped: cropped)
+             geometry: geometry.ignoringInactiveState, cropped: cropped, isManual: false)
     }
 
-    var isManual: Bool { settings?.manual.adjustments.clearing([.lens, .geometry]).isIdentity == false }
     var family: Family {
         Family(decode: familyDecode ?? decode, stock: stock, stockID: stockID, stockDigest: stockDigest, pixels: pixels, frameSized: frameSized)
     }
@@ -77,6 +78,8 @@ final class RenderedImageCache: @unchecked Sendable {
     /// Under `lock`.
     private var limit: Int
     private var images: [RenderedImageKey: Entry] = [:]
+    /// O(1) lookup of the sole cached key per slot so slider drags and stores never scan `images`.
+    private var keysBySlot: [RenderedImageKey.Slot: RenderedImageKey] = [:]
     private var requests: [RenderedImageKey.Slot: Request] = [:]
     private var cover: (key: CoverKey, coverage: RegionCoverage)?
     private var offWindowCover: (key: CoverKey, coverage: RegionCoverage)?
@@ -100,6 +103,7 @@ final class RenderedImageCache: @unchecked Sendable {
     private struct Entry {
         let picture: Picture
         let bytes: Int
+        let slot: RenderedImageKey.Slot
         var used: UInt64
     }
 
@@ -180,11 +184,11 @@ final class RenderedImageCache: @unchecked Sendable {
         lock.withLock {
             if let ticket, requests[ticket.slot]?.generation != ticket.generation { return nil }
             guard var entry = images[key] else { return nil }
-            entry.used = tick()
+            let now = tick()
+            entry.used = now
             images[key] = entry
-            if let request = requests[key.slot] {
-                request.used = entry.used
-                requests[key.slot] = request
+            if let request = requests[entry.slot] {
+                request.used = now
             }
             return entry.picture.image
         }
@@ -192,19 +196,20 @@ final class RenderedImageCache: @unchecked Sendable {
 
     /// Called before decoding, so an older request cannot become latest merely by decoding last.
     func beginRequest(for key: RenderedImageKey) -> Ticket {
-        lock.withLock {
-            if let current = requests[key.slot], current.key == key {
+        let slot = key.slot
+        return lock.withLock {
+            if let current = requests[slot], current.key == key {
                 current.used = tick()
-                return Ticket(slot: key.slot, generation: current.generation)
+                return Ticket(slot: slot, generation: current.generation)
             }
-            requests[key.slot]?.operation?.cancel()
-            if key.isManual {
-                for old in images.keys.filter({ $0.slot == key.slot && $0 != key }) { remove(old) }
+            requests[slot]?.operation?.cancel()
+            if key.isManual, let old = keysBySlot[slot], old != key {
+                remove(old)
             }
             let sequence = tick()
-            requests[key.slot] = Request(key: key, generation: sequence, used: sequence)
+            requests[slot] = Request(key: key, generation: sequence, used: sequence)
             trimMetadata()
-            return Ticket(slot: key.slot, generation: sequence)
+            return Ticket(slot: slot, generation: sequence)
         }
     }
 
@@ -229,18 +234,18 @@ final class RenderedImageCache: @unchecked Sendable {
                 operation.addDependency(previous)
             }
             request.operation = operation
-            requests[ticket.slot] = request
         }
     }
 
     @discardableResult
     func store(_ image: CGImage, for key: RenderedImageKey, ticket: Ticket? = nil, scene: OffWindowPreviews.Scene? = nil) -> Bool {
-        lock.withLock {
+        let slot = key.slot
+        return lock.withLock {
             if let ticket {
                 guard requests[ticket.slot]?.generation == ticket.generation else { return false }
                 // A decode can fall back to another decoder after reserving its ticket. The
                 // actual decoder's newer demand must still win over the original request.
-                if key.slot != ticket.slot, let destination = requests[key.slot], destination.generation > ticket.generation {
+                if slot != ticket.slot, let destination = requests[slot], destination.generation > ticket.generation {
                     return false
                 }
             }
@@ -249,8 +254,9 @@ final class RenderedImageCache: @unchecked Sendable {
             if key.frameSized, key.isManual, focusedPrefix != nil, !isFocused(key) { return false }
             // Slider positions and successive live Auto aims replace their own family slot.
             // The other slot remains available for instantaneous Auto comparison.
-            for old in images.keys.filter({ $0.slot == key.slot }) { remove(old) }
-            images[key] = Entry(picture: Picture(image: image, scene: scene), bytes: cost.partialValue, used: tick())
+            if let old = keysBySlot[slot] { remove(old) }
+            images[key] = Entry(picture: Picture(image: image, scene: scene), bytes: cost.partialValue, slot: slot, used: tick())
+            keysBySlot[slot] = key
             bytes += cost.partialValue
             trimImages()
             return images[key] != nil
@@ -262,9 +268,10 @@ final class RenderedImageCache: @unchecked Sendable {
     func focus(on framePath: String?) {
         lock.withLock {
             focusedPrefix = framePath.map { $0 + "|" }
-            for key in images.keys.filter({ key in
+            let stale = images.keys.filter { key in
                 key.isManual && key.frameSized && !isFocused(key)
-            }) { remove(key) }
+            }
+            for key in stale { remove(key) }
         }
     }
 
@@ -272,6 +279,7 @@ final class RenderedImageCache: @unchecked Sendable {
         lock.withLock {
             for request in requests.values { request.operation?.cancel() }
             images.removeAll()
+            keysBySlot.removeAll()
             cover = nil
             offWindowCover = nil
             requests.removeAll()
@@ -306,7 +314,10 @@ final class RenderedImageCache: @unchecked Sendable {
         focusedPrefix.map { key.decode.hasPrefix($0) } ?? false
     }
     private func remove(_ key: RenderedImageKey) {
-        if let old = images.removeValue(forKey: key) { bytes -= old.bytes }
+        if let old = images.removeValue(forKey: key) {
+            bytes -= old.bytes
+            if keysBySlot[old.slot] == key { keysBySlot.removeValue(forKey: old.slot) }
+        }
     }
     private var coverBytes: Int { cover?.coverage.values.count ?? 0 }
     private var offWindowCoverBytes: Int { offWindowCover?.coverage.values.count ?? 0 }
@@ -318,11 +329,11 @@ final class RenderedImageCache: @unchecked Sendable {
     private func trimImages() {
         if coverBytes > limit - bytes { cover = nil }
         while bytes > limit || images.count > entryLimit {
-            guard let victim = images.keys.min(by: { lhs, rhs in
-                let leftPriority = retentionPriority(lhs), rightPriority = retentionPriority(rhs)
+            guard let victim = images.min(by: { lhs, rhs in
+                let leftPriority = retentionPriority(lhs.key), rightPriority = retentionPriority(rhs.key)
                 if leftPriority != rightPriority { return leftPriority < rightPriority }
-                return images[lhs]!.used < images[rhs]!.used
-            }) else { break }
+                return lhs.value.used < rhs.value.used
+            })?.key else { break }
             remove(victim)
         }
         trimOffWindowCover()

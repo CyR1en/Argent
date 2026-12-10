@@ -445,6 +445,33 @@ import Testing
         #expect(careful.known(url) == nil)
     }
 
+    /// Only a file URL is read: another scheme's URL with a local file's path is not read as that file, as
+    /// `FileHandle(forReadingFrom:)` read it, nor given the digest kept for that file, nor that file's stamp, from which
+    /// a check would take it for the file unchanged.
+    @Test func aURLOfAnotherSchemeIsNotReadAsALocalFile() throws {
+        let root = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("raw")
+        try Self.bytes(1 << 16, seed: 3).write(to: url)
+        #expect(throws: Never.self) { try SourceDigests.read(url) }
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = "example.invalid"
+        components.path = url.path
+        let remote = try #require(components.url)
+        #expect(remote.path == url.path && !remote.isFileURL)
+        #expect(SourceStamp.of(url) != nil)
+        #expect(SourceStamp.of(remote) == nil)
+        #expect(throws: SourceDigests.Failure.self) { try SourceDigests.read(remote) }
+        let digests = SourceDigests(settle: 0)
+        #expect(throws: SourceDigests.Failure.self) { try digests.digest(of: remote) }
+        // With the local file's digest kept, the other scheme's URL is still not that file.
+        let local = try digests.digest(of: url)
+        try #require(digests.known(url) == local)
+        #expect(digests.known(remote) == nil)
+        #expect(throws: SourceDigests.Failure.self) { try digests.digest(of: remote) }
+    }
+
     /// The digests kept go to their file and come back from it, so a roll opened again after a
     /// relaunch is not read whole; at most `limit`, the least recently used going first.
     @Test func keptDigestsPersistAndAreBounded() throws {

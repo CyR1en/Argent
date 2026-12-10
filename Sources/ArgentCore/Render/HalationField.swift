@@ -72,6 +72,19 @@ public final class HalationField {
 
     func timedField(for frame: LinearFrame, exposureStops: Float, halation: Stock.Halation,
                     scene: ManualSceneInputs) throws -> (texture: PooledTexture, seconds: Double) {
+        guard let commandBuffer = gpu.queue.makeCommandBuffer() else { throw GPUError.noCommandQueue }
+        let (output, scratch) = try encodeField(for: frame, exposureStops: exposureStops, halation: halation, scene: scene,
+                                                into: commandBuffer)
+        commandBuffer.commit()
+        withExtendedLifetime((frame, scratch)) { commandBuffer.waitUntilCompleted() }
+        if let error = commandBuffer.error { throw error }
+        return (output, commandBuffer.gpuEndTime-commandBuffer.gpuStartTime)
+    }
+
+    /// `timedField`'s passes, encoded into `commandBuffer` for a render to run with its own; the field, and the textures it is made
+    /// through, which must outlive the buffer.
+    func encodeField(for frame: LinearFrame, exposureStops: Float, halation: Stock.Halation, scene: ManualSceneInputs,
+                     into commandBuffer: MTLCommandBuffer) throws -> (texture: PooledTexture, scratch: [PooledTexture]) {
         var refinements = scene.parameters
         let longSide = max(frame.width, frame.height)
         let fieldLong = min(Self.fieldLongSide, longSide)
@@ -79,10 +92,11 @@ public final class HalationField {
         let height = max(1, Int((Float(frame.height) * Float(fieldLong) / Float(longSide)).rounded()))
         let sourceTexture = try gpu.texturePool.acquire(width: width, height: height)
         let output = try gpu.texturePool.acquire(width: width, height: height)
-        var blurred: [PooledTexture] = []
-        for _ in Self.mixture { blurred.append(try gpu.texturePool.acquire(width: width, height: height)) }
+        // Only the parts the mixture weighs are blurred. A part it weighs at 0 adds exactly nothing to the mix, from any finite
+        // texture, so the mix reads a weighed part's blur in its place.
+        var blurred: [PooledTexture?] = []
+        for part in Self.mixture { blurred.append(part.weight != 0 ? try gpu.texturePool.acquire(width: width, height: height) : nil) }
 
-        guard let commandBuffer = gpu.queue.makeCommandBuffer() else { throw GPUError.noCommandQueue }
         let gain = exp2(exposureStops)
         let threshold = 0.18 * exp2(Self.thresholdStops)
         let storageScale = exp2(-Self.storageStops(exposureStops: exposureStops, scene: scene))
@@ -108,25 +122,25 @@ public final class HalationField {
         // `a` in field pixels: the stock's radius against the field's pitch on a 36 mm frame.
         let radius = halation.radiusMicrometres / (GrainModel.filmLongEdgeMicrometres / Float(fieldLong))
         for (index, part) in Self.mixture.enumerated() {
+            guard let destination = blurred[index] else { continue }
             let blur = MPSImageGaussianBlur(device: gpu.device, sigma: radius * part.scale)
             blur.edgeMode = .zero
             blur.encode(commandBuffer: commandBuffer, sourceTexture: sourceTexture.texture,
-                        destinationTexture: blurred[index].texture)
+                        destinationTexture: destination.texture)
         }
+        let weighed = blurred.compactMap { $0 }
+        guard let stand = weighed.first else { throw StockError.badValue("halation mixture weighs no part") }
         let w = Self.mixture.map { $0.weight * halation.strength / gain / storageScale }
         var mixParams = MixParams(w0: w[0], w1: w[1], w2: w[2], w3: w[3], w4: w[4], w5: w[5], red: 1, green: halation.greenShare)
         guard let mixEncoder = commandBuffer.makeComputeCommandEncoder() else { throw GPUError.noEncoder }
         let mix = scene.masks?.pipelines.halationMix ?? self.mix
         mixEncoder.setComputePipelineState(mix)
-        for (index, texture) in blurred.enumerated() { mixEncoder.setTexture(texture.texture, index: index) }
+        for (index, texture) in blurred.enumerated() { mixEncoder.setTexture((texture ?? stand).texture, index: index) }
         mixEncoder.setTexture(output.texture, index: 6)
         mixEncoder.setBytes(&mixParams, length: MemoryLayout<MixParams>.stride, index: 0)
         mixEncoder.dispatchPixels(mix, width: width, height: height)
         mixEncoder.endEncoding()
-        commandBuffer.commit()
-        withExtendedLifetime((frame, sourceTexture, blurred)) { commandBuffer.waitUntilCompleted() }
-        if let error = commandBuffer.error { throw error }
-        return (output, commandBuffer.gpuEndTime-commandBuffer.gpuStartTime)
+        return (output, [sourceTexture] + weighed)
     }
 
     /// The stops the source is stored under. Scene EV can move a finite half-float sample past the source texture's range. Store the
@@ -155,6 +169,29 @@ extension HalationField {
         let texture: MTLTexture
         let transport: SIMD4<Float>
         let allocatedBytes: Int
+    }
+
+    /// How `layer_restrict_tile` takes a restriction from `fine` to `coarse` cells: its threadgroup of cells, the widest run of fine
+    /// columns a tile reads, and the fine rows it holds at a time. `nil` when cells are too few fine pixels across for tiles to
+    /// pay, or a tile's rows do not fit, and `layer_restrict` takes it, one cell to a thread. The two kernels give the same bits.
+    static func restrictTile(fine: (Int, Int), coarse: (Int, Int), pipeline: MTLComputePipelineState,
+                             memory: Int) -> (size: MTLSize, span: Int, chunk: Int)? {
+        let size = MTLSize(width: 32, height: 8, depth: 1)
+        guard fine.0 >= 4 * coarse.0, fine.1 >= 4 * coarse.1,
+              pipeline.maxTotalThreadsPerThreadgroup >= size.width * size.height else { return nil }
+        // The kernel's own bounds of a tile's fine columns, in its integer arithmetic (both truncate toward zero).
+        func low(_ c: Int, _ nf: Int, _ nc: Int) -> Int { max(0, ((2 * c - 1) * nf) / (2 * nc) - 1) }
+        func high(_ c: Int, _ nf: Int, _ nc: Int) -> Int { min(nf, ((2 * c + 3) * nf) / (2 * nc) + 1) }
+        var span = 0
+        for first in stride(from: 0, to: coarse.0, by: size.width) {
+            let last = min(first + size.width, coarse.0) - 1
+            span = max(span, high(last, fine.0, coarse.0) - low(first, fine.0, coarse.0))
+        }
+        func rounded(_ bytes: Int) -> Int { (bytes + 15) / 16 * 16 }
+        let budget = min(memory, 32768) - rounded(span * 8) - rounded(span * 4) - 16
+        let chunk = min(16, budget / max(1, span * 8))
+        guard span > 0, chunk >= 1 else { return nil }
+        return (size, span, min(chunk, max(1, 16384 / (span * 8))))
     }
 
     /// U transposed times the current cell areas. The 2-D weights factor into these two axes.
@@ -244,11 +281,27 @@ extension HalationField {
             let down = try field(w, hh), result = try field(w, hh)
             var source = lobe == 1 ? SIMD2(threshold, 1 / scale) : .zero
             guard let d = cb.makeComputeCommandEncoder() else { throw GPUError.noEncoder }
-            d.setComputePipelineState(pipeline.restrictLayer)
             d.setTexture(finest, index: 0); d.setTexture(down, index: 1)
             d.setBuffer(try buffer(wx), offset: 0, index: 0); d.setBuffer(try buffer(wy), offset: 0, index: 1)
             d.setBytes(&source, length: 8, index: 2)
-            d.dispatchPixels(pipeline.restrictLayer, width: w, height: hh); d.endEncoding()
+            if let tile = Self.restrictTile(fine: (finest.width, finest.height), coarse: (w, hh), pipeline: pipeline.restrictLayerTile,
+                                            memory: gpu.device.maxThreadgroupMemoryLength) {
+                var chunk = Int32(tile.chunk)
+                d.setComputePipelineState(pipeline.restrictLayerTile)
+                d.setBytes(&chunk, length: 4, index: 3)
+                // Threadgroup lengths are whole multiples of 16 bytes.
+                func rounded(_ bytes: Int) -> Int { (bytes + 15) / 16 * 16 }
+                d.setThreadgroupMemoryLength(rounded(tile.chunk * tile.span * 8), index: 0)
+                d.setThreadgroupMemoryLength(rounded(tile.span * 8), index: 1)
+                d.setThreadgroupMemoryLength(rounded(tile.span * 4), index: 2)
+                d.dispatchThreadgroups(MTLSize(width: (w + tile.size.width - 1) / tile.size.width,
+                                               height: (hh + tile.size.height - 1) / tile.size.height, depth: 1),
+                                       threadsPerThreadgroup: tile.size)
+            } else {
+                d.setComputePipelineState(pipeline.restrictLayer)
+                d.dispatchPixels(pipeline.restrictLayer, width: w, height: hh)
+            }
+            d.endEncoding()
             wx = Self.areas(wx, count: w); wy = Self.areas(wy, count: hh)
             let pair = SIMD2(lobe == 1 ? Double(weights[0]) : 0, Double(weights[lobe]))
             levels.append((result, pair != .zero))

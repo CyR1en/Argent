@@ -48,6 +48,11 @@ extension SequenceAims {
     /// The frames `links` join, each group in capture order and the groups by their earliest frame;
     /// frames no link touches are in none.
     static func groups(_ links: [Link], count: Int) -> [[Int]] {
+        groups(links.map { ($0.earlier, $0.later) }, count: count)
+    }
+
+    /// `groups` of the links joining each pair of frames.
+    static func groups(_ pairs: [(earlier: Int, later: Int)], count: Int) -> [[Int]] {
         var parent = Array(0..<count)
         func root(_ i: Int) -> Int {
             var i = i
@@ -58,15 +63,24 @@ extension SequenceAims {
             return i
         }
         var linked = [Bool](repeating: false, count: count)
-        for link in links {
-            linked[link.earlier] = true
-            linked[link.later] = true
-            let a = root(link.earlier), b = root(link.later)
+        for (earlier, later) in pairs {
+            linked[earlier] = true
+            linked[later] = true
+            let a = root(earlier), b = root(later)
             if a != b { parent[max(a, b)] = min(a, b) }
         }
-        var members: [Int: [Int]] = [:]
-        for i in 0..<count where linked[i] { members[root(i), default: []].append(i) }
-        return members.keys.sorted().map { members[$0]! }
+        // A group's root is its earliest frame, so the groups meet in their roots' order.
+        var slot = [Int](repeating: -1, count: count)
+        var members: [[Int]] = []
+        for i in 0..<count where linked[i] {
+            let r = root(i)
+            if slot[r] < 0 {
+                slot[r] = members.count
+                members.append([])
+            }
+            members[slot[r]].append(i)
+        }
+        return members
     }
 
     // MARK: Candidate A
@@ -176,67 +190,154 @@ extension SequenceAims {
         var levels = own
         // The responses as flat tables, two rows a link (its earlier frame's, then its later's), so
         // the search reads numbers and nothing it has to retain.
-        let lightness = links.flatMap { $0.earlier.lightness + $0.later.lightness }
-        let clipped = links.flatMap { $0.earlier.clipped + $0.later.clipped }
-        let earlier = links.map(\.link.earlier), later = links.map(\.link.later)
+        let stride = Response.levels.count
+        let tableCount = links.count * 2 * stride
+        let lightness = [Float](unsafeUninitializedCapacity: tableCount) { buf, initCount in
+            let dst = buf.baseAddress!
+            for (k, link) in links.enumerated() {
+                let base = k * 2 * stride
+                link.earlier.lightness.withUnsafeBufferPointer { dst.advanced(by: base).initialize(from: $0.baseAddress!, count: stride) }
+                link.later.lightness.withUnsafeBufferPointer { dst.advanced(by: base + stride).initialize(from: $0.baseAddress!, count: stride) }
+            }
+            initCount = tableCount
+        }
+        let clipped = [Float](unsafeUninitializedCapacity: tableCount) { buf, initCount in
+            let dst = buf.baseAddress!
+            for (k, link) in links.enumerated() {
+                let base = k * 2 * stride
+                link.earlier.clipped.withUnsafeBufferPointer { dst.advanced(by: base).initialize(from: $0.baseAddress!, count: stride) }
+                link.later.clipped.withUnsafeBufferPointer { dst.advanced(by: base + stride).initialize(from: $0.baseAddress!, count: stride) }
+            }
+            initCount = tableCount
+        }
+        let earlier = links.map { $0.link.earlier }, later = links.map { $0.link.later }
         let confidence = links.map { Double($0.link.confidence) }
-        func value(_ table: [Float], _ row: Int, at level: Float) -> Float { Response.interpolate(table, row: row, at: level) }
         var touching = [[Int]](repeating: [], count: own.count)
         for k in links.indices {
             touching[earlier[k]].append(k)
             touching[later[k]].append(k)
         }
-        // Each link's clipped share in each of its frames at their own levels.
-        let startingClip = links.indices.flatMap { k in [value(clipped, 2 * k, at: own[earlier[k]]!), value(clipped, 2 * k + 1, at: own[later[k]]!)] }
+        let bound = AutoPrint.bound
+        let darken = AutoPrint.darkenLimit
+        let step = Response.step
+        let maxIndex = stride - 2
         let match = Double(parameters.matchWeight), clip = Double(parameters.clipWeight)
         let scale = Double(parameters.lightnessScale), move = max(parameters.maximumMove, 0)
+        let prunes = match >= 0 && clip >= 0 && confidence.allSatisfy { $0 >= 0 }
 
-        /// The objective's terms that hold frame `i`'s level, with it at `x`.
-        func cost(_ i: Int, _ x: Float) -> Double {
-            let departure = Double(x - own[i]!)
-            var total = departure * departure
-            for k in touching[i] {
-                let side = earlier[k] == i ? 0 : 1
-                let e = side == 0 ? x : levels[earlier[k]]!, l = side == 0 ? levels[later[k]]! : x
-                let delta = Double(value(lightness, 2 * k + 1, at: l) - value(lightness, 2 * k, at: e)) / scale
-                let newly = value(clipped, 2 * k + side, at: x) - startingClip[2 * k + side]
-                total += confidence[k] * (match * log1p(delta * delta) + clip * Double(max(newly, 0)))
-            }
-            return total
-        }
-
-        var steps = [Int](repeating: 0, count: own.count)
-        for group in groups(links.map(\.link), count: own.count) {
-            for _ in 0..<maximumSweeps {
-                var largest: Float = 0
-                for i in group {
-                    let a0 = own[i]!
-                    let lo = max(a0 - move, -AutoPrint.bound), hi = min(a0 + move, AutoPrint.darkenLimit)
-                    guard lo <= a0, a0 <= hi else { continue }
-                    let lowest = Int(((lo - a0) / searchStep).rounded(.up)), highest = Int(((hi - a0) / searchStep).rounded(.down))
-                    func level(_ j: Int) -> Float { j == 0 ? a0 : min(max(a0 + Float(j) * searchStep, lo), hi) }
-                    var best = steps[i], bestCost = cost(i, level(best))
-                    func consider(_ j: Int) {
-                        guard j >= lowest, j <= highest, j != best else { return }
-                        let c = cost(i, level(j))
-                        if c < bestCost || (c == bestCost && abs(j) < abs(best)) { (best, bestCost) = (j, c) }
-                    }
-                    for k in (lowest / coarseSteps)...(highest / coarseSteps) { consider(k * coarseSteps) }
-                    let centre = best
-                    for j in (centre - coarseSteps)...(centre + coarseSteps) { consider(j) }
-                    largest = max(largest, abs(level(best) - levels[i]!))
-                    steps[i] = best
-                    levels[i] = level(best)
-                }
-                if largest <= settled { break }
-            }
-        }
         var residual = [Float?](repeating: nil, count: own.count)
-        for i in own.indices where !touching[i].isEmpty {
-            let differences = touching[i].map { k in
-                abs(value(lightness, 2 * k + 1, at: levels[later[k]]!) - value(lightness, 2 * k, at: levels[earlier[k]]!))
+        lightness.withUnsafeBufferPointer { lBuf in
+            clipped.withUnsafeBufferPointer { cBuf in
+                let lPtr = lBuf.baseAddress!
+                let cPtr = cBuf.baseAddress!
+                @inline(__always)
+                func interp(_ ptr: UnsafePointer<Float>, rowBase: Int, at level: Float) -> Float {
+                    let t = (min(max(level, -bound), darken) + bound) / step
+                    let index = min(Int(t), maxIndex)
+                    let f = t - Float(index)
+                    let pos = rowBase &+ index
+                    return ptr[pos] + f * (ptr[pos &+ 1] - ptr[pos])
+                }
+
+                // Each link's clipped share in each of its frames at their own levels.
+                let startingClip = [Float](unsafeUninitializedCapacity: links.count * 2) { buf, initCount in
+                    for k in links.indices {
+                        buf[2 &* k] = interp(cPtr, rowBase: (2 &* k) &* stride, at: own[earlier[k]]!)
+                        buf[2 &* k &+ 1] = interp(cPtr, rowBase: (2 &* k &+ 1) &* stride, at: own[later[k]]!)
+                    }
+                    initCount = links.count * 2
+                }
+
+                struct IncidentEdge {
+                    let myRowBase: Int
+                    let otherL: Float
+                    let isEarlier: Bool
+                    let startClip: Float
+                    let conf: Double
+                }
+                var incident: [IncidentEdge] = []
+
+                var steps = [Int](repeating: 0, count: own.count)
+                for group in groups(links.map { ($0.link.earlier, $0.link.later) }, count: own.count) {
+                    for _ in 0..<maximumSweeps {
+                        var largest: Float = 0
+                        for i in group {
+                            let a0 = own[i]!
+                            let lo = max(a0 - move, -bound), hi = min(a0 + move, darken)
+                            guard lo <= a0, a0 <= hi else { continue }
+                            let lowest = Int(((lo - a0) / searchStep).rounded(.up)), highest = Int(((hi - a0) / searchStep).rounded(.down))
+
+                            // Hoist neighbor lightness and per-link constants invariant across candidate x values.
+                            incident.removeAll(keepingCapacity: true)
+                            for k in touching[i] {
+                                let isEarlier = earlier[k] == i
+                                let myRow = 2 &* k &+ (isEarlier ? 0 : 1)
+                                let otherRow = 2 &* k &+ (isEarlier ? 1 : 0)
+                                let otherLevel = isEarlier ? levels[later[k]]! : levels[earlier[k]]!
+                                incident.append(IncidentEdge(
+                                    myRowBase: myRow &* stride,
+                                    otherL: interp(lPtr, rowBase: otherRow &* stride, at: otherLevel),
+                                    isEarlier: isEarlier,
+                                    startClip: startingClip[myRow],
+                                    conf: confidence[k]
+                                ))
+                            }
+
+                            @inline(__always)
+                            func level(_ j: Int) -> Float { j == 0 ? a0 : min(max(a0 + Float(j) * searchStep, lo), hi) }
+
+                            // Past `limit` a sum stops: every term is at least zero, or NaN, when `prunes`, and adding
+                            // one never lowers a sum, so a candidate's cost past the best's cannot replace it. Equal
+                            // costs go on to the tie.
+                            @inline(__always)
+                            func cost(_ x: Float, past limit: Double = .nan) -> Double {
+                                let departure = Double(x - a0)
+                                var total = departure * departure
+                                if total > limit { return total }
+                                let t = (min(max(x, -bound), darken) + bound) / step
+                                let idx = min(Int(t), maxIndex)
+                                let f = t - Float(idx)
+                                for e in incident {
+                                    let pos = e.myRowBase &+ idx
+                                    let myL = lPtr[pos] + f * (lPtr[pos &+ 1] - lPtr[pos])
+                                    let delta = Double(e.isEarlier ? (e.otherL - myL) : (myL - e.otherL)) / scale
+                                    let myC = cPtr[pos] + f * (cPtr[pos &+ 1] - cPtr[pos])
+                                    let newly = myC - e.startClip
+                                    total += e.conf * (match * log1p(delta * delta) + clip * Double(max(newly, 0)))
+                                    if total > limit { return total }
+                                }
+                                return total
+                            }
+
+                            var best = steps[i], bestCost = cost(level(best))
+                            @inline(__always)
+                            func consider(_ j: Int) {
+                                guard j >= lowest, j <= highest, j != best else { return }
+                                let c = cost(level(j), past: prunes ? bestCost : .nan)
+                                if c < bestCost || (c == bestCost && abs(j) < abs(best)) { (best, bestCost) = (j, c) }
+                            }
+                            for k in (lowest / coarseSteps)...(highest / coarseSteps) { consider(k * coarseSteps) }
+                            let centre = best
+                            for j in (centre - coarseSteps)...(centre + coarseSteps) { consider(j) }
+                            let bestLevel = level(best)
+                            largest = max(largest, abs(bestLevel - levels[i]!))
+                            steps[i] = best
+                            levels[i] = bestLevel
+                        }
+                        if largest <= settled { break }
+                    }
+                }
+                for i in own.indices where !touching[i].isEmpty {
+                    var sum: Float = 0
+                    let edges = touching[i]
+                    for k in edges {
+                        let lVal = interp(lPtr, rowBase: (2 &* k &+ 1) &* stride, at: levels[later[k]]!)
+                        let eVal = interp(lPtr, rowBase: (2 &* k) &* stride, at: levels[earlier[k]]!)
+                        sum += abs(lVal - eVal)
+                    }
+                    residual[i] = sum / Float(edges.count)
+                }
             }
-            residual[i] = differences.reduce(0, +) / Float(differences.count)
         }
         return (levels, residual)
     }
@@ -318,8 +419,6 @@ extension SequenceAims {
 
     static func balancedLevels(prior: [Float?], original: [Float?], edges: [BalancedEdge],
                                keys: [String], move: Float) -> [Float?] {
-        var result = original
-        var edges = edges
         var degree = [Double](repeating: 0, count: prior.count)
         var touching = [[Int]](repeating: [], count: prior.count)
         for (k, edge) in edges.enumerated() {
@@ -328,77 +427,401 @@ extension SequenceAims {
             touching[edge.i].append(k)
             touching[edge.j].append(k)
         }
-        for k in edges.indices {
-            let edge = edges[k]
-            edges[k].weight /= max(1, degree[edge.i], degree[edge.j])
+        // Each edge's terms as plain values and its two lightness curves in one table, read by `loss` as
+        // `BalancedEdge.loss` reads them, so a search never copies an edge.
+        var curves: [Float] = []
+        curves.reserveCapacity(edges.reduce(0) { $0 + $1.rendered.earlier.lightness.count + $1.rendered.later.lightness.count })
+        let terms = edges.map { edge -> BalancedTerm in
+            let earlier = curves.count
+            curves += edge.rendered.earlier.lightness
+            let later = curves.count
+            curves += edge.rendered.later.lightness
+            return BalancedTerm(i: edge.i, j: edge.j, weight: edge.weight / max(1, degree[edge.i], degree[edge.j]),
+                                exposureDifference: edge.exposureDifference, lightnessWeight: edge.lightnessWeight,
+                                earlier: earlier, earlierCount: edge.rendered.earlier.lightness.count,
+                                later: later, laterCount: edge.rendered.later.lightness.count)
         }
         let p0 = prior.map { Double($0 ?? 0) }
         let bounds = original.map { value -> ClosedRange<Double> in
             let p = Double(value ?? 0), cap = Double(min(max(0, move), 0.75))
             return max(-1.5, p - cap)...min(1.5, p + cap)
         }
-        var p = original.map { Double($0 ?? 0) }
-        for members in groups(edges.map { $0.rendered.link }, count: prior.count) {
-            // Stable identities also resolve ties when a roll is supplied in reverse order.
-            let group = members.sorted { keys[$0] < keys[$1] }
-            let indices = Set(group.flatMap { touching[$0] }).sorted()
-            for i in group { p[i] = min(bounds[i].upperBound, max(bounds[i].lowerBound, p0[i])) }
-            func total(_ offset: Double = 0) -> Double {
-                var sum = 0.0
-                for i in group { let d = p[i] + offset - p0[i]; sum += d * d }
-                for k in indices {
-                    let e = edges[k]
-                    sum += e.loss(p[e.i] + offset, p[e.j] + offset)
+        // Dividing by a power of two and multiplying by its inverse give the same double, both exact.
+        let step = Double(Response.step)
+        return step.significandBitPattern == 0
+            ? balancedSolve(BalancedMultiplying.self, step: step, curves: curves, terms: terms, touching: touching, p0: p0,
+                            bounds: bounds, original: original, frames: prior.count, keys: keys)
+            : balancedSolve(BalancedDividing.self, step: step, curves: curves, terms: terms, touching: touching, p0: p0,
+                            bounds: bounds, original: original, frames: prior.count, keys: keys)
+    }
+
+    /// `balancedLevels` from its tables, reading the curves by `Placing`.
+    static func balancedSolve<Placing: BalancedPlacing>(_: Placing.Type, step: Double, curves: [Float], terms: [BalancedTerm],
+                                                        touching: [[Int]], p0: [Double], bounds: [ClosedRange<Double>],
+                                                        original: [Float?], frames: Int, keys: [String]) -> [Float?] {
+        var result = original
+        return curves.withUnsafeBufferPointer { curves in
+            let reader = BalancedReader<Placing>(curve: curves.baseAddress!, step: step)
+            // Every term of a cost is at least zero, or NaN, when no edge weighs less than zero, and adding one never
+            // lowers a sum, so a candidate whose cost has reached the best so far cannot replace it: its sum stops
+            // there. Before any logarithm, the terms' lower bounds are summed: a candidate whose bound, or any part of
+            // it, passes the best by far more than every rounding in either sum (`BalancedLoss.margin`) cannot
+            // replace it either. The cost a search starts from, and every total compared, is summed whole (`.nan`
+            // stops nothing).
+            let prunes = terms.allSatisfy { $0.weight >= 0 && $0.lightnessWeight >= 0 }
+            let most = touching.reduce(0) { max($0, $1.count) }
+            let scratch = UnsafeMutablePointer<Double>.allocate(capacity: 2 * max(most, terms.count))
+            defer { scratch.deallocate() }
+            // A frame's edges as its search reads them: the neighbour's level and lightness hold still through it.
+            let sides = UnsafeMutablePointer<BalancedSide>.allocate(capacity: max(1, most))
+            defer { sides.deallocate() }
+            var counted = [Bool](repeating: false, count: terms.count)
+            var levels = original.map { Double($0 ?? 0) }
+            // Each frame's last search: the levels it read, its own first, and the level it found.
+            var searched = [Double?](repeating: nil, count: frames)
+            var readStart = [Int](repeating: 0, count: frames + 1)
+            for i in 0..<frames { readStart[i + 1] = readStart[i] + 1 + touching[i].count }
+            let reads = UnsafeMutablePointer<UInt64>.allocate(capacity: max(1, readStart[frames]))
+            defer { reads.deallocate() }
+            return terms.withUnsafeBufferPointer { terms in
+                p0.withUnsafeBufferPointer { p0 in
+                    levels.withUnsafeMutableBufferPointer { p in
+                        for members in groups(terms.map { ($0.i, $0.j) }, count: frames) {
+                            // Stable identities also resolve ties when a roll is supplied in reverse order.
+                            let group = members.sorted { keys[$0] < keys[$1] }
+                            // The group's edges, each once, in order; an edge's frames share its group.
+                            var indices: [Int] = []
+                            for i in group {
+                                for k in touching[i] where !counted[k] {
+                                    counted[k] = true
+                                    indices.append(k)
+                                }
+                            }
+                            indices.sort()
+                            for i in group { p[i] = min(bounds[i].upperBound, max(bounds[i].lowerBound, p0[i])) }
+                            group.withUnsafeBufferPointer { group in
+                                indices.withUnsafeBufferPointer { indices in
+                                    @inline(__always)
+                                    func total() -> Double {
+                                        balancedTotal(0, below: .nan, group: group, indices: indices, levels: p, prior: p0,
+                                                      terms: terms, reader: reader, scratch: scratch)
+                                    }
+                                    // The total that ends a round is the next round's first, of the same levels.
+                                    var before = total()
+                                    for _ in 0..<100 {
+                                        // A sweep in the group's order, then one back. A frame's search reads only
+                                        // its own level and its neighbours' levels, so where none has changed since
+                                        // its last search, to the bit, that search's answer stands.
+                                        for pass in 0..<2 {
+                                            for position in group.indices {
+                                                let i = group[pass == 0 ? position : group.count - 1 - position]
+                                                let read = reads + readStart[i]
+                                                var same = searched[i] != nil && read[0] == p[i].bitPattern
+                                                read[0] = p[i].bitPattern
+                                                for (n, k) in touching[i].enumerated() {
+                                                    let level = (terms[k].i == i ? p[terms[k].j] : p[terms[k].i]).bitPattern
+                                                    same = same && read[n + 1] == level
+                                                    read[n + 1] = level
+                                                }
+                                                if same, let level = searched[i] { p[i] = level; continue }
+                                                for (n, k) in touching[i].enumerated() {
+                                                    let e = terms[k]
+                                                    // `differences(e, x, other)` for the earlier frame,
+                                                    // `differences(e, other, x)` for the later: each difference the
+                                                    // later's less the earlier's, the same but for its sign (and a
+                                                    // zero's), which squaring drops.
+                                                    sides[n] = e.i == i
+                                                        ? BalancedSide(weight: e.weight, lightnessWeight: e.lightnessWeight,
+                                                                       exposureDifference: e.exposureDifference, sign: -1, other: p[e.j],
+                                                                       otherLight: reader.light(e.later, e.laterCount, p[e.j]),
+                                                                       start: e.earlier, count: e.earlierCount)
+                                                        : BalancedSide(weight: e.weight, lightnessWeight: e.lightnessWeight,
+                                                                       exposureDifference: e.exposureDifference, sign: 1, other: p[e.i],
+                                                                       otherLight: reader.light(e.earlier, e.earlierCount, p[e.i]),
+                                                                       start: e.later, count: e.laterCount)
+                                                }
+                                                p[i] = balancedFrame(p[i], bounds[i], own: p0[i], sides: sides, count: touching[i].count,
+                                                                     reader: reader, scratch: scratch, prunes: prunes)
+                                                searched[i] = p[i]
+                                            }
+                                        }
+                                        // Coordinate descent is slow along the common exposure direction on stiff edges.
+                                        // `max()` and `min()` of the frames' room below and above, in their order.
+                                        var lo = bounds[group[0]].lowerBound - p[group[0]], hi = bounds[group[0]].upperBound - p[group[0]]
+                                        for i in group.dropFirst() {
+                                            let below = bounds[i].lowerBound - p[i], above = bounds[i].upperBound - p[i]
+                                            if lo < below { lo = below }
+                                            if above < hi { hi = above }
+                                        }
+                                        let offset = balancedOffset(lo...hi, group: group, indices: indices, levels: p, prior: p0,
+                                                                    terms: terms, reader: reader, scratch: scratch, prunes: prunes)
+                                        for i in group { p[i] += offset }
+                                        let after = total()
+                                        if before - after < 1e-10 { break }
+                                        before = after
+                                    }
+                                }
+                            }
+                            for i in group { result[i] = Float(p[i]) }
+                        }
+                        return result
+                    }
                 }
-                return sum
             }
-            // Search the whole interval first, then refine the best basin. Include
-            // both bounds and the incumbent exactly, including at a response knot.
-            func minimum(_ current: Double, _ limits: ClosedRange<Double>, _ loss: (Double) -> Double) -> Double {
-                var best = current, cost = loss(current)
-                func tryValue(_ x: Double) {
-                    let c = loss(x)
+        }
+    }
+
+    /// Search the whole interval first, then refine the best basin. Include both bounds and the incumbent exactly,
+    /// including at a response knot. `loss` is told the cost to beat, `.nan` when `prunes` is false.
+    @inline(__always)
+    static func balancedMinimum(_ current: Double, _ limits: ClosedRange<Double>, prunes: Bool,
+                                _ loss: (_ x: Double, _ below: Double) -> Double) -> Double {
+        var best = current, cost = loss(current, .nan)
+        var step = (limits.upperBound - limits.lowerBound) / 12
+        for k in 0...12 {
+            let x = min(limits.upperBound, limits.lowerBound + Double(k) * step)
+            let c = loss(x, prunes ? cost : .nan)
+            if c < cost { best = x; cost = c }
+        }
+        while step > 1.0 / 65536 {
+            step /= 4
+            let center = best
+            for k in -3...3 where k != 0 {
+                let x = center + Double(k) * step
+                if limits.contains(x) {
+                    let c = loss(x, prunes ? cost : .nan)
                     if c < cost { best = x; cost = c }
                 }
-                var step = (limits.upperBound - limits.lowerBound) / 12
-                for k in 0...12 { tryValue(min(limits.upperBound, limits.lowerBound + Double(k) * step)) }
-                while step > 1.0 / 65536 {
-                    step /= 4
-                    let center = best
-                    for k in -3...3 where k != 0 {
-                        let x = center + Double(k) * step
-                        if limits.contains(x) { tryValue(x) }
-                    }
-                }
-                return best
             }
-            func sweep(_ order: [Int]) {
-                for i in order {
-                    p[i] = minimum(p[i], bounds[i]) { x in
-                        let d = x - p0[i]
-                        var cost = d * d
-                        for k in touching[i] {
-                            let e = edges[k]
-                            cost += e.i == i ? e.loss(x, p[e.j]) : e.loss(p[e.i], x)
-                        }
-                        return cost
-                    }
-                }
-            }
-            let backward = Array(group.reversed())
-            for _ in 0..<100 {
-                let before = total()
-                sweep(group)
-                sweep(backward)
-                // Coordinate descent is slow along the common exposure direction on stiff edges.
-                let lo = group.map { bounds[$0].lowerBound - p[$0] }.max()!
-                let hi = group.map { bounds[$0].upperBound - p[$0] }.min()!
-                let offset = minimum(0, lo...hi, total)
-                for i in group { p[i] += offset }
-                if before - total() < 1e-10 { break }
-            }
-            for i in group { result[i] = Float(p[i]) }
         }
-        return result
+        return best
+    }
+
+    /// `balancedMinimum`, the same candidates tried in the same order, for a `loss` with a cheap `screen` below it
+    /// (the lower bounds of `BalancedLoss`) when `prunes`: a candidate whose screen passes the cost to beat by
+    /// `BalancedLoss.margin` cannot beat it, so it is not tried. The screens of a batch of candidates, the first 13
+    /// and then each 6 about the best, are worked out together and without a branch before any is tried, against the
+    /// cost before the batch: never below the cost when each is tried.
+    @inline(__always)
+    static func balancedScreenedMinimum(_ current: Double, _ limits: ClosedRange<Double>, prunes: Bool,
+                                        screen: (_ x: Double) -> Double,
+                                        _ loss: (_ x: Double, _ below: Double) -> Double) -> Double {
+        var best = current, cost = loss(current, .nan)
+        var step = (limits.upperBound - limits.lowerBound) / 12
+        return withUnsafeTemporaryAllocation(of: Double.self, capacity: 26) { buffer -> Double in
+            let xs = buffer.baseAddress!, screens = xs + 13
+            @inline(__always)
+            func tryValue(_ n: Int, past limit: Double) {
+                guard !(screens[n] >= limit) else { return }
+                let c = loss(xs[n], prunes ? cost : .nan)
+                if c < cost { best = xs[n]; cost = c }
+            }
+            for k in 0...12 {
+                xs[k] = min(limits.upperBound, limits.lowerBound + Double(k) * step)
+                screens[k] = screen(xs[k])
+            }
+            var limit = prunes ? cost * BalancedLoss.margin : .nan
+            for k in 0...12 { tryValue(k, past: limit) }
+            while step > 1.0 / 65536 {
+                step /= 4
+                let center = best
+                for n in 0..<6 {
+                    xs[n] = center + Double(n < 3 ? n - 3 : n - 2) * step
+                    screens[n] = screen(xs[n])
+                }
+                limit = prunes ? cost * BalancedLoss.margin : .nan
+                for n in 0..<6 where limits.contains(xs[n]) { tryValue(n, past: limit) }
+            }
+            return best
+        }
+    }
+
+    /// One frame's level in `balancedLevels`, from `current` within `limits`, its edges (`sides`) read with their
+    /// other frames' levels held.
+    @inline(never)
+    static func balancedFrame<Placing>(_ current: Double, _ limits: ClosedRange<Double>, own: Double, sides: UnsafePointer<BalancedSide>,
+                                       count: Int, reader: BalancedReader<Placing>, scratch: UnsafeMutablePointer<Double>,
+                                       prunes: Bool) -> Double {
+        if count == 1 {
+            // The loop below with one edge, its terms held in registers.
+            let side = sides[0]
+            // Both stops in one test, which a candidate passes or fails unpredictably: `lower` is past `bound` too
+            // where `cost` is.
+            return balancedScreenedMinimum(current, limits, prunes: prunes, screen: { x in
+                let d = x - own
+                let ev = (side.exposureDifference + side.sign * (x - side.other)) / 0.25
+                let difference = side.sign * (reader.light(side.start, side.count, x) - side.otherLight)
+                return d * d + BalancedLoss.lowerTerm(side.weight, side.lightnessWeight, ev, difference)
+            }) { x, bound in
+                let d = x - own
+                let cost = d * d
+                let ev = (side.exposureDifference + side.sign * (x - side.other)) / 0.25
+                let difference = side.sign * (reader.light(side.start, side.count, x) - side.otherLight)
+                let lower = cost + BalancedLoss.lowerTerm(side.weight, side.lightnessWeight, ev, difference)
+                if cost >= bound || lower >= bound * BalancedLoss.margin { return lower }
+                return cost + BalancedLoss.term(side.weight, side.lightnessWeight, ev, difference)
+            }
+        }
+        return balancedMinimum(current, limits, prunes: prunes) { x, bound in
+            let d = x - own
+            var cost = d * d
+            if cost >= bound { return cost }
+            let limit = bound * BalancedLoss.margin
+            var lower = cost
+            for n in 0..<count {
+                let side = sides[n]
+                let ev = (side.exposureDifference + side.sign * (x - side.other)) / 0.25
+                let difference = side.sign * (reader.light(side.start, side.count, x) - side.otherLight)
+                scratch[2 &* n] = ev; scratch[2 &* n &+ 1] = difference
+                lower += BalancedLoss.lowerTerm(side.weight, side.lightnessWeight, ev, difference)
+                if lower >= limit { return lower }
+            }
+            for n in 0..<count {
+                cost += BalancedLoss.term(sides[n].weight, sides[n].lightnessWeight, scratch[2 &* n], scratch[2 &* n &+ 1])
+                if cost >= bound { return cost }
+            }
+            return cost
+        }
+    }
+
+    /// The offset `balancedLevels` moves a group's levels by together, within `limits`.
+    @inline(never)
+    static func balancedOffset<Placing>(_ limits: ClosedRange<Double>, group: UnsafeBufferPointer<Int>, indices: UnsafeBufferPointer<Int>,
+                                        levels p: UnsafeMutableBufferPointer<Double>, prior p0: UnsafeBufferPointer<Double>,
+                                        terms: UnsafeBufferPointer<BalancedTerm>, reader: BalancedReader<Placing>,
+                               scratch: UnsafeMutablePointer<Double>, prunes: Bool) -> Double {
+        // A group of two frames and one edge, a pair alone, screens its candidates.
+        if group.count == 2, indices.count == 1 {
+            let e = terms[indices[0]], a = group[0], b = group[1]
+            return balancedScreenedMinimum(0, limits, prunes: prunes, screen: { offset in
+                let da = p[a] + offset - p0[a], db = p[b] + offset - p0[b]
+                let (ev, difference) = reader.differences(e, p[e.i] + offset, p[e.j] + offset)
+                return da * da + db * db + BalancedLoss.lowerTerm(e.weight, e.lightnessWeight, ev, difference)
+            }) { offset, bound in
+                balancedTotal(offset, below: bound, group: group, indices: indices, levels: p, prior: p0, terms: terms,
+                              reader: reader, scratch: scratch)
+            }
+        }
+        return balancedMinimum(0, limits, prunes: prunes) { offset, bound in
+            balancedTotal(offset, below: bound, group: group, indices: indices, levels: p, prior: p0, terms: terms,
+                          reader: reader, scratch: scratch)
+        }
+    }
+
+    /// A group's whole cost in `balancedLevels` with every level moved by `offset`, which stops past `bound` as a
+    /// frame's does.
+    @inline(__always)
+    static func balancedTotal<Placing>(_ offset: Double, below bound: Double, group: UnsafeBufferPointer<Int>,
+                                       indices: UnsafeBufferPointer<Int>, levels p: UnsafeMutableBufferPointer<Double>,
+                                       prior p0: UnsafeBufferPointer<Double>, terms: UnsafeBufferPointer<BalancedTerm>,
+                                       reader: BalancedReader<Placing>,
+                              scratch: UnsafeMutablePointer<Double>) -> Double {
+        var sum = 0.0
+        for i in group {
+            let d = p[i] + offset - p0[i]; sum += d * d
+        }
+        if sum >= bound { return sum }
+        var lower = sum
+        for (n, k) in indices.enumerated() {
+            let e = terms[k]
+            let (ev, difference) = reader.differences(e, p[e.i] + offset, p[e.j] + offset)
+            scratch[2 &* n] = ev; scratch[2 &* n &+ 1] = difference
+            lower += BalancedLoss.lowerTerm(e.weight, e.lightnessWeight, ev, difference)
+            if lower >= bound * BalancedLoss.margin { return lower }
+        }
+        for (n, k) in indices.enumerated() {
+            sum += BalancedLoss.term(terms[k].weight, terms[k].lightnessWeight, scratch[2 &* n], scratch[2 &* n &+ 1])
+            if sum >= bound { return sum }
+        }
+        return sum
+    }
+
+    /// A `BalancedEdge` as `balancedLevels` reads it: its frames, its weight shared by their degrees, its terms,
+    /// and where its earlier and later lightness curves start in the curve table and how long they are.
+    struct BalancedTerm {
+        let i: Int, j: Int
+        let weight: Double
+        let exposureDifference: Double
+        let lightnessWeight: Double
+        let earlier: Int, earlierCount: Int
+        let later: Int, laterCount: Int
+    }
+
+    /// A `BalancedTerm` as a search of one of its frames reads it: its weights and exposure difference, -1 when that
+    /// frame is the earlier and 1 when the later, the other frame's level and lightness there, and where the searched
+    /// frame's lightness curve starts and how long it is.
+    struct BalancedSide {
+        let weight: Double, lightnessWeight: Double
+        let exposureDifference: Double
+        let sign: Double
+        let other: Double, otherLight: Double
+        let start: Int, count: Int
+    }
+
+    /// Where a level falls on the response grid, `x / step`: `BalancedMultiplying` where multiplying by the step's
+    /// inverse gives the same double, a power of two, `BalancedDividing` otherwise.
+    protocol BalancedPlacing {
+        static func place(_ x: Double, step: Double, perStep: Double) -> Double
+    }
+
+    enum BalancedMultiplying: BalancedPlacing {
+        @inline(__always)
+        static func place(_ x: Double, step: Double, perStep: Double) -> Double { x * perStep }
+    }
+
+    enum BalancedDividing: BalancedPlacing {
+        @inline(__always)
+        static func place(_ x: Double, step: Double, perStep: Double) -> Double { x / step }
+    }
+
+    /// `balancedLevels`' curve table read as `BalancedEdge.loss` reads a response.
+    struct BalancedReader<Placing: BalancedPlacing> {
+        let curve: UnsafePointer<Float>
+        let step: Double
+        let perStep: Double
+
+        init(curve: UnsafePointer<Float>, step: Double) {
+            self.curve = curve
+            self.step = step
+            perStep = 1 / step
+        }
+
+        /// The lightness curve starting at `start`, `count` long, at `x`.
+        @inline(__always)
+        func light(_ start: Int, _ count: Int, _ x: Double) -> Double {
+            let t = Placing.place(x + Double(AutoPrint.bound), step: step, perStep: perStep)
+            let k = min(max(0, Int(t)), count - 2)
+            return Double(curve[start &+ k]) + (t - Double(k)) * Double(curve[start &+ k &+ 1] - curve[start &+ k])
+        }
+
+        /// The edge's exposure difference at `p` and `q`, and its lightness difference before the division by 10.
+        @inline(__always)
+        func differences(_ e: BalancedTerm, _ p: Double, _ q: Double) -> (ev: Double, difference: Double) {
+            let ev = (e.exposureDifference + (q - p)) / 0.25
+            return (ev, light(e.later, e.laterCount, q) - light(e.earlier, e.earlierCount, p))
+        }
+    }
+
+    /// `BalancedEdge.loss`'s terms, and a bound below them.
+    enum BalancedLoss {
+        /// How far past the best a lower bound must reach to stop a sum: far more than every rounding in either.
+        static let margin = 1 + 1e-6
+
+        /// `BalancedEdge.loss` from its differences.
+        @inline(__always)
+        static func term(_ weight: Double, _ lightnessWeight: Double, _ ev: Double, _ difference: Double) -> Double {
+            let l = difference / 10
+            return weight * (log1p(ev * ev) + lightnessWeight * log1p(l * l))
+        }
+
+        /// Below `term`: `log1p(y)` is at least `2y / (2 + y)` for `y >= 0`, the two over one denominator. It takes the
+        /// lightness difference before its division by 10, multiplied by 0.1 instead: within an ulp or two of it,
+        /// which `margin` covers.
+        @inline(__always)
+        static func lowerTerm(_ weight: Double, _ lightnessWeight: Double, _ ev: Double, _ difference: Double) -> Double {
+            let l = difference * 0.1
+            let a = ev * ev, b = l * l
+            return weight * (2 * (a * (2 + b) + lightnessWeight * b * (2 + a)) / ((2 + a) * (2 + b)))
+        }
     }
 }

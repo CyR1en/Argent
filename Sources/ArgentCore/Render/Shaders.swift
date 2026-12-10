@@ -512,38 +512,81 @@ enum ShaderSource {
                                           uint2 group [[threadgroup_position_in_grid]]) {
         threadgroup float luma[SHARPEN_SPAN * SHARPEN_SPAN];
         threadgroup float across1[SHARPEN_SPAN * SHARPEN_TILE];
-        threadgroup float across2[SHARPEN_SPAN * SHARPEN_TILE];
         int w = int(inTexture.get_width()), h = int(inTexture.get_height());
         int r1 = int(params.sharpenRadius), r2 = int(params.scalingRadius);
+        int sr = max(r1, r2);
+        int span = SHARPEN_TILE + 2 * sr;
         constant float *weights2 = weights + 2 * r1 + 1;
         float3 lw = float3(params.lumaR, params.lumaG, params.lumaB);
-        int2 origin = int2(group) * SHARPEN_TILE - SHARPEN_MAX_RADIUS;
+        int2 origin = int2(group) * SHARPEN_TILE - sr;
+        bool inBounds = int(gid.x) < w && int(gid.y) < h;
+        half4 pixel = inTexture.read(gid);
+        float centre = inBounds ? dot(float3(pixel.rgb), lw)
+            : dot(float3(inTexture.read(uint2(min(int(gid.x), w - 1), min(int(gid.y), h - 1))).rgb), lw);
+        luma[(int(lid.y) + sr) * span + int(lid.x) + sr] = centre;
         uint first = lid.y * SHARPEN_TILE + lid.x;
-        for (uint i = first; i < SHARPEN_SPAN * SHARPEN_SPAN; i += SHARPEN_TILE * SHARPEN_TILE) {
-            int2 p = clamp(origin + int2(i % SHARPEN_SPAN, i / SHARPEN_SPAN), int2(0), int2(w - 1, h - 1));
-            luma[i] = dot(float3(inTexture.read(uint2(p)).rgb), lw);
+        // Load only the border apron around the 16x16 center with zero integer division.
+        if (int(lid.y) < 2 * sr) {
+            int ly = int(lid.y) < sr ? int(lid.y) : (int(lid.y) + SHARPEN_TILE);
+            int sy = clamp(origin.y + ly, 0, h - 1);
+            int sx0 = clamp(origin.x + int(lid.x), 0, w - 1);
+            luma[ly * span + int(lid.x)] = dot(float3(inTexture.read(uint2(sx0, sy)).rgb), lw);
+            int lx1 = int(lid.x) + SHARPEN_TILE;
+            if (lx1 < span) {
+                int sx1 = clamp(origin.x + lx1, 0, w - 1);
+                luma[ly * span + lx1] = dot(float3(inTexture.read(uint2(sx1, sy)).rgb), lw);
+            }
+        }
+        if (int(lid.x) < 2 * sr) {
+            int lx = int(lid.x) < sr ? int(lid.x) : (int(lid.x) + SHARPEN_TILE);
+            int ly = int(lid.y) + sr;
+            int sx = clamp(origin.x + lx, 0, w - 1);
+            int sy = clamp(origin.y + ly, 0, h - 1);
+            luma[ly * span + lx] = dot(float3(inTexture.read(uint2(sx, sy)).rgb), lw);
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        for (uint i = first; i < SHARPEN_SPAN * SHARPEN_TILE; i += SHARPEN_TILE * SHARPEN_TILE) {
-            int row = int(i / SHARPEN_TILE) * SHARPEN_SPAN + int(i % SHARPEN_TILE) + SHARPEN_MAX_RADIUS;
-            float sum1 = 0.0f, sum2 = 0.0f;
-            for (int k = -r1; k <= r1; k++) { sum1 += weights[k + r1] * luma[row + k]; }
-            for (int k = -r2; k <= r2; k++) { sum2 += weights2[k + r2] * luma[row + k]; }
-            across1[i] = sum1;
-            across2[i] = sum2;
+        float blurred1 = centre;
+        if (r1 > 0) {
+            int hRows = SHARPEN_TILE + 2 * r1;
+            int yShift = sr - r1;
+            for (int i = int(first); i < hRows * SHARPEN_TILE; i += SHARPEN_TILE * SHARPEN_TILE) {
+                int hy = i >> 4, hx = i & 15;
+                int row = (hy + yShift) * span + hx + sr;
+                float sum1 = 0.0f;
+                for (int k = -r1; k <= r1; k++) { sum1 += weights[k + r1] * luma[row + k]; }
+                across1[i] = sum1;
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            if (inBounds) {
+                int column = (int(lid.y) + r1) * SHARPEN_TILE + int(lid.x);
+                blurred1 = 0.0f;
+                for (int k = -r1; k <= r1; k++) { blurred1 += weights[k + r1] * across1[column + k * SHARPEN_TILE]; }
+            }
         }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-        if (int(gid.x) >= w || int(gid.y) >= h) { return; }
-        int column = (int(lid.y) + SHARPEN_MAX_RADIUS) * SHARPEN_TILE + int(lid.x);
-        float blurred1 = 0.0f, blurred2 = 0.0f;
-        for (int k = -r1; k <= r1; k++) { blurred1 += weights[k + r1] * across1[column + k * SHARPEN_TILE]; }
-        for (int k = -r2; k <= r2; k++) { blurred2 += weights2[k + r2] * across2[column + k * SHARPEN_TILE]; }
-        float centre = luma[(lid.y + SHARPEN_MAX_RADIUS) * SHARPEN_SPAN + lid.x + SHARPEN_MAX_RADIUS];
+        float blurred2 = centre;
+        if (r2 > 0) {
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            int hRows = SHARPEN_TILE + 2 * r2;
+            int yShift = sr - r2;
+            for (int i = int(first); i < hRows * SHARPEN_TILE; i += SHARPEN_TILE * SHARPEN_TILE) {
+                int hy = i >> 4, hx = i & 15;
+                int row = (hy + yShift) * span + hx + sr;
+                float sum2 = 0.0f;
+                for (int k = -r2; k <= r2; k++) { sum2 += weights2[k + r2] * luma[row + k]; }
+                across1[i] = sum2;
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            if (inBounds) {
+                int column = (int(lid.y) + r2) * SHARPEN_TILE + int(lid.x);
+                blurred2 = 0.0f;
+                for (int k = -r2; k <= r2; k++) { blurred2 += weights2[k + r2] * across1[column + k * SHARPEN_TILE]; }
+            }
+        }
+        if (!inBounds) { return; }
         float detail = params.sharpenAmount * (centre - blurred1) + params.scalingAmount * (centre - blurred2);
         float squared = detail * detail;
         float threshold = params.sharpenThreshold;
         detail *= squared / max(squared + threshold * threshold, 1e-20f);
-        half4 pixel = inTexture.read(gid);
         float3 rgb = print_amounts(float3(pixel.rgb) + detail, float3(pixel.rgb), gid, lut, grainA, grainB, sigmas, params);
         half3 stored = print_storage(tone_curves(manual_print(presence_print(rgb, presencePrint), manual), curves, curveParams), curveParams);
         outTexture.write(half4(silver_storage(stored, params), pixel.a), gid);
@@ -794,6 +837,64 @@ enum ShaderSource {
         }
         out.write(float4(sum/area,0,1),id);
     }
+    // `layer_restrict` for a tile of cells at once, to the bit: the tile's fine rows are read once, together, a few at a time,
+    // into threadgroup memory, and each cell then sums its window from there in `layer_restrict`'s own order, row by row and
+    // left to right, with its weights made as it makes them. (A weight made ahead and kept is not the same float: the
+    // compiler fuses `axis_weight` into the product it feeds, so only the integers are made ahead.)
+    kernel void layer_restrict_tile(texture2d<float,access::read> input [[texture(0)]],
+                                    texture2d<float,access::write> out [[texture(1)]],
+                                    device const float *wx [[buffer(0)]], device const float *wy [[buffer(1)]],
+                                    constant float2 &source [[buffer(2)]], constant int &chunk [[buffer(3)]],
+                                    threadgroup float2 *rows [[threadgroup(0)]],
+                                    threadgroup int2 *columns [[threadgroup(1)]],
+                                    threadgroup float *columnWeights [[threadgroup(2)]],
+                                    uint2 group [[threadgroup_position_in_grid]], uint2 lid [[thread_position_in_threadgroup]],
+                                    uint2 size [[threads_per_threadgroup]]) {
+        int2 nf(input.get_width(),input.get_height()), nc(out.get_width(),out.get_height());
+        int2 first=int2(group)*int2(size), id=first+int2(lid);
+        int2 last=min(first+int2(size),nc)-1;
+        int2 tileLo=max(int2(0),((2*first-1)*nf)/(2*nc)-1);
+        int2 tileHi=min(nf,((2*last+3)*nf)/(2*nc)+1);
+        int span=tileHi.x-tileLo.x;
+        int linear=int(lid.y*size.x+lid.x), count=int(size.x*size.y);
+        for (int i=linear; i<span; i+=count) {
+            // `layer_position`'s integer half; its fraction is made in the sum, from the same integers, as `axis_weight` makes it.
+            int n=(2*(tileLo.x+i)+1)*nc.x-nf.x, d=2*nf.x;
+            int q=n<0 ? -1 : n/d;
+            columns[i]=int2(q,n-q*d);
+            columnWeights[i]=wx[tileLo.x+i];
+        }
+        bool inside=id.x<nc.x && id.y<nc.y;
+        int2 lo=max(int2(0),((2*id-1)*nf)/(2*nc)-1);
+        int2 hi=min(nf,((2*id+3)*nf)/(2*nc)+1);
+        float2 sum(0.f); float area=0.f;
+        for (int y0=tileLo.y; y0<tileHi.y; y0+=chunk) {
+            int height=min(chunk,tileHi.y-y0);
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            for (int i=linear; i<height*span; i+=count) {
+                int r=i/span, x=i-r*span;
+                float3 e=input.read(uint2(tileLo.x+x,y0+r)).rgb;
+                if (source.x>0.f) { e=layer_excess(e*source.y,source.x); }
+                rows[i]=e.rg;
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            if (!inside) { continue; }
+            for (int y=max(lo.y,y0); y<min(hi.y,y0+height); ++y) {
+                float v=wy[y]*axis_weight(y,id.y,nf.y,nc.y);
+                threadgroup const float2 *row=rows+(y-y0)*span;
+                for (int x=lo.x; x<hi.x; ++x) {
+                    int2 q=columns[x-tileLo.x];
+                    float2 p=float2(float(q.x),float(q.y)/float(2*nf.x));
+                    int j=int(p.x);
+                    float a=(clamp(j,0,nc.x-1)==id.x ? 1.f-p.y : 0.f) + (clamp(j+1,0,nc.x-1)==id.x ? p.y : 0.f);
+                    float w=v*columnWeights[x-tileLo.x]*a;
+                    float2 e=row[x-tileLo.x];
+                    sum+=w*e; area+=w;
+                }
+            }
+        }
+        if (inside) { out.write(float4(sum/area,0,1),uint2(id)); }
+    }
     static inline int reflect_cell(int i,int n) {
         int p=i%(2*n); if(p<0) p+=2*n;
         return min(p,2*n-1-p);
@@ -871,6 +972,65 @@ enum ShaderSource {
             a+=small.read(at).rgb*tap[abs(i)].rgb; b+=large.read(at).rgb*tap[p.y+abs(i)].rgb;
         }
         uint2 at(id.x,y);
+        float4 orig=surface.read(at);
+        float3 v=mix(a,b,mixing.rgb);
+        if(mixing.w!=0.f) {
+            float3 d=mixing.rgb*(a-b), bound=select(1.f-orig.rgb,orig.rgb,d<0.f);
+            v=orig.rgb + bound*tanh(clamp(d/max(bound,1e-20f),-10.f,10.f));
+        }
+        surface.write(float4(half4(half3(v),half(orig.a))),at);
+    }
+    // `optical_horizontal` and `optical_vertical` with their rows read once a threadgroup into threadgroup memory: each sum the
+    // same terms in the same order. The horizontal pass takes 256 pixels of a row and the row's taps around them; the vertical a
+    // 16 x 16 tile, the strip rows its columns read taken 32 at a time, `p.w` the rows the pass makes.
+    kernel void optical_horizontal_tile(texture2d<float,access::read> input [[texture(0)]],
+                                        texture2d<float,access::write> small [[texture(1)]],
+                                        texture2d<float,access::write> large [[texture(2)]],
+                                        device const float4 *tap [[buffer(0)]], constant int4 &p [[buffer(1)]],
+                                        threadgroup float4 *row [[threadgroup(0)]],
+                                        uint2 tgid [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]]) {
+        int width=int(input.get_width()), halo=p.y-1, x0=int(tgid.x)*256;
+        uint y=tgid.y+p.x;
+        for(int k=int(tid);k<256+2*halo;k+=256) row[k]=input.read(uint2(reflect_cell(x0-halo+k,width),y));
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        int x=x0+int(tid), c=int(tid)+halo;
+        if(x>=width) return;
+        float3 v=row[c].rgb, a=tap[0].rgb*v, b=tap[p.y].rgb*v;
+        for(int i=1;i<p.y;i++) {
+            v=row[c-i].rgb+
+              row[c+i].rgb;
+            a+=v*tap[i].rgb; b+=v*tap[p.y+i].rgb;
+        }
+        uint2 at(x,y%p.z);
+        small.write(float4(half4(half3(a),1.h)),at); large.write(float4(half4(half3(b),1.h)),at);
+    }
+    kernel void optical_vertical_tile(texture2d<float,access::read_write> surface [[texture(0)]],
+                                      texture2d<float,access::read> small [[texture(1)]],
+                                      texture2d<float,access::read> large [[texture(2)]],
+                                      device const float4 *tap [[buffer(0)]], constant int4 &p [[buffer(1)]],
+                                      constant float4 &mixing [[buffer(2)]],
+                                      threadgroup float4 *rowsSmall [[threadgroup(0)]], threadgroup float4 *rowsLarge [[threadgroup(1)]],
+                                      uint2 tgid [[threadgroup_position_in_grid]], uint2 tid [[thread_position_in_threadgroup]]) {
+        int width=int(surface.get_width()), height=int(surface.get_height());
+        int x0=int(tgid.x)*16, x=x0+int(tid.x), row=int(tgid.y)*16+int(tid.y), y=row+p.x;
+        int first=int(tgid.y)*16+p.x+1-p.y, total=16+2*(p.y-1), linear=int(tid.y)*16+int(tid.x);
+        float3 a(0.f),b(0.f);
+        for(int c0=0;c0<total;c0+=32) {
+            int rows=min(32,total-c0);
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            for(int k=linear;k<rows*16;k+=256) {
+                uint2 at(min(x0+(k&15),width-1),reflect_cell(first+c0+(k>>4),height)%p.z);
+                rowsSmall[k]=small.read(at); rowsLarge[k]=large.read(at);
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            int lo=max(c0,int(tid.y)), hi=min(c0+rows,int(tid.y)+2*p.y-1);
+            for(int j=lo;j<hi;j++) {
+                int i=j-int(tid.y)-(p.y-1), k=(j-c0)*16+int(tid.x);
+                a+=rowsSmall[k].rgb*tap[abs(i)].rgb; b+=rowsLarge[k].rgb*tap[p.y+abs(i)].rgb;
+            }
+        }
+        if(x>=width || row>=p.w) return;
+        uint2 at(x,y);
         float4 orig=surface.read(at);
         float3 v=mix(a,b,mixing.rgb);
         if(mixing.w!=0.f) {

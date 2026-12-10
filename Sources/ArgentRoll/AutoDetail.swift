@@ -32,74 +32,140 @@ enum AutoDetail {
     static func protect(_ prior: PrintAim, descriptor: SequenceDescriptor, analysis: ExposureAnalysis,
                         stock: Stock, controls: RollControls, iso: Int?, allowLevelMove: Bool = true) -> PrintAim {
         let w = descriptor.width, h = descriptor.height
-        guard (1...SequenceDescriptor.longSide).contains(w), (1...SequenceDescriptor.longSide).contains(h),
-              descriptor.rgb.count == 3 * w * h, descriptor.detail.count == w * h,
-              descriptor.unclipped.count == w * h else { return prior }
-        func patch(_ rgb: SIMD3<Float>) -> Patch? {
+        // The sides are checked before they are multiplied: a descriptor's are public, and a product past `Int` traps.
+        guard (1...SequenceDescriptor.longSide).contains(w), (1...SequenceDescriptor.longSide).contains(h) else { return prior }
+        let count = w * h
+        guard descriptor.rgb.count == 3 * count, descriptor.detail.count == count,
+              descriptor.unclipped.count == count else { return prior }
+        @inline(__always)
+        func makePatch(_ rgb: SIMD3<Float>) -> Patch? {
             let y = (rgb * Rec2020.luma).sum()
             guard y > 0, y.isFinite, rgb.min().isFinite, rgb.max().isFinite else { return nil }
             return Patch(rgb: rgb, y: y, stops: log2(y / 0.18))
         }
-        let patches = (0..<(w * h)).map { i in
-            patch(SIMD3(descriptor.rgb[3 * i], descriptor.rgb[3 * i + 1], descriptor.rgb[3 * i + 2]))
-        }
-        var highlights: [Pair] = [], shadows: [Pair] = []
-        for i in patches.indices {
-            guard let a = patches[i], descriptor.unclipped[i] >= 0.9 else { continue }
-            for j in [i % w + 1 < w ? i + 1 : i, i + w < w * h ? i + w : i] where j != i {
-                guard let b = patches[j], descriptor.unclipped[j] >= 0.9,
-                      max(descriptor.detail[i], descriptor.detail[j]) >= 0.045 else { continue }
-                let pair = a.stops < b.stops ? Pair(low: a, high: b) : Pair(low: b, high: a)
-                let chroma = pair.low.rgb / pair.low.y - pair.high.rgb / pair.high.y
-                guard (0.18...1.15).contains(pair.separation),
-                      (chroma * chroma).sum() <= 0.09 else { continue }
-                if pair.low.stops - prior.level >= 1.75 {
-                    highlights.append(pair)
-                } else if pair.high.stops - prior.level <= -1.75, reliableShadow(pair, noise: descriptor.noise, iso: iso) {
-                    shadows.append(pair)
+        var patches = [Patch?](repeating: nil, count: count)
+        descriptor.rgb.withUnsafeBufferPointer { rgbBuf in
+            let rPtr = rgbBuf.baseAddress!
+            patches.withUnsafeMutableBufferPointer { pBuf in
+                for i in 0..<count {
+                    let b = i &* 3
+                    pBuf[i] = makePatch(SIMD3(rPtr[b], rPtr[b &+ 1], rPtr[b &+ 2]))
                 }
             }
         }
-        let minimum = max(4, w * h / 60)
+        var highlights: [Pair] = [], shadows: [Pair] = []
+        patches.withUnsafeBufferPointer { pBuf in
+            descriptor.unclipped.withUnsafeBufferPointer { uBuf in
+                descriptor.detail.withUnsafeBufferPointer { dBuf in
+                    let pPtr = pBuf.baseAddress!
+                    let uPtr = uBuf.baseAddress!
+                    let dPtr = dBuf.baseAddress!
+                    let noise = descriptor.noise
+
+                    @inline(__always)
+                    func checkNeighbor(_ i: Int, _ j: Int, _ a: Patch, _ detI: Float) {
+                        guard uPtr[j] >= 0.9, let b = pPtr[j], max(detI, dPtr[j]) >= 0.045 else { return }
+                        let pair = a.stops < b.stops ? Pair(low: a, high: b) : Pair(low: b, high: a)
+                        let sep = pair.separation
+                        guard sep >= 0.18 && sep <= 1.15 else { return }
+                        let chroma = pair.low.rgb / pair.low.y - pair.high.rgb / pair.high.y
+                        guard (chroma * chroma).sum() <= 0.09 else { return }
+                        if pair.low.stops - prior.level >= 1.75 {
+                            highlights.append(pair)
+                        } else if pair.high.stops - prior.level <= -1.75, reliableShadow(pair, noise: noise, iso: iso) {
+                            shadows.append(pair)
+                        }
+                    }
+
+                    for y in 0..<h {
+                        let rowStart = y &* w
+                        let hasBelow = y &+ 1 < h
+                        for x in 0..<w {
+                            let i = rowStart &+ x
+                            guard uPtr[i] >= 0.9, let a = pPtr[i] else { continue }
+                            let detI = dPtr[i]
+                            if x &+ 1 < w { checkNeighbor(i, i &+ 1, a, detI) }
+                            if hasBelow { checkNeighbor(i, i &+ w, a, detI) }
+                        }
+                    }
+                }
+            }
+        }
+        let minimum = max(4, count / 60)
         highlights = highlights.count >= minimum ? distributed(highlights, limit: 128) : []
         shadows = shadows.count >= minimum ? distributed(shadows, limit: 128) : []
         guard !highlights.isEmpty || !shadows.isEmpty else { return prior }
 
-        let mids = distributed(patches.compactMap { $0 }.filter { abs($0.stops - prior.level) <= 0.35 }, limit: 32)
+        var midCandidates: [Patch] = []
+        for p in patches {
+            if let p, abs(p.stops - prior.level) <= 0.35 { midCandidates.append(p) }
+        }
+        let mids = distributed(midCandidates, limit: 32)
         let faces = analysis.faces.compactMap { face -> Patch? in
             guard (face.confidence ?? 0) >= 0.7, (face.skinArea ?? 0) >= 0.01, (face.clipped ?? 1) < 0.1,
                   let skin = face.skin, skin.count == 3 else { return nil }
-            return patch(SIMD3(skin[0], skin[1], skin[2]))
+            return makePatch(SIMD3(skin[0], skin[1], skin[2]))
         }
+        // The stock resolved to each prediction's process and print, and the tone's negative table for its rating and
+        // light, are the same for every aim that names the same ones: each is made once and kept for those.
+        var resolvedFor: (process: String?, print: String?, stock: Stock)?
+        var negativesFor: (process: String?, print: String?, ratedAt: Float?, light: String?, table: [SIMD3<Float>])?
         func predict(_ aim: PrintAim) -> PrintPatchResponse? {
-            try? PrintPatchResponse(stock: stock, settings: controls.settings(for: stock, aim: aim))
+            let settings = controls.settings(for: stock, aim: aim)
+            let resolved: Stock
+            if let known = resolvedFor, known.process == settings.processID, known.print == settings.printMediumID {
+                resolved = known.stock
+            } else {
+                resolved = (try? stock.resolved(processID: settings.processID, printMediumID: settings.printMediumID)) ?? stock
+                resolvedFor = (settings.processID, settings.printMediumID, resolved)
+            }
+            var negatives: [SIMD3<Float>]?
+            if settings.tone.isActive, resolved.monochrome == nil {
+                if let known = negativesFor, known.process == settings.processID, known.print == settings.printMediumID,
+                   known.ratedAt == settings.ratedAt, known.light == settings.captureIlluminantID {
+                    negatives = known.table
+                } else {
+                    let table = PrintTone.negativeTable(resolvedStock: resolved, settings: settings)
+                    negativesFor = (settings.processID, settings.printMediumID, settings.ratedAt, settings.captureIlluminantID, table)
+                    negatives = table
+                }
+            }
+            return try? PrintPatchResponse(resolvedStock: resolved, settings: settings, precomputedNegatives: negatives)
         }
         guard let original = predict(prior) else { return prior }
-        let bright = measure(highlights, with: original)
-        let dark = measure(shadows, with: original)
+        let (bright, dark, midBase, faceBase) = original.withFastSample { eval -> (Tail, Tail, [(Patch, Float)], [(Patch, Float)]) in
+            let b = measure(highlights, eval: eval)
+            let d = measure(shadows, eval: eval)
+            guard b.isAtRisk || d.isAtRisk else { return (b, d, [], []) }
+            let mb = mids.map { ($0, lightness(eval($0.rgb, $0.stops).rgb)) }
+            let fb = faces.map { ($0, lightness(eval($0.rgb, $0.stops).rgb)) }
+            return (b, d, mb, fb)
+        }
         guard bright.isAtRisk || dark.isAtRisk else { return prior }
 
-        let midBase = mids.map { ($0, lightness(original.sample($0.rgb, baseStops: $0.stops).rgb)) }
-        let faceBase = faces.map { ($0, lightness(original.sample($0.rgb, baseStops: $0.stops).rgb)) }
         func enoughGain(before: Float, after: Float) -> Bool {
             before - after >= min(max(0.10 * before, 0.05), 0.10)
         }
         func improves(_ aim: PrintAim, bright currentBright: Tail, dark currentDark: Tail, maxMidShift: Float = 3.5) -> (Tail, Tail)? {
-            guard let response = predict(aim), faceBase.allSatisfy({ p, baseline in
-                abs(lightness(response.sample(p.rgb, baseStops: p.stops).rgb) - baseline) <= 2.0
-            }) else { return nil }
-            if !midBase.isEmpty {
-                let meanShift = midBase.reduce(Float.zero) { sum, item in
-                    sum + abs(lightness(response.sample(item.0.rgb, baseStops: item.0.stops).rgb) - item.1)
-                } / Float(midBase.count)
-                guard meanShift <= maxMidShift else { return nil }
+            guard let response = predict(aim) else { return nil }
+            return response.withFastSample { eval -> (Tail, Tail)? in
+                for (p, baseline) in faceBase {
+                    if abs(lightness(eval(p.rgb, p.stops).rgb) - baseline) > 2.0 { return nil }
+                }
+                if !midBase.isEmpty {
+                    var sumShift: Float = 0
+                    for (p, baseline) in midBase {
+                        sumShift += abs(lightness(eval(p.rgb, p.stops).rgb) - baseline)
+                    }
+                    guard sumShift / Float(midBase.count) <= maxMidShift else { return nil }
+                }
+                let newBright = measure(highlights, eval: eval), newDark = measure(shadows, eval: eval)
+                guard newBright.protects(bright), newDark.protects(dark),
+                      newBright.protects(currentBright), newDark.protects(currentDark),
+                      (currentBright.isAtRisk && enoughGain(before: currentBright.deficit, after: newBright.deficit))
+                        || (currentDark.isAtRisk && enoughGain(before: currentDark.deficit, after: newDark.deficit)) else { return nil }
+                return (newBright, newDark)
             }
-            let newBright = measure(highlights, with: response), newDark = measure(shadows, with: response)
-            guard newBright.protects(bright), newDark.protects(dark),
-                  newBright.protects(currentBright), newDark.protects(currentDark),
-                  (currentBright.isAtRisk && enoughGain(before: currentBright.deficit, after: newBright.deficit))
-                    || (currentDark.isAtRisk && enoughGain(before: currentDark.deficit, after: newDark.deficit)) else { return nil }
-            return (newBright, newDark)
         }
 
         var aim = prior
@@ -154,11 +220,12 @@ enum AutoDetail {
         SequenceAims.lightness((rgb * Rec2020.luma).sum())
     }
 
-    private static func measure(_ pairs: [Pair], with response: PrintPatchResponse) -> Tail {
+    private static func measure(_ pairs: [Pair], eval: (SIMD3<Float>, Float) -> (rgb: SIMD3<Float>, clamped: Bool)) -> Tail {
         var tail = Tail()
+        tail.separations.reserveCapacity(pairs.count)
         for pair in pairs {
-            let low = response.sample(pair.low.rgb, baseStops: pair.base)
-            let high = response.sample(pair.high.rgb, baseStops: pair.base)
+            let low = eval(pair.low.rgb, pair.base)
+            let high = eval(pair.high.rgb, pair.base)
             let separation = (lightness(high.rgb) - lightness(low.rgb)) / pair.separation
             if low.clamped || high.clamped { tail.clamped += 1 }
             if separation < 0 { tail.reversed += 1 }

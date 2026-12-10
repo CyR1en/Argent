@@ -63,38 +63,51 @@ public struct ARWFrameInfo: Sendable, Equatable {
     public var isPortrait: Bool { [.left, .leftMirrored, .right, .rightMirrored].contains(orientation) }
 
     public static func read(from url: URL) throws -> ARWFrameInfo {
-        let handle = try FileHandle(forReadingFrom: url)
-        defer { try? handle.close() }
-        return try parse(TIFFReader(handle: handle))
+        let reader = try TIFFReader(url: url)
+        return try parse(reader)
     }
 
-    static func parse(_ reader: TIFFReader) throws -> ARWFrameInfo {
+    /// The frame's information from `reader`; `ifd0`, IFD0 and the offset after it as `readIFDWithNext` gives them, when
+    /// the caller has read it already.
+    static func parse(_ reader: TIFFReader,
+                      ifd0: (entries: [UInt16: TIFFReader.Entry], nextOffset: Int?)? = nil) throws -> ARWFrameInfo {
         var info = ARWFrameInfo()
-        var jpegs: [(ifd: Int, range: ByteRange)] = []
+        var preview: ByteRange?
+        var largest: ByteRange?
         var offset = reader.firstIFDOffset
         var index = 0
         while offset != 0, index < 8 {
-            let ifd = try reader.readIFD(at: offset)
+            let ifd: [UInt16: TIFFReader.Entry]
+            let next: Int?
+            if index == 0, let ifd0 {
+                (ifd, next) = ifd0
+            } else {
+                (ifd, next) = try reader.readIFDWithNext(at: offset)
+            }
             if let start = ifd[0x0201], let length = ifd[0x0202],
-               let o = try reader.integers(start).first, let l = try reader.integers(length).first, l > 0 {
-                jpegs.append((index, ByteRange(offset: o, length: l)))
+               let o = try reader.firstInteger(start), let l = try reader.firstInteger(length), l > 0 {
+                let range = ByteRange(offset: o, length: l)
+                if index == 0 { preview = range }
+                if largest == nil || l > largest!.length { largest = range }
             }
             if index == 0 {
                 info.model = try ifd[0x0110].map { try reader.string($0) } ?? ""
-                let raw = try ifd[0x0112].map { try reader.integers($0).first ?? 1 } ?? 1
+                let raw = try ifd[0x0112].flatMap { try reader.firstInteger($0) } ?? 1
                 // TIFFReader hands signed types through as negative Ints, and UInt32(raw)
                 // traps on them — a trap no caller can catch. Convert losslessly and fall
                 // back to .up for anything unrepresentable or not an Exif orientation.
                 info.orientation = UInt32(exactly: raw).flatMap { CGImagePropertyOrientation(rawValue: $0) } ?? .up
-                if let exifEntry = ifd[0x8769], let exifOffset = try reader.integers(exifEntry).first {
+                if let exifEntry = ifd[0x8769], let exifOffset = try reader.firstInteger(exifEntry) {
                     try readExif(reader, at: exifOffset, into: &info)
                 }
             }
-            offset = try reader.nextIFDOffset(after: offset)
+            // A chain whose next offset lies past the file's end is truncated.
+            guard let next else { throw ARWLayout.ReadError.truncated }
+            offset = next
             index += 1
         }
-        info.preview = jpegs.first { $0.ifd == 0 }?.range
-        info.fullSizePreview = jpegs.max { $0.range.length < $1.range.length }?.range
+        info.preview = preview
+        info.fullSizePreview = largest
         return info
     }
 
@@ -106,14 +119,14 @@ public struct ARWFrameInfo: Sendable, Equatable {
             info.captureDate = captureDate(try reader.string(entry), subseconds: subseconds)
         }
         info.captureOffset = try exif[0x9011].map { try reader.string($0) }.flatMap { $0.isEmpty ? nil : $0 }
-        info.exposureTime = try exif[0x829A].flatMap { try reader.doubles($0).first }
-        info.fNumber = try exif[0x829D].flatMap { try reader.doubles($0).first }
-        info.exposureBias = try? exif[0x9204].flatMap { try reader.doubles($0).first }
+        info.exposureTime = try exif[0x829A].flatMap { try reader.firstDouble($0) }
+        info.fNumber = try exif[0x829D].flatMap { try reader.firstDouble($0) }
+        info.exposureBias = try? exif[0x9204].flatMap { try reader.firstDouble($0) }
         // ISOSpeedRatings saturates at 65535; RecommendedExposureIndex holds the real value.
-        let ratings = try exif[0x8827].flatMap { try reader.integers($0).first }
-        let recommended = try exif[0x8832].flatMap { try reader.integers($0).first }
+        let ratings = try exif[0x8827].flatMap { try reader.firstInteger($0) }
+        let recommended = try exif[0x8832].flatMap { try reader.firstInteger($0) }
         info.iso = ratings.flatMap { $0 == 65535 ? nil : $0 } ?? recommended ?? ratings
-        info.flashFired = try exif[0x9209].flatMap { try reader.integers($0).first }.map { $0 & 1 == 1 }
+        info.flashFired = try exif[0x9209].flatMap { try reader.firstInteger($0) }.map { $0 & 1 == 1 }
     }
 
     /// The light the exposure was set for, in EV at ISO 100: log2(N^2 / t) - log2(ISO / 100).
@@ -126,6 +139,61 @@ public struct ARWFrameInfo: Sendable, Equatable {
     /// "2023:10:19 16:13:48" and "776" as an instant, read in UTC. An invalid fraction
     /// leaves the whole-second time intact.
     static func captureDate(_ text: String, subseconds: String?) -> Date? {
+        guard let date = wholeSeconds(text) else { return nil }
+        guard let digits = subseconds?.trimmingCharacters(in: .whitespaces), !digits.isEmpty,
+              digits.utf8.allSatisfy({ (0x30...0x39).contains($0) }),
+              let fraction = Double("0." + digits), (0..<1).contains(fraction) else { return date }
+        return date.addingTimeInterval(fraction)
+    }
+
+    /// The whole seconds of `text`: an Exif date of six unsigned fields, each a valid one, counted from the epoch
+    /// in integers, which is what the Gregorian calendar gives from 1600 on; anything else through the calendar.
+    private static func wholeSeconds(_ text: String) -> Date? {
+        var fields = (0, 0, 0, 0, 0, 0)
+        var count = 0, value = 0, digits = 0
+        var plain = true
+        for byte in text.utf8 {
+            if byte == 0x3A || byte == 0x20 {  // ':' or ' '
+                guard digits > 0 else { plain = false; break }
+                switch count {
+                case 0: fields.0 = value
+                case 1: fields.1 = value
+                case 2: fields.2 = value
+                case 3: fields.3 = value
+                case 4: fields.4 = value
+                default: plain = false
+                }
+                count += 1; value = 0; digits = 0
+            } else if (0x30...0x39).contains(byte), digits < 9 {
+                value = value * 10 + Int(byte - 0x30)
+                digits += 1
+            } else {
+                plain = false
+                break
+            }
+            if !plain { break }
+        }
+        if plain, count == 5, digits > 0 {
+            fields.5 = value
+            let (year, month, day, hour, minute, second) = fields
+            let isLeap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+            let days: Int
+            switch month {
+            case 1, 3, 5, 7, 8, 10, 12: days = 31
+            case 4, 6, 9, 11: days = 30
+            case 2: days = isLeap ? 29 : 28
+            default: days = 0
+            }
+            if (1600...9999).contains(year), day >= 1, day <= days, hour < 24, minute < 60, second < 60 {
+                // Days from the epoch in the proleptic Gregorian calendar (H. Hinnant's days_from_civil).
+                let y = month <= 2 ? year - 1 : year
+                let era = y / 400, yearOfEra = y - era * 400
+                let dayOfYear = (153 * (month + (month > 2 ? -3 : 9)) + 2) / 5 + day - 1
+                let dayOfEra = yearOfEra * 365 + yearOfEra / 4 - yearOfEra / 100 + dayOfYear
+                let epochDays = era * 146_097 + dayOfEra - 719_468
+                return Date(timeIntervalSince1970: Double(epochDays * 86_400 + hour * 3_600 + minute * 60 + second))
+            }
+        }
         let parts = text.split(whereSeparator: { $0 == ":" || $0 == " " }).compactMap { Int($0) }
         guard parts.count == 6 else { return nil }
         var components = DateComponents(year: parts[0], month: parts[1], day: parts[2],
@@ -133,11 +201,7 @@ public struct ARWFrameInfo: Sendable, Equatable {
         components.timeZone = TimeZone(secondsFromGMT: 0)
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(secondsFromGMT: 0)!
-        guard let date = calendar.date(from: components) else { return nil }
-        guard let digits = subseconds?.trimmingCharacters(in: .whitespaces), !digits.isEmpty,
-              digits.utf8.allSatisfy({ (0x30...0x39).contains($0) }),
-              let fraction = Double("0." + digits), (0..<1).contains(fraction) else { return date }
-        return date.addingTimeInterval(fraction)
+        return calendar.date(from: components)
     }
 }
 

@@ -124,6 +124,39 @@ func syntheticUncompressedFile(width: Int = 48, height: Int = 32, strips: Int = 
         #expect(unpacked == read)
     }
 
+    /// A strip large enough to be read in parallel is read to its last byte whatever its length: one
+    /// a few bytes past a whole number of page-aligned shares for any worker count, as a strip of
+    /// 49152 k + 8 bytes is for twelve, leaves none of its tail as the destination held it.
+    @Test func readsTheTailOfAStripReadInParallel() throws {
+        let largest = 4096 * 12 * 88 + 11
+        let gap = 6
+        var bytes = [UInt8](repeating: 0, count: gap + largest)
+        for i in bytes.indices { bytes[i] = UInt8(truncatingIfNeeded: (i &* 2654435761) >> 13) }
+        let url = try temporaryRaw(Data(bytes))
+        defer { try? FileManager.default.removeItem(at: url) }
+        let descriptor = open(url.path, O_RDONLY)
+        defer { close(descriptor) }
+        var counts: [Int] = []
+        for workers in 1...12 {
+            let share = 4096 * ((4 * 1024 * 1024 / workers + 4095) / 4096 + 1)
+            for extra in Set([0, 1, workers / 2, workers - 1]) { counts.append(share * workers + extra) }
+        }
+        counts.append(4096 * 12 * 86 + 8)
+        for count in counts {
+            precondition(count <= largest)
+            let raw = SonyUncompressedRaw(width: 0, height: 0, stripOffsets: [gap], stripByteCounts: [count], cfa: [0, 1, 1, 2],
+                                          blackLevels: [512, 512, 512, 512], whiteLevel: 16383, cropOrigin: .init(x: 0, y: 0),
+                                          cropSize: .init(width: 0, height: 0), validSize: .init(width: 0, height: 0))
+            var out = [UInt8](repeating: 0xEE, count: count)
+            try out.withUnsafeMutableBytes { try raw.readSamples(from: descriptor, into: $0.baseAddress!) }
+            let same = out.withUnsafeBytes { o in bytes.withUnsafeBytes { memcmp(o.baseAddress!, $0.baseAddress! + gap, count) == 0 } }
+            if !same {
+                let wrong = (0..<count).first { out[$0] != bytes[gap + $0] } ?? -1
+                Issue.record("a strip of \(count) bytes: byte \(wrong) unread")
+            }
+        }
+    }
+
     /// A file shortened after its structure was read is a short read, which the decoder reports as
     /// a damaged file, and never a crash.
     @Test func aFileCutShortIsAShortRead() throws {

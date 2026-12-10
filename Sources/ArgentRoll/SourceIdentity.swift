@@ -2,6 +2,7 @@ import ArgentCore
 import CryptoKit
 import Darwin
 import Foundation
+import Synchronization
 
 /// A raw file's version as the file system records it, read without opening the file: which file
 /// it is (its device and inode), its size, and when its contents and its status last changed, to
@@ -34,11 +35,15 @@ public struct SourceStamp: Sendable, Hashable, Codable {
         self.changed = changed
     }
 
-    /// The stamp of the regular file at `url` now, if its times fit in signed 64-bit nanoseconds.
+    /// The stamp of the regular file at `url` now, if its times fit in signed 64-bit nanoseconds. A URL that is not a file
+    /// URL names no file, so it has none: its `path` would stat a local file of that path, and each check that starts from a
+    /// stamp would take that file for it.
     public static func of(_ url: URL) -> SourceStamp? {
+        guard url.isFileURL else { return nil }
+        let path = url.path
         var info = stat()
-        guard stat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
-        return SourceStamp(info, keepsChangeTime: ChangeTimes.shared.kept(on: info.st_dev) { statfs(url.path, &$0) })
+        guard stat(path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
+        return SourceStamp(info, keepsChangeTime: ChangeTimes.shared.kept(on: info.st_dev) { statfs(path, &$0) })
     }
 
     static func of(descriptor: Int32) -> SourceStamp? {
@@ -194,7 +199,9 @@ public final class SourceDigests: @unchecked Sendable {
 
     /// The file's SHA-256 if it is known for the file's version now, without reading the file.
     public func known(_ url: URL) -> Verified? {
-        guard let source = SourceStamp.of(url) else { return nil }
+        // Only a file URL names a file, as `read` holds: the stamp reads `path`, so another scheme's URL with a kept file's
+        // path would be given that file's digest.
+        guard url.isFileURL, let source = SourceStamp.of(url) else { return nil }
         let key = Self.key(source, url)
         return lock.withLock {
             guard var entry = entries[key] else { return nil }
@@ -222,41 +229,49 @@ public final class SourceDigests: @unchecked Sendable {
 
     /// The file's SHA-256 read whole, not kept: throws when the file cannot be read to its end, or
     /// its stamp changed while it was read, or it was replaced under its name.
+    ///
+    /// Read a megabyte at a time into one buffer of its own: `FileHandle` handed each chunk back autoreleased, and a worker
+    /// thread drains its pool only when the whole check ends, so 10 raws held about 480 MB that way (measured, 2026-10-18).
     public static func read(_ url: URL, stopped: () -> Bool = { false }) throws -> Verified {
-        let handle: FileHandle
-        do {
-            handle = try FileHandle(forReadingFrom: url)
-        } catch {
-            throw Failure.unreadable(error.localizedDescription)
+        // Only a file URL names a file: `path` of another scheme's URL would be read as a local path, as
+        // `FileHandle(forReadingFrom:)` read it too. The app never passes one.
+        guard url.isFileURL else { throw Failure.unreadable("\(url.absoluteString) is not a file URL") }
+        var code = EINVAL
+        let fd: Int32 = url.withUnsafeFileSystemRepresentation { path in
+            guard let path else { return -1 }
+            let fd = open(path, O_RDONLY | O_CLOEXEC)
+            if fd < 0 { code = errno }
+            return fd
         }
-        defer { try? handle.close() }
-        guard let before = SourceStamp.of(descriptor: handle.fileDescriptor) else { throw Failure.unreadable("not a file") }
+        if fd < 0 {
+            // Said as Foundation says it, as the raw's failure always was: the file named, and why.
+            do { try FileHandle(forReadingFrom: url).close() } catch { throw Failure.unreadable(error.localizedDescription) }
+            throw Failure.unreadable(String(cString: strerror(code)))
+        }
+        defer { close(fd) }
+        guard let before = SourceStamp.of(descriptor: fd) else { throw Failure.unreadable("not a file") }
+        let chunk = 1 << 20
+        let buffer = UnsafeMutableRawPointer.allocate(byteCount: chunk, alignment: 16_384)
+        defer { buffer.deallocate() }
         var hash = SHA256()
         var count: Int64 = 0
-        do {
-            while true {
-                if stopped() { throw Failure.stopped }
-                // FileHandle hands each chunk back autoreleased, and a worker thread drains its pool
-                // only when the whole check ends: 10 raws held about 480 MB that way, which raised the
-                // develop's memory floor until every frame ran alone (measured, 2026-10-18).
-                let read = try autoreleasepool { () throws -> Int in
-                    guard let chunk = try handle.read(upToCount: 1 << 20), !chunk.isEmpty else { return 0 }
-                    hash.update(data: chunk)
-                    return chunk.count
-                }
-                if read == 0 { break }
-                count += Int64(read)
+        while true {
+            if stopped() { throw Failure.stopped }
+            let read = Darwin.read(fd, buffer, chunk)
+            if read < 0 {
+                let code = errno
+                if code == EINTR { continue }
+                throw Failure.unreadable(String(cString: strerror(code)))
             }
-        } catch let failure as Failure {
-            throw failure
-        } catch {
-            throw Failure.unreadable(error.localizedDescription)
+            if read == 0 { break }
+            hash.update(bufferPointer: UnsafeRawBufferPointer(start: buffer, count: read))
+            count += Int64(read)
         }
         guard count == before.size else { throw Failure.incomplete(expected: before.size, read: count) }
-        guard SourceStamp.of(descriptor: handle.fileDescriptor) == before, SourceStamp.of(url) == before else {
+        guard SourceStamp.of(descriptor: fd) == before, SourceStamp.of(url) == before else {
             throw Failure.changedWhileRead
         }
-        return Verified(sha256: hash.finalize().map { String(format: "%02x", $0) }.joined(), source: before)
+        return Verified(sha256: hash.finalize().hexString, source: before)
     }
 
     /// Writes what is kept to the file now, if anything changed, for tests and for quitting.
@@ -273,10 +288,27 @@ public final class SourceDigests: @unchecked Sendable {
         flush()
     }
 
+    /// `volumeName(of:)` by device, each for `volumeNameLifetime` only: a roll opening asks for every frame's at once, and asking the
+    /// volume costs tens of microseconds each time, but a device number is given again at the next mount, so a name is never kept
+    /// for longer than it takes to unmount one volume and mount another.
+    private static let volumeNames = Mutex<[Int32: (name: String?, until: UInt64)]>([:])
+    private static let volumeNameLifetime: UInt64 = 1_000_000_000
+
+    private static func cachedVolumeName(for device: Int32, url: URL) -> String? {
+        let now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+        if let known = volumeNames.withLock({ $0[device] }), now < known.until { return known.name }
+        let name = volumeName(of: url)
+        volumeNames.withLock { names in
+            if names.count > 64 { names = names.filter { now < $0.value.until } }
+            names[device] = (name, now + volumeNameLifetime)
+        }
+        return name
+    }
+
     /// The key a digest is kept under: the file's stamp, with the volume named by `volumeName(of:)`
     /// where it can be, since a volume's device number is given again at each mount.
     private static func key(_ source: SourceStamp, _ url: URL) -> String {
-        "\(volumeName(of: url) ?? "device-\(source.device)")|\(source.inode)|\(source.size)|\(source.modified)|\(source.changed)"
+        "\(cachedVolumeName(for: source.device, url: url) ?? "device-\(source.device)")|\(source.inode)|\(source.size)|\(source.modified)|\(source.changed)"
     }
 
     /// What names `url`'s volume from one mount to the next: its UUID, or for a network share, which

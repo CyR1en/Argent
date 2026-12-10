@@ -24,21 +24,32 @@ public enum StockLibrary {
     public static func load(from directory: URL, userDirectory: URL? = nil, includeMonochrome: Bool = false) -> LoadResult {
         let folders = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isDirectoryKey],
                                                                     options: [.skipsHiddenFiles])) ?? []
+        let candidates = folders.filter { folder in
+            !StockArchive.folderNames.contains(folder.lastPathComponent)
+                && (try? folder.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+        }
         var bundled: [Stock] = includeMonochrome ? MonochromeFilm.stocks : []
         var failures: [(String, String)] = []
-        for folder in folders where (try? folder.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
-            // Archived revisions are found by `(id, digest)`, never offered as stocks of their own.
-            if StockArchive.folderNames.contains(folder.lastPathComponent) { continue }
-            do {
-                let stock = try Stock.load(from: folder, origin: .bundled)
-                if !bundled.contains(where: { $0.id == stock.id && $0.monochrome != nil }) { bundled.append(stock) }
-            } catch {
-                failures.append((folder.lastPathComponent, "\(error)"))
+        if !candidates.isEmpty {
+            let loaded = Slots<Result<Stock, Error>?>(Array(repeating: nil, count: candidates.count))
+            DispatchQueue.concurrentPerform(iterations: candidates.count) { index in
+                loaded.set(index, Result { try Stock.load(from: candidates[index], origin: .bundled) })
+            }
+            for (index, outcome) in loaded.all.enumerated() {
+                guard let outcome else { continue }
+                switch outcome {
+                case .success(let stock):
+                    if !bundled.contains(where: { $0.id == stock.id && $0.monochrome != nil }) { bundled.append(stock) }
+                case .failure(let error):
+                    failures.append((candidates[index].lastPathComponent, "\(error)"))
+                }
             }
         }
         let ordered = includeMonochrome ? order + MonochromeFilm.stocks.map(\.id) : order
-        let rank = { (id: String) in ordered.firstIndex(of: id) ?? ordered.count }
-        bundled.sort { (rank($0.id), $0.id) < (rank($1.id), $1.id) }
+        // The first place an id has, as `firstIndex(of:)` gave it.
+        let rankByID = Dictionary(ordered.enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: { first, _ in first })
+        let fallbackRank = ordered.count
+        bundled.sort { (rankByID[$0.id] ?? fallbackRank, $0.id) < (rankByID[$1.id] ?? fallbackRank, $1.id) }
 
         var stocks = bundled
         if let userDirectory {
@@ -54,30 +65,40 @@ public enum StockLibrary {
     public static func loadUserStocks(from directory: URL, excluding reservedIDs: Set<String> = []) -> LoadResult {
         let folders = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isDirectoryKey],
                                                                     options: [.skipsHiddenFiles])) ?? []
-        let sortedFolders = folders.sorted { $0.lastPathComponent < $1.lastPathComponent }
+        let sortedFolders = folders.filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
         var seenIDs = reservedIDs
         var stocks: [Stock] = []
         var failures: [(String, String)] = []
-        for folder in sortedFolders where (try? folder.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
-            let hasSpec = FileManager.default.fileExists(
-                atPath: folder.appendingPathComponent(Stock.specFileName).path
-            )
-            let origin: Stock.Origin = hasSpec ? .userBuilt : .userImported
-            do {
-                let stock = try Stock.load(from: folder, origin: origin)
-                guard stock.id.hasPrefix(Stock.userIDPrefix), stock.id.count > Stock.userIDPrefix.count else {
-                    failures.append((folder.lastPathComponent,
-                                     "user stock id '\(stock.id)' must start with '\(Stock.userIDPrefix)'"))
-                    continue
+        if !sortedFolders.isEmpty {
+            let loaded = Slots<Result<Stock, Error>?>(Array(repeating: nil, count: sortedFolders.count))
+            DispatchQueue.concurrentPerform(iterations: sortedFolders.count) { index in
+                let folder = sortedFolders[index]
+                let hasSpec = FileManager.default.fileExists(
+                    atPath: folder.appendingPathComponent(Stock.specFileName).path
+                )
+                let origin: Stock.Origin = hasSpec ? .userBuilt : .userImported
+                loaded.set(index, Result { try Stock.load(from: folder, origin: origin) })
+            }
+            for (index, outcome) in loaded.all.enumerated() {
+                guard let outcome else { continue }
+                let folder = sortedFolders[index]
+                switch outcome {
+                case .success(let stock):
+                    guard stock.id.hasPrefix(Stock.userIDPrefix), stock.id.count > Stock.userIDPrefix.count else {
+                        failures.append((folder.lastPathComponent,
+                                         "user stock id '\(stock.id)' must start with '\(Stock.userIDPrefix)'"))
+                        continue
+                    }
+                    guard seenIDs.insert(stock.id).inserted else {
+                        failures.append((folder.lastPathComponent,
+                                         "stock id '\(stock.id)' collides with an existing stock"))
+                        continue
+                    }
+                    stocks.append(stock)
+                case .failure(let error):
+                    failures.append((folder.lastPathComponent, "\(error)"))
                 }
-                guard seenIDs.insert(stock.id).inserted else {
-                    failures.append((folder.lastPathComponent,
-                                     "stock id '\(stock.id)' collides with an existing stock"))
-                    continue
-                }
-                stocks.append(stock)
-            } catch {
-                failures.append((folder.lastPathComponent, "\(error)"))
             }
         }
         stocks.sort {

@@ -381,6 +381,19 @@ public enum AutoDecisions {
     /// The SHA-256 of `parameters` encoded with sorted keys, which a kept decision names.
     public static func digest(of parameters: SequenceAims.Parameters) -> String { sha256(jsonData(parameters)) }
 
+    private static let hexDigits: [UInt8] = Array("0123456789abcdef".utf8)
+
+    private static func hexString(_ digest: SHA256.Digest) -> String {
+        var out = [UInt8](repeating: 0, count: 64)
+        var i = 0
+        for byte in digest {
+            out[i] = hexDigits[Int(byte >> 4)]
+            out[i &+ 1] = hexDigits[Int(byte & 0x0F)]
+            i &+= 2
+        }
+        return String(decoding: out, as: UTF8.self)
+    }
+
     private static func digest(of descriptor: SequenceDescriptor, readsNoise: Bool) -> String {
         var hash = SHA256()
         [descriptor.width, descriptor.height].withUnsafeBufferPointer { hash.update(bufferPointer: UnsafeRawBufferPointer($0)) }
@@ -392,7 +405,7 @@ public enum AutoDecisions {
                 hash.update(bufferPointer: UnsafeRawBufferPointer($0))
             }
         }
-        return hash.finalize().map { String(format: "%02x", $0) }.joined()
+        return hexString(hash.finalize())
     }
 
     /// Each frame's own controls, by file name, where it has any.
@@ -425,7 +438,7 @@ public enum AutoDecisions {
     private static func jsonText<T: Encodable>(_ value: T) -> String { String(decoding: jsonData(value), as: UTF8.self) }
 
     private static func sha256(_ data: Data) -> String {
-        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        hexString(SHA256.hash(data: data))
     }
 
     // MARK: Records

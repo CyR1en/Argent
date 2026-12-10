@@ -37,6 +37,12 @@ public struct SequenceDescriptor: Sendable, Equatable {
 
     /// The descriptor of an analysis grid.
     public init(grid: ExposureAnalyzer.Grid, noise: DecodedNoise? = nil) {
+        self.init(grid: grid, noise: noise, stops: ExposureAnalyzer.luminanceStops(grid))
+    }
+
+    /// The descriptor of an analysis grid whose cells' floored log2 luminance, `stops`, the caller has
+    /// already taken (`ExposureAnalyzer.luminanceStops`).
+    init(grid: ExposureAnalyzer.Grid, noise: DecodedNoise?, stops: [Float]) {
         self.noise = noise
         let gridWidth = grid.width, gridHeight = grid.height
         if gridWidth < 1 || gridHeight < 1 {
@@ -49,41 +55,65 @@ public struct SequenceDescriptor: Sendable, Equatable {
             let side = max(1, (2 * Self.longSide * short + long) / (2 * long))
             (width, height) = gridWidth >= gridHeight ? (Self.longSide, side) : (side, Self.longSide)
         }
+        let width = self.width, height = self.height
         let count = width * height
-        rgb = []; unclipped = []; detail = []
-        rgb.reserveCapacity(count * 3); unclipped.reserveCapacity(count); detail.reserveCapacity(count)
-        let floor = 0.18 * exp2(ExposureAnalyzer.floorStops)
-        let stops = grid.all.map { log2(max(($0 * Rec2020.luma).sum(), floor)) }
-        for v in 0..<height {
-            let rows = Self.gridSpan(v, of: height, over: gridHeight)
-            for u in 0..<width {
-                let columns = Self.gridSpan(u, of: width, over: gridWidth)
-                let n = Float(rows.count * columns.count)
-                var light = SIMD3<Float>(repeating: 0), share: Float = 0, offset: Float = 0
-                // The spread is taken about the block's first cell, so a flat block's is exactly zero.
-                let first = stops[rows.lowerBound * gridWidth + columns.lowerBound]
-                for row in rows {
-                    for column in columns {
-                        let index = row * gridWidth + column
-                        light += grid.all[index]
-                        share += grid.unclipped[index]
-                        offset += stops[index] - first
+        guard count > 0 else {
+            rgb = []; unclipped = []; detail = []
+            return
+        }
+        let cells = gridWidth * gridHeight
+        precondition(grid.all.count >= cells && grid.unclipped.count >= cells && stops.count >= cells,
+                     "a grid's cells hold light, a share and a level each")
+        var unclippedCells: [Float] = [], detailCells: [Float] = []
+        rgb = grid.all.withUnsafeBufferPointer { all in
+            grid.unclipped.withUnsafeBufferPointer { gridUnclipped in
+                stops.withUnsafeBufferPointer { stops in
+                    [Float](unsafeUninitializedCapacity: count * 3) { rgbOut, rgbCount in
+                        unclippedCells = [Float](unsafeUninitializedCapacity: count) { unclippedOut, unclippedCount in
+                            detailCells = [Float](unsafeUninitializedCapacity: count) { detailOut, detailCount in
+                                let all = all.baseAddress!, gridUnclipped = gridUnclipped.baseAddress!, stops = stops.baseAddress!
+                                for v in 0..<height {
+                                    let rows = Self.gridSpan(v, of: height, over: gridHeight)
+                                    for u in 0..<width {
+                                        let columns = Self.gridSpan(u, of: width, over: gridWidth)
+                                        let n = Float(rows.count * columns.count)
+                                        var light = SIMD3<Float>(repeating: 0), share: Float = 0, offset: Float = 0
+                                        // The spread is taken about the block's first cell, so a flat block's is exactly zero.
+                                        let first = stops[rows.lowerBound * gridWidth + columns.lowerBound]
+                                        for row in rows {
+                                            for column in columns {
+                                                let index = row * gridWidth + column
+                                                light += all[index]
+                                                share += gridUnclipped[index]
+                                                offset += stops[index] - first
+                                            }
+                                        }
+                                        let mean = offset / n
+                                        var spread: Float = 0
+                                        for row in rows {
+                                            for column in columns {
+                                                let d = stops[row * gridWidth + column] - first - mean
+                                                spread += d * d
+                                            }
+                                        }
+                                        light /= n
+                                        let cell = v * width + u
+                                        rgbOut[3 * cell] = light.x; rgbOut[3 * cell + 1] = light.y; rgbOut[3 * cell + 2] = light.z
+                                        unclippedOut[cell] = share / n
+                                        detailOut[cell] = (spread / n).squareRoot()
+                                    }
+                                }
+                                detailCount = count
+                            }
+                            unclippedCount = count
+                        }
+                        rgbCount = count * 3
                     }
                 }
-                let mean = offset / n
-                var spread: Float = 0
-                for row in rows {
-                    for column in columns {
-                        let d = stops[row * gridWidth + column] - first - mean
-                        spread += d * d
-                    }
-                }
-                light /= n
-                rgb.append(light.x); rgb.append(light.y); rgb.append(light.z)
-                unclipped.append(share / n)
-                detail.append((spread / n).squareRoot())
             }
         }
+        unclipped = unclippedCells
+        detail = detailCells
     }
 
     /// The grid columns or rows that descriptor column or row `index` of `count` holds over a grid

@@ -148,41 +148,62 @@ public enum Cull {
     /// aesthetics, then the earliest; each of the rest within `sameMomentWithin` of the keeper is the same moment, and
     /// one farther away is kept. A frame without scores is kept. Paths must be unique.
     public static func verdicts(_ frames: [CullInput], settings: CullSettings = CullSettings()) -> [CullVerdict] {
-        let ordered = frames.map { frame in
-            (frame: frame, milliseconds: frame.captureDate.map { wholeMilliseconds($0.timeIntervalSince1970) })
-        }.sorted { a, b in
-            switch (a.milliseconds, b.milliseconds) {
+        let count = frames.count
+        guard count > 0 else { return [] }
+        let milliseconds = frames.map { frame in frame.captureDate.map { wholeMilliseconds($0.timeIntervalSince1970) } }
+        func before(_ a: Int, _ b: Int) -> Bool {
+            switch (milliseconds[a], milliseconds[b]) {
             case let (x?, y?) where x != y: return x < y
             case (.some, nil): return true
             case (nil, .some): return false
-            default: return a.frame.path.localizedStandardCompare(b.frame.path) == .orderedAscending
+            default: return frames[a].path.localizedStandardCompare(frames[b].path) == .orderedAscending
             }
         }
-        let brackets = settings.keepsBracketsWhole ? BracketFinder.brackets(in: ordered.map { header($0.frame) }) : []
-        var bracketAt: [Int: Int] = [:]
-        for (number, bracket) in brackets.enumerated() {
-            for index in bracket.members { bracketAt[index] = number }
+        // Sorted by place rather than moved whole, and not at all when they come in capture order, as a card's usually do:
+        // the standard library's sort is stable, so a sorted list sorts to itself.
+        var order = Array(0..<count)
+        if (1..<count).contains(where: { before($0, $0 - 1) }) { order.sort(by: before) }
+        let ordered = order.map { (frame: frames[$0], milliseconds: milliseconds[$0]) }
+        let hasAnyInfo = settings.keepsBracketsWhole && ordered.contains { $0.frame.info != nil }
+        let brackets = hasAnyInfo ? BracketFinder.brackets(in: ordered.map { header($0.frame) }) : []
+        var bracketAt: [Int] = []
+        if !brackets.isEmpty {
+            bracketAt = [Int](repeating: -1, count: count)
+            for (number, bracket) in brackets.enumerated() {
+                for index in bracket.members { bracketAt[index] = number }
+            }
         }
         let gap = wholeMilliseconds(settings.burstGap)
-        var bursts: [(frames: [CullInput], bracket: Int?)] = []
-        for (index, item) in ordered.enumerated() {
-            let bracket = bracketAt[index]
-            if index > 0, let bracket, bracketAt[index - 1] == bracket {
-                bursts[bursts.count - 1].frames.append(item.frame)
-            } else if index > 0, bracket == nil, bracketAt[index - 1] == nil,
-                      let a = ordered[index - 1].milliseconds, let b = item.milliseconds, b - a <= gap {
-                bursts[bursts.count - 1].frames.append(item.frame)
+        var result: [CullVerdict] = []
+        result.reserveCapacity(count)
+        var burstIndex = 0
+        var start = 0
+        while start < count {
+            let startBracket = bracketAt.isEmpty ? -1 : bracketAt[start]
+            var end = start + 1
+            if startBracket >= 0 {
+                while end < count && bracketAt[end] == startBracket { end += 1 }
+                let found = brackets[startBracket]
+                var paths: [String] = []
+                paths.reserveCapacity(end - start)
+                for i in start..<end { paths.append(ordered[i].frame.path) }
+                let whole = CullVerdict.Bracket(paths: paths, stops: found.stops,
+                                                base: found.base - found.members.lowerBound)
+                for i in start..<end {
+                    result.append(CullVerdict(path: ordered[i].frame.path, reason: nil, burst: burstIndex, bracket: whole))
+                }
             } else {
-                bursts.append(([item.frame], bracket))
+                while end < count {
+                    if !bracketAt.isEmpty && bracketAt[end] >= 0 { break }
+                    guard let a = ordered[end - 1].milliseconds, let b = ordered[end].milliseconds, b - a <= gap else { break }
+                    end += 1
+                }
+                appendDecided(ordered[start..<end], burst: burstIndex, settings: settings, into: &result)
             }
+            burstIndex += 1
+            start = end
         }
-        return bursts.enumerated().flatMap { offset, burst in
-            guard let number = burst.bracket else { return decide(burst.frames, burst: offset, settings: settings) }
-            let found = brackets[number]
-            let whole = CullVerdict.Bracket(paths: burst.frames.map(\.path), stops: found.stops,
-                                            base: found.base - found.members.lowerBound)
-            return burst.frames.map { CullVerdict(path: $0.path, reason: nil, burst: offset, bracket: whole) }
-        }
+        return result
     }
 
     /// The header `BracketFinder` reads for a frame: its own, at the capture time the cull orders it by, or an empty
@@ -193,18 +214,46 @@ public enum Cull {
         return info
     }
 
-    private static func decide(_ frames: [CullInput], burst: Int, settings: CullSettings) -> [CullVerdict] {
-        var reasons = frames.map { $0.scores.flatMap { ownReason($0, settings) } }
-        let candidates = frames.indices.compactMap { index in
-            reasons[index] == nil ? frames[index].scores.map { (index: index, scores: $0) } : nil
+    private static func appendDecided(_ slice: ArraySlice<(frame: CullInput, milliseconds: Double?)>,
+                                      burst: Int, settings: CullSettings, into result: inout [CullVerdict]) {
+        let n = slice.count
+        if n == 1 {
+            let frame = slice[slice.startIndex].frame
+            let reason = frame.scores.flatMap { ownReason($0, settings) }
+            result.append(CullVerdict(path: frame.path, reason: reason, burst: burst))
+            return
         }
-        if let keeper = candidates.max(by: { rank($0.scores) < rank($1.scores) }) {
-            for candidate in candidates where candidate.index != keeper.index
-                && Double(distance(candidate.scores.featurePrint, keeper.scores.featurePrint)) <= settings.sameMomentWithin {
-                reasons[candidate.index] = .sameMoment(keeper: frames[keeper.index].path)
+        let base = slice.startIndex
+        var reasons = [CullReason?](repeating: nil, count: n)
+        var keeperOffset = -1
+        var keeperRank = (-Double.infinity, -Double.infinity)
+        for offset in 0..<n {
+            if let scores = slice[base + offset].frame.scores {
+                if let own = ownReason(scores, settings) {
+                    reasons[offset] = own
+                } else {
+                    let r = rank(scores)
+                    if keeperOffset < 0 || r > keeperRank {
+                        keeperOffset = offset
+                        keeperRank = r
+                    }
+                }
             }
         }
-        return frames.indices.map { CullVerdict(path: frames[$0].path, reason: reasons[$0], burst: burst) }
+        if keeperOffset >= 0, let keeperScores = slice[base + keeperOffset].frame.scores {
+            let keeperPath = slice[base + keeperOffset].frame.path
+            let keeperFP = keeperScores.featurePrint
+            let threshold = settings.sameMomentWithin
+            for offset in 0..<n where offset != keeperOffset && reasons[offset] == nil {
+                if let scores = slice[base + offset].frame.scores,
+                   Double(distance(scores.featurePrint, keeperFP)) <= threshold {
+                    reasons[offset] = .sameMoment(keeper: keeperPath)
+                }
+            }
+        }
+        for offset in 0..<n {
+            result.append(CullVerdict(path: slice[base + offset].frame.path, reason: reasons[offset], burst: burst))
+        }
     }
 
     private static func ownReason(_ scores: PreviewScores, _ settings: CullSettings) -> CullReason? {
@@ -226,7 +275,14 @@ public enum Cull {
     /// The Euclidean distance between two feature prints, which is Vision's `computeDistance` for
     /// revision 2.
     static func distance(_ a: [Float], _ b: [Float]) -> Float {
-        guard !a.isEmpty, a.count == b.count else { return .infinity }
-        return vDSP.distanceSquared(a, b).squareRoot()
+        let count = a.count
+        guard count > 0, count == b.count else { return .infinity }
+        var sq: Float = 0
+        a.withUnsafeBufferPointer { ap in
+            b.withUnsafeBufferPointer { bp in
+                vDSP_distancesq(ap.baseAddress!, 1, bp.baseAddress!, 1, &sq, vDSP_Length(count))
+            }
+        }
+        return sq.squareRoot()
     }
 }

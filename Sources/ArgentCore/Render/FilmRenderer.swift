@@ -241,12 +241,49 @@ public final class FilmRenderer {
     ///
     /// `dyes` is how the dye amounts are held between the two passes (`DyeStorage`): half floats for a preview or an 8-bit develop,
     /// 32-bit floats for a 16-bit one, whose density texture is then twice the size and never `densities`, which is a frame's.
+    ///
+    /// A structural grain render may print its grain from strips, the same bits with each fine cell's grain made once rather than in
+    /// every tile that reads it (`DyeCloudPrint.Strips`): two half-float strips 160 rows tall and, for a picture reduced so far that
+    /// a pixel averages several fine cells, two float strips 128 rows tall, as wide as the fine grid: 2,560 or 6,656 bytes a fine
+    /// column, 17.9 or 46.6 MB at a 33 MP frame's 7,008, 109 MB at most at a texture's widest (`grainStripBytes`).
+    ///
+    /// `grainStrips` is a develop lane's set, which the render takes its strips from, in place or not, and which keeps them for the
+    /// lane's next frame (`FilmGrainStrips`); the render waits for the strip kernels' compile, which making the set started.
+    ///
+    /// `mayHoldGrainStrips` lets an interactive preview hold strips from the texture pool until its command buffer has completed,
+    /// where they go back to the pool. It is ignored with `inPlace`, where `grainStrips` is given, while the pool keeps nothing idle
+    /// (`TexturePool.keepsIdleTextures`), on a GPU whose idle pool is smaller than the strips (`GPU.maxIdlePoolBytes`), and until the
+    /// strip kernels have compiled in the background, which the first render asking starts: those renders take the per-tile kernels.
+    ///
+    /// Neither holds strips with a `grainWindow`, a brick of a banded develop, which keeps the per-tile kernels and their bricks.
     public func render(_ frame: LinearFrame, settings: DevelopSettings, inPlace: Bool = false, reuseToneBase: Bool = false,
                        seeds: (any MaskSeedProvider)? = nil, densities: PooledTexture? = nil, grainWindow: FilmGrainWindow? = nil,
-                       dyes: DyeStorage = .half) throws -> RenderedFrame {
+                       dyes: DyeStorage = .half, mayHoldGrainStrips: Bool = false,
+                       grainStrips: FilmGrainStrips? = nil) throws -> RenderedFrame {
         try render(frame, settings: settings, inPlace: inPlace, reuseToneBase: reuseToneBase, seeds: seeds,
-                   presence: nil, densities: densities, grainWindow: grainWindow, dyes: dyes)
+                   presence: nil, densities: densities, grainWindow: grainWindow, dyes: dyes,
+                   grainStrips: grainStrips.map { DyeCloudPrint.Strips(holding: $0) }
+                       ?? (mayHoldGrainStrips ? DyeCloudPrint.Strips() : nil))
     }
+
+    /// The bytes of grain strips a whole-frame render of a frame `width` by `height` through `stock` with `settings` holds in a
+    /// develop lane's set (`FilmGrainStrips`), as `device` allocates them, or `nil` where it holds none: no structural grain, or a
+    /// frame its strips cannot print, which takes the per-tile kernels. The frame is a decode at `scale` of a picture `picture` at
+    /// full size, the frame itself where `nil`. The render sizes its strips by this rule (`DyeCloudPrint.stripPlan`), and
+    /// `DevelopBudget` plans a frame's grain by it: 18,153,472 bytes at a 33 MP frame's 7,008 columns, 2,560 bytes of texels a
+    /// column and about 1 percent more as allocated, and 6,656 bytes a column for a picture reduced so far that a pixel averages
+    /// several fine cells.
+    public static func grainStripBytes(stock: Stock, settings: DevelopSettings, width: Int, height: Int, scale: Float = 1,
+                                       picture: (width: Int, height: Int)? = nil, device: MTLDevice? = nil) -> Int? {
+        let stock = (try? stock.resolved(processID: settings.processID, printMediumID: settings.printMediumID)) ?? stock
+        guard let plan = DyeCloudPrint.stripPlan(stock: stock, settings: settings, width: width, height: height, scale: scale,
+                                                 picture: picture, window: nil),
+              let device = device ?? Self.sizingDevice else { return nil }
+        return plan.allocatedBytes(on: device)
+    }
+
+    /// The device strips are sized on where none is given: the one every `GPU` makes its textures on.
+    private static let sizingDevice = MTLCreateSystemDefaultDevice()
 
     private static func densityScratch(_ texture: PooledTexture?, for frame: LinearFrame, dyes: DyeStorage) -> PooledTexture? {
         texture.flatMap {
@@ -256,10 +293,11 @@ public final class FilmRenderer {
     }
 
     /// The same with Presence's inputs given rather than made (`presenceInputs`): a stage package's test renders its stage with fields,
-    /// weights and a block it made by hand, and nothing of another package's.
+    /// weights and a block it made by hand, and nothing of another package's. `grainStrips`, where given, is what the render may hold
+    /// grain strips in (`mayHoldGrainStrips`), until it has completed.
     func render(_ input: LinearFrame, settings: DevelopSettings, inPlace: Bool = false, reuseToneBase: Bool = false, seeds: (any MaskSeedProvider)? = nil,
                 presence given: PresenceRenderInputs?, densities: PooledTexture? = nil, grainWindow: FilmGrainWindow? = nil,
-                dyes: DyeStorage = .half) throws -> RenderedFrame {
+                dyes: DyeStorage = .half, grainStrips: DyeCloudPrint.Strips? = nil) throws -> RenderedFrame {
         if settings.processID != stock.resolvedProcessID || settings.printMediumID != stock.resolvedPrintMediumID {
             let resolved = (try? stock.resolved(processID: settings.processID, printMediumID: settings.printMediumID)) ?? stock
             if resolved.resolvedProcessID != stock.resolvedProcessID || resolved.resolvedPrintMediumID != stock.resolvedPrintMediumID {
@@ -272,12 +310,23 @@ public final class FilmRenderer {
                     return made
                 }
                 return try renderer.render(input, settings: settings, inPlace: inPlace, reuseToneBase: reuseToneBase,
-                                           seeds: seeds, presence: given, densities: densities, grainWindow: grainWindow, dyes: dyes)
+                                           seeds: seeds, presence: given, densities: densities, grainWindow: grainWindow, dyes: dyes,
+                                           grainStrips: grainStrips)
             }
         }
         try settings.manual.validateSupportedVersion()
         if inPlace { clearToneBase() }
         let frame = input
+        // The grain strips this render may hold: a develop lane's set, in place or not, and the pool's not in place; none in a window
+        // (`mayHoldGrainStrips`, `grainStrips`). The lane's set is held until the render has completed, and first lets go of what
+        // this render's plan does not take, before the render takes its own textures, so it never holds strips of another size
+        // beside them. The plan is none without structural grain.
+        let offered = grainStrips
+        let grainStrips = grainWindow != nil || (inPlace && offered?.held == nil) ? nil : offered
+        let heldStrips = offered?.lockForRender(
+            DyeCloudPrint.stripPlan(stock: stock, settings: settings, width: frame.width, height: frame.height, scale: frame.scale,
+                                    picture: frame.picture.map { ($0.width, $0.height) }, window: grainWindow))
+        defer { heldStrips?.lock.unlock() }
         let densities = try Self.densityScratch(densities, for: frame, dyes: dyes)
             ?? gpu.texturePool.acquire(width: frame.width, height: frame.height, pixelFormat: dyes.pixelFormat)
         let output = inPlace ? frame.image : try gpu.texturePool.acquire(width: frame.width, height: frame.height)
@@ -353,14 +402,16 @@ public final class FilmRenderer {
         let toneTable = settings.tone.isActive ? try printToneTable(settings) : nil
         // The gray a burn takes colour toward, where the tone step's version follows the stock's and it is not the scene's.
         let toneGray = settings.tone.isActive ? settings.tone.stockGray(stock: stock, settings: settings) : nil
-
+        // One command buffer for the whole render, the base field's and halation field's passes first, so the render waits once.
+        guard let commandBuffer = gpu.queue.makeCommandBuffer() else { throw GPUError.noCommandQueue }
         // The scene mapping: for a gain-table Light compiler's tone controls, its tables for this
         // stock and these settings, and for Highlights and Shadows the frame's local base field, at
         // low resolution and from the frame before Exposure, so preview and file agree. The field is
-        // made once here and read by both the halation source and the Negative LUT pass.
+        // made once here, in the render's buffer unless it is cached, and read by both the halation source and the Negative LUT pass.
         let printOffset = SIMD3(printParams.offsetR, printParams.offsetG, printParams.offsetB)
-        var (scene, toneBase) = try sceneInputs(frame, settings: settings, exposureStops: negativeParams.exposureStops, seeds: seeds,
-                                                printOffset: printOffset, reuseToneBase: reuseToneBase && !inPlace)
+        var (scene, toneBase, toneBaseScratch, cacheToneBase) = try sceneInputs(
+            frame, settings: settings, exposureStops: negativeParams.exposureStops, seeds: seeds, printOffset: printOffset,
+            reuseToneBase: reuseToneBase && !inPlace, into: commandBuffer)
         // Presence's analysis is made from the untouched decode, so it is asked for before any pass writes over the frame.
         let presence = try given ?? presenceInputs(frame, settings: settings, exposureStops: negativeParams.exposureStops,
                                                    printOffset: printOffset)
@@ -371,18 +422,15 @@ public final class FilmRenderer {
         // The Halation control scales the stock's strength: at 1 the stock's own, to the bit, and at 0
         // no field is made, so the render is the one without halation.
         var halation: PooledTexture?
+        var halationScratch: [PooledTexture] = []
         let scalarHalo = stock.monochrome != nil && stock.manifestSchema >= 3 && stock.halation != nil && settings.halation
         let layerLog = negativeParams.layer.mode != 0 || scalarHalo
         var activeHalo = settings.halation && settings.halationAmount > 0 ? stock.halation : nil
         activeHalo?.strength *= settings.halationAmount
-        var haloSeconds = 0.0
         if !layerLog, let h = activeHalo {
-            let field = try halationField.timedField(for: frame, exposureStops: negativeParams.exposureStops, halation: h, scene: scene)
-            halation = field.texture
-            haloSeconds = field.seconds
+            (halation, halationScratch) = try halationField.encodeField(for: frame, exposureStops: negativeParams.exposureStops,
+                                                                        halation: h, scene: scene, into: commandBuffer)
         }
-
-        guard let commandBuffer = gpu.queue.makeCommandBuffer() else { throw GPUError.noCommandQueue }
         let spatial = layerLog && (activeHalo != nil || optics != nil)
         if spatial {
             if scalarHalo {
@@ -470,7 +518,7 @@ public final class FilmRenderer {
             if clouds {
                 try DyeCloudPrint.encode(gpu: gpu, frame: frame, stock: stock, settings: paperSettings, densities: densities.texture,
                                          output: target, lut: lut, params: inputs, tone: table, presence: finish, window: grainWindow, sharpening: sharpening,
-                                         into: commandBuffer)
+                                         strips: grainStrips, into: commandBuffer)
             } else {
                 try printPass.encode(input: densities.texture, output: target, lut: lut, params: inputs,
                                      grain: grain, sharpening: sharpening, manual: paperSettings.manual, toneTable: table,
@@ -492,10 +540,13 @@ public final class FilmRenderer {
         // The GPU reads these textures until the buffer finishes, so ARC must not hand
         // them back to the pool before then. `scene` holds a frame with masks' coverage, so a field cannot be written over under this
         // render; it lets go here (`MaskCoverage`).
-        withExtendedLifetime((frame, densities, halation, toneBase, scene)) { commandBuffer.waitUntilCompleted() }
+        withExtendedLifetime((frame, densities, halation, halationScratch, toneBase, toneBaseScratch, scene, grainStrips)) {
+            commandBuffer.waitUntilCompleted()
+        }
         if let error = commandBuffer.error { throw error }
+        cacheToneBase()
 
-        return RenderedFrame(image: output, gpuSeconds: haloSeconds + commandBuffer.gpuEndTime - commandBuffer.gpuStartTime)
+        return RenderedFrame(image: output, gpuSeconds: commandBuffer.gpuEndTime - commandBuffer.gpuStartTime)
     }
 
     /// What the Negative LUT pass and the halation source read of the scene for `frame` under `settings`, and the base field they share.
@@ -516,6 +567,29 @@ public final class FilmRenderer {
         }
         scene.base = toneBase?.texture
         return (scene, toneBase)
+    }
+
+    /// `sceneInputs` with the base field's passes encoded into `commandBuffer` when it is not cached: the textures the field is made
+    /// through, which must outlive the buffer, and what to call once it has completed (`ToneBaseField.encodeOrReuse`).
+    private func sceneInputs(_ frame: LinearFrame, settings: DevelopSettings, exposureStops: Float, seeds: (any MaskSeedProvider)?,
+                             printOffset: SIMD3<Float>, reuseToneBase: Bool, into commandBuffer: MTLCommandBuffer) throws
+        -> (scene: ManualSceneInputs, base: PooledTexture?, scratch: [PooledTexture], cache: () -> Void) {
+        var toneBase: PooledTexture?, scratch: [PooledTexture] = [], cache: () -> Void = {}
+        if settings.manual.needsToneBase || settings.tone.isActive {
+            (toneBase, scratch, cache) = try toneBaseField.encodeOrReuse(for: frame, parameters: .compiler2026_10_29_1,
+                                                                         reuse: reuseToneBase, into: commandBuffer)
+        }
+        let tone = try toneInputs(settings, exposureStops: exposureStops, printOffset: printOffset)
+        let masks = try maskInputs(frame, settings: settings, exposureStops: exposureStops, printOffset: printOffset, seeds: seeds,
+                                   tone: tone?.tables)
+        var scene: ManualSceneInputs
+        if let tone {
+            scene = try ManualSceneInputs(settings.manual, tables: tone.tables, buffer: tone.buffer, base: toneBase?.texture, masks: masks)
+        } else {
+            scene = try ManualSceneInputs(settings.manual, masks: masks)
+        }
+        scene.base = toneBase?.texture
+        return (scene, toneBase, scratch, cache)
     }
 
     /// A frame's masks ready to bind, or `nil` when none changes a pixel, so the render takes today's kernels and asks for no coverage.

@@ -55,6 +55,15 @@ public final class FilmPreviews: @unchecked Sendable {
     public static let maximumInteractiveCropDecodeSide = 4912
     /// Apple's decoder gains nothing from a third concurrent decode (measured).
     public static let concurrentDecodes = 2
+    /// What the previews' GPU keeps idle for reuse (`GPU.maxIdlePoolBytes`): a sixty-fourth of the Mac's memory, no less than
+    /// the 64 MiB it always kept and no more than 384 MiB (128 MiB at 8 GB, 256 at 16, 384 from 24). A frame view's render
+    /// textures and the grain strips it may hold (`FilmRenderer.render`'s `mayHoldGrainStrips`, 47 MB over a 33 MP frame) then
+    /// come back out of the pool instead of being made again for each render: of a 33 MP frame on an M5 Pro, a 3500 px
+    /// render took 33.2 ms and a 5000 px one 50.2 at 64 MiB, 29.3 and 46.4 at 256, 29.4 and 42.8 at 384, and no less at 800.
+    /// The pool keeps nothing while a develop runs (`isDevelopRunning`), whatever this is.
+    public static func idlePoolBytes(physicalMemory: UInt64 = ProcessInfo.processInfo.physicalMemory) -> Int {
+        min(384 << 20, max(64 << 20, Int(min(UInt64(Int.max), physicalMemory / 64))))
+    }
     /// In-house decodes at once, of the two: each holds a full-size frame and its pyramid levels,
     /// about half a gigabyte, however small the decode.
     public static let inHouseDecodesAtOnce: Int? = 1
@@ -67,13 +76,32 @@ public final class FilmPreviews: @unchecked Sendable {
         let revision: String
     }
 
+    /// Each stock's digest, its revision digest and the key they make, in library order: the stocks hashed at once, on this
+    /// thread and others.
+    private static func computeStockMetadata(_ stocks: [Stock]) -> (digests: [String], revisions: [String], keys: [StockRenderKey]) {
+        let made = Slots<StockRenderKey?>(Array(repeating: nil, count: stocks.count))
+        DispatchQueue.concurrentPerform(iterations: stocks.count) { index in
+            let stock = stocks[index], digest = stock.digest
+            made.set(index, StockRenderKey(id: stock.id, digest: digest, revision: stockRevisionDigest(stock, baseDigest: digest)))
+        }
+        let keys = made.all.map { $0! }
+        return (keys.map(\.digest), keys.map(\.revision), keys)
+    }
+
     private static func stockRevisionDigest(_ stock: Stock, baseDigest: String) -> String {
         var hasher = SHA256()
-        hasher.update(data: Data(baseDigest.utf8))
+        func feedRaw(_ text: String) {
+            let done = text.utf8.withContiguousStorageIfAvailable { bytes -> Bool in
+                hasher.update(bufferPointer: UnsafeRawBufferPointer(bytes))
+                return true
+            } ?? false
+            if !done { hasher.update(data: Data(text.utf8)) }
+        }
+        feedRaw(baseDigest)
         func feed(_ text: String) {
             var count = UInt32(text.utf8.count).littleEndian
             withUnsafeBytes(of: &count) { hasher.update(bufferPointer: $0) }
-            hasher.update(data: Data(text.utf8))
+            feedRaw(text)
         }
         func feedFloats(_ values: [Float]) {
             var count = UInt32(values.count).littleEndian
@@ -105,7 +133,7 @@ public final class FilmPreviews: @unchecked Sendable {
             feed("m:" + variant.id)
             if let glare = variant.enlargerGlare { feedFloats([glare]) }
         }
-        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        return hasher.finalize().hexString
     }
 
     /// A stock's film passes: the installed stock (`stock`), the digest of the look they were made for, its process and
@@ -136,8 +164,12 @@ public final class FilmPreviews: @unchecked Sendable {
     private var _stocks: [Stock]
     private var _stockDigests: [String]
     private var _stockRevisions: [String]
+    private var _stockKeys: [StockRenderKey]
+    private var _installedKeySet: Set<StockRenderKey>
     /// The stocks currently loaded in this preview session. Updated dynamically via `reloadStocks(_:)`.
     public var stocks: [Stock] { renderersLock.withLock { _stocks } }
+    /// The precomputed digests of `stocks`, in library order, avoiding redundant LUT hashing by callers.
+    public var stockDigests: [String] { renderersLock.withLock { _stockDigests } }
 
     final class LinearEntry: @unchecked Sendable {
         let id = UUID()
@@ -205,6 +237,12 @@ public final class FilmPreviews: @unchecked Sendable {
     private var archivedResolvedOrder: [VariantKey] = []
     private static let maxArchivedResolvedStocks = 16
     private let renderersLock = NSLock()
+    /// Under `renderersLock`: how many times `trimForDevelop` has let the renderers go. A `prepareStocks` begun before one keeps
+    /// none of what it makes, so film passes a develop's trim freed are not made again for the develop by a preparation that ran
+    /// on past it.
+    private var renderersTrims: UInt64 = 0
+    /// Called by `prepareStocks` before it keeps the renderers it made, for tests.
+    var preparedStocksMade: (@Sendable () -> Void)?
     /// The latest stocks' and settings' `printLimits`, under `renderersLock`; a few dozen at most.
     private var printLimitsMade: [PrintLimitsKey: PrintLimits] = [:]
     private let resize: AreaResize
@@ -344,10 +382,12 @@ public final class FilmPreviews: @unchecked Sendable {
                 inHouseDecodesAtOnce: Int? = FilmPreviews.inHouseDecodesAtOnce, digests: SourceDigests = .shared,
                 patches: (any RemovalPatchSource)? = nil,
                 learnedDecodeTile: Int? = RollDeveloper.learnedDecodeTile) throws {
+        let meta = Self.computeStockMetadata(stocks)
         self._stocks = stocks
-        let stockDigests = stocks.map(\.digest)
-        self._stockDigests = stockDigests
-        self._stockRevisions = zip(stocks, stockDigests).map { Self.stockRevisionDigest($0, baseDigest: $1) }
+        self._stockDigests = meta.digests
+        self._stockRevisions = meta.revisions
+        self._stockKeys = meta.keys
+        self._installedKeySet = Set(meta.keys)
         self.diskCache = diskCache
         self.digests = digests
         self.patches = patches
@@ -356,8 +396,8 @@ public final class FilmPreviews: @unchecked Sendable {
         renderedBytes = RenderedImageCache.budget(filmBytes: filmCacheBytes, frameBytes: frameImageBytes)
         renderedImages = RenderedImageCache(byteLimit: renderedBytes)
         // Its own GPU context, so the sheet's small textures never mix with a develop's
-        // full-size ones, and a small idle pool, since evicted previews recycle into it.
-        let gpu = try GPU(maxIdlePoolBytes: 64 << 20)
+        // full-size ones, and an idle pool of its own size (`idlePoolBytes`), since evicted previews recycle into it.
+        let gpu = try GPU(maxIdlePoolBytes: Self.idlePoolBytes())
         self.gpu = gpu
         // Every Apple decode in a Core Image context of its own: one rendered through a shared context
         // makes a later decode in a context of its own, as the frame view's refinement, 1.6 to 3.2 times
@@ -549,23 +589,22 @@ public final class FilmPreviews: @unchecked Sendable {
     /// Only renderers, print limits, and rendered pictures for removed, digest-changed, or re-indexed stocks
     /// are dropped; decoded linear RAWs, measurements, and unchanged stocks' GPU resources stay warm.
     public func reloadStocks(_ newStocks: [Stock]) {
-        let newDigests = newStocks.map(\.digest)
-        let newRevisions = zip(newStocks, newDigests).map { Self.stockRevisionDigest($0, baseDigest: $1) }
-        let newKeys = Set(zip(newStocks, zip(newDigests, newRevisions)).map {
-            StockRenderKey(id: $0.0.id, digest: $0.1.0, revision: $0.1.1)
-        })
+        let meta = Self.computeStockMetadata(newStocks)
+        let newKeys = Set(meta.keys)
         let newIndexByID = Dictionary(uniqueKeysWithValues: newStocks.enumerated().map { ($0.element.id, $0.offset) })
         let invalidatedIDs: Set<String> = renderersLock.withLock {
             var staleIDs: Set<String> = []
             for (oldIndex, oldStock) in _stocks.enumerated() {
-                let oldKey = StockRenderKey(id: oldStock.id, digest: _stockDigests[oldIndex], revision: _stockRevisions[oldIndex])
+                let oldKey = _stockKeys[oldIndex]
                 if !newKeys.contains(oldKey) || newIndexByID[oldStock.id] != oldIndex {
                     staleIDs.insert(oldStock.id)
                 }
             }
             _stocks = newStocks
-            _stockDigests = newDigests
-            _stockRevisions = newRevisions
+            _stockDigests = meta.digests
+            _stockRevisions = meta.revisions
+            _stockKeys = meta.keys
+            _installedKeySet = newKeys
             renderers = renderers.filter { newKeys.contains($0.key.stock) }
             archivedRendererOrder.removeAll()
             resolvedStocks = resolvedStocks.filter { newKeys.contains($0.key.stock) }
@@ -892,8 +931,7 @@ public final class FilmPreviews: @unchecked Sendable {
         let decodeSide = Self.frameDecodeSide(forPixels: pixels, frame: frame, geometry: settings.geometry, cropped: cropped,
                                               maximumSide: maximumDecodeSide ?? Self.maximumInteractiveCropDecodeSide)
         let decode = cachedKey(frame, lens: settings.lens)
-        let refined = isFrameDecodeRefined(frame, lens: settings.lens, pixels: pixels, geometry: settings.geometry,
-                                           cropped: cropped, maximumDecodeSide: maximumDecodeSide)
+        let refined = peekFrameEntry(decode).map { $0.refined && $0.fits(decodeSide) } ?? false
         // A refined render outlives its decode; looked for before the request, which would let it go.
         if !refined, let kept = renderedImages.image(for: filmKey(decode, stock, stockInfo, settings, space, pixels,
                                                                  frameSized: true, refined: true, cropped: cropped)) {
@@ -964,8 +1002,7 @@ public final class FilmPreviews: @unchecked Sendable {
         let decodeSide = Self.frameDecodeSide(forPixels: pixels, frame: frame, geometry: geometry, cropped: cropped,
                                               maximumSide: maximumDecodeSide ?? Self.maximumInteractiveCropDecodeSide)
         let decode = cachedKey(frame, lens: lens)
-        let refined = isFrameDecodeRefined(frame, lens: lens, pixels: pixels, geometry: geometry, cropped: cropped,
-                                           maximumDecodeSide: maximumDecodeSide)
+        let refined = peekFrameEntry(decode).map { $0.refined && $0.fits(decodeSide) } ?? false
         if !refined, let kept = renderedImages.image(for: neutralKey(decode, space: space, pixels: pixels,
                                                                     refined: true, geometry: geometry, cropped: cropped)) {
             return lock.withLock {
@@ -1410,8 +1447,52 @@ public final class FilmPreviews: @unchecked Sendable {
 
     /// Makes every stock's film passes not already made: up front, and again after a develop.
     public func prepareStocks() throws {
-        let entries = renderersLock.withLock { zip(_stocks, _stockDigests).map { ($0, $1) } }
-        for entry in entries { _ = try renderer(for: entry, settings: nil) }
+        let (missing, trims): ([(stock: Stock, key: RendererKey)], UInt64) = renderersLock.withLock {
+            var list: [(Stock, RendererKey)] = []
+            list.reserveCapacity(_stocks.count)
+            for i in _stocks.indices {
+                let rKey = RendererKey(stock: _stockKeys[i], resolvedDigest: _stockDigests[i],
+                                       renderGraphVersion: RenderGraph.version)
+                if renderers[rKey] == nil { list.append((_stocks[i], rKey)) }
+            }
+            return (list, renderersTrims)
+        }
+        guard !missing.isEmpty else { return }
+        // Build the first renderer on one thread to warm shared FilmPipelines and GrainField kernels.
+        // Kept only for a stock still installed: one `reloadStocks` took away meanwhile would otherwise stay among the
+        // renderers outside the archived ones' bound until the next reload. `renderer(for:settings:)` makes it if it is asked for.
+        // Nor after a develop's trim since it began.
+        func keep(_ made: [(RendererKey, FilmRenderer)]) {
+            preparedStocksMade?()
+            renderersLock.withLock {
+                guard renderersTrims == trims else { return }
+                for (key, renderer) in made where renderers[key] == nil && isInstalledStockKey(key.stock) {
+                    renderers[key] = renderer
+                }
+            }
+        }
+        let first = try FilmRenderer(gpu: gpu, stock: missing[0].stock)
+        keep([(missing[0].key, first)])
+        guard missing.count > 1, renderersLock.withLock({ renderersTrims == trims }) else { return }
+        let rest = Array(missing.dropFirst())
+        let built = Slots<Result<FilmRenderer, Error>?>(Array(repeating: nil, count: rest.count))
+        let gpuBox = UncheckedSendable(gpu)
+        DispatchQueue.concurrentPerform(iterations: rest.count) { i in
+            built.set(i, Result { try FilmRenderer(gpu: gpuBox.value, stock: rest[i].stock) })
+        }
+        // Every renderer made is kept, and the first failure in library order is thrown, as one made after another kept
+        // those before it and threw that one.
+        var pairs: [(RendererKey, FilmRenderer)] = []
+        var failure: Error?
+        for (i, outcome) in built.all.enumerated() {
+            switch outcome {
+            case .success(let renderer)?: pairs.append((rest[i].key, renderer))
+            case .failure(let error)?: if failure == nil { failure = error }
+            case nil: break
+            }
+        }
+        keep(pairs)
+        if let failure { throw failure }
     }
 
     /// `entry`'s stock resolved to the process and print medium `settings` choose, with the digest of that look; the
@@ -1422,15 +1503,12 @@ public final class FilmPreviews: @unchecked Sendable {
     }
 
     private func isInstalledStockKey(_ key: StockRenderKey) -> Bool {
-        zip(_stocks, zip(_stockDigests, _stockRevisions)).contains {
-            $0.0.id == key.id && $0.1.0 == key.digest && $0.1.1 == key.revision
-        }
+        _installedKeySet.contains(key)
     }
 
-    private func resolvedStock(for entry: (stock: Stock, digest: String), settings: DevelopSettings?)
+    private func resolvedStock(for entry: (stock: Stock, digest: String), stockKey: StockRenderKey, settings: DevelopSettings?)
         -> (stock: Stock, digest: String) {
         guard let settings, settings.processID != nil || settings.printMediumID != nil else { return entry }
-        let stockKey = stockRenderKey(for: entry)
         let key = VariantKey(stock: stockKey,
                              processID: settings.processID, printMediumID: settings.printMediumID)
         if let made = renderersLock.withLock({ () -> (stock: Stock, digest: String)? in
@@ -1459,11 +1537,17 @@ public final class FilmPreviews: @unchecked Sendable {
         return made
     }
 
+    private func resolvedStock(for entry: (stock: Stock, digest: String), settings: DevelopSettings?)
+        -> (stock: Stock, digest: String) {
+        guard let settings, settings.processID != nil || settings.printMediumID != nil else { return entry }
+        return resolvedStock(for: entry, stockKey: stockRenderKey(for: entry), settings: settings)
+    }
+
     /// The film passes for `entry` resolved to `settings`' process and print medium, keyed by
     /// `(stock.id, resolved digest, render graph)` with the installed stock's digest, made on first use.
     private func renderer(for entry: (stock: Stock, digest: String), settings: DevelopSettings?) throws -> FilmRenderer {
-        let resolved = resolvedStock(for: entry, settings: settings)
         let stockKey = stockRenderKey(for: entry)
+        let resolved = resolvedStock(for: entry, stockKey: stockKey, settings: settings)
         let key = RendererKey(stock: stockKey,
                               resolvedDigest: resolved.digest, renderGraphVersion: RenderGraph.version)
         return try renderersLock.withLock {
@@ -1567,7 +1651,7 @@ public final class FilmPreviews: @unchecked Sendable {
             texture.replace(region: MTLRegionMake2D(0, 0, side, side), mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: side * 8)
         }
         let frame = LinearFrame(image: PooledTexture(unpooled: texture), decoderVersion: "print-limits", scale: 1)
-        let rendered = try renderer.render(frame, settings: settings)
+        let rendered = try renderer.render(frame, settings: settings, mayHoldGrainStrips: true)
         let image = try withExtendedLifetime(rendered) {
             try displayImage(rendered.image.texture, space: space, gamut: settings.outputGamut, maxPixelSize: side, gpu: gpu,
                              resize: resize, context: context())
@@ -1619,6 +1703,7 @@ public final class FilmPreviews: @unchecked Sendable {
         lensStage.removeKeptPatches()
         gpu.renewContext()
         renderersLock.withLock {
+            renderersTrims &+= 1
             renderers.removeAll()
             archivedRendererOrder.removeAll()
             resolvedStocks.removeAll()
@@ -1877,7 +1962,7 @@ public final class FilmPreviews: @unchecked Sendable {
     private func render(_ frame: LinearFrame, with renderer: FilmRenderer, settings: DevelopSettings,
                         space: OutputSpace, maxPixelSize: Int, applyCrop: Bool = true) throws -> CGImage {
         let began = CACurrentMediaTime()
-        let rendered = try renderer.render(frame, settings: settings, reuseToneBase: true)
+        let rendered = try renderer.render(frame, settings: settings, reuseToneBase: true, mayHoldGrainStrips: true)
         let output = try applyGeometry(rendered.image, geometry: settings.geometry, applyCrop: applyCrop)
         let image = try withExtendedLifetime(output) {
             try displayImage(output.texture, space: space, gamut: settings.outputGamut, maxPixelSize: maxPixelSize, ownsTexture: true)
@@ -1890,9 +1975,10 @@ public final class FilmPreviews: @unchecked Sendable {
                              settings: DevelopSettings, space: OutputSpace, maxPixelSize: Int,
                              cropped: Bool, generation: UInt64) throws -> CGImage {
         let began = CACurrentMediaTime()
-        let sessionKey = Self.uncroppedFilmSettings(settings).map {
+        let hasCropSession = lock.withLock { cropSessionFilm != nil }
+        let sessionKey: UncroppedFilmKey? = (!cropped || hasCropSession) ? Self.uncroppedFilmSettings(settings).map {
             UncroppedFilmKey(entryID: entry.id, stockID: stockInfo.stock.id, stockDigest: stockInfo.digest, settings: $0)
-        }
+        } : nil
         let (cachedTexture, sessionGeneration) = lock.withLock { () -> (PooledTexture?, UInt64) in
             guard let sessionKey, let cached = cropSessionFilm, cached.key == sessionKey else {
                 return (nil, cropSessionGeneration)
@@ -1907,7 +1993,7 @@ public final class FilmPreviews: @unchecked Sendable {
             baseTexture = cachedTexture
             gpuSeconds = 0
         } else {
-            let rendered = try renderer.render(entry.frame, settings: settings, reuseToneBase: true)
+            let rendered = try renderer.render(entry.frame, settings: settings, reuseToneBase: true, mayHoldGrainStrips: true)
             baseTexture = rendered.image
             gpuSeconds = rendered.gpuSeconds
             if !cropped, entry.source != nil, let sessionKey, !decodeTurns.isDevelopRunning {
@@ -1956,19 +2042,16 @@ public final class FilmPreviews: @unchecked Sendable {
     static func displayImage(_ texture: MTLTexture, space: OutputSpace, gamut: OutputGamut, maxPixelSize: Int,
                              gpu: GPU, resize: AreaResize, context: @autoclosure () -> CIContext,
                              ownsTexture: Bool = false) throws -> CGImage {
-        let scale = Double(maxPixelSize) / Double(max(texture.width, texture.height))
-        let resized = scale < 1 ? try resize.resized(texture, scale: scale) : nil
-        // Mapped as `ImageEncoder.picture` maps a develop: the resized or privately-owned picture in place, a shared caller's into a copy.
-        let mapped = try gpu.mapOutputGamut(resized?.texture ?? texture, into: space, gamut: gamut,
-                                            inPlace: resized != nil || ownsTexture)
-        guard let image = CIImage(mtlTexture: mapped?.texture ?? resized?.texture ?? texture, options: [.colorSpace: gpu.workingColorSpace])
-        else { throw EncodeError.imageCreation }
-        let cgImage = context().createCGImage(image, from: image.extent, format: .RGBA8, colorSpace: space.colorSpace,
-                                            deferred: false)
-        withExtendedLifetime((resized, mapped)) {}
-        guard let cgImage else { throw EncodeError.imageCreation }
-        return cgImage
+        // Resized, mapped and converted in one command buffer, into memory the picture reads where it lies: the bytes the
+        // three steps made one after another (`GPU.displayImage`).
+        try gpu.displayImage(texture, space: space, gamut: gamut, maxPixelSize: maxPixelSize, resize: resize,
+                             ownsTexture: ownsTexture, context: context())
     }
+}
+
+struct UncheckedSendable<T>: @unchecked Sendable {
+    let value: T
+    init(_ value: T) { self.value = value }
 }
 
 // MARK: Off-window previews

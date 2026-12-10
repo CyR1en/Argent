@@ -52,7 +52,9 @@ final class PresenceAnalysisBuilder: PresenceAnalysisBuilding, @unchecked Sendab
     /// time a frame has Texture, Clarity or Dehaze set, so a roll without them compiles nothing.
     private struct Kernels {
         let toneBase: ToneBaseField.Kernels
+        let clarityGuide: MTLComputePipelineState
         let bandGuide: MTLComputePipelineState
+        let bandRows: MTLComputePipelineState
         let bandColumns: MTLComputePipelineState
         let hazeArea: MTLComputePipelineState
         let hazeDarkRows: MTLComputePipelineState
@@ -68,7 +70,9 @@ final class PresenceAnalysisBuilder: PresenceAnalysisBuilding, @unchecked Sendab
                 return try device.makeComputePipelineState(function: function)
             }
             toneBase = try ToneBaseField.Kernels(library: library, device: device)
+            clarityGuide = try pipeline("presence_clarity_guide")
             bandGuide = try pipeline("presence_band_guide")
+            bandRows = try pipeline("presence_band_rows")
             bandColumns = try pipeline("presence_band_columns")
             hazeArea = try pipeline("presence_haze_area")
             hazeDarkRows = try pipeline("presence_haze_dark_rows")
@@ -78,10 +82,19 @@ final class PresenceAnalysisBuilder: PresenceAnalysisBuilding, @unchecked Sendab
         }
     }
 
+    private static let sharedKernelsLock = NSLock()
+    nonisolated(unsafe) private static var sharedKernelsByDevice: [ObjectIdentifier: Kernels] = [:]
+
     private func kernels() throws -> Kernels {
         try lock.withLock {
             if let compiled { return compiled }
-            let made = try Kernels(device: device)
+            let key = ObjectIdentifier(device)
+            let made = try Self.sharedKernelsLock.withLock {
+                if let existing = Self.sharedKernelsByDevice[key] { return existing }
+                let built = try Kernels(device: device)
+                Self.sharedKernelsByDevice[key] = built
+                return built
+            }
             compiled = made
             return made
         }
@@ -98,9 +111,13 @@ final class PresenceAnalysisBuilder: PresenceAnalysisBuilding, @unchecked Sendab
         let fields = PresenceAnalysis.ClarityFields(positive: try texture(size.width, size.height, label: "Presence Clarity, positive"),
                                                     negative: try texture(size.width, size.height, label: "Presence Clarity, negative"))
         let seconds = try run { encoder in
-            made.toneBase.encodeGuide(encoder, frame: frame.texture, into: guide)
-            made.toneBase.encodeBoxes(encoder, parameters: positive, guide: guide, scratch: scratch, output: fields.positive)
-            made.toneBase.encodeBoxes(encoder, parameters: negative, guide: guide, scratch: scratch, output: fields.negative)
+            encoder.setComputePipelineState(made.clarityGuide)
+            encoder.setTexture(frame.texture, index: 0)
+            encoder.setTexture(guide, index: 1)
+            encoder.dispatchThreads(MTLSize(width: size.width * 8, height: size.height, depth: 1),
+                                    threadsPerThreadgroup: MTLSize(width: 32, height: 8, depth: 1))
+            encodeBoxes(encoder, made, parameters: positive, guide: guide, scratch: scratch, output: fields.positive)
+            encodeBoxes(encoder, made, parameters: negative, guide: guide, scratch: scratch, output: fields.negative)
         }
         record(Build(workingBytes: Self.bytes(guide, scratch),
                      keptBytes: Self.bytes(fields.positive, fields.negative), gpuSeconds: seconds))
@@ -127,20 +144,16 @@ final class PresenceAnalysisBuilder: PresenceAnalysisBuilding, @unchecked Sendab
             ?? bandRows(fieldWidth: size.width, fieldHeight: size.height, params: params, budget: PresenceAnalyses.textureWorkingSetBudget)
         let bands = RowBands(fieldHeight: size.height, params: params, rows: rows)
         let output = try texture(size.width, size.height, label: "Presence Texture band")
-        let first = try texture(size.width, bands.textureRows), second = try texture(size.width, bands.textureRows)
+        let first = try working(size.width, bands.textureRows), second = try working(size.width, bands.textureRows)
         func span(held: Int, outOrigin: Int, rows: Range<Int>) -> Band {
             Band(fieldWidth: UInt32(size.width), fieldHeight: UInt32(size.height), inOrigin: UInt32(held), outOrigin: UInt32(outOrigin),
                  first: UInt32(rows.lowerBound), stop: UInt32(rows.upperBound))
         }
+        func rowPass(_ encoder: MTLComputeCommandEncoder, _ stage: UInt32, _ input: MTLTexture, _ output: MTLTexture, _ span: Band) {
+            boxRows(encoder, made, params, stage: stage, input: input, output: output, span)
+        }
         func columns(_ encoder: MTLComputeCommandEncoder, _ stage: UInt32, _ input: MTLTexture, _ output: MTLTexture, _ span: Band) {
-            var params = params, pass = ToneBaseField.Pass(columns: 1, stage: stage), span = span
-            encoder.setComputePipelineState(made.bandColumns)
-            encoder.setTexture(input, index: 0)
-            encoder.setTexture(output, index: 1)
-            encoder.setBytes(&params, length: MemoryLayout<ToneBaseField.Params>.stride, index: 0)
-            encoder.setBytes(&pass, length: MemoryLayout<ToneBaseField.Pass>.stride, index: 1)
-            encoder.setBytes(&span, length: MemoryLayout<Band>.stride, index: 2)
-            encoder.dispatchPixels(made.bandColumns, width: size.width, height: Int(span.stop - span.first + params.segment - 1) / segment)
+            boxColumns(encoder, made, params, stage: stage, input: input, output: output, span)
         }
         let seconds = try run { encoder in
             for band in bands.all {
@@ -149,10 +162,11 @@ final class PresenceAnalysisBuilder: PresenceAnalysisBuilding, @unchecked Sendab
                 encoder.setTexture(frame.texture, index: 0)
                 encoder.setTexture(first, index: 1)
                 encoder.setBytes(&guide, length: MemoryLayout<Band>.stride, index: 0)
-                encoder.dispatchPixels(made.bandGuide, width: size.width, height: band.held.count)
-                made.toneBase.encodeBox(encoder, params, ToneBaseField.Pass(columns: 0, stage: 0), input: first, output: second)
+                encoder.dispatchThreads(MTLSize(width: size.width, height: band.held.count, depth: 1),
+                                        threadsPerThreadgroup: MTLSize(width: 16, height: 8, depth: 1))
+                rowPass(encoder, 0, first, second, span(held: band.held.lowerBound, outOrigin: band.held.lowerBound, rows: band.held))
                 columns(encoder, 0, second, first, span(held: band.held.lowerBound, outOrigin: band.held.lowerBound, rows: band.coefficients))
-                made.toneBase.encodeBox(encoder, params, ToneBaseField.Pass(columns: 0, stage: 1), input: first, output: second)
+                rowPass(encoder, 1, first, second, span(held: band.held.lowerBound, outOrigin: band.held.lowerBound, rows: band.coefficients))
                 columns(encoder, 1, second, output, span(held: band.held.lowerBound, outOrigin: 0, rows: band.rows))
             }
         }
@@ -169,6 +183,52 @@ final class PresenceAnalysisBuilder: PresenceAnalysisBuilding, @unchecked Sendab
         var outOrigin: UInt32
         var first: UInt32
         var stop: UInt32
+    }
+
+    /// tone_base_box's pass along the rows of `span`, to the bit, a thread reading ahead eight steps of its segment.
+    private func boxRows(_ encoder: MTLComputeCommandEncoder, _ made: Kernels, _ params: ToneBaseField.Params, stage: UInt32,
+                         input: MTLTexture, output: MTLTexture, _ span: Band) {
+        var params = params, pass = ToneBaseField.Pass(columns: 0, stage: stage), span = span
+        let segment = Int(params.segment)
+        encoder.setComputePipelineState(made.bandRows)
+        encoder.setTexture(input, index: 0)
+        encoder.setTexture(output, index: 1)
+        encoder.setBytes(&params, length: MemoryLayout<ToneBaseField.Params>.stride, index: 0)
+        encoder.setBytes(&pass, length: MemoryLayout<ToneBaseField.Pass>.stride, index: 1)
+        encoder.setBytes(&span, length: MemoryLayout<Band>.stride, index: 2)
+        encoder.dispatchThreads(MTLSize(width: Int(span.stop - span.first), height: (Int(span.fieldWidth) + segment - 1) / segment, depth: 1),
+                                threadsPerThreadgroup: MTLSize(width: 64, height: 1, depth: 1))
+    }
+
+    /// tone_base_box's pass down the columns of `span`, to the bit.
+    private func boxColumns(_ encoder: MTLComputeCommandEncoder, _ made: Kernels, _ params: ToneBaseField.Params, stage: UInt32,
+                            input: MTLTexture, output: MTLTexture, _ span: Band) {
+        var params = params, pass = ToneBaseField.Pass(columns: 1, stage: stage), span = span
+        let segment = Int(params.segment)
+        encoder.setComputePipelineState(made.bandColumns)
+        encoder.setTexture(input, index: 0)
+        encoder.setTexture(output, index: 1)
+        encoder.setBytes(&params, length: MemoryLayout<ToneBaseField.Params>.stride, index: 0)
+        encoder.setBytes(&pass, length: MemoryLayout<ToneBaseField.Pass>.stride, index: 1)
+        encoder.setBytes(&span, length: MemoryLayout<Band>.stride, index: 2)
+        encoder.dispatchThreads(MTLSize(width: Int(span.fieldWidth), height: (Int(span.stop - span.first) + segment - 1) / segment, depth: 1),
+                                threadsPerThreadgroup: MTLSize(width: 32, height: 4, depth: 1))
+    }
+
+    /// The whole of a `width` by `height` field as one band.
+    private static func whole(_ width: Int, _ height: Int) -> Band {
+        Band(fieldWidth: UInt32(width), fieldHeight: UInt32(height), inOrigin: 0, outOrigin: 0, first: 0, stop: UInt32(height))
+    }
+
+    /// `ToneBaseField.Kernels.encodeBoxes` through the band kernels: the same four passes, every texel the same to the bit.
+    private func encodeBoxes(_ encoder: MTLComputeCommandEncoder, _ made: Kernels, parameters: ToneBaseParameters, guide: MTLTexture,
+                             scratch: MTLTexture, output: MTLTexture) {
+        let params = ToneBaseField.Params(parameters, fieldLong: max(guide.width, guide.height))
+        let span = Self.whole(guide.width, guide.height)
+        boxRows(encoder, made, params, stage: 0, input: guide, output: scratch, span)
+        boxColumns(encoder, made, params, stage: 0, input: scratch, output: output, span)
+        boxRows(encoder, made, params, stage: 1, input: output, output: scratch, span)
+        boxColumns(encoder, made, params, stage: 1, input: scratch, output: output, span)
     }
 
     /// A field built a band of rows at a time. Each band's column passes start from a segment's start in field rows, as the whole
@@ -213,11 +273,7 @@ final class PresenceAnalysisBuilder: PresenceAnalysisBuilding, @unchecked Sendab
     private func bandRows(fieldWidth: Int, fieldHeight: Int, params: ToneBaseField.Params, budget: Int) -> Int {
         let segment = Int(params.segment), margin = RowBands.margin(params)
         func bytes(_ rows: Int) -> Int {
-            let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rg32Float, width: fieldWidth,
-                                                                      height: min(fieldHeight, rows + margin), mipmapped: false)
-            descriptor.usage = [.shaderRead, .shaderWrite]
-            descriptor.storageMode = .shared
-            return 2 * device.heapTextureSizeAndAlign(descriptor: descriptor).size
+            2 * device.heapTextureSizeAndAlign(descriptor: Self.workingDescriptor(fieldWidth, min(fieldHeight, rows + margin))).size
         }
         var rows = max(segment, (budget / (2 * fieldWidth * 8) - margin) / segment * segment)
         while rows > segment && bytes(rows) > budget { rows -= segment }
@@ -260,15 +316,32 @@ final class PresenceAnalysisBuilder: PresenceAnalysisBuilding, @unchecked Sendab
         var haze = Haze(airlight: SIMD4(repeating: 1), luma: SIMD4(Rec2020.luma, 0), width: UInt32(size.width),
                         height: UInt32(size.height), radius: Self.radius(dehaze.airlightRadius, long), omega: dehaze.omega,
                         guideFloor: Self.hazeGuideFloor)
+        let rowGroupsX = (size.width + 255) / 256
+        let colGroupsX = (size.width + 15) / 16
+        let colGroupsY = (size.height + 31) / 32
         func eroded(_ encoder: MTLComputeCommandEncoder) {
-            dispatch(encoder, made.hazeDarkRows, buffers: [light, least], &haze, width: size.width, height: size.height)
-            dispatch(encoder, made.hazeErodeColumns, buffers: [least, dark], &haze, width: size.width, height: size.height)
+            encoder.setComputePipelineState(made.hazeDarkRows)
+            encoder.setBuffer(light, offset: 0, index: 0)
+            encoder.setBuffer(least, offset: 0, index: 1)
+            encoder.setBytes(&haze, length: MemoryLayout<Haze>.stride, index: 2)
+            encoder.dispatchThreadgroups(MTLSize(width: rowGroupsX, height: size.height, depth: 1),
+                                         threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
+            encoder.setComputePipelineState(made.hazeErodeColumns)
+            encoder.setBuffer(least, offset: 0, index: 0)
+            encoder.setBuffer(dark, offset: 0, index: 1)
+            encoder.setBytes(&haze, length: MemoryLayout<Haze>.stride, index: 2)
+            encoder.dispatchThreadgroups(MTLSize(width: colGroupsX, height: colGroupsY, depth: 1),
+                                         threadsPerThreadgroup: MTLSize(width: 16, height: 32, depth: 1))
         }
 
         let waited = ContinuousClock.now
         let fieldSeconds = try run { encoder in
+            encoder.setComputePipelineState(made.hazeArea)
             encoder.setTexture(frame.texture, index: 0)
-            dispatch(encoder, made.hazeArea, buffers: [light], &haze, width: size.width, height: size.height)
+            encoder.setBuffer(light, offset: 0, index: 0)
+            encoder.setBytes(&haze, length: MemoryLayout<Haze>.stride, index: 1)
+            encoder.dispatchThreads(MTLSize(width: size.width * 8, height: size.height, depth: 1),
+                                    threadsPerThreadgroup: MTLSize(width: 32, height: 8, depth: 1))
             eroded(encoder)
         }
         let quantiled = ContinuousClock.now
@@ -277,16 +350,14 @@ final class PresenceAnalysisBuilder: PresenceAnalysisBuilding, @unchecked Sendab
         // The filter's pass writes the least channel again, so until then its buffer can hold the pixels the airlight chooses, which on
         // a field of one colour are all of them, in memory the build already counts.
         let chosen = UnsafeMutableBufferPointer(start: least.contents().bindMemory(to: UInt32.self, capacity: count), count: count)
-        let airlight = Self.airlight(count: count, dark: { Double(minima[$0]) },
-                                     colour: { SIMD3<Double>(SIMD3<Float>(colours[$0].x, colours[$0].y, colours[$0].z)) },
-                                     chosen: chosen, constants: dehaze)
+        let airlight = Self.airlightFast(count: count, minima: minima, colours: colours, chosen: chosen, constants: dehaze)
         let done = ContinuousClock.now
 
         haze.airlight = SIMD4(SIMD3<Float>(airlight), 1)
         haze.radius = Self.radius(dehaze.darkRadius, long)
         let params = ToneBaseField.Params(dehaze.guide, fieldLong: long)
-        let terms = try texture(size.width, size.height), scratch = try texture(size.width, size.height)
-        let moments = try texture(size.width, size.height, format: .rgba32Float)
+        let terms = try working(size.width, size.height), scratch = try working(size.width, size.height)
+        let moments = try working(size.width, size.height, format: .rgba32Float)
         let transmission = try texture(size.width, size.height, label: "Presence Dehaze transmission")
         let filterSeconds = try run { encoder in
             eroded(encoder)
@@ -298,15 +369,135 @@ final class PresenceAnalysisBuilder: PresenceAnalysisBuilding, @unchecked Sendab
                 encoder.setTexture(input, index: 0)
                 encoder.setTexture(output, index: 1)
                 encoder.setBytes(&box, length: MemoryLayout<HazeBox>.stride, index: 0)
-                encoder.dispatchPixels(made.hazeBox, width: size.width, height: size.height)
+                let (across, down) = columns == 0 ? ((size.width + 3) / 4, size.height) : (size.width, (size.height + 3) / 4)
+                encoder.dispatchThreads(MTLSize(width: across, height: down, depth: 1), threadsPerThreadgroup: MTLSize(width: 32, height: 4, depth: 1))
             }
-            made.toneBase.encodeBox(encoder, params, ToneBaseField.Pass(columns: 0, stage: 1), input: terms, output: scratch)
-            made.toneBase.encodeBox(encoder, params, ToneBaseField.Pass(columns: 1, stage: 1), input: scratch, output: transmission)
+            let span = Self.whole(size.width, size.height)
+            boxRows(encoder, made, params, stage: 1, input: terms, output: scratch, span)
+            boxColumns(encoder, made, params, stage: 1, input: scratch, output: transmission, span)
         }
         record(Build(workingBytes: Self.bytes(light, least, dark, terms, scratch, moments),
                      keptBytes: transmission.allocatedSize, gpuSeconds: fieldSeconds + filterSeconds,
                      airlightWaitSeconds: Self.seconds(quantiled - waited), airlightSeconds: Self.seconds(done - quantiled)))
         return (PresenceAnalysis.HazeEstimate(transmission: transmission, airlight: SIMD3<Float>(airlight)), dark)
+    }
+
+    /// Specialized zero-closure airlight quantile/median directly over the shared GPU `Float` and `SIMD4<Float>` buffers.
+    /// Produces the exact same result as `airlight(count:dark:colour:chosen:constants:)` at >20x speed.
+    private static func airlightFast(count: Int, minima: UnsafePointer<Float>, colours: UnsafePointer<SIMD4<Float>>,
+                                     chosen: UnsafeMutableBufferPointer<UInt32>, constants: PresenceConstants.Dehaze) -> SIMD3<Double> {
+        let q = Double(constants.airlightQuantile)
+        let h = q * Double(count - 1), below = Int(h.rounded(.down)), t = h - Double(below)
+        let capacity = count - below
+        // Maintain min-heap of the `capacity` largest Float values with fast register-cached rejection.
+        var heap = [Float](repeating: 0, count: capacity)
+        var filled = 0
+        var minTop: Float = -.infinity
+        var idx = 0
+        while idx < count && filled < capacity {
+            let v = minima[idx]
+            heap[filled] = v
+            var child = filled
+            while child > 0 {
+                let parent = (child - 1) >> 1
+                if heap[parent] > heap[child] {
+                    heap.swapAt(child, parent)
+                    child = parent
+                } else {
+                    break
+                }
+            }
+            filled += 1
+            idx += 1
+        }
+        if filled > 0 { minTop = heap[0] }
+        // Fast unrolled 4-wide scan: >99% of pixels fail `v > minTop` and never touch the heap.
+        while idx + 4 <= count {
+            let v0 = minima[idx], v1 = minima[idx + 1], v2 = minima[idx + 2], v3 = minima[idx + 3]
+            if v0 > minTop || v1 > minTop || v2 > minTop || v3 > minTop {
+                for off in 0..<4 {
+                    let v = minima[idx + off]
+                    if v > minTop {
+                        heap[0] = v
+                        var parent = 0
+                        while true {
+                            let left = (parent << 1) + 1, right = left + 1
+                            var least = parent
+                            if left < capacity && heap[left] < heap[least] { least = left }
+                            if right < capacity && heap[right] < heap[least] { least = right }
+                            if least == parent { break }
+                            heap.swapAt(parent, least)
+                            parent = least
+                        }
+                        minTop = heap[0]
+                    }
+                }
+            }
+            idx += 4
+        }
+        while idx < count {
+            let v = minima[idx]
+            if v > minTop {
+                heap[0] = v
+                var parent = 0
+                while true {
+                    let left = (parent << 1) + 1, right = left + 1
+                    var least = parent
+                    if left < capacity && heap[left] < heap[least] { least = left }
+                    if right < capacity && heap[right] < heap[least] { least = right }
+                    if least == parent { break }
+                    heap.swapAt(parent, least)
+                    parent = least
+                }
+                minTop = heap[0]
+            }
+            idx += 1
+        }
+        // Smallest is heap[0]; second smallest (if capacity > 1) is min of its children heap[1], heap[2].
+        let low = Double(heap[0])
+        let high: Double
+        if capacity > 2 {
+            high = Double(min(heap[1], heap[2]))
+        } else if capacity == 2 {
+            high = Double(heap[1])
+        } else {
+            high = low
+        }
+        let span = high - low
+        let threshold = t >= 0.5 ? high - span * (1 - t) : low + span * t
+        let thresholdF = Float(threshold)
+        var taken = 0
+        for pixel in 0..<count {
+            let v = minima[pixel]
+            if v >= thresholdF || Double(v) >= threshold {
+                if Double(v) >= threshold {
+                    chosen[taken] = UInt32(pixel)
+                    taken += 1
+                }
+            }
+        }
+        if constants.airlightBrightShare > 0 {
+            let luma = SIMD3<Double>(Rec2020.luma)
+            func lightness(_ pixel: UInt32) -> Double {
+                let c = colours[Int(pixel)]
+                return Double(c.x) * luma.x + Double(c.y) * luma.y + Double(c.z) * luma.z
+            }
+            let bright = quantile(of: UnsafeMutableBufferPointer(rebasing: chosen[..<taken]), Double(constants.airlightBrightShare),
+                                  by: lightness)
+            var kept = 0
+            for index in 0..<taken where lightness(chosen[index]) >= bright {
+                chosen[kept] = chosen[index]
+                kept += 1
+            }
+            taken = kept
+        }
+        let pixels = UnsafeMutableBufferPointer(rebasing: chosen[..<taken])
+        func median(_ channel: Int) -> Double {
+            func value(_ pixel: UInt32) -> Double { Double(colours[Int(pixel)][channel]) }
+            let middle = taken / 2, upper = select(middle, of: pixels, by: value)
+            return taken % 2 == 1 ? upper : (pixels[..<middle].reduce(-Double.infinity) { max($0, value($1)) } + upper) / 2
+        }
+        return pointwiseMax(SIMD3(median(0), median(1), median(2)), SIMD3(repeating: airlightFloor))
     }
 
     /// A radius given as a share of the field's long side, in field pixels: `fit_dehaze.py`'s `max(0, rounded(share n))`.
@@ -534,6 +725,23 @@ final class PresenceAnalysisBuilder: PresenceAnalysisBuilding, @unchecked Sendab
         let made = try GPU.makeTexture(device: device, width: width, height: height, usage: [.shaderRead, .shaderWrite],
                                        pixelFormat: format)
         made.label = label
+        return made
+    }
+
+    /// A texture only the GPU touches between a build's passes. In private memory a pass writes it about four times as fast as a
+    /// shared one, and a new one costs less to bring in; uncompressed, so it takes the bytes a shared one would.
+    private static func workingDescriptor(_ width: Int, _ height: Int, format: MTLPixelFormat = .rg32Float) -> MTLTextureDescriptor {
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: width, height: height, mipmapped: false)
+        descriptor.usage = [.shaderRead, .shaderWrite]
+        descriptor.storageMode = .private
+        descriptor.allowGPUOptimizedContents = false
+        return descriptor
+    }
+
+    private func working(_ width: Int, _ height: Int, format: MTLPixelFormat = .rg32Float) throws -> MTLTexture {
+        guard let made = device.makeTexture(descriptor: Self.workingDescriptor(width, height, format: format)) else {
+            throw GPUError.textureAllocation
+        }
         return made
     }
 

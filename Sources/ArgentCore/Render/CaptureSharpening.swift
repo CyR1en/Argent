@@ -230,6 +230,33 @@ enum EmulsionFilter {
                 e.dispatchPixels(pipe, width: surface.width, height: length)
                 e.endEncoding()
             }
+            let horizontal = floatKernels?.opticalHorizontalTile ?? kernels.opticalHorizontalTile
+            let vertical = floatKernels?.opticalVerticalTile ?? kernels.opticalVerticalTile
+            if horizontal.maxTotalThreadsPerThreadgroup >= 256, vertical.maxTotalThreadsPerThreadgroup >= 256 {
+                // The same sums from rows staged in threadgroup memory (`optical_horizontal_tile`, `optical_vertical_tile`).
+                func encodeTile(_ pipe: MTLComputePipelineState, start: Int, length: Int, groups: MTLSize, threads: MTLSize,
+                                memory: [Int]) throws {
+                    guard length > 0 else { return }
+                    guard let e = cb.makeComputeCommandEncoder() else { throw GPUError.noEncoder }
+                    var params = SIMD4<Int32>(Int32(start), Int32(count), Int32(span), Int32(length))
+                    e.setComputePipelineState(pipe)
+                    e.setTexture(surface, index: 0); e.setTexture(first, index: 1); e.setTexture(second, index: 2)
+                    e.setBuffer(weights, offset: 0, index: 0); e.setBytes(&params, length: 16, index: 1)
+                    e.setBytes(&mixture, length: 16, index: 2)
+                    for (i, bytes) in memory.enumerated() { e.setThreadgroupMemoryLength(bytes, index: i) }
+                    e.dispatchThreadgroups(groups, threadsPerThreadgroup: threads)
+                    e.endEncoding()
+                }
+                let length = next - completed
+                try encodeTile(horizontal, start: completed, length: length,
+                               groups: MTLSize(width: (surface.width + 255) / 256, height: length, depth: 1),
+                               threads: MTLSize(width: 256, height: 1, depth: 1), memory: [(256 + 2 * halo) * 16])
+                try encodeTile(vertical, start: y, length: rows,
+                               groups: MTLSize(width: (surface.width + 15) / 16, height: (rows + 15) / 16, depth: 1),
+                               threads: MTLSize(width: 16, height: 16, depth: 1), memory: [32 * 16 * 16, 32 * 16 * 16])
+                completed = next
+                continue
+            }
             try encode(floatKernels?.opticalHorizontal ?? kernels.opticalHorizontal, start: completed, length: next - completed)
             try encode(floatKernels?.opticalVertical ?? kernels.opticalVertical, start: y, length: rows)
             completed = next

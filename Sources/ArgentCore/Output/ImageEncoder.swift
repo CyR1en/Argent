@@ -110,18 +110,27 @@ public final class ImageEncoder {
     public func picture(_ texture: MTLTexture, colorSpace: CGColorSpace, format: OutputFormat,
                         space: OutputSpace = .sRGB, longEdge: Int? = nil, gamut: OutputGamut = .clip,
                         consumingTexture: Bool = false) throws -> CGImage {
+        if format.bitsPerChannel == 8, colorSpace.name == gpu.workingColorSpace.name {
+            return try gpu.displayConvertStage().surfacePicture(texture, gpu: gpu, resize: resize,
+                                                                space: space, longEdge: longEdge, gamut: gamut,
+                                                                consumingTexture: consumingTexture)
+        }
+        if format.bitsPerChannel == 16 {
+            return try gpu.displayConvertStage().memoryPicture16(texture, colorSpace: colorSpace, gpu: gpu, resize: resize,
+                                                                 space: space, longEdge: longEdge, gamut: gamut,
+                                                                 consumingTexture: consumingTexture,
+                                                                 linearize: { try self.linear($0, colorSpace: $1) })
+        }
         var source = texture, sourceSpace = colorSpace
         var resized: PooledTexture?
         if let longEdge {
             let scale = Double(longEdge) / Double(max(texture.width, texture.height))
-            if scale < 1, colorSpace.name == gpu.workingColorSpace.name {
-                resized = try resize.resized(texture, scale: scale)
-            } else if scale < 1 {
+            if scale < 1 {
                 let linear = try self.linear(texture, colorSpace: colorSpace)
                 resized = try withExtendedLifetime(linear) { try resize.resized(linear.texture, scale: scale) }
                 sourceSpace = gpu.workingColorSpace
+                source = resized!.texture
             }
-            if let resized { source = resized.texture }
         }
         var mapped: PooledTexture?
         if sourceSpace.name == gpu.workingColorSpace.name {
@@ -132,7 +141,7 @@ public final class ImageEncoder {
             throw EncodeError.imageCreation
         }
         return try withExtendedLifetime((resized, mapped)) {
-            format.bitsPerChannel == 8 ? try surfacePicture(image, space: space) : try memoryPicture(image, format: format, space: space)
+            try surfacePicture(image, space: space)
         }
     }
 

@@ -56,6 +56,7 @@ public final class GPU {
     public let outputColorSpace: CGColorSpace
     /// Frame-sized textures shared by the decoder and the render graph.
     public let texturePool: TexturePool
+    let maxIdlePoolBytes: Int
     /// Grain noise tiles by output pitch, shared by every renderer on this device.
     public let grainField: GrainField
     /// Masks' coverage fields, shared by every renderer on this device. Nothing of it is made until a frame has masks.
@@ -77,6 +78,8 @@ public final class GPU {
     private var floatDyeMaskSet: FloatDyeMaskPipelines?
     private let outputGamutLock = NSLock()
     private var outputGamut: OutputGamutStage?
+    private let displayConvertLock = NSLock()
+    private var displayConvert: DisplayConvertStage?
 
     /// `maxIdlePoolBytes` caps what the texture pool keeps between uses; see `TexturePool`.
     public init(maxIdlePoolBytes: Int = 800_000_000) throws {
@@ -92,10 +95,11 @@ public final class GPU {
         self.workingColorSpace = working
         self.learnedWorkingColorSpace = learned
         self.outputColorSpace = output
+        self.maxIdlePoolBytes = maxIdlePoolBytes
         self.texturePool = TexturePool(device: device, maxIdleBytes: maxIdlePoolBytes)
         self.grainField = GrainField(device: device, queue: queue)
         self.maskFields = MaskFieldCache(device: device, queue: queue)
-        self.maskRefiner = MaskRefiner(device: device, queue: queue)
+        self.maskRefiner = MaskRefiner(device: device, queue: queue, pool: texturePool)
         self.presenceAnalyses = PresenceAnalyses(builder: PresenceAnalysisBuilder(device: device, queue: queue))
         self.context = Self.makeContext(device: device, workingColorSpace: working)
     }
@@ -109,6 +113,9 @@ public final class GPU {
             context = made
             // RAW 9's is made again when next wanted.
             learned = nil
+        }
+        displayConvertLock.withLock {
+            displayConvert?.removeAllCached()
         }
     }
 
@@ -214,6 +221,27 @@ public final class GPU {
             outputGamut = made
             return made
         }
+    }
+
+    func displayConvertStage() throws -> DisplayConvertStage {
+        try displayConvertLock.withLock {
+            if let displayConvert { return displayConvert }
+            let made = try DisplayConvertStage(gpu: self)
+            displayConvert = made
+            return made
+        }
+    }
+
+    /// `texture`, display-linear light in the working primaries, as an 8-bit preview in `space`: its longer side at most
+    /// `maxPixelSize` (area-resized in linear light by `resize`), colours `space` cannot hold brought in by `gamut`, and
+    /// converted by Core Image, all in one command buffer. The bytes main's `FilmPreviews.displayImage` made with
+    /// `createCGImage` (`DisplayConvertStage.displayImage`); with `ownsTexture`, an unresized `texture` is mapped in place, as
+    /// main mapped a texture its caller gave up. Core Image converts in `context`, or in `ciContext` where none is given.
+    public func displayImage(_ texture: MTLTexture, space: OutputSpace, gamut: OutputGamut,
+                             maxPixelSize: Int, resize: AreaResize, ownsTexture: Bool = false,
+                             context: CIContext? = nil) throws -> CGImage {
+        try displayConvertStage().displayImage(texture, gpu: self, space: space, gamut: gamut, maxPixelSize: maxPixelSize,
+                                               resize: resize, ownsTexture: ownsTexture, context: context)
     }
 
     /// A 2D `rgba16Float` texture in shared memory (Apple silicon only, so shared is free).

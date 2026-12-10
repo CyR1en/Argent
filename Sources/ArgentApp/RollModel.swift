@@ -680,7 +680,7 @@ final class RollModel {
         let maskSeeds = StoredMaskSeeds(store: MaskRasterStore(library: recipeLibrary))
         films?.maskSeeds = maskSeeds
         self.films = films
-        self.stockDigests = stocks.map(\.digest)
+        self.stockDigests = films?.stockDigests ?? stocks.map(\.digest)
         self.stockNames = films?.stocks.map(\.displayName) ?? []
         self.stockIndex = films?.stocks.firstIndex(where: { $0.id == "kodak-portra-400" }) ?? 0
         self.stockAfterLines = films?.stocks.map(\.afterLine) ?? []
@@ -778,7 +778,7 @@ final class RollModel {
         }
         let stocks = library.stocks
         films?.reloadStocks(stocks)
-        stockDigests = stocks.map(\.digest)
+        stockDigests = films?.stockDigests ?? stocks.map(\.digest)
         stockNames = films?.stocks.map(\.displayName) ?? []
         stockAfterLines = films?.stocks.map(\.afterLine) ?? []
         let nextIndex: Int

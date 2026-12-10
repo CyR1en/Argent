@@ -76,6 +76,41 @@ extension ShaderSource {
         out.write(float4(clamp(log2(sqrt(luminance * luminance + 1e-12f)), -40.0f, 40.0f), 0.0f, 0.0f, 0.0f), gid);
     }
 
+    // `tone_base_guide` for 8 x 4 field pixels a threadgroup, each pixel's frame rows summed by eight threads, a row each in turn,
+    // and the rows' sums then taken in order by the first: the same sums as the guide's own.
+    kernel void tone_base_guide_rows(texture2d<half, access::read> frame [[texture(0)]],
+                                     texture2d<float, access::write> out [[texture(1)]],
+                                     constant uint &maxRows [[buffer(0)]], threadgroup float *rows [[threadgroup(0)]],
+                                     uint3 tgid [[threadgroup_position_in_grid]], uint3 tid [[thread_position_in_threadgroup]]) {
+        uint ow = out.get_width(), oh = out.get_height();
+        uint2 gid = tgid.xy * uint2(8, 4) + tid.xy;
+        bool inside = gid.x < ow && gid.y < oh;
+        uint sw = frame.get_width(), sh = frame.get_height();
+        uint x0 = gid.x * sw, x1 = x0 + sw, y0 = gid.y * sh, y1 = y0 + sh;
+        uint ix1 = min((x1 + ow - 1) / ow, sw), iy1 = min((y1 + oh - 1) / oh, sh);
+        threadgroup float *mine = rows + (tid.y * 8 + tid.x) * maxRows;
+        if (inside) {
+            for (uint y = y0 / oh + tid.z; y < iy1; y += 8) {
+                float row = 0.0f;
+                for (uint x = x0 / ow; x < ix1; x++) {
+                    float wx = float(min((x + 1) * ow, x1) - max(x * ow, x0));
+                    row += wx * dot(float3(frame.read(uint2(x, y)).rgb), float3(0.2627f, 0.6780f, 0.0593f));
+                }
+                mine[y - y0 / oh] = row;
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (!inside || tid.z != 0) { return; }
+        float sum = 0.0f;
+        for (uint y = y0 / oh; y < iy1; y++) {
+            float wy = float(min((y + 1) * oh, y1) - max(y * oh, y0));
+            float row = mine[y - y0 / oh];
+            sum += wy * row;
+        }
+        float luminance = sum / (float(sw) * float(sh));
+        out.write(float4(clamp(log2(sqrt(luminance * luminance + 1e-12f)), -40.0f, 40.0f), 0.0f, 0.0f, 0.0f), uint2(gid));
+    }
+
     static inline uint2 tone_base_at(int line, int i, int length, bool columns) {
         uint j = uint(clamp(i, 0, length - 1));
         return columns ? uint2(line, j) : uint2(j, line);

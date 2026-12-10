@@ -245,7 +245,7 @@ extension OffWindowPreviews {
             case .film(_, let settings):
                 gamut = settings.outputGamut
                 guard let renderer else { throw Failure.invalidRequest }
-                let rendered = try renderer.render(scene, settings: settings).image
+                let rendered = try renderer.render(scene, settings: settings, mayHoldGrainStrips: true).image
                 if !settings.geometry.isIdentity {
                     try check()
                     let resolved = try ResolvedGeometry(settings.geometry, sourceWidth: rendered.width, sourceHeight: rendered.height,

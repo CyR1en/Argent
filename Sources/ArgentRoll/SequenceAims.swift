@@ -246,13 +246,7 @@ public enum SequenceAims {
         if method == .hybrid { return hybrid(input, links: links, parameters: parameters) }
         var smoothed = RollSmoothing.aims(input.frames, analyses: input.analyses)
         if method == .detail {
-            for frame in input.frames {
-                guard let baseline = smoothed[frame.url], let descriptor = input.descriptors[frame.url],
-                      let analysis = input.analyses[frame.url] else { continue }
-                smoothed[frame.url] = AutoDetail.protect(baseline, descriptor: descriptor, analysis: analysis,
-                                                       stock: input.frameStocks[frame.url] ?? input.stock,
-                                                       controls: input.controls(for: frame.url), iso: frame.info.iso)
-            }
+            protectAll(in: input, aims: &smoothed, allowLevelMove: true)
         }
         if method == .control || method == .detail {
             return Result(aims: smoothed, initial: input.analyses.mapValues { AutoPrint.levelStops($0) })
@@ -452,15 +446,53 @@ extension SequenceAims {
                       residual: residuals.mapValues { $0.reduce(0, +) / Float($0.count) })
     }
 
+    private struct DetailBox<T>: @unchecked Sendable {
+        let value: T
+        init(_ value: T) { self.value = value }
+    }
+
+    /// `AutoDetail.protect` for each of `indices`' frames (every frame for `nil`) with an aim, a descriptor and an
+    /// analysis, from its aim in `aims`. Each frame's is its own, so they are worked out side by side.
+    static func protectAll(in input: Input, aims: inout [URL: PrintAim], indices: [Int]? = nil, allowLevelMove: Bool) {
+        struct Job {
+            let url: URL
+            let prior: PrintAim
+            let descriptor: SequenceDescriptor
+            let analysis: ExposureAnalysis
+            let stock: Stock
+            let controls: RollControls
+            let iso: Int?
+        }
+        let jobs: [Job] = (indices ?? Array(input.frames.indices)).compactMap { index in
+            let frame = input.frames[index]
+            guard let prior = aims[frame.url], let descriptor = input.descriptors[frame.url],
+                  let analysis = input.analyses[frame.url] else { return nil }
+            return Job(url: frame.url, prior: prior, descriptor: descriptor, analysis: analysis,
+                       stock: input.frameStocks[frame.url] ?? input.stock, controls: input.controls(for: frame.url),
+                       iso: frame.info.iso)
+        }
+        @Sendable func protect(_ job: Job) -> PrintAim {
+            AutoDetail.protect(job.prior, descriptor: job.descriptor, analysis: job.analysis, stock: job.stock,
+                               controls: job.controls, iso: job.iso, allowLevelMove: allowLevelMove)
+        }
+        guard jobs.count > 1 else {
+            for job in jobs { aims[job.url] = protect(job) }
+            return
+        }
+        var results = [PrintAim](repeating: PrintAim(), count: jobs.count)
+        let readJobs = DetailBox(jobs)
+        results.withUnsafeMutableBufferPointer { buffer in
+            let out = DetailBox(buffer)
+            DispatchQueue.concurrentPerform(iterations: jobs.count) { k in
+                out.value[k] = protect(readJobs.value[k])
+            }
+        }
+        for (k, job) in jobs.enumerated() { aims[job.url] = results[k] }
+    }
+
     static func hybrid(_ input: Input, links: [Link], parameters: Parameters) -> Result {
         var baseline = RollSmoothing.aims(input.frames, analyses: input.analyses)
-        for frame in input.frames {
-            guard let prior = baseline[frame.url], let descriptor = input.descriptors[frame.url],
-                  let analysis = input.analyses[frame.url] else { continue }
-            baseline[frame.url] = AutoDetail.protect(prior, descriptor: descriptor, analysis: analysis,
-                                                     stock: input.frameStocks[frame.url] ?? input.stock,
-                                                     controls: input.controls(for: frame.url), iso: frame.info.iso)
-        }
+        protectAll(in: input, aims: &baseline, allowLevelMove: true)
         let frames = input.frames, original = frames.map { input.analyses[$0.url].map(AutoPrint.levelStops) }
         let initial = input.analyses.mapValues { AutoPrint.levelStops($0) }
         var links = usableLinks(links, own: original, parameters: parameters)
@@ -496,15 +528,7 @@ extension SequenceAims {
             linkedFrames.insert(e.i)
             linkedFrames.insert(e.j)
         }
-        for index in linkedFrames {
-            let frame = frames[index]
-            guard let current = aims[frame.url], let descriptor = input.descriptors[frame.url],
-                  let analysis = input.analyses[frame.url] else { continue }
-            aims[frame.url] = AutoDetail.protect(current, descriptor: descriptor, analysis: analysis,
-                                                 stock: input.frameStocks[frame.url] ?? input.stock,
-                                                 controls: input.controls(for: frame.url), iso: frame.info.iso,
-                                                 allowLevelMove: false)
-        }
+        protectAll(in: input, aims: &aims, indices: linkedFrames.sorted(), allowLevelMove: false)
         return Result(aims: aims, initial: initial, links: links,
                       residual: residuals.mapValues { $0.reduce(0, +) / Float($0.count) })
     }

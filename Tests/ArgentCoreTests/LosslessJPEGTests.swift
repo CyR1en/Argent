@@ -215,6 +215,35 @@ private func decode(_ stream: [UInt8], layout: LosslessJPEG.Layout = .single) th
         #expect(error(bytes) == .malformed("RST3 where RST1 was due"))
     }
 
+    /// Bytes between the end of a restart interval and its RST marker: the reader steps over those it has already
+    /// buffered and refuses the rest, so how many it takes is set by when it refills. Four interleaved components
+    /// refill as one component does, as they always did: these are the most bytes each stream took before the
+    /// unrolled four-component loop, which reads further ahead, was kept to scans without restart intervals.
+    @Test(arguments: [(8, [5, 3, 3, 6, 6, 3]), (11, [4, 6, 4, 3, 6, 4]), (64, [5, 4, 6, 5, 4, 5])])
+    func takesAsManyBytesBeforeAnRSTMarkerAsItAlwaysDid(samples: Int, most: [Int]) throws {
+        let lines = 4
+        for (seed, most) in zip(UInt64(1)..., most) {
+            var rng = SplitMix(state: seed)
+            let input = (0..<4).map { c in
+                (0..<(lines * samples)).map { i in min(16383, max(0, (i % samples) * 37 + c * 900 + Int(rng.next() % 64))) }
+            }
+            var encoder = LosslessJPEGEncoder(precision: 14, predictor: 1)
+            encoder.restartInterval = samples
+            let stream = encoder.encode(input, lines: lines, samplesPerLine: samples)
+            let rst = stream.indices.first { stream[$0] == 0xFF && stream[$0 + 1] == 0xD0 }!
+            for junk in 0...9 {
+                let bytes = Array(stream[..<rst]) + [UInt8](repeating: 0x5A, count: junk) + Array(stream[rst...])
+                if junk <= most {
+                    let out = try decode(bytes, layout: .bayerQuad)
+                    #expect(out.width == 2 * samples && out.height == 2 * lines)
+                } else {
+                    #expect(error(bytes, layout: .bayerQuad) == .malformed("no RST marker where a restart interval ends"),
+                            "seed \(seed), \(junk) bytes")
+                }
+            }
+        }
+    }
+
     @Test func refusesAMissingTableAndADestinationTooNarrow() throws {
         var bytes = stream()
         let dht = bytes.indices.first { bytes[$0] == 0xFF && bytes[$0 + 1] == 0xC4 }!
@@ -337,6 +366,73 @@ func syntheticTile(_ tx: Int, _ ty: Int) -> [UInt8] {
         } catch let error as SonyLosslessRaw.TileError {
             #expect(error.tile == 4)
         }
+    }
+
+    /// A frame that gives two components one ID cannot be scanned in its order, as `LosslessJPEG.header` finds:
+    /// the tile is refused, by the four-tile path and the one-tile path alike, never decoded.
+    @Test(arguments: [[0, 1, 2, 3, 4, 5], [5], [2]])
+    func refusesATileWhoseComponentsShareAnID(damaged: [Int]) throws {
+        var tiles = (0..<6).map { syntheticTile($0 % 3, $0 / 3) }
+        for t in damaged {
+            let sof = tiles[t].indices.first { tiles[t][$0] == 0xFF && tiles[t][$0 + 1] == 0xC3 }!
+            let sos = tiles[t].indices.first { tiles[t][$0] == 0xFF && tiles[t][$0 + 1] == 0xDA }!
+            // The second component takes the first one's ID, in the frame and in the scan.
+            tiles[t][sof + 13] = tiles[t][sof + 10]
+            tiles[t][sos + 7] = tiles[t][sos + 5]
+        }
+        #expect(throws: LosslessJPEG.DecodeError.unsupported("scan components out of frame order")) {
+            try tiles[damaged[0]].withUnsafeBytes { _ = try LosslessJPEG.header($0) }
+        }
+        let data = syntheticLosslessFile(across: 3, down: 2, tiles: tiles)
+        let url = try temporaryRaw(data)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let raw = try SonyLosslessRaw.read(from: url)
+        var mosaic = [UInt16](repeating: 0, count: raw.width * raw.height)
+        do {
+            try data.withUnsafeBytes { bytes in
+                try mosaic.withUnsafeMutableBufferPointer { try raw.decodeTiles(bytes, into: $0.baseAddress!) }
+            }
+            Issue.record("tiles \(damaged) decoded")
+        } catch let error as SonyLosslessRaw.TileError {
+            #expect(error.tile == damaged[0])
+            #expect(error.underlying as? LosslessJPEG.DecodeError == .unsupported("scan components out of frame order"))
+        }
+    }
+
+    /// A tile with more than one fault is refused for the first the decoder has always met, header first, in the
+    /// order of its markers and components, and the tile's size after it, whichever path decodes the other tiles.
+    @Test func refusesATileForItsFirstFault() throws {
+        func refusal(_ damage: (inout [UInt8], _ sof: Int, _ sos: Int) -> Void) throws -> LosslessJPEG.DecodeError? {
+            var tiles = (0..<6).map { syntheticTile($0 % 3, $0 / 3) }
+            let sof = tiles[1].indices.first { tiles[1][$0] == 0xFF && tiles[1][$0 + 1] == 0xC3 }!
+            let sos = tiles[1].indices.first { tiles[1][$0] == 0xFF && tiles[1][$0 + 1] == 0xDA }!
+            damage(&tiles[1], sof, sos)
+            let data = syntheticLosslessFile(across: 3, down: 2, tiles: tiles)
+            let url = try temporaryRaw(data)
+            defer { try? FileManager.default.removeItem(at: url) }
+            let raw = try SonyLosslessRaw.read(from: url)
+            var mosaic = [UInt16](repeating: 0, count: raw.width * raw.height)
+            do {
+                try data.withUnsafeBytes { bytes in
+                    try mosaic.withUnsafeMutableBufferPointer { try raw.decodeTiles(bytes, into: $0.baseAddress!) }
+                }
+                return nil
+            } catch let error as SonyLosslessRaw.TileError {
+                #expect(error.tile == 1)
+                return error.underlying as? LosslessJPEG.DecodeError
+            }
+        }
+        // The second component's table is not there, the third component is not the frame's: the second comes first.
+        #expect(try refusal { tile, _, sos in
+            tile[sos + 8] = 0x30
+            tile[sos + 9] = 0x09
+        } == .malformed("component 1 has no Huffman table"))
+        // A predictor that is none, in a tile of the wrong size: the predictor is in the header, read first.
+        #expect(try refusal { tile, sof, sos in
+            tile[sof + 8] += 1
+            tile[sos + 13] = 9
+        } == .unsupported("predictor 9"))
+        #expect(try refusal { tile, sof, _ in tile[sof + 8] += 1 } == .unsupported("a tile of 4 components, 5 by 2, in 8 by 4"))
     }
 
     /// A tile whose stream covers a different area than the IFD's tile size could write outside

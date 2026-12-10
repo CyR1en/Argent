@@ -23,12 +23,16 @@ public final class TexturePool: @unchecked Sendable {
     private var keepsIdle = true
     private let lock = NSLock()
     private var idle: [Key: [MTLTexture]] = [:]
+    /// One key per idle texture, in the order they came back: the first is the one that has waited longest. Each key's
+    /// textures in `idle` are in the same order, so the first key's first texture is the one to free.
+    private var lruKeys: [Key] = []
     private var idleBytes = 0
     private var allocations = 0
 
-    /// `maxIdleBytes` caps what the pool keeps while nothing is using it. A texture
-    /// returned past the cap is freed instead, so a roll that mixes frame sizes cannot
-    /// pin memory. The default holds three full-size frames.
+    /// `maxIdleBytes` caps what the pool keeps while nothing is using it. A texture returned past the cap takes the
+    /// place of the idle ones that have waited longest, which are freed, so a roll that mixes frame sizes can neither
+    /// pin memory nor fill the pool with sizes it no longer renders. A texture larger than the cap is freed itself.
+    /// The default holds three full-size frames.
     public init(device: MTLDevice, maxIdleBytes: Int = 800_000_000) {
         self.device = device
         self.maxIdleBytes = maxIdleBytes
@@ -50,6 +54,7 @@ public final class TexturePool: @unchecked Sendable {
         let key = Key(width: width, height: height, usage: usage.rawValue, pixelFormat: pixelFormat.rawValue)
         let reused: MTLTexture? = lock.withLock {
             guard let texture = idle[key]?.popLast() else { return nil }
+            if let idx = lruKeys.lastIndex(of: key) { lruKeys.remove(at: idx) }
             idleBytes -= key.byteCount
             return texture
         }
@@ -65,6 +70,7 @@ public final class TexturePool: @unchecked Sendable {
     public func trim() {
         lock.withLock {
             idle.removeAll()
+            lruKeys.removeAll()
             idleBytes = 0
         }
     }
@@ -78,6 +84,7 @@ public final class TexturePool: @unchecked Sendable {
                 keepsIdle = newValue
                 if !newValue {
                     idle.removeAll()
+                    lruKeys.removeAll()
                     idleBytes = 0
                 }
             }
@@ -86,8 +93,26 @@ public final class TexturePool: @unchecked Sendable {
 
     fileprivate func recycle(_ texture: MTLTexture, key: Key) {
         lock.withLock {
-            guard keepsIdle, idleBytes + key.byteCount <= maxIdleBytes else { return }
+            guard keepsIdle, key.byteCount <= maxIdleBytes else { return }
+            // The oldest counted off first and taken from the front of each queue once, so a large texture returned over many
+            // small idle ones holds the lock for a pass over them, not one shift of every queue per texture freed.
+            var freed = 0
+            var freedOf: [Key: Int] = [:]
+            while idleBytes + key.byteCount > maxIdleBytes, freed < lruKeys.count {
+                let oldest = lruKeys[freed]
+                freed += 1
+                freedOf[oldest, default: 0] += 1
+                idleBytes -= oldest.byteCount
+            }
+            if freed > 0 {
+                lruKeys.removeFirst(freed)
+                for (oldest, count) in freedOf {
+                    if let waiting = idle[oldest]?.count { idle[oldest]?.removeFirst(min(count, waiting)) }
+                }
+            }
+            guard idleBytes + key.byteCount <= maxIdleBytes else { return }
             idle[key, default: []].append(texture)
+            lruKeys.append(key)
             idleBytes += key.byteCount
         }
     }
