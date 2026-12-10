@@ -135,7 +135,12 @@ private func identityStock(boxSpeed: Float = 400) throws -> Stock {
         #expect(cine.strength > 5 * vision.strength)
         #expect(cine.radiusMicrometres > vision.radiusMicrometres)
         #expect(cine.greenShare < vision.greenShare)
-        #expect(stocks.allSatisfy { $0.negative.encoding == LogEncoding(stopsAboveMidGray: 8) })
+        // A scene-log negative is addressed 8 stops each side of mid-gray. A layer-log one, which a schema 3 bake of a film is,
+        // is addressed through its layer exposure, 12 stops below and 11 above (`negative.exposureEncoding`).
+        #expect(stocks.allSatisfy {
+            $0.negative.encoding == ($0.negativeCoordinateSpace == .layerLog
+                ? LogEncoding(stopsBelowMidGray: 12, stopsAboveMidGray: 11) : LogEncoding(stopsAboveMidGray: 8))
+        })
     }
 
     @Test(.enabled(if: RollControlsTests.bakedStock != nil))
