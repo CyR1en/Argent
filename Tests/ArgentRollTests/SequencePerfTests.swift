@@ -52,6 +52,8 @@ import Testing
     private static func loadCorpusRoll(relative: String, stock: Stock, gpu: GPU) async throws -> SequenceAims.Input {
         let folder = repoRoot.appendingPathComponent(relative)
         let roll = await RollScanner.scan(folder)
+        // A folder without its raws (not fetched, or emptied) would time no work and print it as a result.
+        try #require(!roll.frames.isEmpty, "no raw frames in \(folder.path)")
         let decoder = AppleRawDecoder(gpu: gpu)
         var options = DecodeOptions()
         options.maxLongSide = FilmPreviews.previewLongSide
@@ -79,14 +81,34 @@ import Testing
         let gpu = try GPU()
 
         // 1. Stock.load (all 15 baked stocks)
+        // Each run's stocks are let go after its clock stops, so no run holds the last run's LUTs while it loads or
+        // counts their release; the last run's are kept for the benchmarks below.
         var stocks: [Stock] = []
-        _ = try Self.bench("Stock.load (all \(stockDirs.count) stocks)", warmup: 1, runs: 5) {
-            stocks = try stockDirs.map { try Stock.load(from: $0) }
+        do {
+            let clock = ContinuousClock()
+            let runs = 5
+            var times: [Double] = []
+            for run in 0...runs { // Run 0 is the warmup.
+                let start = clock.now
+                let loaded = try stockDirs.map { try Stock.load(from: $0) }
+                let end = withExtendedLifetime(loaded) { clock.now }
+                if run > 0 { times.append(Self.ms(end - start)) }
+                if run == runs { stocks = loaded }
+            }
+            times.sort()
+            let label = "Stock.load (all \(stockDirs.count) stocks)"
+            print(String(format: "BENCH %-48s median=%8.2f ms  min=%8.2f ms  (n=%d)",
+                         (label as NSString).utf8String!, times[runs / 2], times[0], runs))
         }
 
-        // Breakdown of Stock.load: binary parse vs SHA-256 vs validateValues
+        // Every .lut3d of the stocks, read two ways, each file once: as `Stock.load` reads one, parsed from its
+        // descriptor with the SHA-256 taken in the same pass, and the same without the hash, so the difference is the
+        // hash's share; then apart, as separate steps `Stock.load` does not take: a `Data` read, a SHA-256 of it and
+        // a parse from memory. The two ways are not a split of the `Stock.load` time above, which also reads the
+        // manifests and loads the LUTs side by side.
         var totalLutBytes = 0
         var lutCount = 0
+        var fdHashedMs = 0.0, fdPlainMs = 0.0
         var totalReadMs = 0.0
         var totalShaMs = 0.0
         var totalParseMs = 0.0
@@ -95,6 +117,17 @@ import Testing
             let files = try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
                 .filter { $0.pathExtension == "lut3d" }
             for file in files {
+                for hashed in [true, false] {
+                    let fd = open(file.path, O_RDONLY)
+                    try #require(fd >= 0)
+                    defer { close(fd) }
+                    var st = stat()
+                    try #require(fstat(fd, &st) == 0)
+                    let t0 = clock.now
+                    _ = try LUT3D.parseBinary(fd: fd, fileSize: Int(st.st_size), computeDigest: hashed)
+                    let t1 = clock.now
+                    if hashed { fdHashedMs += Self.ms(t1 - t0) } else { fdPlainMs += Self.ms(t1 - t0) }
+                }
                 let t0 = clock.now
                 let data = try Data(contentsOf: file)
                 let t1 = clock.now
@@ -109,8 +142,9 @@ import Testing
                 lutCount += 1
             }
         }
-        print(String(format: "  Stock.load breakdown (%d .lut3d files, %.1f MB): read=%.2f ms, sha256=%.2f ms, parseBinary=%.2f ms",
-                     lutCount, Double(totalLutBytes) / (1024 * 1024), totalReadMs, totalShaMs, totalParseMs))
+        print(String(format: "  .lut3d reads (%d files, %.1f MB), one by one: as Stock.load reads them, descriptor parse+sha256=%.2f ms, "
+                     + "without sha256=%.2f ms; as separate steps, Data read=%.2f ms, sha256=%.2f ms, parseBinary(Data)=%.2f ms",
+                     lutCount, Double(totalLutBytes) / (1024 * 1024), fdHashedMs, fdPlainMs, totalReadMs, totalShaMs, totalParseMs))
 
         // 2. LUT3D.makeTexture (all 15 stocks, 30 LUTs)
         _ = try Self.bench("LUT3D.makeTexture (\(stocks.count) stocks, \(stocks.count * 2) LUTs)", warmup: 1, runs: 5) {
@@ -220,16 +254,26 @@ import Testing
                 toneSink += res.aims.values.first?.level ?? 0
             }
 
-            // Stage breakdown
+            // Stage breakdown, each stage given what `SequenceAims.hybrid` gives it in its first round: the usable links,
+            // the protected baseline with the links' shared colour and each frame's own level, edges built and solved
+            // against those own levels, `linkedPrior` only as the solver's prior.
             var links: [SequenceAims.Link] = []
             _ = Self.bench("  -> consistentLinks \(name) (\(lastLinks.count) links)", warmup: 1, runs: 5) {
                 links = SequenceEvidence.consistentLinks(input, parameters: params)
             }
-            let baseline = RollSmoothing.aims(input.frames, analyses: input.analyses)
+            let original = input.frames.map { input.analyses[$0.url].map(AutoPrint.levelStops) }
+            links = SequenceAims.usableLinks(links, own: original, parameters: params)
             if !links.isEmpty {
+                let move = min(0.75, max(0, params.maximumMove))
+                var baseline = RollSmoothing.aims(input.frames, analyses: input.analyses)
+                SequenceAims.protectAll(in: input, aims: &baseline, allowLevelMove: true)
+                var responseAims = SequenceAims.sharedColor(input, links: links, own: baseline)
+                for (frame, level) in zip(input.frames, original) {
+                    if let level { responseAims[frame.url]?.level = level }
+                }
                 var rendered: [SequenceAims.RenderedLink] = []
                 _ = Self.bench("  -> renderedLinks \(name) (\(links.count) links)", warmup: 1, runs: 5) {
-                    rendered = SequenceAims.renderedLinks(input, links: links, aims: baseline, maximumMove: 0.75)
+                    rendered = SequenceAims.renderedLinks(input, links: links, aims: responseAims, maximumMove: move)
                 }
                 let own = input.frames.map { input.analyses[$0.url].map { SequenceAims.ownLevel($0, parameters: params) } }
                 _ = Self.bench("  -> SequenceSolver.renderedLevels \(name)", warmup: 1, runs: 5) {
@@ -238,9 +282,10 @@ import Testing
                 }
                 let ev = input.frames.map(\.info.sceneEV100)
                 let prior = input.frames.map { input.analyses[$0.url].map(SequenceAims.linkedPrior) }
-                let edges = rendered.compactMap { SequenceAims.BalancedEdge($0, exposure: ev, prior: prior, move: 0.75) }
-                _ = Self.bench("  -> SequenceSolver.balancedLevels \(name)", warmup: 1, runs: 5) {
-                    let out = SequenceAims.balancedLevels(prior: prior, original: own, edges: edges, keys: input.frames.map(\.url.path), move: 0.75)
+                let edges = rendered.compactMap { SequenceAims.BalancedEdge($0, exposure: ev, prior: original, move: move) }
+                _ = Self.bench("  -> SequenceSolver.balancedLevels \(name) (\(edges.count) edges)", warmup: 1, runs: 5) {
+                    let out = SequenceAims.balancedLevels(prior: prior, original: original, edges: edges,
+                                                          keys: input.frames.map(\.url.path), move: move)
                     toneSink += out.compactMap { $0 }.reduce(0, +)
                 }
             }
@@ -308,9 +353,11 @@ import Testing
         }
 
         // Breakdown of renderedLinks: FramePrint vs Response
+        // Prints for the frames the links join, as `renderedLinks` builds them, so the serial time is the same work.
         var framePrints: [Int: SequenceAims.FramePrint] = [:]
+        let linked = Set(links.flatMap { [$0.earlier, $0.later] }).sorted()
         let t0 = clock.now
-        for i in input.frames.indices {
+        for i in linked {
             let url = input.frames[i].url
             let aim = baseline[url]!
             let reachable = max(-AutoPrint.bound, aim.level - 0.75)...min(AutoPrint.darkenLimit, aim.level + 0.75)
@@ -331,8 +378,8 @@ import Testing
         let tPar0 = clock.now
         _ = SequenceAims.renderedLinks(input, links: links, aims: baseline, maximumMove: 0.75)
         let tPar1 = clock.now
-        print(String(format: "PROFILE renderedLinks (wayback): seq FramePrint=%.2f ms (%d levels/fr), seq Response=%.2f ms (%d resps), total seq=%.2f ms vs current parallel=%.2f ms",
-                     Self.ms(t1 - t0), framePrints[0]?.levelCount ?? 0, Self.ms(t2 - t1), respCount, Self.ms(t2 - t0), Self.ms(tPar1 - tPar0)))
+        print(String(format: "PROFILE renderedLinks (wayback): seq FramePrint=%.2f ms (%d frames, %d levels/fr), seq Response=%.2f ms (%d resps), total seq=%.2f ms vs current parallel=%.2f ms",
+                     Self.ms(t1 - t0), framePrints.count, linked.first.flatMap { framePrints[$0]?.levelCount } ?? 0, Self.ms(t2 - t1), respCount, Self.ms(t2 - t0), Self.ms(tPar1 - tPar0)))
 
         // Profile photographyblog and gallery dense vs sparse
         for (name, rel) in [("photographyblog", "references/corpus/photographyblog-a7iv"),

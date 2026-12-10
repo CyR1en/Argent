@@ -453,7 +453,7 @@ extension SequenceAims {
 
     /// `AutoDetail.protect` for each of `indices`' frames (every frame for `nil`) with an aim, a descriptor and an
     /// analysis, from its aim in `aims`. Each frame's is its own, so they are worked out side by side.
-    private static func protectAll(in input: Input, aims: inout [URL: PrintAim], indices: [Int]? = nil, allowLevelMove: Bool) {
+    static func protectAll(in input: Input, aims: inout [URL: PrintAim], indices: [Int]? = nil, allowLevelMove: Bool) {
         struct Job {
             let url: URL
             let prior: PrintAim
