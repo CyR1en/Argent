@@ -446,7 +446,8 @@ import Testing
     }
 
     /// Only a file URL is read: another scheme's URL with a local file's path is not read as that file, as
-    /// `FileHandle(forReadingFrom:)` read it, nor given the digest kept for that file.
+    /// `FileHandle(forReadingFrom:)` read it, nor given the digest kept for that file, nor that file's stamp, from which
+    /// a check would take it for the file unchanged.
     @Test func aURLOfAnotherSchemeIsNotReadAsALocalFile() throws {
         let root = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -459,6 +460,8 @@ import Testing
         components.path = url.path
         let remote = try #require(components.url)
         #expect(remote.path == url.path && !remote.isFileURL)
+        #expect(SourceStamp.of(url) != nil)
+        #expect(SourceStamp.of(remote) == nil)
         #expect(throws: SourceDigests.Failure.self) { try SourceDigests.read(remote) }
         let digests = SourceDigests(settle: 0)
         #expect(throws: SourceDigests.Failure.self) { try digests.digest(of: remote) }

@@ -311,8 +311,10 @@ extension MergeDocument.Member {
     /// without reading it whole: the same size and capture time, and where `digests` knows the SHA-256 of this version of
     /// it, that SHA-256. One whose version `digests` does not know is taken on its size and capture time, as a roll opens
     /// without reading its raws whole (`RecipeStore.Check.knownOnly`); `isSame` reads it, as a merge must before it uses it.
+    /// A URL that is not a file URL names no raw, whatever file its path is, and is never this member: `digests` knows no
+    /// SHA-256 for it, and its size and capture time would be taken alone.
     public func isUnchanged(_ url: URL, info: ARWFrameInfo, stamp: SourceStamp, digests: SourceDigests = .shared) -> Bool {
-        guard stamp.size == byteCount, MergeDocument.sameCapture(captureDate, info.captureDate) else { return false }
+        guard url.isFileURL, stamp.size == byteCount, MergeDocument.sameCapture(captureDate, info.captureDate) else { return false }
         guard let known = digests.known(url), known.source == stamp else { return true }
         return known.sha256 == sha256
     }
