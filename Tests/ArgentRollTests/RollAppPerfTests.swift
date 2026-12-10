@@ -183,7 +183,8 @@ import Testing
         // 8. FilmPreviews 14-fr sheet (photographyblog-a7iv)
         let pbRoll = await RollScanner.scan(Self.photoBlogDir)
         #expect(pbRoll.frames.count == 14)
-        let portraIndex = loadedStocks.firstIndex(where: { $0.id == "kodak-portra-400" }) ?? 0
+        let portraIndex = try #require(loadedStocks.firstIndex(where: { $0.id == "kodak-portra-400" }),
+                                       "baked kodak-portra-400 is not present")
         let sheetSettings: DevelopSettings = {
             var s = DevelopSettings(grain: 1, halation: true, sharpen: true)
             s.outputGamut = .current
@@ -389,7 +390,7 @@ import Testing
     func profileBreakdowns() async throws {
         let clock = ContinuousClock()
         let stocks = StockLibrary.load(from: Self.stocksDir).stocks
-        let portraIndex = stocks.firstIndex(where: { $0.id == "kodak-portra-400" }) ?? 0
+        let portraIndex = try #require(stocks.firstIndex(where: { $0.id == "kodak-portra-400" }), "baked kodak-portra-400 is not present")
         let portra = stocks[portraIndex]
         let pbRoll = await RollScanner.scan(Self.photoBlogDir)
         let sampleRoll = await RollScanner.scan(Self.samplesDir)
@@ -562,8 +563,8 @@ import Testing
 
     // MARK: - Optimization Correctness Tests (always run)
 
-    /// `FilmPreviews.displayImage` against the Core Image reference it was written as, in every space and gamut, resized and
-    /// not: within one code of it, so a faster converter wired in behind it keeps the sheet's pictures.
+    /// `FilmPreviews.displayImage` against the Core Image reference it was written as, `main`'s own `displayImage`, in every space and
+    /// gamut, resized and not: the same code values, so a faster converter wired in behind it keeps the sheet's pictures to the bit.
     @Test func displayImageMatchesCoreImageReference() throws {
         let gpu = try GPU(maxIdlePoolBytes: 32 << 20)
         let resize = try AreaResize(gpu: gpu)
@@ -620,7 +621,8 @@ import Testing
                     let ref = try referenceDisplay(tex, space: space, gamut: gamut, maxPixelSize: targetSide)
                     let fast = try FilmPreviews.displayImage(tex, space: space, gamut: gamut, maxPixelSize: targetSide,
                                                              gpu: gpu, resize: resize, context: gpu.ciContext, ownsTexture: false)
-                    #expect(fast.width == ref.width && fast.height == ref.height)
+                    try #require(fast.width == ref.width && fast.height == ref.height,
+                                 "space=\(space) gamut=\(gamut) side=\(targetSide): \(fast.width)x\(fast.height) against \(ref.width)x\(ref.height)")
                     #expect(fast.colorSpace?.name == space.colorSpace.name)
                     let a = try readRGB(ref), b = try readRGB(fast)
                     var maxDiff = 0
@@ -630,7 +632,7 @@ import Testing
                             if d > maxDiff { maxDiff = d }
                         }
                     }
-                    #expect(maxDiff <= 1, "space=\(space) gamut=\(gamut) side=\(targetSide) maxDiff=\(maxDiff)")
+                    #expect(maxDiff == 0, "space=\(space) gamut=\(gamut) side=\(targetSide) maxDiff=\(maxDiff)")
                 }
             }
         }

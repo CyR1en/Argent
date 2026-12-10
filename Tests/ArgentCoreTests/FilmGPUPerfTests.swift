@@ -59,10 +59,17 @@ import simd
 
         let standard = DevelopSettings(grain: 1, grainSeed: 42, halation: true, sharpen: true)
 
+        // Each size as a preview renders it, structural grain from strips held from the pool (`mayHoldGrainStrips`), once the strip
+        // kernels have compiled; until then a preview takes the per-tile kernels, which the second label measures.
+        _ = try gpu.filmPipelines().cloudStrips.kernels()
         for target in [960, 1440, 2190, 3500, 5000, 7008] {
             gpu.texturePool.trim()
             let f = try resized(target)
-            try measure("FilmRenderer \(f.width)x\(f.height) (P400 std)") {
+            try measure("FilmRenderer \(f.width)x\(f.height) (P400 std, preview)") {
+                let r = try renderer.render(f, settings: standard, mayHoldGrainStrips: true)
+                return r.gpuSeconds
+            }
+            try measure("FilmRenderer \(f.width)x\(f.height) (P400 std, per-tile)") {
                 let r = try renderer.render(f, settings: standard)
                 return r.gpuSeconds
             }
@@ -203,7 +210,7 @@ import simd
         let gpu = try GPU()
         let portra = try Stock.load(from: Self.portraURL)
         let renderer = try FilmRenderer(gpu: gpu, stock: portra)
-        // Use width > 1024 to exercise the SLC-resident strip pipeline on both native and reduced sizes.
+        // Wider than 1,024 fine columns, on native and reduced sizes.
         let fw = 1280, fh = 320
         func flatFrame(_ w: Int, _ h: Int, scale: Float) throws -> LinearFrame {
             let t = try gpu.makeTexture(width: w, height: h)
@@ -213,9 +220,13 @@ import simd
             return LinearFrame(image: PooledTexture(unpooled: t), decoderVersion: "strip-test", scale: scale)
         }
         let settings = DevelopSettings(grain: 1, grainSeed: 12345, halation: true, sharpen: true)
-        let full = try renderer.render(try flatFrame(fw, fh, scale: 1), settings: settings)
+        // The whole frame from strips, as a preview prints it once the strip kernels have compiled.
+        _ = try gpu.filmPipelines().cloudStrips.kernels()
+        let fullStrips = DyeCloudPrint.Strips()
+        let full = try renderer.render(try flatFrame(fw, fh, scale: 1), settings: settings, presence: nil, grainStrips: fullStrips)
+        #expect(fullStrips.route == .native)
         let fullPx = ExposureAnalyzer.pixels(of: full.image.texture)
-        // Crop on the strip pipeline must be bit-identical to the whole frame.
+        // A crop, which a grain window prints by the per-tile kernels, must be bit-identical to the whole frame's strips.
         let cropW = 192, cropH = 64, cx = 317, cy = 141
         let roi = try FilmGrainWindow(x: cx, y: cy, width: cropW, height: cropH, fullLongSide: fw)
         let crop = try renderer.render(try flatFrame(cropW, cropH, scale: 1), settings: settings, grainWindow: roi)
@@ -232,7 +243,8 @@ import simd
         }
         #expect(mismatches == 0, "crop mismatches: \(mismatches)")
 
-        // Reduced strip pipeline across 3 different scale ratios (M=1, M=2, M=4/8) matches area-resized native RMS.
+        // Reduced pictures across three scale ratios match the area-resized native RMS: from strips (the output tile at 0.7 and 0.5, the
+        // 2-pixel fine reduce at 0.2), and by the per-tile kernels a full-frame grain window takes.
         let resize = try AreaResize(gpu: gpu)
         func lumaRMS(_ tex: MTLTexture) -> Double {
             let p = ExposureAnalyzer.pixels(of: tex)
@@ -247,11 +259,20 @@ import simd
         }
         for scale in [0.7, 0.5, 0.2] as [Double] {
             let sz = AreaResize.size(width: fw, height: fh, scale: scale)
-            let win = try FilmGrainWindow(x: 0, y: 0, width: fw, height: fh, fullLongSide: fw)
-            let reduced = try renderer.render(try flatFrame(sz.width, sz.height, scale: Float(scale)), settings: settings, grainWindow: win)
             let ref = try resize.resized(full.image.texture, scale: scale)
+            let strips = DyeCloudPrint.Strips()
+            let reduced = try renderer.render(try flatFrame(sz.width, sz.height, scale: Float(scale)), settings: settings, presence: nil,
+                                              grainStrips: strips)
+            #expect(strips.route == (scale > 0.3 ? .outputTile : .fineReduce(tile: 2)), "scale \(scale): route \(String(describing: strips.route))")
             let ratio = lumaRMS(reduced.image.texture) / lumaRMS(ref.texture)
-            #expect((0.955...1.047).contains(ratio), "scale \(scale): RMS ratio \(ratio)")
+            #expect((0.955...1.047).contains(ratio), "scale \(scale): strips' RMS ratio \(ratio)")
+            let win = try FilmGrainWindow(x: 0, y: 0, width: fw, height: fh, fullLongSide: fw)
+            let windowedStrips = DyeCloudPrint.Strips()
+            let windowed = try renderer.render(try flatFrame(sz.width, sz.height, scale: Float(scale)), settings: settings, presence: nil,
+                                               grainWindow: win, grainStrips: windowedStrips)
+            #expect(windowedStrips.route == nil)
+            let windowedRatio = lumaRMS(windowed.image.texture) / lumaRMS(ref.texture)
+            #expect((0.955...1.047).contains(windowedRatio), "scale \(scale): per-tile RMS ratio \(windowedRatio)")
         }
     }
 }
