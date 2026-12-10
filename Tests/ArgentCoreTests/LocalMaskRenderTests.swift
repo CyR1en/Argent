@@ -219,8 +219,9 @@ enum MaskRender {
         let toned = try ShaderSource.localMaskKernel("apply_lut3d_toned", in: ShaderSource.printTone)
         #expect(toned.contains("print_tone_colour(scene_masked_at("))
         #expect(try ShaderSource.localMaskKernel("halation_mix", in: ShaderSource.lut3D).contains("65504"))
-        // A mask's balance joins the dye amounts once in each of the four Negative kernels, behind its flag, and in neither halation kernel.
-        let balance = "if (masks.balanceAny != 0u) { rgb += local_balance_at(float3(pixel.rgb), uv, maskCoverage, masks, maskRefinement,"
+        // A mask's balance joins the dye amounts once in each of the four Negative kernels, behind its flag and not on a monochrome
+        // stock (`params.silverR`), and in neither halation kernel.
+        let balance = "if (masks.balanceAny != 0u && params.silverR == 0.0f) { rgb += local_balance_at(float3(pixel.rgb), uv, maskCoverage, masks, maskRefinement,"
         for (name, source) in [("apply_lut3d", ShaderSource.lut3D), ("apply_lut3d_halation", ShaderSource.lut3D),
                                ("apply_lut3d_toned", ShaderSource.printTone), ("apply_lut3d_halation_toned", ShaderSource.printTone)] {
             #expect(try ShaderSource.localMaskKernel(name, in: source).components(separatedBy: balance).count == 2, "\(name)")
