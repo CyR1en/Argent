@@ -319,4 +319,43 @@ import Testing
         lane.release()
         #expect(lane.heldBytes == 0)
     }
+
+    /// A preview holds pool strips where the pool's cap holds the strips its render takes: a native picture's half-float pair, though
+    /// the cap is smaller than that pair and the float pair a reduced picture takes besides, and not where the cap is a byte smaller.
+    /// The same bits either way.
+    @Test(.enabled(if: Self.hasStocks)) func aPreviewHoldsTheStripsItsPoolsCapHolds() throws {
+        let stock = try stock("kodak-portra-400")
+        let settings = DevelopSettings(grain: 1, grainSeed: 42, halation: true, sharpen: true)
+        let plan = try #require(DyeCloudPrint.stripPlan(stock: stock, settings: settings, width: 601, height: 301, scale: 1,
+                                                        picture: nil, window: nil))
+        #expect(plan.route == .native && plan.bytes < 601 * DyeCloudPrint.Strips.bytesPerFineColumn(summed: true))
+        var printed: [[UInt16]] = []
+        for (cap, holds) in [(plan.bytes, true), (plan.bytes - 1, false)] {
+            let gpu = try GPU(maxIdlePoolBytes: cap)
+            _ = try gpu.filmPipelines().cloudStrips.kernels()
+            let renderer = try FilmRenderer(gpu: gpu, stock: stock)
+            let strips = DyeCloudPrint.Strips()
+            let rendered = try renderer.render(try frame(gpu, 601, 301, scale: 1), settings: settings, presence: nil, grainStrips: strips)
+            printed.append(bits(rendered.image.texture))
+            #expect(strips.route == (holds ? .native : nil), "cap \(cap): route \(String(describing: strips.route))")
+        }
+        #expect(printed[0] == printed[1])
+    }
+
+    /// A lane's set reports the route of the render that last held it. A render given the set while another holds it, which then takes
+    /// no strips, reports none, though the other printed from strips after it was given the set.
+    @Test(.enabled(if: Self.hasStocks)) func aLanesRouteIsItsLastRendersOwn() throws {
+        let gpu = try GPU(maxIdlePoolBytes: 0)
+        let lane = FilmGrainStrips(gpu: gpu)
+        let renderer = try FilmRenderer(gpu: gpu, stock: try stock("kodak-portra-400"))
+        let settings = DevelopSettings(grain: 1, grainSeed: 3, halation: true, sharpen: true)
+        // Given the set first, as a render waiting for it is, and run after the render holding it.
+        let waiting = DyeCloudPrint.Strips(holding: lane)
+        _ = try renderer.render(try frame(gpu, 601, 301, scale: 1), settings: settings, inPlace: true, grainStrips: lane)
+        #expect(lane.lastRenderTookStrips && lane.lastStripRoute == .native)
+        _ = try renderer.render(try frame(gpu, 601, 301, scale: 1), settings: DevelopSettings(grain: 0, halation: true), inPlace: true,
+                                presence: nil, grainStrips: waiting)
+        #expect(!lane.lastRenderTookStrips && lane.lastStripRoute == nil)
+        #expect(lane.heldBytes == 0)
+    }
 }

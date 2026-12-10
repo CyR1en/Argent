@@ -368,10 +368,7 @@ struct DyeCloudPrint {
         init() { held = nil }
 
         /// Strips from a develop lane's set, which the render holds locked until it has completed.
-        init(holding set: FilmGrainStrips) {
-            held = set
-            set.noteRoute(nil)
-        }
+        init(holding set: FilmGrainStrips) { held = set }
 
         /// A pair of strips, the float pair with `summed`, from the lane's set or the pool.
         fileprivate func take(summed: Bool, width: Int, height: Int, format: MTLPixelFormat, gpu: GPU) throws -> [MTLTexture] {
@@ -381,10 +378,13 @@ struct DyeCloudPrint {
             return taken.map(\.texture)
         }
 
-        /// Takes the lane's set for a render, letting go of what `plan` does not take; `nil` for a pool's strips.
+        /// Takes the lane's set for a render, letting go of what `plan` does not take; `nil` for a pool's strips. The set's last route
+        /// is cleared once the set is the render's, not before: a render waiting for another's would otherwise clear it before the
+        /// other set its own, and report that route as its own.
         func lockForRender(_ plan: StripPlan?) -> FilmGrainStrips? {
             guard let held else { return nil }
             held.lock.lock()
+            held.noteRoute(nil)
             held.fit(plan)
             return held
         }
@@ -605,7 +605,7 @@ struct DyeCloudPrint {
                 guard let compiled = try? pipes.cloudStrips.kernels() else { return nil }
                 kernels = compiled
             } else {
-                guard gpu.texturePool.keepsIdleTextures, gpu.maxIdlePoolBytes >= fw * Strips.bytesPerFineColumn(summed: true),
+                guard let plan, gpu.texturePool.keepsIdleTextures, gpu.maxIdlePoolBytes >= plan.bytes,
                       let compiled = pipes.cloudStrips.kernelsIfCompiled() else { return nil }
                 kernels = compiled
             }

@@ -317,6 +317,16 @@ public final class FilmRenderer {
         try settings.manual.validateSupportedVersion()
         if inPlace { clearToneBase() }
         let frame = input
+        // The grain strips this render may hold: a develop lane's set, in place or not, and the pool's not in place; none in a window
+        // (`mayHoldGrainStrips`, `grainStrips`). The lane's set is held until the render has completed, and first lets go of what
+        // this render's plan does not take, before the render takes its own textures, so it never holds strips of another size
+        // beside them. The plan is none without structural grain.
+        let offered = grainStrips
+        let grainStrips = grainWindow != nil || (inPlace && offered?.held == nil) ? nil : offered
+        let heldStrips = offered?.lockForRender(
+            DyeCloudPrint.stripPlan(stock: stock, settings: settings, width: frame.width, height: frame.height, scale: frame.scale,
+                                    picture: frame.picture.map { ($0.width, $0.height) }, window: grainWindow))
+        defer { heldStrips?.lock.unlock() }
         let densities = try Self.densityScratch(densities, for: frame, dyes: dyes)
             ?? gpu.texturePool.acquire(width: frame.width, height: frame.height, pixelFormat: dyes.pixelFormat)
         let output = inPlace ? frame.image : try gpu.texturePool.acquire(width: frame.width, height: frame.height)
@@ -390,17 +400,6 @@ public final class FilmRenderer {
         // The tone step: the Negative LUT pass, which has the frame's light, leaves each pixel's local base in the
         // density's alpha, and the print pass looks up its offset there.
         let toneTable = settings.tone.isActive ? try printToneTable(settings) : nil
-        // The grain strips this render may hold: a develop lane's set, in place or not, and the pool's not in place; none in a window
-        // (`mayHoldGrainStrips`, `grainStrips`). The lane's set is held until the render has completed, and first lets go of what
-        // this render's plan does not take, so it never holds strips of another size beside the render's own textures.
-        let offered = grainStrips
-        let grainStrips = grainWindow != nil || (inPlace && offered?.held == nil) ? nil : offered
-        let heldStrips = offered?.lockForRender(
-            clouds ? DyeCloudPrint.stripPlan(stock: stock, settings: settings, width: frame.width, height: frame.height,
-                                             scale: frame.scale, picture: frame.picture.map { ($0.width, $0.height) },
-                                             window: grainWindow) : nil)
-        defer { heldStrips?.lock.unlock() }
-
         // One command buffer for the whole render, the base field's and halation field's passes first, so the render waits once.
         guard let commandBuffer = gpu.queue.makeCommandBuffer() else { throw GPUError.noCommandQueue }
         // The scene mapping: for a gain-table Light compiler's tone controls, its tables for this
