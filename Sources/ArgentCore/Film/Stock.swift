@@ -933,7 +933,9 @@ public struct Stock: Sendable {
         let activeDirFD = ownFD ? open(directory.path, O_RDONLY | O_DIRECTORY) : dirFD
         guard activeDirFD >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .ENOENT) }
         defer { if ownFD { close(activeDirFD) } }
-        let fd = openat(activeDirFD, name, O_RDONLY | O_NOFOLLOW)
+        // Not blocking, so a FIFO opens at once, with no writer, and is refused below as not a regular file rather than waited on.
+        // A regular file reads as it would without it.
+        let fd = openat(activeDirFD, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
         guard fd >= 0 else {
             if errno == ELOOP {
                 throw StockError.badValue("\(name) must be a regular file inside the stock folder, not a symbolic link")
@@ -956,7 +958,9 @@ public struct Stock: Sendable {
         let activeDirFD = ownFD ? open(directory.path, O_RDONLY | O_DIRECTORY) : dirFD
         guard activeDirFD >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .ENOENT) }
         defer { if ownFD { close(activeDirFD) } }
-        let fd = openat(activeDirFD, name, O_RDONLY | O_NOFOLLOW)
+        // Not blocking, so a FIFO opens at once, with no writer, and is refused below as not a regular file rather than waited on.
+        // A regular file reads as it would without it.
+        let fd = openat(activeDirFD, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
         guard fd >= 0 else {
             if errno == ELOOP {
                 throw StockError.badValue("\(name) must be a regular file inside the stock folder, not a symbolic link")
@@ -1115,10 +1119,14 @@ public struct Stock: Sendable {
         private let folders: [URL]
         private let lock = NSLock()
         private var declared: [Int: [String: String]] = [:]
+        /// One to a folder, held while its manifest is read, so LUTs loading together read it once between them and
+        /// other folders' manifests are read meanwhile.
+        private let reading: [NSLock]
 
         init(_ folders: [URL], preferring id: String) {
             // The stock's own id first: a revision that changed only its manifest shares every file with it.
             self.folders = folders.filter { $0.lastPathComponent == id } + folders.filter { $0.lastPathComponent != id }
+            reading = folders.map { _ in NSLock() }
         }
 
         /// The bytes `assets` declares for `name`, read from the first shared file declared with its SHA-256 that holds it,
@@ -1139,19 +1147,15 @@ public struct Stock: Sendable {
         }
 
         private func declaredFiles(_ index: Int, in folder: URL) -> [String: String] {
-            lock.lock()
-            if let known = declared[index] {
-                lock.unlock()
-                return known
-            }
-            lock.unlock()
+            if let known = lock.withLock({ declared[index] }) { return known }
+            reading[index].lock()
+            defer { reading[index].unlock() }
+            if let known = lock.withLock({ declared[index] }) { return known }
             struct Declared: Decodable { var assets: [String: String]? }
             let files = ((try? Stock.readRegularFileData(named: Stock.manifestName, in: folder))
                 .flatMap { try? JSONDecoder().decode(Declared.self, from: $0) }?.assets ?? [:])
                 .filter { Stock.isPlainFileName($0.key) && $0.key != Stock.manifestName && $0.key != Stock.specFileName }
-            lock.lock()
-            declared[index] = files
-            lock.unlock()
+            lock.withLock { declared[index] = files }
             return files
         }
     }

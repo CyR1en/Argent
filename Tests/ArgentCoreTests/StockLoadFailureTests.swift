@@ -78,6 +78,61 @@ import Testing
         #expect(stock.print.values == fromCube.print.values)
     }
 
+    /// Loads `directory` on a thread of its own, and lets a FIFO at `fifo` through if the load is still waiting after 30
+    /// seconds, so a load that opened it ends: nil then, else what the load gave.
+    private func loadWithoutWaiting(_ directory: URL, fifo: URL) -> Result<Stock, Error>? {
+        final class Outcome: @unchecked Sendable {
+            let lock = NSLock()
+            var result: Result<Stock, Error>?
+        }
+        let outcome = Outcome()
+        let done = DispatchSemaphore(value: 0)
+        Thread {
+            let result = Result { try Stock.load(from: directory) }
+            outcome.lock.withLock { outcome.result = result }
+            done.signal()
+        }.start()
+        guard done.wait(timeout: .now() + 30) == .timedOut else { return outcome.lock.withLock { outcome.result } }
+        let writer = open(fifo.path, O_WRONLY | O_NONBLOCK)
+        if writer >= 0 { close(writer) }
+        _ = done.wait(timeout: .now() + 30)
+        return nil
+    }
+
+    /// A FIFO where a cube should be, with no binary to read instead, is refused as not a regular file, at once: it is
+    /// opened without waiting for a writer. With the negative broken as well, the negative's error comes back, though
+    /// the two LUTs load together and the print's FIFO is opened alongside it.
+    @Test func aCubeThatIsAFIFOIsRefusedWithoutWaiting() throws {
+        let directory = try ToyStock.write(size: 9)
+        defer { remove(directory) }
+        let fifo = directory.appendingPathComponent("print.cube")
+        try FileManager.default.removeItem(at: fifo)
+        try #require(mkfifo(fifo.path, 0o644) == 0)
+
+        guard let alone = loadWithoutWaiting(directory, fifo: fifo) else {
+            Issue.record("the load opened the print's FIFO and waited for a writer")
+            return
+        }
+        let error = #expect(throws: StockError.self) { try alone.get() }
+        guard case .badValue(let what) = error else {
+            Issue.record("\(String(describing: error))")
+            return
+        }
+        #expect(what == "print.cube must be a regular file inside the stock folder")
+
+        try Data("not a cube".utf8).write(to: directory.appendingPathComponent("negative.cube"))
+        guard let both = loadWithoutWaiting(directory, fifo: fifo) else {
+            Issue.record("the load waited on the print's FIFO before giving the negative's error")
+            return
+        }
+        let negative = #expect(throws: StockError.self) { try both.get() }
+        guard case .unreadableCube(let file, _) = negative else {
+            Issue.record("\(String(describing: negative))")
+            return
+        }
+        #expect(file == "negative.cube")
+    }
+
     /// A plain file name is one `URL` keeps as its last component: one opening on U+FEFF, or one of the doubled
     /// Tibetan vowel signs `URL` normalizes, is not, so a manifest naming one is refused.
     @Test func aNameURLChangesIsNotPlain() throws {
