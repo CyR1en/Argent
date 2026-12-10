@@ -54,6 +54,17 @@ import Testing
             noise: DecodedNoise(read: SIMD3(repeating: 0.01), shot: .zero))) == prior)
     }
 
+    /// A descriptor whose sides multiply past `Int` is left alone, as one of any other wrong size is, rather than trapping.
+    @Test func leavesADescriptorWithOverflowingSidesAlone() throws {
+        let stock = try Self.compressedStock()
+        let prior = PrintAim()
+        var descriptor = Self.descriptor(low: 3.5, high: 4)
+        descriptor.width = Int.max / 2 + 1
+        descriptor.height = 4
+        #expect(AutoDetail.protect(prior, descriptor: descriptor, analysis: Self.analysis, stock: stock, controls: RollControls(),
+                                   iso: 100) == prior)
+    }
+
     @Test func protectsShadowsWithRealMidtonesOnBakedStocksAndGuardsFaces() throws {
         let stocksRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()

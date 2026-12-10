@@ -32,9 +32,10 @@ enum AutoDetail {
     static func protect(_ prior: PrintAim, descriptor: SequenceDescriptor, analysis: ExposureAnalysis,
                         stock: Stock, controls: RollControls, iso: Int?, allowLevelMove: Bool = true) -> PrintAim {
         let w = descriptor.width, h = descriptor.height
+        // The sides are checked before they are multiplied: a descriptor's are public, and a product past `Int` traps.
+        guard (1...SequenceDescriptor.longSide).contains(w), (1...SequenceDescriptor.longSide).contains(h) else { return prior }
         let count = w * h
-        guard (1...SequenceDescriptor.longSide).contains(w), (1...SequenceDescriptor.longSide).contains(h),
-              descriptor.rgb.count == 3 * count, descriptor.detail.count == count,
+        guard descriptor.rgb.count == 3 * count, descriptor.detail.count == count,
               descriptor.unclipped.count == count else { return prior }
         @inline(__always)
         func makePatch(_ rgb: SIMD3<Float>) -> Patch? {
