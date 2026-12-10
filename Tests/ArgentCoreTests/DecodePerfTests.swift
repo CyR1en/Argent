@@ -285,8 +285,8 @@ import Testing
             enc.setTexture(reduced[0].texture, index: 0)
             enc.setTexture(rebuilt[0].texture, index: 1)
             enc.setTexture(out.texture, index: 2)
-            enc.dispatchThreadgroups(BayerDemosaic.rebuildGroups(Int(p.width), Int(p.height)),
-                                     threadsPerThreadgroup: BayerDemosaic.rebuildThreads)
+            enc.dispatchThreadgroups(demosaic.rebuildGroups(Int(p.width), Int(p.height)),
+                                     threadsPerThreadgroup: demosaic.rebuildThreads)
             enc.endEncoding()
             return reduced + rebuilt
         }

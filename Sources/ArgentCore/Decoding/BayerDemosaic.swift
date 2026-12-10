@@ -181,7 +181,14 @@ public final class BayerDemosaic {
     /// The last pass's tile, `NR_TILE_X` by `NR_TILE_Y` in the shader, a thread a pixel: twice the
     /// others' width, so twice the threads share its loads (5 percent faster on a 33 MP frame, measured;
     /// wider or taller tiles need more threadgroup memory than a group may have).
-    static let rebuildTile = (width: 32, height: 16)
+    static let wideRebuildTile = (width: 32, height: 16)
+    /// The last pass's tile where its pipelines cannot run `wideRebuildTile`'s 512 threads a group:
+    /// the others' 16 by 16, which every pass needs anyway. A pixel's value does not depend on the
+    /// tile it falls in, so either gives the same frame.
+    static let narrowRebuildTile = (width: tile, height: tile)
+
+    /// The tile this instance's last pass runs.
+    let rebuildTile: (width: Int, height: Int)
 
     private let device: MTLDevice
     private let plain: MTLComputePipelineState
@@ -195,11 +202,17 @@ public final class BayerDemosaic {
     let library: MTLLibrary
 
     /// Compiles the kernels; call it on one thread.
-    public init(device: MTLDevice) throws {
+    public convenience init(device: MTLDevice) throws {
+        try self.init(device: device, narrowRebuild: false)
+    }
+
+    /// Compiles the kernels, the last pass on `narrowRebuildTile` when `narrowRebuild` is set or
+    /// its pipelines cannot run `wideRebuildTile`.
+    init(device: MTLDevice, narrowRebuild: Bool) throws {
         self.device = device
         let library = try device.makeLibrary(source: ShaderSource.demosaic, options: nil)
         self.library = library
-        func pipeline(_ name: String, threads: Int = Self.tile * Self.tile) throws -> MTLComputePipelineState {
+        func pipeline(_ name: String, in library: MTLLibrary, threads: Int = Self.tile * Self.tile) throws -> MTLComputePipelineState {
             guard let function = library.makeFunction(name: name) else { throw GPUError.shaderFunctionMissing(name) }
             let pipeline = try device.makeComputePipelineState(function: function)
             guard pipeline.maxTotalThreadsPerThreadgroup >= threads else {
@@ -207,15 +220,29 @@ public final class BayerDemosaic {
             }
             return pipeline
         }
-        let rebuildThreads = Self.rebuildTile.width * Self.rebuildTile.height
-        plain = try pipeline("demosaic_bayer")
-        demosaicReduce = try pipeline("nr_demosaic_reduce")
-        reduce = try pipeline("nr_reduce")
-        rebuild = try pipeline("nr_rebuild")
-        demosaicRebuild = try pipeline("nr_demosaic_rebuild", threads: rebuildThreads)
-        rebuildGain = try pipeline("nr_rebuild_gain")
-        demosaicRebuildGain = try pipeline("nr_demosaic_rebuild_gain", threads: rebuildThreads)
-        lensWarp = try pipeline("lens_warp")
+        plain = try pipeline("demosaic_bayer", in: library)
+        demosaicReduce = try pipeline("nr_demosaic_reduce", in: library)
+        reduce = try pipeline("nr_reduce", in: library)
+        rebuild = try pipeline("nr_rebuild", in: library)
+        rebuildGain = try pipeline("nr_rebuild_gain", in: library)
+        lensWarp = try pipeline("lens_warp", in: library)
+        let wide = Self.wideRebuildTile.width * Self.wideRebuildTile.height
+        if !narrowRebuild, let last = try? pipeline("nr_demosaic_rebuild", in: library, threads: wide),
+           let lastGain = try? pipeline("nr_demosaic_rebuild_gain", in: library, threads: wide) {
+            demosaicRebuild = last
+            demosaicRebuildGain = lastGain
+            rebuildTile = Self.wideRebuildTile
+        } else {
+            // A GPU that runs fewer threads a group for these kernels still runs the last pass, on
+            // the narrow tile, compiled from the same source with NR_TILE_X set to its width.
+            let options = MTLCompileOptions()
+            options.preprocessorMacros = ["NR_TILE_X": NSNumber(value: Self.narrowRebuildTile.width),
+                                          "NR_TILE_Y": NSNumber(value: Self.narrowRebuildTile.height)]
+            let narrow = try device.makeLibrary(source: ShaderSource.demosaic, options: options)
+            demosaicRebuild = try pipeline("nr_demosaic_rebuild", in: narrow)
+            demosaicRebuildGain = try pipeline("nr_demosaic_rebuild_gain", in: narrow)
+            rebuildTile = Self.narrowRebuildTile
+        }
     }
 
     /// Demosaics `mosaic` into `output`, which must be `outputSize(...)` of the crop.
@@ -365,7 +392,7 @@ public final class BayerDemosaic {
         encoder.setTexture(pyramid.reduced[0].texture, index: 0)
         encoder.setTexture(pyramid.sizes.count == 1 ? pyramid.reduced[0].texture : pyramid.rebuilt[0].texture, index: 1)
         encoder.setTexture(output, index: 2)
-        encoder.dispatchThreadgroups(Self.rebuildGroups(Int(p.width), rows), threadsPerThreadgroup: Self.rebuildThreads)
+        encoder.dispatchThreadgroups(rebuildGroups(Int(p.width), rows), threadsPerThreadgroup: rebuildThreads)
     }
 
     private static let threads = MTLSize(width: tile, height: tile, depth: 1)
@@ -375,9 +402,9 @@ public final class BayerDemosaic {
     }
 
     /// The last pass's threads a group and groups for `width` by `height` pixels.
-    static let rebuildThreads = MTLSize(width: rebuildTile.width, height: rebuildTile.height, depth: 1)
+    var rebuildThreads: MTLSize { MTLSize(width: rebuildTile.width, height: rebuildTile.height, depth: 1) }
 
-    static func rebuildGroups(_ width: Int, _ height: Int) -> MTLSize {
+    func rebuildGroups(_ width: Int, _ height: Int) -> MTLSize {
         MTLSize(width: (width + rebuildTile.width - 1) / rebuildTile.width,
                 height: (height + rebuildTile.height - 1) / rebuildTile.height, depth: 1)
     }
@@ -879,8 +906,12 @@ extension ShaderSource {
     // what stands above the noise, adds the rebuilt half-size level and writes the pixel upright.
     // Its tile is NR_TILE_X by NR_TILE_Y, a thread a pixel (BayerDemosaic.rebuildTile), with its
     // ring, green and raw tiles and the coarse tile they read.
+    #ifndef NR_TILE_X
     #define NR_TILE_X 32
+    #endif
+    #ifndef NR_TILE_Y
     #define NR_TILE_Y 16
+    #endif
     #define NR_LAST_THREADS (NR_TILE_X * NR_TILE_Y)
     #define NR_LAST_RW (NR_TILE_X + 2)
     #define NR_LAST_RH (NR_TILE_Y + 2)
