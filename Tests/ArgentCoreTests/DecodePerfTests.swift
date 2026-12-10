@@ -11,7 +11,12 @@ import Testing
     static let samples = root.appendingPathComponent("samples")
     static let lossless = samples.appendingPathComponent("ILCE-7M4_DSC06674_FullFrame-LossLess-Compressed-Large.ARW")
     static let uncompressed = samples.appendingPathComponent("ILCE-7M4_DSC06673_FullFrame-Raw-Uncompressed.ARW")
-    static var hasSamples: Bool { FileManager.default.fileExists(atPath: lossless.path) }
+    /// The Apple-decoder run reads the lossless sample only; the full run reads both.
+    static var hasSamples: Bool {
+        let files = FileManager.default
+        guard files.fileExists(atPath: lossless.path) else { return false }
+        return ProcessInfo.processInfo.environment["ARGENT_PERF_ONLY"] == "appleraw" || files.fileExists(atPath: uncompressed.path)
+    }
 
     private static func median(_ values: [Double]) -> Double {
         let s = values.sorted()
@@ -211,7 +216,7 @@ import Testing
         }
 
         // NR ISO 250 + Lens warp
-        var lensMS = 0.0
+        var lensMS: Double?
         if let lens = raw.lens, let corr = InHouseDecoder.lensWarp(lens, layout: layout) {
             var region = layout
             region.cropOrigin = .init(x: layout.cropOrigin.x - corr.margin.x, y: layout.cropOrigin.y - corr.margin.y)
@@ -244,8 +249,8 @@ import Testing
             enc.setBuffer(mosaic, offset: 0, index: 0)
             enc.setBytes(&p, length: MemoryLayout<BayerDemosaic.Parameters>.size, index: 1)
             enc.setTexture(reduced[0].texture, index: 0)
-            enc.dispatchThreadgroups(MTLSize(width: (sizes[0].width + 15) / 16, height: (sizes[0].height + 7) / 8, depth: 1),
-                                     threadsPerThreadgroup: MTLSize(width: 16, height: 8, depth: 1))
+            // A square tile a group, a thread a pixel, as BayerDemosaic dispatches it.
+            enc.dispatchThreadgroups(groups(sizes[0].width, sizes[0].height), threadsPerThreadgroup: threads)
             enc.endEncoding()
             return reduced
         }
@@ -296,7 +301,11 @@ import Testing
                      nr250MS, stageDR, stageReduce, stageRebuild, stageDRB))
         print(String(format: "BENCH GPU NR ISO3200 (gain):       %7.3f ms", nr3200MS))
         print(String(format: "BENCH GPU NR ISO12800 (impulse):   %7.3f ms", nr12800MS))
-        print(String(format: "BENCH GPU NR ISO250 + lens_warp:   %7.3f ms (lens overhead=%.3f)", lensMS, lensMS - nr250MS))
+        if let lensMS {
+            print(String(format: "BENCH GPU NR ISO250 + lens_warp:   %7.3f ms (lens overhead=%.3f)", lensMS, lensMS - nr250MS))
+        } else {
+            print("BENCH GPU NR ISO250 + lens_warp:   skipped (the frame has no lens correction)")
+        }
     }
 
     private func benchmarkBracketMerge(gpu: GPU, baseURL: URL, inHouse: InHouseDecoder) throws {
@@ -458,11 +467,13 @@ import Testing
                         let fast = ExposureAnalyzer.grid(pixels: pixels, width: width, height: height, noise: noise, clipFloorStops: clipFloor)
                         let slow = ReferenceAnalyzer.grid(pixels: pixels, width: width, height: height, noise: noise, clipFloorStops: clipFloor)
                         expectSame(fast, slow, label)
-                        expectSame(ExposureAnalyzer.analyze(grid: fast), ReferenceAnalyzer.analyze(grid: slow), label)
-                        expectSame(SequenceDescriptor(grid: fast), ReferenceAnalyzer.descriptor(grid: slow), label)
+                        let expectedAnalysis = ReferenceAnalyzer.analyze(grid: slow)
+                        let expectedDescriptor = ReferenceAnalyzer.descriptor(grid: slow)
+                        expectSame(ExposureAnalyzer.analyze(grid: fast), expectedAnalysis, label)
+                        expectSame(SequenceDescriptor(grid: fast), expectedDescriptor, label)
                         let stops = ExposureAnalyzer.luminanceStops(fast)
-                        expectSame(ExposureAnalyzer.analyze(grid: fast, allStops: stops), ReferenceAnalyzer.analyze(grid: slow), "\(label) shared")
-                        expectSame(SequenceDescriptor(grid: fast, noise: noise, stops: stops), ReferenceAnalyzer.descriptor(grid: slow), "\(label) shared")
+                        expectSame(ExposureAnalyzer.analyze(grid: fast, allStops: stops), expectedAnalysis, "\(label) shared")
+                        expectSame(SequenceDescriptor(grid: fast, noise: noise, stops: stops), expectedDescriptor, "\(label) shared")
                     }
                 }
                 let points = ExposureAnalyzer.grid(pixels: pixels, width: width, height: height, sampling: .points)
@@ -917,8 +928,9 @@ enum ReferenceAnalyzer {
         record("uncompressed raw", String(describing: uraw))
         var samples = [UInt16](repeating: 0, count: uraw.width * uraw.height)
         let fd = open(uncompressed.path, O_RDONLY)
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        defer { close(fd) }
         try samples.withUnsafeMutableBytes { try uraw.readSamples(from: fd, into: $0.baseAddress!) }
-        close(fd)
         record("uncompressed mosaic", samples.withUnsafeBytes { Self.fnv($0) })
         let unoise = samples.withUnsafeBufferPointer { SensorNoise.estimate($0.baseAddress!, layout: uraw.mosaicLayout) }
         record("uncompressed noise", "\(unoise.shot.bitPattern) \(unoise.read.bitPattern)")

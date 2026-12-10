@@ -149,8 +149,11 @@ func syntheticUncompressedFile(width: Int = 48, height: Int = 32, strips: Int = 
                                           cropSize: .init(width: 0, height: 0), validSize: .init(width: 0, height: 0))
             var out = [UInt8](repeating: 0xEE, count: count)
             try out.withUnsafeMutableBytes { try raw.readSamples(from: descriptor, into: $0.baseAddress!) }
-            let wrong = zip(out, bytes[gap..<(gap + count)]).enumerated().first { $0.element.0 != $0.element.1 }?.offset
-            #expect(wrong == nil, "a strip of \(count) bytes: byte \(wrong ?? -1) unread")
+            let same = out.withUnsafeBytes { o in bytes.withUnsafeBytes { memcmp(o.baseAddress!, $0.baseAddress! + gap, count) == 0 } }
+            if !same {
+                let wrong = (0..<count).first { out[$0] != bytes[gap + $0] } ?? -1
+                Issue.record("a strip of \(count) bytes: byte \(wrong) unread")
+            }
         }
     }
 
