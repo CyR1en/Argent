@@ -153,8 +153,10 @@ private func identityStock(boxSpeed: Float = 400) throws -> Stock {
         #expect(cinema.boxSpeed == tungsten.boxSpeed)
         #expect(cinema.halation == tungsten.halation)
         // Mid-gray's dye amounts as each stock's own negative gives them (`Stock.negativeAmounts`, through the layer exposure on a
-        // layer-log stock, which a schema 3 bake is).
-        let gray = SIMD3<Float>(repeating: 0.18)
+        // layer-log stock, which a schema 3 bake is). Such a stock's mid-gray is a gray of its native light, which exposes its
+        // three layers alike (`exposureTransform.nativeReferenceGray`): 3200 K for these two, to which the scene's own gray is
+        // daylight, and prints blue (green 0.209 on paper, 2026-12-10).
+        let gray = 0.18 * (tungsten.exposureTransform?.nativeReferenceGray ?? SIMD3(repeating: 1))
         let amounts = tungsten.negativeAmounts(exposed: gray, filter: .none)
         #expect(cinema.negativeAmounts(exposed: gray, filter: .none) == amounts)
         let paperGray = tungsten.print.sample(encoded: amounts)
