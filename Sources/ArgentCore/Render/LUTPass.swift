@@ -37,7 +37,7 @@ public final class LUTPass {
 
     func encode(input: MTLTexture, output: MTLTexture, lut: MTLTexture, params: LUTParams,
                 halation: MTLTexture? = nil, scene: ManualSceneInputs, toneTable: [SIMD4<Float>]? = nil,
-                into commandBuffer: MTLCommandBuffer) throws {
+                toneGray: SIMD3<Float>? = nil, into commandBuffer: MTLCommandBuffer) throws {
         var refinements = scene.parameters
         let pipeline: MTLComputePipelineState
         if output.pixelFormat == DyeStorage.float32.pixelFormat {
@@ -65,7 +65,7 @@ public final class LUTPass {
         scene.presence.bind(to: encoder, placeholders: placeholders)
         if let toneTable {
             toneTable.withUnsafeBytes { encoder.setBytes($0.baseAddress!, length: $0.count, index: 3) }
-            var info = PrintToneTableInfo()
+            var info = PrintToneTableInfo(gray: toneGray)
             encoder.setBytes(&info, length: MemoryLayout<PrintToneTableInfo>.stride, index: 4)
         }
         encoder.dispatchPixels(pipeline, width: input.width, height: input.height)

@@ -11,12 +11,14 @@ extension ShaderSource {
     /// the film's own amounts, is not moved.
     static let printTone: String = """
 
-    // Where the table's first entry and its spacing sit, in stops against 0.18. It mirrors PrintToneTableInfo in Swift.
+    // Where the table's first entry and its spacing sit, in stops against 0.18, and the gray a burn takes colour toward
+    // where it is not the scene's (`followsGray`, read by the Negative LUT pass alone). It mirrors PrintToneTableInfo in Swift.
     struct PrintToneTableInfo {
         float start;
         float step;
         uint count;
-        uint unused;
+        uint followsGray;
+        float3 gray;
     };
 
     // A pixel's local base, from the same field and the same guide before Exposure as the manual tone controls read. Under Dehaze the
@@ -39,6 +41,17 @@ extension ShaderSource {
         float position = clamp((baseStops - info.start) / info.step, 0.0f, float(info.count - 1));
         uint low = min(uint(position), info.count - 2);
         float share = mix(table[low].a, table[low + 1].a, position - float(low));
+        if (info.followsGray != 0u && share > 0.0f) {
+            // The same against the stock's own gray (`Stock.toneGray`), which that stock prints neutral: pale is pale on the light
+            // as a share of that gray, and the colour goes toward that gray. A tungsten stock's is the 3200 K gray. The gray has
+            // luminance 1, so the light keeps its own luminance here too: a burn takes its colour and not its exposure. Light
+            // with no share to give takes the path below, which leaves it as it is to the bit.
+            float3 balanced = scene / info.gray;
+            float level = dot(balanced, float3(0.2627f, 0.6780f, 0.0593f));
+            float range = max(max(balanced.r, balanced.g), balanced.b) - min(min(balanced.r, balanced.g), balanced.b);
+            share *= 1.0f - smoothstep(0.5f, 1.0f, range / max(level, 1e-4f));
+            return mix(scene, info.gray * dot(scene, float3(0.2627f, 0.6780f, 0.0593f)), share);
+        }
         float luminance = dot(scene, float3(0.2627f, 0.6780f, 0.0593f));
         float spread = max(max(scene.r, scene.g), scene.b) - min(min(scene.r, scene.g), scene.b);
         share *= 1.0f - smoothstep(0.5f, 1.0f, spread / max(luminance, 1e-4f));

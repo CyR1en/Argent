@@ -26,10 +26,15 @@ public struct PrintTone: Sendable, Equatable, Hashable {
     /// 2026-12-05-1: the same curve and white hold; the table solves around the achromatic exposure offset of `settings`
     /// rather than adding chromatic `labBalance` to a daylight gray, so burning and dodging an indoor-balanced frame stays
     /// neutral instead of shifting warm highlights and shadows orange.
-    public static let currentVersion = "2026-12-05-1"
+    /// 2026-12-10-1: the same curve, white hold and offset; the gray the table holds and a burn takes colour toward is the
+    /// stock's own (`Stock.toneGray`), not the scene's. They are one gray wherever the scene's gray exposes the stock's three
+    /// layers alike, so a daylight stock under its native light renders the bytes of 2026-12-05-1. A schema 3 tungsten stock
+    /// prints the scene's gray blue and a 3200 K gray neutral: there the earlier versions held the blue's colour and tinted
+    /// the neutral, blue in a dodged shadow and yellow in a burned highlight.
+    public static let currentVersion = "2026-12-10-1"
 
     /// Every version this build renders, oldest first.
-    public static let versions = ["2026-11-05-2", "2026-11-23-1", "2026-12-05-1"]
+    public static let versions = ["2026-11-05-2", "2026-11-23-1", "2026-12-05-1", "2026-12-10-1"]
 
     public static let identity = PrintTone()
 
@@ -121,7 +126,19 @@ public struct PrintTone: Sendable, Equatable, Hashable {
         self.version = version
     }
 
-    public var usesNeutralOffset: Bool { version == "2026-12-05-1" }
+    public var usesNeutralOffset: Bool { version == "2026-12-05-1" || version == "2026-12-10-1" }
+
+    /// Whether the table is solved around the stock's own gray and a burn takes colour toward it (2026-12-10-1).
+    var followsStockGray: Bool { version == "2026-12-10-1" }
+
+    /// The gray this tone step holds on `stock` under `settings`' capture light, at luminance 1, where it is not the scene's
+    /// own: `nil` on every version before 2026-12-10-1 and wherever the stock's gray is the scene's, so those renders take
+    /// the path they always took, bit for bit. `stock` is resolved to the settings' process and print medium.
+    func stockGray(stock: Stock, settings: DevelopSettings) -> SIMD3<Float>? {
+        guard followsStockGray else { return nil }
+        let gray = stock.toneGray(illuminantID: settings.captureIlluminantID)
+        return gray == SIMD3(repeating: 1) ? nil : gray
+    }
 
     /// Whether the render reads the tone base and offsets the print. Identity takes the original render
     /// path, bit for bit.
@@ -133,7 +150,7 @@ public struct PrintTone: Sendable, Equatable, Hashable {
     public func shape() throws -> Shape {
         if let shapeOverride { return shapeOverride }
         switch version {
-        case "2026-11-05-2", "2026-11-23-1", "2026-12-05-1": return .v2026_11_05_2
+        case "2026-11-05-2", "2026-11-23-1", "2026-12-05-1", "2026-12-10-1": return .v2026_11_05_2
         default: throw PrintToneError.unsupportedVersion(version)
         }
     }
@@ -142,7 +159,7 @@ public struct PrintTone: Sendable, Equatable, Hashable {
     func whiteHold() throws -> WhiteHold? {
         switch version {
         case "2026-11-05-2": return nil
-        case "2026-11-23-1", "2026-12-05-1": return .v2026_11_23_1
+        case "2026-11-23-1", "2026-12-05-1", "2026-12-10-1": return .v2026_11_23_1
         default: throw PrintToneError.unsupportedVersion(version)
         }
     }
@@ -171,7 +188,8 @@ public struct PrintTone: Sendable, Equatable, Hashable {
     /// a white sky printed lavender on Portra 400 (found by eye, docs/research/auto/balance-research.md, section 7c).
     /// So each entry solves the three channels through the stock's own LUTs for the lightness the plain offset gives, with
     /// the unmoved print's chromaticity. What a burn does to coloured light stays the print exposure it is. Since 2026-11-23-1
-    /// an entry where a channel is already at the paper's white keeps the answer below it instead (`WhiteHold`).
+    /// an entry where a channel is already at the paper's white keeps the answer below it instead (`WhiteHold`). Since
+    /// 2026-12-10-1 the gray is the stock's own (`stockGray`).
     func table(stock: Stock, settings: DevelopSettings) throws -> [SIMD4<Float>] {
         try solved(stock: stock, settings: settings).values
     }
@@ -202,6 +220,7 @@ public struct PrintTone: Sendable, Equatable, Hashable {
         }
         let burnColour = try shape().burnColour
         let whiteHold = try whiteHold()
+        let gray = stockGray(stock: stock, settings: settings)
         func printed(_ amounts: SIMD3<Float>) -> SIMD3<Float> {
             stock.print.sample(encoded: stock.paperAmounts(amounts, grade: settings.paperGrade)
                 .clamped(lowerBound: .zero, upperBound: SIMD3(repeating: 1)))
@@ -217,8 +236,10 @@ public struct PrintTone: Sendable, Equatable, Hashable {
             let stopsHere = try stops(baseLog2: log2(Float(0.18)) + scene, ratedStops: rated)
             guard stopsHere != 0 else { values.append(.zero); answered = nil; continue }
             let colourShare = stock.monochrome == nil ? min(max(-stopsHere, 0) * burnColour, 1) : 0
+            // `gray` is only ever a layer-log stock's (`Stock.toneGray`).
+            let level = encoding.midGray * exp2(scene)
             let negative = stock.negativeCoordinateSpace == .layerLog
-                ? stock.sampleNegative(scene: SIMD3(repeating: encoding.midGray * exp2(scene)), settings: settings)
+                ? stock.sampleNegative(scene: gray.map { $0 * level } ?? SIMD3(repeating: level), settings: settings)
                 : stock.negative.sample(encoded: SIMD3(repeating: encoding.encode(encoding.midGray * exp2(scene + rated))))
             let film = negative + offset
             let plain = stopsHere * map.uniformStop
@@ -312,7 +333,8 @@ extension PrintTone: Codable {
 }
 
 /// Mirrors `struct PrintToneTableInfo` in the Metal source: the table's scene levels, in stops against 0.18, past the
-/// range of every stock's Negative LUT and every aim's reach.
+/// range of every stock's Negative LUT and every aim's reach, and for the Negative LUT pass the gray a burn takes colour
+/// toward where it is not the scene's (`PrintTone.stockGray`).
 struct PrintToneTableInfo {
     static let firstStops: Float = -10
     static let stepStops: Float = 0.25
@@ -321,5 +343,67 @@ struct PrintToneTableInfo {
     var start: Float = PrintToneTableInfo.firstStops
     var step: Float = PrintToneTableInfo.stepStops
     var count: UInt32 = UInt32(PrintToneTableInfo.entries)
-    var unused: UInt32 = 0
+    var followsGray: UInt32 = 0
+    var gray = SIMD3<Float>(repeating: 1)
+
+    init(gray: SIMD3<Float>? = nil) {
+        if let gray {
+            followsGray = 1
+            self.gray = gray
+        }
+    }
+}
+
+extension PrintTone {
+    /// What a burn leaves of the light `scene` when its table gives `share` of the colour to take (`print_tone_colour` in the
+    /// Metal source, which this mirrors for `PrintPatchResponse`). Pale light goes toward gray and keeps its luminance: a burn
+    /// takes its colour, not its exposure. Light whose brightest channel is half its luminance above its darkest begins to keep
+    /// its colour, and at its whole luminance keeps all of it.
+    ///
+    /// With `gray` (`stockGray`, of luminance 1) pale is measured on the light as a share of that gray, and the colour goes
+    /// toward that gray at the light's own luminance. Of the two neutrals a pale light could go to on a tungsten stock, that
+    /// gray at the light's luminance and that gray at the luminance of the light as a share of it, the first prints nearer the
+    /// light's own lightness: 0.2 L* from it against 1.1 at mid-gray for the gray with a fifth more red and a seventh less
+    /// blue, and 0.6 to 0.7 against 0.7 to 0.9 on average over eight tints and five levels on the three tungsten stocks
+    /// (2026-12-10).
+    static func takingColour(from scene: SIMD3<Float>, share: Float, gray: SIMD3<Float>?) -> SIMD3<Float> {
+        let balanced = gray.map { scene / $0 } ?? scene
+        let level = (balanced * Rec2020.luma).sum()
+        let spread = (balanced.max() - balanced.min()) / max(level, 1e-4)
+        let x = min(max((spread - 0.5) * 2, 0), 1)
+        let taken = share * (1 - x * x * (3 - 2 * x))
+        guard let gray else { return scene + taken * (SIMD3(repeating: level) - scene) }
+        return scene + taken * (gray * (scene * Rec2020.luma).sum() - scene)
+    }
+}
+
+extension Stock {
+    /// The scene gray this stock is timed to print neutral under the capture light `illuminantID` (`nil` for its native
+    /// light), at luminance 1: the gray that exposes its three layers alike, which is the gray `RollControls.referenceCast`
+    /// has the cast of. It is the scene's own gray, exactly, on a stock that is not layer-log or is monochrome, and on a
+    /// daylight stock under its native light.
+    ///
+    /// Under the native light it is the light's own gray (`exposureTransform.nativeReferenceGray`: the 3200 K gray on a
+    /// tungsten stock, which prints the scene's gray blue). Under another light that light's gray exposes the layers as its
+    /// `targetGain`, so the gray that exposes them alike is that gray through the inverse of the gain and the matrix: under
+    /// daylight through an 85B on a tungsten stock it is within 0.35 stop of the scene's gray again, 1.4 stops from the
+    /// stock's native gray (2026-12-10, CineStill 800T).
+    ///
+    /// Alike before the exposure's soft floor (`LayerExposureParameters.exposure`), whose term follows each layer's gain. Under
+    /// the native light, of one gain, that is alike exactly. Under a light of unequal gains the floor leaves the layers 0.0005
+    /// of their exposure apart at the most, over the 59 pairs of stock and light in the bake (2026-12-10): a half-float step,
+    /// which `PrintToneTests` holds under 0.001 through the whole transform on every pair, so a bake with a deeper floor shows.
+    func toneGray(illuminantID: String?) -> SIMD3<Float> {
+        let scene = SIMD3<Float>(repeating: 1)
+        guard negativeCoordinateSpace == .layerLog, monochrome == nil else { return scene }
+        let layer = LayerExposureParameters(stock: self, illuminantID: illuminantID)
+        var gray = layer.cameraGray
+        let alike = layer.matrix.inverse * (scene / layer.targetGain)
+        // A matrix whose rows sum to one and a gain of one leave the light's gray as it is, to rounding.
+        if alike.min() > 0, alike.x.isFinite, alike.y.isFinite, alike.z.isFinite, simd_reduce_max(simd_abs(alike - scene)) > 1e-5 {
+            gray = layer.cameraGray * alike
+        }
+        guard gray != scene, gray.min() > 0 else { return scene }
+        return gray / simd_dot(gray, Rec2020.luma)
+    }
 }

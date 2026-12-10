@@ -5,7 +5,9 @@ import Testing
 @testable import ArgentCore
 
 /// Plain brush strokes before Follow edges, byte for byte (the brief's rule: every earlier mask renders and writes what it did). The
-/// digests below were taken by this same test at `8f7bcb5`, before Follow edges was built, and are not to be moved by it.
+/// digests below were taken by this same test at `8f7bcb5`, before Follow edges was built, and are not to be moved by it. The second
+/// and third renders were taken again on `main` at `c4850806` on 2026-12-10: the black-and-white film path (#48) rewrote the print
+/// kernels, and one and two of their 960,000 pixels came out one half-float step away.
 @Suite struct BrushBeforeFollowEdgesTests {
     private static let picture = try! MaskSpace(width: 7008, height: 4672)
 
@@ -54,8 +56,8 @@ import Testing
         }
         MaskRender.report("plain strokes: renders \(renders) slices \(slices) identities \(identities) records \(records) digests \(digests)")
         #expect(renders == ["79e7681afb38bc14b1d808c05b0336bb4fa705a43ba4ca3479eaea2b2ec7d6b0",
-                           "093bf15c8bcded04d04597e76bf3aca4c82f9847ba5a9ef03a69c27272bdfff8",
-                           "7e867e3a8eef5bdb936807ae47fb641a8ff54b533bf67b75d137843a08fb9182"])
+                           "94d17b0bed3ff49eb95eb9b9873136e57e60a646dbb1931349240819b30f3522",
+                           "fd2fde9b61aa2998a3ee269f3dc88a63f01bbd3383373492e42e39be19b37818"])
         #expect(slices == ["8b78409fb406747177620ce675667b17d8bc494f374da5a3d0b5fd1a28ba98a3",
                            "2cd53cf4ed2db64710266b1d180ebc63b348c504eb57e304e7551814e376cacd",
                            "0b0ff0ebdda3cdcec7858f1227bdb94d418985df9316b25633d1d9001b395e07"])

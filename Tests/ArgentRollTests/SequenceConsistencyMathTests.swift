@@ -108,6 +108,44 @@ import Testing
         #expect(response.earlier.lightness != response.later.lightness)
     }
 
+    /// Runs where scripts/build-app.sh has baked the stocks. A sequence prints a schema 3 tungsten stock's links as
+    /// `PrintPatchResponse` does on its own under the tone step, whose table and whose burn's colour follow the stock's own
+    /// gray there since 2026-12-10-1 (`PrintTone.stockGray`): whatever a sequence works out once for a stock and reuses
+    /// across its levels has to be worked out for that gray. The samples are the 3200 K gray and a pale colour against it,
+    /// and `PrintToneTests` holds the response itself to the render on the same stock.
+    @Test(.enabled(if: RollControlsTests.bakedStock != nil))
+    func physicalResponseFollowsATungstenStocksOwnGrayUnderTheToneStep() throws {
+        let stocks = StockLibrary.load(from: try #require(RollControlsTests.bakedStock).deletingLastPathComponent()).stocks
+        let tungsten = try #require(stocks.first { $0.id == "cinestill-800t" })
+        let gray = try #require(tungsten.exposureTransform?.nativeReferenceGray)
+        #expect(gray != SIMD3(repeating: 1), "a tungsten stock's own gray is not the scene's")
+        var roll = input([frame(0), frame(1)], [analysis(), analysis()])
+        let a = roll.frames[0].url, b = roll.frames[1].url
+        roll.frameStocks[a] = tungsten
+        roll.frameStocks[b] = tungsten
+        let reference = RollControls.referenceCast(for: tungsten)
+        let aims = [a: PrintAim(cast: reference, burn: 1.0, dodge: 0.4), b: PrintAim(cast: reference * 0.5, burn: 0.45, dodge: 0.25)]
+        var edge = link(0, 1)
+        edge.earlierSamples = [0.008, 0.045, 0.30, 0.96].map { gray * $0 }
+        edge.laterSamples = [0.008, 0.045, 0.30, 0.96].map { gray * SIMD3(1.12, 1, 0.82) * $0 }
+        edge.earlierBaseStops = [-2.75, -1.5, 1.5, 2.75]
+        edge.laterBaseStops = [-3, -2, 1.25, 2.5]
+        let response = try #require(S.renderedLinks(roll, links: [edge], aims: aims).first)
+        for (url, actual, samples, bases) in [(a, response.earlier, edge.earlierSamples, edge.earlierBaseStops),
+                                              (b, response.later, edge.laterSamples, edge.laterBaseStops)] {
+            for level: Float in [-0.75, 0, 0.625] {
+                var aim = try #require(aims[url]); aim.level = level
+                let settings = roll.controls(for: url).settings(for: tungsten, aim: aim)
+                #expect(settings.tone.version == PrintTone.currentVersion && settings.tone.isActive)
+                let patch = try PrintPatchResponse(stock: tungsten, settings: settings)
+                let expected = zip(samples, bases).map {
+                    S.lightness(simd_dot(patch.sample($0, baseStops: $1).rgb, Rec2020.luma))
+                }.reduce(0, +) / 4
+                #expect(abs(actual.lightness(at: level) - expected) < 0.0001, "\(url.lastPathComponent) at \(level): \(actual.lightness(at: level)) against \(expected)")
+            }
+        }
+    }
+
     @Test func photometryRejectsEmptyChromaAndNegativeTail() {
         func patches(_ shifts: [Float], _ rgb: SIMD3<Float>) -> E.Patches {
             var p = E.Patches()

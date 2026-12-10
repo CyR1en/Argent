@@ -231,6 +231,8 @@ import Testing
             let userStocks = fixture.folder.appendingPathComponent("UserStocks", isDirectory: true)
             let model = Self.makeModel(fixture: fixture, userStocks: userStocks)
             await model.open(fixture.roll)
+            // A frame's look can be baked once the roll's edits are restored (`canApplyLookPreset`).
+            if let restoration = model.manualRestoreTask { await restoration.value }
             let frame = try #require(model.roll?.frames.first)
             model.manualLoaded.insert(frame.url)
             let base = try #require(model.stock(for: frame))
@@ -365,6 +367,9 @@ import Testing
                                   negative: negative, print: .identity(size: 2))
             try nonlinear.write(to: fixture.stocks.appendingPathComponent("toy"))
             let model = Self.makeModel(fixture: fixture, userStocks: fixture.folder.appendingPathComponent("UserStocks"))
+            // The frame's aim is the one given it below. A measurement arriving, which the fixture's raw fails, makes the
+            // aims again from the roll's measurements and drops it (`refreshAims`), so none arrives here.
+            model.measureFrame = { _ in .stopped }
             await model.open(fixture.roll)
             if let restoration = model.manualRestoreTask { await restoration.value }
             model.selection = 0
@@ -599,6 +604,7 @@ import Testing
             model.presetPresentation = nil
 
             await model.open(fixture.roll)
+            if let restoration = model.manualRestoreTask { await restoration.value }
             let frame = try #require(model.roll?.frames.first)
             model.manualLoaded.insert(frame.url)
             model.controls.labBalance = .neutral

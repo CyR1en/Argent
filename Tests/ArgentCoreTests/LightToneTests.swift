@@ -412,7 +412,11 @@ private func single(_ control: ManualAdjustments.Control, _ value: Float) throws
             func encode(_ v: Float) -> Float {
                 min(max((log2(max(v, 1e-6) / encoding.midGray) + rated + encoding.stopsBelowMidGray) / encoding.range, 0), 1)
             }
-            let negative = half(stock.negative.sample(encoded: SIMD3(encode(adjusted.x), encode(adjusted.y), encode(adjusted.z))))
+            // A layer-log stock, which a schema 3 bake is, reads its negative through the layer exposure, as the film pass does.
+            let negative = half(stock.negativeCoordinateSpace == .layerLog
+                ? stock.negativeAmounts(exposed: adjusted * exp2(rated), filter: settings.monochromeFilter,
+                                        illuminantID: settings.captureIlluminantID)
+                : stock.negative.sample(encoded: SIMD3(encode(adjusted.x), encode(adjusted.y), encode(adjusted.z))))
             let density = (negative + offset).clamped(lowerBound: .zero, upperBound: SIMD3(repeating: 1))
             return try settings.manual.applyingPrint(to: stock.print.sample(encoded: density))
         }

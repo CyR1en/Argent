@@ -9,9 +9,11 @@ import Testing
 /// from main before any change for the later compiler. Originally taken at 81e029d (2026-10-09-1)
 /// and 3f67969 (2026-10-29-1 and no edit); re-recorded for the toy stock and the 14 baked stocks
 /// on `main` at `e5bca7c7` on 2026-11-23 (macOS 27.2 build 26B123), after scene gamut compression,
-/// `RenderGraph.version` 2026-11-19-1. The toy stock is built in code and always checked; when
-/// `build/stocks` is present, every baked stock must have a recorded digest so a bake change cannot
-/// silently drop stock coverage.
+/// `RenderGraph.version` 2026-11-19-1. The current bake's digests were taken again on `main` at
+/// `c4850806` on 2026-12-10 (macOS 27.2.1 build 26B131), after structural grain's second revision
+/// (#144, `+cloud-grain-2`), which moved under 0.4% of a render's pixels by at most five half-float
+/// steps. The toy stock is built in code and always checked; when `build/stocks` is present, every
+/// baked stock must have a recorded digest so a bake change cannot silently drop stock coverage.
 @Suite struct LightCompilerBaselineTests {
     static let width = 64, height = 48
 
@@ -76,6 +78,14 @@ import Testing
     /// The same tone step on 2026-11-23-1, whose table differs only where the print is at the paper's white
     /// (`PrintTone.WhiteHold`).
     static let correctedToneStep = PrintTone(burn: 0.6, dodge: 0.4, referenceStops: -0.3, version: "2026-11-23-1")
+
+    /// The same tone step on 2026-12-05-1, whose table is 2026-11-23-1's at these digests' settings: their balance spreads
+    /// 0.15 paper stops, under the 0.20 where its offset starts to leave the balance's colour out (`PrintTone.solved`).
+    static let neutralOffsetToneStep = PrintTone(burn: 0.6, dodge: 0.4, referenceStops: -0.3, version: "2026-12-05-1")
+
+    /// The same tone step on 2026-12-10-1, which differs only on a stock whose own gray is not the scene's
+    /// (`PrintTone.stockGray`): the three tungsten stocks of a schema 3 bake.
+    static let stockGrayToneStep = PrintTone(burn: 0.6, dodge: 0.4, referenceStops: -0.3, version: "2026-12-10-1")
 
     /// Each stock the checkout has baked. `build/stocks` is resolved first, since listing a symbolic
     /// link to a folder fails (ENOTDIR) and a worktree's is one: without that, this is silently empty.
@@ -154,7 +164,7 @@ import Testing
     /// at `e5bca7c7` on 2026-11-23 (macOS 27.2 build 26B123), after scene gamut compression,
     /// `RenderGraph.version` 2026-11-19-1.
     static let recorded: [String: String] = [
-        "c57831f42cf2fff7": "9d5bc606d360bcc3a1c61216d705edc2f85d96bb5566513fedd02d0a66c8cf2e", // light-toy
+        "c57831f42cf2fff7": "f6aee756f00c038cdcb3df6198b95f50aeb5003d4be7bbe0fa72a9966bf325ff", // light-toy, taken again at `c4850806` on 2026-12-10: one pixel of its first edit is one half-float step off since #48
         "949d6164d3351a62": "6fb78014f9135c562cf2a4a83015df270c2f38b6380bc5cd6b0cbf0eb3b6db3b", // cinestill-800t
         "a6da1896b2b4f9b5": "60f8157ffbe5d729f86ab12f037a99fc46016a54249dcae6d1a04dfddbbb36ff", // fujifilm-c200
         "ab3fc45ad153d406": "edbc4e0ba18af384c84c4cb8fe4eabbb109655f2e478e0f7f1d3ce9c95ab1797", // fujifilm-pro-400h
@@ -185,22 +195,22 @@ import Testing
         "393215fc847deb50": "e3d9e93447ee3a802f31cfe8ebfb48e5082c2fe2e067380e7ca763468750787e", // kodak-ultramax-400
         "d98d2bd54711ead4": "a6d9b94f040a16b917cf8bcf3cea17d8df9716545f8b3e2996386be912efd25a", // kodak-vision3-500t
         "633300ec4211c37f": "862495c2b352fdee7b1afdb9afdc011be0236a3b2d7a71acb94d201fa89224c6", // kodak-vision3-500t-cinema
-        // Schema 3 bake with print.exposureJacobian (2026-12-08, colour audit A2): new fingerprints, recorded on
-        // fix/print-exposure-jacobian from the worktree's own bake; regenerate after integrating with the capture-light rebake.
-        "fa3a1299355b5f19": "68d4aa83f3bd74b5b5a4aa233fb1a23013bc7e87600863e14a3fc11f0a3335d3", // cinestill-800t
-        "d26312686d8452f9": "f5ab34b8a82195da0dc524db40fd511ba2a4bc62dfd23102e7f738734ea6dc27", // fujifilm-c200
-        "902a0c07752589c8": "41639d7f8c7f0523a95f2d74eff52af55d5cb0deb7825ceb9bad1a06896d55c4", // fujifilm-pro-400h
-        "88ecb1652da5f2c2": "06a9b7b653e1ff7c7cb728b4aa93b1fa0241fc9bbe8d634a04273ddfa8373659", // fujifilm-superia-400
-        "1b501590171e9fe9": "05921294126c4cb77286bf77ccd71b25158e1b90f6f12bd33143f5230b398884", // kodak-colorplus-200
-        "5cb0552aa20fe5e7": "93da6a3eb9d7508951c2faa861c6f3c5f1061cfb1d78419beac00b77dc6cdfc6", // kodak-ektar-100
-        "fb653927b821a552": "027d3f55be63b4cc05a36927eb29e04709f211522db98ffd0d5fc35ace6f0248", // kodak-gold-200
-        "726b65c3e8814643": "af3567ff286e6ae0871160f5e83dc7746434bccd8593b16f33f7fac35faee0c1", // kodak-portra-160
-        "72f687542c5fe472": "55f7ac5b8e68636080706c8067d4d982e1837b8d96faaf9d0190c10a0225cee9", // kodak-portra-160-natural
-        "baea7b9f35989cbe": "696d530d51024aef419c99950ace58db77fec69849425d05e20d3468e0e71b76", // kodak-portra-400
-        "a4c4dc3a449ef004": "2bcbfa5249b8c5002e5f3c3970a01ac5a144d1f0e470e4caf0d71cca16fbe146", // kodak-portra-800
-        "5d92b3a9e03e7945": "d58694211a91c1c3fd9af5e81c30c99fd9175aa1e7f5acd622d5fe022b5cd3fd", // kodak-ultramax-400
-        "68cea9cb1de55610": "45cd4407245893134a5a77d09fad3d04fc1eab27ae3e236d6fa27895d72c7364", // kodak-vision3-500t
-        "10f0d70c4880afe2": "ed04fdef1907a45887dcc2c3727d15271cf26049d92a63243b8420c5eba036e1", // kodak-vision3-500t-cinema
+        // Schema 3 bake with print.exposureJacobian (2026-12-08, colour audit A2). Re-recorded on `main` at `c4850806` on
+        // 2026-12-10 (macOS 27.2.1 build 26B131), after structural grain's second revision (#144, `+cloud-grain-2`).
+        "fa3a1299355b5f19": "8c6449478271c7495e5ce5d3611638eea3b1844c9fd50ed657cb59a68c498254", // cinestill-800t
+        "d26312686d8452f9": "09becf4ae7829d3e2cd997a8edee7c3b8182dd4f6de59a556776cb9eab2b0f5c", // fujifilm-c200
+        "902a0c07752589c8": "7c08fd11030f097989c6146fb8778aad8b1427bd27ef8f64e26b8595c6fb3075", // fujifilm-pro-400h
+        "88ecb1652da5f2c2": "79d801401bb45b2fbc8c574afca7d26efc05bd092035d108170d056626ee9bd7", // fujifilm-superia-400
+        "1b501590171e9fe9": "a7065115fa9926eb027404fcbaf1056ee7ceb95a78d111ea08f0c4e435a98b5a", // kodak-colorplus-200
+        "5cb0552aa20fe5e7": "0d9558d9b3af56be8ec31f1890160e8f8eca4d04f43838a4a0cd8c304e797f80", // kodak-ektar-100
+        "fb653927b821a552": "eafcf2b1cb6725c74aa3a83f0f7698de6c3de570d55fa12fe43bca10a035f8bd", // kodak-gold-200
+        "726b65c3e8814643": "14509bad9acce3c6f1d9b5a4b58597d68c86ae15bcf3db024051e42316fbb59a", // kodak-portra-160
+        "72f687542c5fe472": "9a0f9a76870926e35008094771a6721c1498f081092e635544f9b41b6cf3dfa1", // kodak-portra-160-natural
+        "baea7b9f35989cbe": "f67899d4c379ac8f46e5362a300535c4aa0303ed8497451b1cbc8e54033264cc", // kodak-portra-400
+        "a4c4dc3a449ef004": "f8c4f832d685a34bccd7d08ccf5b277b03d3e1046ddb355a870757bd4a723e95", // kodak-portra-800
+        "5d92b3a9e03e7945": "92fc3dd8782a305b91617a6af0e0b65fb7e89229e7ee503d7ab34f7e9a765454", // kodak-ultramax-400
+        "68cea9cb1de55610": "c815dae17e1977db533371a715ed5af4ceb2c7d0e522f09cb5a9db3e73397126", // kodak-vision3-500t
+        "10f0d70c4880afe2": "ad8423e9c435dbd40fd0026ceb2c70e55667ec4dc6df88e1d2b0d077c2e6a1d0", // kodak-vision3-500t-cinema
     ]
 
     /// Output digests for `exposedBaseEdits()` (compiler `2026-10-29-1`) without the tone step by stock
@@ -238,22 +248,22 @@ import Testing
         "393215fc847deb50": "e79059ec90709d3886d7311c8f8e5add416dd01f83fe4624bc7236f53f5e96a5", // kodak-ultramax-400
         "d98d2bd54711ead4": "714fc552dd1a577cbd1ee9bc76cc89932fd061204bf68e365e8594066fbfbdd0", // kodak-vision3-500t
         "633300ec4211c37f": "d72db80ffd9473f424d7da3167259898003679974601512df9885c8a51e35124", // kodak-vision3-500t-cinema
-        // Schema 3 bake with print.exposureJacobian (2026-12-08, colour audit A2): new fingerprints, recorded on
-        // fix/print-exposure-jacobian from the worktree's own bake; regenerate after integrating with the capture-light rebake.
-        "fa3a1299355b5f19": "6ba09678dc4e1db50cbb2c6ec3ffa4c93515b07ea32d954c3d79103b693f0aeb", // cinestill-800t
-        "d26312686d8452f9": "f6338d298652b2324afc242e4415528516700b2b408e02204b190c7c6d98417c", // fujifilm-c200
-        "902a0c07752589c8": "dbd32ef353cf14eae598c0e30c01977bdd4d308ea64cd1485bf372416ca831d2", // fujifilm-pro-400h
-        "88ecb1652da5f2c2": "fbbf43039cbccaee3dc26497e049d5fa0f19a688af3f0c926d2127781eda272c", // fujifilm-superia-400
-        "1b501590171e9fe9": "81e132ab5de1d4c38471aa94e145b33e192fc7ba00c7c02586e60d31bce4ec17", // kodak-colorplus-200
-        "5cb0552aa20fe5e7": "a9bba65718312bdf7ec05dae3c1d16a7c118f3ce4eebc8d02a3258b7baa9041f", // kodak-ektar-100
-        "fb653927b821a552": "b7d92fb4d6be4937e93f6731502540cbef3a52a6881144cc93c2fb378d40c031", // kodak-gold-200
-        "726b65c3e8814643": "42ca88b2d586ecc25c07d09039c26180753053fc79fbad387ac657127826042e", // kodak-portra-160
-        "72f687542c5fe472": "658b8a85546b31f3706e4d0ae62459f0ae461a9d6bd6b093903251ab77fdfb83", // kodak-portra-160-natural
-        "baea7b9f35989cbe": "d01ee8455cb768b032ece2639843c0b4309399b79a52bb7e33d83c7b387c933d", // kodak-portra-400
-        "a4c4dc3a449ef004": "d68f8d1f8bcf8ebb49b7e65b5bf0ba4cfc637c9bc0235fd043ebe79e80c967ef", // kodak-portra-800
-        "5d92b3a9e03e7945": "53b117d453adbbe33c85bffdd601aac08642035c366799c62e37754f107952a2", // kodak-ultramax-400
-        "68cea9cb1de55610": "155b8b721042b20522727572633e6330974505e94cbbc971e79f771079fe7322", // kodak-vision3-500t
-        "10f0d70c4880afe2": "f676d9af66030f10d717dd0ec3719c8db31cbeb0586ead4ce9d8549b3b198119", // kodak-vision3-500t-cinema
+        // Schema 3 bake with print.exposureJacobian (2026-12-08, colour audit A2). Re-recorded on `main` at `c4850806` on
+        // 2026-12-10 (macOS 27.2.1 build 26B131), after structural grain's second revision (#144, `+cloud-grain-2`).
+        "fa3a1299355b5f19": "e966ab9f1df59826289e6cf97eefb4743226e9a85210fc46f69e01f57fc127b2", // cinestill-800t
+        "d26312686d8452f9": "50796b8772744b3a62b93ee0543adaddd964541fd96ddf028d7c290a7595a20b", // fujifilm-c200
+        "902a0c07752589c8": "95616e38830fbf54a55b3f4b9d6d6462003809c6046395c46e0dea25bb1f750c", // fujifilm-pro-400h
+        "88ecb1652da5f2c2": "d176f29d15aed31c3769dac386d6491ff9b042373c2edefe4e0a22befdeebee8", // fujifilm-superia-400
+        "1b501590171e9fe9": "ae31672fe04139ebf19ab7265e9dc6036e5646859ecbde03ce5f215c4d2ee708", // kodak-colorplus-200
+        "5cb0552aa20fe5e7": "da517c9057800179c9d632456e579ed8180e3c8bff31a4632aee6ec6ea6b1741", // kodak-ektar-100
+        "fb653927b821a552": "59abb60715e2aed429f5b2445d143ec2972a689d2dee923607366dc6b3e98ab5", // kodak-gold-200
+        "726b65c3e8814643": "6330755f4da5ae4623ea8ff6ef2a85a5dac262bf70dc4f5c63b2c466993a9b75", // kodak-portra-160
+        "72f687542c5fe472": "79c171371a3e1d355cc1919751892ae2ff13f3f152ce3e00ae97f90e181e9879", // kodak-portra-160-natural
+        "baea7b9f35989cbe": "61e56e4528ffebf9d96a9cc4b9fe81d82ef2d3da912fd00b9e736891f625b521", // kodak-portra-400
+        "a4c4dc3a449ef004": "6568680cc19043aad13b07d8d55a97921685f02a3187e748384284f00f4956d7", // kodak-portra-800
+        "5d92b3a9e03e7945": "21ccb9a6075bf7eb379eb33982afe1c705855921d8f7d7fad3ab940526663793", // kodak-ultramax-400
+        "68cea9cb1de55610": "8843636256c77a462135cf4b9b866f37f7a593fd6f9a8e23a55b9b600d06593e", // kodak-vision3-500t
+        "10f0d70c4880afe2": "1dd66e8f1c02529ea270e530b17c734552d56b5feab634280e46b4baa30aed47", // kodak-vision3-500t-cinema
     ]
 
     /// Output digests for `exposedBaseEdits()` (compiler `2026-10-29-1`) with `toneStep` by stock
@@ -291,22 +301,22 @@ import Testing
         "393215fc847deb50": "cbd66080cded04a1fe07afad22a1ca78fd56d6dc1796e7bc68a10d5f24c43682", // kodak-ultramax-400
         "d98d2bd54711ead4": "71d7b2bdbdb1a269a0c69fd039a7e1f3f64166833744339c07746682d380f2b1", // kodak-vision3-500t
         "633300ec4211c37f": "6bcae1daa3d21a0bd16459d792d13ffe8d19105eb69ba0c773c18ed4e0b11399", // kodak-vision3-500t-cinema
-        // Schema 3 bake with print.exposureJacobian (2026-12-08, colour audit A2): new fingerprints, recorded on
-        // fix/print-exposure-jacobian from the worktree's own bake; regenerate after integrating with the capture-light rebake.
-        "fa3a1299355b5f19": "815c7fe75eb72f315e00c8a7a6e2274f1d04b29dfd622d6b0ecc5edef192db61", // cinestill-800t
-        "d26312686d8452f9": "ad33fd4e81d46b66a22ce01254ed7eb14d937435534fe01ff6276d752aa1af91", // fujifilm-c200
-        "902a0c07752589c8": "e914ee629e3fb9da124701b46c3d62a3e81fc5557af40dfb4229ac855354a06d", // fujifilm-pro-400h
-        "88ecb1652da5f2c2": "e7ea87dc63a51c0b7d16f56eeb70792ec80eb8457a8afa20609ea9ef1dc13be5", // fujifilm-superia-400
-        "1b501590171e9fe9": "0ce8bef93afda55bc8e014251c613d5a55c00c295a805b3d3e770180bed93bf6", // kodak-colorplus-200
-        "5cb0552aa20fe5e7": "e0370906fcfa9dd20d0203f63f6fd3173edb6a1db481a61fbfc3fe1a59252cb0", // kodak-ektar-100
-        "fb653927b821a552": "c844ed62d7dea6bdeb44394e1e63f6996138e5f63eddb521e22603055e89d935", // kodak-gold-200
-        "726b65c3e8814643": "0601d6dc09ff86cdc7dac8a129a1b395f71761c7180bbfb37a2abd4cb6437f11", // kodak-portra-160
-        "72f687542c5fe472": "1e22fcaf974d1b6189eb42a480f15335110bd4b5af8b1b0289d0f23ccfbf59b6", // kodak-portra-160-natural
-        "baea7b9f35989cbe": "6681eae696bf20f935bd6a7e927098af9ba33ab00b8b680587d7e0ab828ba48d", // kodak-portra-400
-        "a4c4dc3a449ef004": "d1b6d3f21bcca5ebace546dc73ebd4be12c9d4c8f325540c206672ef9d2b4b75", // kodak-portra-800
-        "5d92b3a9e03e7945": "a4ba0fea679946cfb2db798bc2f131c0c68698a7089784fcc040a06bb6c035ed", // kodak-ultramax-400
-        "68cea9cb1de55610": "6d93fcd8c72094a30473e3966b6da1a9710b9b4db3ca4d16765d1452e6fbe867", // kodak-vision3-500t
-        "10f0d70c4880afe2": "83464500c79d3b8e8397eab57312e4be084bc9bda4056ff20bbadbb5c3954b85", // kodak-vision3-500t-cinema
+        // Schema 3 bake with print.exposureJacobian (2026-12-08, colour audit A2). Re-recorded on `main` at `c4850806` on
+        // 2026-12-10 (macOS 27.2.1 build 26B131), after structural grain's second revision (#144, `+cloud-grain-2`).
+        "fa3a1299355b5f19": "c21ec2f2fecac397f27226b1eea08c2896ad18e802c8ed473c5cbe10512b5936", // cinestill-800t
+        "d26312686d8452f9": "99422502a18d0ed82645527e4c2b6ec7dc7e597fd1e7f13e244c57b603948e04", // fujifilm-c200
+        "902a0c07752589c8": "52c6ced0c6a0f7eb9b77299917b604c7efd551684542ec5ab1ff464397dfb161", // fujifilm-pro-400h
+        "88ecb1652da5f2c2": "eacee794163604fcd8cb5a53cc83ed4a2c5d679a7d249066e69b2b30b2596c64", // fujifilm-superia-400
+        "1b501590171e9fe9": "07a6fff6acb876a2619b762412b4413646ed8305cf4e90305704b85136be0bd5", // kodak-colorplus-200
+        "5cb0552aa20fe5e7": "c809c1d4e89d1925a831807dfee986dbe05d9c8efa83bd0444cccc001c079fbe", // kodak-ektar-100
+        "fb653927b821a552": "4680b0cdbaa6cbcaa9ecc09168900005182c835e3953b43b33301a38b5b5cfa5", // kodak-gold-200
+        "726b65c3e8814643": "36bf6c5fd524bf5bf7d2959781817a652d3e8fa0fb170fe9cca9473db2173fb4", // kodak-portra-160
+        "72f687542c5fe472": "8708c9628343e049899c86a614001e218c9eea5c87f402d69622b35a38236bd7", // kodak-portra-160-natural
+        "baea7b9f35989cbe": "5683fc59805b707c73ca50c18fe10e6ad96807f450f09ac255a168d216de9e9c", // kodak-portra-400
+        "a4c4dc3a449ef004": "a545cebfb092e184fc6a1c9843ea9f1f9c04f713a1bb474f76f48bf825aa930b", // kodak-portra-800
+        "5d92b3a9e03e7945": "a0998f0c1c0764f30dc2d4dfe846c261f2a2b6e8d7df813ab202566f51ccbdd7", // kodak-ultramax-400
+        "68cea9cb1de55610": "851b346098feb2ab7ed8838a891969c8b44e06c02b4040df8fc3713c3d1f6fb8", // kodak-vision3-500t
+        "10f0d70c4880afe2": "6c8ffca80d7c92f7f2f10588b6f06507fa41daf70a205fd841eeee5ecc118813", // kodak-vision3-500t-cinema
     ]
 
     /// Output digests for `exposedBaseEdits()` with `correctedToneStep`, only where they differ from
@@ -332,17 +342,17 @@ import Testing
         "393215fc847deb50": "ba7edd959d487fc68c33418372b16a392f6f0e2a467576099961e292c91e3e77", // kodak-ultramax-400
         "d98d2bd54711ead4": "a70165773a92db10090c3b3f86f04983327281ae0246fb79aa6fb4bb1ee3b270", // kodak-vision3-500t
         "633300ec4211c37f": "ef7934f2d923227f7eeda93087def29d85f0883d84d1a556ce7df37efe172782", // kodak-vision3-500t-cinema
-        // Schema 3 bake with print.exposureJacobian (2026-12-08, colour audit A2): new fingerprints, recorded on
-        // fix/print-exposure-jacobian from the worktree's own bake; regenerate after integrating with the capture-light rebake.
-        "fa3a1299355b5f19": "1af48bdc05232f53061487c9fbcc7db08c6f05a87e4bcab63b0e6c45fa203ba7", // cinestill-800t
-        "d26312686d8452f9": "e3e630d21e256d8a459994e425c618b0556edbf5c65f31488cf4497239086c1b", // fujifilm-c200
-        "88ecb1652da5f2c2": "4a65c202a728de9d7c57d53cdd119fa68ffd3016b4cf79b1b70884cb2f02c13b", // fujifilm-superia-400
-        "1b501590171e9fe9": "26b6bdb1e92640b50785daa98a53cdb309a5ded555dc2d69ed2755ef8586adec", // kodak-colorplus-200
-        "5cb0552aa20fe5e7": "5583aefe1604bdb66174b21c99f784af1140869fc8e48880b831bd37055dc5b6", // kodak-ektar-100
-        "fb653927b821a552": "424d29e8661225657f4de51b5aa1754b1b7b9e451b13b03b46c4db54ec5f088f", // kodak-gold-200
-        "5d92b3a9e03e7945": "584244a42b71d571e008571bc92e2399b76c959aa2867216fecc2323e16e4238", // kodak-ultramax-400
-        "68cea9cb1de55610": "f6e74ab4eadc8f4a54b28baac8fd11585991fe5a1d202a5ea1003bb38d1212ad", // kodak-vision3-500t
-        "10f0d70c4880afe2": "941dd5ed4d46bc11fe793151766e1c51eda21ecd662f0106145949eb8787c262", // kodak-vision3-500t-cinema
+        // Schema 3 bake with print.exposureJacobian (2026-12-08, colour audit A2). Re-recorded on `main` at `c4850806` on
+        // 2026-12-10 (macOS 27.2.1 build 26B131), after structural grain's second revision (#144, `+cloud-grain-2`).
+        "fa3a1299355b5f19": "e49a39895275b19f018d81d27d80ae0ffdbe08ecf93034ecadc267d2893bc55b", // cinestill-800t
+        "d26312686d8452f9": "0b3316754df7a0372f2f4ea877248e1c6419f029a53dfb3610feb5ea4332e58a", // fujifilm-c200
+        "88ecb1652da5f2c2": "0bc76cb72b59e5a547461222b0df8e1d7384e72a98e4ea4c2625418ab9883f72", // fujifilm-superia-400
+        "1b501590171e9fe9": "1ab06f79f2e2b9f62acbf073fb6e6e97db5235469e846ff47a793ed95a5a6a12", // kodak-colorplus-200
+        "5cb0552aa20fe5e7": "d871cab88c273321d4d52abdc15d3a31ce9dbbaf450b561805e45326846badbf", // kodak-ektar-100
+        "fb653927b821a552": "95a756881055028694ea78d544c520d81242dac43e514755928d2e7468e77f8a", // kodak-gold-200
+        "5d92b3a9e03e7945": "2fe8ac8a5fb141ba11cf33a225cb06c30ba2e83ecdc06e47f67a6cf9d4d04dae", // kodak-ultramax-400
+        "68cea9cb1de55610": "bd48cf89ed32cb544b49ab22d99d956125727ac027094e40aac6736ffb225407", // kodak-vision3-500t
+        "10f0d70c4880afe2": "61f9d808f5e28e22df2d331a01bdbc689d0e513331979034edbf08c44ce1b54d", // kodak-vision3-500t-cinema
     ]
 
     /// Output digests for a frame with no edit (`.identity`) without the tone step by stock fingerprint,
@@ -380,22 +390,22 @@ import Testing
         "393215fc847deb50": "0f9502d84c872584ac33bae02b92e82c7947e5e5e908735f5767aa415aa7dbf4", // kodak-ultramax-400
         "d98d2bd54711ead4": "e028b020662801eed91b8e90782b9028e15a9aa668a9359231be6efd927ae5f5", // kodak-vision3-500t
         "633300ec4211c37f": "537152923d6a52dd03947431a8625d715885e381aaa4640798bc07baef5ba770", // kodak-vision3-500t-cinema
-        // Schema 3 bake with print.exposureJacobian (2026-12-08, colour audit A2): new fingerprints, recorded on
-        // fix/print-exposure-jacobian from the worktree's own bake; regenerate after integrating with the capture-light rebake.
-        "fa3a1299355b5f19": "0c9c4edadb4febbbed911ed38218838c0f16d71ff04f452371d7f7f44da1d29a", // cinestill-800t
-        "d26312686d8452f9": "ca980bdb6050d04628e77e4673036ef81705de98a3d1cc0861b9d03acb705127", // fujifilm-c200
-        "902a0c07752589c8": "2b7bc1ebd62d8227d026b758f51e57c58930bc95e163b8aa5d5efd9f3d552768", // fujifilm-pro-400h
+        // Schema 3 bake with print.exposureJacobian (2026-12-08, colour audit A2). Re-recorded on `main` at `c4850806` on
+        // 2026-12-10 (macOS 27.2.1 build 26B131), after structural grain's second revision (#144, `+cloud-grain-2`).
+        "fa3a1299355b5f19": "458bb535b5cf0528c18d32c44ae5883cef99a1baac8f472905b74f8d491dbb5e", // cinestill-800t
+        "d26312686d8452f9": "25facf025618f27eeecb4e2859dfc81d36d33005d41bd76ecef38d826a3c4ce7", // fujifilm-c200
+        "902a0c07752589c8": "3006a202c7944468352c41c5d7651d560427061514d977d753e894453221dbb7", // fujifilm-pro-400h
         "88ecb1652da5f2c2": "a87d6a0aff5a35432e4141ecab7cd3bd86b29347ea4e7da68a0f7fdd3c2ca99e", // fujifilm-superia-400
-        "1b501590171e9fe9": "7630e5c9a7e22b1996a367e185641a3561fd31fa9966ada6ce80144e26f4448f", // kodak-colorplus-200
-        "5cb0552aa20fe5e7": "f385b30512ca4eec76852c7bbe31d2d15aad2d536923c33a3862ffbc3404caca", // kodak-ektar-100
-        "fb653927b821a552": "55a5221b044f83fea95cc590530c670a2188fdddd0ff2d3ac4fb7736e0093acf", // kodak-gold-200
-        "726b65c3e8814643": "7d8a5cda556a3b95553761e189fa9fe239aa7e91c8507d2866880c460965dfff", // kodak-portra-160
-        "72f687542c5fe472": "54654d49ffde495ba8bbc47b47f0fc650c4e9df283c8fab11ab3082e6fe63693", // kodak-portra-160-natural
+        "1b501590171e9fe9": "57d47a2ab9cccec720f4c65b7a201c023810d0ae75408cf5aafb2b893c3f9d2c", // kodak-colorplus-200
+        "5cb0552aa20fe5e7": "5fa460c81898866a5000e3d685b805e6489905e7701c6afef083f42ce02a3639", // kodak-ektar-100
+        "fb653927b821a552": "17633910a2d6752c3c25b15207af50235e52e15ad39625d3450cf58edda7e872", // kodak-gold-200
+        "726b65c3e8814643": "e222d75dc02ba9f42b14283199056c1ffef1402cd5fb1893413f88f358512e97", // kodak-portra-160
+        "72f687542c5fe472": "bd69f8a5e1c9aea150824f40d223f951dac59749f6aee977daa6a770f739e985", // kodak-portra-160-natural
         "baea7b9f35989cbe": "b6f062933221b14842284347dd86396ff6b7caafafa9b1bb6ab9048cc7c72773", // kodak-portra-400
-        "a4c4dc3a449ef004": "4aae37d811e449d60c8e9d40dab7864125abac2e1447808f9b6f210fd3744f5f", // kodak-portra-800
-        "5d92b3a9e03e7945": "a82330b7398dca07f8ac53a1adb6c725fb001a9d4f5c28ff4c0ccefcd4536b96", // kodak-ultramax-400
-        "68cea9cb1de55610": "2b3cf0c48454fe037862157a71e4610468ef7cf7599465bed0e3ae831c4301d7", // kodak-vision3-500t
-        "10f0d70c4880afe2": "67ff2b2c79d45db2f2bdf2e6d23cb9d9980b38b3ef476daa58d56aa833027674", // kodak-vision3-500t-cinema
+        "a4c4dc3a449ef004": "fb16219c7161d166a82de07624165f9ac8c7a0404d7cffea11c88544672a1878", // kodak-portra-800
+        "5d92b3a9e03e7945": "4cbd3f39e09f13586f79256bc67b6069fd37d93d084a92e5d68ae0a41cbd606f", // kodak-ultramax-400
+        "68cea9cb1de55610": "8529f367e79eeac426f2d5f6036615b04c94723b1557f77c3fe9bb420c4ec180", // kodak-vision3-500t
+        "10f0d70c4880afe2": "81c06dd7d855a1b7d23d32323730ff820806f111091f4afd92e5ca19d6887057", // kodak-vision3-500t-cinema
     ]
 
     /// Output digests for a frame with no edit (`.identity`) with `toneStep` by stock fingerprint,
@@ -433,22 +443,22 @@ import Testing
         "393215fc847deb50": "e99166fefafe2bae9016d663ebfe1c478f940892f5d95fe9096d67eeaddc346f", // kodak-ultramax-400
         "d98d2bd54711ead4": "b947ae7b72a5fcd0ea8bbd5fbdd595cb4c8a04dff1904cc958778bba74b3accf", // kodak-vision3-500t
         "633300ec4211c37f": "89b4955fd8546e6ae637ffd119ac008a63f928f1f5f556838d010b65abf4b2d5", // kodak-vision3-500t-cinema
-        // Schema 3 bake with print.exposureJacobian (2026-12-08, colour audit A2): new fingerprints, recorded on
-        // fix/print-exposure-jacobian from the worktree's own bake; regenerate after integrating with the capture-light rebake.
-        "fa3a1299355b5f19": "b964b64d7e5982438ef676174d1ff0ef48c74d331344a02689e583b0989eb2a0", // cinestill-800t
-        "d26312686d8452f9": "7aad52d4190261d1a712ec9a6c84746cafdd00d10cebbd9bc2db42be5cd59faa", // fujifilm-c200
-        "902a0c07752589c8": "5b338ee442ec3cd26305d196e76e4d5696697527a0d742d0feb9de132f7da2ec", // fujifilm-pro-400h
-        "88ecb1652da5f2c2": "5108d9640c54a007db83b0e33aa3619e222adf84ea3bb2160f70867e1c479cd6", // fujifilm-superia-400
-        "1b501590171e9fe9": "5291fbf20a6b29148b484066b4ccc0b24e2aeaa503ebf46719904fe26750a0da", // kodak-colorplus-200
-        "5cb0552aa20fe5e7": "5e7423f8f702db4b6e23580173a313236580c0d31bcfb9c2c124e1b0a727b323", // kodak-ektar-100
-        "fb653927b821a552": "a4b1867bbfe05abdc557d3a752711c474ed1f656d0cc7b0bddf1eae64e3ce640", // kodak-gold-200
-        "726b65c3e8814643": "7a5310ffb6112a32a0217bd307d1c15f601cf8757251e47c0af0ff7d594c07a5", // kodak-portra-160
-        "72f687542c5fe472": "0fd304a1425f5a49235a3bbb2121837b5c5378ce768df5e6c9c5daa33e32bf3b", // kodak-portra-160-natural
-        "baea7b9f35989cbe": "9e4dbc515e44e0663f8e870bd1bccc7dcae272b433bfc91824308f5d968bd88e", // kodak-portra-400
-        "a4c4dc3a449ef004": "fb0ca16ddc3813da7a99adb0ecc1b26d78b8bc295e1e099afbeda7738f8a47c6", // kodak-portra-800
-        "5d92b3a9e03e7945": "7769995b7cd2a41c19522a2e2db8f1aff10e335ffb75a6edf0338258faae9cca", // kodak-ultramax-400
-        "68cea9cb1de55610": "f42d939d7674d11051e20a858c8d79598a9c71f985bf2eb8ab35ef8b5fac647a", // kodak-vision3-500t
-        "10f0d70c4880afe2": "dc38bff51a162fc7ad8f46d2d94727122cd93e5bcf30404a9e7886b4ce8758a8", // kodak-vision3-500t-cinema
+        // Schema 3 bake with print.exposureJacobian (2026-12-08, colour audit A2). Re-recorded on `main` at `c4850806` on
+        // 2026-12-10 (macOS 27.2.1 build 26B131), after structural grain's second revision (#144, `+cloud-grain-2`).
+        "fa3a1299355b5f19": "b4e28e24e79be3d5e1c4297c4335d4ccbc64ca676598acae10a42b7ff9d5d57c", // cinestill-800t
+        "d26312686d8452f9": "eede44cec64855d1a1da21debfd0baf345a41e451602c0842375c9acd6b489a9", // fujifilm-c200
+        "902a0c07752589c8": "550ec3878fb6b8382f6c81187a095a9d7237cd349d492093364982f5ddd07262", // fujifilm-pro-400h
+        "88ecb1652da5f2c2": "2d345e38ed3a6ade83a3132c0b4e1ffabc94962366c242e6c102c5299c489596", // fujifilm-superia-400
+        "1b501590171e9fe9": "732c77afe362524c14cabcfd61a00617c85efd575a28c5c883963ef08b832a62", // kodak-colorplus-200
+        "5cb0552aa20fe5e7": "4b13ec3efa058256276a5371811008fa2d3083c2bef499dd7f4904a0b52c092a", // kodak-ektar-100
+        "fb653927b821a552": "790481c2bafa4bec2fc955f8e9baa1e362753e8fdaee87c77927f6ce51cbda48", // kodak-gold-200
+        "726b65c3e8814643": "52f11206009c74543e0bda710bd9a2098fbfc20f014340765bfbf27ec9485762", // kodak-portra-160
+        "72f687542c5fe472": "99113c577bc21e7f43d78d34165735ae5a13e27fe3edca9b116c0f3ac830b7f4", // kodak-portra-160-natural
+        "baea7b9f35989cbe": "553e603facd88456631b21c3f2323914da6b11a621df89e71fd02dc632f91a7c", // kodak-portra-400
+        "a4c4dc3a449ef004": "54c6eaade81a95822a1772cae95105d0888cecd68261a0d27b8bfa04f2260e32", // kodak-portra-800
+        "5d92b3a9e03e7945": "7fec53fc181632286b571d7fd9cff182a8d64e88e587f8d27a7221941b3954ac", // kodak-ultramax-400
+        "68cea9cb1de55610": "f692a8f62a59524312d45bd35f7af8f772cba6f808af4c3535b8beb425a1c499", // kodak-vision3-500t
+        "10f0d70c4880afe2": "4612cea2ce504b467aade25bfd6cec1d09894a80e7d30915270349d21cf050cc", // kodak-vision3-500t-cinema
     ]
 
     /// Output digests for a frame with no edit with `correctedToneStep`, only where they differ from
@@ -466,20 +476,38 @@ import Testing
         "393215fc847deb50": "b91896062041184dc9ee498fdf02656e2faa0b30f2dfe56a83c407a730e9cf85", // kodak-ultramax-400
         "d98d2bd54711ead4": "31a6aafb3bcceff2b66dc1a1c04115cf58932b61bbaf44d6e45f979291e2bd5a", // kodak-vision3-500t
         "633300ec4211c37f": "dc14ac4375c3b998321e1867e9032fcbb76f5bdabdaa23a5ef2d3b3104974123", // kodak-vision3-500t-cinema
-        // Schema 3 bake with print.exposureJacobian (2026-12-08, colour audit A2): new fingerprints, recorded on
-        // fix/print-exposure-jacobian from the worktree's own bake; regenerate after integrating with the capture-light rebake.
-        "fa3a1299355b5f19": "2485ab06f2408f671ea55f39eac43658e06c6ad6c71ae32f87d3be4997a56665", // cinestill-800t
-        "d26312686d8452f9": "1144320e8e969f87efe4821c8e75e4a7102d8ac6f79ed47c78e0c57c6e57ae97", // fujifilm-c200
-        "88ecb1652da5f2c2": "70ef8c54c52195e3fea0199013b4372479f7dbf93078f77ee7d6257df25ef660", // fujifilm-superia-400
-        "1b501590171e9fe9": "7e0f2157a46ba432c2ed80275c9a424591341854df9805d11f5a1273e18bc3ad", // kodak-colorplus-200
-        "5d92b3a9e03e7945": "d6a6f67793567277124364a5e0737ea48d69a34a917993effeff7fc8f8db206e", // kodak-ultramax-400
-        "68cea9cb1de55610": "e167762e1c3912c30c1ef5ecf53015b89d154c15930ff7dc7ab1c4d120f3038e", // kodak-vision3-500t
-        "10f0d70c4880afe2": "cbf6b2164d2104c0fab2e0e6829f06be95909bf7f2dc6c8577f925a3033bcd52", // kodak-vision3-500t-cinema
+        // Schema 3 bake with print.exposureJacobian (2026-12-08, colour audit A2). Re-recorded on `main` at `c4850806` on
+        // 2026-12-10 (macOS 27.2.1 build 26B131), after structural grain's second revision (#144, `+cloud-grain-2`).
+        "fa3a1299355b5f19": "bc588bbd27c20240afdff75fcb7a7c0fd7a22273726fe0d6d4bd66e37dbc205b", // cinestill-800t
+        "d26312686d8452f9": "61f6cc5c9b6d8eb75e7459b7e84f73aa0eba81a8e556242e7f3455f530f8c3b6", // fujifilm-c200
+        "88ecb1652da5f2c2": "33a62e1175ee86f1b96a6af1d8a7eb17b563821cff09247b9e1a6d7ffea7ef6c", // fujifilm-superia-400
+        "1b501590171e9fe9": "b436247c546faaf31ce0449980d3f3e0bd88dcd0959dde617e5e37f5f3bf7f16", // kodak-colorplus-200
+        "5d92b3a9e03e7945": "241a95c2ff403bd4c0b8de86bf83f662059d8f8f7b2543c077742150a89a0b98", // kodak-ultramax-400
+        "68cea9cb1de55610": "77f74d922d0b5cd973f397ea0674dc2bf9e0640a4f90c201095ec848d534d74e", // kodak-vision3-500t
+        "10f0d70c4880afe2": "625e42136a87fdeed01a6637a0b8c6fc29dc20b3768038caaa4f491a1540f1b0", // kodak-vision3-500t-cinema
     ]
 
     @Test func recordedCompilerRendersTheBytesItRenderedBefore() throws {
         try check(Self.recorded, edits: Self.edits)
     }
+
+    /// Output digests for `exposedBaseEdits()` with `stockGrayToneStep`, only where they differ from `correctedToneStep`'s:
+    /// the stocks whose own gray is not the scene's. Recorded on `fix/schema3-test-models` on 2026-12-10 (macOS 27.2.1 build
+    /// 26B131), where the same run rendered 2026-11-23-1's and 2026-12-05-1's digests on every stock as the code before
+    /// 2026-12-10-1 did.
+    static let recordedExposedBaseWithStockGrayToneStep: [String: String] = [
+        "fa3a1299355b5f19": "54c93596467fa09167bc3f5fef46138249011979ae20ebb01185dd1e968b9a0e", // cinestill-800t
+        "68cea9cb1de55610": "22fe7a7254f0930c3dd55443a72e64344060859b18188a28915d27ed18a4a21c", // kodak-vision3-500t
+        "10f0d70c4880afe2": "63feb4827af05a42dad2ae92d9af7605f95305bb20ba483e3357913633b51024", // kodak-vision3-500t-cinema
+    ]
+
+    /// Output digests for a frame with no edit with `stockGrayToneStep`, only where they differ from `correctedToneStep`'s.
+    /// Recorded as `recordedExposedBaseWithStockGrayToneStep` was.
+    static let recordedNoEditWithStockGrayToneStep: [String: String] = [
+        "fa3a1299355b5f19": "7f3419a9f0268abe89cc0f390e2b92cbd10977cd50cdef969d17b53af10e8f56", // cinestill-800t
+        "68cea9cb1de55610": "c52a1e747c27c017ac954d4ecb3a0cd0995adb3a225906c12acb0177cff6ece5", // kodak-vision3-500t
+        "10f0d70c4880afe2": "c0e710d9df90f44f465f92bea873ed82ea317f39750d81efede3a3e13e031d8f", // kodak-vision3-500t-cinema
+    ]
 
     /// The toy stock and every baked stock in `build/stocks` render their recorded digests. A fresh
     /// checkout with no `build/stocks` checks the toy stock alone; when baked stocks are present, any
@@ -530,6 +558,19 @@ import Testing
                   edits: { [.identity] }, tone: Self.correctedToneStep)
     }
 
+    /// A frame saved on 2026-12-05-1 renders the second version's bytes at these settings on every stock, the tungsten ones
+    /// too, and the current version renders them on every stock but those: there its table and its burn's colour follow the
+    /// stock's own gray, and the bytes are recorded apart.
+    @Test func theLaterToneStepsRenderTheCorrectedOnesBytesButOnAStockOfAnotherGray() throws {
+        let exposed = Self.recordedExposedBaseWithToneStep.merging(Self.recordedExposedBaseWithCorrectedToneStep) { $1 }
+        let noEdit = Self.recordedNoEditWithToneStep.merging(Self.recordedNoEditWithCorrectedToneStep) { $1 }
+        try check(exposed, edits: Self.exposedBaseEdits, tone: Self.neutralOffsetToneStep)
+        try check(noEdit, edits: { [.identity] }, tone: Self.neutralOffsetToneStep)
+        try check(exposed.merging(Self.recordedExposedBaseWithStockGrayToneStep) { $1 }, edits: Self.exposedBaseEdits,
+                  tone: Self.stockGrayToneStep)
+        try check(noEdit.merging(Self.recordedNoEditWithStockGrayToneStep) { $1 }, edits: { [.identity] }, tone: Self.stockGrayToneStep)
+    }
+
     /// A renderer keeps one tone table at a time, so a frame on either version after the other renders that version's bytes.
     @Test func oneRendererRendersEachToneVersionsOwnBytes() throws {
         let gpu = try GPU()
@@ -540,7 +581,10 @@ import Testing
             guard let corrected = Self.recordedExposedBaseWithCorrectedToneStep[fingerprint],
                   let first = Self.recordedExposedBaseWithToneStep[fingerprint] else { continue }
             let renderer = try FilmRenderer(gpu: gpu, stock: stock)
-            for (tone, expected) in [(Self.toneStep, first), (Self.correctedToneStep, corrected), (Self.toneStep, first)] {
+            // The current version keeps a gray of its own beside the table where the stock's is not the scene's.
+            let current = Self.recordedExposedBaseWithStockGrayToneStep[fingerprint] ?? corrected
+            for (tone, expected) in [(Self.toneStep, first), (Self.correctedToneStep, corrected), (Self.stockGrayToneStep, current),
+                                     (Self.neutralOffsetToneStep, corrected), (Self.stockGrayToneStep, current), (Self.toneStep, first)] {
                 #expect(try Self.digest(stock: stock, gpu: gpu, edits: edits, tone: tone, renderer: renderer) == expected, "\(stock.id) \(tone.version)")
             }
         }

@@ -17,6 +17,11 @@ import Testing
         static let recordedRenderGraph = "2026-10-09-1"
         /// The tone step's version the golden recipes were written under, kept as `2026-10-29-1` is.
         static let recordedTone = "2026-11-05-2"
+        /// The exposure analysis and the Auto resolver the golden recipes were written under, kept as the render graph
+        /// is. An edit keeps the resolver it was pinned on and that resolver's filtration (`DevelopmentResolver.resolve`),
+        /// and a frame with no edit is given it here, so a later Auto leaves the fixture's bytes alone.
+        static let recordedAnalysis = "2026-11-05-1"
+        static let recordedResolver = "2026-10-09-1"
 
         let root: URL
         let frame: Frame
@@ -37,20 +42,28 @@ import Testing
             sha = try SourceDigests(settle: 0).digest(of: raw).sha256
         }
 
+        /// What the recorded resolver made of `aim`.
+        func recordedRender(_ aim: PrintAim) -> Recipe.Render {
+            Recipe.Render(settings: controls.legacySettings(for: stock, aim: aim, neutralCorrection: NeutralAuto.legacyWhiteBalanceCorrection),
+                          grain: .off)
+        }
+
         func baseline(origin: AutomaticBaseline.Origin = .auto) -> AutomaticBaseline {
             let aim = origin == .original ? PrintAim() : self.aim
             return AutomaticBaseline(sourceSHA256: sha, stockID: stock.id, stockDigest: stock.digest, controls: controls, aim: aim,
-                                     analysisVersion: ExposureAnalysis.currentVersion,
-                                     baseRender: Recipe.Render(settings: controls.settings(for: stock, aim: aim), grain: .off), origin: origin)
+                                     analysisVersion: Self.recordedAnalysis, resolverVersion: Self.recordedResolver,
+                                     baseRender: recordedRender(aim), origin: origin)
         }
 
         /// A recipe with fixed revision, lineage and receipts, so its bytes are the same on every run.
         func recipe(_ manual: ManualEdit?, held: ManualEdit? = nil, aim override: PrintAim? = nil, receipts: Int = 0,
                     tone: String? = nil) throws -> Recipe {
             var recipe = try Recipe.make(frame: frame, byteCount: 4096, stock: stock, stockDigest: stock.digest, roll: controls, own: FrameControls(),
-                                         analysis: ExposureAnalysis(meanStops: -0.3, validWeight: 1), aim: override ?? aim, grain: .off,
+                                         analysis: ExposureAnalysis(version: Self.recordedAnalysis, meanStops: -0.3, validWeight: 1),
+                                         aim: override ?? aim, grain: .off,
                                          manual: manual, editRevision: 12, editLineage: "golden-lineage", heldManual: held)
             recipe.raw.sha256 = sha
+            if manual == nil { recipe.render.labBalance = recordedRender(override ?? aim).labBalance }
             if let tone { recipe.render.tone?.version = tone }
             let fullVersion = RenderGraph.version(for: recipe.render.settings)
             try #require(fullVersion.hasPrefix(RenderGraph.version))

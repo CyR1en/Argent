@@ -30,7 +30,9 @@ import Testing
     }
 
     /// Each set's render, its first slice, the slots' identity and the record, as digests taken at `fcd98f3`, before Feather, by this
-    /// same test: a selection with Feather 0, written or defaulted, is what it was in every byte.
+    /// same test: a selection with Feather 0, written or defaulted, is what it was in every byte. The renders were taken again on
+    /// `main` at `c4850806` on 2026-12-10: the black-and-white film path (#48) rewrote the print kernels, and two of each render's
+    /// 960,000 pixels came out one half-float step away.
     @Test func smartMasksRenderAsBeforeFeather() throws {
         let gpu = try GPU()
         let (pixels, matte) = Refine.scene(width: 1200, height: 800)
@@ -52,8 +54,8 @@ import Testing
             records.append(Self.sha(try encoder.encode(try MaskSet(masks: masks))))
         }
         MaskRender.report("feather 0: renders \(renders) slices \(slices) identities \(identities) records \(records)")
-        #expect(renders == ["1ec029ac9bb6cbc46501dd48096a0ff5e43ce2ee96a3954334da8028b0f7fcb1", "50e29f39dac110f7e2c6167ff96917ef1eec693f6873bb9a711a19485e8fb6d1",
-                            "b9fdd7e4a6765aec0bd12a45a01fa27b82e2fa1a685ba5d24ac181718d12bb76", "73a17103fee9aa2b39f5bfa298e900a0ca17e20d3e54fc30520a78336fc005ee"])
+        #expect(renders == ["75f0987e3f62dbba27ec0da19a6f8c44870f2718f7fe9c737c9370ba26a02392", "dcc2c4e3209afcf31345b30183d0b834c0c3fdcc7131f07e8840a2c2729e1c89",
+                            "44cdd8331a204dc268dfa963713cf55580eeda0dfd80a5b52e28cb8ccffbe4dd", "e42633421e79aadfda1d19d6389723f63c2620d0d504b59237d2b6189b78ab1a"])
         #expect(slices == ["d0c45dee8df1102819793e17bbcebffbf334ad3c4ac83467e9ce0fedbb305918", "d0c45dee8df1102819793e17bbcebffbf334ad3c4ac83467e9ce0fedbb305918",
                            "4946851a35747097e1f8dd78cf947a2e3faa9ed6faee36314cf4293031d6a96b", "d0c45dee8df1102819793e17bbcebffbf334ad3c4ac83467e9ce0fedbb305918"])
         #expect(identities == ["5673da58b2d483aa2b00f6340f963bd2086a6f844b9ca2c54a93d66108b2134c", "5673da58b2d483aa2b00f6340f963bd2086a6f844b9ca2c54a93d66108b2134c",

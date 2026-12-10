@@ -135,7 +135,12 @@ private func identityStock(boxSpeed: Float = 400) throws -> Stock {
         #expect(cine.strength > 5 * vision.strength)
         #expect(cine.radiusMicrometres > vision.radiusMicrometres)
         #expect(cine.greenShare < vision.greenShare)
-        #expect(stocks.allSatisfy { $0.negative.encoding == LogEncoding(stopsAboveMidGray: 8) })
+        // A scene-log negative is addressed 8 stops each side of mid-gray. A layer-log one, which a schema 3 bake of a film is,
+        // is addressed through its layer exposure, 12 stops below and 11 above (`negative.exposureEncoding`).
+        #expect(stocks.allSatisfy {
+            $0.negative.encoding == ($0.negativeCoordinateSpace == .layerLog
+                ? LogEncoding(stopsBelowMidGray: 12, stopsAboveMidGray: 11) : LogEncoding(stopsAboveMidGray: 8))
+        })
     }
 
     @Test(.enabled(if: RollControlsTests.bakedStock != nil))
@@ -147,9 +152,13 @@ private func identityStock(boxSpeed: Float = 400) throws -> Stock {
         #expect(cinema.afterLine == "After Kodak VISION3 500T on Kodak VISION Color Print Film 2383: Argent's projection model, based on published data.")
         #expect(cinema.boxSpeed == tungsten.boxSpeed)
         #expect(cinema.halation == tungsten.halation)
-        let encoded = SIMD3<Float>(repeating: tungsten.negative.encoding.encode(0.18))
-        let amounts = tungsten.negative.sample(encoded: encoded)
-        #expect(cinema.negative.sample(encoded: encoded) == amounts)
+        // Mid-gray's dye amounts as each stock's own negative gives them (`Stock.negativeAmounts`, through the layer exposure on a
+        // layer-log stock, which a schema 3 bake is). Such a stock's mid-gray is a gray of its native light, which exposes its
+        // three layers alike (`exposureTransform.nativeReferenceGray`): 3200 K for these two, to which the scene's own gray is
+        // daylight, and prints blue (green 0.209 on paper, 2026-12-10).
+        let gray = 0.18 * (tungsten.exposureTransform?.nativeReferenceGray ?? SIMD3(repeating: 1))
+        let amounts = tungsten.negativeAmounts(exposed: gray, filter: .none)
+        #expect(cinema.negativeAmounts(exposed: gray, filter: .none) == amounts)
         let paperGray = tungsten.print.sample(encoded: amounts)
         let projectedGray = cinema.print.sample(encoded: amounts)
         #expect(abs(paperGray.y - 0.18) < 0.002)
@@ -164,10 +173,10 @@ private func identityStock(boxSpeed: Float = 400) throws -> Stock {
     @Test(.enabled(if: RollControlsTests.bakedStock != nil))
     func onPortraTheRatingChangesTheCurveNotTheGray() throws {
         let stock = try Stock.load(from: try #require(Self.bakedStock))
-        let encoding = stock.negative.encoding
         func printed(_ linear: Float, _ settings: DevelopSettings) -> SIMD3<Float> {
             let exposed = linear * exp2(settings.exposureStops(boxSpeed: stock.boxSpeed))
-            let dyes = stock.negative.sample(encoded: SIMD3(repeating: encoding.encode(exposed)))
+            let dyes = stock.negativeAmounts(exposed: SIMD3(repeating: exposed), filter: settings.monochromeFilter,
+                                             illuminantID: settings.captureIlluminantID)
             let offset = settings.printOffset(for: stock)
             return stock.print.sample(encoded: (dyes + offset).clamped(lowerBound: .zero, upperBound: SIMD3(repeating: 1)))
         }
@@ -248,11 +257,10 @@ private func identityStock(boxSpeed: Float = 400) throws -> Stock {
     @Test(.enabled(if: RollControlsTests.bakedStock != nil))
     func autoTrimsACastOnPortraAndTheOtherPositionsIgnoreIt() throws {
         let stock = try Stock.load(from: try #require(RollControlsTests.bakedStock))
-        let encoding = stock.negative.encoding
         let cast = AutoBalance.cast(redBlue: 1.24, greenMagenta: 0)
         func printed(_ settings: DevelopSettings) -> SIMD3<Float> {
             let exposed = GamutCompression.compress(SIMD3<Float>(repeating: 0.18) * SIMD3(exp2(cast.x), exp2(cast.y), exp2(cast.z)))
-            let dyes = stock.negative.sample(encoded: SIMD3(encoding.encode(exposed.x), encoding.encode(exposed.y), encoding.encode(exposed.z)))
+            let dyes = stock.negativeAmounts(exposed: exposed, filter: settings.monochromeFilter, illuminantID: settings.captureIlluminantID)
             let offset = settings.printOffset(for: stock)
             return stock.print.sample(encoded: (dyes + offset).clamped(lowerBound: .zero, upperBound: SIMD3(repeating: 1)))
         }
@@ -423,7 +431,7 @@ private func identityStock(boxSpeed: Float = 400) throws -> Stock {
         func printed(_ stock: Stock, _ exposure: SIMD3<Float>, labBalance: SIMD3<Float>) -> SIMD3<Float> {
             let encoding = stock.negative.encoding
             let compressed = GamutCompression.compress(encoding.midGray * SIMD3(exp2(exposure.x), exp2(exposure.y), exp2(exposure.z)))
-            let neg = stock.negative.sample(encoded: SIMD3(encoding.encode(compressed.x), encoding.encode(compressed.y), encoding.encode(compressed.z)))
+            let neg = stock.negativeAmounts(exposed: compressed, filter: .none)
             let balance = stock.printExposureMap.offset(along: labBalance)
             return stock.print.sample(encoded: (neg + balance).clamped(lowerBound: .zero, upperBound: SIMD3(repeating: 1)))
         }
@@ -470,9 +478,8 @@ private func identityStock(boxSpeed: Float = 400) throws -> Stock {
         #expect(tungsten800.captureIlluminantKelvin == 3200)
 
         func printRGB(_ stock: Stock, _ linear: SIMD3<Float>, _ settings: DevelopSettings) -> SIMD3<Float> {
-            let enc = stock.negative.encoding
             let compressed = GamutCompression.compress(linear)
-            let dyes = stock.negative.sample(encoded: SIMD3(enc.encode(compressed.x), enc.encode(compressed.y), enc.encode(compressed.z)))
+            let dyes = stock.negativeAmounts(exposed: compressed, filter: settings.monochromeFilter, illuminantID: settings.captureIlluminantID)
             let offset = settings.printOffset(for: stock)
             return stock.print.sample(encoded: (dyes + offset).clamped(lowerBound: .zero, upperBound: SIMD3(repeating: 1)))
         }

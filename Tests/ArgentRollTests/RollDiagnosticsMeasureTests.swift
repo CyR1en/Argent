@@ -1,4 +1,4 @@
-import ArgentCore
+@testable import ArgentCore
 import CoreGraphics
 import CoreImage
 import CoreText
@@ -609,13 +609,24 @@ import UniformTypeIdentifiers
 
     /// `rgb`, scene-linear, printed through `stock` with `settings` on the CPU as the render graph's
     /// LUT passes print it without halation, sharpening or grain: the rating's exposure, the Negative
-    /// LUT, the print offset, the Print LUT; its L* (`GateMeasureTests.lightness`).
+    /// LUT, the print offset, the Print LUT; its L* (`GateMeasureTests.lightness`). All three are those of the process and
+    /// print medium `settings` name, as `PrintPatchResponse` resolves them.
     static func printedLightness(_ rgb: SIMD3<Float>, _ settings: DevelopSettings, stock: Stock) -> Double {
-        let encoding = stock.negative.encoding
-        let exposed = GamutCompression.compress(rgb * exp2(settings.exposureStops(boxSpeed: stock.boxSpeed)))
-        let dyes = stock.negative.sample(encoded: SIMD3(encoding.encode(exposed.x), encoding.encode(exposed.y), encoding.encode(exposed.z)))
+        let stock = (try? stock.resolved(processID: settings.processID, printMediumID: settings.printMediumID)) ?? stock
+        let dyes: SIMD3<Float>
+        if stock.negativeCoordinateSpace == .layerLog {
+            // A layer-log stock, which a schema 3 bake is, reads its negative through the layer exposure, as the film pass does.
+            dyes = stock.sampleNegative(scene: rgb, settings: settings)
+        } else {
+            let encoding = stock.negative.encoding
+            let exposed = GamutCompression.compress(rgb * exp2(settings.exposureStops(boxSpeed: stock.boxSpeed)))
+            dyes = stock.negative.sample(encoded: SIMD3(encoding.encode(exposed.x), encoding.encode(exposed.y), encoding.encode(exposed.z)))
+        }
         let offset = settings.printOffset(for: stock)
-        let printed = stock.print.sample(encoded: (dyes + offset).clamped(lowerBound: .zero, upperBound: SIMD3(repeating: 1)))
+        let address = (dyes + offset).clamped(lowerBound: .zero, upperBound: SIMD3(repeating: 1))
+        // A layer-log stock's print is read as the film pass stores it, in half floats at the LUT's nodes and at the pixel
+        // (`LUT3D.storedSample`), which `PrintPatchResponse` has done since schema 3.
+        let printed = stock.negativeCoordinateSpace == .layerLog ? stock.print.storedSample(address) : stock.print.sample(encoded: address)
         return G.lightness(Double((printed * Rec2020.luma).sum()))
     }
 
