@@ -19,6 +19,34 @@ import Testing
         #expect(FilmPreviews.idlePoolBytes(physicalMemory: .max) == 384 << 20)
     }
 
+    /// A develop's trim lets the stocks' film passes go; a `prepareStocks` begun before it keeps none of what it makes, and one
+    /// begun after it makes them all again.
+    @Test func aPreparationBegunBeforeADevelopsTrimKeepsNothingAfterIt() throws {
+        func stock(_ id: String) -> Stock {
+            Stock(id: id, displayName: id, status: "synthetic", boxSpeed: 400, densityRange: 2.5,
+                  exposurePerUnit: SIMD3(0.8, 0.85, 0.8), negative: LUT3D.identity(size: 5), print: LUT3D.identity(size: 5))
+        }
+        let films = try FilmPreviews(stocks: [stock("first"), stock("second"), stock("third")])
+        #expect(films.rendererKeys.count == 3)
+        films.trimForDevelop()
+        #expect(films.rendererKeys.isEmpty)
+
+        final class Once: @unchecked Sendable { var done = false }
+        let once = Once()
+        films.preparedStocksMade = { [unowned films] in
+            guard !once.done else { return }
+            once.done = true
+            films.trimForDevelop()
+        }
+        try films.prepareStocks()
+        films.preparedStocksMade = nil
+        #expect(once.done)
+        #expect(films.rendererKeys.isEmpty)
+
+        try films.prepareStocks()
+        #expect(films.rendererKeys.count == 3)
+    }
+
     @Test(arguments: Request.allCases, [false, true])
     func finishingAQueuedDecodeLetsThePreviewsGo(request: Request, cancelled: Bool) async throws {
         let folder = try temporaryFolder()

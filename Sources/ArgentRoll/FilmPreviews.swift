@@ -237,6 +237,12 @@ public final class FilmPreviews: @unchecked Sendable {
     private var archivedResolvedOrder: [VariantKey] = []
     private static let maxArchivedResolvedStocks = 16
     private let renderersLock = NSLock()
+    /// Under `renderersLock`: how many times `trimForDevelop` has let the renderers go. A `prepareStocks` begun before one keeps
+    /// none of what it makes, so film passes a develop's trim freed are not made again for the develop by a preparation that ran
+    /// on past it.
+    private var renderersTrims: UInt64 = 0
+    /// Called by `prepareStocks` before it keeps the renderers it made, for tests.
+    var preparedStocksMade: (@Sendable () -> Void)?
     /// The latest stocks' and settings' `printLimits`, under `renderersLock`; a few dozen at most.
     private var printLimitsMade: [PrintLimitsKey: PrintLimits] = [:]
     private let resize: AreaResize
@@ -1441,7 +1447,7 @@ public final class FilmPreviews: @unchecked Sendable {
 
     /// Makes every stock's film passes not already made: up front, and again after a develop.
     public func prepareStocks() throws {
-        let missing: [(stock: Stock, key: RendererKey)] = renderersLock.withLock {
+        let (missing, trims): ([(stock: Stock, key: RendererKey)], UInt64) = renderersLock.withLock {
             var list: [(Stock, RendererKey)] = []
             list.reserveCapacity(_stocks.count)
             for i in _stocks.indices {
@@ -1449,14 +1455,17 @@ public final class FilmPreviews: @unchecked Sendable {
                                        renderGraphVersion: RenderGraph.version)
                 if renderers[rKey] == nil { list.append((_stocks[i], rKey)) }
             }
-            return list
+            return (list, renderersTrims)
         }
         guard !missing.isEmpty else { return }
         // Build the first renderer on one thread to warm shared FilmPipelines and GrainField kernels.
         // Kept only for a stock still installed: one `reloadStocks` took away meanwhile would otherwise stay among the
         // renderers outside the archived ones' bound until the next reload. `renderer(for:settings:)` makes it if it is asked for.
+        // Nor after a develop's trim since it began.
         func keep(_ made: [(RendererKey, FilmRenderer)]) {
+            preparedStocksMade?()
             renderersLock.withLock {
+                guard renderersTrims == trims else { return }
                 for (key, renderer) in made where renderers[key] == nil && isInstalledStockKey(key.stock) {
                     renderers[key] = renderer
                 }
@@ -1464,7 +1473,7 @@ public final class FilmPreviews: @unchecked Sendable {
         }
         let first = try FilmRenderer(gpu: gpu, stock: missing[0].stock)
         keep([(missing[0].key, first)])
-        guard missing.count > 1 else { return }
+        guard missing.count > 1, renderersLock.withLock({ renderersTrims == trims }) else { return }
         let rest = Array(missing.dropFirst())
         let built = Slots<Result<FilmRenderer, Error>?>(Array(repeating: nil, count: rest.count))
         let gpuBox = UncheckedSendable(gpu)
@@ -1694,6 +1703,7 @@ public final class FilmPreviews: @unchecked Sendable {
         lensStage.removeKeptPatches()
         gpu.renewContext()
         renderersLock.withLock {
+            renderersTrims &+= 1
             renderers.removeAll()
             archivedRendererOrder.removeAll()
             resolvedStocks.removeAll()
