@@ -801,9 +801,12 @@ public enum ExposureAnalyzer {
             var deepSum = SIMD3<Double>(repeating: 0), deepLum: Double = 0, deepArea: Double = 0
             var allSum = SIMD3<Double>(repeating: 0), allLum: Double = 0, allArea: Double = 0
             for index in 0..<count {
+                // A luminance is written only for a weighed cell with unclipped light (above), and only such a cell is a
+                // candidate, so it is read once the flags say the cell is one.
                 let flags = candidates[index]
+                guard flags != 0 else { continue }
                 let luminance = luminances[index]
-                guard flags != 0, luminance > low else { continue }
+                guard luminance > low else { continue }
                 let area = areas[index], logRGB = logLight[index]
                 let lumWeight = area * (brightCap < luminance ? capRoot : roots[index])
                 allSum += logRGB * lumWeight
@@ -886,7 +889,8 @@ public enum ExposureAnalyzer {
             return
         }
         guard !ordered else { return }
-        var scratch = [LevelSample](unsafeUninitializedCapacity: n) { _, initialized in initialized = n }
+        // Initialized whole, as an array's elements must be: the passes' scatters overwrite every element anyway.
+        var scratch = [LevelSample](repeating: LevelSample(value: 0, weight: 0), count: n)
         var sourceKeys = keys, targetKeys = keys + n
         var inSamples = true
         samples.withUnsafeMutableBufferPointer { a in
