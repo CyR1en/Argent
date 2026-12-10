@@ -51,8 +51,10 @@ public final class OutputGamutStage: @unchecked Sendable {
     private let tableLock = NSLock()
     private var tables: [TableKey: MTLBuffer] = [:]
     private var builds = 0
-    /// Held while a table is made, so callers missing the same table at once wait for one build rather than each make it.
-    private let buildLock = NSLock()
+    /// A lock a table, held while that table is made, so callers missing the same table at once wait for one build rather than
+    /// each make it, and a miss of another table (a preview into Display P3 while an export maps into sRGB) waits for nothing.
+    /// Made under `tableLock` on first use and kept: there are as many as gamuts times spaces.
+    private var buildLocks: [TableKey: NSLock] = [:]
 
     init(device: MTLDevice, queue: MTLCommandQueue, pool: TexturePool) throws {
         self.device = device
@@ -135,7 +137,7 @@ public final class OutputGamutStage: @unchecked Sendable {
     func cuspTable(gamut: OutputGamut, space: OutputSpace, parameters: OutputGamut.Parameters) throws -> MTLBuffer {
         let key = TableKey(gamut: gamut, space: space)
         if let made = tableLock.withLock({ tables[key] }) { return made }
-        return try buildLock.withLock {
+        return try buildLock(for: key).withLock {
             if let made = tableLock.withLock({ tables[key] }) { return made }
             let buffer = try makeCuspTable(parameters: parameters)
             tableLock.withLock {
@@ -143,6 +145,20 @@ public final class OutputGamutStage: @unchecked Sendable {
                 builds += 1
             }
             return buffer
+        }
+    }
+
+    /// The lock held while the table `gamut` maps into `space` by is made; internal for tests, to stand in for a build in flight.
+    func buildLock(gamut: OutputGamut, space: OutputSpace) -> NSLock {
+        buildLock(for: TableKey(gamut: gamut, space: space))
+    }
+
+    private func buildLock(for key: TableKey) -> NSLock {
+        tableLock.withLock {
+            if let lock = buildLocks[key] { return lock }
+            let lock = NSLock()
+            buildLocks[key] = lock
+            return lock
         }
     }
 
