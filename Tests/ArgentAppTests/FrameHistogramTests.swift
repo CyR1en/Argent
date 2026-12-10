@@ -64,6 +64,20 @@ struct FrameHistogramTests {
         #expect(FrameHistogram.measure(rgbx: []) == nil)
     }
 
+    /// A bin of more than 2^24 pixels counts as 2^24, where the `Float` counters it was first measured with stopped, so the scale
+    /// and the heights are the same bits for any picture. All black, 2^24 + 2^22 pixels, and 2^20 white: the black spike sets the
+    /// scale, and the white's height is 2^20 over 2^24, not over every black pixel.
+    @Test func aBinPast2To24CountsAsAFloatCounterDid() throws {
+        let blacks = (1 << 24) + (1 << 22), whites = 1 << 20
+        var bytes = [UInt8](repeating: 0, count: (blacks + whites) * 4)
+        bytes.replaceSubrange(blacks * 4 ..< bytes.count, with: repeatElement(UInt8(255), count: whites * 4))
+        let histogram = try #require(FrameHistogram.measure(rgbx: bytes))
+        let last = FrameHistogram.binCount - 1
+        #expect(histogram.green[0] == 1)
+        #expect(histogram.red[last] == 0.0625 && histogram.green[last] == 0.0625 && histogram.blue[last] == 0.0625)
+        #expect(histogram.luma[last] == 0.0625)
+    }
+
     @Test func measuresACGImage() throws {
         let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
         let context = try #require(CGContext(data: nil, width: 600, height: 400, bitsPerComponent: 8, bytesPerRow: 0,

@@ -93,8 +93,12 @@ struct FrameHistogram: Sendable, Equatable {
                 }
             }
         }
-        var counts = [UInt32](repeating: 0, count: binCount * 4)
-        for (index, n) in codes.enumerated() { counts[index % 1024 / 256 * binCount + bin(UInt8(index % 256))] &+= n }
+        // Summed wide, then held at 2^24, where a `Float` count stops: past it `+= 1` rounds back down, so a bin of more pixels
+        // than that reads as 2^24 to the scale and the smoothing, as it always has. A part's code counters cannot wrap: that
+        // takes 2^32 of one code in a part, 16 GiB of pixels.
+        var totals = [UInt64](repeating: 0, count: binCount * 4)
+        for (index, n) in codes.enumerated() { totals[index % 1024 / 256 * binCount + bin(UInt8(index % 256))] += UInt64(n) }
+        let counts = totals.map { UInt32(min($0, 1 << 24)) }
         let blacks = stride(from: 0, to: clipped.count, by: 2).reduce(0) { $0 + clipped[$1] }
         let whites = stride(from: 1, to: clipped.count, by: 2).reduce(0) { $0 + clipped[$1] }
         let smoothed = (0..<4).map { smooth(counts[$0 * binCount..<($0 + 1) * binCount]) }
@@ -133,7 +137,8 @@ struct FrameHistogram: Sendable, Equatable {
         + (0..<256).map { 0.0722 * Float($0) }
 
     /// A five-bin binomial average, so a downscaled picture's comb of empty bins and its noise read as
-    /// the shape they are, not as a row of spikes. Whole counts below 2^24 sum exactly in `Float`, in any order.
+    /// the shape they are, not as a row of spikes. Whole counts up to 2^24 are exact in `Float`, and summed in the order they
+    /// always were.
     private static func smooth(_ bins: ArraySlice<UInt32>) -> [Float] {
         // A closure, not `Float.init`: that would name `Float(bitPattern:)`, the one overload that takes a `UInt32` as it is.
         let bins = bins.map { Float($0) }
