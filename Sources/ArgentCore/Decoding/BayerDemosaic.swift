@@ -203,12 +203,14 @@ public final class BayerDemosaic {
 
     /// Compiles the kernels; call it on one thread.
     public convenience init(device: MTLDevice) throws {
-        try self.init(device: device, narrowRebuild: false)
+        try self.init(device: device, rebuildTile: nil)
     }
 
-    /// Compiles the kernels, the last pass on `narrowRebuildTile` when `narrowRebuild` is set or
-    /// its pipelines cannot run `wideRebuildTile`.
-    init(device: MTLDevice, narrowRebuild: Bool) throws {
+    /// Compiles the kernels. Without `forced` the last pass runs `wideRebuildTile` where its
+    /// pipelines run that many threads a group and `narrowRebuildTile` where they do not; with it,
+    /// for tests, the last pass runs `forced`, whose sides must be even (the Bayer pattern repeats
+    /// every two pixels) and whose threads this GPU must run a group.
+    init(device: MTLDevice, rebuildTile forced: (width: Int, height: Int)?) throws {
         self.device = device
         let library = try device.makeLibrary(source: ShaderSource.demosaic, options: nil)
         self.library = library
@@ -227,7 +229,7 @@ public final class BayerDemosaic {
         rebuildGain = try pipeline("nr_rebuild_gain", in: library)
         lensWarp = try pipeline("lens_warp", in: library)
         let wide = Self.wideRebuildTile.width * Self.wideRebuildTile.height
-        if !narrowRebuild, let last = try? pipeline("nr_demosaic_rebuild", in: library, threads: wide),
+        if forced == nil, let last = try? pipeline("nr_demosaic_rebuild", in: library, threads: wide),
            let lastGain = try? pipeline("nr_demosaic_rebuild_gain", in: library, threads: wide) {
             demosaicRebuild = last
             demosaicRebuildGain = lastGain
@@ -235,13 +237,16 @@ public final class BayerDemosaic {
         } else {
             // A GPU that runs fewer threads a group for these kernels still runs the last pass, on
             // the narrow tile, compiled from the same source with NR_TILE_X set to its width.
+            let tile = forced ?? Self.narrowRebuildTile
+            guard tile.width > 0, tile.height > 0, tile.width % 2 == 0, tile.height % 2 == 0 else {
+                throw InHouseDecodeError.device("the last pass's tile must have even sides, not \(tile.width) by \(tile.height)")
+            }
             let options = MTLCompileOptions()
-            options.preprocessorMacros = ["NR_TILE_X": NSNumber(value: Self.narrowRebuildTile.width),
-                                          "NR_TILE_Y": NSNumber(value: Self.narrowRebuildTile.height)]
+            options.preprocessorMacros = ["NR_TILE_X": NSNumber(value: tile.width), "NR_TILE_Y": NSNumber(value: tile.height)]
             let narrow = try device.makeLibrary(source: ShaderSource.demosaic, options: options)
-            demosaicRebuild = try pipeline("nr_demosaic_rebuild", in: narrow)
-            demosaicRebuildGain = try pipeline("nr_demosaic_rebuild_gain", in: narrow)
-            rebuildTile = Self.narrowRebuildTile
+            demosaicRebuild = try pipeline("nr_demosaic_rebuild", in: narrow, threads: tile.width * tile.height)
+            demosaicRebuildGain = try pipeline("nr_demosaic_rebuild_gain", in: narrow, threads: tile.width * tile.height)
+            rebuildTile = tile
         }
     }
 

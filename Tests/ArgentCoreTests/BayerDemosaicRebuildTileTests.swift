@@ -5,15 +5,25 @@ import Testing
 
 /// The noise reduction's last pass runs on a 32 by 16 tile where the GPU runs 512 threads a group
 /// for it, and on the other passes' 16 by 16 tile where it does not. A pixel's value does not
-/// depend on its tile, so both give the same frame to the bit.
+/// depend on its tile, so every tile gives the same frame to the bit. Each frame is held against
+/// one from `referenceTile`, which every GPU runs and whose edges fall between both tiles' edges,
+/// so the comparison shows a tile error on a GPU that runs only the narrow tile too, where the
+/// decoder's own choice and the narrow tile are one pipeline.
 @Suite(.serialized) struct BayerDemosaicRebuildTileTests {
-    @Test func theNarrowTileGivesTheWideTilesFrame() throws {
+    static let referenceTile = (width: 8, height: 12)
+
+    @Test func everyTileGivesTheSameFrame() throws {
         let gpu = try GPU()
-        let wide = try BayerDemosaic(device: gpu.device)
-        let narrow = try BayerDemosaic(device: gpu.device, narrowRebuild: true)
-        // Every Apple GPU this runs on takes the wide tile, so the frames below compare the two.
-        #expect(wide.rebuildThreads.width == BayerDemosaic.wideRebuildTile.width)
-        #expect(narrow.rebuildThreads.width == BayerDemosaic.tile && narrow.rebuildThreads.height == BayerDemosaic.tile)
+        let chosen = try BayerDemosaic(device: gpu.device)
+        let narrow = try BayerDemosaic(device: gpu.device, rebuildTile: BayerDemosaic.narrowRebuildTile)
+        let reference = try BayerDemosaic(device: gpu.device, rebuildTile: Self.referenceTile)
+        let wideTile = BayerDemosaic.wideRebuildTile, narrowTile = BayerDemosaic.narrowRebuildTile
+        // The decoder takes the wide tile where its pipelines run it, the narrow one elsewhere.
+        #expect((chosen.rebuildTile == wideTile || chosen.rebuildTile == narrowTile))
+        #expect(narrow.rebuildThreads.width == narrowTile.width && narrow.rebuildThreads.height == narrowTile.height)
+        #expect(reference.rebuildThreads.width == Self.referenceTile.width && reference.rebuildThreads.height == Self.referenceTile.height)
+        let tiles = [("the decoder's \(chosen.rebuildTile.width) by \(chosen.rebuildTile.height) tile", chosen),
+                     ("the narrow tile", narrow)]
 
         // Not a whole number of either tile, so both meet the frame's edges mid-tile.
         let width = 157, height = 131, margin = 6
@@ -40,11 +50,17 @@ import Testing
                                            output: output.texture, pool: gpu.texturePool, into: commandBuffer)
             commandBuffer.commit()
             withExtendedLifetime(held) { commandBuffer.waitUntilCompleted() }
+            // A failed command buffer leaves the pooled texture as it was, which could match.
+            if let error = commandBuffer.error { throw error }
             return Pixels(output.texture).values
         }
         let gain = BayerDemosaic.ColourGain(neutral: 2, width: 0.1)
-        #expect(try frame(narrow, gain: nil) == frame(wide, gain: nil), "without the colour gain")
-        #expect(try frame(narrow, gain: gain) == frame(wide, gain: gain), "with the colour gain")
+        let plainFrame = try frame(reference, gain: nil), gainFrame = try frame(reference, gain: gain)
+        #expect(plainFrame != gainFrame, "the colour gain changes the frame")
+        for (name, demosaic) in tiles {
+            #expect(try frame(demosaic, gain: nil) == plainFrame, "\(name) without the colour gain")
+            #expect(try frame(demosaic, gain: gain) == gainFrame, "\(name) with the colour gain")
+        }
 
         // And a band at a time under a lens correction, whose bands start mid-tile.
         let lens = SonyLensCorrection(distortionSetting: 1, distortion: LensCorrectionTests.barrel)
@@ -64,8 +80,13 @@ import Testing
                                            output: output.texture, pool: gpu.texturePool, into: commandBuffer)
             commandBuffer.commit()
             withExtendedLifetime(held) { commandBuffer.waitUntilCompleted() }
+            // A failed command buffer leaves the pooled texture as it was, which could match.
+            if let error = commandBuffer.error { throw error }
             return Pixels(output.texture).values
         }
-        #expect(try corrected(narrow) == corrected(wide), "in bands under a lens correction")
+        let correctedFrame = try corrected(reference)
+        for (name, demosaic) in tiles {
+            #expect(try corrected(demosaic) == correctedFrame, "\(name) in bands under a lens correction")
+        }
     }
 }
