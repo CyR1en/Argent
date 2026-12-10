@@ -44,13 +44,22 @@ public final class OutputGamutStage: @unchecked Sendable {
     private let copyListed: MTLComputePipelineState
     private let inPlaceListed: MTLComputePipelineState
     private let cuspSamples: MTLComputePipelineState
+    /// The cusp tables' own queue. A table is made the first time a mapping needs it, while the mapping's caller may hold a
+    /// command buffer of `queue` it has not committed (`DisplayConvertStage`, `map`): made on `queue`, enough such callers at once
+    /// would hold every command buffer it can give and wait on each other for one more.
+    private let tableQueue: MTLCommandQueue
     private let tableLock = NSLock()
     private var tables: [TableKey: MTLBuffer] = [:]
+    private var builds = 0
+    /// Held while a table is made, so callers missing the same table at once wait for one build rather than each make it.
+    private let buildLock = NSLock()
 
     init(device: MTLDevice, queue: MTLCommandQueue, pool: TexturePool) throws {
         self.device = device
         self.queue = queue
         self.pool = pool
+        guard let tableQueue = device.makeCommandQueue() else { throw GPUError.noCommandQueue }
+        self.tableQueue = tableQueue
         let library = try device.makeLibrary(source: ShaderSource.outputGamut, options: nil)
         func pipeline(_ name: String) throws -> MTLComputePipelineState {
             guard let function = library.makeFunction(name: name) else { throw GPUError.shaderFunctionMissing(name) }
@@ -126,13 +135,28 @@ public final class OutputGamutStage: @unchecked Sendable {
     func cuspTable(gamut: OutputGamut, space: OutputSpace, parameters: OutputGamut.Parameters) throws -> MTLBuffer {
         let key = TableKey(gamut: gamut, space: space)
         if let made = tableLock.withLock({ tables[key] }) { return made }
+        return try buildLock.withLock {
+            if let made = tableLock.withLock({ tables[key] }) { return made }
+            let buffer = try makeCuspTable(parameters: parameters)
+            tableLock.withLock {
+                tables[key] = buffer
+                builds += 1
+            }
+            return buffer
+        }
+    }
+
+    /// The tables this stage has made, for tests.
+    var cuspTableBuilds: Int { tableLock.withLock { builds } }
+
+    private func makeCuspTable(parameters: OutputGamut.Parameters) throws -> MTLBuffer {
         let bins = Self.cuspBins, perBin = Self.cuspSamplesPerBin, count = bins * perBin
         guard let samples = device.makeBuffer(length: (count + 1) * 4, options: .storageModeShared) else {
             throw GPUError.textureAllocation
         }
         var parameters = parameters
         var total = UInt32(count)
-        guard let commandBuffer = queue.makeCommandBuffer() else { throw GPUError.noCommandQueue }
+        guard let commandBuffer = tableQueue.makeCommandBuffer() else { throw GPUError.noCommandQueue }
         guard let encoder = commandBuffer.makeComputeCommandEncoder() else { throw GPUError.noEncoder }
         encoder.setComputePipelineState(cuspSamples)
         encoder.setBytes(&parameters, length: MemoryLayout<OutputGamut.Parameters>.stride, index: 0)
@@ -165,11 +189,7 @@ public final class OutputGamutStage: @unchecked Sendable {
         }
         guard let buffer = table.withUnsafeBytes({ device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) })
         else { throw GPUError.textureAllocation }
-        return tableLock.withLock {
-            if let made = tables[key] { return made }
-            tables[key] = buffer
-            return buffer
-        }
+        return buffer
     }
 
     /// A texture to map `texture` into: the pool's where it is in half floats, as the render's are, else one of its own format.
