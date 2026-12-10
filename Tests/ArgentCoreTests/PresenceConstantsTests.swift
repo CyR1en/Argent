@@ -113,10 +113,17 @@ import Testing
         #expect(current.strength(for: LightCompilerBaselineTests.toyStock().id) == .init(positive: 1, negative: 1))
         for url in LightCompilerBaselineTests.bakedStocks {
             let stock = try Stock.load(from: url)
-            // Neutral joined the library (#38) after these strengths were measured, and its chroma ratio against Lightroom's base has
-            // not been: its Vibrance is at the default 1 and 1. That is owed, so it is recorded as a known issue and not passed over.
-            // Once Neutral is listed the issue no longer occurs, which fails here until this is taken out.
-            withKnownIssue("argent-neutral has no measured Vibrance strength") {
+            // Neutral joined the library (#38) after these strengths were measured, and its Vibrance is at the default 1 and 1.
+            // Measured 2026-12-10 as the eight newer stocks were (test-baselines-20261210.noindex/vibrance-neutral/): its chroma
+            // ratio is 0.9225, so the rule gives 1.13 and 1.37. On the 20 held-out frames 1.13 cuts the error at +100 (20.94 to
+            // 17.94 percent) and ties at +50 (6.96 to 6.94), and 1.37 raises it at -100 (37.10 to 42.68): the criterion would list
+            // 1.13 and 1. It is not listed, because the same run's control did not reproduce. Portra 400's chroma ratio reads
+            // 1.16 on today's build against the 1.57 the rule was fitted on, and 1.57 again on the 2026-11-23 code: Auto's balance
+            // has changed since, and Portra 400's listed 1.45 and 1.72 no longer cut the error at -100 or +50. So every stock's
+            // strength is owed a measurement on today's Auto, and Neutral's joins that version, not one of its own on the old
+            // scale. Until then it is recorded as a known issue and not passed over. Once Neutral is listed the issue no longer
+            // occurs, which fails here until this is taken out.
+            withKnownIssue("argent-neutral's Vibrance strength is measured but not listed") {
                 #expect(current.strengths[stock.id] != nil, "\(stock.id) needs a strength: method.json's rule gives one from its chroma ratio")
             } when: {
                 stock.id == "argent-neutral"
