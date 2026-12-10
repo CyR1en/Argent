@@ -146,6 +146,78 @@ import Testing
         let kept = try #require(cache.load("short", pool: gpu.texturePool))
         #expect(Self.firstTexel(kept) == 5)
     }
+
+    /// A key stored twice keeps its later picture, so a later frame whose header cannot be written leaves no earlier entry
+    /// under its key: a load misses rather than reading the earlier frame. The removal is queued in the key's turn, after a
+    /// write stored before it and before one stored after it.
+    @Test func aHeaderPastTheLimitRemovesTheKeysEarlierEntry() throws {
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let gpu = try GPU(maxIdlePoolBytes: 64 << 20)
+        let cache = LinearDiskCache(folder: folder)
+        cache.flush()
+        let long = LinearFrame(image: try Self.frame(gpu, side: 16, value: 6).image,
+                               decoderVersion: String(repeating: "9", count: LinearDiskCache.maxHeaderBytes), scale: 1)
+
+        cache.store(try Self.frame(gpu, side: 16, value: 5), key: "replaced")
+        cache.flush()
+        #expect(cache.load("replaced", pool: gpu.texturePool) != nil)
+        cache.store(long, key: "replaced")
+        cache.flush()
+        #expect(cache.load("replaced", pool: gpu.texturePool) == nil, "the earlier frame was kept under the key")
+
+        // Stored back to back: the removal waits for the short write before it, and the short write after it is kept.
+        cache.store(try Self.frame(gpu, side: 16, value: 7), key: "inTurn")
+        cache.store(long, key: "inTurn")
+        cache.flush()
+        #expect(cache.load("inTurn", pool: gpu.texturePool) == nil)
+        cache.store(long, key: "inTurn")
+        cache.store(try Self.frame(gpu, side: 16, value: 8), key: "inTurn")
+        cache.flush()
+        let kept = try #require(cache.load("inTurn", pool: gpu.texturePool))
+        #expect(Self.firstTexel(kept) == 8)
+        #expect(cache.pendingBytes == 0)
+    }
+
+    /// A key names one file in the cache's folder. One with a separator would lead out of it, so nothing is read, written or
+    /// removed for it: an entry beside the folder is neither loaded, written over, nor removed by a frame that cannot be written.
+    @Test func aKeyThatLeadsOutOfTheFolderIsRefused() throws {
+        let root = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appendingPathComponent("cache", isDirectory: true)
+        let gpu = try GPU(maxIdlePoolBytes: 64 << 20)
+        let cache = LinearDiskCache(folder: folder)
+        cache.flush()
+        cache.store(try Self.frame(gpu, side: 16, value: 5), key: "inside")
+        cache.flush()
+        // A whole entry beside the folder, as another cache's would be.
+        let outside = root.appendingPathComponent("outside.linear")
+        try FileManager.default.copyItem(at: folder.appendingPathComponent("inside.linear"), to: outside)
+        let entry = try Data(contentsOf: outside)
+
+        #expect(cache.load("../outside", pool: gpu.texturePool) == nil)
+        cache.store(try Self.frame(gpu, side: 16, value: 9), key: "../outside")
+        cache.store(try Self.frame(gpu, side: 16, value: 9), key: "../written")
+        cache.flush()
+        #expect(try Data(contentsOf: outside) == entry)
+        #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("written.linear").path))
+        let long = LinearFrame(image: try Self.frame(gpu, side: 16, value: 6).image,
+                               decoderVersion: String(repeating: "9", count: LinearDiskCache.maxHeaderBytes), scale: 1)
+        cache.store(long, key: "../outside")
+        cache.flush()
+        #expect(try Data(contentsOf: outside) == entry, "a frame that could not be written removed an entry outside the folder")
+        #expect(cache.pendingBytes == 0)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: root.path).sorted() == ["cache", "outside.linear"])
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == ["inside.linear"])
+
+        // The keys the cache makes are entry names; a separator, a NUL or nothing at all is not.
+        #expect(LinearDiskCache.isEntryName(LinearDiskCache.key(sha256: String(repeating: "a", count: 64), longSide: 960, decoderVersion: "9")))
+        for key in ["", "a/b", "/a", "..", "../a", "a\0", "a\0/../b"] {
+            #expect(!LinearDiskCache.isEntryName(key), "\(key.debugDescription)")
+            #expect(cache.load(key, pool: gpu.texturePool) == nil)
+        }
+        #expect(cache.load("inside", pool: gpu.texturePool) != nil)
+    }
 }
 
 /// Set once by a trim's hook and read after the trim returns.

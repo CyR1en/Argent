@@ -201,6 +201,35 @@ struct MergeRollFixture {
         #expect(try !document.members[0].isSame(members[0], digests: digests))
     }
 
+    /// A URL that is not a file URL is never a member, even with the path of a raw of the member's size and capture time:
+    /// `SourceDigests` knows no SHA-256 for it, so the size and capture time alone would take it for the member, and here the
+    /// raw at its path has other bytes, which the digest kept for that raw tells.
+    @Test func aMemberAtAURLThatIsNotAFileURLIsNotUnchanged() throws {
+        let roll = try MergeRollFixture()
+        defer { roll.remove() }
+        let member = try roll.raw(1)
+        let document = try roll.document([member, try roll.raw(2)], base: 0).document
+        let info = try ARWFrameInfo.read(from: member)
+        let original = try #require(SourceStamp.of(member))
+        #expect(document.members[0].isUnchanged(member, info: info, stamp: original, digests: SourceDigests(settle: 0)))
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = "example.invalid"
+        components.path = member.path
+        let remote = try #require(components.url)
+        try #require(remote.path == member.path && !remote.isFileURL)
+        #expect(!document.members[0].isUnchanged(remote, info: info, stamp: original, digests: SourceDigests(settle: 0)))
+
+        // The same size and capture time, other bytes, the digest of this version kept: the file is changed, and so is
+        // the other scheme's URL of its path.
+        try roll.raw(1, tail: "frame X")
+        let digests = SourceDigests(settle: 0)
+        _ = try digests.digest(of: member)
+        let stamp = try #require(SourceStamp.of(member))
+        #expect(!document.members[0].isUnchanged(member, info: info, stamp: stamp, digests: digests))
+        #expect(!document.members[0].isUnchanged(remote, info: info, stamp: stamp, digests: digests))
+    }
+
     /// Two documents claim one raw: the one whose name sorts first stands, and the other is reported, its raws not in the
     /// first showing as frames.
     @Test func aRawIsInOneMergedFrame() async throws {

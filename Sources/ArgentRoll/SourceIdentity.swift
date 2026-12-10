@@ -35,8 +35,11 @@ public struct SourceStamp: Sendable, Hashable, Codable {
         self.changed = changed
     }
 
-    /// The stamp of the regular file at `url` now, if its times fit in signed 64-bit nanoseconds.
+    /// The stamp of the regular file at `url` now, if its times fit in signed 64-bit nanoseconds. A URL that is not a file
+    /// URL names no file, so it has none: its `path` would stat a local file of that path, and each check that starts from a
+    /// stamp would take that file for it.
     public static func of(_ url: URL) -> SourceStamp? {
+        guard url.isFileURL else { return nil }
         let path = url.path
         var info = stat()
         guard stat(path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
