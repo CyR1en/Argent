@@ -195,7 +195,8 @@ public final class BayerDemosaic {
     private let demosaicReduce: MTLComputePipelineState
     private let reduce: MTLComputePipelineState
     private let rebuild: MTLComputePipelineState
-    private let demosaicRebuild: MTLComputePipelineState
+    /// The last pass's pipeline, on `rebuildTile`; dispatch it with `rebuildGroups` and `rebuildThreads`.
+    let demosaicRebuild: MTLComputePipelineState
     private let rebuildGain: MTLComputePipelineState
     private let demosaicRebuildGain: MTLComputePipelineState
     private let lensWarp: MTLComputePipelineState
