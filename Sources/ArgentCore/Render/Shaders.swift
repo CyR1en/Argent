@@ -388,28 +388,6 @@ enum ShaderSource {
         return result;
     }
 
-    // Branchless tetrahedral interpolation for Schema 3 layer develop & structural dye-cloud print.
-    static inline float3 sample_tetrahedral_fast(texture3d<half, access::read> lut, float3 uvw, uint n) {
-        float3 p = uvw * float(n - 1);
-        uint3 i0 = min(uint3(floor(p)), uint3(n - 2));
-        uint3 i1 = i0 + 1;
-        float3 f = p - float3(i0);
-        float3 c000 = fetch(lut, i0.x, i0.y, i0.z);
-        float3 c111 = fetch(lut, i1.x, i1.y, i1.z);
-        bool rg = f.r > f.g, gb = f.g > f.b, rb = f.r > f.b;
-        bool bg = f.b > f.g, br = f.b > f.r;
-        uint3 m1 = rg ? (gb || rb ? uint3(i1.x, i0.y, i0.z) : uint3(i0.x, i0.y, i1.z))
-                      : (bg       ? uint3(i0.x, i0.y, i1.z) : uint3(i0.x, i1.y, i0.z));
-        uint3 m2 = rg ? (gb       ? uint3(i1.x, i1.y, i0.z) : uint3(i1.x, i0.y, i1.z))
-                      : (bg || br ? uint3(i0.x, i1.y, i1.z) : uint3(i1.x, i1.y, i0.z));
-        float fhi  = rg ? (gb || rb ? f.r : f.b) : (bg ? f.b : f.g);
-        float fmid = rg ? (gb ? f.g : (rb ? f.b : f.r)) : (bg ? f.g : (br ? f.b : f.r));
-        float flo  = rg ? (gb ? f.b : f.g) : (bg || br ? f.r : f.b);
-        float3 cm1 = fetch(lut, m1.x, m1.y, m1.z);
-        float3 cm2 = fetch(lut, m2.x, m2.y, m2.z);
-        return (1.0f - fhi) * c000 + (fhi - fmid) * cm1 + (fmid - flo) * cm2 + flo * c111;
-    }
-
     kernel void apply_lut3d(texture2d<half, access::read> inTexture [[texture(0)]],
                             texture2d<half, access::write> outTexture [[texture(1)]],
                             texture3d<half, access::read> lut [[texture(2)]],
@@ -432,11 +410,6 @@ enum ShaderSource {
     static inline float3 paper_light(float3 input, texture3d<half,access::read> lut, constant PrintParams &p) {
         float3 light = sample_tetrahedral(lut, input, p.lutSize);
         // Split optical LUT values are log10 paper exposure. Scale before any half store.
-        return p.domainMax.w < 0.f ? exp2(light * 3.321928095f - p.domainMin.w) : light;
-    }
-
-    static inline float3 paper_light_fast(float3 input, texture3d<half,access::read> lut, constant PrintParams &p) {
-        float3 light = sample_tetrahedral_fast(lut, input, p.lutSize);
         return p.domainMax.w < 0.f ? exp2(light * 3.321928095f - p.domainMin.w) : light;
     }
 
@@ -845,235 +818,86 @@ enum ShaderSource {
         out.write(half4(sums[gid.y * ow + gid.x] / (float(source.x) * float(source.y))), gid);
     }
 
-    static inline float2 layer_excess2(float2 e, float threshold, float knee, float twoKnee, float inv4Knee) {
-        float2 d = e - threshold;
-        float2 t = clamp(d + knee, 0.f, twoKnee);
-        return max(d - knee, 0.f) + t * t * inv4Knee;
-    }
-    struct LayerRestrictParams {
-        float threshold;
-        float invScale;
-        uint unitWeights;
-        uint unused;
-    };
     kernel void layer_restrict(texture2d<float,access::read> input [[texture(0)]],
                                texture2d<float,access::write> out [[texture(1)]],
                                device const float *wx [[buffer(0)]], device const float *wy [[buffer(1)]],
-                               constant LayerRestrictParams &p [[buffer(2)]], uint2 id [[thread_position_in_grid]]) {
+                               constant float2 &source [[buffer(2)]], uint2 id [[thread_position_in_grid]]) {
         int2 nf(input.get_width(),input.get_height()), nc(out.get_width(),out.get_height());
-        if (int(id.x) >= nc.x || int(id.y) >= nc.y) { return; }
         int2 lo=max(int2(0),((2*int2(id)-1)*nf)/(2*nc)-1);
         int2 hi=min(nf,((2*int2(id)+3)*nf)/(2*nc)+1);
-        float knee = p.threshold * (exp2(0.25f) - exp2(-0.25f));
-        float twoKnee = 2.f * knee;
-        float inv4Knee = knee > 0.f ? 0.25f / knee : 0.f;
         float2 sum(0.f); float area=0.f;
         for (int y=lo.y; y<hi.y; ++y) {
-            float v=(p.unitWeights ? 1.f : wy[y])*axis_weight(y,id.y,nf.y,nc.y);
-            if (v == 0.f) { continue; }
-            float2 rowSum(0.f); float rowArea=0.f;
+            float v=wy[y]*axis_weight(y,id.y,nf.y,nc.y);
             for (int x=lo.x; x<hi.x; ++x) {
-                float w=(p.unitWeights ? 1.f : wx[x])*axis_weight(x,id.x,nf.x,nc.x);
-                if (w == 0.f) { continue; }
-                float2 e=input.read(uint2(x,y)).rg;
-                if (p.threshold>0.f) { e=layer_excess2(e*p.invScale,p.threshold,knee,twoKnee,inv4Knee); }
-                rowSum+=w*e; rowArea+=w;
+                float w=v*wx[x]*axis_weight(x,id.x,nf.x,nc.x);
+                float3 e=input.read(uint2(x,y)).rgb;
+                if (source.x>0.f) { e=layer_excess(e*source.y,source.x); }
+                sum+=w*e.rg; area+=w;
             }
-            sum+=v*rowSum; area+=v*rowArea;
         }
         out.write(float4(sum/area,0,1),id);
     }
+    // `layer_restrict` for a tile of cells at once, to the bit: the tile's fine rows are read once, together, a few at a time,
+    // into threadgroup memory, and each cell then sums its window from there in `layer_restrict`'s own order, row by row and
+    // left to right, with its weights made as it makes them. (A weight made ahead and kept is not the same float: the
+    // compiler fuses `axis_weight` into the product it feeds, so only the integers are made ahead.)
     kernel void layer_restrict_tile(texture2d<float,access::read> input [[texture(0)]],
                                     texture2d<float,access::write> out [[texture(1)]],
                                     device const float *wx [[buffer(0)]], device const float *wy [[buffer(1)]],
-                                    constant LayerRestrictParams &p [[buffer(2)]],
-                                    uint2 tgid [[threadgroup_position_in_grid]],
-                                    uint2 tid [[thread_position_in_threadgroup]]) {
-        threadgroup float2 tgSum[32 * 16];
-        threadgroup float tgArea[32 * 16];
-        int2 nf(input.get_width(), input.get_height()), nc(out.get_width(), out.get_height());
-        int tileCx0 = int(tgid.x) * 4, tileCy0 = int(tgid.y) * 8;
-        int tileCx1 = min(tileCx0 + 4, nc.x), tileCy1 = min(tileCy0 + 8, nc.y);
-        int loX = max(0, ((2 * tileCx0 - 1) * nf.x) / (2 * nc.x) - 1);
-        int hiX = min(nf.x, ((2 * (tileCx1 - 1) + 3) * nf.x) / (2 * nc.x) + 1);
-        int loY = max(0, ((2 * tileCy0 - 1) * nf.y) / (2 * nc.y) - 1);
-        int hiY = min(nf.y, ((2 * (tileCy1 - 1) + 3) * nf.y) / (2 * nc.y) + 1);
-        float knee = p.threshold * (exp2(0.25f) - exp2(-0.25f));
-        float twoKnee = 2.f * knee;
-        float inv4Knee = knee > 0.f ? 0.25f / knee : 0.f;
-        float2 colSum[8] = { float2(0.f), float2(0.f), float2(0.f), float2(0.f),
-                             float2(0.f), float2(0.f), float2(0.f), float2(0.f) };
-        float colArea[8] = { 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f };
-        for (int fy = loY + int(tid.y); fy < hiY; fy += 16) {
-            float2 rowSum[4] = { float2(0.f), float2(0.f), float2(0.f), float2(0.f) };
-            float rowArea[4] = { 0.f, 0.f, 0.f, 0.f };
-            for (int fx = loX + int(tid.x); fx < hiX; fx += 16) {
-                float2 px = layer_position(fx, nf.x, nc.x);
-                int b0 = clamp(int(px.x), 0, nc.x - 1) - tileCx0;
-                int b1 = clamp(int(px.x) + 1, 0, nc.x - 1) - tileCx0;
-                if ((b0 >= 0 && b0 < 4) || (b1 >= 0 && b1 < 4)) {
-                    float2 e = input.read(uint2(fx, fy)).rg;
-                    if (p.threshold > 0.f) { e = layer_excess2(e * p.invScale, p.threshold, knee, twoKnee, inv4Knee); }
-                    float wfx = p.unitWeights ? 1.f : wx[fx];
-                    if (b0 >= 0 && b0 < 4) {
-                        float w0 = wfx * (1.f - px.y);
-                        rowSum[b0] += w0 * e; rowArea[b0] += w0;
-                    }
-                    if (b1 >= 0 && b1 < 4) {
-                        float w1 = wfx * px.y;
-                        rowSum[b1] += w1 * e; rowArea[b1] += w1;
-                    }
-                }
+                                    constant float2 &source [[buffer(2)]], constant int &chunk [[buffer(3)]],
+                                    threadgroup float2 *rows [[threadgroup(0)]],
+                                    threadgroup int2 *columns [[threadgroup(1)]],
+                                    threadgroup float *columnWeights [[threadgroup(2)]],
+                                    uint2 group [[threadgroup_position_in_grid]], uint2 lid [[thread_position_in_threadgroup]],
+                                    uint2 size [[threads_per_threadgroup]]) {
+        int2 nf(input.get_width(),input.get_height()), nc(out.get_width(),out.get_height());
+        int2 first=int2(group)*int2(size), id=first+int2(lid);
+        int2 last=min(first+int2(size),nc)-1;
+        int2 tileLo=max(int2(0),((2*first-1)*nf)/(2*nc)-1);
+        int2 tileHi=min(nf,((2*last+3)*nf)/(2*nc)+1);
+        int span=tileHi.x-tileLo.x;
+        int linear=int(lid.y*size.x+lid.x), count=int(size.x*size.y);
+        for (int i=linear; i<span; i+=count) {
+            // `layer_position`'s integer half; its fraction is made in the sum, from the same integers, as `axis_weight` makes it.
+            int n=(2*(tileLo.x+i)+1)*nc.x-nf.x, d=2*nf.x;
+            int q=n<0 ? -1 : n/d;
+            columns[i]=int2(q,n-q*d);
+            columnWeights[i]=wx[tileLo.x+i];
+        }
+        bool inside=id.x<nc.x && id.y<nc.y;
+        int2 lo=max(int2(0),((2*id-1)*nf)/(2*nc)-1);
+        int2 hi=min(nf,((2*id+3)*nf)/(2*nc)+1);
+        float2 sum(0.f); float area=0.f;
+        for (int y0=tileLo.y; y0<tileHi.y; y0+=chunk) {
+            int height=min(chunk,tileHi.y-y0);
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            for (int i=linear; i<height*span; i+=count) {
+                int r=i/span, x=i-r*span;
+                float3 e=input.read(uint2(tileLo.x+x,y0+r)).rgb;
+                if (source.x>0.f) { e=layer_excess(e*source.y,source.x); }
+                rows[i]=e.rg;
             }
-            for (int k = 0; k < 4; k++) {
-                float2 s = rowSum[k];
-                float a = rowArea[k];
-                s += simd_shuffle_xor(s, 1u); a += simd_shuffle_xor(a, 1u);
-                s += simd_shuffle_xor(s, 2u); a += simd_shuffle_xor(a, 2u);
-                s += simd_shuffle_xor(s, 4u); a += simd_shuffle_xor(a, 4u);
-                s += simd_shuffle_xor(s, 8u); a += simd_shuffle_xor(a, 8u);
-                rowSum[k] = s; rowArea[k] = a;
-            }
-            if (tid.x < 4u) {
-                float2 rSum = rowSum[tid.x];
-                float rArea = rowArea[tid.x];
-                float2 py = layer_position(fy, nf.y, nc.y);
-                int cy0 = clamp(int(py.x), 0, nc.y - 1) - tileCy0;
-                int cy1 = clamp(int(py.x) + 1, 0, nc.y - 1) - tileCy0;
-                float wfy = p.unitWeights ? 1.f : wy[fy];
-                if (cy0 >= 0 && cy0 < 8) {
-                    float wy0 = wfy * (1.f - py.y);
-                    colSum[cy0] += wy0 * rSum; colArea[cy0] += wy0 * rArea;
-                }
-                if (cy1 >= 0 && cy1 < 8) {
-                    float wy1 = wfy * py.y;
-                    colSum[cy1] += wy1 * rSum; colArea[cy1] += wy1 * rArea;
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            if (!inside) { continue; }
+            for (int y=max(lo.y,y0); y<min(hi.y,y0+height); ++y) {
+                float v=wy[y]*axis_weight(y,id.y,nf.y,nc.y);
+                threadgroup const float2 *row=rows+(y-y0)*span-tileLo.x;
+                for (int x=lo.x; x<hi.x; ++x) {
+                    int2 q=columns[x-tileLo.x];
+                    float2 p=float2(float(q.x),float(q.y)/float(2*nf.x));
+                    int j=int(p.x);
+                    float a=(clamp(j,0,nc.x-1)==id.x ? 1.f-p.y : 0.f) + (clamp(j+1,0,nc.x-1)==id.x ? p.y : 0.f);
+                    float w=v*columnWeights[x-tileLo.x]*a;
+                    float2 e=row[x];
+                    sum+=w*e; area+=w;
                 }
             }
         }
-        if (tid.x < 4u) {
-            for (int ky = 0; ky < 8; ky++) {
-                uint slot = (uint(ky) * 4u + tid.x) * 16u + tid.y;
-                tgSum[slot] = colSum[ky];
-                tgArea[slot] = colArea[ky];
-            }
-        }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-        uint linear = tid.y * 16u + tid.x;
-        if (linear < 32u) {
-            int kx = int(linear & 3u), ky = int(linear >> 2);
-            int cx = tileCx0 + kx, cy = tileCy0 + ky;
-            if (cx < nc.x && cy < nc.y) {
-                float2 s(0.f); float a = 0.f;
-                uint base = linear * 16u;
-                for (uint t = 0u; t < 16u; t++) { s += tgSum[base + t]; a += tgArea[base + t]; }
-                out.write(float4(s / a, 0.f, 1.f), uint2(cx, cy));
-            }
-        }
+        if (inside) { out.write(float4(sum/area,0,1),uint2(id)); }
     }
     static inline int reflect_cell(int i,int n) {
         int p=i%(2*n); if(p<0) p+=2*n;
         return min(p,2*n-1-p);
-    }
-    struct LayerScatterParams {
-        int radius;
-        float wA;
-        float wB;
-        uint flags; // bit 0: hasA, bit 1: uniformX, bit 2: uniformY
-    };
-    kernel void layer_scatter_x(texture2d<float,access::read> input [[texture(0)]],
-                                texture2d<float,access::write> out [[texture(1)]],
-                                constant float2 *taps [[buffer(0)]],
-                                constant LayerScatterParams &p [[buffer(1)]],
-                                device const float *wx [[buffer(2)]],
-                                uint2 tgid [[threadgroup_position_in_grid]],
-                                uint2 tid [[thread_position_in_threadgroup]]) {
-        threadgroup float2 tgIn[8 * 96];
-        threadgroup float tgW[96];
-        int2 n(input.get_width(), input.get_height());
-        int r = p.radius;
-        int spanX = 32 + 2 * r;
-        int tileX0 = int(tgid.x) * 32;
-        int y = int(tgid.y) * 8 + int(tid.y);
-        bool hasA = (p.flags & 1u) != 0u;
-        bool uniformX = (p.flags & 2u) != 0u;
-        for (int gx = int(tid.x); gx < spanX; gx += 32) {
-            int sx = reflect_cell(tileX0 - r + gx, n.x);
-            if (y < n.y) { tgIn[int(tid.y) * 96 + gx] = input.read(uint2(sx, y)).rg; }
-            if (tid.y == 0u && !uniformX) { tgW[gx] = wx[sx]; }
-        }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-        int x = tileX0 + int(tid.x);
-        if (x >= n.x || y >= n.y) { return; }
-        int lx = int(tid.x) + r;
-        int rowBase = int(tid.y) * 96 + lx;
-        float invArea = uniformX ? 1.f : (1.f / tgW[lx]);
-        float2 sumA(0.f), sumB(0.f);
-        float stayA = 0.f, stayB = 0.f;
-        for (int i = -r; i <= r; i++) {
-            float2 tap = taps[abs(i)];
-            float2 val = tgIn[rowBase + i];
-            float ratio = uniformX ? 1.f : min(1.f, tgW[lx + i] * invArea);
-            if (hasA) {
-                float bA = tap.x * ratio;
-                sumA += bA * val;
-                stayA += tap.x - bA;
-            }
-            float bB = tap.y * ratio;
-            sumB += bB * val;
-            stayB += tap.y - bB;
-        }
-        float2 center = tgIn[rowBase];
-        if (hasA) { sumA += stayA * center; }
-        sumB += stayB * center;
-        out.write(float4(sumA, sumB), uint2(x, y));
-    }
-    kernel void layer_scatter_y(texture2d<float,access::read> input [[texture(0)]],
-                                texture2d<float,access::write> out [[texture(1)]],
-                                constant float2 *taps [[buffer(0)]],
-                                constant LayerScatterParams &p [[buffer(1)]],
-                                device const float *wy [[buffer(2)]],
-                                uint2 tgid [[threadgroup_position_in_grid]],
-                                uint2 tid [[thread_position_in_threadgroup]]) {
-        threadgroup float4 tgIn[80 * 8];
-        threadgroup float tgW[80];
-        int2 n(input.get_width(), input.get_height());
-        int r = p.radius;
-        int spanY = 16 + 2 * r;
-        int x = int(tgid.x) * 8 + int(tid.x);
-        int tileY0 = int(tgid.y) * 16;
-        bool hasA = (p.flags & 1u) != 0u;
-        bool uniformY = (p.flags & 4u) != 0u;
-        for (int gy = int(tid.y); gy < spanY; gy += 16) {
-            int sy = reflect_cell(tileY0 - r + gy, n.y);
-            if (x < n.x) { tgIn[gy * 8 + int(tid.x)] = input.read(uint2(x, sy)); }
-            if (tid.x == 0u && !uniformY) { tgW[gy] = wy[sy]; }
-        }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-        int y = tileY0 + int(tid.y);
-        if (x >= n.x || y >= n.y) { return; }
-        int ly = int(tid.y) + r;
-        float invArea = uniformY ? 1.f : (1.f / tgW[ly]);
-        float2 sumA(0.f), sumB(0.f);
-        float stayA = 0.f, stayB = 0.f;
-        for (int j = -r; j <= r; j++) {
-            float2 tap = taps[abs(j)];
-            float4 val = tgIn[(ly + j) * 8 + int(tid.x)];
-            float ratio = uniformY ? 1.f : min(1.f, tgW[ly + j] * invArea);
-            if (hasA) {
-                float bA = tap.x * ratio;
-                sumA += bA * val.xy;
-                stayA += tap.x - bA;
-            }
-            float bB = tap.y * ratio;
-            sumB += bB * val.zw;
-            stayB += tap.y - bB;
-        }
-        float4 center = tgIn[ly * 8 + int(tid.x)];
-        if (hasA) { sumA += stayA * center.xy; }
-        sumB += stayB * center.zw;
-        float2 outVal = hasA ? (p.wA * sumA + p.wB * sumB) : (p.wB * sumB);
-        out.write(float4(outVal, 0.f, 1.f), uint2(x, y));
     }
     kernel void layer_scatter(texture2d<float,access::read> input [[texture(0)]],
                               texture2d<float,access::write> out [[texture(1)]],
@@ -1081,19 +905,15 @@ enum ShaderSource {
                               device const float *wx [[buffer(2)]], device const float *wy [[buffer(3)]],
                               uint2 id [[thread_position_in_grid]]) {
         int2 n(input.get_width(),input.get_height());
-        if (int(id.x) >= n.x || int(id.y) >= n.y) { return; }
-        float invArea = 1.f / (wx[id.x]*wy[id.y]), stay=0;
+        float area=wx[id.x]*wy[id.y], stay=0;
         float2 sum(0.f);
-        int side = 2 * radius + 1;
         for(int j=-radius;j<=radius;j++){
             int y=reflect_cell(int(id.y)+j,n.y);
-            float wyInv = wy[y] * invArea;
-            int rowOff = (j + radius) * side + radius;
             for(int i=-radius;i<=radius;i++){
                 int x=reflect_cell(int(id.x)+i,n.x);
-                float a=taps[rowOff + i];
+                float a=taps[(j+radius)*(2*radius+1)+i+radius];
                 // Detailed balance for the effective areas. Rejected mass stays in this cell.
-                float b=a*min(1.f,wx[x]*wyInv);
+                float b=a*min(1.f,wx[x]*wy[y]/area);
                 sum+=b*input.read(uint2(x,y)).rg;
                 stay+=a-b;
             }
@@ -1109,183 +929,115 @@ enum ShaderSource {
         out.write(float4(v,0,1),id);
     }
     kernel void layer_develop(texture2d<float,access::read_write> surface [[texture(0)]],
-                              texture2d<float,access::sample> halo [[texture(1)]],
+                              texture2d<float,access::read> halo [[texture(1)]],
                               texture3d<half,access::read> lut [[texture(2)]],
                               constant LUTParams &p [[buffer(0)]], constant float4 &transport [[buffer(1)]],
                               uint2 id [[thread_position_in_grid]]) {
-        uint w = surface.get_width(), h = surface.get_height();
-        if (id.x >= w || id.y >= h) { return; }
         float4 pixel=surface.read(id);
-        float3 e=pixel.rgb*(1.f/p.layer.storageScale);
+        float3 e=pixel.rgb/p.layer.storageScale;
         if(transport.w>0.f) {
-            constexpr sampler s(filter::linear, address::clamp_to_edge, coord::normalized);
-            float2 returned = halo.sample(s, (float2(id) + 0.5f) / float2(w, h)).rg;
-            float knee = transport.w * (exp2(0.25f) - exp2(-0.25f));
-            float2 ex = layer_excess2(e.rg, transport.w, knee, 2.f * knee, 0.25f / knee);
-            e.rg += transport.xy * (returned - ex);
+            float2 returned=layer_up(halo,id,int2(surface.get_width(),surface.get_height()));
+            e+=transport.xyz*(float3(returned,0)-layer_excess(e,transport.w));
         }
         float3 raw=layer_address(e,p);
         if(p.silverR>0.f) { raw=float3(saturate((log2(max(e.x,1e-6f)/p.midGray)-p.logMin)/(p.logMax-p.logMin))); }
         float3 uvw=unit_lut_domain(raw,p.domainMin.xyz,p.domainMax.xyz);
-        surface.write(float4(sample_tetrahedral_fast(lut,uvw,p.lutSize),pixel.a),id);
-    }
-    kernel void layer_develop_half(texture2d<half,access::read_write> surface [[texture(0)]],
-                                   texture2d<float,access::sample> halo [[texture(1)]],
-                                   texture3d<half,access::read> lut [[texture(2)]],
-                                   constant LUTParams &p [[buffer(0)]], constant float4 &transport [[buffer(1)]],
-                                   uint2 id [[thread_position_in_grid]]) {
-        uint w = surface.get_width(), h = surface.get_height();
-        if (id.x >= w || id.y >= h) { return; }
-        half4 pixel=surface.read(id);
-        float3 e=float3(pixel.rgb)*(1.f/p.layer.storageScale);
-        if(transport.w>0.f) {
-            constexpr sampler s(filter::linear, address::clamp_to_edge, coord::normalized);
-            float2 returned = halo.sample(s, (float2(id) + 0.5f) / float2(w, h)).rg;
-            float knee = transport.w * (exp2(0.25f) - exp2(-0.25f));
-            float2 ex = layer_excess2(e.rg, transport.w, knee, 2.f * knee, 0.25f / knee);
-            e.rg += transport.xy * (returned - ex);
-        }
-        float3 raw=layer_address(e,p);
-        if(p.silverR>0.f) { raw=float3(saturate((log2(max(e.x,1e-6f)/p.midGray)-p.logMin)/(p.logMax-p.logMin))); }
-        float3 uvw=unit_lut_domain(raw,p.domainMin.xyz,p.domainMax.xyz);
-        surface.write(half4(half3(sample_tetrahedral_fast(lut,uvw,p.lutSize)),pixel.a),id);
+        surface.write(float4(sample_tetrahedral(lut,uvw,p.lutSize),pixel.a),id);
     }
 
     kernel void optical_horizontal(texture2d<float,access::read> input [[texture(0)]],
                                    texture2d<float,access::write> small [[texture(1)]],
                                    texture2d<float,access::write> large [[texture(2)]],
-                                   constant float4 *tap [[buffer(0)]], constant int4 &p [[buffer(1)]],
-                                   threadgroup half4 *tgRow [[threadgroup(0)]],
-                                   uint2 tgid [[threadgroup_position_in_grid]],
-                                   uint2 tid [[thread_position_in_threadgroup]]) {
-        int w = int(input.get_width());
-        int y = int(tgid.y) + p.x;
-        int count = p.y;
-        int halo = count - 1;
-        int countSmall = p.w > 0 ? p.w : count;
-        int tileCols = halo <= 64 ? (256 - 2 * halo) : 256;
-        int tileX0 = int(tgid.x) * tileCols;
-        int cols = min(tileCols, w - tileX0);
-        if (cols <= 0) { return; }
-        int span = cols + 2 * halo;
-        if (halo <= 64) {
-            if (int(tid.x) < span) {
-                int sx = reflect_cell(tileX0 - halo + int(tid.x), w);
-                tgRow[tid.x] = half4(input.read(uint2(sx, y)));
-            }
-        } else {
-            for (int gx = int(tid.x); gx < span; gx += 256) {
-                int sx = reflect_cell(tileX0 - halo + gx, w);
-                tgRow[gx] = half4(input.read(uint2(sx, y)));
-            }
+                                   device const float4 *tap [[buffer(0)]], constant int4 &p [[buffer(1)]],
+                                   uint2 id [[thread_position_in_grid]]) {
+        uint y=id.y+p.x;
+        float3 v=input.read(uint2(id.x,y)).rgb, a=tap[0].rgb*v, b=tap[p.y].rgb*v;
+        for(int i=1;i<p.y;i++) {
+            v=input.read(uint2(reflect_cell(int(id.x)-i,input.get_width()),y)).rgb+
+              input.read(uint2(reflect_cell(int(id.x)+i,input.get_width()),y)).rgb;
+            a+=v*tap[i].rgb; b+=v*tap[p.y+i].rgb;
         }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-        if (int(tid.x) >= cols) { return; }
-        int center = int(tid.x) + halo;
-        float3 v = float3(tgRow[center].rgb);
-        float3 a = tap[0].rgb * v, b = tap[count].rgb * v;
-        for (int i = 1; i < countSmall; i++) {
-            float3 s = float3(tgRow[center - i].rgb) + float3(tgRow[center + i].rgb);
-            a += s * tap[i].rgb;
-            b += s * tap[count + i].rgb;
-        }
-        for (int i = countSmall; i < count; i++) {
-            float3 s = float3(tgRow[center - i].rgb) + float3(tgRow[center + i].rgb);
-            b += s * tap[count + i].rgb;
-        }
-        uint2 at = uint2(uint(tileX0 + int(tid.x)), uint(y % p.z));
+        uint2 at(id.x,y%p.z);
         small.write(float4(half4(half3(a),1.h)),at); large.write(float4(half4(half3(b),1.h)),at);
     }
     kernel void optical_vertical(texture2d<float,access::read_write> surface [[texture(0)]],
                                  texture2d<float,access::read> small [[texture(1)]],
                                  texture2d<float,access::read> large [[texture(2)]],
-                                 constant float4 *tap [[buffer(0)]], constant int4 &p [[buffer(1)]],
-                                 constant float4 &mixing [[buffer(2)]],
-                                 threadgroup half4 *tg [[threadgroup(0)]],
-                                 uint2 tgid [[threadgroup_position_in_grid]],
-                                 uint2 tid [[thread_position_in_threadgroup]]) {
-        int w = int(surface.get_width()), h = int(surface.get_height());
-        int count = p.y;
-        int halo = count - 1;
-        int rowsPerTG = p.w >> 16; // 0 = direct fallback, else 16/32/64
-        int countSmall = p.w & 0xffff;
-        if (countSmall == 0) { countSmall = count; }
-        int haloS = countSmall - 1;
-        int x = int(tgid.x) * 16 + int(tid.x);
-        bool inX = x < w;
-        int tileY0 = int(tgid.y) * (rowsPerTG > 0 ? rowsPerTG : 16) + p.x;
-        int iters = rowsPerTG > 0 ? (rowsPerTG >> 4) : 1;
-        float3 a[4], b[4];
-
-        if (rowsPerTG > 0) {
-            int spanS = rowsPerTG + 2 * haloS;
-            for (int ly = int(tid.y); ly < spanS; ly += 16) {
-                int sy = reflect_cell(tileY0 - haloS + ly, h) % p.z;
-                tg[ly * 16 + int(tid.x)] = inX ? half4(small.read(uint2(x, sy))) : half4(0.h);
-            }
-            threadgroup_barrier(mem_flags::mem_threadgroup);
-            if (inX) {
-                for (int r = 0; r < iters; r++) {
-                    int cy = int(tid.y) + r * 16 + haloS;
-                    float3 acc = float3(tg[cy * 16 + int(tid.x)].rgb) * tap[0].rgb;
-                    for (int i = 1; i < countSmall; i++) {
-                        float3 s = float3(tg[(cy - i) * 16 + int(tid.x)].rgb) + float3(tg[(cy + i) * 16 + int(tid.x)].rgb);
-                        acc += s * tap[i].rgb;
-                    }
-                    a[r] = acc;
-                }
-            }
-            threadgroup_barrier(mem_flags::mem_threadgroup);
-
-            int spanL = rowsPerTG + 2 * halo;
-            for (int ly = int(tid.y); ly < spanL; ly += 16) {
-                int sy = reflect_cell(tileY0 - halo + ly, h) % p.z;
-                tg[ly * 16 + int(tid.x)] = inX ? half4(large.read(uint2(x, sy))) : half4(0.h);
-            }
-            threadgroup_barrier(mem_flags::mem_threadgroup);
-            if (inX) {
-                for (int r = 0; r < iters; r++) {
-                    int cy = int(tid.y) + r * 16 + halo;
-                    float3 acc = float3(tg[cy * 16 + int(tid.x)].rgb) * tap[count].rgb;
-                    for (int i = 1; i < count; i++) {
-                        float3 s = float3(tg[(cy - i) * 16 + int(tid.x)].rgb) + float3(tg[(cy + i) * 16 + int(tid.x)].rgb);
-                        acc += s * tap[count + i].rgb;
-                    }
-                    b[r] = acc;
-                }
-            }
-        } else if (inX && tileY0 + int(tid.y) < h) {
-            int y0 = tileY0 + int(tid.y);
-            uint2 cAt = uint2(uint(x), uint(y0 % p.z));
-            float3 a0 = small.read(cAt).rgb * tap[0].rgb;
-            float3 b0 = large.read(cAt).rgb * tap[count].rgb;
-            for (int i = 1; i < countSmall; i++) {
-                uint2 uAt = uint2(uint(x), uint(reflect_cell(y0 - i, h) % p.z));
-                uint2 dAt = uint2(uint(x), uint(reflect_cell(y0 + i, h) % p.z));
-                a0 += (small.read(uAt).rgb + small.read(dAt).rgb) * tap[i].rgb;
-                b0 += (large.read(uAt).rgb + large.read(dAt).rgb) * tap[count + i].rgb;
-            }
-            for (int i = countSmall; i < count; i++) {
-                uint2 uAt = uint2(uint(x), uint(reflect_cell(y0 - i, h) % p.z));
-                uint2 dAt = uint2(uint(x), uint(reflect_cell(y0 + i, h) % p.z));
-                b0 += (large.read(uAt).rgb + large.read(dAt).rgb) * tap[count + i].rgb;
-            }
-            a[0] = a0; b[0] = b0;
+                                 device const float4 *tap [[buffer(0)]], constant int4 &p [[buffer(1)]],
+                                 constant float4 &mixing [[buffer(2)]], uint2 id [[thread_position_in_grid]]) {
+        int y=id.y+p.x;
+        float3 a(0.f),b(0.f);
+        for(int i=1-p.y;i<p.y;i++) {
+            uint2 at(id.x,reflect_cell(y+i,surface.get_height())%p.z);
+            a+=small.read(at).rgb*tap[abs(i)].rgb; b+=large.read(at).rgb*tap[p.y+abs(i)].rgb;
         }
-
-        if (!inX) { return; }
-        for (int r = 0; r < iters; r++) {
-            int y = tileY0 + int(tid.y) + r * 16;
-            if (y >= h) { continue; }
-            uint2 at = uint2(uint(x), uint(y));
-            float4 orig = surface.read(at);
-            float3 v = mix(a[r], b[r], mixing.rgb);
-            if (mixing.w != 0.f) {
-                float3 d = mixing.rgb * (a[r] - b[r]), bound = select(1.f - orig.rgb, orig.rgb, d < 0.f);
-                v = orig.rgb + bound * tanh(clamp(d / max(bound, 1e-20f), -10.f, 10.f));
-            }
-            surface.write(float4(half4(half3(v),half(orig.a))),at);
+        uint2 at(id.x,y);
+        float4 orig=surface.read(at);
+        float3 v=mix(a,b,mixing.rgb);
+        if(mixing.w!=0.f) {
+            float3 d=mixing.rgb*(a-b), bound=select(1.f-orig.rgb,orig.rgb,d<0.f);
+            v=orig.rgb + bound*tanh(clamp(d/max(bound,1e-20f),-10.f,10.f));
         }
+        surface.write(float4(half4(half3(v),half(orig.a))),at);
+    }
+    // `optical_horizontal` and `optical_vertical` with their rows read once a threadgroup into threadgroup memory: each sum the
+    // same terms in the same order. The horizontal pass takes 256 pixels of a row and the row's taps around them; the vertical a
+    // 16 x 16 tile, the strip rows its columns read taken 32 at a time, `p.w` the rows the pass makes.
+    kernel void optical_horizontal_tile(texture2d<float,access::read> input [[texture(0)]],
+                                        texture2d<float,access::write> small [[texture(1)]],
+                                        texture2d<float,access::write> large [[texture(2)]],
+                                        device const float4 *tap [[buffer(0)]], constant int4 &p [[buffer(1)]],
+                                        threadgroup float4 *row [[threadgroup(0)]],
+                                        uint2 tgid [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]]) {
+        int width=int(input.get_width()), halo=p.y-1, x0=int(tgid.x)*256;
+        uint y=tgid.y+p.x;
+        for(int k=int(tid);k<256+2*halo;k+=256) row[k]=input.read(uint2(reflect_cell(x0-halo+k,width),y));
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        int x=x0+int(tid), c=int(tid)+halo;
+        if(x>=width) return;
+        float3 v=row[c].rgb, a=tap[0].rgb*v, b=tap[p.y].rgb*v;
+        for(int i=1;i<p.y;i++) {
+            v=row[c-i].rgb+
+              row[c+i].rgb;
+            a+=v*tap[i].rgb; b+=v*tap[p.y+i].rgb;
+        }
+        uint2 at(x,y%p.z);
+        small.write(float4(half4(half3(a),1.h)),at); large.write(float4(half4(half3(b),1.h)),at);
+    }
+    kernel void optical_vertical_tile(texture2d<float,access::read_write> surface [[texture(0)]],
+                                      texture2d<float,access::read> small [[texture(1)]],
+                                      texture2d<float,access::read> large [[texture(2)]],
+                                      device const float4 *tap [[buffer(0)]], constant int4 &p [[buffer(1)]],
+                                      constant float4 &mixing [[buffer(2)]],
+                                      threadgroup float4 *rowsSmall [[threadgroup(0)]], threadgroup float4 *rowsLarge [[threadgroup(1)]],
+                                      uint2 tgid [[threadgroup_position_in_grid]], uint2 tid [[thread_position_in_threadgroup]]) {
+        int width=int(surface.get_width()), height=int(surface.get_height());
+        int x0=int(tgid.x)*16, x=x0+int(tid.x), row=int(tgid.y)*16+int(tid.y), y=row+p.x;
+        int first=int(tgid.y)*16+p.x+1-p.y, total=16+2*(p.y-1), linear=int(tid.y)*16+int(tid.x);
+        float3 a(0.f),b(0.f);
+        for(int c0=0;c0<total;c0+=32) {
+            int rows=min(32,total-c0);
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            for(int k=linear;k<rows*16;k+=256) {
+                uint2 at(min(x0+(k&15),width-1),reflect_cell(first+c0+(k>>4),height)%p.z);
+                rowsSmall[k]=small.read(at); rowsLarge[k]=large.read(at);
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            int lo=max(c0,int(tid.y)), hi=min(c0+rows,int(tid.y)+2*p.y-1);
+            for(int j=lo;j<hi;j++) {
+                int i=j-int(tid.y)-(p.y-1), k=(j-c0)*16+int(tid.x);
+                a+=rowsSmall[k].rgb*tap[abs(i)].rgb; b+=rowsLarge[k].rgb*tap[p.y+abs(i)].rgb;
+            }
+        }
+        if(x>=width || row>=p.w) return;
+        uint2 at(x,y);
+        float4 orig=surface.read(at);
+        float3 v=mix(a,b,mixing.rgb);
+        if(mixing.w!=0.f) {
+            float3 d=mixing.rgb*(a-b), bound=select(1.f-orig.rgb,orig.rgb,d<0.f);
+            v=orig.rgb + bound*tanh(clamp(d/max(bound,1e-20f),-10.f,10.f));
+        }
+        surface.write(float4(half4(half3(v),half(orig.a))),at);
     }
     """
 }

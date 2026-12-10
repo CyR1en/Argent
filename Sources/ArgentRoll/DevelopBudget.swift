@@ -259,13 +259,31 @@ public enum DevelopBudget {
     public static let layerHalationFieldBytes = 19_398_656
     /// The legacy grain tile pair, 1024² and 1021² half-float RGBA: 15.95 MiB.
     public static let legacyGrainTileBytes = (1024 * 1024 + 1021 * 1021) * 8
-    /// Structural grain's film-plane hash brick pair, 288² half-float RGBA each: 1.27 MiB.
+    /// Structural grain's film-plane hash brick pair, 288² half-float RGBA each: 1.27 MiB, what a render the strips cannot print holds
+    /// (`structuralGrainBytes`), a grain window's brick of a banded develop among them.
     public static let structuralGrainBrickBytes = 2 * 288 * 288 * 8
+
+    /// What structural grain holds while a whole frame `width` by `height` renders with `settings`, either way up: the grain strips
+    /// its lane's set holds (`FilmRenderer.grainStripBytes`, the rule the render sizes them by), 2,560 bytes a fine column and 6,656
+    /// for a picture reduced so far that a pixel averages several fine cells, 18.2 MB as allocated at a 33 MP frame's 7,008 columns
+    /// (14.8 MiB at 24 MP, 17.3 at 33, 23.5 at 61, against the bricks' 1.27 for every size before strips printed it); and where the
+    /// strips cannot print it, the brick pair (`structuralGrainBrickBytes`). `rendered` is the frame a scaled decode renders, of the
+    /// full-size picture `width` by `height`, which a reduced picture's strips are as wide as; `nil` for the picture itself.
+    public static func structuralGrainBytes(stock: Stock, settings: DevelopSettings, width: Int, height: Int,
+                                            rendered: (width: Int, height: Int)? = nil) -> Int {
+        let frame = rendered ?? (width, height)
+        // A decode is upright, so a portrait frame of a landscape picture renders the other way up: planned for the wider.
+        let ways = [((frame.width, frame.height), (width, height)), ((frame.height, frame.width), (height, width))].map { frame, picture in
+            FilmRenderer.grainStripBytes(stock: stock, settings: settings, width: frame.0, height: frame.1, picture: picture)
+        }
+        let strips = ways.compactMap { $0 }
+        return strips.count == ways.count ? strips.max()! : max(structuralGrainBrickBytes, strips.max() ?? 0)
+    }
     /// The rows an emulsion optics strip renders, before its halo above and below.
     public static let opticsStripRows = 128
 
     /// What a frame's film look holds beside its film passes while they run, by the path the frame takes: its halation
-    /// field, its grain tiles or bricks, and its emulsion optics strips.
+    /// field, its grain tiles, strips or bricks (`grainBricks`), and its emulsion optics strips.
     public struct FilmLookWorking: Sendable, Equatable {
         public var halationField: Int
         public var grainBricks: Int
@@ -331,17 +349,22 @@ public enum DevelopBudget {
 
     /// What `stock`'s film look holds while a frame of `width` by `height` renders with `settings`, by the path it takes
     /// (docs/film-emulation-plan.md, section 3.3): a layer-log stock's halation pyramid or the legacy field, where the
-    /// frame has halation; structural grain's hash bricks or the legacy tile pair, where it has grain; and the optics
-    /// strips, where the roll turned optics on and the stock renders them. The stock is resolved to the settings' process and
-    /// print medium first, as the renderer resolves it.
-    public static func filmLookWorking(stock: Stock, settings: DevelopSettings, width: Int, height: Int) -> FilmLookWorking {
+    /// frame has halation; structural grain's strips, which the develop lane keeps, or its hash bricks where the strips cannot print
+    /// the frame (`structuralGrainBytes`), or the legacy tile pair, where it has grain; and the optics strips, where the roll turned
+    /// optics on and the stock renders them. The stock is resolved to the settings' process and print medium first, as the renderer
+    /// resolves it. `rendered` is the frame a scaled decode renders of the `width` by `height` picture, `nil` for the picture itself,
+    /// as a develop renders it.
+    public static func filmLookWorking(stock: Stock, settings: DevelopSettings, width: Int, height: Int,
+                                       rendered: (width: Int, height: Int)? = nil) -> FilmLookWorking {
         let stock = (try? stock.resolved(processID: settings.processID, printMediumID: settings.printMediumID)) ?? stock
         var working = FilmLookWorking()
         if settings.halation, settings.halationAmount > 0, stock.halation != nil {
             working.halationField = stock.negativeCoordinateSpace == .layerLog ? layerHalationFieldBytes : legacyHalationFieldBytes
         }
         if settings.grain > 0, stock.grain != nil {
-            working.grainBricks = stock.structuralGrain != nil ? structuralGrainBrickBytes : legacyGrainTileBytes
+            working.grainBricks = stock.structuralGrain != nil
+                ? structuralGrainBytes(stock: stock, settings: settings, width: width, height: height, rendered: rendered)
+                : legacyGrainTileBytes
         }
         if settings.spatialOptics, stock.negativeCoordinateSpace == .layerLog, let optics = stock.optics {
             let glare = stock.resolvedPrintMediumID.flatMap { stock.printVariant($0)?.enlargerGlare } ?? 0
@@ -363,8 +386,8 @@ public enum DevelopBudget {
     /// What a frame's film look adds beyond what the margin was measured on, weighed with the frame in every format, as
     /// its masks are (`MemoryGate.admit`'s `masks`): its film look's working memory (`filmLookWorking`) less the legacy
     /// field and tiles the margin already holds (`legacyFilmLookWorking`), never below nothing. A schema 1 or 2 stock adds
-    /// nothing, so its develops are admitted exactly as before; a layer-log stock's smaller pyramid and bricks leave room
-    /// its optics strips take first, and only what they need past that is charged.
+    /// nothing, so its develops are admitted exactly as before; a layer-log stock's smaller pyramid leaves room its grain strips
+    /// (17.3 MiB at 33 MP against the tile pair's 15.95) and optics strips take first, and only what they need past that is charged.
     public static func filmLookCost(stock: Stock, settings: DevelopSettings, width: Int, height: Int) -> Int {
         max(0, filmLookWorking(stock: stock, settings: settings, width: width, height: height).total
             - legacyFilmLookWorking(stock: stock, settings: settings).total)

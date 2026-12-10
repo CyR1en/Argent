@@ -36,6 +36,9 @@ public final class DevelopPipeline {
     private let lensStage: LensStage
     private let geometryStage: GeometryStage
     private let look: Look
+    /// The grain strips its renders print structural grain from, kept from one develop to the next (`FilmGrainStrips`); made with a
+    /// stock, which starts the strip kernels' compile, so a warm-up develop pays for it.
+    private let grainStrips: FilmGrainStrips?
 
     private enum Look {
         /// One LUT from log-encoded scene-linear light straight to sRGB-encoded display RGB.
@@ -51,6 +54,7 @@ public final class DevelopPipeline {
         self.lensStage = try LensStage(gpu: gpu)
         self.geometryStage = try GeometryStage(gpu: gpu)
         self.look = .singleLUT(try LUTPass(gpu: gpu), lut: try lut.makeTexture(device: gpu.device), params: lut.params)
+        self.grainStrips = nil
     }
 
     public init(gpu: GPU, decoder: RawDecoder, stock: Stock, settings: DevelopSettings = DevelopSettings()) throws {
@@ -60,6 +64,7 @@ public final class DevelopPipeline {
         self.lensStage = try LensStage(gpu: gpu)
         self.geometryStage = try GeometryStage(gpu: gpu)
         self.look = .stock(try FilmRenderer(gpu: gpu, stock: stock), settings)
+        self.grainStrips = FilmGrainStrips(gpu: gpu)
     }
 
     /// Develops `url` to `output`. With a stock, `settings` replaces the pipeline's own for this
@@ -113,7 +118,7 @@ public final class DevelopPipeline {
                 let activeSettings = settings ?? stored
                 // A 16-bit file's dye amounts in 32-bit floats (`DyeStorage`), whose texture the decode's spare cannot be.
                 let result = try renderer.render(frame, settings: activeSettings, densities: format.dyes == .half ? spare : nil,
-                                                 dyes: format.dyes)
+                                                 dyes: format.dyes, grainStrips: grainStrips)
                 // Crop, rotate and warp after the film model; the uncropped render goes back to the pool before the encode.
                 if !activeSettings.geometry.isIdentity {
                     let resolved = try ResolvedGeometry(activeSettings.geometry, sourceWidth: result.image.width,

@@ -223,12 +223,14 @@ import Testing
         #expect(abs(Double(old.halationField) / Double(1 << 20) - 44.25) < 0.01)
         #expect(abs(Double(old.grainBricks) / Double(1 << 20) - 15.95) < 0.01)
         #expect(DevelopBudget.filmLookCost(stock: legacy, settings: settings, width: 7008, height: 4672) == 0)
-        // A layer-log stock: the pyramid and the bricks, and its optics strips only once the roll turns them on.
+        // A layer-log stock: the pyramid and the grain strips a develop lane holds for the frame (owner's decision, 2026-12-09: a
+        // develop's whole frames print structural grain from strips, about 18 MB a lane, and the budget plans them), and its optics
+        // strips only once the roll turns them on.
         let layered = DevelopBudget.filmLookWorking(stock: stock, settings: settings, width: 7008, height: 4672)
-        #expect(layered == .init(halationField: DevelopBudget.layerHalationFieldBytes,
-                                 grainBricks: DevelopBudget.structuralGrainBrickBytes))
+        let grainStrips = try #require(FilmRenderer.grainStripBytes(stock: stock, settings: settings, width: 7008, height: 4672))
+        #expect(layered == .init(halationField: DevelopBudget.layerHalationFieldBytes, grainBricks: grainStrips))
         #expect(abs(Double(layered.halationField) / Double(1 << 20) - 18.5) < 0.01)
-        #expect(abs(Double(layered.grainBricks) / Double(1 << 20) - 1.27) < 0.01)
+        #expect(abs(Double(layered.grainBricks) / Double(1 << 20) - 17.31) < 0.01)
         settings.spatialOptics = true
         let optics = try #require(stock.optics)
         let strips = DevelopBudget.opticsStripBytes(optics, filmFormat: .mm35, width: 9504, height: 6336)

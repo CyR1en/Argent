@@ -76,72 +76,39 @@ extension ShaderSource {
         out.write(float4(clamp(log2(sqrt(luminance * luminance + 1e-12f)), -40.0f, 40.0f), 0.0f, 0.0f, 0.0f), gid);
     }
 
-    // Coalesced cooperative 4x8 tile downsampler for tone_base_guide when sw >= 2*ow && sh >= 2*oh.
-    // Every source pixel is read once in coalesced 16-wide horizontal bursts, with exact area weights.
-    kernel void tone_base_guide_tile(texture2d<half, access::read> frame [[texture(0)]],
+    // `tone_base_guide` for 8 x 4 field pixels a threadgroup, each pixel's frame rows summed by eight threads, a row each in turn,
+    // and the rows' sums then taken in order by the first: the same sums as the guide's own.
+    kernel void tone_base_guide_rows(texture2d<half, access::read> frame [[texture(0)]],
                                      texture2d<float, access::write> out [[texture(1)]],
-                                     uint2 tgid [[threadgroup_position_in_grid]],
-                                     uint2 tid [[thread_position_in_threadgroup]]) {
-        threadgroup float tgSum[32 * 16];
+                                     constant uint &maxRows [[buffer(0)]], threadgroup float *rows [[threadgroup(0)]],
+                                     uint3 tgid [[threadgroup_position_in_grid]], uint3 tid [[thread_position_in_threadgroup]]) {
         uint ow = out.get_width(), oh = out.get_height();
+        uint2 gid = tgid.xy * uint2(8, 4) + tid.xy;
+        bool inside = gid.x < ow && gid.y < oh;
         uint sw = frame.get_width(), sh = frame.get_height();
-        uint ox0 = tgid.x * 4u, oy0 = tgid.y * 8u;
-        uint ox1 = min(ox0 + 4u, ow), oy1 = min(oy0 + 8u, oh);
-        uint loX = (ox0 * sw) / ow;
-        uint hiX = min((ox1 * sw + ow - 1u) / ow, sw);
-        uint loY = (oy0 * sh) / oh;
-        uint hiY = min((oy1 * sh + oh - 1u) / oh, sh);
-        float colSum[8] = { 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f };
-        for (uint y = loY + tid.y; y < hiY; y += 16u) {
-            float rowSum[4] = { 0.f, 0.f, 0.f, 0.f };
-            for (uint x = loX + tid.x; x < hiX; x += 16u) {
-                uint oxA = (x * ow) / sw;
-                uint oxB = ((x + 1u) * ow - 1u) / sw;
-                int b0 = int(oxA) - int(ox0);
-                int b1 = int(oxB) - int(ox0);
-                if ((b0 >= 0 && b0 < 4) || (b1 >= 0 && b1 < 4)) {
-                    float lum = dot(float3(frame.read(uint2(x, y)).rgb), float3(0.2627f, 0.6780f, 0.0593f));
-                    uint wxA = min((x + 1u) * ow, (oxA + 1u) * sw) - x * ow;
-                    if (b0 >= 0 && b0 < 4) { rowSum[b0] += float(wxA) * lum; }
-                    if (oxB != oxA && b1 >= 0 && b1 < 4) { rowSum[b1] += float(ow - wxA) * lum; }
+        uint x0 = gid.x * sw, x1 = x0 + sw, y0 = gid.y * sh, y1 = y0 + sh;
+        uint ix1 = min((x1 + ow - 1) / ow, sw), iy1 = min((y1 + oh - 1) / oh, sh);
+        threadgroup float *mine = rows + (tid.y * 8 + tid.x) * maxRows;
+        if (inside) {
+            for (uint y = y0 / oh + tid.z; y < iy1; y += 8) {
+                float row = 0.0f;
+                for (uint x = x0 / ow; x < ix1; x++) {
+                    float wx = float(min((x + 1) * ow, x1) - max(x * ow, x0));
+                    row += wx * dot(float3(frame.read(uint2(x, y)).rgb), float3(0.2627f, 0.6780f, 0.0593f));
                 }
-            }
-            for (int k = 0; k < 4; k++) {
-                float s = rowSum[k];
-                s += simd_shuffle_xor(s, 1u);
-                s += simd_shuffle_xor(s, 2u);
-                s += simd_shuffle_xor(s, 4u);
-                s += simd_shuffle_xor(s, 8u);
-                rowSum[k] = s;
-            }
-            if (tid.x < 4u) {
-                float rs = rowSum[tid.x];
-                uint oyA = (y * oh) / sh;
-                uint oyB = ((y + 1u) * oh - 1u) / sh;
-                uint wyA = min((y + 1u) * oh, (oyA + 1u) * sh) - y * oh;
-                int cy0 = int(oyA) - int(oy0);
-                int cy1 = int(oyB) - int(oy0);
-                if (cy0 >= 0 && cy0 < 8) { colSum[cy0] += float(wyA) * rs; }
-                if (oyB != oyA && cy1 >= 0 && cy1 < 8) { colSum[cy1] += float(oh - wyA) * rs; }
-            }
-        }
-        if (tid.x < 4u) {
-            for (uint ky = 0u; ky < 8u; ky++) {
-                tgSum[(ky * 4u + tid.x) * 16u + tid.y] = colSum[ky];
+                mine[y - y0 / oh] = row;
             }
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        uint linear = tid.y * 16u + tid.x;
-        if (linear < 32u) {
-            uint ox = ox0 + (linear & 3u), oy = oy0 + (linear >> 2);
-            if (ox < ow && oy < oh) {
-                float s = 0.f;
-                uint base = linear * 16u;
-                for (uint t = 0u; t < 16u; t++) { s += tgSum[base + t]; }
-                float luminance = s / (float(sw) * float(sh));
-                out.write(float4(clamp(log2(sqrt(luminance * luminance + 1e-12f)), -40.0f, 40.0f), 0.0f, 0.0f, 0.0f), uint2(ox, oy));
-            }
+        if (!inside || tid.z != 0) { return; }
+        float sum = 0.0f;
+        for (uint y = y0 / oh; y < iy1; y++) {
+            float wy = float(min((y + 1) * oh, y1) - max(y * oh, y0));
+            float row = mine[y - y0 / oh];
+            sum += wy * row;
         }
+        float luminance = sum / (float(sw) * float(sh));
+        out.write(float4(clamp(log2(sqrt(luminance * luminance + 1e-12f)), -40.0f, 40.0f), 0.0f, 0.0f, 0.0f), uint2(gid));
     }
 
     static inline uint2 tone_base_at(int line, int i, int length, bool columns) {
@@ -154,46 +121,6 @@ extension ShaderSource {
     static inline float3 tone_base_terms(float2 v, float2 c, uint stage) {
         float d = v.x - c.x;
         return stage == 0 ? float3(d, d * d, v.y) : float3(d, v.y - c.y, 0.0f);
-    }
-
-    // Coalesced horizontal box filter for tone_base_box (columns == 0, radius <= 32).
-    kernel void tone_base_box_row(texture2d<float, access::read> in [[texture(0)]],
-                                  texture2d<float, access::write> out [[texture(1)]],
-                                  constant ToneBaseParams &p [[buffer(0)]],
-                                  constant ToneBasePass &pass [[buffer(1)]],
-                                  uint2 tgid [[threadgroup_position_in_grid]],
-                                  uint2 tid [[thread_position_in_threadgroup]]) {
-        threadgroup float2 tgRow[256 + 64];
-        int w = int(in.get_width()), h = int(in.get_height());
-        int y = int(tgid.y);
-        if (y >= h) { return; }
-        int r = int(pass.stage == 0u ? p.radius : p.coefficientRadius);
-        int tileX0 = int(tgid.x) * 256;
-        int cols = min(256, w - tileX0);
-        int span = cols + 2 * r;
-        for (int gx = int(tid.x); gx < span; gx += 256) {
-            int sx = clamp(tileX0 - r + gx, 0, w - 1);
-            tgRow[gx] = in.read(uint2(sx, y)).rg;
-        }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-        if (int(tid.x) >= cols) { return; }
-        int center = int(tid.x) + r;
-        float2 c = tgRow[center];
-        float3 sum(0.f);
-        for (int k = -r; k <= r; k++) {
-            sum += tone_base_terms(tgRow[center + k], c, pass.stage);
-        }
-        float scale = 1.0f / float(2 * r + 1);
-        float3 m = sum * scale;
-        float2 value;
-        if (pass.stage != 0u) {
-            value = c + m.xy;
-        } else {
-            float mean = c.x + m.x;
-            float variance = max(m.y - m.x * m.x + m.z, 0.0f);
-            value = float2(mean, variance);
-        }
-        out.write(float4(value, 0.0f, 0.0f), uint2(tileX0 + int(tid.x), y));
     }
 
     // The sum of `tone_base_terms` over the window of radius r about pixel i of a line.

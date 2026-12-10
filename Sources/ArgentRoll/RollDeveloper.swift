@@ -121,6 +121,11 @@ public final class RollDeveloper: @unchecked Sendable {
     private let encoder: ImageEncoder
     private let lensStage: LensStage
     private let geometryStage: GeometryStage
+    /// The grain strips the film passes print structural grain from (`FilmGrainStrips`), used under `renderLock`: the lanes render
+    /// one frame at a time, so one set serves them all. It keeps the last frame's strips for the next, which a pool that keeps nothing
+    /// idle could not, never more than that frame's plan (`DevelopBudget.filmLookWorking`), 18.2 MB at 33 MP, and lets them go with
+    /// `trim()`, once a develop is over.
+    private let grainStrips: FilmGrainStrips
     /// Where the lens stage reads a frame's removals' patches: the library's store behind its cache (`PatchStore.source`), kept
     /// here by its own type so `trim` can empty it. It holds nothing until a frame with a removal develops.
     private let patches: PatchStore.Cache
@@ -222,6 +227,9 @@ public final class RollDeveloper: @unchecked Sendable {
         encoder = try ImageEncoder(gpu: gpu)
         // Compiled here, on one thread: the shader library compiles lazily and is not thread-safe.
         _ = try gpu.shaderLibrary()
+        // And the strip grain's kernels started here, in the background, so the first frame's render waits for what is left of a
+        // compile that ran beside its source check and decode, and no frame prints its grain the slower per-tile way for want of it.
+        grainStrips = FilmGrainStrips(gpu: gpu)
         // The patches come from the library the seeds are in, so a test's develop reads its own.
         patches = PatchStore.Cache(PatchStore(library: library))
         lensStage = try LensStage(gpu: gpu, patches: patches)
@@ -323,16 +331,24 @@ public final class RollDeveloper: @unchecked Sendable {
             + " admitted \(admissions.admitted), waited \(admissions.waited), alone \(admissions.alone)"
     }
 
+    /// The bytes of grain strips the developer holds now, as the GPU allocated them, for tests and measurements.
+    var grainStripBytes: Int { grainStrips.heldBytes }
+    /// Whether the last frame rendered printed its grain from strips, for tests.
+    var lastRenderTookGrainStrips: Bool { grainStrips.lastRenderTookStrips }
+
     /// What the developer holds between develops, for the drive hook's memory measurements.
     public var heldReport: String {
-        "developer pool idle \(gpu.texturePool.idleByteCount >> 20) MB, in-house kept \(decoder.inHouseKeptBytes >> 20) MB,"
+        "developer pool idle \(gpu.texturePool.idleByteCount >> 20) MB, grain strips \(grainStrips.heldBytes >> 20) MB,"
+            + " in-house kept \(decoder.inHouseKeptBytes >> 20) MB,"
             + " film passes \(renderersLock.withLock { renderers.count }), mask fields \(gpu.maskFields.residentBytes >> 20) MB"
             + " (\(gpu.maskFields.statistics.allocations) made), patches \(patches.residentBytes >> 20) MB"
     }
 
-    /// Frees the full-size textures, cached film renderers, the decoders' buffers and the removals' patches kept for reuse, once a develop is over.
+    /// Frees the full-size textures, cached film renderers, grain strips, the decoders' buffers and the removals' patches kept for reuse, once a
+    /// develop is over.
     public func trim() {
         gpu.texturePool.trim()
+        grainStrips.release()
         renderersLock.withLock {
             renderers.removeAll()
             rendererOrder.removeAll()
@@ -918,7 +934,7 @@ public final class RollDeveloper: @unchecked Sendable {
                         decoded = nil
                     }
                     rendered = try renderer.render(scene, settings: settings, inPlace: true, seeds: seeds,
-                                                   densities: spare, dyes: dyes).image
+                                                   densities: spare, dyes: dyes, grainStrips: grainStrips).image
                 }
                 // The render waited for the GPU; return its densities before GeometryStage or making the picture.
                 decoded = nil
