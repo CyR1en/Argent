@@ -280,14 +280,12 @@ final class TIFFReader {
         }
     }
 
+    /// Calls `body` with the `count` bytes at `offset`. No bytes at all is a truncated file, as a
+    /// read of none always was: an IFD of no entries, a rational array of none.
     @inline(__always)
     private func withSpan<R>(at offset: Int, count: Int, _ body: (UnsafePointer<UInt8>) throws -> R) throws -> R {
-        guard offset >= 0, count >= 0, UInt64(offset) + UInt64(count) <= fileSize else {
+        guard offset >= 0, count > 0, UInt64(offset) + UInt64(count) <= fileSize else {
             throw ARWLayout.ReadError.truncated
-        }
-        if count == 0 {
-            var dummy: UInt8 = 0
-            return try body(&dummy)
         }
         if win0.contains(offset: offset, count: count) {
             let rel = offset - win0.start
@@ -324,6 +322,7 @@ final class TIFFReader {
         let count = try withSpan(at: offset, count: 2) { p in
             Int(Self.uint16(p, 0, littleEndian: le))
         }
+        guard count > 0 else { throw ARWLayout.ReadError.truncated }
         let bodyBytes = count * 12
         let hasNext = UInt64(offset + 2 + bodyBytes + 4) <= fileSize
         return try withSpan(at: offset + 2, count: bodyBytes + (hasNext ? 4 : 0)) { p in
@@ -350,11 +349,14 @@ final class TIFFReader {
     }
 
     /// Single RATIONAL/SRATIONAL or integer value as Double without allocating an array.
+    /// As `doubles(entry).first`: the whole array must lie in the file, and an array of no rationals
+    /// is a truncated file.
     func firstDouble(_ entry: Entry) throws -> Double? {
-        guard entry.count > 0 else { return nil }
         guard entry.type == 5 || entry.type == 10 else { return try firstInteger(entry).map(Double.init) }
+        guard entry.count > 0 else { throw ARWLayout.ReadError.truncated }
         let total = 8 * Int(entry.count)
         guard total <= 1 << 16 else { return nil }
+        guard UInt64(entry.valueField) + UInt64(total) <= fileSize else { throw ARWLayout.ReadError.truncated }
         let le = littleEndian
         return try withSpan(at: Int(entry.valueField), count: 8) { p in
             let r0 = Self.uint32(p, 0, littleEndian: le)
@@ -413,6 +415,8 @@ final class TIFFReader {
             default: return nil
             }
         }
+        // As `integers(entry).first`: the whole array must lie in the file.
+        guard UInt64(entry.valueField) + UInt64(total) <= fileSize else { throw ARWLayout.ReadError.truncated }
         return try withSpan(at: Int(entry.valueField), count: size) { p in
             Self.decodeInt(p, 0, type: entry.type, littleEndian: le)
         }

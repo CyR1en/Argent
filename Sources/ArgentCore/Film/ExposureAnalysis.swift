@@ -303,10 +303,11 @@ public enum ExposureAnalyzer {
         let blocks = (height + 31) / 32
         let bands = min(blocks, 16, 2 * processors, max(1, width * height / 65_536))
         let destination = UncheckedRaw(pointer: target)
+        let source = UncheckedTexture(texture: texture)
         forEachBand(blocks, bands: bands) { _, range in
             let top = range.lowerBound * 32, bottom = min(height, range.upperBound * 32)
-            texture.getBytes(destination.pointer + top * width * 8, bytesPerRow: width * 8,
-                             from: MTLRegionMake2D(0, top, width, bottom - top), mipmapLevel: 0)
+            source.texture.getBytes(destination.pointer + top * width * 8, bytesPerRow: width * 8,
+                                    from: MTLRegionMake2D(0, top, width, bottom - top), mipmapLevel: 0)
         }
     }
 
@@ -401,7 +402,7 @@ public enum ExposureAnalyzer {
 
     /// Runs `body` over `count` items in `bands` contiguous ranges, at once when there are several.
     @inline(__always)
-    static func forEachBand(_ count: Int, bands: Int, _ body: (Int, Range<Int>) -> Void) {
+    static func forEachBand(_ count: Int, bands: Int, _ body: @Sendable (Int, Range<Int>) -> Void) {
         guard bands > 1 else {
             if count > 0 { body(0, 0..<count) }
             return
@@ -942,6 +943,10 @@ private struct CellOutput: @unchecked Sendable {
 
 private struct UncheckedRaw: @unchecked Sendable {
     let pointer: UnsafeMutableRawPointer
+}
+
+private struct UncheckedTexture: @unchecked Sendable {
+    let texture: MTLTexture
 }
 
 private struct UncheckedCells: @unchecked Sendable {

@@ -248,8 +248,20 @@ public struct SonyLosslessRaw: Sendable, Equatable {
         let bytes = UnsafeRawBufferPointer(rebasing: file[offset..<(offset + count)])
         let stride = across ?? tilesAcross
         let x = (index % stride) * tileWidth, y = (index / stride) * tileHeight
-        try LosslessJPEG.decodeBayerQuadTile(bytes, cachedDHT: cachedDHT, into: destination + y * width + x,
-                                             pitch: width, tileWidth: tileWidth, tileHeight: tileHeight)
+        do {
+            try LosslessJPEG.decodeBayerQuadTile(bytes, cachedDHT: cachedDHT, into: destination + y * width + x,
+                                                 pitch: width, tileWidth: tileWidth, tileHeight: tileHeight)
+        } catch {
+            // A tile it refuses goes through the general decoder, header, tile size and scan, which meets a tile's
+            // faults in the order they were always met: the error is that one, whichever of several a tile has.
+            let header = try LosslessJPEG.header(bytes)
+            let extent = LosslessJPEG.Layout.bayerQuad.extent(lines: header.lines, samplesPerLine: header.samplesPerLine)
+            guard header.components.count == 4, extent.width == tileWidth, extent.height == tileHeight else {
+                throw LosslessJPEG.DecodeError.unsupported(
+                    "a tile of \(header.components.count) components, \(header.samplesPerLine) by \(header.lines), in \(tileWidth) by \(tileHeight)")
+            }
+            try LosslessJPEG.decode(bytes, header: header, into: destination + y * width + x, pitch: width, layout: .bayerQuad)
+        }
     }
 }
 

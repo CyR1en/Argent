@@ -359,6 +359,13 @@ public enum LosslessJPEG {
         let table: HuffmanTable
     }
 
+    /// Whether the four component IDs of a frame differ: a scan names each by its ID, so a repeated
+    /// one is a scan out of the frame's order, as `header` finds it.
+    @inline(__always)
+    static func distinct(_ a: UInt8, _ b: UInt8, _ c: UInt8, _ d: UInt8) -> Bool {
+        a != b && a != c && a != d && b != c && b != d && c != d
+    }
+
     /// Zero-allocation header parser for the 4-way interleaved Bayer quad fast path.
     /// Returns `nil` if the tile uses multiple tables, predictor != 1, pointTransform != 0,
     /// restartInterval != 0, or fails validation (caller falls back to `decodeBayerQuadTile` for
@@ -438,7 +445,8 @@ public enum LosslessJPEG {
                 guard hasFrame, length == 14, base[segment] == 4,
                       samples * 2 == tileWidth, lines * 2 == tileHeight,
                       base[segment + 1] == id0, base[segment + 3] == id1,
-                      base[segment + 5] == id2, base[segment + 7] == id3 else { return nil }
+                      base[segment + 5] == id2, base[segment + 7] == id3,
+                      Self.distinct(id0, id1, id2, id3) else { return nil }
                 let idx0 = Int(base[segment + 2] >> 4)
                 guard idx0 == Int(base[segment + 4] >> 4),
                       idx0 == Int(base[segment + 6] >> 4),
@@ -805,7 +813,7 @@ public enum LosslessJPEG {
                     }
                 }
                 guard base[segment + 1] == id0, base[segment + 3] == id1,
-                      base[segment + 5] == id2, base[segment + 7] == id3 else {
+                      base[segment + 5] == id2, base[segment + 7] == id3, distinct(id0, id1, id2, id3) else {
                     throw DecodeError.unsupported("scan components out of frame order")
                 }
                 guard let ct0 = tableFor(Int(base[segment + 2] >> 4)),
@@ -1167,8 +1175,10 @@ public enum LosslessJPEG {
                 let prediction = firstLine ? initial : Int(sample[-up])
                 sample.pointee = UInt16(truncatingIfNeeded: prediction &+ reader.difference(tables[c]))
             }
-            if (firstLine || predictor == 1) && count == 4 {
+            if (firstLine || predictor == 1) && count == 4 && linesPerInterval == Int.max {
                 // One-dimensional over the four interleaved components of a Bayer quad, unrolled.
+                // Not across restart intervals: it reads further ahead, which would step over
+                // bytes before an RST marker that the reader below refuses.
                 let (t0, t1, t2, t3) = (tables[0], tables[1], tables[2], tables[3])
                 let (f0, f1, f2, f3) = (UnsafePointer(t0.fast), UnsafePointer(t1.fast), UnsafePointer(t2.fast), UnsafePointer(t3.fast))
                 let (o0, o1, o2, o3) = (offsets[0], offsets[1], offsets[2], offsets[3])

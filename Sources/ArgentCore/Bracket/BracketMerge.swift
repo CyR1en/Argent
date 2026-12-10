@@ -547,7 +547,7 @@ public struct BracketMerge {
 
     /// Runs `body` over `count` cells in contiguous bands at once, one band for a small grid. Each cell
     /// is worked out alone, so the bands give what one pass gives.
-    static func forEachBand(_ count: Int, _ body: (Range<Int>) -> Void) {
+    static func forEachBand(_ count: Int, _ body: @Sendable (Range<Int>) -> Void) {
         let bands = min(2 * ProcessInfo.processInfo.activeProcessorCount, max(1, count / 4_096))
         guard bands > 1 else {
             if count > 0 { body(0..<count) }

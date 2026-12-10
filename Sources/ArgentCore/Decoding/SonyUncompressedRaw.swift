@@ -147,7 +147,8 @@ public struct SonyUncompressedRaw: Sendable, Equatable {
         for (offset, count) in zip(stripOffsets, stripByteCounts) {
             if count >= parallelThreshold {
                 let workers = min(12, max(1, ProcessInfo.processInfo.activeProcessorCount))
-                let chunk = ((count / workers) + 4095) & ~4095
+                // Each worker's share rounded up, then to whole pages: the shares cover the strip to its last byte.
+                let chunk = (((count + workers - 1) / workers) + 4095) & ~4095
                 let box = UncheckedRawTarget(pointer: destination + at)
                 let errorBox = StripFailure()
                 DispatchQueue.concurrentPerform(iterations: workers) { w in

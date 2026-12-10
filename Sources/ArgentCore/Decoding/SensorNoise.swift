@@ -69,8 +69,10 @@ public struct SensorNoise: Sendable, Equatable, Codable {
         let bits = x.bitPattern
         let exp = Int(bits >> 23) &- 127
         let frac = bits & 0x007F_FFFF
-        // Exact IEEE-754 mantissa thresholds for 2^0.25, 2^0.5, 2^0.75.
-        let sub = (frac >= 0x0018_37F0 ? 1 : 0) &+ (frac >= 0x0035_04F3 ? 1 : 0) &+ (frac >= 0x0057_44FD ? 1 : 0)
+        // The smallest mantissas at or above 2^0.25, 2^0.5 and 2^0.75, so a bin starts where
+        // floor(4 log2(mean)) steps: 0x1837F0 and 0x3504F3 lie just below their roots and put a block
+        // of mean 4870.9921875 or 9741.984375 a bin up (every 1/128 step from -1024 to 16384 checked).
+        let sub = (frac >= 0x0018_37F1 ? 1 : 0) &+ (frac >= 0x0035_04F4 ? 1 : 0) &+ (frac >= 0x0057_44FD ? 1 : 0)
         let bin = (exp &<< 2) &+ sub
         return bin >= Self.bins ? Self.bins - 1 : (bin < 0 ? 0 : bin)
     }
@@ -328,14 +330,16 @@ public struct SensorNoise: Sendable, Equatable, Codable {
 
         let activeBins = (0..<numBins).filter { counts[$0] >= minimumBlocks }
         guard !activeBins.isEmpty else { return [] }
+        let finalStarts = starts
+        let finalCounts = counts
         var quantiles = [Double](repeating: 0, count: activeBins.count)
         grouped.withUnsafeMutableBufferPointer { all in
             quantiles.withUnsafeMutableBufferPointer { qOut in
                 let selectCtx = SelectContext(grouped: all.baseAddress!, quantiles: qOut.baseAddress!)
                 DispatchQueue.concurrentPerform(iterations: activeBins.count) { idx in
                     let b = activeBins[idx]
-                    let group = UnsafeMutableBufferPointer(start: selectCtx.grouped + starts[b], count: counts[b])
-                    selectCtx.quantiles[idx] = Double(select(group, Int(flatShare * Double(counts[b] - 1))))
+                    let group = UnsafeMutableBufferPointer(start: selectCtx.grouped + finalStarts[b], count: finalCounts[b])
+                    selectCtx.quantiles[idx] = Double(select(group, Int(flatShare * Double(finalCounts[b] - 1))))
                 }
             }
         }

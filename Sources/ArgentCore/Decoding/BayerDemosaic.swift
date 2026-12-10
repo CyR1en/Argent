@@ -178,6 +178,10 @@ public final class BayerDemosaic {
 
     /// The kernels' tile side, `DM_TILE` in the shader.
     static let tile = 16
+    /// The last pass's tile, `NR_TILE_X` by `NR_TILE_Y` in the shader, a thread a pixel: twice the
+    /// others' width, so twice the threads share its loads (5 percent faster on a 33 MP frame, measured;
+    /// wider or taller tiles need more threadgroup memory than a group may have).
+    static let rebuildTile = (width: 32, height: 16)
 
     private let device: MTLDevice
     private let plain: MTLComputePipelineState
@@ -195,21 +199,22 @@ public final class BayerDemosaic {
         self.device = device
         let library = try device.makeLibrary(source: ShaderSource.demosaic, options: nil)
         self.library = library
-        func pipeline(_ name: String) throws -> MTLComputePipelineState {
+        func pipeline(_ name: String, threads: Int = Self.tile * Self.tile) throws -> MTLComputePipelineState {
             guard let function = library.makeFunction(name: name) else { throw GPUError.shaderFunctionMissing(name) }
             let pipeline = try device.makeComputePipelineState(function: function)
-            guard pipeline.maxTotalThreadsPerThreadgroup >= Self.tile * Self.tile else {
-                throw InHouseDecodeError.device("\(name) needs \(Self.tile * Self.tile) threads a threadgroup and this GPU runs \(pipeline.maxTotalThreadsPerThreadgroup)")
+            guard pipeline.maxTotalThreadsPerThreadgroup >= threads else {
+                throw InHouseDecodeError.device("\(name) needs \(threads) threads a threadgroup and this GPU runs \(pipeline.maxTotalThreadsPerThreadgroup)")
             }
             return pipeline
         }
+        let rebuildThreads = Self.rebuildTile.width * Self.rebuildTile.height
         plain = try pipeline("demosaic_bayer")
         demosaicReduce = try pipeline("nr_demosaic_reduce")
         reduce = try pipeline("nr_reduce")
         rebuild = try pipeline("nr_rebuild")
-        demosaicRebuild = try pipeline("nr_demosaic_rebuild")
+        demosaicRebuild = try pipeline("nr_demosaic_rebuild", threads: rebuildThreads)
         rebuildGain = try pipeline("nr_rebuild_gain")
-        demosaicRebuildGain = try pipeline("nr_demosaic_rebuild_gain")
+        demosaicRebuildGain = try pipeline("nr_demosaic_rebuild_gain", threads: rebuildThreads)
         lensWarp = try pipeline("lens_warp")
     }
 
@@ -360,13 +365,21 @@ public final class BayerDemosaic {
         encoder.setTexture(pyramid.reduced[0].texture, index: 0)
         encoder.setTexture(pyramid.sizes.count == 1 ? pyramid.reduced[0].texture : pyramid.rebuilt[0].texture, index: 1)
         encoder.setTexture(output, index: 2)
-        encoder.dispatchThreadgroups(Self.groups(Int(p.width), rows), threadsPerThreadgroup: Self.threads)
+        encoder.dispatchThreadgroups(Self.rebuildGroups(Int(p.width), rows), threadsPerThreadgroup: Self.rebuildThreads)
     }
 
     private static let threads = MTLSize(width: tile, height: tile, depth: 1)
 
     private static func groups(_ width: Int, _ height: Int) -> MTLSize {
         MTLSize(width: (width + tile - 1) / tile, height: (height + tile - 1) / tile, depth: 1)
+    }
+
+    /// The last pass's threads a group and groups for `width` by `height` pixels.
+    static let rebuildThreads = MTLSize(width: rebuildTile.width, height: rebuildTile.height, depth: 1)
+
+    static func rebuildGroups(_ width: Int, _ height: Int) -> MTLSize {
+        MTLSize(width: (width + rebuildTile.width - 1) / rebuildTile.width,
+                height: (height + rebuildTile.height - 1) / rebuildTile.height, depth: 1)
     }
 }
 
@@ -436,13 +449,52 @@ extension ShaderSource {
         }
     }
 
-    // The mosaic from (mx0, my0), rw by rh samples, into raw: black-subtracted, scaled to the white
-    // level and white-balanced. With impulse above 0, a sample further than that many noise
-    // deviations outside the range of its eight same-colour neighbours is pulled to the range's
-    // edge: a hot or dead pixel, or noise's far tail, which the demosaic would spread into a speck.
+    // The order a tile's sites are worked in. Green and the colours interpolate differently, and in
+    // row order neighbouring threads alternate between the two, so each SIMD group ran both ways with
+    // half its threads idle. In a Bayer mosaic, green where x + y has one parity, a region of even
+    // width w and height h is worked green sites first, then red and blue ones, so a SIMD group runs
+    // one kind of site; any other CFA keeps the row order. phase is the parity of the region's mosaic
+    // origin's x + y plus the CFA's green parity (dm_phase); k counts the region's sites, and the
+    // result is the site's (x, y) in the region. The arithmetic at each site is unchanged.
+    static inline bool dm_bayer(constant DemosaicParams& p) {
+        bool g0 = p.colour[0] == 1, g1 = p.colour[1] == 1, g2 = p.colour[2] == 1, g3 = p.colour[3] == 1;
+        return g0 == g3 && g1 == g2 && g0 != g1;
+    }
+
+    static inline int dm_phase(constant DemosaicParams& p, int ox, int oy) {
+        return (p.colour[0] == 1 ? 0 : 1) + ox + oy;
+    }
+
+    // The k-th site of a region w wide whose rows start on a site of the kind wanted where
+    // phase + row is even, and on the next site where it is odd.
+    static inline int2 dm_site(uint k, int w, int phase) {
+        int ry = int(k / uint(w / 2));
+        return int2(2 * int(k % uint(w / 2)) + ((phase + ry) & 1), ry);
+    }
+
+    static inline int2 dm_order(uint k, int w, int h, int phase, bool bayer) {
+        if (!bayer) { return int2(int(k % uint(w)), int(k / uint(w))); }
+        uint half_n = uint(w / 2 * h);
+        return k < half_n ? dm_site(k, w, phase) : dm_site(k - half_n, w, phase + 1);
+    }
+
+    // The mosaic from (mx0, my0), rw by rh samples, into raw by a group of `threads` threads:
+    // black-subtracted, scaled to the white level and white-balanced. With impulse above 0, a sample
+    // further than that many noise deviations outside the range of its eight same-colour neighbours
+    // is pulled to the range's edge: a hot or dead pixel, or noise's far tail, which the demosaic
+    // would spread into a speck.
     static void dm_load(device const ushort* mosaic, constant DemosaicParams& p, threadgroup float* raw,
-                        int mx0, int my0, int rw, int rh, uint index) {
-        for (uint i = index; i < uint(rw * rh); i += DM_THREADS) {
+                        int mx0, int my0, int rw, int rh, uint index, uint threads) {
+        // A tile inside the valid area reflects nothing.
+        if (p.impulse <= 0.0f && mx0 >= 0 && my0 >= 0 && mx0 + rw <= int(p.limitX) && my0 + rh <= int(p.limitY)) {
+            for (uint i = index; i < uint(rw * rh); i += threads) {
+                int mx = mx0 + int(i % uint(rw)), my = my0 + int(i / uint(rw));
+                uint k = uint((my & 1) * 2 + (mx & 1));
+                raw[i] = (float(mosaic[my * int(p.pitch) + mx]) - p.black[k]) * p.scale[k];
+            }
+            return;
+        }
+        for (uint i = index; i < uint(rw * rh); i += threads) {
             int mx = dm_reflect(mx0 + int(i % uint(rw)), int(p.limitX));
             int my = dm_reflect(my0 + int(i / uint(rw)), int(p.limitY));
             uint k = uint((my & 1) * 2 + (mx & 1));
@@ -469,11 +521,21 @@ extension ShaderSource {
 
     // Green for the raw tile less two samples on every side, gw by gh: the sample itself at a
     // green site, Hamilton-Adams at red and blue, faded to the mean of the four greens where the
-    // site's differences are no larger than the noise would make them.
+    // site's differences are no larger than the noise would make them. In a Bayer mosaic the green
+    // sites are copied first and the others worked after them (dm_order).
     static void dm_green(constant DemosaicParams& p, threadgroup const float* raw, threadgroup float* green,
-                         int mx0, int my0, int rw, int gw, int gh, uint index) {
-        for (uint i = index; i < uint(gw * gh); i += DM_THREADS) {
-            int rx = int(i % uint(gw)) + 2, ry = int(i / uint(gw)) + 2;
+                         int mx0, int my0, int rw, int gw, int gh, uint index, uint threads) {
+        const bool bayer = dm_bayer(p) && (gw & 1) == 0;
+        const int phase = dm_phase(p, mx0 + 2, my0 + 2);
+        const uint copied = bayer ? uint(gw / 2 * gh) : 0u;
+        for (uint k = index; k < copied; k += threads) {
+            int2 s = dm_site(k, gw, phase);
+            green[s.y * gw + s.x] = raw[(s.y + 2) * rw + s.x + 2];
+        }
+        for (uint k = copied + index; k < uint(gw * gh); k += threads) {
+            int2 s = dm_order(k, gw, gh, phase, bayer);
+            uint i = uint(s.y * gw + s.x);
+            int rx = s.x + 2, ry = s.y + 2;
             int at = ry * rw + rx;
             float c = raw[at];
             uint colour = p.colour[uint(((my0 + ry) & 1) * 2 + ((mx0 + rx) & 1))];
@@ -563,16 +625,18 @@ extension ShaderSource {
         // Mosaic coordinates of the raw tile's top-left sample, three outside the output tile.
         const int mx0 = int(p.originX) + x0 - 3, my0 = int(p.originY) + y0 - 3;
         const uint index = lid.y * DM_TILE + lid.x;
-        dm_load(mosaic, p, raw, mx0, my0, DM_RAW, DM_RAW, index);
+        dm_load(mosaic, p, raw, mx0, my0, DM_RAW, DM_RAW, index, DM_THREADS);
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        dm_green(p, raw, green, mx0, my0, DM_RAW, DM_GREEN, DM_GREEN, index);
+        dm_green(p, raw, green, mx0, my0, DM_RAW, DM_GREEN, DM_GREEN, index, DM_THREADS);
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
-        const int x = x0 + int(lid.x), y = y0 + int(lid.y);
+        // Each thread its pixel of the tile in dm_order.
+        const int2 l = dm_order(index, DM_TILE, DM_TILE, dm_phase(p, mx0 + 3, my0 + 3), dm_bayer(p));
+        const int x = x0 + l.x, y = y0 + l.y;
         if (x >= int(p.width) || y >= min(int(p.height), p.rowEnd)) { return; }
-        const int at = (int(lid.y) + 3) * DM_RAW + int(lid.x) + 3;
-        const int gat = (int(lid.y) + 1) * DM_GREEN + int(lid.x) + 1;
-        float3 rgb = dm_rgb(p, raw, green, at, DM_RAW, gat, DM_GREEN, mx0 + int(lid.x) + 3, my0 + int(lid.y) + 3);
+        const int at = (l.y + 3) * DM_RAW + l.x + 3;
+        const int gat = (l.y + 1) * DM_GREEN + l.x + 1;
+        float3 rgb = dm_rgb(p, raw, green, at, DM_RAW, gat, DM_GREEN, mx0 + l.x + 3, my0 + l.y + 3);
         dm_store(p, out, dm_finish(p, rgb), x, y);
     }
 
@@ -623,6 +687,35 @@ extension ShaderSource {
         return sum;
     }
 
+    // nr_expand in its two halves, for a tile whose pixels share coarse rows: nr_across sums the
+    // three taps along coarse row cr (of the tile) for fine column fx, as nr_expand sums each row,
+    // once for the whole tile; nr_down sums three of those, held hw wide, at column hx down to fine
+    // row fy, as nr_expand sums its rows. The kernels compile with fast math, which may reorder a
+    // sum, so a split is only kept where it measured bit for bit: the coarser level's expansion
+    // split so gives what nr_expand gives, over real and random frames at every CFA phase; the
+    // rebuilt level's, which feeds base + d * keep, moved 9 values of a 33 MP frame split, so it
+    // stays whole.
+    template <typename T>
+    static T nr_across(threadgroup const T* coarse, int cw, int cx0, int cr, int fx) {
+        int bx;
+        float3 wx;
+        nr_taps(fx, bx, wx);
+        int row = cr * cw + bx - cx0;
+        return wx[0] * coarse[row] + wx[1] * coarse[row + 1] + wx[2] * coarse[row + 2];
+    }
+
+    template <typename T>
+    static T nr_down(threadgroup const T* across, int hw, int cy0, int hx, int fy) {
+        int by;
+        float3 wy;
+        nr_taps(fy, by, wy);
+        T sum = T(0.0f);
+        for (int j = 0; j < 3; j++) {
+            sum += wy[j] * across[(by + j - cy0) * hw + hx];
+        }
+        return sum;
+    }
+
     // How much of a coefficient to keep, for luminance and for colour: what stands above the
     // noise. neighbourhood is the mean square of its eight neighbours, itself left out so that a
     // lone outlier, which noise's tails and hot pixels make, does not vouch for itself; y is the
@@ -644,25 +737,26 @@ extension ShaderSource {
     }
 
     // The coarse tile a 16-pixel fine tile and its one-pixel ring need: from floor((x0 - 1) / 2) - 1,
-    // twelve wide.
+    // twelve wide; for an n-pixel tile, n / 2 + 4.
     #define NR_COARSE 12
     #define NR_RING (DM_TILE + 2)
 
+    // The coarse tile from (cx0, cy0), cw by ch, by a group of `threads` threads.
     static void nr_load_coarse(texture2d<half, access::read> level, threadgroup float3* coarse,
-                               int cx0, int cy0, uint index) {
+                               int cx0, int cy0, int cw, int ch, uint index, uint threads) {
         int w = int(level.get_width()), h = int(level.get_height());
-        for (uint i = index; i < NR_COARSE * NR_COARSE; i += DM_THREADS) {
-            int x = clamp(cx0 + int(i % NR_COARSE), 0, w - 1), y = clamp(cy0 + int(i / NR_COARSE), 0, h - 1);
+        for (uint i = index; i < uint(cw * ch); i += threads) {
+            int x = clamp(cx0 + int(i % uint(cw)), 0, w - 1), y = clamp(cy0 + int(i / uint(cw)), 0, h - 1);
             coarse[i] = float3(level.read(uint2(x, y)).rgb);
         }
     }
 
     // The same with the fourth channel, which in a rebuilt level is what it kept of its luminance.
     static void nr_load_coarse(texture2d<half, access::read> level, threadgroup float4* coarse,
-                               int cx0, int cy0, uint index) {
+                               int cx0, int cy0, int cw, int ch, uint index, uint threads) {
         int w = int(level.get_width()), h = int(level.get_height());
-        for (uint i = index; i < NR_COARSE * NR_COARSE; i += DM_THREADS) {
-            int x = clamp(cx0 + int(i % NR_COARSE), 0, w - 1), y = clamp(cy0 + int(i / NR_COARSE), 0, h - 1);
+        for (uint i = index; i < uint(cw * ch); i += threads) {
+            int x = clamp(cx0 + int(i % uint(cw)), 0, w - 1), y = clamp(cy0 + int(i / uint(cw)), 0, h - 1);
             coarse[i] = float4(level.read(uint2(x, y)));
         }
     }
@@ -682,20 +776,23 @@ extension ShaderSource {
                                    uint2 group [[threadgroup_position_in_grid]]) {
         threadgroup float raw[NR_SPAN_RAW * NR_SPAN_RAW];
         threadgroup float green[NR_SPAN_GREEN * NR_SPAN_GREEN];
-        threadgroup half3 frame[NR_SPAN * NR_SPAN];
+        threadgroup packed_half3 frame[NR_SPAN * NR_SPAN];
         const uint index = lid.y * DM_TILE + lid.x;
         // The full-size pixels drawn on start two before the first reduced pixel's.
         const int fx0 = 2 * int(group.x) * DM_TILE - 2, fy0 = 2 * int(group.y) * DM_TILE - 2;
         const int mx0 = int(p.originX) + fx0 - 3, my0 = int(p.originY) + fy0 - 3;
-        dm_load(mosaic, p, raw, mx0, my0, NR_SPAN_RAW, NR_SPAN_RAW, index);
+        dm_load(mosaic, p, raw, mx0, my0, NR_SPAN_RAW, NR_SPAN_RAW, index, DM_THREADS);
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        dm_green(p, raw, green, mx0, my0, NR_SPAN_RAW, NR_SPAN_GREEN, NR_SPAN_GREEN, index);
+        dm_green(p, raw, green, mx0, my0, NR_SPAN_RAW, NR_SPAN_GREEN, NR_SPAN_GREEN, index, DM_THREADS);
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        for (uint i = index; i < NR_SPAN * NR_SPAN; i += DM_THREADS) {
-            int fx = int(i % NR_SPAN), fy = int(i / NR_SPAN);
+        const bool bayer = dm_bayer(p);
+        const int phase = dm_phase(p, mx0 + 3, my0 + 3);
+        for (uint k = index; k < NR_SPAN * NR_SPAN; k += DM_THREADS) {
+            int2 s = dm_order(k, NR_SPAN, NR_SPAN, phase, bayer);
+            int fx = s.x, fy = s.y;
             int at = (fy + 3) * NR_SPAN_RAW + fx + 3, gat = (fy + 1) * NR_SPAN_GREEN + fx + 1;
             float3 rgb = dm_rgb(p, raw, green, at, NR_SPAN_RAW, gat, NR_SPAN_GREEN, mx0 + fx + 3, my0 + fy + 3);
-            frame[i] = half3(nr_opponent(dm_finish(p, rgb), p));
+            frame[fy * NR_SPAN + fx] = half3(nr_opponent(dm_finish(p, rgb), p));
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
@@ -742,17 +839,22 @@ extension ShaderSource {
         threadgroup float3 cG[NR_COARSE * NR_COARSE];
         threadgroup float4 cR[NR_COARSE * NR_COARSE];
         threadgroup float3 detail[NR_RING * NR_RING];
+        threadgroup float3 across[NR_COARSE * NR_RING];
         const uint index = lid.y * DM_TILE + lid.x;
         const int x0 = int(group.x) * DM_TILE, y0 = int(group.y) * DM_TILE;
         const int cx0 = nr_half(x0 - 1) - 1, cy0 = nr_half(y0 - 1) - 1;
-        nr_load_coarse(coarse, cG, cx0, cy0, index);
-        nr_load_coarse(coarseRebuilt, cR, cx0, cy0, index);
+        nr_load_coarse(coarse, cG, cx0, cy0, NR_COARSE, NR_COARSE, index, DM_THREADS);
+        nr_load_coarse(coarseRebuilt, cR, cx0, cy0, NR_COARSE, NR_COARSE, index, DM_THREADS);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        for (uint i = index; i < NR_COARSE * NR_RING; i += DM_THREADS) {
+            across[i] = nr_across(cG, NR_COARSE, cx0, int(i / NR_RING), x0 - 1 + int(i % NR_RING));
+        }
         threadgroup_barrier(mem_flags::mem_threadgroup);
         const int w = int(level.get_width()), h = int(level.get_height());
         for (uint i = index; i < NR_RING * NR_RING; i += DM_THREADS) {
             int fx = x0 - 1 + int(i % NR_RING), fy = y0 - 1 + int(i / NR_RING);
             float3 g = float3(level.read(uint2(clamp(fx, 0, w - 1), clamp(fy, 0, h - 1))).rgb);
-            detail[i] = g - nr_expand(cG, NR_COARSE, cx0, cy0, fx, fy);
+            detail[i] = g - nr_down(across, NR_RING, cy0, fx - x0 + 1, fy);
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
@@ -767,7 +869,7 @@ extension ShaderSource {
         }
         float3 d = detail[(int(lid.y) + 1) * NR_RING + int(lid.x) + 1];
         squares -= d * d;
-        float y_local = nr_expand(cG, NR_COARSE, cx0, cy0, x, y).x;
+        float y_local = nr_down(across, NR_RING, cy0, int(lid.x) + 1, y).x;
         float4 base = nr_expand(cR, NR_COARSE, cx0, cy0, x, y);
         float3 keep = nr_keep(squares / 8.0f, y_local, base.w, n);
         out.write(half4(half3(base.xyz + d * float3(keep.x, keep.y, keep.y)), half(keep.z)), uint2(x, y));
@@ -775,8 +877,19 @@ extension ShaderSource {
 
     // The last pass: demosaics the tile and its one-pixel ring again, keeps of the full-size detail
     // what stands above the noise, adds the rebuilt half-size level and writes the pixel upright.
-    #define NR_RING_GREEN (NR_RING + 2)
-    #define NR_RING_RAW (NR_RING + 6)
+    // Its tile is NR_TILE_X by NR_TILE_Y, a thread a pixel (BayerDemosaic.rebuildTile), with its
+    // ring, green and raw tiles and the coarse tile they read.
+    #define NR_TILE_X 32
+    #define NR_TILE_Y 16
+    #define NR_LAST_THREADS (NR_TILE_X * NR_TILE_Y)
+    #define NR_LAST_RW (NR_TILE_X + 2)
+    #define NR_LAST_RH (NR_TILE_Y + 2)
+    #define NR_LAST_GW (NR_LAST_RW + 2)
+    #define NR_LAST_GH (NR_LAST_RH + 2)
+    #define NR_LAST_AW (NR_LAST_RW + 6)
+    #define NR_LAST_AH (NR_LAST_RH + 6)
+    #define NR_LAST_CW (NR_TILE_X / 2 + 4)
+    #define NR_LAST_CH (NR_TILE_Y / 2 + 4)
 
     kernel void nr_demosaic_rebuild(device const ushort* mosaic [[buffer(0)]],
                                     constant DemosaicParams& p [[buffer(1)]],
@@ -786,26 +899,33 @@ extension ShaderSource {
                                     texture2d<half, access::write> out [[texture(2)]],
                                     uint2 lid [[thread_position_in_threadgroup]],
                                     uint2 group [[threadgroup_position_in_grid]]) {
-        threadgroup float raw[NR_RING_RAW * NR_RING_RAW];
-        threadgroup float green[NR_RING_GREEN * NR_RING_GREEN];
-        threadgroup float3 cG[NR_COARSE * NR_COARSE];
-        threadgroup float4 cR[NR_COARSE * NR_COARSE];
-        threadgroup float3 detail[NR_RING * NR_RING];
-        const uint index = lid.y * DM_TILE + lid.x;
-        const int x0 = int(group.x) * DM_TILE, y0 = int(group.y) * DM_TILE + p.rowOffset;
+        threadgroup float raw[NR_LAST_AW * NR_LAST_AH];
+        threadgroup float green[NR_LAST_GW * NR_LAST_GH];
+        threadgroup float3 cG[NR_LAST_CW * NR_LAST_CH];
+        threadgroup float4 cR[NR_LAST_CW * NR_LAST_CH];
+        threadgroup float3 detail[NR_LAST_RW * NR_LAST_RH];
+        threadgroup float3 across[NR_LAST_CH * NR_LAST_RW];
+        const uint index = lid.y * NR_TILE_X + lid.x;
+        const int x0 = int(group.x) * NR_TILE_X, y0 = int(group.y) * NR_TILE_Y + p.rowOffset;
         const int mx0 = int(p.originX) + x0 - 4, my0 = int(p.originY) + y0 - 4;
         const int cx0 = nr_half(x0 - 1) - 1, cy0 = nr_half(y0 - 1) - 1;
-        dm_load(mosaic, p, raw, mx0, my0, NR_RING_RAW, NR_RING_RAW, index);
-        nr_load_coarse(coarse, cG, cx0, cy0, index);
-        nr_load_coarse(coarseRebuilt, cR, cx0, cy0, index);
+        dm_load(mosaic, p, raw, mx0, my0, NR_LAST_AW, NR_LAST_AH, index, NR_LAST_THREADS);
+        nr_load_coarse(coarse, cG, cx0, cy0, NR_LAST_CW, NR_LAST_CH, index, NR_LAST_THREADS);
+        nr_load_coarse(coarseRebuilt, cR, cx0, cy0, NR_LAST_CW, NR_LAST_CH, index, NR_LAST_THREADS);
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        dm_green(p, raw, green, mx0, my0, NR_RING_RAW, NR_RING_GREEN, NR_RING_GREEN, index);
+        dm_green(p, raw, green, mx0, my0, NR_LAST_AW, NR_LAST_GW, NR_LAST_GH, index, NR_LAST_THREADS);
+        for (uint i = index; i < NR_LAST_CH * NR_LAST_RW; i += NR_LAST_THREADS) {
+            across[i] = nr_across(cG, NR_LAST_CW, cx0, int(i / NR_LAST_RW), x0 - 1 + int(i % NR_LAST_RW));
+        }
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        for (uint i = index; i < NR_RING * NR_RING; i += DM_THREADS) {
-            int rx = int(i % NR_RING), ry = int(i / NR_RING);
-            int at = (ry + 3) * NR_RING_RAW + rx + 3, gat = (ry + 1) * NR_RING_GREEN + rx + 1;
-            float3 rgb = dm_rgb(p, raw, green, at, NR_RING_RAW, gat, NR_RING_GREEN, mx0 + rx + 3, my0 + ry + 3);
-            detail[i] = nr_opponent(dm_finish(p, rgb), p) - nr_expand(cG, NR_COARSE, cx0, cy0, x0 - 1 + rx, y0 - 1 + ry);
+        const bool bayer = dm_bayer(p);
+        const int phase = dm_phase(p, mx0 + 3, my0 + 3);
+        for (uint k = index; k < NR_LAST_RW * NR_LAST_RH; k += NR_LAST_THREADS) {
+            int2 s = dm_order(k, NR_LAST_RW, NR_LAST_RH, phase, bayer);
+            int rx = s.x, ry = s.y;
+            int at = (ry + 3) * NR_LAST_AW + rx + 3, gat = (ry + 1) * NR_LAST_GW + rx + 1;
+            float3 rgb = dm_rgb(p, raw, green, at, NR_LAST_AW, gat, NR_LAST_GW, mx0 + rx + 3, my0 + ry + 3);
+            detail[ry * NR_LAST_RW + rx] = nr_opponent(dm_finish(p, rgb), p) - nr_down(across, NR_LAST_RW, cy0, rx, y0 - 1 + ry);
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
@@ -814,14 +934,14 @@ extension ShaderSource {
         float3 squares = 0.0f;
         for (int j = 0; j < 3; j++) {
             for (int i = 0; i < 3; i++) {
-                float3 d = detail[(int(lid.y) + j) * NR_RING + int(lid.x) + i];
+                float3 d = detail[(int(lid.y) + j) * NR_LAST_RW + int(lid.x) + i];
                 squares += d * d;
             }
         }
-        float3 d = detail[(int(lid.y) + 1) * NR_RING + int(lid.x) + 1];
+        float3 d = detail[(int(lid.y) + 1) * NR_LAST_RW + int(lid.x) + 1];
         squares -= d * d;
-        float y_local = nr_expand(cG, NR_COARSE, cx0, cy0, x, y).x;
-        float4 base = nr_expand(cR, NR_COARSE, cx0, cy0, x, y);
+        float y_local = nr_down(across, NR_LAST_RW, cy0, int(lid.x) + 1, y).x;
+        float4 base = nr_expand(cR, NR_LAST_CW, cx0, cy0, x, y);
         float3 keep = nr_keep(squares / 8.0f, y_local, base.w, n);
         dm_store(p, out, nr_rgb(base.xyz + d * float3(keep.x, keep.y, keep.y), p), x, y);
     }
@@ -858,17 +978,22 @@ extension ShaderSource {
         threadgroup float3 cG[NR_COARSE * NR_COARSE];
         threadgroup float4 cR[NR_COARSE * NR_COARSE];
         threadgroup float3 detail[NR_RING * NR_RING];
+        threadgroup float3 across[NR_COARSE * NR_RING];
         const uint index = lid.y * DM_TILE + lid.x;
         const int x0 = int(group.x) * DM_TILE, y0 = int(group.y) * DM_TILE;
         const int cx0 = nr_half(x0 - 1) - 1, cy0 = nr_half(y0 - 1) - 1;
-        nr_load_coarse(coarse, cG, cx0, cy0, index);
-        nr_load_coarse(coarseRebuilt, cR, cx0, cy0, index);
+        nr_load_coarse(coarse, cG, cx0, cy0, NR_COARSE, NR_COARSE, index, DM_THREADS);
+        nr_load_coarse(coarseRebuilt, cR, cx0, cy0, NR_COARSE, NR_COARSE, index, DM_THREADS);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        for (uint i = index; i < NR_COARSE * NR_RING; i += DM_THREADS) {
+            across[i] = nr_across(cG, NR_COARSE, cx0, int(i / NR_RING), x0 - 1 + int(i % NR_RING));
+        }
         threadgroup_barrier(mem_flags::mem_threadgroup);
         const int w = int(level.get_width()), h = int(level.get_height());
         for (uint i = index; i < NR_RING * NR_RING; i += DM_THREADS) {
             int fx = x0 - 1 + int(i % NR_RING), fy = y0 - 1 + int(i / NR_RING);
             float3 c = float3(level.read(uint2(clamp(fx, 0, w - 1), clamp(fy, 0, h - 1))).rgb);
-            detail[i] = c - nr_expand(cG, NR_COARSE, cx0, cy0, fx, fy);
+            detail[i] = c - nr_down(across, NR_RING, cy0, fx - x0 + 1, fy);
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
@@ -883,7 +1008,7 @@ extension ShaderSource {
         }
         float3 d = detail[(int(lid.y) + 1) * NR_RING + int(lid.x) + 1];
         squares -= d * d;
-        float y_local = nr_expand(cG, NR_COARSE, cx0, cy0, x, y).x;
+        float y_local = nr_down(across, NR_RING, cy0, int(lid.x) + 1, y).x;
         float4 base = nr_expand(cR, NR_COARSE, cx0, cy0, x, y);
         float3 keep = nr_keep_gain(squares / 8.0f, y_local, base.w, base.yz, n, g);
         out.write(half4(half3(base.xyz + d * float3(keep.x, keep.y, keep.y)), half(keep.z)), uint2(x, y));
@@ -898,26 +1023,33 @@ extension ShaderSource {
                                          texture2d<half, access::write> out [[texture(2)]],
                                          uint2 lid [[thread_position_in_threadgroup]],
                                          uint2 group [[threadgroup_position_in_grid]]) {
-        threadgroup float raw[NR_RING_RAW * NR_RING_RAW];
-        threadgroup float green[NR_RING_GREEN * NR_RING_GREEN];
-        threadgroup float3 cG[NR_COARSE * NR_COARSE];
-        threadgroup float4 cR[NR_COARSE * NR_COARSE];
-        threadgroup float3 detail[NR_RING * NR_RING];
-        const uint index = lid.y * DM_TILE + lid.x;
-        const int x0 = int(group.x) * DM_TILE, y0 = int(group.y) * DM_TILE + p.rowOffset;
+        threadgroup float raw[NR_LAST_AW * NR_LAST_AH];
+        threadgroup float green[NR_LAST_GW * NR_LAST_GH];
+        threadgroup float3 cG[NR_LAST_CW * NR_LAST_CH];
+        threadgroup float4 cR[NR_LAST_CW * NR_LAST_CH];
+        threadgroup float3 detail[NR_LAST_RW * NR_LAST_RH];
+        threadgroup float3 across[NR_LAST_CH * NR_LAST_RW];
+        const uint index = lid.y * NR_TILE_X + lid.x;
+        const int x0 = int(group.x) * NR_TILE_X, y0 = int(group.y) * NR_TILE_Y + p.rowOffset;
         const int mx0 = int(p.originX) + x0 - 4, my0 = int(p.originY) + y0 - 4;
         const int cx0 = nr_half(x0 - 1) - 1, cy0 = nr_half(y0 - 1) - 1;
-        dm_load(mosaic, p, raw, mx0, my0, NR_RING_RAW, NR_RING_RAW, index);
-        nr_load_coarse(coarse, cG, cx0, cy0, index);
-        nr_load_coarse(coarseRebuilt, cR, cx0, cy0, index);
+        dm_load(mosaic, p, raw, mx0, my0, NR_LAST_AW, NR_LAST_AH, index, NR_LAST_THREADS);
+        nr_load_coarse(coarse, cG, cx0, cy0, NR_LAST_CW, NR_LAST_CH, index, NR_LAST_THREADS);
+        nr_load_coarse(coarseRebuilt, cR, cx0, cy0, NR_LAST_CW, NR_LAST_CH, index, NR_LAST_THREADS);
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        dm_green(p, raw, green, mx0, my0, NR_RING_RAW, NR_RING_GREEN, NR_RING_GREEN, index);
+        dm_green(p, raw, green, mx0, my0, NR_LAST_AW, NR_LAST_GW, NR_LAST_GH, index, NR_LAST_THREADS);
+        for (uint i = index; i < NR_LAST_CH * NR_LAST_RW; i += NR_LAST_THREADS) {
+            across[i] = nr_across(cG, NR_LAST_CW, cx0, int(i / NR_LAST_RW), x0 - 1 + int(i % NR_LAST_RW));
+        }
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        for (uint i = index; i < NR_RING * NR_RING; i += DM_THREADS) {
-            int rx = int(i % NR_RING), ry = int(i / NR_RING);
-            int at = (ry + 3) * NR_RING_RAW + rx + 3, gat = (ry + 1) * NR_RING_GREEN + rx + 1;
-            float3 rgb = dm_rgb(p, raw, green, at, NR_RING_RAW, gat, NR_RING_GREEN, mx0 + rx + 3, my0 + ry + 3);
-            detail[i] = nr_opponent(dm_finish(p, rgb), p) - nr_expand(cG, NR_COARSE, cx0, cy0, x0 - 1 + rx, y0 - 1 + ry);
+        const bool bayer = dm_bayer(p);
+        const int phase = dm_phase(p, mx0 + 3, my0 + 3);
+        for (uint k = index; k < NR_LAST_RW * NR_LAST_RH; k += NR_LAST_THREADS) {
+            int2 s = dm_order(k, NR_LAST_RW, NR_LAST_RH, phase, bayer);
+            int rx = s.x, ry = s.y;
+            int at = (ry + 3) * NR_LAST_AW + rx + 3, gat = (ry + 1) * NR_LAST_GW + rx + 1;
+            float3 rgb = dm_rgb(p, raw, green, at, NR_LAST_AW, gat, NR_LAST_GW, mx0 + rx + 3, my0 + ry + 3);
+            detail[ry * NR_LAST_RW + rx] = nr_opponent(dm_finish(p, rgb), p) - nr_down(across, NR_LAST_RW, cy0, rx, y0 - 1 + ry);
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
@@ -926,14 +1058,14 @@ extension ShaderSource {
         float3 squares = 0.0f;
         for (int j = 0; j < 3; j++) {
             for (int i = 0; i < 3; i++) {
-                float3 d = detail[(int(lid.y) + j) * NR_RING + int(lid.x) + i];
+                float3 d = detail[(int(lid.y) + j) * NR_LAST_RW + int(lid.x) + i];
                 squares += d * d;
             }
         }
-        float3 d = detail[(int(lid.y) + 1) * NR_RING + int(lid.x) + 1];
+        float3 d = detail[(int(lid.y) + 1) * NR_LAST_RW + int(lid.x) + 1];
         squares -= d * d;
-        float y_local = nr_expand(cG, NR_COARSE, cx0, cy0, x, y).x;
-        float4 base = nr_expand(cR, NR_COARSE, cx0, cy0, x, y);
+        float y_local = nr_down(across, NR_LAST_RW, cy0, int(lid.x) + 1, y).x;
+        float4 base = nr_expand(cR, NR_LAST_CW, cx0, cy0, x, y);
         float3 keep = nr_keep_gain(squares / 8.0f, y_local, base.w, base.yz, n, g);
         dm_store(p, out, nr_rgb(base.xyz + d * float3(keep.x, keep.y, keep.y), p), x, y);
     }
