@@ -609,8 +609,10 @@ import UniformTypeIdentifiers
 
     /// `rgb`, scene-linear, printed through `stock` with `settings` on the CPU as the render graph's
     /// LUT passes print it without halation, sharpening or grain: the rating's exposure, the Negative
-    /// LUT, the print offset, the Print LUT; its L* (`GateMeasureTests.lightness`).
+    /// LUT, the print offset, the Print LUT; its L* (`GateMeasureTests.lightness`). All three are those of the process and
+    /// print medium `settings` name, as `PrintPatchResponse` resolves them.
     static func printedLightness(_ rgb: SIMD3<Float>, _ settings: DevelopSettings, stock: Stock) -> Double {
+        let stock = (try? stock.resolved(processID: settings.processID, printMediumID: settings.printMediumID)) ?? stock
         let dyes: SIMD3<Float>
         if stock.negativeCoordinateSpace == .layerLog {
             // A layer-log stock, which a schema 3 bake is, reads its negative through the layer exposure, as the film pass does.
