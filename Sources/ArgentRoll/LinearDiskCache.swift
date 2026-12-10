@@ -73,7 +73,7 @@ public final class LinearDiskCache: @unchecked Sendable {
     /// The longest header `load` reads, and `store` writes. A header is the frame's sizes and scale, its decoder's version and
     /// its `DecodePins` and `DecodeReadback`: numbers and short names the decoder sets, a few hundred bytes. A longer one read
     /// is a damaged or foreign file, a miss rather than allocated for; a longer one stored is not written, since no load
-    /// would read it.
+    /// would read it, and removes the key's earlier entry, since the key's picture is now the one not written.
     static let maxHeaderBytes = 64 << 10
 
     /// At most 64 MiB of pending payloads by default: about thirteen 960 by 640 frames.
@@ -319,7 +319,11 @@ public final class LinearDiskCache: @unchecked Sendable {
         let header = Header(width: frame.width, height: frame.height, scale: frame.scale,
                             decoderVersion: frame.decoderVersion, pins: frame.pins, readback: frame.readback,
                             pictureWidth: frame.picture?.width, pictureHeight: frame.picture?.height)
-        guard let json = try? JSONEncoder().encode(header), json.count <= Self.maxHeaderBytes else { return }
+        guard let json = try? JSONEncoder().encode(header), json.count <= Self.maxHeaderBytes else {
+            // The frame cannot be written, so the key's earlier entry, if any, is not its picture: removed in the key's turn.
+            remove(key)
+            return
+        }
         let width = frame.width, height = frame.height
         let rowBytes = width * 8
         let pixelBytes = rowBytes * height
@@ -419,6 +423,23 @@ public final class LinearDiskCache: @unchecked Sendable {
         }
         pending.broadcast()
         pending.unlock()
+    }
+
+    /// Removes `key`'s entry where its writes are queued, so the removal lands after each write of `key` stored before it and
+    /// before each stored after, and `flush` waits for it. It holds `renameLock` as a write's rename does, so a trim's scan
+    /// never counts an entry removed before its deletions.
+    private func remove(_ key: String) {
+        let path = filePath(key)
+        writeGroup.enter()
+        let operation = DispatchWorkItem { [self] in
+            defer { writeGroup.leave() }
+            renameLock.withLock { _ = unlink(path) }
+        }
+        if usesConcurrentWrites {
+            lane(for: key).async(execute: operation)
+        } else {
+            writeQueue.async(execute: operation)
+        }
     }
 
     /// The lane `key`'s writes take: always the same one, so a key stored twice is written in the order it was stored, as

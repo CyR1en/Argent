@@ -146,6 +146,38 @@ import Testing
         let kept = try #require(cache.load("short", pool: gpu.texturePool))
         #expect(Self.firstTexel(kept) == 5)
     }
+
+    /// A key stored twice keeps its later picture, so a later frame whose header cannot be written leaves no earlier entry
+    /// under its key: a load misses rather than reading the earlier frame. The removal is queued in the key's turn, after a
+    /// write stored before it and before one stored after it.
+    @Test func aHeaderPastTheLimitRemovesTheKeysEarlierEntry() throws {
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let gpu = try GPU(maxIdlePoolBytes: 64 << 20)
+        let cache = LinearDiskCache(folder: folder)
+        cache.flush()
+        let long = LinearFrame(image: try Self.frame(gpu, side: 16, value: 6).image,
+                               decoderVersion: String(repeating: "9", count: LinearDiskCache.maxHeaderBytes), scale: 1)
+
+        cache.store(try Self.frame(gpu, side: 16, value: 5), key: "replaced")
+        cache.flush()
+        #expect(cache.load("replaced", pool: gpu.texturePool) != nil)
+        cache.store(long, key: "replaced")
+        cache.flush()
+        #expect(cache.load("replaced", pool: gpu.texturePool) == nil, "the earlier frame was kept under the key")
+
+        // Stored back to back: the removal waits for the short write before it, and the short write after it is kept.
+        cache.store(try Self.frame(gpu, side: 16, value: 7), key: "inTurn")
+        cache.store(long, key: "inTurn")
+        cache.flush()
+        #expect(cache.load("inTurn", pool: gpu.texturePool) == nil)
+        cache.store(long, key: "inTurn")
+        cache.store(try Self.frame(gpu, side: 16, value: 8), key: "inTurn")
+        cache.flush()
+        let kept = try #require(cache.load("inTurn", pool: gpu.texturePool))
+        #expect(Self.firstTexel(kept) == 8)
+        #expect(cache.pendingBytes == 0)
+    }
 }
 
 /// Set once by a trim's hook and read after the trim returns.
