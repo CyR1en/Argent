@@ -149,8 +149,8 @@ public struct SonyLosslessRaw: Sendable, Equatable {
         let aligned32 = (UInt(bitPattern: destination) & 3) == 0 && (width & 1) == 0 && (tileWidth & 1) == 0
 
         if quads > 0 && aligned32 && (tileWidth / 2) <= 1024 {
-            let maxTileBytes = tileByteCounts.max() ?? 0
-            let slotBytes = max(maxTileBytes, 0) + (tileWidth / 2) * 16 + 64
+            let maxTileBytes = quadSlotTileBytes(fileCount: file.count)
+            let slotBytes = maxTileBytes + (tileWidth / 2) * 16 + 64
             let workers = min(quads, max(1, ProcessInfo.processInfo.activeProcessorCount))
             let nextQuad = Atomic<Int>(0)
             DispatchQueue.concurrentPerform(iterations: workers) { _ in
@@ -165,7 +165,7 @@ public struct SonyLosslessRaw: Sendable, Equatable {
                     if q >= quads { break }
                     let i0 = q * 4, i1 = i0 + 1, i2 = i0 + 2, i3 = i0 + 3
                     if !decodeQuadFast(i0, i1, i2, i3, target.file, cachedDHT: target.cachedDHT,
-                                       across: across, into: target.destination,
+                                       across: across, slotTileBytes: maxTileBytes, into: target.destination,
                                        sc0: sc0, sc1: sc1, sc2: sc2, sc3: sc3) {
                         for idx in i0...i3 {
                             do {
@@ -196,16 +196,33 @@ public struct SonyLosslessRaw: Sendable, Equatable {
         if let (index, error) = failure.first { throw TileError(tile: index, underlying: error) }
     }
 
+    /// The most bytes of one tile the four-tile path unstuffs into a worker's scratch: the largest
+    /// count of a tile that lies inside the file's `fileCount` bytes and is no longer than a tile of
+    /// its size can be (a sample's code and extra bits take at most 31 bits, 4 bytes, and stuffing at
+    /// most doubles them; 64 KB more for its header segments). The counts are the file's word: a tile
+    /// beyond either bound goes to `decodeTile`, which refuses it or decodes the same samples, and the
+    /// scratch, four slots a worker, stays within a few times the mosaic's size whatever the file claims.
+    func quadSlotTileBytes(fileCount: Int) -> Int {
+        let limit = tileWidth * tileHeight * 8 + 65536
+        var largest = 0
+        for (offset, count) in zip(tileOffsets, tileByteCounts)
+        where offset >= 0 && count > 0 && count <= limit && offset <= fileCount - count && count > largest {
+            largest = count
+        }
+        return largest
+    }
+
     private func decodeQuadFast(_ i0: Int, _ i1: Int, _ i2: Int, _ i3: Int,
                                 _ file: UnsafeRawBufferPointer, cachedDHT: LosslessJPEG.DHTCache?,
-                                across: Int, into destination: UnsafeMutablePointer<UInt16>,
+                                across: Int, slotTileBytes: Int, into destination: UnsafeMutablePointer<UInt16>,
                                 sc0: UnsafeMutablePointer<UInt8>, sc1: UnsafeMutablePointer<UInt8>,
                                 sc2: UnsafeMutablePointer<UInt8>, sc3: UnsafeMutablePointer<UInt8>) -> Bool {
         let o0 = tileOffsets[i0], c0 = tileByteCounts[i0]
         let o1 = tileOffsets[i1], c1 = tileByteCounts[i1]
         let o2 = tileOffsets[i2], c2 = tileByteCounts[i2]
         let o3 = tileOffsets[i3], c3 = tileByteCounts[i3]
-        guard o0 >= 0, c0 > 0, o0 <= file.count - c0,
+        guard c0 <= slotTileBytes, c1 <= slotTileBytes, c2 <= slotTileBytes, c3 <= slotTileBytes,
+              o0 >= 0, c0 > 0, o0 <= file.count - c0,
               o1 >= 0, c1 > 0, o1 <= file.count - c1,
               o2 >= 0, c2 > 0, o2 <= file.count - c2,
               o3 >= 0, c3 > 0, o3 <= file.count - c3,

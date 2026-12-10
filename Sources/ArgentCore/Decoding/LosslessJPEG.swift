@@ -367,7 +367,7 @@ public enum LosslessJPEG {
     }
 
     /// Zero-allocation header parser for the 4-way interleaved Bayer quad fast path.
-    /// Returns `nil` if the tile uses multiple tables, predictor != 1, pointTransform != 0,
+    /// Returns `nil` if the tile uses multiple tables or a table other than `cachedDHT`'s, predictor != 1, pointTransform != 0,
     /// restartInterval != 0, or fails validation (caller falls back to `decodeBayerQuadTile` for
     /// full decoding or exact error reporting).
     static func parseFastBayerQuadTile(_ bytes: UnsafeRawBufferPointer, cachedDHT: DHTCache?,
@@ -403,14 +403,9 @@ public enum LosslessJPEG {
                     var total = 0
                     for j in 0..<16 { total += Int(base[k + 1 + j]) }
                     guard total <= 256, k + 17 + total <= segmentEnd else { return nil }
-                    let table: HuffmanTable
-                    if let cached = cachedDHT?.match(destination: destinationIdx, bytes: base + k, count: 17 + total) {
-                        table = cached
-                    } else {
-                        for j in 0..<total { guard base[k + 17 + j] <= 16 else { return nil } }
-                        guard let built = try? HuffmanTable(counts: base + k + 1, symbols: base + k + 17, symbolCount: total) else { return nil }
-                        table = built
-                    }
+                    // Four tiles decode together only on one shared table, the cached one; a table
+                    // built here could never be shared, so the tile goes to the decoder that builds it.
+                    guard let table = cachedDHT?.match(destination: destinationIdx, bytes: base + k, count: 17 + total) else { return nil }
                     switch destinationIdx {
                     case 0: t0 = table
                     case 1: t1 = table
@@ -606,14 +601,14 @@ public enum LosslessJPEG {
             pd0 = d0; pd1 = d1; pd2 = d2; pd3 = d3
 
             let yOff = y &* up
-            let ra0 = UnsafeMutableRawPointer(dst0 + yOff).assumingMemoryBound(to: UInt32.self)
-            let ra1 = UnsafeMutableRawPointer(dst0 + yOff + pitch).assumingMemoryBound(to: UInt32.self)
-            let rb0 = UnsafeMutableRawPointer(dst1 + yOff).assumingMemoryBound(to: UInt32.self)
-            let rb1 = UnsafeMutableRawPointer(dst1 + yOff + pitch).assumingMemoryBound(to: UInt32.self)
-            let rc0 = UnsafeMutableRawPointer(dst2 + yOff).assumingMemoryBound(to: UInt32.self)
-            let rc1 = UnsafeMutableRawPointer(dst2 + yOff + pitch).assumingMemoryBound(to: UInt32.self)
-            let rd0 = UnsafeMutableRawPointer(dst3 + yOff).assumingMemoryBound(to: UInt32.self)
-            let rd1 = UnsafeMutableRawPointer(dst3 + yOff + pitch).assumingMemoryBound(to: UInt32.self)
+            let ra0 = PackedQuadRow(dst0 + yOff)
+            let ra1 = PackedQuadRow(dst0 + yOff + pitch)
+            let rb0 = PackedQuadRow(dst1 + yOff)
+            let rb1 = PackedQuadRow(dst1 + yOff + pitch)
+            let rc0 = PackedQuadRow(dst2 + yOff)
+            let rc1 = PackedQuadRow(dst2 + yOff + pitch)
+            let rd0 = PackedQuadRow(dst3 + yOff)
+            let rd1 = PackedQuadRow(dst3 + yOff + pitch)
             ra0[0] = UInt32(truncatingIfNeeded: a0) | (UInt32(truncatingIfNeeded: a1) &<< 16)
             ra1[0] = UInt32(truncatingIfNeeded: a2) | (UInt32(truncatingIfNeeded: a3) &<< 16)
             rb0[0] = UInt32(truncatingIfNeeded: b0) | (UInt32(truncatingIfNeeded: b1) &<< 16)
@@ -1025,8 +1020,8 @@ public enum LosslessJPEG {
 
             let row0 = destination + y &* up
             let row1 = row0 + pitch
-            let r0 = UnsafeMutableRawPointer(row0).assumingMemoryBound(to: UInt32.self)
-            let r1 = UnsafeMutableRawPointer(row1).assumingMemoryBound(to: UInt32.self)
+            let r0 = PackedQuadRow(row0)
+            let r1 = PackedQuadRow(row1)
             r0[0] = UInt32(truncatingIfNeeded: p0) | (UInt32(truncatingIfNeeded: p1) &<< 16)
             r1[0] = UInt32(truncatingIfNeeded: p2) | (UInt32(truncatingIfNeeded: p3) &<< 16)
 
@@ -1158,6 +1153,13 @@ public enum LosslessJPEG {
         let initial = 1 << (header.precision - header.pointTransform - 1)
         let predictor = header.predictor
         let linesPerInterval = header.restartInterval > 0 ? header.restartInterval / header.samplesPerLine : Int.max
+        // The unrolled loop below keeps each component's last sample in a register instead of
+        // reading it back. That is the same value only while no other component writes over it
+        // before it is read: no two components at one offset, and none one MCU to the left of
+        // another. A layout that breaks that, which `.bayerQuad` never does, reads it back.
+        let ownSamples = count == 4 && (0..<4).allSatisfy { c in
+            (0..<4).allSatisfy { d in c == d || (offsets[d] != offsets[c] && offsets[d] != offsets[c] &- left) }
+        }
         var restarts = 0
         for y in 0..<header.lines {
             if reader.invalid { throw DecodeError.malformed("invalid Huffman code") }
@@ -1175,7 +1177,7 @@ public enum LosslessJPEG {
                 let prediction = firstLine ? initial : Int(sample[-up])
                 sample.pointee = UInt16(truncatingIfNeeded: prediction &+ reader.difference(tables[c]))
             }
-            if (firstLine || predictor == 1) && count == 4 && linesPerInterval == Int.max {
+            if (firstLine || predictor == 1) && ownSamples && linesPerInterval == Int.max {
                 // One-dimensional over the four interleaved components of a Bayer quad, unrolled.
                 // Not across restart intervals: it reads further ahead, which would step over
                 // bytes before an RST marker that the reader below refuses.
@@ -1403,5 +1405,23 @@ struct BitReader {
             throw LosslessJPEG.DecodeError.malformed(String(format: "RST%d where RST%d was due", marker - 0xD0, count % 8))
         }
         position += 2
+    }
+}
+
+/// A row of 16-bit samples written two at a time, a quad's top or bottom pair as one 32-bit store.
+/// The mosaic is bound to `UInt16`, so the store goes through raw memory, which may hold any
+/// trivial type, rather than a `UInt32` pointer into it; it compiles to the same single store.
+private struct PackedQuadRow {
+    let base: UnsafeMutableRawPointer
+
+    @inline(__always)
+    init(_ row: UnsafeMutablePointer<UInt16>) { base = UnsafeMutableRawPointer(row) }
+
+    /// The pair at samples `2 * index` and `2 * index + 1`, the first in the low half: the
+    /// Macs this runs on are little-endian.
+    @inline(__always)
+    subscript(index: Int) -> UInt32 {
+        get { base.loadUnaligned(fromByteOffset: index &<< 2, as: UInt32.self) }
+        nonmutating set { base.storeBytes(of: newValue, toByteOffset: index &<< 2, as: UInt32.self) }
     }
 }
