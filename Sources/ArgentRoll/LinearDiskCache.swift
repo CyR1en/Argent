@@ -200,6 +200,13 @@ public final class LinearDiskCache: @unchecked Sendable {
         return hash.finalize().hexString
     }
 
+    /// Whether `key` names one entry in the folder: a file name of its own, with no separator to lead out of the folder and no
+    /// NUL to end the path early. The keys this cache makes are SHA-256 hex (the `key` functions above), which every caller
+    /// in the app passes; `load` and `store` make no path of anything else: a key that is not a name is a miss, and is not stored.
+    static func isEntryName(_ key: String) -> Bool {
+        !key.isEmpty && key != "." && key != ".." && !key.utf8.contains { $0 == UInt8(ascii: "/") || $0 == 0 }
+    }
+
     private func file(_ key: String) -> URL { folder.appendingPathComponent(key).appendingPathExtension("linear") }
     private func filePath(_ key: String) -> String { "\(folderPath)/\(key).linear" }
 
@@ -217,9 +224,10 @@ public final class LinearDiskCache: @unchecked Sendable {
         return true
     }
 
-    /// The entry for `key` in a texture from `pool`, or `nil` if there is none or it cannot be
-    /// read. A hit counts as a use for eviction.
+    /// The entry for `key` in a texture from `pool`, or `nil` if there is none, it cannot be
+    /// read, or `key` is not an entry's name. A hit counts as a use for eviction.
     public func load(_ key: String, pool: TexturePool) -> LinearFrame? {
+        guard Self.isEntryName(key) else { return nil }
         let path = filePath(key)
         let fd = open(path, O_RDONLY)
         guard fd >= 0 else { return nil }
@@ -314,8 +322,11 @@ public final class LinearDiskCache: @unchecked Sendable {
         }
     }
 
-    /// Waits for room, copies `frame` out of its texture, and writes it in the background.
+    /// Waits for room, copies `frame` out of its texture, and writes it in the background. Nothing is stored under a key
+    /// that is not an entry's name (`isEntryName`).
     public func store(_ frame: LinearFrame, key: String) {
+        // Before anything is written or removed for it: the key's path would not be in the folder.
+        guard Self.isEntryName(key) else { return }
         let header = Header(width: frame.width, height: frame.height, scale: frame.scale,
                             decoderVersion: frame.decoderVersion, pins: frame.pins, readback: frame.readback,
                             pictureWidth: frame.picture?.width, pictureHeight: frame.picture?.height)
