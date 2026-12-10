@@ -53,6 +53,24 @@ import Testing
         try body(try TIFFReader(url: url))
     }
 
+    /// Only a file URL is opened: another scheme's URL with a local file's path is not read as that file, as
+    /// `FileHandle(forReadingFrom:)` read it. Every reader of a raw opens it through `TIFFReader(url:)`.
+    @Test func refusesAURLOfAnotherScheme() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("argent-tiff-bounds-\(UUID().uuidString).tif")
+        try Self.file.write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        #expect(throws: Never.self) { _ = try TIFFReader(url: url) }
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = "example.invalid"
+        components.path = url.path
+        let remote = try #require(components.url)
+        #expect(remote.path == url.path && !remote.isFileURL)
+        #expect(throws: CocoaError.self) { _ = try TIFFReader(url: remote) }
+        #expect(throws: CocoaError.self) { try ARWLayout.read(from: remote) }
+        #expect(throws: CocoaError.self) { try ARWFrameInfo.read(from: remote) }
+    }
+
     @Test func refusesAnArrayThatEndsPastTheFile() throws {
         try withReader { reader in
             let ifd = try reader.readIFD(at: 8)

@@ -189,8 +189,17 @@ final class TIFFReader {
     let firstIFDOffset: Int
 
     convenience init(url: URL) throws {
-        let fd = open(url.path, O_RDONLY)
-        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        // Only a file URL names a file: `path` of another scheme's URL would be opened as a local path, as
+        // `FileHandle(forReadingFrom:)` opened it too. The app never passes one.
+        guard url.isFileURL else { throw CocoaError(.fileReadUnsupportedScheme) }
+        var code = EINVAL
+        let fd: Int32 = url.withUnsafeFileSystemRepresentation { path in
+            guard let path else { return -1 }
+            let fd = open(path, O_RDONLY)
+            if fd < 0 { code = errno }
+            return fd
+        }
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO) }
         do {
             try self.init(descriptor: fd, ownsDescriptor: true)
         } catch {
