@@ -77,8 +77,9 @@ import Testing
 
     /// Clarity's two fields, made from one guide pass, are each side's field as the base makes it alone (`ToneBaseField.field`) to
     /// the bit, and match `ToneBaseField`'s CPU reference with each side's constants: on a frame the 1024 field shrinks by an uneven
-    /// ratio, and on one under 1024 pixels, which is its own field.
-    @Test(arguments: [(1100, 300), (700, 467)])
+    /// ratio, on one under 1024 pixels, which is its own field, and on one more than eight pixels a field pixel each way, whose guide
+    /// sums its rows a lane each.
+    @Test(arguments: [(1100, 300), (700, 467), (9000, 90)])
     func clarityFieldsAreEachSidesOwnField(size: (width: Int, height: Int)) throws {
         let gpu = try GPU()
         let builder = Self.builder(gpu)
@@ -140,8 +141,9 @@ import Testing
 
     /// Dehaze's field on the GPU against `hazeReference`, step by step: the airlight, the eroded normalised dark channel and (a, b).
     /// With the version's constants on a frame the 1024 field shrinks, and with a small field the frame shrinks by an uneven ratio and
-    /// radii of a few field pixels, the airlight from its brightest half.
-    @Test(arguments: [(1100, 300, false), (300, 200, true)])
+    /// radii of a few field pixels, the airlight from its brightest half; and on a frame of more than eight pixels a field pixel each
+    /// way, whose field sums its rows a lane each.
+    @Test(arguments: [(1100, 300, false), (300, 200, true), (9000, 120, false)])
     func hazeFieldMatchesTheReference(shape: (width: Int, height: Int, small: Bool)) throws {
         let gpu = try GPU()
         let builder = Self.builder(gpu)

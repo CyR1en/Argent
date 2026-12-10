@@ -63,21 +63,34 @@ extension ShaderSource {
                 float luminance = sum / (float(sw) * float(sh));
                 out.write(float4(clamp(log2(sqrt(luminance * luminance + 1e-12f)), -40.0f, 40.0f), 0.0f, 0.0f, 0.0f), uint2(ox, oy));
             }
-        } else if (lane == 0u) {
+        } else {
+            // A footprint over eight texels across or down: its rows eight at a time, a lane each, each row summed as one thread sums
+            // it, and the rows' weighted sums added in order as the loop adds them, so the eight lanes share the work to the same bits.
+            uint baseLane = simdLane & ~7u;
             float sum = 0.0f;
-            for (uint y = iy0; y < iy1; y++) {
-                float wy = float(min((y + 1u) * oh, y1) - max(y * oh, y0));
-                float row = wxFirst * dot(float3(frame.read(uint2(ix0, y)).rgb), lumaW);
-                if (ix0 + 1u < ix1) {
-                    for (uint x = ix0 + 1u; x + 1u < ix1; x++) {
-                        row += wFullX * dot(float3(frame.read(uint2(x, y)).rgb), lumaW);
+            for (uint y8 = iy0; y8 < iy1; y8 += 8u) {
+                uint y = y8 + lane;
+                float wy = 0.0f;
+                float row = 0.0f;
+                if (y < iy1) {
+                    wy = float(min((y + 1u) * oh, y1) - max(y * oh, y0));
+                    row = wxFirst * dot(float3(frame.read(uint2(ix0, y)).rgb), lumaW);
+                    if (ix0 + 1u < ix1) {
+                        for (uint x = ix0 + 1u; x + 1u < ix1; x++) {
+                            row += wFullX * dot(float3(frame.read(uint2(x, y)).rgb), lumaW);
+                        }
+                        row += wxLast * dot(float3(frame.read(uint2(ix1 - 1u, y)).rgb), lumaW);
                     }
-                    row += wxLast * dot(float3(frame.read(uint2(ix1 - 1u, y)).rgb), lumaW);
                 }
-                sum += wy * row;
+                uint rows = min(8u, iy1 - y8);
+                for (uint k = 0u; k < rows; k++) {
+                    sum += simd_shuffle(wy, baseLane + k) * simd_shuffle(row, baseLane + k);
+                }
             }
-            float luminance = sum / (float(sw) * float(sh));
-            out.write(float4(clamp(log2(sqrt(luminance * luminance + 1e-12f)), -40.0f, 40.0f), 0.0f, 0.0f, 0.0f), uint2(ox, oy));
+            if (lane == 0u) {
+                float luminance = sum / (float(sw) * float(sh));
+                out.write(float4(clamp(log2(sqrt(luminance * luminance + 1e-12f)), -40.0f, 40.0f), 0.0f, 0.0f, 0.0f), uint2(ox, oy));
+            }
         }
     }
 
@@ -113,17 +126,18 @@ extension ShaderSource {
         out.write(float4(clamp(log2(sqrt(luminance * luminance + 1e-12f)), -40.0f, 40.0f), 0.0f, 0.0f, 0.0f), gid);
     }
 
-    // A band's texel `i` along line `line`, its index clamped to the field's `length` as tone_base_at clamps it: along the rows the line
-    // is a row of the band's texture, down the columns a column, and `i` a field row the texture holds from `origin`.
-    static inline float2 presence_band_texel(texture2d<float, access::read> in, int line, int i, int length, uint origin, bool columns) {
-        uint j = uint(clamp(i, 0, length - 1));
+    // A band's texel `i` along line `line`, its index clamped to `lo` to `hi`: along the rows the line is a row of the band's texture
+    // and `i` a column, down the columns the line is a column and `i` a field row the texture holds from `origin`. `presence_band_box`
+    // gives the field's edges, where tone_base_at clamps, narrowed down the columns to the rows the texture holds.
+    static inline float2 presence_band_texel(texture2d<float, access::read> in, int line, int i, int lo, int hi, uint origin, bool columns) {
+        uint j = uint(clamp(i, lo, hi));
         return in.read(columns ? uint2(uint(line), j - origin) : uint2(j, uint(line))).rg;
     }
 
-    static inline float3 presence_band_window(texture2d<float, access::read> in, int line, int i, int r, int length, uint origin,
+    static inline float3 presence_band_window(texture2d<float, access::read> in, int line, int i, int r, int lo, int hi, uint origin,
                                               bool columns, float2 c, uint stage) {
         float3 sum = float3(0.0f);
-        for (int j = i - r; j <= i + r; j++) { sum += tone_base_terms(presence_band_texel(in, line, j, length, origin, columns), c, stage); }
+        for (int j = i - r; j <= i + r; j++) { sum += tone_base_terms(presence_band_texel(in, line, j, lo, hi, origin, columns), c, stage); }
         return sum;
     }
 
@@ -155,14 +169,19 @@ extension ShaderSource {
             origin = 0;
             writeOrigin = uint(row) - band.outOrigin;
         }
+        // The texels a read may take: the field's, where tone_base_at clamps, and down the columns only the rows the band's texture
+        // holds. Every texel a written value sums is in both, so it reads as before; the read-ahead that is never summed, a row before
+        // a segment's first step and up to seven past its last, would reach past an inner band's rows and stays in its texture.
+        const int lo = COLUMNS ? int(origin) : 0;
+        const int hi = COLUMNS ? min(length - 1, int(origin) + int(in.get_height()) - 1) : length - 1;
         const float scale = 1.0f / float(2 * r + 1);
-        float2 c = presence_band_texel(in, line, start, length, origin, COLUMNS);
-        float3 sum = presence_band_window(in, line, start, r, length, origin, COLUMNS, c, pass.stage);
+        float2 c = presence_band_texel(in, line, start, lo, hi, origin, COLUMNS);
+        float3 sum = presence_band_window(in, line, start, r, lo, hi, origin, COLUMNS, c, pass.stage);
         for (int i = start; i < end; i += 8) {
             float2 entering[8], leaving[8];
             for (int k = 0; k < 8; k++) {
-                entering[k] = presence_band_texel(in, line, i + k + r, length, origin, COLUMNS);
-                leaving[k] = presence_band_texel(in, line, i + k - r - 1, length, origin, COLUMNS);
+                entering[k] = presence_band_texel(in, line, i + k + r, lo, hi, origin, COLUMNS);
+                leaving[k] = presence_band_texel(in, line, i + k - r - 1, lo, hi, origin, COLUMNS);
             }
             for (int k = 0; k < 8; k++) {
                 const int at = i + k;
@@ -174,7 +193,7 @@ extension ShaderSource {
                 float2 moved = pass.stage == 0 ? float2(m.x, 0.0f) : m.xy;
                 if (any(abs(moved) > 4.0f)) {
                     c += moved;
-                    sum = presence_band_window(in, line, at, r, length, origin, COLUMNS, c, pass.stage);
+                    sum = presence_band_window(in, line, at, r, lo, hi, origin, COLUMNS, c, pass.stage);
                     m = sum * scale;
                 }
                 float2 value;
@@ -271,20 +290,34 @@ extension ShaderSource {
             if (lane == 0u) {
                 field[oy * ow + ox] = float4(clamp(sum / (float(sw) * float(sh)), -65504.0f, 65504.0f), 0.0f);
             }
-        } else if (lane == 0u) {
+        } else {
+            // A footprint over eight texels across or down, as `presence_clarity_guide` takes it: a row a lane, eight at a time, the
+            // rows' weighted sums added in the loop's order.
+            uint baseLane = simdLane & ~7u;
             float3 sum = float3(0.0f);
-            for (uint y = iy0; y < iy1; y++) {
-                float wy = float(min((y + 1u) * oh, y1) - max(y * oh, y0));
-                float3 row = wxFirst * float3(frame.read(uint2(ix0, y)).rgb);
-                if (ix0 + 1u < ix1) {
-                    for (uint x = ix0 + 1u; x + 1u < ix1; x++) {
-                        row += wFullX * float3(frame.read(uint2(x, y)).rgb);
+            for (uint y8 = iy0; y8 < iy1; y8 += 8u) {
+                uint y = y8 + lane;
+                float wy = 0.0f;
+                float3 row = float3(0.0f);
+                if (y < iy1) {
+                    wy = float(min((y + 1u) * oh, y1) - max(y * oh, y0));
+                    row = wxFirst * float3(frame.read(uint2(ix0, y)).rgb);
+                    if (ix0 + 1u < ix1) {
+                        for (uint x = ix0 + 1u; x + 1u < ix1; x++) {
+                            row += wFullX * float3(frame.read(uint2(x, y)).rgb);
+                        }
+                        row += wxLast * float3(frame.read(uint2(ix1 - 1u, y)).rgb);
                     }
-                    row += wxLast * float3(frame.read(uint2(ix1 - 1u, y)).rgb);
                 }
-                sum += wy * row;
+                uint rows = min(8u, iy1 - y8);
+                for (uint k = 0u; k < rows; k++) {
+                    sum += simd_shuffle(wy, baseLane + k)
+                           * float3(simd_shuffle(row.x, baseLane + k), simd_shuffle(row.y, baseLane + k), simd_shuffle(row.z, baseLane + k));
+                }
             }
-            field[oy * ow + ox] = float4(clamp(sum / (float(sw) * float(sh)), -65504.0f, 65504.0f), 0.0f);
+            if (lane == 0u) {
+                field[oy * ow + ox] = float4(clamp(sum / (float(sw) * float(sh)), -65504.0f, 65504.0f), 0.0f);
+            }
         }
     }
 
