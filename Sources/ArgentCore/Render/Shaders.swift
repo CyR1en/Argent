@@ -881,14 +881,14 @@ enum ShaderSource {
             if (!inside) { continue; }
             for (int y=max(lo.y,y0); y<min(hi.y,y0+height); ++y) {
                 float v=wy[y]*axis_weight(y,id.y,nf.y,nc.y);
-                threadgroup const float2 *row=rows+(y-y0)*span-tileLo.x;
+                threadgroup const float2 *row=rows+(y-y0)*span;
                 for (int x=lo.x; x<hi.x; ++x) {
                     int2 q=columns[x-tileLo.x];
                     float2 p=float2(float(q.x),float(q.y)/float(2*nf.x));
                     int j=int(p.x);
                     float a=(clamp(j,0,nc.x-1)==id.x ? 1.f-p.y : 0.f) + (clamp(j+1,0,nc.x-1)==id.x ? p.y : 0.f);
                     float w=v*columnWeights[x-tileLo.x]*a;
-                    float2 e=row[x];
+                    float2 e=row[x-tileLo.x];
                     sum+=w*e; area+=w;
                 }
             }
