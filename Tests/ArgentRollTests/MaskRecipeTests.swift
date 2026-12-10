@@ -18,6 +18,10 @@ private struct Scene {
     /// `RenderGraph.version` to `2026-11-19-1`). Fixing the leading base version keeps the v5 fixture's bytes independent of
     /// later render changes while still checking any suffixes `RenderGraph.version(for:)` appends.
     static let recordedRenderGraph = "2026-10-09-1"
+    /// The exposure analysis and the Auto resolver the golden recipes were written under. The resolver stays supported as
+    /// `recordedLight` does (`DevelopmentResolver.resolve`), so naming both keeps the v5 fixture's bytes when Auto is retuned.
+    static let recordedAnalysis = "2026-11-05-1"
+    static let recordedResolver = "2026-10-09-1"
 
     let root: URL
     let library: URL
@@ -58,12 +62,31 @@ private struct Scene {
                                  baseRender: Recipe.Render(settings: controls.settings(for: stock, aim: aim), grain: .off), origin: origin)
     }
 
+    /// What the recorded resolver made of `aim`.
+    func recordedRender(_ aim: PrintAim) -> Recipe.Render {
+        Recipe.Render(settings: controls.legacySettings(for: stock, aim: aim, neutralCorrection: NeutralAuto.legacyWhiteBalanceCorrection),
+                      grain: .off)
+    }
+
+    /// The pin of an edit made under the recorded analysis and resolver, holding that resolver's filtration.
+    func recordedBaseline(origin: AutomaticBaseline.Origin = .auto) -> AutomaticBaseline {
+        let aim = origin == .original ? PrintAim() : self.aim
+        return AutomaticBaseline(sourceSHA256: sha, stockID: stock.id, stockDigest: stock.digest, controls: controls, aim: aim,
+                                 analysisVersion: Self.recordedAnalysis, resolverVersion: Self.recordedResolver,
+                                 baseRender: recordedRender(aim), origin: origin)
+    }
+
+    /// `recorded` makes the recipe as the golden ones were: on the recorded analysis, and a frame with no edit on the recorded
+    /// resolver's filtration, as an edit's pin is by `recordedBaseline`.
     func recipe(_ manual: ManualEdit?, held: ManualEdit? = nil, aim override: PrintAim? = nil, receipts: Int = 0,
-                revision: UInt64 = 12, previous: Recipe? = nil, renderGraph: String? = nil, tone: String? = nil) throws -> Recipe {
+                revision: UInt64 = 12, previous: Recipe? = nil, renderGraph: String? = nil, tone: String? = nil,
+                recorded: Bool = false) throws -> Recipe {
+        let analysis = ExposureAnalysis(version: recorded ? Self.recordedAnalysis : ExposureAnalysis.currentVersion, meanStops: -0.3, validWeight: 1)
         var recipe = try Recipe.make(frame: frame, byteCount: 4096, stock: stock, stockDigest: stock.digest, roll: controls, own: FrameControls(),
-                                     analysis: ExposureAnalysis(meanStops: -0.3, validWeight: 1), aim: override ?? aim, grain: .off, previous: previous,
+                                     analysis: analysis, aim: override ?? aim, grain: .off, previous: previous,
                                      manual: manual, editRevision: revision, editLineage: "golden-lineage", heldManual: held)
         recipe.raw.sha256 = sha
+        if recorded && manual == nil { recipe.render.labBalance = recordedRender(override ?? aim).labBalance }
         // A frame saved on an older tone step version holds it; a new one takes the current version.
         if let tone { recipe.render.tone?.version = tone }
         let fullVersion = RenderGraph.version(for: recipe.render.settings)
@@ -118,8 +141,10 @@ private func sha256(_ data: Data) -> String { SHA256.hash(data: data).map { Stri
 
 @Suite struct MaskRecipeBytesTests {
     /// The bytes of the real v5 code (main 3f67969, R6's `out/golden-v5.txt`), for six recipes with no masks. A frame with no masks writes
-    /// what it wrote: if one of these moves, it is the code that moved. A change that is meant to move recipes without masks, a new
-    /// recipe field or a new analysis version, is a new set of values made from that change, never from this one.
+    /// what it wrote: if one of these moves, it is the code that moved. The recipes name what they were written under (the Light
+    /// compiler, the tone step, the render graph, the exposure analysis and the Auto resolver), so a newer one of those leaves them
+    /// alone. A change that is meant to move recipes without masks, a new recipe field, is a new set of values made from that change,
+    /// never from this one.
     @Test func recipesWithoutMasksEncodeByteForByteAsVersion5Did() throws {
         let scene = try Scene()
         defer { try? FileManager.default.removeItem(at: scene.root) }
@@ -127,16 +152,18 @@ private func sha256(_ data: Data) -> String { SHA256.hash(data: data).map { Stri
         let curves = try ManualAdjustments(exposureEV: 0.2, curves: ToneCurves(tone: ToneCurves.Preset.softContrast.curve))
         let toneAim = PrintAim(level: -0.3, cast: SIMD3(0.1, -0.05, -0.05), burn: 0.6, dodge: 0.4)
         func edit(_ values: ManualAdjustments, origin: AutomaticBaseline.Origin = .auto) -> ManualEdit {
-            ManualEdit(adjustments: values, baseline: scene.baseline(origin: origin), curveVersion: Scene.recordedLight)
+            ManualEdit(adjustments: values, baseline: scene.recordedBaseline(origin: origin), curveVersion: Scene.recordedLight)
         }
         let golden: [(name: String, recipe: Recipe, version: Int, bytes: Int, sha256: String)] = [
-            ("automatic, no edit", try scene.recipe(nil), 2, 1047, "da15261c498d4c59de99d1d709d59c9936f6590dca90038d89356ae7762da247"),
-            ("Light only", try scene.recipe(edit(light)), 2, 2273, "4270e061aafc1576421de5a717bc28629491f519cfd67d3c2daeff51b2dba9ac"),
-            ("curves", try scene.recipe(edit(curves)), 3, 6123, "d8c9eeb07a5245e1c3b98b47c5e932334c3aa784739797c8dba40f89caf9833b"),
-            ("identity Original", try scene.recipe(edit(.identity, origin: .original)), 4, 1949, "a948c984ea4660f2524a062d3d1babfdc257a58fc77c9491b29b08753cde68cb"),
-            ("tone step", try scene.recipe(nil, aim: toneAim, tone: Scene.recordedTone), 5, 1174, "2b09c6407d9977574204d590359d08252894972946e3bfa22bd2ad9ad2871e0d"),
+            ("automatic, no edit", try scene.recipe(nil, recorded: true), 2, 1047, "da15261c498d4c59de99d1d709d59c9936f6590dca90038d89356ae7762da247"),
+            ("Light only", try scene.recipe(edit(light), recorded: true), 2, 2273, "4270e061aafc1576421de5a717bc28629491f519cfd67d3c2daeff51b2dba9ac"),
+            ("curves", try scene.recipe(edit(curves), recorded: true), 3, 6123, "d8c9eeb07a5245e1c3b98b47c5e932334c3aa784739797c8dba40f89caf9833b"),
+            ("identity Original", try scene.recipe(edit(.identity, origin: .original), recorded: true), 4, 1949,
+             "a948c984ea4660f2524a062d3d1babfdc257a58fc77c9491b29b08753cde68cb"),
+            ("tone step", try scene.recipe(nil, aim: toneAim, tone: Scene.recordedTone, recorded: true), 5, 1174,
+             "2b09c6407d9977574204d590359d08252894972946e3bfa22bd2ad9ad2871e0d"),
             ("Light, held edit, 20 receipts",
-             try scene.recipe(edit(light), held: edit(curves), receipts: 20, renderGraph: Scene.recordedRenderGraph),
+             try scene.recipe(edit(light), held: edit(curves), receipts: 20, renderGraph: Scene.recordedRenderGraph, recorded: true),
              3, 25021, "d002fac6f9f804358958d03c114e2ccc98f9a87c02f645a4c655a0210ae8919d"),
         ]
         for item in golden {

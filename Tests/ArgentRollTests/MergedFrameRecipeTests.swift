@@ -27,10 +27,14 @@ import Testing
             return Frame(id: 0, url: url, info: ARWFrameInfo(captureDate: Date(timeIntervalSince1970: 1000)))
         }
 
+        /// The exposure analysis `ordinaryDigest` was taken under, named so a newer analysis leaves the recipe's bytes alone.
+        static let recordedAnalysis = "2026-12-05-1"
+
         /// The recipe of an automatic frame with no edit, everything in it fixed so its bytes are the same on every run.
         func recipe(for frame: Frame) throws -> Recipe {
             var recipe = try Recipe.make(frame: frame, byteCount: 4096, stock: stock, stockDigest: stock.digest, roll: RollControls(),
-                                         own: FrameControls(), analysis: ExposureAnalysis(meanStops: -0.3, validWeight: 1),
+                                         own: FrameControls(),
+                                         analysis: ExposureAnalysis(version: Self.recordedAnalysis, meanStops: -0.3, validWeight: 1),
                                          aim: PrintAim(level: -0.3, cast: SIMD3(0.1, -0.05, -0.05)), grain: .off,
                                          editRevision: 12, editLineage: "golden-lineage")
             recipe.raw.sha256 = String(repeating: "ab", count: 32)
