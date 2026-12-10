@@ -70,8 +70,10 @@ public final class LinearDiskCache: @unchecked Sendable {
         var pictureHeight: Int?
     }
 
-    /// The longest header `load` reads. Each header this cache writes is a few hundred bytes; a longer one is a damaged or
-    /// foreign file, read as a miss rather than allocated for.
+    /// The longest header `load` reads, and `store` writes. A header is the frame's sizes and scale, its decoder's version and
+    /// its `DecodePins` and `DecodeReadback`: numbers and short names the decoder sets, a few hundred bytes. A longer one read
+    /// is a damaged or foreign file, a miss rather than allocated for; a longer one stored is not written, since no load
+    /// would read it.
     static let maxHeaderBytes = 64 << 10
 
     /// At most 64 MiB of pending payloads by default: about thirteen 960 by 640 frames.
@@ -317,7 +319,7 @@ public final class LinearDiskCache: @unchecked Sendable {
         let header = Header(width: frame.width, height: frame.height, scale: frame.scale,
                             decoderVersion: frame.decoderVersion, pins: frame.pins, readback: frame.readback,
                             pictureWidth: frame.picture?.width, pictureHeight: frame.picture?.height)
-        guard let json = try? JSONEncoder().encode(header) else { return }
+        guard let json = try? JSONEncoder().encode(header), json.count <= Self.maxHeaderBytes else { return }
         let width = frame.width, height = frame.height
         let rowBytes = width * 8
         let pixelBytes = rowBytes * height

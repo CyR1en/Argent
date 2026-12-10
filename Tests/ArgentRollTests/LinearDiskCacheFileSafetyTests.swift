@@ -128,6 +128,24 @@ import Testing
         #expect(cache.load("long", pool: gpu.texturePool) == nil)
     }
 
+    /// A frame whose header would be past `maxHeaderBytes` is not written, since no load would read it, and holds no room
+    /// for a write; a frame with a short header beside it is written.
+    @Test func aHeaderPastTheLimitIsNotStored() throws {
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let gpu = try GPU(maxIdlePoolBytes: 64 << 20)
+        let cache = LinearDiskCache(folder: folder)
+        cache.flush()
+        let texture = try Self.frame(gpu, side: 16, value: 5).image
+        let long = LinearFrame(image: texture, decoderVersion: String(repeating: "9", count: LinearDiskCache.maxHeaderBytes), scale: 1)
+        cache.store(long, key: "long")
+        cache.store(try Self.frame(gpu, side: 16, value: 5), key: "short")
+        cache.flush()
+        #expect(!FileManager.default.fileExists(atPath: folder.appendingPathComponent("long.linear").path))
+        #expect(cache.pendingBytes == 0)
+        let kept = try #require(cache.load("short", pool: gpu.texturePool))
+        #expect(Self.firstTexel(kept) == 5)
+    }
 }
 
 /// Set once by a trim's hook and read after the trim returns.
