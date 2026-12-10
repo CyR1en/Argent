@@ -121,7 +121,11 @@ enum MaskRender {
             func encode(_ v: Float) -> Float {
                 min(max((log2(max(v, 1e-6) / encoding.midGray) + rated + encoding.stopsBelowMidGray) / encoding.range, 0), 1)
             }
-            let negative = half(stock.negative.sample(encoded: SIMD3(encode(adjusted.x), encode(adjusted.y), encode(adjusted.z))))
+            // A layer-log stock, which a schema 3 bake is, reads its negative through the layer exposure, as the film pass does.
+            let negative = half(stock.negativeCoordinateSpace == .layerLog
+                ? stock.negativeAmounts(exposed: adjusted * exp2(rated), filter: settings.monochromeFilter,
+                                        illuminantID: settings.captureIlluminantID)
+                : stock.negative.sample(encoded: SIMD3(encode(adjusted.x), encode(adjusted.y), encode(adjusted.z))))
             let density = (negative + offset).clamped(lowerBound: .zero, upperBound: SIMD3(repeating: 1))
             return stock.print.sample(encoded: density)
         }
@@ -215,8 +219,9 @@ enum MaskRender {
         let toned = try ShaderSource.localMaskKernel("apply_lut3d_toned", in: ShaderSource.printTone)
         #expect(toned.contains("print_tone_colour(scene_masked_at("))
         #expect(try ShaderSource.localMaskKernel("halation_mix", in: ShaderSource.lut3D).contains("65504"))
-        // A mask's balance joins the dye amounts once in each of the four Negative kernels, behind its flag, and in neither halation kernel.
-        let balance = "if (masks.balanceAny != 0u) { rgb += local_balance_at(float3(pixel.rgb), uv, maskCoverage, masks, maskRefinement,"
+        // A mask's balance joins the dye amounts once in each of the four Negative kernels, behind its flag and not on a monochrome
+        // stock (`params.silverR`), and in neither halation kernel.
+        let balance = "if (masks.balanceAny != 0u && params.silverR == 0.0f) { rgb += local_balance_at(float3(pixel.rgb), uv, maskCoverage, masks, maskRefinement,"
         for (name, source) in [("apply_lut3d", ShaderSource.lut3D), ("apply_lut3d_halation", ShaderSource.lut3D),
                                ("apply_lut3d_toned", ShaderSource.printTone), ("apply_lut3d_halation_toned", ShaderSource.printTone)] {
             #expect(try ShaderSource.localMaskKernel(name, in: source).components(separatedBy: balance).count == 2, "\(name)")
@@ -512,6 +517,23 @@ enum MaskRender {
     /// on Portra 160 summing to Exposure 9.402155 against the kernel's 9.402157 (two ulps), Contrast 331 and Whites 265 over a pixel
     /// 11.8 stops under the reference, where the map rises 78 stops a stop into the print's white (T̃ at its floor of 1 L* a stop):
     /// `t` 2.6109157 against 2.6111248, 2.1e-4 stops and as many L*. At the kernel's Exposure the two are the same bits.
+    ///
+    /// The level's own rounding shows there as well. The kernel and the reference add the level up in floats, each in its own order,
+    /// so the two can read the map a few ulps apart, and where it rises tens of stops a stop that is more than 1e-4 of `t`. Measured
+    /// 2026-12-10, twelve streams of samples for each stock at 5 and 16 masks (12.3 million samples): 17 are over 1e-4, at most
+    /// 3.0e-4 (`kodak-ektar-100`), every one where the map rises 14 to 152 stops a stop, and each is within 1e-4 of the reference
+    /// read with the pixel and its base moved by up to 7 of their ulps (15 of them by 1 or 2). A sample over 1e-4 is therefore
+    /// compared at the nearest such level within `levelUlps`. On an ordinary sample that many ulps move `t` by a millionth of a
+    /// stop, so the comparison is as strict as it was: adding 1.5e-4 to every `t` fails it.
+    private static let levelUlps = 8
+
+    /// `value` moved by `steps` of its own ulps.
+    private static func nudged(_ value: Float, by steps: Int) -> Float {
+        var moved = value
+        for _ in 0..<abs(steps) { moved = steps > 0 ? moved.nextUp : moved.nextDown }
+        return moved
+    }
+
     private func worst(_ gpu: GPU, stock: Stock, settings: DevelopSettings, panel adjustments: ManualAdjustments, masks: [Mask], samples: Int,
                        _ rng: inout SplitMix64) throws -> (t: Float, exposure: Float) {
         let reference: Float = settings.manual.referenceStops
@@ -575,7 +597,16 @@ enum MaskRender {
             let exposure = min(max(sliders.exposureEV, -LocalScene.exposureLimit), LocalScene.exposureLimit)
             result.exposure = max(result.exposure, abs(values[i * 2 + 1] - exposure))
             sliders.exposureEV = values[i * 2 + 1]
-            result.t = max(result.t, abs(values[i * 2] - scene.gain(x: sample.x, xb: sample.xb, sliders: sliders, panel: panel)))
+            var apart = abs(values[i * 2] - scene.gain(x: sample.x, xb: sample.xb, sliders: sliders, panel: panel))
+            if apart > 1e-4 {
+                for pixel in -Self.levelUlps...Self.levelUlps {
+                    for base in -Self.levelUlps...Self.levelUlps {
+                        apart = min(apart, abs(values[i * 2] - scene.gain(x: Self.nudged(sample.x, by: pixel), xb: Self.nudged(sample.xb, by: base),
+                                                                         sliders: sliders, panel: panel)))
+                    }
+                }
+            }
+            result.t = max(result.t, apart)
         }
         return result
     }

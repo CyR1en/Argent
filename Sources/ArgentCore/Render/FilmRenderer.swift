@@ -400,6 +400,8 @@ public final class FilmRenderer {
         // The tone step: the Negative LUT pass, which has the frame's light, leaves each pixel's local base in the
         // density's alpha, and the print pass looks up its offset there.
         let toneTable = settings.tone.isActive ? try printToneTable(settings) : nil
+        // The gray a burn takes colour toward, where the tone step's version follows the stock's and it is not the scene's.
+        let toneGray = settings.tone.isActive ? settings.tone.stockGray(stock: stock, settings: settings) : nil
         // One command buffer for the whole render, the base field's and halation field's passes first, so the render waits once.
         guard let commandBuffer = gpu.queue.makeCommandBuffer() else { throw GPUError.noCommandQueue }
         // The scene mapping: for a gain-table Light compiler's tone controls, its tables for this
@@ -454,7 +456,8 @@ public final class FilmRenderer {
             negativeParams.layer.storageScale = exp2(-max(0, ceil(stops + log2(bound))))
         }
         try negativePass.encode(input: frame.texture, output: densities.texture, lut: negativeTexture,
-                                params: negativeParams, halation: halation?.texture, scene: scene, toneTable: toneTable, into: commandBuffer)
+                                params: negativeParams, halation: halation?.texture, scene: scene, toneTable: toneTable,
+                                toneGray: toneGray, into: commandBuffer)
         if spatial {
             let pitch = settings.filmFormat.longEdgeMicrometres / Float(max(frame.width,frame.height))
             if let optics {
@@ -468,7 +471,7 @@ public final class FilmRenderer {
                 negativeParams.layer.mode = 1
                 negativeParams.layer.transport = field.transport
                 try negativePass.encode(input:frame.texture,output:densities.texture,lut:negativeTexture,params:negativeParams,
-                                        halation:field.texture,scene:scene,toneTable:toneTable,into:commandBuffer)
+                                        halation:field.texture,scene:scene,toneTable:toneTable,toneGray:toneGray,into:commandBuffer)
             } else {
                 guard let e = commandBuffer.makeComputeCommandEncoder() else { throw GPUError.noEncoder }
                 let pipeline = try gpu.filmPipelines().developLayer

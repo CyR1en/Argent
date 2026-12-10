@@ -143,28 +143,30 @@ private func samples(reference: Float) -> [(rgb: SIMD3<Float>, base: Float)] {
     }
 
     /// Digests by stock fingerprint (`LightCompilerBaselineTests.fingerprint`). The toy stock's was taken when
-    /// `LightroomLocalToneTargets` was first generated and is unchanged. The 14 baked stocks' were recorded on `main` at
-    /// `e5bca7c7` on 2026-11-23 (macOS 27.2 build 26B123), with `build/stocks` as baked then. The bake had changed every
-    /// stock: no fingerprint of the six stocks recorded first is among today's 14, so those entries were dropped. Scene gamut
-    /// compression (2026-11-19) acts in the shader and leaves these tables alone, which the toy stock's unchanged digest
-    /// shows. Two pairs of stocks, told apart by other numbers, make the same tables and so the same digest:
-    /// kodak-colorplus-200 and kodak-gold-200, and kodak-portra-160 and kodak-portra-160-natural.
+    /// `LightroomLocalToneTargets` was first generated and is unchanged. The 15 baked stocks' were recorded on `main` at
+    /// `c4850806` on 2026-12-10 (macOS 27.2.1 build 26B131), with `build/stocks` as baked then: the schema 3 bake with
+    /// `print.exposureJacobian` (2026-12-08), which changed every stock and added Neutral. No fingerprint of the 14 stocks
+    /// recorded on 2026-11-23 is among today's 15, so those entries were dropped, as the six recorded first were then. Scene
+    /// gamut compression (2026-11-19) acts in the shader and leaves these tables alone, which the toy stock's unchanged digest
+    /// shows. One pair of stocks, told apart by other numbers, makes the same tables and so the same digest:
+    /// kodak-portra-160 and kodak-portra-160-natural.
     static let recorded: [String: String] = [
         "c57831f42cf2fff7": "88c964539876921ffdf8fc6ff5a7b0a4ac83199bb923c86fba138180d7117cf7", // light-toy
-        "949d6164d3351a62": "36c343aca7463ec021e0078d4544a59ea4fd77b3f3c00cbc6c2a07c218afe207", // cinestill-800t
-        "a6da1896b2b4f9b5": "e2e6f1564b26c256f9f2de8b4526858a3359061e8d511b7198057d604200e34a", // fujifilm-c200
-        "ab3fc45ad153d406": "79edcdc3a5106511cbdf075cf223aee9c1cb66fd370e09c5df246490e6484996", // fujifilm-pro-400h
-        "034d966e7021564d": "b65faf6e6ff10d4c78aa157c0cde9a985bb8a5609dda12935481ad588eb3b236", // fujifilm-superia-400
-        "99e292f723e67e6c": "a2a96c390eea88f5f8f902c12102a2a932e5e5964b53f8943865d1c5e74aa32f", // kodak-colorplus-200
-        "41dd35cf8baec974": "8abd8c7693b6fc450b01f96694c2dac58226d46bc10d3946b2f2708067163a12", // kodak-ektar-100
-        "b4fa9fe6f7e0e06f": "a2a96c390eea88f5f8f902c12102a2a932e5e5964b53f8943865d1c5e74aa32f", // kodak-gold-200
-        "a990b7f8e421ce56": "cc084ce1253972acfd167d0649d5a7aeb9df8de75a6713e920057151fdc1ff96", // kodak-portra-160, FIG. 2 at 0.142
-        "b18c2ebf33e1487c": "cc084ce1253972acfd167d0649d5a7aeb9df8de75a6713e920057151fdc1ff96", // kodak-portra-160-natural, FIG. 2 at 0.142
-        "d5fc94d10c956a79": "30c2458187485fa22d97dd02423cec65dec6a8b462b1dcee113094e037e944bb", // kodak-portra-400, FIG. 2 at 0.142
-        "810b628720233be6": "16f5ddecc8d8f0521a628e25570f1c4e4d9cb33d19c49fee124fd8b4863c8e84", // kodak-portra-800, FIG. 2 at 0.142
-        "46b68f5377170d20": "70a4d3401f1048850a71ddeb9bf18ffa7f7ad038e96c05f298c18db227046dee", // kodak-ultramax-400
-        "d0334068916dcff7": "20a648f61712db4ec0f247b5928f563afa3d8085daec4226e55bbb21c958212f", // kodak-vision3-500t
-        "712fa666980b0174": "44c5d5e0f8fb45f9b21052314dfff2a1595749ee2af41162d635daf102521dce", // kodak-vision3-500t-cinema
+        "2c340db21f23e904": "20a2f7f76efde80536d87472584809a0fcc31f3ab13052c73f368f35b7eb4b94", // argent-neutral
+        "fa3a1299355b5f19": "aefddd0e88d29ced5e2ca8602b8e6d2d79999dc7e64316ceb8658caaaa3dbf1a", // cinestill-800t
+        "d26312686d8452f9": "6c7ce902858faf41bbf5ed655f599524c4b25084de530083faafc8291a6b627a", // fujifilm-c200
+        "902a0c07752589c8": "4bd949c34122689a7c5f5acfca963b9ad6a95e6366acebc99e731a254c33d7c6", // fujifilm-pro-400h
+        "88ecb1652da5f2c2": "e6ec79aa6b1a4384dd5a46dd36f860cf74fb7b0806d03240bdcaa20994a707b3", // fujifilm-superia-400
+        "1b501590171e9fe9": "819190ed57297cf8cddd33a16aae053fd6dfba0d96fd6c35aeb6a78fe0264268", // kodak-colorplus-200
+        "5cb0552aa20fe5e7": "bd02b3d846c965f6af41f2fbec60df3b8527463f2511abfcd411d83417a2da64", // kodak-ektar-100
+        "fb653927b821a552": "68c7a7a20c70f166881757e4c6e07c4ed117506502921eeffac4c244ea5905f5", // kodak-gold-200
+        "726b65c3e8814643": "45bfacb1f234aba21361682a66ddb7333d823c3a4c09d6921ad08d202b6f8d5a", // kodak-portra-160
+        "72f687542c5fe472": "45bfacb1f234aba21361682a66ddb7333d823c3a4c09d6921ad08d202b6f8d5a", // kodak-portra-160-natural
+        "baea7b9f35989cbe": "d3a68204992a9ff9c680aa7c769a6ad7c28d3f0a052e03f0dc42f948d9099792", // kodak-portra-400
+        "a4c4dc3a449ef004": "3eb7045c38cb29936e899327183191da515551f8108351ec9412dfa07492f857", // kodak-portra-800
+        "5d92b3a9e03e7945": "54ea2ee535a339dd02da090f79fde2d3fb8e291de576f522f538e85c45c27bd7", // kodak-ultramax-400
+        "68cea9cb1de55610": "31dd4d03bf686f816eb2999ce889a36fb2ebf3c3272d882d06a8b6585a96acb7", // kodak-vision3-500t
+        "10f0d70c4880afe2": "b471d984933cf0d3391b4864c64166219fdc1cad79fc39e059c348376e123e0d", // kodak-vision3-500t-cinema
     ]
 }
 
@@ -838,12 +840,16 @@ private func samples(reference: Float) -> [(rgb: SIMD3<Float>, base: Float)] {
     /// with a panel at most 0.130 (`fujifilm-c200`, opposed), the toy 0.075 and the Portras 0.030 at most. The bounds were
     /// 0.03, 0.3 and 0.55 against 0.023, 0.23 and 0.49 on Portra 160's shoulder, the print curve's misread point;
     /// before it was read again Portra 800 fell 0.084, 0.35 and 1.02.
+    /// Neutral, 2026-12-10: a mask alone falls 0.0257 L* on one control and 0.0312 on both, more than any film (its Shadows row,
+    /// `highlightsAndShadowsBarelyLoseOrderInASmoothArea`), and 0.048 at most with a panel. Its bounds for a mask alone are those
+    /// plus a third, 0.034 and 0.042; with a panel it keeps the films' bound.
     @Test(arguments: orderStocks)
     func thePanelAndAMaskKeepOrderWhereTheBaseFollowsThePixel(url: URL?) throws {
         let stock = try url.map { try Stock.load(from: $0) } ?? LightCompilerBaselineTests.toyStock()
         let falls = try Self.panelAndMaskFalls(stock)
-        #expect(falls.alone < 0.022, "\(stock.id): \(falls)")
-        #expect(falls.aloneBoth < 0.022, "\(stock.id): \(falls)")
+        let (alone, aloneBoth): (Float, Float) = stock.id == "argent-neutral" ? (0.034, 0.042) : (0.022, 0.022)
+        #expect(falls.alone < alone, "\(stock.id): \(falls)")
+        #expect(falls.aloneBoth < aloneBoth, "\(stock.id): \(falls)")
         #expect(falls.sameSign < 0.18 && falls.opposed < 0.18 && falls.both < 0.18, "\(stock.id): \(falls)")
         // The test's teeth: the form it replaced falls this far on the Portras, at least 2.85 L* (Portra 160, 2026-11-23),
         // held a quarter lower, and twelve times the bound above. It was > 3 against 3.49 to 5.55 while the misread point
@@ -993,9 +999,11 @@ private func samples(reference: Float) -> [(rgb: SIMD3<Float>, base: Float)] {
     /// `kodak-vision3-500t` and −0.0302 to −0.0427 on the others; no baked stock's Highlights row dips (the toy's −0.036).
     /// A third over the worst is −0.058, so the bound stays −0.06. It had been set on Portra 160's Highlights, −0.0567, at
     /// the print curve's misread point, which reached −0.078 before the point was read again.
+    /// Neutral, 2026-12-10: its Shadows at knot 3 dips 0.0257 stops at box speed and 0.0248 rated at 200, slope −0.0438, deeper
+    /// than any film's and inside the slope's bound. It is held under 0.032 stops, a quarter over, as `kodak-vision3-500t` is.
     @Test func highlightsAndShadowsBarelyLoseOrderInASmoothArea() throws {
         for stock in try sceneStocks() {
-            let depthLimit: Float = stock.id == "kodak-vision3-500t" ? 0.025 : 0.02
+            let depthLimit: Float = stock.id == "argent-neutral" ? 0.032 : stock.id == "kodak-vision3-500t" ? 0.025 : 0.02
             for settings in sceneSettings {
                 let scene = LocalScene(referenceStops: 0, stock: stock, settings: settings)
                 for table in [LocalScene.Table.highlights, .shadows] {
