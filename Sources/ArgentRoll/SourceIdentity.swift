@@ -228,9 +228,17 @@ public final class SourceDigests: @unchecked Sendable {
     /// Read a megabyte at a time into one buffer of its own: `FileHandle` handed each chunk back autoreleased, and a worker
     /// thread drains its pool only when the whole check ends, so 10 raws held about 480 MB that way (measured, 2026-10-18).
     public static func read(_ url: URL, stopped: () -> Bool = { false }) throws -> Verified {
-        let fd = open(url.path, O_RDONLY | O_CLOEXEC)
+        // Only a file URL names a file: `path` of another scheme's URL would be read as a local path, as
+        // `FileHandle(forReadingFrom:)` read it too. The app never passes one.
+        guard url.isFileURL else { throw Failure.unreadable("\(url.absoluteString) is not a file URL") }
+        var code = EINVAL
+        let fd: Int32 = url.withUnsafeFileSystemRepresentation { path in
+            guard let path else { return -1 }
+            let fd = open(path, O_RDONLY | O_CLOEXEC)
+            if fd < 0 { code = errno }
+            return fd
+        }
         if fd < 0 {
-            let code = errno
             // Said as Foundation says it, as the raw's failure always was: the file named, and why.
             do { try FileHandle(forReadingFrom: url).close() } catch { throw Failure.unreadable(error.localizedDescription) }
             throw Failure.unreadable(String(cString: strerror(code)))
