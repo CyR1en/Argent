@@ -178,6 +178,13 @@ package struct PrintPatchBatch: Sendable {
 
         let sampleCount = samples.count
         let entries = PrintToneTableInfo.entries
+        // The loops below read through raw pointers: a weight and a base for every sample, and with tone a table row for every
+        // level. `FramePrint` builds them so; a caller that does not stops here rather than reading past them.
+        precondition(weights.count >= sampleCount, "a weight for every sample")
+        if hasTone {
+            precondition(bases.count >= sampleCount, "a tone base for every sample")
+            precondition(toneTables.count >= levels * entries, "a tone table for every level")
+        }
         let firstStops = PrintToneTableInfo.firstStops
         let stepStops = PrintToneTableInfo.stepStops
         let maxT = Float(entries - 1)
