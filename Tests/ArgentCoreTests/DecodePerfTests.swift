@@ -237,7 +237,8 @@ import Testing
         let drPipe = try gpu.device.makeComputePipelineState(function: demosaic.library.makeFunction(name: "nr_demosaic_reduce")!)
         let rPipe = try gpu.device.makeComputePipelineState(function: demosaic.library.makeFunction(name: "nr_reduce")!)
         let rbPipe = try gpu.device.makeComputePipelineState(function: demosaic.library.makeFunction(name: "nr_rebuild")!)
-        let drbPipe = try gpu.device.makeComputePipelineState(function: demosaic.library.makeFunction(name: "nr_demosaic_rebuild")!)
+        // The last pass's pipeline as the decoder compiled it, for the tile it dispatches below.
+        let drbPipe = demosaic.demosaicRebuild
         let tile = BayerDemosaic.tile
         let threads = MTLSize(width: tile, height: tile, depth: 1)
         func groups(_ w: Int, _ h: Int) -> MTLSize { MTLSize(width: (w + tile - 1) / tile, height: (h + tile - 1) / tile, depth: 1) }

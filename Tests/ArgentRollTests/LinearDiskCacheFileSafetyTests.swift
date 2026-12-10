@@ -55,33 +55,23 @@ import Testing
         let scannedInode = try #require(Self.inode(olderPath))
 
         let again = UncheckedSendable(try Self.frame(gpu, side: 64, value: 3))
-        let folderPath = folder.path
+        let written = DispatchSemaphore(value: 0)
+        let reached = Flag()
+        cache.temporaryWritten = { written.signal() }
         cache.trimScanned = {
             cache.store(again.value, key: "older")
-            // Until the write has replaced the entry, or has written its file and waited a while to rename it.
-            let deadline = ContinuousClock.now + .seconds(10)
-            var written: ContinuousClock.Instant?
-            while ContinuousClock.now < deadline {
-                if let now = Self.inode(olderPath), now != scannedInode { return }
-                let names = (try? FileManager.default.contentsOfDirectory(atPath: folderPath)) ?? []
-                let full = names.contains { name in
-                    guard name.hasPrefix(".older.linear.tmp-") else { return false }
-                    let size = (try? FileManager.default.attributesOfItem(atPath: folderPath + "/" + name)[.size] as? Int) ?? 0
-                    return size == entryBytes
-                }
-                if full {
-                    if let written {
-                        if ContinuousClock.now - written > .milliseconds(200) { return }
-                    } else {
-                        written = .now
-                    }
-                }
-                usleep(2_000)
-            }
+            // Until the write has written its file and is about to rename it, during the scan.
+            guard written.wait(timeout: .now() + 10) == .success else { return }
+            reached.set()
+            // A write that took no lock would rename within microseconds of here, and the trim would delete what it wrote.
+            let deadline = ContinuousClock.now + .milliseconds(200)
+            while ContinuousClock.now < deadline, Self.inode(olderPath) == scannedInode { usleep(1_000) }
         }
         cache.trim()
         cache.trimScanned = nil
+        cache.temporaryWritten = nil
         cache.flush()
+        #expect(reached.value, "the write did not reach its rename while the trim held its scan")
         let kept = try #require(cache.load("older", pool: gpu.texturePool), "the entry stored during the trim was deleted")
         #expect(Self.firstTexel(kept) == 3)
     }
@@ -97,15 +87,21 @@ import Testing
         let victim = folder.appendingPathComponent("victim")
         let contents = Data("not the cache's".utf8)
         try contents.write(to: victim)
-        // The next names the cache's writes take; other suites' writes may take some first.
-        let next = LinearDiskCache.tempCounter.load(ordering: .relaxed)
-        for seq in (next + 1)...(next + 16) {
+        // The write is handed these numbers for its temporary names: three linked to the victim, then a free one.
+        let linked: [UInt64] = [1, 2, 3]
+        for seq in linked {
             let name = folder.appendingPathComponent(".linked.linear.tmp-\(getpid())-\(seq)").path
             #expect(link(victim.path, name) == 0)
         }
+        let numbers = Numbers(linked + [4])
+        cache.temporaryNumber = { numbers.next() }
         cache.store(try Self.frame(gpu, side: 16, value: 7), key: "linked")
         cache.flush()
+        cache.temporaryNumber = nil
+        #expect(numbers.taken == 4, "the write tried each linked name, was refused, and took the free one")
         #expect(try Data(contentsOf: victim) == contents)
+        var info = stat()
+        #expect(lstat(victim.path, &info) == 0 && info.st_nlink == 4)
         let kept = try #require(cache.load("linked", pool: gpu.texturePool))
         #expect(Self.firstTexel(kept) == 7)
     }
@@ -131,4 +127,46 @@ import Testing
         #expect(cache.load("short", pool: gpu.texturePool) != nil)
         #expect(cache.load("long", pool: gpu.texturePool) == nil)
     }
+
+    /// A frame whose header would be past `maxHeaderBytes` is not written, since no load would read it, and holds no room
+    /// for a write; a frame with a short header beside it is written.
+    @Test func aHeaderPastTheLimitIsNotStored() throws {
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let gpu = try GPU(maxIdlePoolBytes: 64 << 20)
+        let cache = LinearDiskCache(folder: folder)
+        cache.flush()
+        let texture = try Self.frame(gpu, side: 16, value: 5).image
+        let long = LinearFrame(image: texture, decoderVersion: String(repeating: "9", count: LinearDiskCache.maxHeaderBytes), scale: 1)
+        cache.store(long, key: "long")
+        cache.store(try Self.frame(gpu, side: 16, value: 5), key: "short")
+        cache.flush()
+        #expect(!FileManager.default.fileExists(atPath: folder.appendingPathComponent("long.linear").path))
+        #expect(cache.pendingBytes == 0)
+        let kept = try #require(cache.load("short", pool: gpu.texturePool))
+        #expect(Self.firstTexel(kept) == 5)
+    }
+}
+
+/// Set once by a trim's hook and read after the trim returns.
+private final class Flag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var isSet = false
+    func set() { lock.withLock { isSet = true } }
+    var value: Bool { lock.withLock { isSet } }
+}
+
+/// Hands out its numbers in order, then numbers past them, and counts how many were taken.
+private final class Numbers: @unchecked Sendable {
+    private let lock = NSLock()
+    private let numbers: [UInt64]
+    private var count = 0
+    init(_ numbers: [UInt64]) { self.numbers = numbers }
+    func next() -> UInt64 {
+        lock.withLock {
+            defer { count += 1 }
+            return count < numbers.count ? numbers[count] : 1_000 + UInt64(count)
+        }
+    }
+    var taken: Int { lock.withLock { count } }
 }

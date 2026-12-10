@@ -196,7 +196,9 @@ public final class SourceDigests: @unchecked Sendable {
 
     /// The file's SHA-256 if it is known for the file's version now, without reading the file.
     public func known(_ url: URL) -> Verified? {
-        guard let source = SourceStamp.of(url) else { return nil }
+        // Only a file URL names a file, as `read` holds: the stamp reads `path`, so another scheme's URL with a kept file's
+        // path would be given that file's digest.
+        guard url.isFileURL, let source = SourceStamp.of(url) else { return nil }
         let key = Self.key(source, url)
         return lock.withLock {
             guard var entry = entries[key] else { return nil }

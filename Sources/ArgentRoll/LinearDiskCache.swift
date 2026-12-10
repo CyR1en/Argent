@@ -23,7 +23,7 @@ public final class LinearDiskCache: @unchecked Sendable {
     private static let magicBytes: [UInt8] = Array("ARGENT-LINEAR-1\n".utf8)
     private static let magicLength = 16
     private static let osVersion = ProcessInfo.processInfo.operatingSystemVersionString
-    static let tempCounter = Atomic<UInt64>(0)
+    private static let tempCounter = Atomic<UInt64>(0)
     private static let processPID = getpid()
     private let lock = NSLock()
     /// Held by a trim from its scan to its last deletion and by each write's rename, so a trim never deletes an entry written
@@ -31,6 +31,11 @@ public final class LinearDiskCache: @unchecked Sendable {
     private let renameLock = NSLock()
     /// Called by a trim between its scan and its deletions, holding `renameLock`, for tests.
     var trimScanned: (@Sendable () -> Void)?
+    /// The numbers a write's temporary files are named by, in place of `tempCounter`, for tests; read when an entry is stored.
+    var temporaryNumber: (@Sendable () -> UInt64)?
+    /// Called by a write once its temporary file is written and closed, before it takes `renameLock` to rename it, for tests;
+    /// read when an entry is stored.
+    var temporaryWritten: (@Sendable () -> Void)?
     private let pending = NSCondition()
     private var pendingByteCount = 0
     private var nextWriteID: UInt64 = 0
@@ -65,8 +70,10 @@ public final class LinearDiskCache: @unchecked Sendable {
         var pictureHeight: Int?
     }
 
-    /// The longest header `load` reads. Each header this cache writes is a few hundred bytes; a longer one is a damaged or
-    /// foreign file, read as a miss rather than allocated for.
+    /// The longest header `load` reads, and `store` writes. A header is the frame's sizes and scale, its decoder's version and
+    /// its `DecodePins` and `DecodeReadback`: numbers and short names the decoder sets, a few hundred bytes. A longer one read
+    /// is a damaged or foreign file, a miss rather than allocated for; a longer one stored is not written, since no load
+    /// would read it.
     static let maxHeaderBytes = 64 << 10
 
     /// At most 64 MiB of pending payloads by default: about thirteen 960 by 640 frames.
@@ -102,11 +109,14 @@ public final class LinearDiskCache: @unchecked Sendable {
     /// Writes `data` to a temporary file of its own beside `destPath` and renames it there, holding `renameLock` for the rename.
     /// The temporary file is always made new (`O_EXCL`), as `Data.write(to:options: .atomic)` made it: a name left by a process
     /// that ended, or a link someone put there, is passed over for the next, never truncated or written through.
-    private static func atomicWrite(_ data: Data, toPath destPath: String, renameLock: NSLock?) throws {
+    /// `temporaryNumber` and `temporaryWritten` are the cache's hooks for tests, `nil` in the app.
+    private static func atomicWrite(_ data: Data, toPath destPath: String, renameLock: NSLock?,
+                                    temporaryNumber: (@Sendable () -> UInt64)? = nil,
+                                    temporaryWritten: (@Sendable () -> Void)? = nil) throws {
         var tmpPath = ""
         var fd: Int32 = -1
         for _ in 0..<64 {
-            let seq = tempCounter.wrappingAdd(1, ordering: .relaxed).newValue
+            let seq = temporaryNumber?() ?? tempCounter.wrappingAdd(1, ordering: .relaxed).newValue
             if let slash = destPath.lastIndex(of: "/") {
                 let dir = destPath[...slash]
                 let name = destPath[destPath.index(after: slash)...]
@@ -138,6 +148,7 @@ public final class LinearDiskCache: @unchecked Sendable {
             unlink(tmpPath)
             throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
         }
+        temporaryWritten?()
         renameLock?.lock()
         let renamed = rename(tmpPath, destPath)
         let renameError = errno
@@ -308,7 +319,7 @@ public final class LinearDiskCache: @unchecked Sendable {
         let header = Header(width: frame.width, height: frame.height, scale: frame.scale,
                             decoderVersion: frame.decoderVersion, pins: frame.pins, readback: frame.readback,
                             pictureWidth: frame.picture?.width, pictureHeight: frame.picture?.height)
-        guard let json = try? JSONEncoder().encode(header) else { return }
+        guard let json = try? JSONEncoder().encode(header), json.count <= Self.maxHeaderBytes else { return }
         let width = frame.width, height = frame.height
         let rowBytes = width * 8
         let pixelBytes = rowBytes * height
@@ -366,6 +377,7 @@ public final class LinearDiskCache: @unchecked Sendable {
         let payload = Data(bytesNoCopy: raw, count: payloadBytes, deallocator: .free)
         let destPath = usesConcurrentWrites ? filePath(key) : ""
         let destURL = usesConcurrentWrites ? nil : file(key)
+        let temporaryNumber = temporaryNumber, temporaryWritten = temporaryWritten
         writeGroup.enter()
         let operation = DispatchWorkItem { [self] in
             defer {
@@ -379,7 +391,8 @@ public final class LinearDiskCache: @unchecked Sendable {
                 writeGroup.leave()
             }
             if usesConcurrentWrites {
-                try? Self.atomicWrite(payload, toPath: destPath, renameLock: renameLock)
+                try? Self.atomicWrite(payload, toPath: destPath, renameLock: renameLock,
+                                      temporaryNumber: temporaryNumber, temporaryWritten: temporaryWritten)
             } else if let destURL {
                 try? write(payload, destURL)
             }

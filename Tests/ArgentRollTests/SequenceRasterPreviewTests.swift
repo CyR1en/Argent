@@ -40,7 +40,10 @@ import UniformTypeIdentifiers
             // Memory of the raster's size let go full of white first, which a buffer not cleared may be given again.
             for _ in 0..<8 { _ = [UInt8](repeating: 0xFF, count: width * height).withUnsafeBufferPointer { $0.count } }
             let raster = try #require(SequenceRaster.preview(frame))
-            #expect(raster.width == width && raster.height == height)
+            // Required, not expected: a preview of another size would index past `light` below. `preview` gives a `light` of
+            // width times height, which the third requirement holds it to.
+            try #require(raster.width == width && raster.height == height)
+            try #require(raster.light.count == width * height)
             let clear = (0..<height).flatMap { y in (0..<width / 2).map { raster.light[y * width + $0] } }
             #expect(clear.allSatisfy { $0 == black }, "clear pixels read \(Set(clear).sorted().prefix(4))")
             if clear.contains(where: { $0 != black }) { break }
