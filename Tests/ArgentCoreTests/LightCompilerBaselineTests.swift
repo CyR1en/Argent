@@ -79,6 +79,14 @@ import Testing
     /// (`PrintTone.WhiteHold`).
     static let correctedToneStep = PrintTone(burn: 0.6, dodge: 0.4, referenceStops: -0.3, version: "2026-11-23-1")
 
+    /// The same tone step on 2026-12-05-1, whose table is 2026-11-23-1's at these digests' settings: their balance spreads
+    /// 0.15 paper stops, under the 0.20 where its offset starts to leave the balance's colour out (`PrintTone.solved`).
+    static let neutralOffsetToneStep = PrintTone(burn: 0.6, dodge: 0.4, referenceStops: -0.3, version: "2026-12-05-1")
+
+    /// The same tone step on 2026-12-10-1, which differs only on a stock whose own gray is not the scene's
+    /// (`PrintTone.stockGray`): the three tungsten stocks of a schema 3 bake.
+    static let stockGrayToneStep = PrintTone(burn: 0.6, dodge: 0.4, referenceStops: -0.3, version: "2026-12-10-1")
+
     /// Each stock the checkout has baked. `build/stocks` is resolved first, since listing a symbolic
     /// link to a folder fails (ENOTDIR) and a worktree's is one: without that, this is silently empty.
     static var bakedStocks: [URL] {
@@ -483,6 +491,24 @@ import Testing
         try check(Self.recorded, edits: Self.edits)
     }
 
+    /// Output digests for `exposedBaseEdits()` with `stockGrayToneStep`, only where they differ from `correctedToneStep`'s:
+    /// the stocks whose own gray is not the scene's. Recorded on `fix/schema3-test-models` on 2026-12-10 (macOS 27.2.1 build
+    /// 26B131), where the same run rendered 2026-11-23-1's and 2026-12-05-1's digests on every stock as the code before
+    /// 2026-12-10-1 did.
+    static let recordedExposedBaseWithStockGrayToneStep: [String: String] = [
+        "fa3a1299355b5f19": "6891ed63b64a14ea6a4f2a6b5c40f38e8a3632d3ce6ad401f5963fc63e260a3c", // cinestill-800t
+        "68cea9cb1de55610": "e5dfb2b3f59a296347ac2f876cb82a87a91a188cc679b2f7529fc976da5bbb4b", // kodak-vision3-500t
+        "10f0d70c4880afe2": "ae91aaed8b1bdbd7fd32f9065089f84c217fa3131863b591d19c42c4a78b3f40", // kodak-vision3-500t-cinema
+    ]
+
+    /// Output digests for a frame with no edit with `stockGrayToneStep`, only where they differ from `correctedToneStep`'s.
+    /// Recorded as `recordedExposedBaseWithStockGrayToneStep` was.
+    static let recordedNoEditWithStockGrayToneStep: [String: String] = [
+        "fa3a1299355b5f19": "5ed1756c70baa51a3b321528422eeeab551ae2a27bf9fb7b07ba11f1a66c6ef4", // cinestill-800t
+        "68cea9cb1de55610": "631cea2760573ee131bd25958e87fbb78af3d931b1c48bebf14ec0687af6ed2a", // kodak-vision3-500t
+        "10f0d70c4880afe2": "7a32a975af52f613dd4c9dbbfd58d14a60605b0dda5705aa734fad960716f783", // kodak-vision3-500t-cinema
+    ]
+
     /// The toy stock and every baked stock in `build/stocks` render their recorded digests. A fresh
     /// checkout with no `build/stocks` checks the toy stock alone; when baked stocks are present, any
     /// whose fingerprint is missing from `recorded` fails rather than silently skipping coverage.
@@ -532,6 +558,19 @@ import Testing
                   edits: { [.identity] }, tone: Self.correctedToneStep)
     }
 
+    /// A frame saved on 2026-12-05-1 renders the second version's bytes at these settings on every stock, the tungsten ones
+    /// too, and the current version renders them on every stock but those: there its table and its burn's colour follow the
+    /// stock's own gray, and the bytes are recorded apart.
+    @Test func theLaterToneStepsRenderTheCorrectedOnesBytesButOnAStockOfAnotherGray() throws {
+        let exposed = Self.recordedExposedBaseWithToneStep.merging(Self.recordedExposedBaseWithCorrectedToneStep) { $1 }
+        let noEdit = Self.recordedNoEditWithToneStep.merging(Self.recordedNoEditWithCorrectedToneStep) { $1 }
+        try check(exposed, edits: Self.exposedBaseEdits, tone: Self.neutralOffsetToneStep)
+        try check(noEdit, edits: { [.identity] }, tone: Self.neutralOffsetToneStep)
+        try check(exposed.merging(Self.recordedExposedBaseWithStockGrayToneStep) { $1 }, edits: Self.exposedBaseEdits,
+                  tone: Self.stockGrayToneStep)
+        try check(noEdit.merging(Self.recordedNoEditWithStockGrayToneStep) { $1 }, edits: { [.identity] }, tone: Self.stockGrayToneStep)
+    }
+
     /// A renderer keeps one tone table at a time, so a frame on either version after the other renders that version's bytes.
     @Test func oneRendererRendersEachToneVersionsOwnBytes() throws {
         let gpu = try GPU()
@@ -542,7 +581,10 @@ import Testing
             guard let corrected = Self.recordedExposedBaseWithCorrectedToneStep[fingerprint],
                   let first = Self.recordedExposedBaseWithToneStep[fingerprint] else { continue }
             let renderer = try FilmRenderer(gpu: gpu, stock: stock)
-            for (tone, expected) in [(Self.toneStep, first), (Self.correctedToneStep, corrected), (Self.toneStep, first)] {
+            // The current version keeps a gray of its own beside the table where the stock's is not the scene's.
+            let current = Self.recordedExposedBaseWithStockGrayToneStep[fingerprint] ?? corrected
+            for (tone, expected) in [(Self.toneStep, first), (Self.correctedToneStep, corrected), (Self.stockGrayToneStep, current),
+                                     (Self.neutralOffsetToneStep, corrected), (Self.stockGrayToneStep, current), (Self.toneStep, first)] {
                 #expect(try Self.digest(stock: stock, gpu: gpu, edits: edits, tone: tone, renderer: renderer) == expected, "\(stock.id) \(tone.version)")
             }
         }

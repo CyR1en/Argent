@@ -30,26 +30,24 @@ import Testing
         try frame(gpu, gray: gray) { _, _ in 0.18 * pow(2, stops) }
     }
 
-    /// The gray `stock` is timed to print neutral, as a share of the scene's: the scene's own on every stock but a layer-log
-    /// one of another native light, whose three layers a gray of that light exposes alike
+    /// The gray `stock` is timed to print neutral under its native light, as a share of the scene's: the scene's own on every
+    /// stock but a layer-log one of another native light, whose three layers a gray of that light exposes alike
     /// (`exposureTransform.nativeReferenceGray`: the 3200 K gray on the three tungsten stocks of a schema 3 bake). The scene's
     /// gray is daylight to such a stock and prints blue, 0.09, 0.21 and 0.46 at mid-gray on CineStill 800T (2026-12-10).
+    ///
+    /// It is read from the manifest here, not from `Stock.toneGray`, so the tone step is held to the stock and not to itself.
+    /// Until 2026-12-10-1 the step held the scene's gray on every stock and tinted this one where the two differ: a flat field
+    /// of it through the app's settings at burn 1 and dodge 0.5 on CineStill 800T printed blue over luminance 2.07 against
+    /// 1.02 at 0.75 stops under mid-gray, and 0.68 against 1.00 at 2.5 over (GPU, 2026-12-10).
     private static func ownGray(_ stock: Stock) -> SIMD3<Float> {
         guard stock.negativeCoordinateSpace == .layerLog, let gray = stock.exposureTransform?.nativeReferenceGray else { return SIMD3(repeating: 1) }
         return gray
     }
 
-    /// What the tone step does on such a stock since schema 3, recorded here until it is decided how to mend it. The table is
-    /// still solved around the scene's gray (`PrintTone.solved`), whose blue the solve cannot hold inside its box, and the
-    /// offsets that hold a blue tint the stock's own gray. A flat field of that gray, which prints neutral, through the app's
-    /// settings for it at burn 1 and dodge 0.5 on CineStill 800T: blue over luminance 2.07 against 1.02 at 0.75 stops under
-    /// mid-gray, and 0.68 against 1.00 at 2.5 over; at burn 0.3 and dodge 0.1, 1.11 and 0.96 (GPU, 2026-12-10). Before schema
-    /// 3 the scene's gray was these stocks' own and every entry held within 0.005, as it does again when the table is
-    /// solved around the stock's own gray; a burn's share of colour, taken toward the scene's gray, then leaves 0.02 to 0.03
-    /// on the burned whites below.
-    private static let tungstenTint: Comment = "the tone step is solved around the scene's gray, which a tungsten stock prints blue"
-
-    private static func printsAnotherGray(_ stock: Stock) -> Bool { ownGray(stock) != SIMD3(repeating: 1) }
+    /// The capture lights `stock` offers that are not its native one, and no light, which is the native one.
+    private static func captureLights(_ stock: Stock) -> [String?] {
+        [nil] + (stock.captureResponse?.illuminants.keys.sorted() ?? []).filter { stock.captureIlluminant($0) != nil }
+    }
 
     private func pixels(_ texture: MTLTexture) -> [Float16] {
         var values = [Float16](repeating: 0, count: Self.side * Self.side * 4)
@@ -109,7 +107,7 @@ import Testing
     }
 
     /// The defect this guards: a burn on Portra 400 turned a white sky lavender, and only an eye could see it. The white is
-    /// each stock's own (`ownGray`), and the tungsten stocks do not keep theirs (`tungstenTint`).
+    /// each stock's own (`ownGray`): a tungsten stock's is the 3200 K white, which the step tinted until 2026-12-10-1.
     @Test func aBurnedWhiteKeepsItsColourOnEveryBakedStock() throws {
         let gpu = try GPU()
         for url in LightCompilerBaselineTests.bakedStocks {
@@ -128,10 +126,8 @@ import Testing
                     return max(abs(Float(p[0]) / y - Float(plain[0]) / max(luminance(plain), 1e-4)),
                                abs(Float(p[2]) / y - Float(plain[2]) / max(luminance(plain), 1e-4)))
                 }
-                withKnownIssue(Self.tungstenTint) {
-                    #expect(tilt(held) <= tilt(uneven) + 1e-3, "\(stock.id) at \(stops) stops: held \(tilt(held)), plain offset \(tilt(uneven))")
-                    #expect(tilt(held) < 0.02, "\(stock.id) at \(stops) stops: a gray stays its own colour, moved \(tilt(held))")
-                } when: { Self.printsAnotherGray(stock) }
+                #expect(tilt(held) <= tilt(uneven) + 1e-3, "\(stock.id) at \(stops) stops: held \(tilt(held)), plain offset \(tilt(uneven))")
+                #expect(tilt(held) < 0.02, "\(stock.id) at \(stops) stops: a gray stays its own colour, moved \(tilt(held))")
                 #expect(luminance(held) < luminance(plain), "\(stock.id) at \(stops) stops still darkens")
             }
         }
@@ -184,8 +180,7 @@ import Testing
 
     /// Every entry of the table on every stock: finite, no step between neighbours beyond what the plain offset takes, and
     /// a gray at every level the frame's light reaches keeps its colour. A solve that gave up would show here, not just
-    /// at the levels a test happens to name. The gray is each stock's own (`ownGray`), and the tungsten stocks do not keep
-    /// theirs (`tungstenTint`).
+    /// at the levels a test happens to name. The gray is each stock's own (`ownGray`).
     @Test(arguments: [(burn: Float(0.3), dodge: Float(0.1)), (0.6, 0.3), (1, 0.5)])
     func theTableHoldsOnEveryBakedStockAtEveryLevel(strength: (burn: Float, dodge: Float)) throws {
         for url in LightCompilerBaselineTests.bakedStocks {
@@ -222,9 +217,7 @@ import Testing
                     worstHeld = max(worstHeld, max(tilt.x, max(tilt.y, tilt.z)))
                 }
                 #expect(worstStep <= 3 * worstPlainStep + 0.004, "\(stock.id) rated \(String(describing: rating)): step \(worstStep), plain \(worstPlainStep)")
-                withKnownIssue(Self.tungstenTint) {
-                    #expect(worstHeld < 0.06, "\(stock.id) rated \(String(describing: rating)) at \(strength): a gray's colour moves \(worstHeld)")
-                } when: { Self.printsAnotherGray(stock) }
+                #expect(worstHeld < 0.06, "\(stock.id) rated \(String(describing: rating)) at \(strength): a gray's colour moves \(worstHeld)")
                 print("TONETABLE \(stock.id) rated \(rating.map { Int($0) } ?? 0) burn \(strength.burn): step \(worstStep), plain step \(worstPlainStep), colour \(worstHeld)")
             }
         }
@@ -406,7 +399,8 @@ import Testing
         #expect(try JSONDecoder().decode(PrintTone.self, from: data) == tone)
         let negative = Data(#"{"burn":-1,"dodge":0,"referenceStops":0,"version":"2026-11-05-2"}"#.utf8)
         #expect(throws: (any Error).self) { try JSONDecoder().decode(PrintTone.self, from: negative) }
-        #expect(PrintTone.currentVersion == "2026-12-05-1" && PrintTone.versions == ["2026-11-05-2", "2026-11-23-1", "2026-12-05-1"])
+        #expect(PrintTone.currentVersion == "2026-12-10-1"
+                && PrintTone.versions == ["2026-11-05-2", "2026-11-23-1", "2026-12-05-1", "2026-12-10-1"])
         let first = Data(#"{"burn":0.5,"dodge":0.25,"referenceStops":-0.3,"version":"2026-11-05-2"}"#.utf8)
         let recorded = try JSONDecoder().decode(PrintTone.self, from: first)
         #expect(recorded.version == "2026-11-05-2" && PrintTone.supports(version: recorded.version), "a recipe on the first version keeps it")
@@ -569,6 +563,140 @@ import Testing
         }
         #expect(unmoved.contains(LightCompilerBaselineTests.toyStock().id), "the toy stock never reaches white")
         if !LightCompilerBaselineTests.bakedStocks.isEmpty { #expect(unmoved.count > 1, "some baked stock's table does not move: \(unmoved)") }
+    }
+
+    /// The gray the current version holds is the one that exposes the stock's three layers alike under the capture light, at
+    /// luminance 1: the scene's own, exactly, on a stock that is not layer-log, on a monochrome one and on a daylight stock
+    /// under its native light, and the native light's gray on a tungsten one. No earlier version has one.
+    @Test func theStocksGrayExposesItsLayersAlikeUnderEveryCaptureLight() throws {
+        let scene = SIMD3<Float>(repeating: 1)
+        #expect(LightCompilerBaselineTests.toyStock().toneGray(illuminantID: nil) == scene, "a stock that is not layer-log")
+        var others = 0
+        for stock in try Self.everyStock {
+            for light in Self.captureLights(stock) {
+                let gray = stock.toneGray(illuminantID: light), name = "\(stock.id) under \(light ?? "its native light")"
+                var settings = DevelopSettings()
+                settings.captureIlluminantID = light
+                for version in PrintTone.versions.dropLast() {
+                    #expect(PrintTone(burn: 0.6, dodge: 0.3, version: version).stockGray(stock: stock, settings: settings) == nil, "\(name) on \(version)")
+                }
+                let held = PrintTone(burn: 0.6, dodge: 0.3).stockGray(stock: stock, settings: settings)
+                #expect(held == (gray == scene ? nil : gray), "\(name)")
+                guard stock.negativeCoordinateSpace == .layerLog, stock.monochrome == nil else {
+                    #expect(gray == scene, "\(name) is not a layer-log colour stock")
+                    continue
+                }
+                #expect(abs(simd_dot(gray, Rec2020.luma) - 1) < 1e-5, "\(name): luminance \(simd_dot(gray, Rec2020.luma))")
+                let exposed = LayerExposureParameters(stock: stock, illuminantID: light).exposure(compressed: gray * 0.18, gain: 1)
+                #expect((exposed.max() - exposed.min()) / exposed.max() < 1e-3, "\(name): the layers take \(exposed)")
+                if light == nil {
+                    let native = Self.ownGray(stock)
+                    #expect(simd_reduce_max(abs(gray - native / simd_dot(native, Rec2020.luma))) < 1e-5, "\(name): \(gray) against \(native)")
+                    #expect((gray == scene) == (native == scene), "\(name): the scene's gray is the scene's exactly")
+                }
+                if gray != scene { others += 1 }
+            }
+        }
+        if !LightCompilerBaselineTests.bakedStocks.isEmpty { #expect(others > 0, "a schema 3 bake has stocks under other lights") }
+    }
+
+    /// A frame saved on 2026-12-05-1 keeps its table on every stock, and the current version solves that table again wherever
+    /// the stock's gray is the scene's, to the bit, so those frames render as they did; where it is not, the table moves.
+    @Test func theCurrentVersionMovesOnlyWhereTheStocksGrayIsNotTheScenes() throws {
+        var moved: [String] = [], same = 0
+        for stock in try Self.everyStock {
+            for light in Self.captureLights(stock) {
+                for var settings in Self.settingsAcrossAims(stock) {
+                    settings.captureIlluminantID = light
+                    let tone = PrintTone(burn: 0.6, dodge: 0.3, referenceStops: -0.3)
+                    var previous = tone
+                    previous.version = "2026-12-05-1"
+                    let table = try tone.table(stock: stock, settings: settings), before = try previous.table(stock: stock, settings: settings)
+                    if tone.stockGray(stock: stock, settings: settings) == nil {
+                        #expect(table == before, "\(stock.id) under \(light ?? "its native light")")
+                        same += 1
+                    } else if table != before {
+                        moved.append("\(stock.id) under \(light ?? "its native light")")
+                    }
+                }
+            }
+        }
+        #expect(same > 0, "the toy stock's gray is the scene's")
+        if LightCompilerBaselineTests.bakedStocks.contains(where: { $0.lastPathComponent == "cinestill-800t" }) {
+            #expect(moved.contains("cinestill-800t under its native light"), "a tungsten stock's table follows its gray: \(moved)")
+        }
+    }
+
+    /// Under a capture light that is not the stock's native one, the gray that keeps its colour is that light's
+    /// (`Stock.toneGray`): daylight through an 85B on a tungsten stock, tungsten light on a daylight one. Every entry of the
+    /// table holds it, and a burned white of it stays its colour in the render.
+    @Test func theStocksGrayKeepsItsColourUnderEveryCaptureLight() throws {
+        let gpu = try GPU()
+        for url in LightCompilerBaselineTests.bakedStocks {
+            let stock = try Stock.load(from: url)
+            let renderer = try FilmRenderer(gpu: gpu, stock: stock)
+            for light in Self.captureLights(stock) where light != nil {
+                let gray = stock.toneGray(illuminantID: light), name = "\(stock.id) under \(light ?? "")"
+                var settings = DevelopSettings(labBalance: SIMD3(0.05, 0, -0.05))
+                settings.captureIlluminantID = light
+                let table = try PrintTone(burn: 1, dodge: 0.5).table(stock: stock, settings: settings)
+                let offset = settings.printOffset(for: stock), encoding = stock.negative.encoding
+                func share(_ rgb: SIMD3<Float>) -> SIMD3<Float> { rgb / max(simd_dot(rgb, Rec2020.luma), 1e-4) }
+                func printed(_ a: SIMD3<Float>) -> SIMD3<Float> { stock.print.sample(encoded: a.clamped(lowerBound: .zero, upperBound: SIMD3(repeating: 1))) }
+                var worstHeld: Float = 0
+                for i in table.indices {
+                    let scene = PrintToneTableInfo.firstStops + Float(i) * PrintToneTableInfo.stepStops
+                    guard scene > -encoding.stopsBelowMidGray, scene < encoding.stopsAboveMidGray else { continue }
+                    let film = Self.negativeGray(stock, scene: scene, rated: 0, settings: settings, gray: gray) + offset
+                    let unmoved = printed(film)
+                    guard simd_dot(unmoved, Rec2020.luma) > 0.01 else { continue }
+                    worstHeld = max(worstHeld, simd_reduce_max(abs(share(printed(film + SIMD3(table[i].x, table[i].y, table[i].z))) - share(unmoved))))
+                }
+                #expect(worstHeld < 0.06, "\(name): a gray's colour moves \(worstHeld) in the table")
+
+                var lit = DevelopSettings()
+                lit.captureIlluminantID = light
+                let source = try flat(gpu, stops: 2.5, gray: gray)
+                let plain = try render(gpu, renderer, source, lit)
+                lit.tone = PrintTone(burn: 0.6, dodge: 0)
+                let held = try render(gpu, renderer, source, lit)
+                let tilt = max(abs(Float(held[0]) / max(luminance(held), 1e-4) - Float(plain[0]) / max(luminance(plain), 1e-4)),
+                               abs(Float(held[2]) / max(luminance(held), 1e-4) - Float(plain[2]) / max(luminance(plain), 1e-4)))
+                #expect(tilt < 0.02, "\(name): a burned white of that light moved \(tilt)")
+                #expect(luminance(held) < luminance(plain), "\(name) still darkens")
+            }
+        }
+    }
+
+    /// The CPU's reading of a print (`PrintPatchResponse`, which Auto's sequence and detail measures predict with) is the
+    /// render's under the tone step on every baked stock: a dodged and a burned flat field of the stock's gray, and of a pale
+    /// colour against it, whose colour the burn takes toward that gray on both paths (`print_tone_colour`). Measured
+    /// 2026-12-10: 0.0005 apart at the most on the 14 films, one half-float step of the print there, and 0.0017 on Neutral. A
+    /// CPU path that took the colour toward the scene's gray is 0.016 to 0.037 apart on the tungsten stocks' burned fields.
+    @Test func theCPUResponseIsTheRendersUnderTheToneStepOnEveryBakedStock() throws {
+        let gpu = try GPU()
+        var worst: Float = 0
+        for url in LightCompilerBaselineTests.bakedStocks {
+            let stock = try Stock.load(from: url)
+            let renderer = try FilmRenderer(gpu: gpu, stock: stock)
+            let gray = stock.toneGray(illuminantID: nil)
+            var settings = DevelopSettings()
+            settings.tone = PrintTone(burn: 0.8, dodge: 0.4)
+            let response = try PrintPatchResponse(stock: stock, settings: settings)
+            for tint in [SIMD3<Float>(repeating: 1), SIMD3(1.12, 1, 0.82)] {
+                for stops in [Float(-2.5), 2.5] {
+                    let out = try render(gpu, renderer, try flat(gpu, stops: stops, gray: gray * tint), settings)
+                    // The pixel as the frame's half floats hold it, and its own level for the base, which a flat field's is.
+                    let light = gray * tint * (0.18 * exp2(stops))
+                    let pixel = SIMD3(Float(Float16(light.x)), Float(Float16(light.y)), Float(Float16(light.z)))
+                    let predicted = response.sample(pixel, baseStops: log2(simd_dot(pixel, Rec2020.luma) / 0.18)).rgb
+                    let apart = simd_reduce_max(abs(predicted - SIMD3(Float(out[0]), Float(out[1]), Float(out[2]))))
+                    worst = max(worst, apart)
+                    #expect(apart < 3e-3, "\(stock.id) tint \(tint) at \(stops) stops: CPU \(predicted), render \(out[0]) \(out[1]) \(out[2])")
+                }
+            }
+        }
+        print("TONECPU the CPU response and the render under the tone step: \(worst) apart at the most")
     }
 
     @Test func indoorCoolingLabBalanceDoesNotInjectWarmthIntoToneTable() throws {

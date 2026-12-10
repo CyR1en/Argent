@@ -25,8 +25,10 @@ import Testing
         Mask(isEnabled: isEnabled, components: [MaskRender.everywhere], amount: amount, adjustments: adjustments, balance: balance)
     }
 
-    private static func print(_ gpu: GPU, _ renderer: FilmRenderer, _ settings: DevelopSettings) throws -> [SIMD3<Float>] {
-        let frame = try MaskRender.frame(gpu, pixels, width: width)
+    /// The ramp through `settings`, as a share of `gray`: the scene's own unless a test prints a stock's.
+    private static func print(_ gpu: GPU, _ renderer: FilmRenderer, _ settings: DevelopSettings,
+                              gray: SIMD3<Float> = SIMD3(repeating: 1)) throws -> [SIMD3<Float>] {
+        let frame = try MaskRender.frame(gpu, pixels.map { $0 * gray }, width: width)
         return MaskRender.read(try renderer.render(frame, settings: settings).image.texture)
     }
 
@@ -227,11 +229,19 @@ import Testing
     @Test func underTheToneStepAMaskIsTheShiftWithoutSolvingTheStepAgain() throws {
         let gpu = try GPU()
         let limits = PrintTone(burn: 1.25, dodge: 0.5, referenceStops: 0)   // `RollControls`' burnLimit and dodgeLimit
-        var worstBurned: Float = 0, least: Float = .infinity, leastOnCinema: Float = .infinity, worstDodged: Float = 0
+        var worstBurned: Float = 0, least: Float = .infinity, worstDodged: Float = 0
+        var films = 0
         for stock in try MaskRender.stocks().dropFirst() {
+            if stock.id != "argent-neutral" { films += 1 }
             let renderer = try FilmRenderer(gpu: gpu, stock: stock)
+            // The ramp's neutrals are the stock's own, the gray the tone step holds since 2026-12-10-1: the scene's on every stock
+            // but a layer-log one of another native light (`exposureTransform.nativeReferenceGray`, the 3200 K gray on the three
+            // tungsten stocks), to which the scene's gray is daylight and prints blue.
+            let gray = stock.negativeCoordinateSpace == .layerLog ? stock.exposureTransform?.nativeReferenceGray ?? SIMD3(repeating: 1) : SIMD3(repeating: 1)
             for balance in [MaskBalance(warmth: 100), MaskBalance(magenta: 100)] {
-                func run(_ settings: DevelopSettings) throws -> [SIMD3<Float>] { try Self.print(gpu, renderer, settings).map { Self.lab(simd_max($0, SIMD3<Float>.zero)) } }
+                func run(_ settings: DevelopSettings) throws -> [SIMD3<Float>] {
+                    try Self.print(gpu, renderer, settings, gray: gray).map { Self.lab(simd_max($0, SIMD3<Float>.zero)) }
+                }
                 let plain = try run(DevelopSettings(manual: try MaskRender.manual(), tone: limits))
                 let masked = try run(DevelopSettings(manual: try MaskRender.manual(masks: [Self.masked(balance)]), tone: limits))
                 let global = try run(DevelopSettings(labBalance: Self.labBalance(balance), manual: try MaskRender.manual(), tone: limits))
@@ -241,12 +251,8 @@ import Testing
                     let frame = simd_length(SIMD2(global[step].y - plain[step].y, global[step].z - plain[step].z))
                     MaskRender.report("\(stock.id) \(balance) at \(log2(Self.pixels[step].x / 0.18)) EV, L* \(plain[step].x): a*b* moved by the mask \(mask), by Lab balance \(frame), apart \(simd_length(masked[step] - global[step]))")
                     worstBurned = max(worstBurned, simd_length(masked[step] - global[step]))
-                    // Neutral is not held to the mask being the stronger, and Cinema 500T is held to less: see below.
-                    if stock.id == "kodak-vision3-500t-cinema" {
-                        leastOnCinema = min(leastOnCinema, mask - frame)
-                    } else if stock.id != "argent-neutral" {
-                        least = min(least, mask - frame)
-                    }
+                    // Neutral is not held to the mask being the stronger: see below.
+                    if stock.id != "argent-neutral" { least = min(least, mask - frame) }
                 }
                 // The dodged end, from three stops under the print's mid-gray to a quarter under: the table is solved there too, and the two differ either way.
                 for step in (0..<Self.width) where (-3 ... -0.25).contains(log2(Self.pixels[step].x / 0.18)) {
@@ -258,15 +264,18 @@ import Testing
         // Measured 2026-11-09 on the six bundled stocks: Warmth by the mask moves a*b* 10.0 to 14.3 there and by Lab balance 0.8 to 5.5, Magenta 6.5
         // to 8.8 against 0.6 to 3.5; the two are up to 12.2 ΔE apart, and the mask is the stronger by 5.0 and more. On dodged neutrals, up to 7.7 apart.
         MaskRender.report("dodged neutrals under Auto's limits, full slider: mask and Lab balance at most \(worstDodged) ΔE apart")
-        // Measured again 2026-12-10 on the schema 3 bake: the two are up to 8.1 ΔE apart on burned neutrals (`kodak-portra-800`) and
-        // 6.9 on dodged. On 13 films the mask is the stronger by 3.1 to 5.1, and they keep their bound of 3. On
-        // `kodak-vision3-500t-cinema` it is by 2.5: a Lab balance moves its burned neutrals by 3.0 at the least, against 0.3 to 1.1 on
-        // the others. Its own bound is 2, a fifth under that. On Neutral a frame's Lab balance moves a burned neutral as far as a
-        // mask's does (9.9 to 11.1 against 9.8 to 11.6, at most 0.7 ΔE apart), so the mask is not the stronger there and Neutral is
-        // held only to how far apart the two may be.
+        // Measured again 2026-12-10 on the schema 3 bake, each stock's own gray on the ramp, tone step 2026-12-10-1: the two are up
+        // to 8.1 ΔE apart on burned neutrals (`kodak-portra-800`) and 4.6 on dodged. On the 14 films the mask is the stronger by 3.1
+        // (`fujifilm-superia-400`) to 5.2, and they keep their bound of 3; `kodak-vision3-500t-cinema` is at 3.5, where a Lab balance
+        // moves its burned neutrals by 3.4 at the least against 0.3 to 1.2 on the others. On Neutral a frame's Lab balance moves a
+        // burned neutral as far as a mask's does (9.9 to 11.1 against 9.8 to 11.6, at most 0.7 ΔE apart), so the mask is not the
+        // stronger there and Neutral is held only to how far apart the two may be.
+        //
+        // On the scene's gray, which a tungsten stock prints blue, the same step leaves `cinestill-800t` at 2.7 and
+        // `kodak-vision3-500t-cinema` at 2.7: a burned daylight white on those is coloured light to the step, not a neutral.
         #expect(worstBurned < 15)
-        #expect(least > 3)
-        #expect(leastOnCinema > 2)
+        // With no burned neutral read the least is still infinity, which is over any bound: a bake's films must have been read.
+        #expect(least > 3 && (least.isFinite || films == 0), "\(films) films, the mask the stronger by \(least) at the least")
         #expect(worstDodged < 10)
     }
 
