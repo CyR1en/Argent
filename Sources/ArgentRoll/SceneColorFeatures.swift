@@ -188,23 +188,32 @@ struct SceneColorFeatures: Sendable {
         return matches
     }
 
-    /// The mutual matches of the oriented descriptors, then of the upright ones. The four scans, each set's nearest
-    /// both ways, are independent, so a large enough pair runs them at once; each takes its offers in the same order
-    /// either way.
+    /// The mutual matches of the oriented descriptors, then of the upright ones. Each set's scores are made once and read by
+    /// both its scans, as one loop read them; the two products, then the four scans, each set's nearest both ways, are
+    /// independent, so a large enough pair runs them at once; each scan takes its offers in the same order either way.
     private func mutualMatches(_ other: Self, ratio: Float) -> [(a: Int, b: Int, distance: Float)] {
         let m = points.count, n = other.points.count
         let sets = [(oriented, other.oriented), (upright, other.upright)]
         let points = points, targets = other.points
+        var scores = [[Float]](repeating: [], count: 2)
         var nearest = [[Nearest]](repeating: [], count: 4)
         if m * n >= 4096 {
+            scores.withUnsafeMutableBufferPointer { scores in
+                let output = Shared(base: scores.baseAddress!)
+                DispatchQueue.concurrentPerform(iterations: 2) { set in
+                    output.base[set] = Self.scores(sets[set].0, against: sets[set].1, m: m, n: n)
+                }
+            }
+            let made = scores
             nearest.withUnsafeMutableBufferPointer { nearest in
                 let output = Shared(base: nearest.baseAddress!)
                 DispatchQueue.concurrentPerform(iterations: 4) { job in
-                    output.base[job] = Self.nearest(job, sets: sets, m: m, n: n, points: points, targets: targets)
+                    output.base[job] = Self.nearest(job, scores: made[job / 2], m: m, n: n, points: points, targets: targets)
                 }
             }
         } else {
-            for job in 0..<4 { nearest[job] = Self.nearest(job, sets: sets, m: m, n: n, points: points, targets: targets) }
+            for set in 0..<2 { scores[set] = Self.scores(sets[set].0, against: sets[set].1, m: m, n: n) }
+            for job in 0..<4 { nearest[job] = Self.nearest(job, scores: scores[job / 2], m: m, n: n, points: points, targets: targets) }
         }
         return (0..<2).flatMap { set in
             let forward = nearest[2 * set], backward = nearest[2 * set + 1]
@@ -216,13 +225,11 @@ struct SceneColorFeatures: Sendable {
         }
     }
 
-    /// Scan `job`: the nearest targets of `sets[job / 2]`'s descriptors when `job` is even, else its targets' nearest
+    /// Scan `job` of a set's `scores`: its descriptors' nearest targets when `job` is even, else its targets' nearest
     /// descriptors.
-    private static func nearest(_ job: Int, sets: [([Float], [Float])], m: Int, n: Int, points: [Point], targets: [Point])
+    private static func nearest(_ job: Int, scores: [Float], m: Int, n: Int, points: [Point], targets: [Point])
         -> [Nearest] {
-        let (descriptors, against) = sets[job / 2]
-        let scores = scores(descriptors, against: against, m: m, n: n)
-        return job % 2 == 0 ? forwardNearest(scores, m: m, n: n, targets: targets)
+        job % 2 == 0 ? forwardNearest(scores, m: m, n: n, targets: targets)
             : backwardNearest(scores, m: m, n: n, points: points)
     }
 
@@ -590,7 +597,8 @@ struct SequenceRaster {
         else { return nil }
         let w = image.width, h = image.height
         guard min(w, h) >= 38, max(w, h) <= 240 else { return nil }
-        var gray = [UInt8](unsafeUninitializedCapacity: w * h) { _, initCount in initCount = w * h }
+        // Zeroed, as the context's pixels are drawn over: a preview with alpha leaves what is beneath where it is clear.
+        var gray = [UInt8](repeating: 0, count: w * h)
         let drawn = gray.withUnsafeMutableBytes { bytes -> Bool in
             guard let context = CGContext(data: bytes.baseAddress, width: w, height: h, bitsPerComponent: 8,
                                           bytesPerRow: w, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0) else { return false }
