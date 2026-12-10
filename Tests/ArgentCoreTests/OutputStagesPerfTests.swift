@@ -486,6 +486,9 @@ struct OutputStagesBenchTests {
             encoder.endEncoding()
             commandBuffer.commit()
             commandBuffer.waitUntilCompleted()
+            // A probe that failed on the GPU leaves the counters at their zeros, which would read as no miss.
+            #expect(commandBuffer.status == .completed)
+            if let error = commandBuffer.error { throw error }
             let result = counters.contents().bindMemory(to: UInt32.self, capacity: 2)
             #expect(result[0] == 0, "\(space): \(result[0]) of \(hues) hues outside the table's interval, by up to \(Float(bitPattern: result[1]))")
         }
@@ -610,9 +613,11 @@ struct OutputStagesBenchTests {
         for texture in [half, full] {
             for longEdge in [1000, 777, 512, 300, 255, 97, 33, 1] {
                 let scale = Double(longEdge) / Double(max(texture.width, texture.height))
-                let got = Self.texels(try resize.resized(texture, scale: scale).texture)
-                let expected = Self.texels(try main.resized(texture, scale: scale))
+                let resized = try resize.resized(texture, scale: scale).texture, reference = try main.resized(texture, scale: scale)
                 let format = texture.pixelFormat == .rgba32Float ? "float" : "half"
+                #expect(resized.width == reference.width && resized.height == reference.height,
+                        "\(format) to \(longEdge): \(resized.width) by \(resized.height), main's \(reference.width) by \(reference.height)")
+                let got = Self.texels(resized), expected = Self.texels(reference)
                 #expect(got == expected, "\(format) to \(longEdge): \(Self.differingTexels(got, expected)) samples differ")
             }
         }

@@ -325,9 +325,15 @@ enum MainOutputStages {
             if let error = commandBuffer.error { throw error }
         }
 
-        /// Main's `AreaResize.resized`: `texture` at `scale`, `AreaResize.size` pixels, in half floats.
+        /// Main's `AreaResize.size`, frozen with the kernels: each side at `scale`, rounded to the nearest, at least 1. Not the
+        /// stage's own, so a change to its sizing shows as a picture of another size rather than both made at the same wrong one.
+        static func size(width: Int, height: Int, scale: Double) -> (width: Int, height: Int) {
+            (max(1, Int((Double(width) * scale).rounded())), max(1, Int((Double(height) * scale).rounded())))
+        }
+
+        /// Main's `AreaResize.resized`: `texture` at `scale`, main's `AreaResize.size` pixels, in half floats.
         func resized(_ texture: MTLTexture, scale: Double) throws -> MTLTexture {
-            let size = AreaResize.size(width: texture.width, height: texture.height, scale: scale)
+            let size = Self.size(width: texture.width, height: texture.height, scale: scale)
             let output = try GPU.makeTexture(device: gpu.device, width: size.width, height: size.height, usage: [.shaderRead, .shaderWrite])
             try run(resize, [texture, output], width: size.width, height: size.height)
             return output
