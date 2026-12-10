@@ -227,7 +227,7 @@ import Testing
     @Test func underTheToneStepAMaskIsTheShiftWithoutSolvingTheStepAgain() throws {
         let gpu = try GPU()
         let limits = PrintTone(burn: 1.25, dodge: 0.5, referenceStops: 0)   // `RollControls`' burnLimit and dodgeLimit
-        var worstBurned: Float = 0, least: Float = .infinity, worstDodged: Float = 0
+        var worstBurned: Float = 0, least: Float = .infinity, leastOnCinema: Float = .infinity, worstDodged: Float = 0
         for stock in try MaskRender.stocks().dropFirst() {
             let renderer = try FilmRenderer(gpu: gpu, stock: stock)
             for balance in [MaskBalance(warmth: 100), MaskBalance(magenta: 100)] {
@@ -241,8 +241,12 @@ import Testing
                     let frame = simd_length(SIMD2(global[step].y - plain[step].y, global[step].z - plain[step].z))
                     MaskRender.report("\(stock.id) \(balance) at \(log2(Self.pixels[step].x / 0.18)) EV, L* \(plain[step].x): a*b* moved by the mask \(mask), by Lab balance \(frame), apart \(simd_length(masked[step] - global[step]))")
                     worstBurned = max(worstBurned, simd_length(masked[step] - global[step]))
-                    // Neutral is not held to the mask being the stronger: see below.
-                    if stock.id != "argent-neutral" { least = min(least, mask - frame) }
+                    // Neutral is not held to the mask being the stronger, and Cinema 500T is held to less: see below.
+                    if stock.id == "kodak-vision3-500t-cinema" {
+                        leastOnCinema = min(leastOnCinema, mask - frame)
+                    } else if stock.id != "argent-neutral" {
+                        least = min(least, mask - frame)
+                    }
                 }
                 // The dodged end, from three stops under the print's mid-gray to a quarter under: the table is solved there too, and the two differ either way.
                 for step in (0..<Self.width) where (-3 ... -0.25).contains(log2(Self.pixels[step].x / 0.18)) {
@@ -255,12 +259,14 @@ import Testing
         // to 8.8 against 0.6 to 3.5; the two are up to 12.2 ΔE apart, and the mask is the stronger by 5.0 and more. On dodged neutrals, up to 7.7 apart.
         MaskRender.report("dodged neutrals under Auto's limits, full slider: mask and Lab balance at most \(worstDodged) ΔE apart")
         // Measured again 2026-12-10 on the schema 3 bake: the two are up to 8.1 ΔE apart on burned neutrals (`kodak-portra-800`) and
-        // 6.9 on dodged. On 13 films the mask is the stronger by 3.1 to 5.1. On `kodak-vision3-500t-cinema` it is by 2.5: a Lab balance
-        // moves its burned neutrals by 3.0 at the least, against 0.3 to 1.1 on the others. The bound is 2, a fifth under that. On
-        // Neutral a frame's Lab balance moves a burned neutral as far as a mask's does (9.9 to 11.1 against 9.8 to 11.6, at most 0.7 ΔE
-        // apart), so the mask is not the stronger there and Neutral is held only to how far apart the two may be.
+        // 6.9 on dodged. On 13 films the mask is the stronger by 3.1 to 5.1, and they keep their bound of 3. On
+        // `kodak-vision3-500t-cinema` it is by 2.5: a Lab balance moves its burned neutrals by 3.0 at the least, against 0.3 to 1.1 on
+        // the others. Its own bound is 2, a fifth under that. On Neutral a frame's Lab balance moves a burned neutral as far as a
+        // mask's does (9.9 to 11.1 against 9.8 to 11.6, at most 0.7 ΔE apart), so the mask is not the stronger there and Neutral is
+        // held only to how far apart the two may be.
         #expect(worstBurned < 15)
-        #expect(least > 2)
+        #expect(least > 3)
+        #expect(leastOnCinema > 2)
         #expect(worstDodged < 10)
     }
 
