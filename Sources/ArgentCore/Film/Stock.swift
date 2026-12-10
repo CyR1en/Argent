@@ -820,6 +820,8 @@ public struct Stock: Sendable {
                             if j < n && ptr[j] >= 0x30 && ptr[j] <= 0x39 {
                                 var val = 0
                                 while j < n && ptr[j] >= 0x30 && ptr[j] <= 0x39 {
+                                    // Past what an Int holds, JSONDecoder decides, as for anything else this does not match.
+                                    guard val < 100_000_000_000_000_000 else { return nil }
                                     val = val * 10 + Int(ptr[j] - 0x30)
                                     j &+= 1
                                 }
@@ -853,11 +855,9 @@ public struct Stock: Sendable {
 
     /// Whether `name` is a plain file name inside a stock folder, the only kind a manifest may name.
     public static func isPlainFileName(_ name: String) -> Bool {
-        guard !name.isEmpty, name != ".", name != ".." else { return false }
-        for b in name.utf8 {
-            if b == 0x2F || b == 0x5C || b == 0x00 { return false }
-        }
-        return true
+        // Through `URL`, which refuses more than a slash, a backslash and a NUL: a name opening on U+FEFF, for one.
+        !name.isEmpty && name == URL(fileURLWithPath: name).lastPathComponent && name != ".." && name != "."
+            && !name.contains("/") && !name.contains("\\")
     }
 
     // MARK: Loading helpers
@@ -948,24 +948,25 @@ public struct Stock: Sendable {
         return try readAll(fd: fd, size: Int(st.st_size))
     }
 
-    /// Opens `name` if it exists as a regular file inside `directory` without following symlinks; throws if it is a symlink.
-    private static func openRegularFileIfPresent(named name: String, in directory: URL, dirFD: Int32 = -1) throws -> (fd: Int32, size: Int)? {
+    /// Opens `name`, a regular file directly inside `directory`, as `readRegularFileData` reads it: a symbolic link or
+    /// anything but a regular file is `badValue`, and a file that cannot be opened the `POSIXError` of the open.
+    private static func openRegularFile(named name: String, in directory: URL, dirFD: Int32 = -1) throws -> (fd: Int32, size: Int) {
         try validatePlainFileName(name)
         let ownFD = dirFD < 0
         let activeDirFD = ownFD ? open(directory.path, O_RDONLY | O_DIRECTORY) : dirFD
-        guard activeDirFD >= 0 else { return nil }
+        guard activeDirFD >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .ENOENT) }
         defer { if ownFD { close(activeDirFD) } }
         let fd = openat(activeDirFD, name, O_RDONLY | O_NOFOLLOW)
         guard fd >= 0 else {
             if errno == ELOOP {
                 throw StockError.badValue("\(name) must be a regular file inside the stock folder, not a symbolic link")
             }
-            return nil
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .ENOENT)
         }
         var st = stat()
         guard fstat(fd, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else {
             close(fd)
-            return nil
+            throw StockError.badValue("\(name) must be a regular file inside the stock folder")
         }
         return (fd, Int(st.st_size))
     }
@@ -1014,8 +1015,18 @@ public struct Stock: Sendable {
         if let binary { try validatePlainFileName(binary) }
         let lut: LUT3D
         let file: String
-        if let binary, let opened = try openRegularFileIfPresent(named: binary, in: directory, dirFD: dirFD) {
+        if let binary, try hasRegularFile(named: binary, in: directory, dirFD: dirFD) {
+            // There as a regular file, the binary is read or the load fails: one that cannot be opened is no cue to
+            // read the cube, and a FIFO is never opened.
             file = binary
+            let opened: (fd: Int32, size: Int)
+            do {
+                opened = try openRegularFile(named: binary, in: directory, dirFD: dirFD)
+            } catch let error as StockError {
+                throw error
+            } catch {
+                throw StockError.unreadableBinary(binary, reason: "\(error)")
+            }
             defer { close(opened.fd) }
             do {
                 let needDigest = !assets.isEmpty
@@ -1147,13 +1158,8 @@ public struct Stock: Sendable {
 
     /// The manifest names files beside it; a path that leaves the folder is not a stock.
     private static func validatePlainFileName(_ file: String) throws {
-        guard !file.isEmpty, file != "..", file != "." else {
+        guard !file.isEmpty, file == URL(fileURLWithPath: file).lastPathComponent, file != "..", file != "." else {
             throw StockError.badValue("\(file) is not a plain file name")
-        }
-        for b in file.utf8 {
-            if b == 0x2F || b == 0x00 {
-                throw StockError.badValue("\(file) is not a plain file name")
-            }
         }
     }
 
@@ -1507,84 +1513,101 @@ extension Stock {
             let negIdx: Int
             let printIdx: Int?
         }
-        var processIDs = Set<String>()
-        let validatedProcesses = try (manifest.processVariants ?? []).map { entry -> ValidatedProcess in
-            guard isVariantID(entry.id), processIDs.insert(entry.id).inserted else {
-                throw StockError.badValue("process variant '\(entry.id)' needs a unique plain id")
-            }
-            guard !entry.displayName.trimmingCharacters(in: .whitespaces).isEmpty,
-                  !entry.provenance.trimmingCharacters(in: .whitespaces).isEmpty else {
-                throw StockError.badValue("process variant '\(entry.id)' needs a display name and its provenance")
-            }
-            guard entry.densityRange.isFinite, entry.densityRange > 0 else {
-                throw StockError.badValue("process variant '\(entry.id)' densityRange must be positive")
-            }
-            let exposure = try entry.exposurePerUnit.map { try positiveTriple($0, "process \(entry.id) exposurePerUnit") }
-            guard entry.exposureJacobian == nil || exposure != nil else {
-                throw StockError.badValue("process variant '\(entry.id)' exposureJacobian needs its exposurePerUnit")
-            }
-            let jac = try exposure.flatMap {
-                try validatedJacobian(entry.exposureJacobian, exposurePerUnit: $0, densityRange: entry.densityRange,
-                                      "process \(entry.id) exposureJacobian")
-            }
-            let g = try entry.grain.map { try grainTable($0, ordered: true) }
-            let negIdx = scheduleLUT(entry.negative.file, entry.negative.binary, size: entry.negative.size, isNegative: true)
-            let printIdx = entry.print.map { scheduleLUT($0.file, $0.binary, size: $0.size, isNegative: false) }
-            return ValidatedProcess(entry: entry, exposure: exposure, jacobian: jac, grain: g, negIdx: negIdx, printIdx: printIdx)
-        }
-
         struct ValidatedPrint {
             let entry: ManifestV3.PrintVariant
             let exposure: SIMD3<Float>
             let jacobian: simd_float3x3?
             let printIdx: Int
         }
+        // The checks and the LUT loads in the order they always ran, one by one: each variant's checks with its LUTs
+        // in their place, then the presence, the file names, the base LUTs, the canister and the illuminant. The LUTs
+        // load together afterwards, and the error is the one the first failure in that order gives: a check that fails
+        // stops the walk, and only the LUTs before it are loaded to see whether one of them fails first.
+        var processIDs = Set<String>()
         var printIDs = Set<String>()
-        let validatedPrints = try (manifest.printVariants ?? []).map { entry -> ValidatedPrint in
-            guard isVariantID(entry.id), printIDs.insert(entry.id).inserted else {
-                throw StockError.badValue("print variant '\(entry.id)' needs a unique plain id")
-            }
-            guard !entry.displayName.trimmingCharacters(in: .whitespaces).isEmpty else {
-                throw StockError.badValue("print variant '\(entry.id)' needs a display name")
-            }
-            if let glare = entry.enlargerGlare {
-                guard glare.isFinite, glare >= 0, glare < 1 else {
-                    throw StockError.badValue("print variant '\(entry.id)' enlargerGlare must be in [0, 1)")
+        var validatedProcesses: [ValidatedProcess] = []
+        var validatedPrints: [ValidatedPrint] = []
+        var baseNegIdx = 0, basePrintIdx = 0
+        var canister: CanisterColor?
+        var kelvin: Float?
+        var declared: Set<String> = Set(assets.keys)
+        var failedCheck: Error?
+        var lutsBeforeFailedCheck = 0
+        do {
+            for entry in manifest.processVariants ?? [] {
+                guard isVariantID(entry.id), processIDs.insert(entry.id).inserted else {
+                    throw StockError.badValue("process variant '\(entry.id)' needs a unique plain id")
                 }
+                guard !entry.displayName.trimmingCharacters(in: .whitespaces).isEmpty,
+                      !entry.provenance.trimmingCharacters(in: .whitespaces).isEmpty else {
+                    throw StockError.badValue("process variant '\(entry.id)' needs a display name and its provenance")
+                }
+                guard entry.densityRange.isFinite, entry.densityRange > 0 else {
+                    throw StockError.badValue("process variant '\(entry.id)' densityRange must be positive")
+                }
+                let exposure = try entry.exposurePerUnit.map { try positiveTriple($0, "process \(entry.id) exposurePerUnit") }
+                guard entry.exposureJacobian == nil || exposure != nil else {
+                    throw StockError.badValue("process variant '\(entry.id)' exposureJacobian needs its exposurePerUnit")
+                }
+                let negIdx = scheduleLUT(entry.negative.file, entry.negative.binary, size: entry.negative.size, isNegative: true)
+                let printIdx = entry.print.map { scheduleLUT($0.file, $0.binary, size: $0.size, isNegative: false) }
+                let jac = try exposure.flatMap {
+                    try validatedJacobian(entry.exposureJacobian, exposurePerUnit: $0, densityRange: entry.densityRange,
+                                          "process \(entry.id) exposureJacobian")
+                }
+                let g = try entry.grain.map { try grainTable($0, ordered: true) }
+                validatedProcesses.append(ValidatedProcess(entry: entry, exposure: exposure, jacobian: jac, grain: g,
+                                                           negIdx: negIdx, printIdx: printIdx))
             }
-            let exposure = try positiveTriple(entry.exposurePerUnit, "print variant \(entry.id) exposurePerUnit")
-            let jac = try validatedJacobian(entry.exposureJacobian, exposurePerUnit: exposure,
-                                            densityRange: manifest.densityRange,
-                                            "print variant \(entry.id) exposureJacobian")
-            let printIdx = scheduleLUT(entry.file, entry.binary, size: entry.size, isNegative: false)
-            return ValidatedPrint(entry: entry, exposure: exposure, jacobian: jac, printIdx: printIdx)
-        }
+            for entry in manifest.printVariants ?? [] {
+                guard isVariantID(entry.id), printIDs.insert(entry.id).inserted else {
+                    throw StockError.badValue("print variant '\(entry.id)' needs a unique plain id")
+                }
+                guard !entry.displayName.trimmingCharacters(in: .whitespaces).isEmpty else {
+                    throw StockError.badValue("print variant '\(entry.id)' needs a display name")
+                }
+                if let glare = entry.enlargerGlare {
+                    guard glare.isFinite, glare >= 0, glare < 1 else {
+                        throw StockError.badValue("print variant '\(entry.id)' enlargerGlare must be in [0, 1)")
+                    }
+                }
+                let exposure = try positiveTriple(entry.exposurePerUnit, "print variant \(entry.id) exposurePerUnit")
+                let printIdx = scheduleLUT(entry.file, entry.binary, size: entry.size, isNegative: false)
+                let jac = try validatedJacobian(entry.exposureJacobian, exposurePerUnit: exposure,
+                                                densityRange: manifest.densityRange,
+                                                "print variant \(entry.id) exposureJacobian")
+                validatedPrints.append(ValidatedPrint(entry: entry, exposure: exposure, jacobian: jac, printIdx: printIdx))
+            }
 
-        let baseNegIdx = scheduleLUT(manifest.negative.file, manifest.negative.binary, size: manifest.negative.size, isNegative: true)
-        let basePrintIdx = scheduleLUT(manifest.print.file, manifest.print.binary, size: manifest.print.size, isNegative: false)
+            try validatePresence(manifest.scenePresence, reference: manifest.scenePresenceReference)
+
+            var lutFiles: [String?] = [manifest.negative.file, manifest.negative.binary, manifest.print.file, manifest.print.binary]
+            for p in validatedProcesses {
+                lutFiles.append(p.entry.negative.file)
+                lutFiles.append(p.entry.negative.binary)
+                lutFiles.append(p.entry.print?.file)
+                lutFiles.append(p.entry.print?.binary)
+            }
+            for p in validatedPrints {
+                lutFiles.append(p.entry.file)
+                lutFiles.append(p.entry.binary)
+            }
+            declared.formUnion(lutFiles.compactMap { $0 })
+            for file in declared where !isPlainFileName(file) { throw StockError.badValue("\(file) is not a plain file name") }
+
+            baseNegIdx = scheduleLUT(manifest.negative.file, manifest.negative.binary, size: manifest.negative.size, isNegative: true)
+            basePrintIdx = scheduleLUT(manifest.print.file, manifest.print.binary, size: manifest.print.size, isNegative: false)
+            canister = try manifest.canisterColor.map(canisterColor(_:))
+            kelvin = try validatedKelvin(manifest.bake?.captureIlluminantKelvin)
+        } catch {
+            failedCheck = error
+            lutsBeforeFailedCheck = lutRequests.count
+        }
 
         let characterLine = manifest.characterLine
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .flatMap { $0.isEmpty ? nil : $0 }
-        try validatePresence(manifest.scenePresence, reference: manifest.scenePresenceReference)
         let modelledPrint = manifest.modelledPrint.flatMap { $0.isEmpty ? nil : $0 }
-        let canister = try manifest.canisterColor.map(canisterColor(_:))
-        let kelvin = try validatedKelvin(manifest.bake?.captureIlluminantKelvin)
-
-        var declared: Set<String> = Set(assets.keys)
-        var lutFiles: [String?] = [manifest.negative.file, manifest.negative.binary, manifest.print.file, manifest.print.binary]
-        for p in validatedProcesses {
-            lutFiles.append(p.entry.negative.file)
-            lutFiles.append(p.entry.negative.binary)
-            lutFiles.append(p.entry.print?.file)
-            lutFiles.append(p.entry.print?.binary)
-        }
-        for p in validatedPrints {
-            lutFiles.append(p.entry.file)
-            lutFiles.append(p.entry.binary)
-        }
-        declared.formUnion(lutFiles.compactMap { $0 })
-        for file in declared where !isPlainFileName(file) { throw StockError.badValue("\(file) is not a plain file name") }
 
         let dirFD = open(directory.path, O_RDONLY | O_DIRECTORY)
         defer { if dirFD >= 0 { close(dirFD) } }
@@ -1592,8 +1615,8 @@ extension Stock {
         let hasSpec = dirFD >= 0 && fstatat(dirFD, specFileName, &specStat, 0) == 0
 
         let defaultEncoding = LogEncoding()
-        var loadedLUTs = [Result<LUT3D, Error>?](repeating: nil, count: lutRequests.count)
-        let requests = lutRequests
+        let requests = failedCheck == nil ? lutRequests : Array(lutRequests.prefix(lutsBeforeFailedCheck))
+        var loadedLUTs = [Result<LUT3D, Error>?](repeating: nil, count: requests.count)
         loadedLUTs.withUnsafeMutableBufferPointer { buf in
             let out = UncheckedBox(buf)
             DispatchQueue.concurrentPerform(iterations: requests.count) { idx in
@@ -1616,6 +1639,7 @@ extension Stock {
             }
         }
         let resolvedLUTs = try loadedLUTs.map { try $0!.get() }
+        if let failedCheck { throw failedCheck }
 
         let processes = validatedProcesses.map { p in
             ProcessVariant(

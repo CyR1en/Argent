@@ -196,7 +196,10 @@ public struct LUT3D: Sendable {
 
     private mutating func updateDomainCache() {
         domainSpan = domainMax - domainMin
-        isUnitDomain = domainMin == .zero && domainMax == SIMD3<Float>(repeating: 1)
+        // +0 bit for bit: from a minimum of -0, `input - domainMin` turns an input of -0 into +0, which the
+        // shortcut `input * maxIndexFloat` would not, and the sign of a zero sample with it.
+        isUnitDomain = domainMin.x.bitPattern == 0 && domainMin.y.bitPattern == 0 && domainMin.z.bitPattern == 0
+            && domainMax == SIMD3<Float>(repeating: 1)
     }
 
     public init(size: Int, encoding: LogEncoding = LogEncoding(), values: [Float]) throws {
