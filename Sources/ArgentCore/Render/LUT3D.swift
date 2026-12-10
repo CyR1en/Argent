@@ -413,6 +413,8 @@ public struct LUT3D: Sendable {
     /// optionally computing its SHA-256 digest in the same pass without allocating an intermediate `Data` buffer.
     static func parseBinary(fd: Int32, fileSize: Int, encoding: LogEncoding = LogEncoding(),
                             computeDigest: Bool) throws -> (lut: LUT3D, digest: SHA256.Digest?) {
+        // The bytes read so far, header, payload and trailer together: a file that ends early reports how far it reached.
+        var consumed = 0
         @inline(__always)
         func readExact(_ dst: UnsafeMutableRawPointer, count: Int) throws {
             var total = 0
@@ -420,8 +422,9 @@ public struct LUT3D: Sendable {
                 let n = Darwin.read(fd, dst.advanced(by: total), count - total)
                 if n > 0 {
                     total &+= n
+                    consumed &+= n
                 } else if n == 0 {
-                    throw LUTError.wrongBinaryLength(expected: fileSize, found: total)
+                    throw LUTError.wrongBinaryLength(expected: fileSize, found: consumed)
                 } else if errno == EINTR {
                     continue
                 } else {
@@ -516,7 +519,8 @@ public struct LUT3D: Sendable {
 
     // MARK: Metal
 
-    private final class TextureScratchPool: @unchecked Sendable {
+    /// One idle scratch buffer, the largest a texture upload has left, lent to the next upload it is large enough for.
+    final class TextureScratchPool: @unchecked Sendable {
         static let shared = TextureScratchPool()
         private let lock = NSLock()
         private var ptr: UnsafeMutablePointer<Float16>?
@@ -538,10 +542,13 @@ public struct LUT3D: Sendable {
         func release(_ buf: UnsafeMutablePointer<Float16>, capacity cap: Int, pooled: Bool) {
             guard pooled else { buf.deallocate(); return }
             lock.lock()
-            if ptr == nil {
+            // The larger of the two is kept, so a smaller table's buffer does not leave every larger upload to allocate its own.
+            if ptr == nil || capacity < cap {
+                let replaced = ptr
                 ptr = buf
                 capacity = cap
                 lock.unlock()
+                replaced?.deallocate()
             } else {
                 lock.unlock()
                 buf.deallocate()
@@ -679,7 +686,10 @@ public struct LUT3D: Sendable {
         return values
     }
 
-    /// Zero-ARC raw-pointer view for tight CPU sampling loops (and contention-free parallel reads).
+    /// Zero-ARC raw-pointer view for tight CPU sampling loops (and contention-free parallel reads). Valid only inside the
+    /// `withSampler` call that made it, as the buffer pointer of `withUnsafeBufferPointer` is: it must not be returned,
+    /// stored or captured past it. (A nonescapable type would say so to the compiler, but needs its experimental
+    /// lifetime feature; holding the storage would cost each sampling pass a retain.)
     package struct Sampler: @unchecked Sendable {
         @usableFromInline let ptr: UnsafePointer<Float>
         @usableFromInline let domainMin: SIMD3<Float>
@@ -814,6 +824,8 @@ public struct LUT3D: Sendable {
     public func sample(encoded: SIMD3<Float>) -> SIMD3<Float> {
         let input = Self.clamp(encoded, domainMin, domainMax)
         let p = isUnitDomain ? (input * maxIndexFloat) : (((input - domainMin) / domainSpan) * maxIndexFloat)
+        // The read is unchecked and `values` can be changed, so it must still hold every node `size` gives.
+        precondition(values.count >= strideZ &* size, "a LUT's values hold every node")
         return values.withUnsafeBufferPointer { buf in
             Self.tetrahedral(buf.baseAddress!, at: p, last: Int32(truncatingIfNeeded: maxIndexInt), strideY: strideY,
                              strideZ: strideZ, halfNodes: false)
@@ -849,6 +861,7 @@ public struct LUT3D: Sendable {
     func storedSample(_ address: SIMD3<Float>) -> SIMD3<Float> {
         let input = Self.clamp(address, domainMin, domainMax)
         let p = isUnitDomain ? (input * maxIndexFloat) : (((input - domainMin) / domainSpan) * maxIndexFloat)
+        precondition(values.count >= strideZ &* size, "a LUT's values hold every node")
         let r = values.withUnsafeBufferPointer { buf in
             Self.tetrahedral(buf.baseAddress!, at: p, last: Int32(truncatingIfNeeded: maxIndexInt), strideY: strideY,
                              strideZ: strideZ, halfNodes: true)
