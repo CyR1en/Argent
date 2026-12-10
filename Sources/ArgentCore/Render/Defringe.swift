@@ -69,15 +69,13 @@ public final class Defringe {
         amount > 0 && reach(amount: amount) * scale >= Constants.leastReach
     }
     private struct Pipelines {
-        let flags: MTLComputePipelineState, flagsBoth: MTLComputePipelineState
-        let horizontal: MTLComputePipelineState, horizontalBoth: MTLComputePipelineState
-        let repair: MTLComputePipelineState
+        let flags: MTLComputePipelineState, horizontal: MTLComputePipelineState, repair: MTLComputePipelineState
     }
 
     private static let pipelineLock = NSLock()
     nonisolated(unsafe) private static var cachedPipelines: [ObjectIdentifier: Pipelines] = [:]
-    // The kernels' 8-row flag blocks, the horizontal pass's columns per threadgroup, the repair's threads per threadgroup (as the
-    // flags pass counts its groups), and the reach of the widest amount at full size.
+    // The kernels' 8-row blocks, the horizontal pass's columns per threadgroup (main's 128), the repair's threads per threadgroup
+    // (8 blocks, as the flags pass counts its groups), and the reach of the widest amount at full size.
     private static let blockRows = 8, span = 128, repairThreads = 64, widestReach = 20
 
     var bandRows = 512
@@ -91,7 +89,7 @@ public final class Defringe {
         var chromaLow = Constants.chromaLow, chromaHigh = Constants.chromaHigh
         var y0 = Constants.shadowFloor, donorColour = Constants.donorColour
         var frontier = Constants.frontier, feather = HueTrack.feather
-        var endRow: UInt32 = 0, scratchEndRow: UInt32 = 0, blockOffset: UInt32 = 0, layerRows: UInt32 = 0
+        var endRow: UInt32 = 0, layerRows: UInt32 = 0, colours: UInt32 = 1
     }
     public init(gpu: GPU) throws {
         let device = gpu.device
@@ -105,20 +103,14 @@ public final class Defringe {
                 }
                 return try device.makeComputePipelineState(function: function)
             }
-            let made = Pipelines(flags: try pipeline("defringe_flags"), flagsBoth: try pipeline("defringe_flags_both"),
-                                 horizontal: try pipeline("defringe_horizontal"),
-                                 horizontalBoth: try pipeline("defringe_horizontal_both"), repair: try pipeline("defringe_repair"))
+            let made = Pipelines(flags: try pipeline("defringe_flags"), horizontal: try pipeline("defringe_horizontal"),
+                                 repair: try pipeline("defringe_repair"))
             Self.cachedPipelines[key] = made
             return made
         }
-        // Each track's knots and strengths, then for each track and whole degree of its turn (0 to 720) how many of knots 1 to 19
-        // lie at or below it: the knot below an angle is that one or, within the angle's degree, the next.
-        func index(_ track: HueTrack) -> [Float] {
-            (0...720).map { degree in Float((1...19).filter { track.knots[$0] <= Float(degree) }.count) }
-        }
         let values =
             HueTrack.purple.knots + HueTrack.purple.strength + HueTrack.green.knots
-            + HueTrack.green.strength + index(.purple) + index(.green)
+            + HueTrack.green.strength
         guard
             let buffer = values.withUnsafeBytes({
                 device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared)
@@ -127,6 +119,9 @@ public final class Defringe {
         tables = buffer
         self.gpu = gpu
     }
+    /// Main's (c4850806) horizontal sums and repair, bit for bit, run only where they may change a pixel: per band of rows, a pass
+    /// copies the scene and marks the 8-row blocks of a column with a pixel either band may weigh, the horizontal pass makes the
+    /// sums within reach of those, and the repair takes the marked blocks' pixels from a list (ShaderSource.defringe).
     func repair(
         _ source: MTLTexture, into destination: MTLTexture, with parameters: DefringeParameters,
         scale: Float
@@ -149,53 +144,51 @@ public final class Defringe {
         // A listed block packs its column and block into 16 bits each.
         precondition(source.width <= 1 << 16 && bandRows <= 1 << 19)
         let width = source.width, height = source.height
-        // The scratch comes from the pool, a band's rows and the reach of the widest amount either side whatever the amounts, so a
-        // slider's drag reuses one pair: each band's horizontal sums in a layer of rows, and the bands' weights.
+        // The sums come from the pool, a band's rows and the reach of the widest amount either side whatever the amounts, so a
+        // slider's drag reuses one texture: each colour's sums in a layer of rows.
         let layerRows = min(height, bandRows + 2 * max(halo, Self.widestReach))
         let blocks = (min(height, bandRows) + Self.blockRows - 1) / Self.blockRows
+        let spansPerRow = (width + Self.span - 1) / Self.span
         let sums = try gpu.texturePool.acquire(width: width, height: layerRows * colours, pixelFormat: .rgba32Float)
-        let weights = try gpu.texturePool.acquire(width: width, height: layerRows, pixelFormat: .rg32Float)
         let flagsDescriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r8Uint, width: width, height: blocks, mipmapped: false)
         flagsDescriptor.storageMode = .private
         flagsDescriptor.usage = [.shaderRead, .shaderWrite]
         guard let flags = gpu.device.makeTexture(descriptor: flagsDescriptor) else { throw GPUError.textureAllocation }
         p.layerRows = UInt32(layerRows)
+        p.colours = UInt32(colours)
         let bands = (height + bandRows - 1) / bandRows
-        let donorBytes = ((Self.span + 2 * halo) * MemoryLayout<SIMD3<Float>>.stride + 15) / 16 * 16
-        // Per band of rows, the repair's listed blocks and its threadgroups (with the dispatch's other two sizes, 1), counted by the
-        // flags pass from zero.
+        // Per band of rows: the repair's listed blocks and its threadgroups (with the dispatch's other two sizes, 1), counted by the
+        // flags pass from zero, and the spans' marks, ORed by it into zeros.
         guard let control = gpu.device.makeBuffer(length: 16 * bands, options: .storageModeShared),
+              let spans = gpu.device.makeBuffer(length: 4 * spansPerRow * blocks * bands, options: .storageModeShared),
               let list = gpu.device.makeBuffer(length: 4 * width * blocks, options: .storageModePrivate)
         else { throw GPUError.textureAllocation }
         let counts = control.contents().bindMemory(to: UInt32.self, capacity: 4 * bands)
         for band in 0..<bands { counts[4 * band] = 0; counts[4 * band + 1] = 0; counts[4 * band + 2] = 1; counts[4 * band + 3] = 1 }
+        memset(spans.contents(), 0, spans.length)
         guard let buffer = gpu.queue.makeCommandBuffer() else { throw GPUError.noCommandQueue }
         guard let encoder = buffer.makeComputeCommandEncoder() else { throw GPUError.noEncoder }
         encoder.setTexture(source, index: 0)
         encoder.setTexture(sums.texture, index: 1)
         encoder.setTexture(destination, index: 2)
         encoder.setTexture(flags, index: 3)
-        encoder.setTexture(weights.texture, index: 4)
         encoder.setBuffer(tables, offset: 0, index: 1)
         encoder.setBuffer(list, offset: 0, index: 3)
         for (band, first) in stride(from: 0, to: height, by: bandRows).enumerated() {
             let rows = min(bandRows, height - first)
             let scratchFirst = max(0, first - halo)
-            let scratchEnd = min(height, first + rows + halo)
+            let scratchRows = min(height, first + rows + halo) - scratchFirst
             p.firstRow = UInt32(first)
             p.scratchFirstRow = UInt32(scratchFirst)
             p.endRow = UInt32(first + rows)
-            p.scratchEndRow = UInt32(scratchEnd)
-            p.blockOffset = UInt32((first - scratchFirst + Self.blockRows - 1) / Self.blockRows)
             encoder.setBytes(&p, length: MemoryLayout<Parameters>.stride, index: 0)
             encoder.setBuffer(control, offset: 16 * band, index: 2)
-            encoder.setComputePipelineState(colours == 2 ? pipelines.flagsBoth : pipelines.flags)
-            let flagBlocks = Int(p.blockOffset) + (scratchEnd - first + Self.blockRows - 1) / Self.blockRows
-            encoder.dispatchThreadgroups(MTLSize(width: (width + 31) / 32, height: flagBlocks, depth: 1),
+            encoder.setBuffer(spans, offset: 4 * spansPerRow * blocks * band, index: 4)
+            encoder.setComputePipelineState(pipelines.flags)
+            encoder.dispatchThreadgroups(MTLSize(width: (width + 31) / 32, height: (rows + Self.blockRows - 1) / Self.blockRows, depth: 1),
                                          threadsPerThreadgroup: MTLSize(width: 32, height: Self.blockRows, depth: 1))
-            encoder.setComputePipelineState(colours == 2 ? pipelines.horizontalBoth : pipelines.horizontal)
-            for index in 0..<colours { encoder.setThreadgroupMemoryLength(donorBytes, index: index) }
-            encoder.dispatchThreadgroups(MTLSize(width: (width + Self.span - 1) / Self.span, height: scratchEnd - scratchFirst, depth: 1),
+            encoder.setComputePipelineState(pipelines.horizontal)
+            encoder.dispatchThreadgroups(MTLSize(width: spansPerRow, height: scratchRows, depth: colours),
                                          threadsPerThreadgroup: MTLSize(width: Self.span, height: 1, depth: 1))
             encoder.setComputePipelineState(pipelines.repair)
             encoder.dispatchThreadgroups(indirectBuffer: control, indirectBufferOffset: 16 * band + 4,
@@ -203,7 +196,7 @@ public final class Defringe {
         }
         encoder.endEncoding()
         buffer.commit()
-        withExtendedLifetime((source, destination, sums, weights, flags, control, list, tables)) { buffer.waitUntilCompleted() }
+        withExtendedLifetime((source, destination, sums, flags, control, spans, list, tables)) { buffer.waitUntilCompleted() }
         if let error = buffer.error { throw error }
     }
 }

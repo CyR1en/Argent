@@ -155,13 +155,19 @@ public final class ImageEncoder {
     /// and profile, 25 percent smaller and no slower (measured on a 7008 by 4672 picture: 196 MB against
     /// 262, written in 89 ms against 145).
     func memoryPicture(_ image: CIImage, format: OutputFormat, space: OutputSpace) throws -> CGImage {
-        if format.bitsPerChannel == 16 {
-            return try gpu.displayConvertStage().memoryPicture16(from: image, gpu: gpu, space: space)
-        }
-        guard let cgImage = gpu.ciContext.createCGImage(image, from: image.extent, format: .RGBA8,
+        let pixelFormat: CIFormat = format.bitsPerChannel == 16 ? .RGBA16 : .RGBA8
+        guard let cgImage = gpu.ciContext.createCGImage(image, from: image.extent, format: pixelFormat,
                                                         colorSpace: space.colorSpace, deferred: false)
         else { throw EncodeError.imageCreation }
-        return cgImage
+        guard format.bitsPerChannel == 16 else { return cgImage }
+        let order = cgImage.bitmapInfo.rawValue & CGBitmapInfo.byteOrderMask.rawValue
+        guard let provider = cgImage.dataProvider,
+              let opaque = CGImage(width: cgImage.width, height: cgImage.height, bitsPerComponent: 16, bitsPerPixel: 64,
+                                   bytesPerRow: cgImage.bytesPerRow, space: space.colorSpace,
+                                   bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue | order),
+                                   provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+        else { throw EncodeError.imageCreation }
+        return opaque
     }
 
     /// A JPEG's or HEIC's picture: rendered now into an IOSurface, then handed to ImageIO through

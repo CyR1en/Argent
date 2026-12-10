@@ -232,13 +232,16 @@ public final class GPU {
         }
     }
 
-    /// Converts `texture`, display-linear light in the working primaries, into an 8-bit `CGImage` in `space`,
-    /// its longer side at most `maxPixelSize` (area-resized in linear light via `resize`), bringing out-of-gamut
-    /// colours into `space` by `gamut`. Runs in a single Metal command buffer with no Core Image involvement.
+    /// `texture`, display-linear light in the working primaries, as an 8-bit preview in `space`: its longer side at most
+    /// `maxPixelSize` (area-resized in linear light by `resize`), colours `space` cannot hold brought in by `gamut`, and
+    /// converted by Core Image, all in one command buffer. The bytes main's `FilmPreviews.displayImage` made with
+    /// `createCGImage` (`DisplayConvertStage.displayImage`); with `ownsTexture`, an unresized `texture` is mapped in place, as
+    /// main mapped a texture its caller gave up. Core Image converts in `context`, or in `ciContext` where none is given.
     public func displayImage(_ texture: MTLTexture, space: OutputSpace, gamut: OutputGamut,
-                             maxPixelSize: Int, resize: AreaResize) throws -> CGImage {
-        try displayConvertStage().displayImage(texture, gpu: self, space: space, gamut: gamut,
-                                               maxPixelSize: maxPixelSize, resize: resize)
+                             maxPixelSize: Int, resize: AreaResize, ownsTexture: Bool = false,
+                             context: CIContext? = nil) throws -> CGImage {
+        try displayConvertStage().displayImage(texture, gpu: self, space: space, gamut: gamut, maxPixelSize: maxPixelSize,
+                                               resize: resize, ownsTexture: ownsTexture, context: context)
     }
 
     /// A 2D `rgba16Float` texture in shared memory (Apple silicon only, so shared is free).

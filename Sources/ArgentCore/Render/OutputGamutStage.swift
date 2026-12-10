@@ -1,43 +1,51 @@
 import Foundation
 import Metal
-import simd
 
 /// The output gamut mapping on the GPU (`OutputGamut`): the last stage before Core Image converts a picture's display-linear
 /// light into its output space, shared by a develop's picture (`ImageEncoder.picture`) and every preview's
 /// (`FilmPreviews.displayImage`), so the file, the frame view, the sheet's thumbnails and an agent's previews map alike. It reads
 /// and writes floats, so it takes a texture in half or in full floats as it comes. `GPU.outputGamutStage()` makes one, shared.
+///
+/// Every pixel the mapping might move is mapped by the mapping as first written (`output_gamut_map`), so the stage's bits are its
+/// bits. It runs in two passes: the first leaves as they are the pixels a cheaper test proves the mapping leaves (most of a print:
+/// all but 318,000 of 33 million into sRGB, 821 into Display P3, on the sample), and lists the rest; the second maps the list, 32
+/// pixels to a SIMD group, where one pass held each listed pixel's 31 neighbours waiting on it. A 7008 by 4672 print into sRGB
+/// maps in 3 ms of GPU time instead of 9 (M5 Pro, measured).
 public final class OutputGamutStage: @unchecked Sendable {
-    /// Mirrors `OutputGamutExtra` in `ShaderSource.outputGamutCore`.
-    struct Extra {
-        var spaceFromWorking: simd_float3x3
-        var absSpaceFromLMS: simd_float3x3
-        var tanSlope: SIMD3<Float>
-        var tanIntercept: SIMD3<Float>
+    /// `OutputGamutCuspBin` in the shader, field for field.
+    struct CuspBin {
+        var base: Float
+        var rise: Float
         var reach: Float
-        var reach3: Float
-        var cuspInvStep: Float
-        var cuspMask: UInt32
+        var unused: Float = 0
     }
 
-    struct Prepared {
-        var parameters: OutputGamut.Parameters
-        var extra: Extra
-        let cuspTable: MTLBuffer
+    /// `OutputGamutList` in the shader.
+    private struct ListParameters {
+        var capacity: UInt32
+        var bins: UInt32
     }
 
-    private struct CacheKey: Hashable {
+    private struct TableKey: Hashable {
         let gamut: OutputGamut
         let space: OutputSpace
     }
 
-    private static let cuspTableSize = 4096
+    /// The cusp table's bins around the hue circle, and the samples of the search in each.
+    static let cuspBins = 4096
+    static let cuspSamplesPerBin = 32
 
     private let device: MTLDevice
     private let queue: MTLCommandQueue
     private let pool: TexturePool
-    private let inPlacePipeline: MTLComputePipelineState
-    private let copyPipeline: MTLComputePipelineState
-    private let preparedByKey: [CacheKey: Prepared]
+    private let copyFirst: MTLComputePipelineState
+    private let inPlaceFirst: MTLComputePipelineState
+    private let listGroups: MTLComputePipelineState
+    private let copyListed: MTLComputePipelineState
+    private let inPlaceListed: MTLComputePipelineState
+    private let cuspSamples: MTLComputePipelineState
+    private let tableLock = NSLock()
+    private var tables: [TableKey: MTLBuffer] = [:]
 
     init(device: MTLDevice, queue: MTLCommandQueue, pool: TexturePool) throws {
         self.device = device
@@ -48,108 +56,12 @@ public final class OutputGamutStage: @unchecked Sendable {
             guard let function = library.makeFunction(name: name) else { throw GPUError.shaderFunctionMissing(name) }
             return try device.makeComputePipelineState(function: function)
         }
-        inPlacePipeline = try pipeline("output_gamut_in_place")
-        copyPipeline = try pipeline("output_gamut_copy")
-        var cache: [CacheKey: Prepared] = [:]
-        for gamut in OutputGamut.allCases where gamut != .clip {
-            for space in OutputSpace.allCases {
-                if let params = gamut.parameters(for: space) {
-                    cache[CacheKey(gamut: gamut, space: space)] = try Self.makePrepared(device: device, parameters: params)
-                }
-            }
-        }
-        preparedByKey = cache
-    }
-
-    func prepared(for space: OutputSpace, gamut: OutputGamut) -> Prepared? {
-        preparedByKey[CacheKey(gamut: gamut, space: space)]
-    }
-
-    private static func makePrepared(device: MTLDevice, parameters p: OutputGamut.Parameters) throws -> Prepared {
-        let spaceFromWorking = p.spaceFromLMS * p.lmsFromWorking
-        let absM = simd_float3x3(abs(p.spaceFromLMS.columns.0), abs(p.spaceFromLMS.columns.1), abs(p.spaceFromLMS.columns.2))
-        let reach = 1.0 / Double(p.threshold)
-        let white = p.rootsFromLab.columns.0
-        let wMax = Double(max(white.x, max(white.y, white.z)))
-        let d = (reach - 1.0) * wMax
-        let knots: [Double] = [0.015, 0.16, 0.65]
-        var slopes = SIMD3<Float>.zero
-        var intercepts = SIMD3<Float>.zero
-        for (i, x0) in knots.enumerated() {
-            let u0 = Foundation.cbrt(x0)
-            let diff = reach * u0 - d
-            let g0 = diff * diff * diff
-            let slope = reach * (reach - d / u0) * (reach - d / u0)
-            // Small safety margin below the exact tangent so float32 FMA rounding stays strictly conservative.
-            slopes[i] = Float(slope)
-            intercepts[i] = Float(g0 - slope * x0 - 2e-5)
-        }
-        let n = cuspTableSize
-        let steps = Int(p.marchSteps), halvings = Int(p.halvings)
-        func exactCusp(_ angle: Double) -> (cuspL: Float, sCusp: Float) {
-            let hueA = Float(cos(angle)), hueB = Float(sin(angle))
-            let step = p.rootsFromLab.columns.1 * hueA + p.rootsFromLab.columns.2 * hueB
-            func saturated(_ s: Float) -> SIMD3<Float> {
-                let r = white + s * step
-                return p.spaceFromLMS * (r * r * r)
-            }
-            var lo: Float = 0, hi = p.saturationReach
-            for i in 1...steps {
-                let s = p.saturationReach * Float(i) / Float(steps)
-                if saturated(s).min() < 0 { hi = s; break }
-                lo = s
-            }
-            for _ in 0..<halvings {
-                let mid = (lo + hi) * 0.5
-                if saturated(mid).min() < 0 { hi = mid } else { lo = mid }
-            }
-            let top = saturated(lo)
-            return (Foundation.cbrt(1 / top.max()), lo)
-        }
-        let raw = (0..<n).map { k in exactCusp(-Double.pi + (2.0 * Double.pi * Double(k)) / Double(n)) }
-        var table = [SIMD2<Float>](repeating: .zero, count: n)
-        for k in 0..<n {
-            let next = (k + 1) & (n - 1)
-            let l0 = raw[k].cuspL, l1 = raw[next].cuspL
-            var maxErr: Float = 0
-            for frac in [0.25, 0.5, 0.75] {
-                let angle = -Double.pi + (2.0 * Double.pi * (Double(k) + frac)) / Double(n)
-                let exact = exactCusp(angle).cuspL
-                let est = l0 + (l1 - l0) * Float(frac)
-                maxErr = max(maxErr, abs(est - exact))
-            }
-            // Negative y marks bins where linear cuspL interpolation is exact to < 5e-7; positive y supplies Newton start sCusp.
-            table[k] = SIMD2(l0, maxErr < 5e-7 ? -1.0 : 0.5 * (raw[k].sCusp + raw[next].sCusp))
-        }
-        guard let cuspBuffer = table.withUnsafeBytes({
-            device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared)
-        }) else { throw GPUError.textureAllocation }
-        let extra = Extra(spaceFromWorking: spaceFromWorking, absSpaceFromLMS: absM,
-                          tanSlope: slopes, tanIntercept: intercepts,
-                          reach: Float(reach), reach3: Float(reach * reach * reach),
-                          cuspInvStep: Float(Double(n) / (2.0 * Double.pi)), cuspMask: UInt32(n - 1))
-        return Prepared(parameters: p, extra: extra, cuspTable: cuspBuffer)
-    }
-
-    /// Encodes output gamut mapping into `commandBuffer` without waiting. Returns `nil` when mapped in place or clipped.
-    func encode(_ texture: MTLTexture, into space: OutputSpace, gamut: OutputGamut, inPlace: Bool,
-                commandBuffer: MTLCommandBuffer) throws -> PooledTexture? {
-        guard var prepared = prepared(for: space, gamut: gamut) else { return nil }
-        let writable = inPlace && texture.usage.contains(.shaderWrite) && texture.usage.contains(.shaderRead)
-            && device.readWriteTextureSupport == .tier2
-        let output: PooledTexture? = writable ? nil : try copyTarget(like: texture)
-        guard let encoder = commandBuffer.makeComputeCommandEncoder() else { throw GPUError.noEncoder }
-        let pipeline = output == nil ? inPlacePipeline : copyPipeline
-        encoder.setComputePipelineState(pipeline)
-        encoder.setTexture(texture, index: 0)
-        if let output { encoder.setTexture(output.texture, index: 1) }
-        encoder.setBytes(&prepared.parameters, length: MemoryLayout<OutputGamut.Parameters>.stride, index: 0)
-        encoder.setBytes(&prepared.extra, length: MemoryLayout<Extra>.stride, index: 1)
-        encoder.setBuffer(prepared.cuspTable, offset: 0, index: 2)
-        encoder.dispatchThreads(MTLSize(width: texture.width, height: texture.height, depth: 1),
-                                threadsPerThreadgroup: MTLSize(width: 16, height: 16, depth: 1))
-        encoder.endEncoding()
-        return output
+        copyFirst = try pipeline("output_gamut_copy_first")
+        inPlaceFirst = try pipeline("output_gamut_in_place_first")
+        listGroups = try pipeline("output_gamut_list_groups")
+        copyListed = try pipeline("output_gamut_copy_listed")
+        inPlaceListed = try pipeline("output_gamut_in_place_listed")
+        cuspSamples = try pipeline("output_gamut_cusp_samples")
     }
 
     /// `texture`, display-linear light in the working space, mapped into `space` by `gamut`, run now. With `inPlace` it maps
@@ -164,6 +76,100 @@ public final class OutputGamutStage: @unchecked Sendable {
         commandBuffer.waitUntilCompleted()
         if let error = commandBuffer.error { throw error }
         return output
+    }
+
+    /// `map`'s work encoded into `commandBuffer`, for the caller to commit, with what `map` returns. The texture returned, and
+    /// `texture`, must outlive the command buffer.
+    func encode(_ texture: MTLTexture, into space: OutputSpace, gamut: OutputGamut, inPlace: Bool,
+                commandBuffer: MTLCommandBuffer) throws -> PooledTexture? {
+        guard var parameters = gamut.parameters(for: space) else { return nil }
+        let table = try cuspTable(gamut: gamut, space: space, parameters: parameters)
+        let writable = inPlace && texture.usage.contains(.shaderWrite) && texture.usage.contains(.shaderRead)
+            && device.readWriteTextureSupport == .tier2
+        let output: PooledTexture? = writable ? nil : try copyTarget(like: texture)
+        // A sixteenth of the pixels: a print lists one in a hundred; past it, pass one maps a pixel itself.
+        let pixels = texture.width * texture.height
+        var list = ListParameters(capacity: UInt32(min(pixels, max(4096, pixels / 16))), bins: UInt32(Self.cuspBins))
+        let zeros = [UInt32](repeating: 0, count: 4)
+        guard let count = device.makeBuffer(bytes: zeros, length: 16, options: .storageModeShared),
+              let listed = device.makeBuffer(length: Int(list.capacity) * 4, options: .storageModePrivate)
+        else { throw GPUError.textureAllocation }
+        guard let encoder = commandBuffer.makeComputeCommandEncoder() else { throw GPUError.noEncoder }
+        encoder.setComputePipelineState(output == nil ? inPlaceFirst : copyFirst)
+        encoder.setTexture(texture, index: 0)
+        if let output { encoder.setTexture(output.texture, index: 1) }
+        encoder.setBytes(&parameters, length: MemoryLayout<OutputGamut.Parameters>.stride, index: 0)
+        encoder.setBuffer(table, offset: 0, index: 1)
+        encoder.setBytes(&list, length: MemoryLayout<ListParameters>.stride, index: 2)
+        encoder.setBuffer(count, offset: 0, index: 3)
+        encoder.setBuffer(listed, offset: 0, index: 4)
+        encoder.dispatchThreads(MTLSize(width: texture.width, height: texture.height, depth: 1),
+                                threadsPerThreadgroup: MTLSize(width: 16, height: 16, depth: 1))
+        encoder.setComputePipelineState(listGroups)
+        encoder.dispatchThreads(MTLSize(width: 1, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 1, height: 1, depth: 1))
+        encoder.setComputePipelineState(output == nil ? inPlaceListed : copyListed)
+        encoder.dispatchThreadgroups(indirectBuffer: count, indirectBufferOffset: 4,
+                                     threadsPerThreadgroup: MTLSize(width: 64, height: 1, depth: 1))
+        encoder.endEncoding()
+        return output
+    }
+
+    /// The table over hue the first pass reads the cusp's lightness from (`output_gamut_unchanged`), made on first use: in each of
+    /// `cuspBins` bins, the line between the search's answers at its ends, and how far from that line the answer can be anywhere
+    /// in it. The search (`output_gamut_cusp_samples`, the mapping's own lines) is sampled `cuspSamplesPerBin` times a bin; the
+    /// bound is the farthest a sample lies from the line, plus the largest step between neighbouring samples (what can lie
+    /// between two of them, a jump where the march finds another crossing among them), plus the line's own rise over a sample,
+    /// plus 2e-5 for a pixel's hue as the mapping computes it (a/C and b/C, not a cosine and sine; its angle through atan2) and
+    /// the GPU's rounding; then the largest of its own and its neighbours' bounds, for a pixel whose angle rounds across the bin's
+    /// edge. Mean bound 5e-5 into each space; a bin with a jump (one into sRGB, 0.047) clears little, as it should.
+    /// `OutputStagesParityTests` checks the bound on hues taken as a pixel's are, at 32 times the sampling.
+    func cuspTable(gamut: OutputGamut, space: OutputSpace, parameters: OutputGamut.Parameters) throws -> MTLBuffer {
+        let key = TableKey(gamut: gamut, space: space)
+        if let made = tableLock.withLock({ tables[key] }) { return made }
+        let bins = Self.cuspBins, perBin = Self.cuspSamplesPerBin, count = bins * perBin
+        guard let samples = device.makeBuffer(length: (count + 1) * 4, options: .storageModeShared) else {
+            throw GPUError.textureAllocation
+        }
+        var parameters = parameters
+        var total = UInt32(count)
+        guard let commandBuffer = queue.makeCommandBuffer() else { throw GPUError.noCommandQueue }
+        guard let encoder = commandBuffer.makeComputeCommandEncoder() else { throw GPUError.noEncoder }
+        encoder.setComputePipelineState(cuspSamples)
+        encoder.setBytes(&parameters, length: MemoryLayout<OutputGamut.Parameters>.stride, index: 0)
+        encoder.setBuffer(samples, offset: 0, index: 1)
+        encoder.setBytes(&total, length: 4, index: 2)
+        encoder.dispatchThreads(MTLSize(width: count + 1, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 64, height: 1, depth: 1))
+        encoder.endEncoding()
+        commandBuffer.commit()
+        commandBuffer.waitUntilCompleted()
+        if let error = commandBuffer.error { throw error }
+        let cusps = UnsafeBufferPointer(start: samples.contents().bindMemory(to: Float.self, capacity: count + 1), count: count + 1)
+        var table = [CuspBin](repeating: CuspBin(base: 0, rise: 0, reach: 0), count: bins)
+        for bin in 0..<bins {
+            let first = bin * perBin
+            let base = cusps[first], rise = cusps[first + perBin] - base
+            var off: Float = 0, step: Float = 0
+            for j in 0...perBin {
+                off = max(off, abs(cusps[first + j] - (base + rise * Float(j) / Float(perBin))))
+                if j < perBin { step = max(step, abs(cusps[first + j + 1] - cusps[first + j])) }
+            }
+            let reach = off + step + abs(rise) / Float(perBin) + 2e-5
+            // A cusp is a lightness in (0, 1]: a reach of 4 (the shaders assume finite numbers) leaves every focal gray possible,
+            // where the box is the mapping's own first test's, which the pixel has failed, so the bin clears nothing.
+            table[bin] = base.isFinite && rise.isFinite && reach.isFinite ? CuspBin(base: base, rise: rise, reach: min(reach, 4))
+                : CuspBin(base: 0.5, rise: 0, reach: 4)
+        }
+        let own = table.map(\.reach)
+        for bin in 0..<bins {
+            table[bin].reach = max(own[(bin + bins - 1) % bins], own[bin], own[(bin + 1) % bins])
+        }
+        guard let buffer = table.withUnsafeBytes({ device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) })
+        else { throw GPUError.textureAllocation }
+        return tableLock.withLock {
+            if let made = tables[key] { return made }
+            tables[key] = buffer
+            return buffer
+        }
     }
 
     /// A texture to map `texture` into: the pool's where it is in half floats, as the render's are, else one of its own format.
