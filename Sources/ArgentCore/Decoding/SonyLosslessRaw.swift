@@ -201,7 +201,8 @@ public struct SonyLosslessRaw: Sendable, Equatable {
     /// its size can be (a sample's code and extra bits take at most 31 bits, 4 bytes, and stuffing at
     /// most doubles them; 64 KB more for its header segments). The counts are the file's word: a tile
     /// beyond either bound goes to `decodeTile`, which refuses it or decodes the same samples, and the
-    /// scratch, four slots a worker, stays within a few times the mosaic's size whatever the file claims.
+    /// scratch, four slots a worker, is bounded by the tile's size and the workers whatever the file claims
+    /// (for a small tile the 64 KB of headers is most of a slot).
     func quadSlotTileBytes(fileCount: Int) -> Int {
         let limit = tileWidth * tileHeight * 8 + 65536
         var largest = 0

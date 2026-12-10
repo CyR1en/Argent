@@ -136,7 +136,8 @@ final class DisplaySurfacePool: @unchecked Sendable {
     }
 
     /// Bytes of a buffer of each size pooled, for tests: what the pools keep idle once their buffers are given back, the most
-    /// `maxIdleBytes` lets them.
+    /// `maxIdleBytes` lets them. The count is a buffer a size: two pictures of one size made at once leave that size's pool
+    /// two, the second until it has idled for the pool's buffer age, ten seconds.
     var pooledByteCount: Int { lock.withLock { order.reduce(0) { $0 + $1.byteCount } } }
 
     /// A surface of `width` by `height`: from a pool of its size, made where none is and the pools' sizes, a buffer of each,
