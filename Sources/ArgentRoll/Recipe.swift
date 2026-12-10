@@ -789,21 +789,25 @@ public struct Recipe: Sendable, Equatable, Codable {
 
     /// The read of a build whose newest recipe version is `readerVersion`: what an older build does with a record this one writes.
     static func decodeStrict(_ data: Data, readerVersion: Int) throws -> Recipe {
-        struct Header: Decodable { var format: String; var version: Int }
-        let decoder = Self.threadDecoder()
+        /// The format and version are read and checked before the body, as a read of the header first did, from the one parse.
+        struct Checked: DecodableWithConfiguration {
+            struct Header: Decodable { var format: String; var version: Int }
+            let recipe: Recipe
+
+            init(from decoder: any Decoder, configuration readerVersion: Int) throws {
+                let header = try Header(from: decoder)
+                guard header.format == Recipe.formatName else { throw ReadFailure.wrongFormat }
+                guard (1...readerVersion).contains(header.version) else { throw ReadFailure.unsupportedVersion(header.version) }
+                recipe = try Recipe(from: decoder)
+            }
+        }
         do {
-            let recipe = try decoder.decode(Recipe.self, from: data)
-            guard recipe.format == formatName else { throw ReadFailure.wrongFormat }
-            guard (1...readerVersion).contains(recipe.version) else { throw ReadFailure.unsupportedVersion(recipe.version) }
+            let recipe = try Self.threadDecoder().decode(Checked.self, from: data, configuration: readerVersion).recipe
             try recipe.validate()
             return recipe
         } catch let failure as ReadFailure {
             throw failure
         } catch {
-            if let header = try? decoder.decode(Header.self, from: data) {
-                guard header.format == formatName else { throw ReadFailure.wrongFormat }
-                guard (1...readerVersion).contains(header.version) else { throw ReadFailure.unsupportedVersion(header.version) }
-            }
             throw ReadFailure.invalid(error.localizedDescription)
         }
     }
