@@ -611,7 +611,7 @@ import Testing
         var moved = 0, same = 0
         for stock in try Self.everyStock {
             for light in Self.captureLights(stock) {
-                var hasGray = false, aimsMoved = 0
+                var hasGray = false, movedUnrated = 0, movedRated = 0
                 for var settings in Self.settingsAcrossAims(stock) {
                     settings.captureIlluminantID = light
                     let tone = PrintTone(burn: 0.6, dodge: 0.3, referenceStops: -0.3)
@@ -623,14 +623,20 @@ import Testing
                         same += 1
                     } else {
                         hasGray = true
-                        if table != before { aimsMoved += 1 }
+                        if table != before {
+                            if settings.ratedAt == nil { movedUnrated += 1 } else { movedRated += 1 }
+                        }
                     }
                 }
-                // Under every light, not on one stock alone: a table left as it was at every aim would hold the scene's gray. At
-                // one aim the two solves can agree, where both come to the same answer whatever the gray, so no one aim is asked
-                // for. Measured 2026-12-10: all twelve aims move under each of the bake's 62 stocks and lights of another gray.
+                // Under every light, not on one stock alone: a table left as it was would hold the scene's gray. At one aim the
+                // two solves can agree, where both come to the same answer whatever the gray, so no one aim is asked for. But the
+                // rating has a path of its own through the solve, so the table has to move at box speed and at four times it:
+                // a solve that forgot the gray once a rating is set would pass on the unrated aims alone. Measured 2026-12-10:
+                // all twelve aims move under each of the bake's 62 stocks and lights of another gray.
                 if hasGray {
-                    #expect(aimsMoved > 0, "\(stock.id) under \(light ?? "its native light"): the table follows the stock's gray")
+                    let name = "\(stock.id) under \(light ?? "its native light")"
+                    #expect(movedUnrated > 0, "\(name): the table follows the stock's gray at box speed")
+                    #expect(movedRated > 0, "\(name): the table follows the stock's gray rated at \(stock.boxSpeed * 4)")
                     moved += 1
                 }
             }
