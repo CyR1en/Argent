@@ -55,6 +55,15 @@ public final class FilmPreviews: @unchecked Sendable {
     public static let maximumInteractiveCropDecodeSide = 4912
     /// Apple's decoder gains nothing from a third concurrent decode (measured).
     public static let concurrentDecodes = 2
+    /// What the previews' GPU keeps idle for reuse (`GPU.maxIdlePoolBytes`): a sixty-fourth of the Mac's memory, no less than
+    /// the 64 MiB it always kept and no more than 384 MiB (128 MiB at 8 GB, 256 at 16, 384 from 24). A frame view's render
+    /// textures and the grain strips it may hold (`FilmRenderer.render`'s `mayHoldGrainStrips`, 47 MB over a 33 MP frame) then
+    /// come back out of the pool instead of being made again for each render: of a 33 MP frame on an M5 Pro, a 3500 px
+    /// render took 33.2 ms and a 5000 px one 50.2 at 64 MiB, 29.3 and 46.4 at 256, 29.4 and 42.8 at 384, and no less at 800.
+    /// The pool keeps nothing while a develop runs (`isDevelopRunning`), whatever this is.
+    public static func idlePoolBytes(physicalMemory: UInt64 = ProcessInfo.processInfo.physicalMemory) -> Int {
+        min(384 << 20, max(64 << 20, Int(min(UInt64(Int.max), physicalMemory / 64))))
+    }
     /// In-house decodes at once, of the two: each holds a full-size frame and its pyramid levels,
     /// about half a gigabyte, however small the decode.
     public static let inHouseDecodesAtOnce: Int? = 1
@@ -243,7 +252,6 @@ public final class FilmPreviews: @unchecked Sendable {
     private let lensLock = NSLock()
     let decodeQueue = OperationQueue()
     private let renderQueue = OperationQueue()
-    private let measureQueue = OperationQueue()
     private let linear = NSCache<NSString, LinearEntry>()
     private let renderedImages: RenderedImageCache
     private let offWindowLane = OffWindowPreviews.Lane()
@@ -300,8 +308,6 @@ public final class FilmPreviews: @unchecked Sendable {
     /// The same for the sheet's decodes: a cell and the strip ask for the selected frame at
     /// once, and the second waits for the first rather than decoding it again.
     private var sheetDecodes: [String: Operation] = [:]
-    /// In-flight CPU exposure measurements offloaded from `decodeQueue` so the next RAW decode starts immediately; under `lock`.
-    private var pendingMeasures: [String: Operation] = [:]
     /// Decodes finished, under `lock`; a trim scheduled after one runs only if none followed.
     private var decodesFinished = 0
     /// How long the decoders keep what they hold for the next decode after the last one: the
@@ -384,8 +390,8 @@ public final class FilmPreviews: @unchecked Sendable {
         renderedBytes = RenderedImageCache.budget(filmBytes: filmCacheBytes, frameBytes: frameImageBytes)
         renderedImages = RenderedImageCache(byteLimit: renderedBytes)
         // Its own GPU context, so the sheet's small textures never mix with a develop's
-        // full-size ones, and a small idle pool, since evicted previews recycle into it.
-        let gpu = try GPU(maxIdlePoolBytes: 64 << 20)
+        // full-size ones, and an idle pool of its own size (`idlePoolBytes`), since evicted previews recycle into it.
+        let gpu = try GPU(maxIdlePoolBytes: Self.idlePoolBytes())
         self.gpu = gpu
         // Every Apple decode in a Core Image context of its own: one rendered through a shared context
         // makes a later decode in a context of its own, as the frame view's refinement, 1.6 to 3.2 times
@@ -408,10 +414,6 @@ public final class FilmPreviews: @unchecked Sendable {
         renderQueue.maxConcurrentOperationCount = min(3, max(2, ProcessInfo.processInfo.activeProcessorCount))
         renderQueue.qualityOfService = .userInitiated
         renderQueue.name = "Argent film previews: render"
-        // As many as the decodes that hand it work, which measured on their own threads before.
-        measureQueue.maxConcurrentOperationCount = Self.concurrentDecodes
-        measureQueue.qualityOfService = .userInitiated
-        measureQueue.name = "Argent film previews: measure"
         refineQueue.maxConcurrentOperationCount = 1
         refineQueue.qualityOfService = .utility
         refineQueue.name = "Argent film previews: refine"
@@ -659,7 +661,7 @@ public final class FilmPreviews: @unchecked Sendable {
               !Task.isCancelled, isCurrentDecode(generation), renderedImages.isCurrent(ticket) else { return nil }
         // Kept under the decoder that made it.
         let key = filmKey(keepKey(frame, madeFrom: preview), stock, stockInfo, settings, space, maxPixelSize)
-        let rendered: CGImage? = await QueuedWork.runStoppable(on: renderQueue, priority: priority, prepare: { operation in
+        return await QueuedWork.runStoppable(on: renderQueue, priority: priority, prepare: { operation in
             self.renderedImages.attach(operation, to: ticket)
         }) { [self] stopped in
             guard !stopped(), isCurrentDecode(generation), renderedImages.isCurrent(ticket) else { return nil }
@@ -685,8 +687,6 @@ public final class FilmPreviews: @unchecked Sendable {
             }
             return image
         }
-        await waitForPendingMeasure(frame, source: preview.source)
-        return rendered
     }
 
     /// Renders an uninstalled LUT import for its sheet's preview (`uninstalledStockPreview`), with the frame's output gamut
@@ -785,9 +785,7 @@ public final class FilmPreviews: @unchecked Sendable {
         case .failed(let source):
             return SourceStamp.of(frame.url) == source ? .failed(source) : .stopped
         case .decoded(let entry):
-            guard let source = entry.source else { return .stopped }
-            await waitForPendingMeasure(frame, source: source)
-            guard !Task.isCancelled, isCurrentDecode(generation), SourceStamp.of(frame.url) == source else { return .stopped }
+            guard let source = entry.source, SourceStamp.of(frame.url) == source else { return .stopped }
             let key = Self.measurementKey(frame, source)
             return lock.withLock {
                 guard decodeGeneration == generation, let analysis = analyses[key] else { return .stopped }
@@ -804,9 +802,8 @@ public final class FilmPreviews: @unchecked Sendable {
         let generation = lock.withLock { decodeGeneration }
         if let known = cachedDescriptor(frame) { return isCurrentDecode(generation) ? known : nil }
         guard case .decoded(let entry) = await sheetDecode(frame, lens: .default, priority: priority, generation: generation, measuring: true),
-              !Task.isCancelled, isCurrentDecode(generation), let source = entry.source, let info = entry.info else { return nil }
-        await waitForPendingMeasure(frame, source: source)
-        guard !Task.isCancelled, isCurrentDecode(generation), SourceStamp.of(frame.url) == source else { return nil }
+              !Task.isCancelled, isCurrentDecode(generation), let source = entry.source, let info = entry.info,
+              SourceStamp.of(frame.url) == source else { return nil }
         let key = Self.measurementKey(frame, source)
         if let made = lock.withLock({ descriptors[key] }) { return made }
         let described = await QueuedWork.run(on: renderQueue, priority: priority) { Self.describe(entry.frame, info: info, clipFloorStops: FrameDecoder.clipFloorStops(of: frame)) }
@@ -1456,10 +1453,17 @@ public final class FilmPreviews: @unchecked Sendable {
         }
         guard !missing.isEmpty else { return }
         // Build the first renderer on one thread to warm shared FilmPipelines and GrainField kernels.
-        let first = try FilmRenderer(gpu: gpu, stock: missing[0].stock)
-        renderersLock.withLock {
-            if renderers[missing[0].key] == nil { renderers[missing[0].key] = first }
+        // Kept only for a stock still installed: one `reloadStocks` took away meanwhile would otherwise stay among the
+        // renderers outside the archived ones' bound until the next reload. `renderer(for:settings:)` makes it if it is asked for.
+        func keep(_ made: [(RendererKey, FilmRenderer)]) {
+            renderersLock.withLock {
+                for (key, renderer) in made where renderers[key] == nil && isInstalledStockKey(key.stock) {
+                    renderers[key] = renderer
+                }
+            }
         }
+        let first = try FilmRenderer(gpu: gpu, stock: missing[0].stock)
+        keep([(missing[0].key, first)])
         guard missing.count > 1 else { return }
         let rest = Array(missing.dropFirst())
         let built = Slots<Result<FilmRenderer, Error>?>(Array(repeating: nil, count: rest.count))
@@ -1467,18 +1471,19 @@ public final class FilmPreviews: @unchecked Sendable {
         DispatchQueue.concurrentPerform(iterations: rest.count) { i in
             built.set(i, Result { try FilmRenderer(gpu: gpuBox.value, stock: rest[i].stock) })
         }
+        // Every renderer made is kept, and the first failure in library order is thrown, as one made after another kept
+        // those before it and threw that one.
         var pairs: [(RendererKey, FilmRenderer)] = []
-        pairs.reserveCapacity(rest.count)
+        var failure: Error?
         for (i, outcome) in built.all.enumerated() {
-            if let outcome {
-                pairs.append((rest[i].key, try outcome.get()))
+            switch outcome {
+            case .success(let renderer)?: pairs.append((rest[i].key, renderer))
+            case .failure(let error)?: if failure == nil { failure = error }
+            case nil: break
             }
         }
-        renderersLock.withLock {
-            for (key, renderer) in pairs where renderers[key] == nil {
-                renderers[key] = renderer
-            }
-        }
+        keep(pairs)
+        if let failure { throw failure }
     }
 
     /// `entry`'s stock resolved to the process and print medium `settings` choose, with the digest of that look; the
@@ -1637,7 +1642,7 @@ public final class FilmPreviews: @unchecked Sendable {
             texture.replace(region: MTLRegionMake2D(0, 0, side, side), mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: side * 8)
         }
         let frame = LinearFrame(image: PooledTexture(unpooled: texture), decoderVersion: "print-limits", scale: 1)
-        let rendered = try renderer.render(frame, settings: settings)
+        let rendered = try renderer.render(frame, settings: settings, mayHoldGrainStrips: true)
         let image = try withExtendedLifetime(rendered) {
             try displayImage(rendered.image.texture, space: space, gamut: settings.outputGamut, maxPixelSize: side, gpu: gpu,
                              resize: resize, context: context())
@@ -1668,10 +1673,8 @@ public final class FilmPreviews: @unchecked Sendable {
             decodeGeneration &+= 1
             for operation in frameDecodes.values { operation.cancel() }
             for operation in sheetDecodes.values { operation.cancel() }
-            for operation in pendingMeasures.values { operation.cancel() }
             frameDecodes.removeAll()
             sheetDecodes.removeAll()
-            pendingMeasures.removeAll()
             renderedImages.removeAll()
             if diskCache != nil { linear.removeAllObjects() }
             frameLinear.removeAll()
@@ -1707,7 +1710,6 @@ public final class FilmPreviews: @unchecked Sendable {
             decodeGeneration &+= 1
             for operation in frameDecodes.values { operation.cancel() }
             for operation in sheetDecodes.values { operation.cancel() }
-            for operation in pendingMeasures.values { operation.cancel() }
             analyses.removeAll()
             descriptors.removeAll()
             linear.removeAllObjects()
@@ -1718,7 +1720,6 @@ public final class FilmPreviews: @unchecked Sendable {
             refinedOverlays.removeAll()
             frameDecodes.removeAll()
             sheetDecodes.removeAll()
-            pendingMeasures.removeAll()
         }
         // The previous roll's masks: another roll's frames never share a field, nor a refinement, nor an analysis.
         gpu.maskFields.removeAll()
@@ -1868,19 +1869,6 @@ public final class FilmPreviews: @unchecked Sendable {
         } ?? .stopped
     }
 
-    /// Waits for any offloaded CPU exposure measurement for `(frame, source)` to finish so callers
-    /// observe `cachedMeasurement` / `analyses` populated before returning.
-    private func waitForPendingMeasure(_ frame: Frame, source: SourceStamp?) async {
-        guard let source else { return }
-        let key = Self.measurementKey(frame, source)
-        guard let op = lock.withLock({ pendingMeasures[key] }), !op.isFinished else { return }
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            let waiter = BlockOperation { continuation.resume() }
-            waiter.addDependency(op)
-            measureQueue.addOperation(waiter)
-        }
-    }
-
     /// Keeps `decoded`, the sheet's decode of `frame`'s raw at version `source`, under the decoder
     /// that made it, and measures it unless it is a frame view's decode `scaled` down, which is kept
     /// for pictures only; keeps neither for a raw that changed during its decode.
@@ -1896,48 +1884,26 @@ public final class FilmPreviews: @unchecked Sendable {
         let entry = LinearEntry(scene, requested: Self.previewLongSide, source: source, info: info, scaled: scaled, sampling: fromFrame)
         let key = Self.measurementKey(frame, source)
         // Measured once per version of the raw, from the first sheet decode, so every later render agrees,
-        // with its descriptor from the same grid. Offloaded to `measureQueue` so `decodeQueue` immediately
-        // starts the next RAW decode while the CPU measures this decode in parallel with GPU rendering.
-        let needsMeasure = !scaled && lock.withLock { analyses[key] == nil && pendingMeasures[key] == nil }
-        let needsDescribe = !scaled && !needsMeasure && scene.image !== decoded.image
-            && lock.withLock { descriptors[key] == nil && pendingMeasures[key] == nil }
-        if needsMeasure || needsDescribe {
-            let decodedBox = UncheckedSendable(decoded)
-            let op = BlockOperation()
-            op.addExecutionBlock { [self, weak op] in
-                defer {
-                    lock.withLock {
-                        if pendingMeasures[key] === op { pendingMeasures[key] = nil }
-                    }
-                }
-                guard op?.isCancelled == false, isCurrentDecode(generation) else { return }
-                let rawFrame = decodedBox.value
-                if needsMeasure {
-                    let measured = ExposureAnalyzer.measure(rawFrame, workingSpace: gpu.workingColorSpace, info: info,
-                                                            clipFloorStops: FrameDecoder.clipFloorStops(of: frame))
-                    guard op?.isCancelled == false, SourceStamp.of(frame.url) == source else { return }
-                    lock.withLock {
-                        guard decodeGeneration == generation else { return }
-                        if analyses[key] == nil {
-                            analyses[key] = measured.analysis
-                            descriptors[key] = measured.descriptor
-                        }
-                    }
-                } else if needsDescribe {
-                    let described = Self.describe(rawFrame, info: info, clipFloorStops: FrameDecoder.clipFloorStops(of: frame))
-                    guard op?.isCancelled == false, SourceStamp.of(frame.url) == source else { return }
-                    lock.withLock {
-                        guard decodeGeneration == generation else { return }
-                        if descriptors[key] == nil { descriptors[key] = described }
-                    }
-                }
+        // with its descriptor from the same grid.
+        if !scaled, lock.withLock({ analyses[key] == nil }) {
+            let measured = ExposureAnalyzer.measure(decoded, workingSpace: gpu.workingColorSpace, info: info,
+                                                    clipFloorStops: FrameDecoder.clipFloorStops(of: frame))
+            guard SourceStamp.of(frame.url) == source else {
+                return LinearEntry(scene, requested: Self.previewLongSide, source: nil, info: nil)
             }
-            lock.withLock {
-                if decodeGeneration == generation, pendingMeasures[key] == nil {
-                    pendingMeasures[key] = op
-                    measureQueue.addOperation(op)
+            let stored = lock.withLock {
+                guard !stopped(), decodeGeneration == generation else { return false }
+                if analyses[key] == nil {
+                    analyses[key] = measured.analysis
+                    descriptors[key] = measured.descriptor
                 }
+                return true
             }
+            guard stored else { return nil }
+        }
+        if !scaled, scene.image !== decoded.image, lock.withLock({ descriptors[key] == nil }) {
+            let described = Self.describe(decoded, info: info, clipFloorStops: FrameDecoder.clipFloorStops(of: frame))
+            lock.withLock { if descriptors[key] == nil { descriptors[key] = described } }
         }
         // While a develop runs, a decode on disk is read again when wanted rather than kept.
         let keeps = !(diskCache != nil && decodeTurns.isDevelopRunning)
@@ -1986,7 +1952,7 @@ public final class FilmPreviews: @unchecked Sendable {
     private func render(_ frame: LinearFrame, with renderer: FilmRenderer, settings: DevelopSettings,
                         space: OutputSpace, maxPixelSize: Int, applyCrop: Bool = true) throws -> CGImage {
         let began = CACurrentMediaTime()
-        let rendered = try renderer.render(frame, settings: settings, reuseToneBase: true)
+        let rendered = try renderer.render(frame, settings: settings, reuseToneBase: true, mayHoldGrainStrips: true)
         let output = try applyGeometry(rendered.image, geometry: settings.geometry, applyCrop: applyCrop)
         let image = try withExtendedLifetime(output) {
             try displayImage(output.texture, space: space, gamut: settings.outputGamut, maxPixelSize: maxPixelSize, ownsTexture: true)
@@ -2017,7 +1983,7 @@ public final class FilmPreviews: @unchecked Sendable {
             baseTexture = cachedTexture
             gpuSeconds = 0
         } else {
-            let rendered = try renderer.render(entry.frame, settings: settings, reuseToneBase: true)
+            let rendered = try renderer.render(entry.frame, settings: settings, reuseToneBase: true, mayHoldGrainStrips: true)
             baseTexture = rendered.image
             gpuSeconds = rendered.gpuSeconds
             if !cropped, entry.source != nil, let sessionKey, !decodeTurns.isDevelopRunning {
@@ -2066,18 +2032,10 @@ public final class FilmPreviews: @unchecked Sendable {
     static func displayImage(_ texture: MTLTexture, space: OutputSpace, gamut: OutputGamut, maxPixelSize: Int,
                              gpu: GPU, resize: AreaResize, context: @autoclosure () -> CIContext,
                              ownsTexture: Bool = false) throws -> CGImage {
-        let scale = Double(maxPixelSize) / Double(max(texture.width, texture.height))
-        let resized = scale < 1 ? try resize.resized(texture, scale: scale) : nil
-        // Mapped as `ImageEncoder.picture` maps a develop: the resized or privately-owned picture in place, a shared caller's into a copy.
-        let mapped = try gpu.mapOutputGamut(resized?.texture ?? texture, into: space, gamut: gamut,
-                                            inPlace: resized != nil || ownsTexture)
-        guard let image = CIImage(mtlTexture: mapped?.texture ?? resized?.texture ?? texture, options: [.colorSpace: gpu.workingColorSpace])
-        else { throw EncodeError.imageCreation }
-        let cgImage = context().createCGImage(image, from: image.extent, format: .RGBA8, colorSpace: space.colorSpace,
-                                            deferred: false)
-        withExtendedLifetime((resized, mapped)) {}
-        guard let cgImage else { throw EncodeError.imageCreation }
-        return cgImage
+        // Resized, mapped and converted in one command buffer, into memory the picture reads where it lies: the bytes the
+        // three steps made one after another (`GPU.displayImage`).
+        try gpu.displayImage(texture, space: space, gamut: gamut, maxPixelSize: maxPixelSize, resize: resize,
+                             ownsTexture: ownsTexture, context: context())
     }
 }
 

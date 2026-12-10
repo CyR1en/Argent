@@ -380,7 +380,7 @@ public final class LinearDiskCache: @unchecked Sendable {
         pending.lock()
         pendingWrites.append(PendingWrite(id: writeID, operation: operation))
         if usesConcurrentWrites {
-            writeLanes[Int(writeID % UInt64(writeLanes.count))].async(execute: operation)
+            lane(for: key).async(execute: operation)
         } else {
             writeQueue.async(execute: operation)
         }
@@ -388,8 +388,19 @@ public final class LinearDiskCache: @unchecked Sendable {
         pending.unlock()
     }
 
+    /// The lane `key`'s writes take: always the same one, so a key stored twice is written in the order it was stored, as
+    /// one queue wrote every entry, and its later picture is the one kept. Keys are SHA-256 hex, so they spread over the lanes.
+    private func lane(for key: String) -> DispatchQueue {
+        var hash: UInt32 = 2_166_136_261
+        for byte in key.utf8 { hash = (hash ^ UInt32(byte)) &* 16_777_619 }
+        return writeLanes[Int(hash % UInt32(writeLanes.count))]
+    }
+
     /// Waits for the writes queued so far, for tests.
     public func flush() {
+        if usesConcurrentWrites {
+            for lane in writeLanes { lane.sync {} }
+        }
         writeGroup.wait()
         writeQueue.sync {}
     }

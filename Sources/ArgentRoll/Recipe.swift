@@ -1501,9 +1501,12 @@ public enum RecipeStore {
 
     /// The file's size as it is now. A URL keeps the resource values it was asked for, so the
     /// frame's own URL would give a raw replaced since it was asked the old raw's size.
+    ///
+    /// The size `URLResourceValues.fileSize` gives, as recipes have always recorded it and the library names them by
+    /// (`inLibrary`): the item's own, not followed, so a link's is the link's and not its target's, and a folder has none.
     public static func byteCount(of url: URL) -> Int {
         var info = stat()
-        guard stat(url.path, &info) == 0 else { return 0 }
+        guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT != S_IFDIR else { return 0 }
         return Int(info.st_size)
     }
 

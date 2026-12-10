@@ -8,6 +8,17 @@ import Testing
         case frame, sheet
     }
 
+    /// The previews' idle pool is a sixty-fourth of the Mac's memory, between 64 and 384 MiB.
+    @Test func theIdlePoolFollowsTheMacsMemoryBetweenItsBounds() {
+        let gibibyte: UInt64 = 1 << 30
+        #expect(FilmPreviews.idlePoolBytes(physicalMemory: 2 * gibibyte) == 64 << 20)
+        #expect(FilmPreviews.idlePoolBytes(physicalMemory: 8 * gibibyte) == 128 << 20)
+        #expect(FilmPreviews.idlePoolBytes(physicalMemory: 16 * gibibyte) == 256 << 20)
+        #expect(FilmPreviews.idlePoolBytes(physicalMemory: 24 * gibibyte) == 384 << 20)
+        #expect(FilmPreviews.idlePoolBytes(physicalMemory: 128 * gibibyte) == 384 << 20)
+        #expect(FilmPreviews.idlePoolBytes(physicalMemory: .max) == 384 << 20)
+    }
+
     @Test(arguments: Request.allCases, [false, true])
     func finishingAQueuedDecodeLetsThePreviewsGo(request: Request, cancelled: Bool) async throws {
         let folder = try temporaryFolder()
