@@ -487,6 +487,29 @@ struct PrintToneTableInfo {
     }
 }
 
+extension PrintTone {
+    /// What a burn leaves of the light `scene` when its table gives `share` of the colour to take (`print_tone_colour` in the
+    /// Metal source, which this mirrors for `PrintPatchResponse`). Pale light goes toward gray and keeps its luminance: a burn
+    /// takes its colour, not its exposure. Light whose brightest channel is half its luminance above its darkest begins to keep
+    /// its colour, and at its whole luminance keeps all of it.
+    ///
+    /// With `gray` (`stockGray`, of luminance 1) pale is measured on the light as a share of that gray, and the colour goes
+    /// toward that gray at the light's own luminance. Of the two neutrals a pale light could go to on a tungsten stock, that
+    /// gray at the light's luminance and that gray at the luminance of the light as a share of it, the first prints nearer the
+    /// light's own lightness: 0.2 L* from it against 1.1 at mid-gray for the gray with a fifth more red and a seventh less
+    /// blue, and 0.6 to 0.7 against 0.7 to 0.9 on average over eight tints and five levels on the three tungsten stocks
+    /// (2026-12-10).
+    static func takingColour(from scene: SIMD3<Float>, share: Float, gray: SIMD3<Float>?) -> SIMD3<Float> {
+        let balanced = gray.map { scene / $0 } ?? scene
+        let level = (balanced * Rec2020.luma).sum()
+        let spread = (balanced.max() - balanced.min()) / max(level, 1e-4)
+        let x = min(max((spread - 0.5) * 2, 0), 1)
+        let taken = share * (1 - x * x * (3 - 2 * x))
+        guard let gray else { return scene + taken * (SIMD3(repeating: level) - scene) }
+        return scene + taken * (gray * (scene * Rec2020.luma).sum() - scene)
+    }
+}
+
 extension Stock {
     /// The scene gray this stock is timed to print neutral under the capture light `illuminantID` (`nil` for its native
     /// light), at luminance 1: the gray that exposes its three layers alike, which is the gray `RollControls.referenceCast`
@@ -498,6 +521,11 @@ extension Stock {
     /// `targetGain`, so the gray that exposes them alike is that gray through the inverse of the gain and the matrix: under
     /// daylight through an 85B on a tungsten stock it is within 0.35 stop of the scene's gray again, 1.4 stops from the
     /// stock's native gray (2026-12-10, CineStill 800T).
+    ///
+    /// Alike before the exposure's soft floor (`LayerExposureParameters.exposure`), whose term follows each layer's gain. Under
+    /// the native light, of one gain, that is alike exactly. Under a light of unequal gains the floor leaves the layers 0.0005
+    /// of their exposure apart at the most, over the 59 pairs of stock and light in the bake (2026-12-10): a half-float step,
+    /// which `PrintToneTests` holds under 0.001 through the whole transform on every pair, so a bake with a deeper floor shows.
     func toneGray(illuminantID: String?) -> SIMD3<Float> {
         let scene = SIMD3<Float>(repeating: 1)
         guard negativeCoordinateSpace == .layerLog, monochrome == nil else { return scene }

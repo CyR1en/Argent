@@ -54,14 +54,9 @@ package struct PrintPatchResponse: Sendable {
             let low = min(Int(t), tone.count - 2)
             adjustment = tone[low] + (t - Float(low)) * (tone[low + 1] - tone[low])
             if adjustment.w != 0 {
-                // As `print_tone_colour` in the Metal source: on the light as a share of the stock's own gray where that is
-                // not the scene's. Light with no share of colour to give is left as it is, to the bit.
-                if let toneGray { scene /= toneGray }
-                let y = (scene * Rec2020.luma).sum()
-                let spread = (scene.max() - scene.min()) / max(y, 1e-4)
-                let x = min(max((spread - 0.5) * 2, 0), 1)
-                scene += adjustment.w * (1 - x * x * (3 - 2 * x)) * (SIMD3(repeating: y) - scene)
-                if let toneGray { scene *= toneGray }
+                // As `print_tone_colour` in the Metal source: against the stock's own gray where that is not the scene's and the
+                // entry has a share of colour to take. Light with none is left as it is, to the bit.
+                scene = PrintTone.takingColour(from: scene, share: adjustment.w, gray: adjustment.w > 0 ? toneGray : nil)
             }
         }
         let exposed = GamutCompression.compress(scene * gain)
@@ -101,12 +96,7 @@ package struct PrintPatchResponse: Sendable {
                             let low = min(Int(t), maxLow)
                             adjustment = tonePtr[low] + (t - Float(low)) * (tonePtr[low &+ 1] - tonePtr[low])
                             if adjustment.w != 0 {
-                                if let toneGray { scene /= toneGray }
-                                let y = (scene * Rec2020.luma).sum()
-                                let spread = (scene.max() - scene.min()) / max(y, 1e-4)
-                                let x = min(max((spread - 0.5) * 2, 0), 1)
-                                scene += adjustment.w * (1 - x * x * (3 - 2 * x)) * (SIMD3(repeating: y) - scene)
-                                if let toneGray { scene *= toneGray }
+                                scene = PrintTone.takingColour(from: scene, share: adjustment.w, gray: adjustment.w > 0 ? toneGray : nil)
                             }
                         }
                         let exposed = GamutCompression.compress(scene * gain)
@@ -281,15 +271,20 @@ package struct PrintPatchBatch: Sendable {
                                                     let frac = t - Float(low)
                                                     var desatFactor: Float = 0
                                                     var grayDelta = SIMD3<Float>.zero
-                                                    // The light as a share of the stock's own gray, where the tone step follows one.
-                                                    var balanced = rgb
+                                                    // As `PrintTone.takingColour`: pale is measured on the light as a share of the stock's
+                                                    // own gray, where the tone step follows one, and the colour goes toward that gray at
+                                                    // the light's own luminance.
                                                     if hasBurn {
-                                                        if let toneGray { balanced = rgb / toneGray }
+                                                        let balanced = toneGray.map { rgb / $0 } ?? rgb
                                                         let y = (balanced * Rec2020.luma).sum()
                                                         let spread = (balanced.max() - balanced.min()) / max(y, 1e-4)
                                                         let sx = min(max((spread - 0.5) * 2, 0), 1)
                                                         desatFactor = 1 - sx * sx * (3 - 2 * sx)
-                                                        grayDelta = SIMD3<Float>(repeating: y) - balanced
+                                                        if let toneGray {
+                                                            grayDelta = toneGray * (rgb * Rec2020.luma).sum() - rgb
+                                                        } else {
+                                                            grayDelta = SIMD3<Float>(repeating: y) - rgb
+                                                        }
                                                     }
                                                     if desatFactor == 0 {
                                                         let dye = evalNegative(rgb)
@@ -319,8 +314,7 @@ package struct PrintPatchBatch: Sendable {
                                                             } else if adj.w == lastAdjW {
                                                                 dye = lastDye
                                                             } else {
-                                                                var scene = balanced + (adj.w * desatFactor) * grayDelta
-                                                                if let toneGray { scene *= toneGray }
+                                                                let scene = rgb + (adj.w * desatFactor) * grayDelta
                                                                 dye = evalNegative(scene)
                                                                 lastAdjW = adj.w
                                                                 lastDye = dye

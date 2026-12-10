@@ -496,17 +496,17 @@ import Testing
     /// 26B131), where the same run rendered 2026-11-23-1's and 2026-12-05-1's digests on every stock as the code before
     /// 2026-12-10-1 did.
     static let recordedExposedBaseWithStockGrayToneStep: [String: String] = [
-        "fa3a1299355b5f19": "6891ed63b64a14ea6a4f2a6b5c40f38e8a3632d3ce6ad401f5963fc63e260a3c", // cinestill-800t
-        "68cea9cb1de55610": "e5dfb2b3f59a296347ac2f876cb82a87a91a188cc679b2f7529fc976da5bbb4b", // kodak-vision3-500t
-        "10f0d70c4880afe2": "ae91aaed8b1bdbd7fd32f9065089f84c217fa3131863b591d19c42c4a78b3f40", // kodak-vision3-500t-cinema
+        "fa3a1299355b5f19": "54c93596467fa09167bc3f5fef46138249011979ae20ebb01185dd1e968b9a0e", // cinestill-800t
+        "68cea9cb1de55610": "22fe7a7254f0930c3dd55443a72e64344060859b18188a28915d27ed18a4a21c", // kodak-vision3-500t
+        "10f0d70c4880afe2": "63feb4827af05a42dad2ae92d9af7605f95305bb20ba483e3357913633b51024", // kodak-vision3-500t-cinema
     ]
 
     /// Output digests for a frame with no edit with `stockGrayToneStep`, only where they differ from `correctedToneStep`'s.
     /// Recorded as `recordedExposedBaseWithStockGrayToneStep` was.
     static let recordedNoEditWithStockGrayToneStep: [String: String] = [
-        "fa3a1299355b5f19": "5ed1756c70baa51a3b321528422eeeab551ae2a27bf9fb7b07ba11f1a66c6ef4", // cinestill-800t
-        "68cea9cb1de55610": "631cea2760573ee131bd25958e87fbb78af3d931b1c48bebf14ec0687af6ed2a", // kodak-vision3-500t
-        "10f0d70c4880afe2": "7a32a975af52f613dd4c9dbbfd58d14a60605b0dda5705aa734fad960716f783", // kodak-vision3-500t-cinema
+        "fa3a1299355b5f19": "7f3419a9f0268abe89cc0f390e2b92cbd10977cd50cdef969d17b53af10e8f56", // cinestill-800t
+        "68cea9cb1de55610": "c52a1e747c27c017ac954d4ecb3a0cd0995adb3a225906c12acb0177cff6ece5", // kodak-vision3-500t
+        "10f0d70c4880afe2": "c0e710d9df90f44f465f92bea873ed82ea317f39750d81efede3a3e13e031d8f", // kodak-vision3-500t-cinema
     ]
 
     /// The toy stock and every baked stock in `build/stocks` render their recorded digests. A fresh

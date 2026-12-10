@@ -571,8 +571,13 @@ import Testing
     @Test func theStocksGrayExposesItsLayersAlikeUnderEveryCaptureLight() throws {
         let scene = SIMD3<Float>(repeating: 1)
         #expect(LightCompilerBaselineTests.toyStock().toneGray(illuminantID: nil) == scene, "a stock that is not layer-log")
-        var others = 0
+        // Whether the bake has a gray that is not the scene's, read from its manifests and not from `toneGray`: a colour stock
+        // whose native gray is another, or one that offers a capture light beside its native one. A bake of daylight stocks under
+        // their native light alone has none, and is right to find none.
+        var others = 0, expected = false
         for stock in try Self.everyStock {
+            if stock.negativeCoordinateSpace == .layerLog, stock.monochrome == nil,
+               Self.ownGray(stock) != scene || Self.captureLights(stock).count > 1 { expected = true }
             for light in Self.captureLights(stock) {
                 let gray = stock.toneGray(illuminantID: light), name = "\(stock.id) under \(light ?? "its native light")"
                 var settings = DevelopSettings()
@@ -597,13 +602,13 @@ import Testing
                 if gray != scene { others += 1 }
             }
         }
-        if !LightCompilerBaselineTests.bakedStocks.isEmpty { #expect(others > 0, "a schema 3 bake has stocks under other lights") }
+        #expect((others > 0) == expected, "\(others) grays that are not the scene's, where the manifests \(expected ? "have" : "have none of") them")
     }
 
     /// A frame saved on 2026-12-05-1 keeps its table on every stock, and the current version solves that table again wherever
     /// the stock's gray is the scene's, to the bit, so those frames render as they did; where it is not, the table moves.
     @Test func theCurrentVersionMovesOnlyWhereTheStocksGrayIsNotTheScenes() throws {
-        var moved: [String] = [], same = 0
+        var moved = 0, same = 0
         for stock in try Self.everyStock {
             for light in Self.captureLights(stock) {
                 for var settings in Self.settingsAcrossAims(stock) {
@@ -612,18 +617,21 @@ import Testing
                     var previous = tone
                     previous.version = "2026-12-05-1"
                     let table = try tone.table(stock: stock, settings: settings), before = try previous.table(stock: stock, settings: settings)
+                    let name = "\(stock.id) under \(light ?? "its native light"), \(settings.labBalance) \(settings.printExposure) \(settings.ratedAt ?? 0)"
                     if tone.stockGray(stock: stock, settings: settings) == nil {
-                        #expect(table == before, "\(stock.id) under \(light ?? "its native light")")
+                        #expect(table == before, "\(name)")
                         same += 1
-                    } else if table != before {
-                        moved.append("\(stock.id) under \(light ?? "its native light")")
+                    } else {
+                        // Under every light and at every aim, not on one stock alone: a table left as it was would hold the scene's gray.
+                        #expect(table != before, "\(name): the table follows the stock's gray")
+                        moved += 1
                     }
                 }
             }
         }
         #expect(same > 0, "the toy stock's gray is the scene's")
         if LightCompilerBaselineTests.bakedStocks.contains(where: { $0.lastPathComponent == "cinestill-800t" }) {
-            #expect(moved.contains("cinestill-800t under its native light"), "a tungsten stock's table follows its gray: \(moved)")
+            #expect(moved > 0, "a tungsten stock's table follows its gray")
         }
     }
 
@@ -668,11 +676,67 @@ import Testing
         }
     }
 
+    /// A burn takes pale light's colour and not its exposure (`PrintTone.takingColour`, which `print_tone_colour` mirrors): the
+    /// light keeps its luminance whatever share it gives, against the scene's gray and against a stock's own, where the colour
+    /// goes toward that gray. Light of that gray is left as it is, and so is light whose brightest channel is its luminance
+    /// above its darkest, as a share of that gray. Checked on the step itself, apart from how the CPU and the render agree.
+    @Test func aBurnTakesPaleLightsColourAndKeepsItsLuminance() throws {
+        func luminance(_ light: SIMD3<Float>) -> Float { simd_dot(light, Rec2020.luma) }
+        func range(_ light: SIMD3<Float>) -> Float { light.max() - light.min() }
+        // The scene's gray, a tungsten stock's and one a little off the scene's, of luminance 1 as `Stock.toneGray` gives them,
+        // and every gray the bake has that is not the scene's.
+        var grays: [SIMD3<Float>?] = [nil]
+        for gray in [SIMD3<Float>(1.2903513, 0.9227914, 0.4699929), SIMD3(0.907, 1.013, 1.269)] { grays.append(gray / luminance(gray)) }
+        for stock in try Self.everyStock {
+            for light in Self.captureLights(stock) {
+                let gray = stock.toneGray(illuminantID: light)
+                if gray != SIMD3(repeating: 1) { grays.append(gray) }
+            }
+        }
+        let pale = [SIMD3<Float>(1.1, 1, 0.95), SIMD3(0.95, 1, 1.1), SIMD3(1.2, 1, 0.85), SIMD3(0.9, 1.1, 0.9)]
+        let between = [SIMD3<Float>(1.45, 1, 0.75)], coloured = [SIMD3<Float>(2.2, 1, 0.4), SIMD3(0.3, 1, 2.5)]
+        var worst: Float = 0
+        for gray in grays {
+            let neutral = gray ?? SIMD3(repeating: 1), name = "against \(gray.map { "\($0)" } ?? "the scene's gray")"
+            for level in [Float(0.02), 0.18, 1.4, 6] {
+                for share in [Float(0.25), 0.6, 1] {
+                    for tint in pale + between + coloured + [SIMD3(repeating: 1)] {
+                        let light = neutral * tint * level
+                        let left = PrintTone.takingColour(from: light, share: share, gray: gray)
+                        let moved = abs(luminance(left) / luminance(light) - 1)
+                        worst = max(worst, moved)
+                        #expect(moved < 2e-6, "\(name), tint \(tint) at \(level), share \(share): luminance \(luminance(light)) became \(luminance(left))")
+                        if coloured.contains(tint) {
+                            #expect(left == light, "\(name): coloured light \(tint) keeps its colour")
+                        } else if tint == SIMD3(repeating: 1) {
+                            #expect(simd_reduce_max(abs(left - light)) <= 2e-6 * level, "\(name): the gray itself, \(light), became \(left)")
+                        } else {
+                            // Nearer the gray, as a share of it, by the share it gave: all the way for pale light that gives it all,
+                            // and by less for light half its luminance and more from channel to channel.
+                            let before = range(light / neutral), after = range(left / neutral)
+                            #expect(after < before, "\(name), tint \(tint), share \(share): \(before) apart became \(after)")
+                            if pale.contains(tint) {
+                                #expect(abs(after - (1 - share) * before) < 1e-5 * level, "\(name), tint \(tint), share \(share): \(before) apart became \(after)")
+                            } else {
+                                #expect(after > (1 - share) * before + 1e-3 * level, "\(name), tint \(tint), share \(share): \(before) apart became \(after)")
+                            }
+                        }
+                    }
+                }
+                // No share to give: the light as it is, to the bit.
+                let light = neutral * SIMD3<Float>(1.1, 1, 0.95) * level
+                #expect(PrintTone.takingColour(from: light, share: 0, gray: gray) == light, "\(name) at \(level)")
+            }
+        }
+        #expect(grays.count >= 3)
+        print("TONEKEEP a burn's share of colour moves the light's luminance by \(worst) of itself at the most, over \(grays.count) grays")
+    }
+
     /// The CPU's reading of a print (`PrintPatchResponse`, which Auto's sequence and detail measures predict with) is the
     /// render's under the tone step on every baked stock: a dodged and a burned flat field of the stock's gray, and of a pale
     /// colour against it, whose colour the burn takes toward that gray on both paths (`print_tone_colour`). Measured
     /// 2026-12-10: 0.0005 apart at the most on the 14 films, one half-float step of the print there, and 0.0017 on Neutral. A
-    /// CPU path that took the colour toward the scene's gray is 0.016 to 0.037 apart on the tungsten stocks' burned fields.
+    /// CPU path that took the colour toward the scene's gray is 0.023 to 0.037 apart on the tungsten stocks' burned fields.
     @Test func theCPUResponseIsTheRendersUnderTheToneStepOnEveryBakedStock() throws {
         let gpu = try GPU()
         var worst: Float = 0
