@@ -25,6 +25,8 @@ struct FrameZoom: Equatable {
     var offset: CGSize = .zero
     /// The scale the pictures are rendered for: the settled `scale`, never past the raw's own pixels.
     var renderedScale: CGFloat = 1
+    /// Whether the settled render uses Fit's interactive crop decode cap; unchanged during a live pinch.
+    private(set) var isRenderedFitted = true
 
     init() {}
 
@@ -131,6 +133,7 @@ struct FrameZoom: Equatable {
             minimum = max(minimum, startingMinimum)
         }
         zoom.mode = .zoom
+        zoom.isRenderedFitted = false
         zoom.scale = mode == .actualSize ? room.actualScale : min(max(scale, minimum), room.maximumScale)
         zoom.renderedScale = min(zoom.scale, room.actualScale)
         zoom.renderedScale = CGFloat(zoom.pixels(in: room)) / CGFloat(room.fitPixels)

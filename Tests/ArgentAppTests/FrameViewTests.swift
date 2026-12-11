@@ -1,6 +1,8 @@
+import AppKit
 import ArgentCore
 @testable import ArgentRoll
 import Foundation
+import SwiftUI
 import Testing
 @testable import ArgentApp
 
@@ -236,3 +238,124 @@ import Testing
         #expect(box == CGSize(width: 1089, height: 726))
     }
 }
+
+#if DEBUG
+@MainActor @Suite(.serialized, .timeLimit(.minutes(1))) struct FrameCropZoomTests {
+    @Test(.enabled(if: hasLensGeometrySample))
+    func zoomingIntoATightlyCroppedFrameUpgradesFromTheFittedDecodeCap() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("argent-crop-zoom-\(UUID().uuidString)")
+        let rollFolder = folder.appendingPathComponent("Roll", isDirectory: true)
+        let stocks = folder.appendingPathComponent("Stocks", isDirectory: true)
+        let stockFolder = stocks.appendingPathComponent("toy", isDirectory: true)
+        try FileManager.default.createDirectory(at: rollFolder, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: stockFolder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try cloneLensGeometrySample(to: rollFolder.appendingPathComponent("DSC1.ARW"))
+
+        let lut = LUT3D.identity(size: 2)
+        try lut.binaryData().write(to: stockFolder.appendingPathComponent("negative.lut3d"))
+        try lut.binaryData().write(to: stockFolder.appendingPathComponent("print.lut3d"))
+        let manifest: [String: Any] = [
+            "schema": 2, "id": "toy", "displayName": "Toy", "status": "synthetic", "boxSpeed": 400, "densityRange": 2.5,
+            "negative": ["file": "negative.cube", "binary": "negative.lut3d", "size": 2,
+                         "logEncoding": ["stopsBelowMidGray": 8, "stopsAboveMidGray": 5, "midGray": 0.18]],
+            "print": ["file": "print.cube", "binary": "print.lut3d", "size": 2, "exposurePerUnit": [0.8, 0.8, 0.8]],
+        ]
+        try JSONSerialization.data(withJSONObject: manifest).write(to: stockFolder.appendingPathComponent(Stock.manifestName))
+
+        let defaults = UserDefaults.standard
+        let storedInspector = defaults.object(forKey: "manualInspectorShown")
+        let previousDisplayed = FrameShowProbe.displayed
+        let previousLastFilm = FrameShowProbe.lastFilm
+        let previousShown = FrameShowProbe.shown
+        defer {
+            defaults.set(storedInspector, forKey: "manualInspectorShown")
+            FrameShowProbe.displayed = previousDisplayed
+            FrameShowProbe.lastFilm = previousLastFilm
+            FrameShowProbe.shown = previousShown
+        }
+
+        let model = RollModel(bookmarks: BookmarkStore(file: folder.appendingPathComponent("bookmarks.json"), securityScoped: false),
+                              stocksDirectory: stocks, decisions: AutoDecisionStore(library: folder), flagStore: FlagStore(library: folder),
+                              recipeLibrary: folder, previewCache: folder.appendingPathComponent("Linear Previews"),
+                              digestsFile: nil,
+                              presetStore: PresetStore(folder: folder.appendingPathComponent("Presets", isDirectory: true)))
+        await model.open(rollFolder)
+        if let restoration = model.manualRestoreTask { await restoration.value }
+        defer {
+            model.clearManualSession()
+            model.analysisTask?.cancel()
+        }
+
+        let frame = try #require(model.roll?.frames.first)
+        model.isAdjustmentsShown = false
+        model.selection = frame.id
+        model.openFrame()
+
+        FrameShowProbe.displayed = nil
+        FrameShowProbe.lastFilm = nil
+        FrameShowProbe.shown.removeAll()
+        let (window, _) = ContextMenuTests.window(ContentView().environment(model), size: CGSize(width: 1280, height: 860))
+        defer { window.close() }
+
+        _ = try #require(await model.settledDecision())
+        await model.prepareManualAdjustments(for: frame)
+        let ready = try await waitUntil(atMost: 20) {
+            model.frameZoomRoom?.fullPixelsKnown == true && FrameShowProbe.displayed?.kind == "film" && model.canAdjust(frame)
+        }
+        try #require(ready, "FrameView did not settle its initial uncropped film")
+        let uncroppedRoom = try #require(model.frameZoomRoom)
+        let nativeLongSide = uncroppedRoom.fullPixels
+        try #require(nativeLongSide > FilmPreviews.maximumInteractiveCropDecodeSide)
+
+        // Pick a centered crop whose native cropped long side matches Fit's pixels so zooming in keeps
+        // the same output pixel size while lifting the source decode cap from 4912 to native.
+        let fraction = Float(uncroppedRoom.fitPixels) / Float(nativeLongSide)
+        let crop = try GeometrySettings(crop: .init(x: (1 - fraction) / 2, y: (1 - fraction) / 2,
+                                                    width: fraction, height: fraction))
+        let expectedFullCropSide = FrameZoom.outputFullPixels(nativeLongSide: nativeLongSide, frame: frame, geometry: crop)
+        let expectedCappedSide = Int((Double(FilmPreviews.maximumInteractiveCropDecodeSide) * Double(fraction)).rounded())
+        try #require(expectedCappedSide < expectedFullCropSide - 100)
+
+        FrameShowProbe.shown.removeAll()
+        model.setGeometry(crop, for: frame)
+
+        let fitRefined = try await waitUntil(atMost: 25) {
+            guard let shown = FrameShowProbe.displayed, shown.frame == frame.url, shown.kind == "film",
+                  let image = shown.image, max(image.width, image.height) <= expectedCappedSide + 2 else { return false }
+            return FrameShowProbe.shown.last(where: { $0.frame == frame.url })?.refined == true
+        }
+        try #require(fitRefined, "Cropped frame did not render and refine under the fitted decode cap")
+        let fitImage = try #require(FrameShowProbe.displayed?.image)
+        let fitSide = max(fitImage.width, fitImage.height)
+        #expect(abs(fitSide - expectedCappedSide) <= 2)
+        let croppedRoom = try #require(model.frameZoomRoom)
+        #expect(model.frameZoom.isRenderedFitted)
+        #expect(abs(croppedRoom.fitPixels - croppedRoom.fullPixels) <= 2)
+
+        model.zoomFrame(.zoomIn)
+        #expect(model.frameZoom.isZoomed && !model.frameZoom.isRenderedFitted)
+        #expect(abs(model.frameZoom.pixels(in: croppedRoom) - croppedRoom.fitPixels) <= 2)
+
+        let zoomedUpgraded = try await waitUntil(atMost: 25) {
+            guard let shown = FrameShowProbe.displayed, shown.frame == frame.url, shown.kind == "film",
+                  let image = shown.image else { return false }
+            return max(image.width, image.height) >= expectedFullCropSide - 2
+        }
+        try #require(zoomedUpgraded, "Zooming into the cropped frame stayed stuck on the capped Fit render")
+        let zoomedImage = try #require(FrameShowProbe.displayed?.image)
+        #expect(max(zoomedImage.width, zoomedImage.height) >= expectedFullCropSide - 2)
+        #expect(max(zoomedImage.width, zoomedImage.height) > fitSide)
+        #expect(model.films?.keepsFrameDecode(frame, lens: model.manualAdjustments(for: frame).lens,
+                                              pixels: nativeLongSide) == true)
+    }
+
+    private func waitUntil(atMost seconds: TimeInterval, _ condition: () -> Bool) async throws -> Bool {
+        let deadline = ContinuousClock.now + .seconds(seconds)
+        while !condition(), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        return condition()
+    }
+}
+#endif

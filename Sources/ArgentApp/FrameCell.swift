@@ -7,6 +7,8 @@ import SwiftUI
 struct PreviewRequest: Equatable {
     var frame: URL
     var pixelSize: Int
+    /// The source decode long side for cropped frame-view renders when it differs from `pixelSize`.
+    var decodePixels: Int? = nil
     var source: SourceStamp? = nil
     /// The frame view's decode at this size has been refined (`FilmPreviews.refineFrame`).
     var refined = false
@@ -36,6 +38,8 @@ struct FilmRequest: Equatable {
     /// The colour space a develop is to write, which the film is shown in.
     var space: OutputSpace
     var pixelSize: Int
+    /// The source decode long side for cropped frame-view renders when it differs from `pixelSize`.
+    var decodePixels: Int? = nil
     /// The frame's auto-development measurement has arrived; a film waits for it.
     var analyzed = true
     var source: SourceStamp? = nil

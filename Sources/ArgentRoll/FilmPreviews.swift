@@ -621,16 +621,17 @@ public final class FilmPreviews: @unchecked Sendable {
     private func filmKey(_ decode: String, _ stock: Int, _ entry: (stock: Stock, digest: String),
                          _ settings: DevelopSettings, _ space: OutputSpace,
                          _ maxPixelSize: Int, frameSized: Bool = false, refined: Bool = false,
-                         cropped: Bool = true) -> RenderedImageKey {
+                         cropped: Bool = true, decodeSide: Int? = nil) -> RenderedImageKey {
         .film(decode, stock: stock, stockID: entry.stock.id, stockDigest: entry.digest, settings: settings, space: space,
-              pixels: maxPixelSize, frameSized: frameSized, refined: refined, cropped: cropped,
+              pixels: maxPixelSize, frameSized: frameSized, refined: refined, cropped: cropped, decodeSide: decodeSide,
               familyDecode: decode.lastIndex(of: "|").map { String(decode[..<$0]) })
     }
 
     private func neutralKey(_ decode: String, space: OutputSpace, pixels: Int, refined: Bool = false,
-                            geometry: GeometrySettings = .identity, cropped: Bool = true) -> RenderedImageKey {
+                            geometry: GeometrySettings = .identity, cropped: Bool = true,
+                            decodeSide: Int? = nil) -> RenderedImageKey {
         .neutral(decode, space: space, pixels: pixels, refined: refined, geometry: geometry, cropped: cropped,
-                 familyDecode: decode.lastIndex(of: "|").map { String(decode[..<$0]) })
+                 decodeSide: decodeSide, familyDecode: decode.lastIndex(of: "|").map { String(decode[..<$0]) })
     }
 
     /// The render if it is already made.
@@ -845,31 +846,41 @@ public final class FilmPreviews: @unchecked Sendable {
     /// decode first, kept or not, since it is the develop's own picture (`refineFrame`).
     public func cachedFrameFilm(_ frame: Frame, stock: Int, stockOverride: (stock: Stock, digest: String)? = nil,
                                 settings: DevelopSettings, space: OutputSpace,
-                                pixels: Int, cropped: Bool = true) -> CGImage? {
+                                pixels: Int, cropped: Bool = true, maximumDecodeSide: Int? = nil) -> CGImage? {
         guard let stockInfo = stockOverride ?? stockEntry(stock) else { return nil }
+        let decodeSide = Self.frameDecodeSide(forPixels: pixels, frame: frame, geometry: settings.geometry, cropped: cropped,
+                                              maximumSide: maximumDecodeSide ?? Self.maximumInteractiveCropDecodeSide)
         let decode = cachedKey(frame, lens: settings.lens)
         return renderedImages.image(for: filmKey(decode, stock, stockInfo, settings, space, pixels,
-                                                  frameSized: true, refined: true, cropped: cropped))
-            ?? renderedImages.image(for: filmKey(decode, stock, stockInfo, settings, space, pixels, frameSized: true, cropped: cropped))
+                                                  frameSized: true, refined: true, cropped: cropped, decodeSide: decodeSide))
+            ?? renderedImages.image(for: filmKey(decode, stock, stockInfo, settings, space, pixels,
+                                                 frameSized: true, cropped: cropped, decodeSide: decodeSide))
     }
 
     /// The frame view's neutral raw, if it is already made at this size, the refined one first.
     public func cachedFrameNeutral(_ frame: Frame, lens: LensSettings, space: OutputSpace, pixels: Int,
-                                   geometry: GeometrySettings = .identity, cropped: Bool = true) -> CGImage? {
+                                   geometry: GeometrySettings = .identity, cropped: Bool = true,
+                                   maximumDecodeSide: Int? = nil) -> CGImage? {
+        let decodeSide = Self.frameDecodeSide(forPixels: pixels, frame: frame, geometry: geometry, cropped: cropped,
+                                              maximumSide: maximumDecodeSide ?? Self.maximumInteractiveCropDecodeSide)
         let decode = cachedKey(frame, lens: lens)
-        return renderedImages.image(for: neutralKey(decode, space: space, pixels: pixels, refined: true, geometry: geometry, cropped: cropped))
-            ?? renderedImages.image(for: neutralKey(decode, space: space, pixels: pixels, geometry: geometry, cropped: cropped))
+        return renderedImages.image(for: neutralKey(decode, space: space, pixels: pixels, refined: true,
+                                                    geometry: geometry, cropped: cropped, decodeSide: decodeSide))
+            ?? renderedImages.image(for: neutralKey(decode, space: space, pixels: pixels,
+                                                    geometry: geometry, cropped: cropped, decodeSide: decodeSide))
     }
 
     /// Whether `image` is the frame view's film of `frame` rendered from a refined decode, for the
     /// drive hook's measurements.
     public func isRefinedFrameFilm(_ image: CGImage, frame: Frame, stock: Int, stockOverride: (stock: Stock, digest: String)? = nil,
                                    settings: DevelopSettings, space: OutputSpace,
-                                   pixels: Int, cropped: Bool = true) -> Bool {
+                                   pixels: Int, cropped: Bool = true, maximumDecodeSide: Int? = nil) -> Bool {
         guard let stockInfo = stockOverride ?? stockEntry(stock) else { return false }
+        let decodeSide = Self.frameDecodeSide(forPixels: pixels, frame: frame, geometry: settings.geometry, cropped: cropped,
+                                              maximumSide: maximumDecodeSide ?? Self.maximumInteractiveCropDecodeSide)
         let decode = cachedKey(frame, lens: settings.lens)
         return renderedImages.image(for: filmKey(decode, stock, stockInfo, settings, space, pixels,
-                                                  frameSized: true, refined: true, cropped: cropped)) === image
+                                                  frameSized: true, refined: true, cropped: cropped, decodeSide: decodeSide)) === image
     }
 
     /// Compiles the brush's library, Follow edges' and the refiner's kernels off the caller's thread, for the Masks tab's opening: they are the slowest
@@ -934,12 +945,13 @@ public final class FilmPreviews: @unchecked Sendable {
         let refined = peekFrameEntry(decode).map { $0.refined && $0.fits(decodeSide) } ?? false
         // A refined render outlives its decode; looked for before the request, which would let it go.
         if !refined, let kept = renderedImages.image(for: filmKey(decode, stock, stockInfo, settings, space, pixels,
-                                                                 frameSized: true, refined: true, cropped: cropped)) {
+                                                                 frameSized: true, refined: true, cropped: cropped, decodeSide: decodeSide)) {
             return lock.withLock {
                 decodeGeneration == generation && !(Self.isRaw9DecodeKey(decode) && learnedTileGeneration != tileGeneration)
             } ? kept : nil
         }
-        let requestedKey = filmKey(decode, stock, stockInfo, settings, space, pixels, frameSized: true, refined: refined, cropped: cropped)
+        let requestedKey = filmKey(decode, stock, stockInfo, settings, space, pixels, frameSized: true, refined: refined,
+                                   cropped: cropped, decodeSide: decodeSide)
         let ticket = renderedImages.beginRequest(for: requestedKey)
         if let cached = renderedImages.image(for: requestedKey, ticket: ticket) {
             return lock.withLock {
@@ -951,7 +963,7 @@ public final class FilmPreviews: @unchecked Sendable {
               !Task.isCancelled, isCurrentDecode(generation), renderedImages.isCurrent(ticket) else { return nil }
         let isRaw9Refined = entry.refined && DecoderChoice.of(entry.frame) == .raw9
         let key = filmKey(keepKey(frame, madeFrom: entry), stock, stockInfo, settings, space, pixels,
-                          frameSized: true, refined: entry.refined, cropped: cropped)
+                          frameSized: true, refined: entry.refined, cropped: cropped, decodeSide: decodeSide)
         return await QueuedWork.runStoppable(on: renderQueue, priority: priority, prepare: { operation in
             self.renderedImages.attach(operation, to: ticket)
         }) { [self] stopped in
@@ -1004,12 +1016,13 @@ public final class FilmPreviews: @unchecked Sendable {
         let decode = cachedKey(frame, lens: lens)
         let refined = peekFrameEntry(decode).map { $0.refined && $0.fits(decodeSide) } ?? false
         if !refined, let kept = renderedImages.image(for: neutralKey(decode, space: space, pixels: pixels,
-                                                                    refined: true, geometry: geometry, cropped: cropped)) {
+                                                                    refined: true, geometry: geometry, cropped: cropped, decodeSide: decodeSide)) {
             return lock.withLock {
                 decodeGeneration == generation && !(Self.isRaw9DecodeKey(decode) && learnedTileGeneration != tileGeneration)
             } ? kept : nil
         }
-        let requestedKey = neutralKey(decode, space: space, pixels: pixels, refined: refined, geometry: geometry, cropped: cropped)
+        let requestedKey = neutralKey(decode, space: space, pixels: pixels, refined: refined, geometry: geometry,
+                                      cropped: cropped, decodeSide: decodeSide)
         let ticket = renderedImages.beginRequest(for: requestedKey)
         if let cached = renderedImages.image(for: requestedKey, ticket: ticket) {
             return lock.withLock {
@@ -1021,7 +1034,7 @@ public final class FilmPreviews: @unchecked Sendable {
               !Task.isCancelled, isCurrentDecode(generation), renderedImages.isCurrent(ticket) else { return nil }
         let isRaw9Refined = entry.refined && DecoderChoice.of(entry.frame) == .raw9
         let key = neutralKey(keepKey(frame, madeFrom: entry), space: space, pixels: pixels,
-                             refined: entry.refined, geometry: geometry, cropped: cropped)
+                             refined: entry.refined, geometry: geometry, cropped: cropped, decodeSide: decodeSide)
         return await QueuedWork.runStoppable(on: renderQueue, priority: priority, prepare: { operation in
             self.renderedImages.attach(operation, to: ticket)
         }) { [self] stopped in
@@ -2178,9 +2191,12 @@ extension FilmPreviews {
                     }
                 }
             }
+            let decodeSide = Self.frameDecodeSide(forPixels: request.pixels, frame: request.frame, geometry: settings.geometry)
             let picture = decode.flatMap { decode in
-                renderedImages.peekPicture(filmKey(decode, index, stock, settings, request.space, request.pixels, frameSized: true, refined: true))
-                    ?? renderedImages.peekPicture(filmKey(decode, index, stock, settings, request.space, request.pixels, frameSized: true))
+                renderedImages.peekPicture(filmKey(decode, index, stock, settings, request.space, request.pixels,
+                                                   frameSized: true, refined: true, decodeSide: decodeSide))
+                    ?? renderedImages.peekPicture(filmKey(decode, index, stock, settings, request.space, request.pixels,
+                                                          frameSized: true, decodeSide: decodeSide))
                     ?? renderedImages.peekPicture(filmKey(decode, index, stock, settings, request.space, request.pixels))
             }
             let coverage: RegionCoverage?
