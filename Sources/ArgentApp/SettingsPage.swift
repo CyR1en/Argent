@@ -1,57 +1,42 @@
 import ArgentRoll
 import SwiftUI
 
-/// The workspace's Settings page. Changes are saved as they happen.
+extension EnvironmentValues {
+    /// The Settings pane has less room than its column wants, as in a window near its least width: its cards give up
+    /// some of their fixed widths, so a row's words keep theirs.
+    @Entry var settingsIsCompact = false
+}
+
+/// The workspace's Settings page: an index of panes down its leading edge (`SettingsIndex`), and beside it the pane
+/// chosen, in a column of its own that scrolls only when the window is too short for it. Changes are saved as they happen.
 struct SettingsPage: View {
-    private static let columnWidth: CGFloat = 720
-    private static let pageInset: CGFloat = 44
+    /// The widest a pane's column grows.
+    private static let columnWidth: CGFloat = 640
+    /// A pane narrower than this is compact (`settingsIsCompact`), and keeps less room at its sides.
+    private static let compactBelow: CGFloat = 660
 
     @Environment(RollModel.self) private var model
+    @Environment(AgentState.self) private var agents: AgentState?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var contrast
     @State private var isConfirmingModelRemoval = false
     @State private var isConfirmingRemoveModelRemoval = false
+    /// The pane's room beside the index; unbounded until it is measured, so the page does not open compact.
+    @State private var paneWidth = CGFloat.infinity
 
     var body: some View {
-        let settings = AppearanceSettings.shared
-        ScrollViewReader { proxy in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    PageHeading(title: "Settings", subtitle: "Changes are saved automatically")
-                    sectionHeading("Appearance")
-                        .id(SettingsSection.appearance)
-                    SettingsAppearance(settings: settings)
-                    sectionHeading("Window shell", reset: InspectorReset(
-                        title: "Reset window shell", help: "Restore the default window shell settings",
-                        isEnabled: !settings.shellIsAtDefaults, action: settings.resetShell))
-                    WindowShellCard(settings: settings)
-                    sectionHeading("Frame view", reset: InspectorReset(
-                        title: "Reset frame view", help: "Restore the default surround, intensity and edge shadow",
-                        isEnabled: !settings.frameSurroundIsAtDefaults, action: settings.resetFrameSurround))
-                    FrameSurroundCard(settings: settings)
-                    sectionHeading("Rolls")
-                    RollsBackdropCard(settings: settings)
-                    sectionHeading("Mask models")
-                        .id(SettingsSection.maskModels)
-                    MaskModelsSettingsCard(isConfirmingRemoval: $isConfirmingModelRemoval)
-                    sectionHeading(ModelPackWords.removeModel.title)
-                        .id(SettingsSection.removeModel)
-                    RemoveModelSettingsCard(isConfirmingRemoval: $isConfirmingRemoveModelRemoval)
-                    sectionHeading("Develop")
-                    DevelopMemoryCard(settings: model.developMemory)
-                    AgentsSettingsSection()
-                        .id(SettingsSection.agents)
-                    sectionHeading("Updates")
-                    UpdatesCard(updates: model.updates)
-                }
-                .frame(maxWidth: Self.columnWidth)
-                .padding(.horizontal, Self.pageInset)
-                .padding(.top, 36)
-                .padding(.bottom, 40)
-                .frame(maxWidth: .infinity)
+        let pane = model.settingsPane
+        HStack(spacing: 0) {
+            SettingsIndex(selection: pane, summary: summary(of:)) { model.settingsPane = $0 }
+            // One pane over the other while they change, each with a scroll of its own that starts at its top.
+            ZStack {
+                paneScroll(pane)
+                    .id(pane)
+                    .transition(.asymmetric(insertion: reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 6)),
+                                            removal: .identity))
             }
-            .scrollBounceBehavior(.basedOnSize)
-            .onAppear { scrollToPendingSection(proxy: proxy) }
-            .onChange(of: model.pendingSettingsSection) { scrollToPendingSection(proxy: proxy) }
+            .animation(reduceMotion ? nil : Graphite.Motion.panel, value: pane)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { paneWidth = $0 }
         }
         .overlay(alignment: .topTrailing) {
             CloseButton(help: "Close settings", bordered: true) { model.closeSettingsPage() }
@@ -91,8 +76,77 @@ struct SettingsPage: View {
         .onChange(of: model.removeModel.noticeKind) { _, _ in model.removeModel.markStatusSeen() }
     }
 
+    // MARK: The pane
+
+    private func paneScroll(_ pane: SettingsPane) -> some View {
+        let isCompact = paneWidth < Self.compactBelow
+        return ScrollViewReader { proxy in
+            ScrollView {
+                paneBody(pane)
+                    .environment(\.settingsIsCompact, isCompact)
+                    .frame(maxWidth: Self.columnWidth, alignment: .leading)
+                    .padding(.horizontal, isCompact ? 28 : 36)
+                    .padding(.top, 20)
+                    .padding(.bottom, 40)
+                    .frame(maxWidth: .infinity)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .onAppear { scrollToPendingSection(proxy: proxy) }
+            .onChange(of: model.pendingSettingsSection) { scrollToPendingSection(proxy: proxy) }
+        }
+    }
+
+    @ViewBuilder private func paneBody(_ pane: SettingsPane) -> some View {
+        let settings = AppearanceSettings.shared
+        VStack(alignment: .leading, spacing: 0) {
+            switch pane {
+            case .appearance:
+                SettingsPaneHeading(pane: pane)
+                SettingsAppearance(settings: settings)
+                    .padding(.top, 20)
+            case .workspace:
+                SettingsPaneHeading(pane: pane)
+                sectionHeading("Window shell", isFirst: true, reset: InspectorReset(
+                    title: "Reset window shell", help: "Restore the default window shell settings",
+                    isEnabled: !settings.shellIsAtDefaults, action: settings.resetShell))
+                WindowShellCard(settings: settings)
+                sectionHeading("Frame view", reset: InspectorReset(
+                    title: "Reset frame view", help: "Restore the default surround, intensity and edge shadow",
+                    isEnabled: !settings.frameSurroundIsAtDefaults, action: settings.resetFrameSurround))
+                FrameSurroundCard(settings: settings)
+                sectionHeading("Rolls")
+                RollsBackdropCard(settings: settings)
+            case .models:
+                SettingsPaneHeading(pane: pane)
+                sectionHeading("Mask models", isFirst: true)
+                    .id(SettingsSection.maskModels)
+                MaskModelsSettingsCard(isConfirmingRemoval: $isConfirmingModelRemoval)
+                sectionHeading(ModelPackWords.removeModel.title)
+                    .id(SettingsSection.removeModel)
+                RemoveModelSettingsCard(isConfirmingRemoval: $isConfirmingRemoveModelRemoval)
+            case .develop:
+                SettingsPaneHeading(pane: pane)
+                DevelopMemoryCard(settings: model.developMemory)
+                    .padding(.top, 20)
+                SettingsFootnote(text: "Format, color space and destination are kept with each roll, on its Develop page (⌘D)")
+                    .padding(.top, Graphite.Metric.m)
+            case .agents:
+                SettingsPaneHeading(pane: pane)
+                AgentsSettingsSection()
+                    .padding(.top, 20)
+            case .updates:
+                SettingsPaneHeading(pane: pane)
+                UpdatesCard(updates: model.updates)
+                    .padding(.top, 20)
+            case .about:
+                SettingsAbout()
+            }
+        }
+    }
+
+    /// A pane opens at its top. A section further down one is scrolled to, once its pane is the one shown.
     private func scrollToPendingSection(proxy: ScrollViewProxy) {
-        guard let target = model.pendingSettingsSection else { return }
+        guard let target = model.pendingSettingsSection, target.pane == model.settingsPane else { return }
         model.pendingSettingsSection = nil
         if reduceMotion {
             proxy.scrollTo(target, anchor: .top)
@@ -101,11 +155,67 @@ struct SettingsPage: View {
         }
     }
 
-    private func sectionHeading(_ title: String, reset: InspectorReset? = nil) -> some View {
+    private func sectionHeading(_ title: String, isFirst: Bool = false, reset: InspectorReset? = nil) -> some View {
         PageSectionHeading(title: title, reset: reset)
             .frame(height: 20)
-            .padding(.top, 30)
-            .padding(.bottom, 14)
+            .padding(.top, isFirst ? 22 : 28)
+            .padding(.bottom, Graphite.Metric.m)
+    }
+
+    // MARK: The index's lines
+
+    /// How `pane` is set now (`SettingsSummary`).
+    private func summary(of pane: SettingsPane) -> String {
+        switch pane {
+        case .appearance:
+            SettingsSummary.appearance(.shared)
+        case .workspace:
+            SettingsSummary.workspace(showsAmbientSurround: AppearanceSettings.shared.showsAmbientSurround && contrast != .increased)
+        case .models:
+            SettingsSummary.models([(model.maskModels.phase, model.maskModelsInstallState.isInstalled),
+                                    (model.removeModel.phase, model.removeModelInstallState.isInstalled)])
+        case .develop:
+            SettingsSummary.develop(model.developMemory)
+        case .agents:
+            SettingsSummary.agents(isEnabled: agents?.isEnabled == true,
+                                   connected: agents?.orderedConnections.count { if case .ended = $0.grant { false } else { true } } ?? 0)
+        case .updates:
+            SettingsSummary.updates(model.updates.channel)
+        case .about:
+            About.shortVersionText()
+        }
+    }
+}
+
+/// A pane's title, and under it a line that says what the pane is for.
+struct SettingsPaneHeading: View {
+    let pane: SettingsPane
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(verbatim: pane.title)
+                .font(Graphite.Typeface.panelTitle)
+                .foregroundStyle(Graphite.text)
+                .accessibilityAddTraits(.isHeader)
+            Text(verbatim: pane.note)
+                .font(Graphite.Typeface.body)
+                .foregroundStyle(Graphite.secondaryText)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        // Clear of the page's close button in a window too narrow to keep the column away from it.
+        .padding(.trailing, 40)
+    }
+}
+
+/// A line under a card that says where something else is, or what a command does to it.
+struct SettingsFootnote: View {
+    let text: String
+
+    var body: some View {
+        Label(text, systemImage: "info.circle")
+            .font(Graphite.Typeface.small)
+            .foregroundStyle(Graphite.tertiaryText)
+            .fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -169,20 +279,23 @@ struct SettingsPercentField: View {
 private struct WindowShellCard: View {
     @Bindable var settings: AppearanceSettings
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.settingsIsCompact) private var isCompact
 
     var body: some View {
         let shell = settings.shellStyle(reduceTransparency: reduceTransparency)
+        // Where both sliders start, whatever their notes run to.
+        let labelWidth: CGFloat = isCompact ? 236 : 262
         VStack(spacing: 0) {
             SettingsRow(title: "Transparency",
                         note: reduceTransparency ? "Reduce Transparency is on, so the shell is opaque"
                             : "How much desktop frost shows through",
-                        labelWidth: 262) {
+                        labelWidth: labelWidth) {
                 SettingsPercentField(title: "Transparency", value: $settings.shellTransparency,
                                      range: AppearanceSettings.transparencyRange)
                     .disabled(reduceTransparency)
             }
             SectionDivider()
-            SettingsRow(title: "Tint saturation", note: saturationNote(shell.saturationControl), labelWidth: 262) {
+            SettingsRow(title: "Tint saturation", note: saturationNote(shell.saturationControl), labelWidth: labelWidth) {
                 SettingsPercentField(title: "Tint saturation", value: $settings.shellTintSaturation,
                                      range: AppearanceSettings.tintSaturationRange)
                     .disabled(shell.saturationControl != .available)
@@ -211,15 +324,19 @@ private struct WindowShellCard: View {
 private struct FrameSurroundCard: View {
     @Bindable var settings: AppearanceSettings
     @Environment(\.colorSchemeContrast) private var contrast
-    private static let specimenFraction = 0.34
+    @Environment(\.settingsIsCompact) private var isCompact
 
     var body: some View {
+        // The specimen's share of the card, and its controls' width: less of each where the pane has less room, so the
+        // rows' notes keep to a line or two.
+        let specimenFraction = isCompact ? 0.25 : 0.30
+        let controlWidth: CGFloat = isCompact ? 164 : 196
         let allowsAmbient = contrast != .increased
         let ambientActive = settings.showsAmbientSurround && allowsAmbient
         let surroundHelp = "Ambient diffuses colors from the open photograph into the surround; Neutral keeps a flat gray surround"
         let showsSurround = Binding(get: { settings.showsAmbientSurround }, set: { settings.setShowsAmbientSurround($0) })
         VStack(alignment: .leading, spacing: Graphite.Metric.m) {
-            SplitCardLayout(leadingFraction: Self.specimenFraction) {
+            SplitCardLayout(leadingFraction: specimenFraction) {
                 FrameSurroundSpecimen(palette: settings.palette, ambient: ambientActive,
                                       intensity: settings.ambientSurroundIntensity,
                                       showsShadow: ambientActive && settings.showsAmbientSurroundShadow)
@@ -238,7 +355,7 @@ private struct FrameSurroundCard: View {
                             size: .large,
                             fillsWidth: true
                         )
-                        .frame(width: 196)
+                        .frame(width: controlWidth)
                         .disabled(!allowsAmbient)
                         .accessibilityLabel("Frame surround")
                     }
@@ -246,7 +363,7 @@ private struct FrameSurroundCard: View {
                     SettingsRow(title: "Intensity", note: "How strongly the frame tints it") {
                         SettingsPercentField(title: "Intensity", value: $settings.ambientSurroundIntensity,
                                              range: AppearanceSettings.ambientSurroundIntensityRange)
-                            .frame(width: 196)
+                            .frame(width: controlWidth)
                             .disabled(!ambientActive)
                     }
                     SectionDivider()
@@ -261,10 +378,7 @@ private struct FrameSurroundCard: View {
             }
             .graphiteCard(cornerRadius: Graphite.Metric.m)
 
-            Label("View › Gray Surround (⇧⌘G) \(ambientActive ? "always " : "")switches to 18% gray for proofing",
-                  systemImage: "info.circle")
-                .font(Graphite.Typeface.small)
-                .foregroundStyle(Graphite.tertiaryText)
+            SettingsFootnote(text: "View › Gray Surround (⇧⌘G) \(ambientActive ? "always " : "")switches to 18% gray for proofing")
         }
     }
 
@@ -643,6 +757,7 @@ struct RemoveModelSettingsCard: View {
 
 struct DevelopMemoryCard: View {
     let settings: DevelopMemorySettings
+    @Environment(\.settingsIsCompact) private var isCompact
 
     static let disabledNote = "Higher limits require at least 12 GB of memory"
 
@@ -673,7 +788,7 @@ struct DevelopMemoryCard: View {
                 size: .large,
                 fillsWidth: true
             )
-            .frame(width: max(84, CGFloat(settings.offeredChoices.count) * 76))
+            .frame(width: max(84, CGFloat(settings.offeredChoices.count) * (isCompact ? 60 : 76)))
             .disabled(!settings.hasExtraChoices)
             .accessibilityLabel("Memory while developing")
         }
@@ -695,7 +810,7 @@ private struct UpdatesCard: View {
     var body: some View {
         let channel = Binding(get: { updates.channel }, set: { updates.setChannel($0) })
         VStack(spacing: 0) {
-            SettingsRow(title: AboutView.versionText(), note: statusNote) {
+            SettingsRow(title: About.versionText(), note: statusNote) {
                 Button("Check for Updates…") { updates.checkForUpdates() }
                     .buttonStyle(.graphite(.secondary))
                     .fixedSize()

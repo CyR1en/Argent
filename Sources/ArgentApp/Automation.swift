@@ -40,7 +40,8 @@ import UserNotifications
 ///                                system's setting
 ///     backdrop active on|off|app  the backdrop paced as in the active app, or in the background, whatever the app is
 ///                                (a script cannot bring it forward); app returns it to the app's state
-///     settings [close]           opens the Settings page, or leaves it for the roll
+///     settings [close|PANE]      opens the Settings page, on PANE when it is one of appearance, workspace, models,
+///                                develop, agents, updates or about, or leaves it for the page it was opened over
 ///     settings import [burst-gap short|normal|long | soft-focus strict|normal|loose | eyes-closed leave|keep |
 ///                                same-moment narrow|normal|wide | cull on|off | destination pictures|choose|FOLDER]  sets
 ///                                one of the import panel's rows as the panel does, FOLDER as if chosen and choose pressing
@@ -379,6 +380,8 @@ enum Automation {
             } else if argument == "import" || argument.hasPrefix("import ") {
                 importSettings(String(argument.dropFirst("import".count)).trimmingCharacters(in: .whitespaces), model: model)
                 return
+            } else if let pane = SettingsPane(rawValue: argument) {
+                model.showSettings(pane: pane)
             } else {
                 model.showWorkspacePage(.settings)
             }

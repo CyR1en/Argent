@@ -19,4 +19,6 @@ were removed from the tree; they are in `2a6e696`.
 changing it; the icon positions it draws around are in `scripts/dmg/settings.py`.
 
 [`banner.jpg`](banner.jpg) is the README's banner, a 2000-pixel JPEG of the 3000 × 1000 original made with
-OpenAI's GPT Image (`sips -s format jpeg -s formatOptions 82 --resampleWidth 2000`).
+OpenAI's GPT Image (`sips -s format jpeg -s formatOptions 82 --resampleWidth 2000`). Settings > About shows a
+1240 × 402 cut of it, the print's mountains and the negative under them, in `Sources/ArgentApp/Resources/AboutBand.jpg`
+(`sips -s format jpeg -s formatOptions 82 --cropOffset 127 760 -c 402 1240`).

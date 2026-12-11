@@ -40,15 +40,6 @@ struct ArgentApp: App {
             ArgentCommands(model: model, state: menus)
             AgentMenuCommands(model: model, state: delegate.agents.state)
         }
-
-        // The About window: the app, its version and what the stocks are built from.
-        Window("About Argent", id: AboutView.windowID) {
-            AboutView()
-        }
-        .windowResizability(.contentSize)
-        .windowStyle(.hiddenTitleBar)
-        .restorationBehavior(.disabled)
-
     }
 }
 
@@ -282,9 +273,13 @@ struct ArgentCommands: Commands {
     }
 
     var body: some Commands {
-        // The About window rather than AppKit's panel, which could not carry the notices.
+        // Settings' About pane rather than AppKit's panel, which could not carry the notices.
         CommandGroup(replacing: .appInfo) {
-            Button("About Argent") { openWindow(id: AboutView.windowID) }
+            Button("About Argent") {
+                // The pane is the main window's: bring the window back if it was closed.
+                openWindow(id: "main")
+                model.showSettings(pane: .about)
+            }
             Divider()
             Button("Check for Updates…") { model.updates.checkForUpdates() }
                 .disabled(!state.canCheckForUpdates)

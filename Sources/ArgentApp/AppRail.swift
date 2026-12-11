@@ -529,7 +529,7 @@ private struct RailSettingsPod: View {
         .animation(reduceMotion ? nil : Graphite.Motion.quick, value: isSelected)
         .animation(reduceMotion ? nil : Graphite.Motion.land, value: wantsAttention)
         .accessibilityLabel("Settings")
-        .accessibilityHint("Appearance, mask models, develop memory and updates")
+        .accessibilityHint("Appearance, the workspace, models, develop memory, agents, updates and About")
         .accessibilityValue(progress.map { "\(Int(($0 * 100).rounded())) percent" } ?? (wantsAttention ? "Needs attention" : ""))
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
