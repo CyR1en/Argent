@@ -178,7 +178,7 @@ struct ImportSourceRow: View {
         .animation(reduceMotion ? nil : Graphite.Motion.quick, value: isHovered)
         .padding(.bottom, 6)
         .accessibilityLabel(title)
+        .accessibilityValue(detail)
         .accessibilityAddTraits(isChosen ? .isSelected : [])
-        .accessibilityHint(detail)
     }
 }

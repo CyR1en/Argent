@@ -33,7 +33,7 @@ extension SettingsPane {
         case .workspace: "Customize the window, the area around your photos and the Rolls backdrop."
         case .models: "Manage optional downloads for Masks and Remove."
         case .develop: "Set how much memory Argent can use while developing a roll."
-        case .agents: "Control which apps can view and edit the open roll."
+        case .agents: "Turn agent access on or off and manage connections."
         case .updates: "Choose a release channel and manage automatic updates."
         case .about: ""
         }

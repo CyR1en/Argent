@@ -116,6 +116,8 @@ struct TitleStripLayout: Layout {
 /// The Develop page has none there: its one action is the button at the foot of
 /// its panel (`DevelopPageButton`).
 struct WorkspaceTopBar: View {
+    typealias Context = (title: String, subtitle: String, shortSubtitle: String?, detail: String, badge: String?)
+
     /// The dock under the sheet says whether Auto is ready, so the title need not.
     var dockShowsAuto = false
     @Environment(RollModel.self) private var model
@@ -123,22 +125,22 @@ struct WorkspaceTopBar: View {
     @Environment(AgentState.self) private var agents: AgentState?
 
     var body: some View {
+        let context = Self.context(model, dockShowsAuto: dockShowsAuto)
         // Keep the actions named ahead of showing extra EXIF. In a narrow window the two editing
         // actions keep their symbols and Develop keeps its name.
         GlassEffectContainer(spacing: Graphite.Metric.xs) {
             ViewThatFits(in: .horizontal) {
                 if let frame = model.shownFrame {
-                    strip(compact: false, exposure: RollHeading.exposure(frame))
+                    strip(context, compact: false, exposure: RollHeading.exposure(frame))
                 }
-                strip(compact: false)
-                strip(compact: true)
+                strip(context, compact: false)
+                strip(context, compact: true)
             }
         }
     }
 
-    private func strip(compact: Bool, exposure: [String] = []) -> some View {
-        let context = Self.context(model, dockShowsAuto: dockShowsAuto)
-        return TitleStripLayout {
+    private func strip(_ context: Context, compact: Bool, exposure: [String] = []) -> some View {
+        TitleStripLayout {
             Wordmark()
             ContextTitle(title: context.title, subtitle: ([context.subtitle] + exposure).joined(separator: " · "),
                          shortSubtitle: context.shortSubtitle,
@@ -167,12 +169,11 @@ struct WorkspaceTopBar: View {
     /// the frame is among those shown, its file name, "Neutral RAW" while the neutral raw shows, whether the frame was not developed, is edited or has its
     /// own Rated at or Lab balance, and whether it is flagged. The whole line
     /// (`RollHeading.subtitle`, with the exposure) is its detail, for the help tag and VoiceOver.
-    static func context(_ model: RollModel, dockShowsAuto: Bool = false)
-        -> (title: String, subtitle: String, shortSubtitle: String?, detail: String, badge: String?) {
+    static func context(_ model: RollModel, dockShowsAuto: Bool = false) -> Context {
         guard let roll = model.roll else { return ("Argent", "", nil, "", nil) }
-        let detail = RollHeading.subtitle(model)
-        if model.isFrameOpen, let frame = model.selectedFrame {
-            var parts = [model.shownPosition(of: frame), frame.name]
+        let (count, detail) = RollHeading.summary(model)
+        if let frame = model.shownFrame {
+            var parts = [count, frame.name]
             // A merged frame counts the frames it holds: "7 of 20 · DSC04101-merged · 3 frames" (docs/bracket-merge-plan.md, 4.3).
             if let merge = frame.merge { parts.append(RollModel.framesText(merge.members.count)) }
             if model.isNeutralShown { parts.append("Neutral RAW") }
@@ -185,7 +186,7 @@ struct WorkspaceTopBar: View {
             return (roll.name, parts.joined(separator: " · "), parts.dropFirst().joined(separator: " · "),
                     "\(frame.name), \(detail)", nil)
         }
-        var parts = [model.shownCountText]
+        var parts = [count]
         if !dockShowsAuto, let auto = AutoStatusLabel.text(model) { parts.append(auto) }
         return (roll.name, parts.joined(separator: " · "), nil, detail, nil)
     }
