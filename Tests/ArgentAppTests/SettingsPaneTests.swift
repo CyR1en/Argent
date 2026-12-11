@@ -77,7 +77,8 @@ import Testing
             model.showOnboarding()
             #expect(model.onboarding.isPresented && model.isSheetShown && !model.onboarding.hasCompleted)
             let page = model.workspacePage, asked = model.settingsTopRequests
-            model.showSettings(pane: .about)
+            // The answer says so, for the drive hook's `settings PANE` to report.
+            #expect(!model.showSettings(pane: .about))
             #expect(model.onboarding.isPresented && !model.onboarding.hasCompleted)
             #expect(model.workspacePage == page && model.settingsPane == .appearance && model.settingsTopRequests == asked)
 
@@ -85,7 +86,7 @@ import Testing
             #expect(!model.onboarding.isPresented && model.onboarding.hasCompleted)
             #expect(model.workspacePage == .settings && model.settingsPane == .models)
             // With the sheet gone, About opens.
-            model.showSettings(pane: .about)
+            #expect(model.showSettings(pane: .about))
             #expect(model.workspacePage == .settings && model.settingsPane == .about)
         }
     }

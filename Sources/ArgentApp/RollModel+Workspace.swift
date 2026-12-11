@@ -98,13 +98,14 @@ extension RollModel {
 
     /// Opens Settings on `pane`, at its top, even if the pane is shown already and scrolled: Argent > About Argent. Not
     /// under a sheet: changing the page would end a merge being planned or a Quick Develop, and finish onboarding for
-    /// someone who only asked which version this is. The command is disabled then.
-    func showSettings(pane: SettingsPane) {
-        guard !isSheetShown else { return }
+    /// someone who only asked which version this is. The command is disabled then, and the answer here is `false`.
+    @discardableResult func showSettings(pane: SettingsPane) -> Bool {
+        guard !isSheetShown else { return false }
         settingsPane = pane
         pendingSettingsSection = nil
         settingsTopRequests &+= 1
         setPage(.settings)
+        return true
     }
 
     /// Presents the onboarding flow over the workspace (first launch or Help › Welcome to Argent…).

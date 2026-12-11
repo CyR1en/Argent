@@ -41,7 +41,8 @@ import UserNotifications
 ///     backdrop active on|off|app  the backdrop paced as in the active app, or in the background, whatever the app is
 ///                                (a script cannot bring it forward); app returns it to the app's state
 ///     settings [close|PANE]      opens the Settings page, on PANE when it is one of appearance, workspace, models,
-///                                develop, agents, updates or about, or leaves it for the page it was opened over
+///                                develop, agents, updates or about, or leaves it for the page it was opened over; a
+///                                PANE asked for under a sheet is not opened, and the reply is an error
 ///     settings import [burst-gap short|normal|long | soft-focus strict|normal|loose | eyes-closed leave|keep |
 ///                                same-moment narrow|normal|wide | cull on|off | destination pictures|choose|FOLDER]  sets
 ///                                one of the import panel's rows as the panel does, FOLDER as if chosen and choose pressing
@@ -381,7 +382,11 @@ enum Automation {
                 importSettings(String(argument.dropFirst("import".count)).trimmingCharacters(in: .whitespaces), model: model)
                 return
             } else if let pane = SettingsPane(rawValue: argument) {
-                model.showSettings(pane: pane)
+                // Under a sheet the pane is not opened, and a script is told so rather than left to think it shows.
+                guard model.showSettings(pane: pane) else {
+                    reply("error", "settings \(argument): a sheet is up")
+                    return
+                }
             } else {
                 model.showWorkspacePage(.settings)
             }
