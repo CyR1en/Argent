@@ -1512,7 +1512,9 @@ extension RollModel {
     }
 
     func maskLens(for frame: Frame, settings: LensSettings) -> MaskLens? {
-        films?.lensCorrection(for: frame, settings: settings).map { MaskLens($0, extent: maskExtent(for: frame)) }
+        guard let films, let snapshot = FrameHeaders.shared.current(frame) else { return nil }
+        let correction = films.lensCorrection(for: snapshot, settings: settings)
+        return MaskLens(correction, extent: maskExtent(for: snapshot.frame))
     }
 
     /// Moves gradients and brushes into the picture shown. A brush with an unavailable measured shape stays as stored.

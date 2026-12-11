@@ -33,6 +33,23 @@ func writeMergeDocument(_ raws: [URL], base: Int) throws -> URL {
         return (merged, document)
     }
 
+    @Test func maskLensUsesTheOrientationOfTheReplacementBase() async throws {
+        try await AutoDecisionStateTests.withRoll { fixture in
+            let model = fixture.model(), gate = MeasurementGate()
+            let (original, _) = try await Self.openMerged(fixture, in: model, through: gate)
+            defer { AutoDecisionStateTests.close(model, gate) }
+            var info = original.info
+            info.orientation = .right
+            let stale = original.reading(info)
+            try writeMergeDocument(original.rawURLs, base: 2)
+            let current = try #require(FrameHeaders.shared.current(stale)?.frame)
+            try #require(stale.baseURL != current.baseURL && stale.info.isPortrait != current.info.isPortrait)
+            let lens = try #require(model.maskLens(for: stale, settings: .default))
+            #expect(lens.extent == MaskPoint(x: 1, y: 2.0 / 3))
+            #expect(lens == model.maskLens(for: current, settings: .default))
+        }
+    }
+
     @Test func theWatcherSeesAMemberChangeAndGo() async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             let model = fixture.model(), gate = MeasurementGate()

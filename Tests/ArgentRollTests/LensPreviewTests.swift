@@ -419,6 +419,47 @@ extension LensPreviewTests {
     }
 
     @Test(.enabled(if: FileManager.default.fileExists(atPath: LensPreviewTests.replacementSample.path)))
+    func aSmartMaskRecordsTheOrientationOfThePictureItMeasured() async throws {
+        let roll = try MergeRollFixture()
+        defer { roll.remove() }
+        let (original, current) = try await replaceMerge(in: roll)
+        var info = original.info
+        info.orientation = .right
+        let stale = original.reading(info)
+        try #require(stale.info.orientation != current.info.orientation)
+        let films = try FilmPreviews(stocks: [], decoderChoices: DecoderChoices(route: .apple))
+        let models = MaskModels(directory: nil, ledgerFile: roll.root.appendingPathComponent("ledger.json"))
+        let masks = BundledSmartMasks(films: films, models: models, app: "Argent test")
+        let first = try #require(await masks.picture(of: stale, lens: .default, stopped: { false }))
+        let cached = try #require(await masks.picture(of: current, lens: .default, stopped: { false }))
+        let firstPicture = try #require(first.content as? BundledSmartMasks.Picture)
+        let cachedPicture = try #require(cached.content as? BundledSmartMasks.Picture)
+        #expect(firstPicture.input.image === cachedPicture.input.image)
+        #expect(cachedPicture.frame.baseURL == current.baseURL && cachedPicture.frame.info == current.info)
+        let sha = try SourceDigests.read(current.url).sha256
+        let (_, measured) = try await masks.find(.person, on: cached, frame: stale, sourceSHA256: sha, stage: { _ in })
+        #expect(measured.orientation == Int(current.info.orientation.rawValue))
+    }
+
+    @Test(.enabled(if: FileManager.default.fileExists(atPath: LensPreviewTests.replacementSample.path)))
+    func cachedWindowPreviewsReuseTheResolvedMergeUntilTheDocumentChanges() async throws {
+        let roll = try MergeRollFixture()
+        defer { roll.remove() }
+        let (original, current) = try await replaceMerge(in: roll)
+        let films = try FilmPreviews(stocks: [Brackets.toyStock()], decoderChoices: DecoderChoices(route: .apple))
+        let settings = DevelopSettings()
+        let film = try #require(await films.frameFilm(current, stock: 0, settings: settings, space: .sRGB, pixels: 512))
+        let neutral = try #require(await films.frameNeutral(current, lens: .default, space: .sRGB, pixels: 512))
+        #expect(films.cachedFrameFilm(original, stock: 0, settings: settings, space: .sRGB, pixels: 512) === film)
+        #expect(films.cachedFrameNeutral(original, lens: .default, space: .sRGB, pixels: 512) === neutral)
+        let edited = try LensSettings(arguments: "defringe-purple=10")
+        #expect(films.cachedFrameNeutral(original, lens: edited, space: .sRGB, pixels: 512) == nil)
+        try Data(contentsOf: current.url).write(to: current.url, options: .atomic)
+        #expect(films.cachedFrameFilm(original, stock: 0, settings: settings, space: .sRGB, pixels: 512) == nil)
+        #expect(films.cachedFrameNeutral(original, lens: .default, space: .sRGB, pixels: 512) == nil)
+    }
+
+    @Test(.enabled(if: FileManager.default.fileExists(atPath: LensPreviewTests.replacementSample.path)))
     func offWindowUsesTheReplacementMergeOnAMissAndAHit() async throws {
         let roll = try MergeRollFixture()
         defer { roll.remove() }

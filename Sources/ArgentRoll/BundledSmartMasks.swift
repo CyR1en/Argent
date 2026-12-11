@@ -14,6 +14,7 @@ public final class BundledSmartMasks: SmartMaskEngine, @unchecked Sendable {
     /// What a run finds in: the input picture and Vision's one pixel path over it (`AppleSegmentation.Picture`).
     struct Picture: @unchecked Sendable {
         let key: String
+        let frame: Frame
         let input: MaskInputPicture
         let vision: AppleSegmentation.Picture
     }
@@ -94,14 +95,15 @@ public final class BundledSmartMasks: SmartMaskEngine, @unchecked Sendable {
     /// share it. An asker whose task is cancelled lets go of it, and with nobody left waiting its decode is given up: skipped if it
     /// has not begun, dropped at its end if it has (`FilmPreviews.maskInputPicture`).
     public func picture(of frame: Frame, lens: LensSettings, stopped: @escaping @Sendable () -> Bool) async -> SmartPictureHandle? {
-        let key = films.key(frame, lens: lens)
+        guard !stopped(), let snapshot = FrameHeaders.shared.current(frame) else { return nil }
+        let key = films.key(snapshot, lens: lens)
         if let found = lock.withLock({ pictures.last(where: { $0.key == key }) }) { return SmartPictureHandle(frame: frame.url, content: found) }
         let films = films
         let made = await making.value(for: key, priority: .userInitiated) { () -> Picture? in
-            guard let input = await films.maskInputPicture(frame, lens: lens), let vision = try? AppleSegmentation.Picture(input.image) else {
+            guard let input = await films.maskInputPicture(snapshot, lens: lens), let vision = try? AppleSegmentation.Picture(input.image) else {
                 return nil
             }
-            return Picture(key: key, input: input, vision: vision)
+            return Picture(key: key, frame: snapshot.frame, input: input, vision: vision)
         }
         lock.withLock {
             if let made, !pictures.contains(where: { $0.key == key }) {
@@ -117,14 +119,14 @@ public final class BundledSmartMasks: SmartMaskEngine, @unchecked Sendable {
 
     // MARK: Finding
 
-    public func find(_ kind: SmartKind, on handle: SmartPictureHandle, frame: Frame, sourceSHA256: String,
+    public func find(_ kind: SmartKind, on handle: SmartPictureHandle, frame _: Frame, sourceSHA256: String,
                      stage: @escaping @Sendable (SmartStage) -> Void) async throws -> (SmartResult, MaskFrame) {
         guard let picture = handle.content as? Picture else { throw MaskError.invalid("a picture this engine did not make") }
         let source = SeedSource(sourceSHA256: sourceSHA256, decoderVersion: picture.input.source.pinsDecoderVersion ?? picture.input.source.decoderVersion,
                                 pinsVersion: picture.input.source.pinsVersion, app: app)
-        let maskFrame = try Self.maskFrame(of: frame, picture: picture.input)
+        let maskFrame = try Self.maskFrame(of: picture.frame, picture: picture.input)
         switch kind {
-        case .subject, .background: return (try await subject(picture, frame: frame, source: source, stage: stage), maskFrame)
+        case .subject, .background: return (try await subject(picture, source: source, stage: stage), maskFrame)
         case .person: return (try AppleSegmentation.person(picture.vision, source: source), maskFrame)
         case .sky: return (try await sky(picture, source: source, stage: stage), maskFrame)
         }
@@ -133,7 +135,7 @@ public final class BundledSmartMasks: SmartMaskEngine, @unchecked Sendable {
     /// The new Subject: the frozen design (`SmartSeed.subject`). Without S3OD, EoMT or ViTMatte it fails and says which: the tile offers the models first
     /// (`availability(of:)`). "Preparing masks" first when the models were not prepared for this Mac and macOS. S3OD and ViTMatte are loaded, run and let
     /// go inside the click.
-    private func subject(_ picture: Picture, frame: Frame, source: SeedSource, stage: @escaping @Sendable (SmartStage) -> Void) async throws -> SmartResult {
+    private func subject(_ picture: Picture, source: SeedSource, stage: @escaping @Sendable (SmartStage) -> Void) async throws -> SmartResult {
         if let missing = models.subjectMissing { throw missing }
         let visionResult = try AppleSegmentation.subject(picture.vision, source: source)
         if models.needsPreparation {
@@ -142,7 +144,7 @@ public final class BundledSmartMasks: SmartMaskEngine, @unchecked Sendable {
             stage(.finding)
         }
         lock.withLock { releasedModels = true }
-        let rule = LowLightRule.decide(Self.metadata(of: frame), medianLuminance: picture.input.medianLuminance)
+        let rule = LowLightRule.decide(Self.metadata(of: picture.frame), medianLuminance: picture.input.medianLuminance)
         let models = models, input = picture.input
         let steps = SmartSeed.SubjectModels(
             region: ModelProvenance(try models.identity(of: .subject)), gate: ModelProvenance(try models.identity(of: .water)), matte: ModelProvenance(try models.identity(of: .matte)),

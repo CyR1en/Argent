@@ -259,6 +259,18 @@ public final class FilmPreviews: @unchecked Sendable {
         func matches(_ frame: Frame, _ stamp: SourceStamp?) -> Bool {
             source == stamp && baseURL == frame.baseURL
         }
+
+        mutating func correction(for settings: LensSettings) -> ResolvedLensCorrection {
+            if let index = applied.firstIndex(where: { $0.settings == settings }) {
+                let found = applied.remove(at: index)
+                applied.append(found)
+                return found.lens
+            }
+            let made = LensResolver.resolve(file, settings: settings)
+            applied.append((settings, made))
+            if applied.count > 4 { applied.removeFirst() }
+            return made
+        }
     }
     private var lenses: [String: LensRecord] = [:]
     private let lensLock = NSLock()
@@ -531,21 +543,17 @@ public final class FilmPreviews: @unchecked Sendable {
             if lenses[path]?.matches(frame, source) != true {
                 lenses[path] = LensRecord(source: source, baseURL: frame.baseURL, file: file, decoder: nil, applied: [])
             }
-            if let index = lenses[path]!.applied.firstIndex(where: { $0.settings == settings }) {
-                let found = lenses[path]!.applied.remove(at: index)
-                lenses[path]!.applied.append(found)
-                return (lenses[path]!.file, found.lens)
-            }
-            let made = LensResolver.resolve(lenses[path]!.file, settings: settings)
-            lenses[path]!.applied.append((settings, made))
-            if lenses[path]!.applied.count > 4 { lenses[path]!.applied.removeFirst() }
-            return (lenses[path]!.file, made)
+            return (lenses[path]!.file, lenses[path]!.correction(for: settings))
         }
     }
 
     public func lensCorrection(for frame: Frame, settings: LensSettings) -> ResolvedLensCorrection? {
         guard let snapshot = Self.previewSource(frame) else { return nil }
-        return lens(snapshot.frame, snapshot.source, settings)
+        return lensCorrection(for: snapshot, settings: settings)
+    }
+
+    package func lensCorrection(for snapshot: FrameHeaders.Snapshot, settings: LensSettings) -> ResolvedLensCorrection {
+        lens(snapshot.frame, snapshot.source, settings)
     }
 
     public func lensFile(for frame: Frame) async -> LensFile? {
@@ -574,19 +582,24 @@ public final class FilmPreviews: @unchecked Sendable {
     /// Resolves the scene identity for background work such as the smart masks' picture.
     func key(_ frame: Frame, lens: LensSettings) -> String {
         guard let snapshot = Self.previewSource(frame) else { return Self.key(frame, nil, .apple, nil) }
+        return key(snapshot, lens: lens)
+    }
+
+    func key(_ snapshot: FrameHeaders.Snapshot, lens: LensSettings) -> String {
         let frame = snapshot.frame
         return Self.key(frame, snapshot.source, decoderChoices.choice(for: frame), self.lens(frame, snapshot.source, lens))
     }
 
     private func cachedKey(_ frame: Frame, lens settings: LensSettings, source: SourceStamp? = nil) -> String {
         let source = source ?? SourceStamp.of(frame.url)
-        guard let kept = lensLock.withLock({ lenses[frame.url.path] }), kept.source == source, let decoder = kept.decoder else {
-            return Self.key(frame, source, .apple, nil)
+        let path = frame.url.path
+        // keepKey installs the decoder only for the verified base. For that document version, resolve
+        // from its lens file even if the caller still has an older base. No member reads on a cache hit.
+        let scene = lensLock.withLock { () -> (DecoderChoice, ResolvedLensCorrection)? in
+            guard let source, lenses[path]?.source == source, let decoder = lenses[path]?.decoder else { return nil }
+            return (decoder, lenses[path]!.correction(for: settings))
         }
-        // A synchronous cache hit should not have to stat every member of a bracket.
-        let current = kept.baseURL == frame.baseURL ? frame : FrameHeaders.shared.current(frame, matching: source)?.frame
-        guard let current, kept.matches(current, source) else { return Self.key(frame, source, .apple, nil) }
-        return Self.key(current, source, decoder, lens(current, source, settings))
+        return Self.key(frame, source, scene?.0 ?? .apple, scene?.1)
     }
 
     /// The key of what is kept of `frame` made from `entry`, by the decoder that made it, which is
@@ -2377,9 +2390,14 @@ extension FilmPreviews {
     /// decode, while a develop runs after its frames (`DecodeTurns`). `nil` when the raw cannot be decoded, changed meanwhile, or the
     /// task was cancelled.
     public func maskInputPicture(_ frame: Frame, lens: LensSettings, priority: Operation.QueuePriority = .high) async -> MaskInputPicture? {
+        guard !Task.isCancelled, let snapshot = FrameHeaders.shared.current(frame) else { return nil }
+        return await maskInputPicture(snapshot, lens: lens, priority: priority)
+    }
+
+    func maskInputPicture(_ snapshot: FrameHeaders.Snapshot, lens: LensSettings,
+                          priority: Operation.QueuePriority = .high) async -> MaskInputPicture? {
         guard !Task.isCancelled else { return nil }
         let generation = lock.withLock { decodeGeneration }
-        guard let snapshot = FrameHeaders.shared.current(frame) else { return nil }
         let frame = snapshot.frame
         let decodeKey = cachedKey(frame, lens: lens, source: snapshot.source)
         if let kept = lock.withLock({ maskInput }), kept.key == decodeKey { return kept.picture }
