@@ -11,9 +11,15 @@ import Vision
 /// Vision's 8-bit copy of it (17.5 MB at 3:2), so the frame the Masks tab opened on and the one a run is on can differ without a
 /// decode each time. `releasePictures` lets them go, as the tab closes and before a develop.
 public final class BundledSmartMasks: SmartMaskEngine, @unchecked Sendable {
+    /// Work from before a trim cannot satisfy a new request for the same scene.
+    struct PictureKey: Hashable, Sendable {
+        let scene: String
+        let generation: UInt64
+    }
+
     /// What a run finds in: the input picture and Vision's one pixel path over it (`AppleSegmentation.Picture`).
     struct Picture: @unchecked Sendable {
-        let key: String
+        let key: PictureKey
         let frame: Frame
         let input: MaskInputPicture
         let vision: AppleSegmentation.Picture
@@ -28,7 +34,7 @@ public final class BundledSmartMasks: SmartMaskEngine, @unchecked Sendable {
     private let lock = NSLock()
     private var pictures: [Picture] = []
     /// The pictures being made, each shared by whoever asks for it meanwhile and given up when nobody waits for it (`SharedWork`).
-    private let making = SharedWork<String, Picture>()
+    private let making = SharedWork<PictureKey, Picture>()
     /// Whether the last `find` ran S3OD or ViTMatte, for the queue's settle after it.
     private var releasedModels = false
 
@@ -95,23 +101,29 @@ public final class BundledSmartMasks: SmartMaskEngine, @unchecked Sendable {
     /// share it. An asker whose task is cancelled lets go of it, and with nobody left waiting its decode is given up: skipped if it
     /// has not begun, dropped at its end if it has (`FilmPreviews.maskInputPicture`).
     public func picture(of frame: Frame, lens: LensSettings, stopped: @escaping @Sendable () -> Bool) async -> SmartPictureHandle? {
-        guard !stopped(), let snapshot = FrameHeaders.shared.current(frame) else { return nil }
-        let key = films.key(snapshot, lens: lens)
-        if let found = lock.withLock({ pictures.last(where: { $0.key == key }) }) { return SmartPictureHandle(frame: frame.url, content: found) }
+        guard !stopped(), let request = films.maskInputRequest(frame) else { return nil }
         let films = films
+        let key = PictureKey(scene: films.key(request.snapshot, lens: lens), generation: request.generation)
+        if let found = lock.withLock({ pictures.last(where: { $0.key == key }) }) {
+            guard !stopped(), films.isCurrent(request) else { return nil }
+            return SmartPictureHandle(frame: frame.url, content: found)
+        }
         let made = await making.value(for: key, priority: .userInitiated) { () -> Picture? in
-            guard let input = await films.maskInputPicture(snapshot, lens: lens), let vision = try? AppleSegmentation.Picture(input.image) else {
+            guard let input = await films.maskInputPicture(request, lens: lens), let vision = try? AppleSegmentation.Picture(input.image) else {
                 return nil
             }
-            return Picture(key: key, frame: snapshot.frame, input: input, vision: vision)
+            return Picture(key: key, frame: request.snapshot.frame, input: input, vision: vision)
         }
-        lock.withLock {
-            if let made, !pictures.contains(where: { $0.key == key }) {
+        guard let made, !stopped() else { return nil }
+        let current = lock.withLock {
+            guard films.isCurrent(request) else { return false }
+            if !pictures.contains(where: { $0.key == key }) {
                 pictures.append(made)
                 if pictures.count > Self.keptPictures { pictures.removeFirst(pictures.count - Self.keptPictures) }
             }
+            return true
         }
-        guard let made, !stopped() else { return nil }
+        guard current else { return nil }
         return SmartPictureHandle(frame: frame.url, content: made)
     }
 

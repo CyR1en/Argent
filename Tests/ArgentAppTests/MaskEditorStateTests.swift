@@ -1379,6 +1379,28 @@ extension MaskEditorStateTests {
         }
     }
 
+    @Test(.enabled(if: hasLensGeometrySample)) func displayingACachedFilmDoesNotReparseAnEvictedHeader() async throws {
+        try await withGeometryBench { bench, lens, _ in
+            let model = bench.model, frame = bench.frame, films = try #require(model.films)
+            let stock = model.stockIndex, settings = model.printSettings(for: frame, stock: stock)
+            let stamp = try #require(SourceStamp.of(frame.url))
+            let rendered = try #require(await films.framePicture(frame, stock: stock, settings: settings, space: .sRGB, pixels: 600))
+            bench.editor.pictureHidden()
+            FrameHeaders.shared.evictHeader(frame.url, source: stamp)
+            let cached = try #require(films.cachedFramePicture(frame, stock: stock, settings: settings, space: .sRGB, pixels: 600))
+            try #require(cached.image === rendered.image)
+            bench.editor.pictureShown(for: frame, settings: settings, picture: cached)
+            #expect(bench.editor.lens(on: frame) == lens)
+            #expect(!FrameHeaders.shared.hasHeader(frame.url, source: stamp))
+
+            // A queued render also owns its geometry if the file disappears before the editor sees it.
+            bench.editor.pictureHidden()
+            try FileManager.default.removeItem(at: frame.url)
+            bench.editor.filmShown(for: frame, settings: settings, picture: rendered, renderedIn: 0)
+            #expect(bench.editor.lens(on: frame) == lens)
+        }
+    }
+
     @Test(.enabled(if: hasLensGeometrySample)) func aCachedFilmSetsTheLensResetKeepsItAndFrameDisappearanceForgetsIt() async throws {
         try await withGeometryBench { bench, lens, _ in
             let model = bench.model, frame = bench.frame, films = try #require(model.films)
