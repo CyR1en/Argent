@@ -2,6 +2,7 @@ import AppKit
 import DiskArbitration
 import SwiftUI
 
+/// Settings' Agents pane, under its title: the switch, the command to give an app that runs agents, and who is connected.
 struct AgentsSettingsSection: View {
     @Environment(AgentState.self) private var state: AgentState?
     @Environment(RollModel.self) private var model
@@ -10,33 +11,27 @@ struct AgentsSettingsSection: View {
     private static let sharing = "Argent develops your photographs on this Mac. When you allow a connection, Argent gives the host details of the open roll and its edits. If you let it see previews, the host also receives the pictures it asks for. The host or the company that makes its model may keep or send on what it receives."
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            PageSectionHeading(title: "Agents")
-                .frame(height: 20)
-                .padding(.top, 30)
-                .padding(.bottom, 14)
-            VStack(spacing: 0) {
-                let enabled = state?.isEnabled == true
-                SettingsRow(title: "Allow agents", note: Self.sharing) {
-                    InspectorSwitch(title: "Allow agents", isOn: enabled, help: Self.sharing) {
-                        setEnabled(!enabled)
-                    }
-                    .disabled(model.isSheetShown)
+        VStack(spacing: 0) {
+            let enabled = state?.isEnabled == true
+            SettingsRow(title: "Allow agents", note: Self.sharing) {
+                InspectorSwitch(title: "Allow agents", isOn: enabled, help: Self.sharing) {
+                    setEnabled(!enabled)
                 }
-                if let switchError {
-                    Text(verbatim: switchError)
-                        .font(Graphite.Typeface.small)
-                        .foregroundStyle(Graphite.secondaryText)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding([.horizontal, .bottom], Graphite.Metric.inspectorPadding)
-                }
-                SectionDivider()
-                AgentCommandSettings(command: AgentLaunchCommand.installed)
-                SectionDivider()
-                connectionSettings
+                .disabled(model.isSheetShown)
             }
-            .graphiteCard(cornerRadius: Graphite.Metric.m)
+            if let switchError {
+                Text(verbatim: switchError)
+                    .font(Graphite.Typeface.small)
+                    .foregroundStyle(Graphite.secondaryText)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding([.horizontal, .bottom], Graphite.Metric.inspectorPadding)
+            }
+            SectionDivider()
+            AgentCommandSettings(command: AgentLaunchCommand.installed)
+            SectionDivider()
+            connectionSettings
         }
+        .graphiteCard(cornerRadius: Graphite.Metric.m)
     }
 
     private var connectionSettings: some View {

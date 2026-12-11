@@ -65,9 +65,10 @@ Sparkle 2 (MIT License, with bundled BSD/MIT/public-domain components)
   Includes bsdiff/bspatch (BSD-2-Clause, Copyright 2003-2005 Colin Percival) and sais-lite (MIT).
   Licensed under the MIT License; the full licence text is carried inside Sparkle.framework.
 
-Frame view surround specimen, Appearance preview photographs and README banner
+Frame view surround specimen, Appearance preview photographs, About photograph and README banner
   Sources/ArgentApp/Resources/FrameSurroundSpecimen.jpg
   Sources/ArgentApp/Resources/AppearanceSamples/*.jpg
+  Sources/ArgentApp/Resources/AboutBand.jpg (cut from design/banner.jpg)
   design/banner.jpg
   Generated images, made with OpenAI's GPT Image for this project; they show no real person
   or place. They are distributed under the Apache License with the rest of Argent.

@@ -104,6 +104,25 @@ import Testing
         }
     }
 
+    /// Settings' index: set a little into the sheet, with a lens under the pane shown and the pointer's highlight under another. A
+    /// pane's name, and how it is set under it in the secondary text, read at 4.5 to 1 on each in every theme. The lens is
+    /// lighter than the ground it is on, so the pane shown reads as raised.
+    @Test func everyPaletteKeepsTheSettingsIndexReadable() {
+        for (name, version) in Self.allVersions {
+            let palette = version.palette
+            let ink: UInt32 = palette.isDark ? 0xffffff : 0x000000
+            let ground = Self.over(0x000000, SettingsIndex.groundShade(isDark: palette.isDark), palette.workspace)
+            let lens = Self.over(0xffffff, SettingsIndex.lensLight(isDark: palette.isDark), ground)
+            let hover = Self.over(ink, SettingsIndex.hoverInk, ground)
+            for (surface, fill) in [("ground", ground), ("lens", lens), ("hover", hover)] {
+                #expect(Self.contrast(palette.text, fill) >= 4.5, "\(name) index name on its \(surface)")
+                #expect(Self.contrast(Self.over(palette.text, palette.secondaryOpacity, fill), fill) >= 4.5,
+                        "\(name) index summary on its \(surface)")
+            }
+            #expect(ThemePalette.luminance(lens) > ThemePalette.luminance(ground), "\(name) lens")
+        }
+    }
+
     @Test func everyPaletteKeepsItsTextReadable() {
         #expect(Self.allVersions.count == 22)
         for (name, version) in Self.allVersions {

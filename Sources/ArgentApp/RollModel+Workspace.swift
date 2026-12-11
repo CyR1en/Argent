@@ -8,12 +8,40 @@ struct CurveGraphFocusRequest: Equatable {
     init(frame: URL) { self.frame = frame }
 }
 
-/// Sections of the Settings page that navigation can scroll directly to.
+/// The Settings page's panes, in the order its index lists them.
+enum SettingsPane: String, CaseIterable, Hashable, Sendable {
+    /// Mode and the theme.
+    case appearance
+    /// What surrounds the photographs: the window shell, the frame view's surround and the Rolls backdrop.
+    case workspace
+    /// The mask models and Remove's model.
+    case models
+    /// A develop's memory.
+    case develop
+    case agents
+    case updates
+    /// What Argent is, its version, where to support it and its notices.
+    case about
+}
+
+/// Places in Settings that navigation can go straight to: each is in a pane, and is scrolled to where its pane is longer
+/// than the window.
 enum SettingsSection: Hashable, Sendable {
     case appearance
     case maskModels
     case removeModel
     case agents
+
+    var pane: SettingsPane {
+        switch self {
+        case .appearance: .appearance
+        case .maskModels, .removeModel: .models
+        case .agents: .agents
+        }
+    }
+
+    /// The section is the whole of its pane, so asking for it shows the pane's top.
+    var isWholePane: Bool { self == .appearance || self == .agents }
 }
 
 /// What fills the workspace beside the rail.
@@ -25,7 +53,8 @@ enum WorkspacePage: Equatable, Sendable {
     case develop
     /// The library's rolls, Import roll, and an import's copy under way.
     case rolls
-    /// Appearance, mask models, Remove's model, develop memory and update settings.
+    /// Settings, a pane at a time (`SettingsPane`): appearance, the workspace, the models, develop memory, agents, updates
+    /// and About.
     case settings
     /// A card or a folder being read, its frames reviewed, or an import that failed.
     case importReview
@@ -59,11 +88,24 @@ extension RollModel {
         setPage(page)
     }
 
-    /// Opens Settings and scrolls straight to `section`.
+    /// Opens Settings on the pane that has `section`, scrolled to it.
     func showSettings(section: SettingsSection) {
+        settingsPane = section.pane
         pendingSettingsSection = section
         if onboarding.isPresented { onboarding.complete() }
         setPage(.settings)
+    }
+
+    /// Opens Settings on `pane`, at its top, even if the pane is shown already and scrolled: Argent > About Argent. Not
+    /// under a sheet: changing the page would end a merge being planned or a Quick Develop, and finish onboarding for
+    /// someone who only asked which version this is. The command is disabled then, and the answer here is `false`.
+    @discardableResult func showSettings(pane: SettingsPane) -> Bool {
+        guard !isSheetShown else { return false }
+        settingsPane = pane
+        pendingSettingsSection = nil
+        settingsTopRequests &+= 1
+        setPage(.settings)
+        return true
     }
 
     /// Presents the onboarding flow over the workspace (first launch or Help › Welcome to Argent…).

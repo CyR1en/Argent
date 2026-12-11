@@ -313,7 +313,8 @@ struct FrameSurroundSpecimen: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let height = geometry.size.height * 0.78
+            // Most of the specimen's height, and no wider than leaves the surround showing at its sides where the pane is narrow.
+            let height = min(geometry.size.height * 0.78, geometry.size.width * 0.70 * 3 / 2)
             let width = height * 2 / 3
             let image = ambient ? Self.standIn : nil
             ZStack {
@@ -361,7 +362,8 @@ private struct ProofPhotograph: View {
     }
 }
 
-private func bundledProofPhotograph(_ name: String, subdirectory: String) -> CGImage? {
+/// A photograph the app carries in its resources, for a proof or the About pane.
+func bundledProofPhotograph(_ name: String, subdirectory: String) -> CGImage? {
     guard let url = Bundle.module.url(forResource: name, withExtension: "jpg", subdirectory: subdirectory),
           let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
     return CGImageSourceCreateImageAtIndex(source, 0, nil)

@@ -285,6 +285,10 @@ final class RollModel {
     var isRemovingMaskModels = false
     /// Error line when removing downloaded mask models from Settings fails.
     var maskModelsRemovalError: String?
+    /// The pane the Settings page shows. It is kept while the page is away, so Settings comes back where it was left.
+    var settingsPane: SettingsPane = .appearance
+    /// Counts the requests for a pane's top (`showSettings(pane:)`), so a pane shown already and scrolled goes back to it.
+    var settingsTopRequests = 0
     /// Settings section to scroll to when navigating directly from a notice (e.g. background download notice).
     var pendingSettingsSection: SettingsSection?
     /// Cached install state per `smartMasks.modelsVersion` so SwiftUI renders do not hit disk repeatedly.

@@ -6,9 +6,12 @@ struct SettingsAppearance: View {
 
     let settings: AppearanceSettings
     var compact = false
+    /// A Settings pane with little room: Mode's track is shorter, and the themes are two to a row.
+    @Environment(\.settingsIsCompact) private var isNarrow
 
     var body: some View {
         let theme = settings.theme
+        let columns = isNarrow ? 2 : 3
         VStack(alignment: .leading, spacing: 0) {
             appearanceLine("Mode", note: modeNote) {
                 GraphiteSegmented(
@@ -20,7 +23,7 @@ struct SettingsAppearance: View {
                     size: .large,
                     fillsWidth: true
                 )
-                .frame(width: 312)
+                .frame(width: isNarrow ? 264 : 312)
                 .accessibilityLabel("Mode")
             }
             HStack(alignment: .top, spacing: Graphite.Metric.l) {
@@ -30,13 +33,13 @@ struct SettingsAppearance: View {
             .padding(.top, compact ? 10 : 14)
             appearanceLine("Theme", note: "A theme brings both of its versions, and Mode says which shows") { EmptyView() }
                 .padding(.top, compact ? 14 : 22)
-            // Three equal columns, drawn at once: a lazy grid would have its scroll view move the page when a change
+            // Equal columns, drawn at once: a lazy grid would have its scroll view move the page when a change
             // of theme lays it out again.
             let themes = ThemeCatalog.themes
             Grid(horizontalSpacing: Graphite.Metric.s, verticalSpacing: Graphite.Metric.s) {
-                ForEach(Array(stride(from: 0, to: themes.count, by: 3)), id: \.self) { start in
+                ForEach(Array(stride(from: 0, to: themes.count, by: columns)), id: \.self) { start in
                     GridRow {
-                        ForEach(themes[start..<min(start + 3, themes.count)]) { theme in
+                        ForEach(themes[start..<min(start + columns, themes.count)]) { theme in
                             ThemeTile(theme: theme, dark: settings.darkVersion(of: theme), isSelected: settings.themeID == theme.id) {
                                 settings.selectTheme(theme.id)
                             }
@@ -60,12 +63,17 @@ struct SettingsAppearance: View {
                 .font(Graphite.Typeface.row)
                 .foregroundStyle(Graphite.text)
                 .accessibilityAddTraits(.isHeader)
-            Text(verbatim: note)
-                .font(Graphite.Typeface.small)
-                .foregroundStyle(Graphite.secondaryText)
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityHidden(note.isEmpty)
+            // The note whole or not at all: beside a control in a narrow pane there may be no room for it.
+            ViewThatFits(in: .horizontal) {
+                Text(verbatim: note)
+                    .font(Graphite.Typeface.small)
+                    .foregroundStyle(Graphite.secondaryText)
+                    .lineLimit(1)
+                    .fixedSize()
+                Color.clear.frame(width: 0, height: 0)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityHidden(note.isEmpty)
             control()
         }
         .frame(minHeight: 34)
