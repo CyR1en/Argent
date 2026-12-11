@@ -263,6 +263,15 @@ struct FrameView: View {
 /// When the frame view last put a picture up, for the drive hook's latency measurements: the
 /// settings a new film was rendered with, and when the Auto comparison appeared.
 @MainActor enum FrameShowProbe {
+    struct Key: Hashable {
+        let model: ObjectIdentifier
+        let frame: URL
+    }
+
+    static func key(_ model: RollModel, _ frame: URL) -> Key {
+        Key(model: ObjectIdentifier(model), frame: frame)
+    }
+
     static var film: (settings: DevelopSettings, time: CFTimeInterval)?
     static var automaticShown: CFTimeInterval?
     /// The latest films put up, oldest first: the frame, whether from a refined decode, when, the film's longer side and its time
@@ -274,12 +283,12 @@ struct FrameView: View {
     /// What the frame view draws on top, as of its last body: the frame, which picture (film, neutral,
     /// automatic, preview or placeholder) and the picture, the one its state already holds.
     static var displayed: (frame: URL, kind: String, image: CGImage?)?
-    /// Per-frame latest top picture, keyed by frame URL so concurrent windows do not overwrite each other.
-    static var displayedByFrame: [URL: (kind: String, image: CGImage?)] = [:]
-    /// Per-frame latest film image held by `FramePicture`, even while another overlay covers it.
-    static var filmByFrame: [URL: CGImage] = [:]
-    /// Per-frame native long side already resolved off-main-actor by `FrameView`.
-    static var nativeLongSideByFrame: [URL: Int] = [:]
+    /// Per-model, per-frame latest top picture so concurrent windows do not overwrite each other.
+    static var displayedByFrame: [Key: (kind: String, image: CGImage?)] = [:]
+    /// Per-model, per-frame latest film image held by `FramePicture`, even while another overlay covers it.
+    static var filmByFrame: [Key: CGImage] = [:]
+    /// Per-model, per-frame native long side already resolved off-main-actor by `FrameView`.
+    static var nativeLongSideByFrame: [Key: Int] = [:]
 
     static func record(_ frame: URL, refined: Bool, side: Int = 0, seconds: CFTimeInterval = 0) {
         shown.append((frame, refined, CACurrentMediaTime(), side, seconds))
@@ -732,12 +741,13 @@ private struct FramePicture: View {
         let top: (String, CGImage?) = showsNeutral ? ("neutral", visibleNeutral) : showsAutomatic ? ("automatic", automatic)
             : clipped ?? (film != nil ? ("film", film) : preview != nil ? ("preview", preview) : ("placeholder", nil))
         let kind = splits ? "split-" + top.0 : top.0
+        let key = FrameShowProbe.key(model, frame.url)
         FrameShowProbe.displayed = (frame.url, kind, top.1)
-        FrameShowProbe.displayedByFrame[frame.url] = (kind, top.1)
-        if let film { FrameShowProbe.filmByFrame[frame.url] = film }
-        else { FrameShowProbe.filmByFrame.removeValue(forKey: frame.url) }
-        if let nativeLongSide { FrameShowProbe.nativeLongSideByFrame[frame.url] = nativeLongSide }
-        else { FrameShowProbe.nativeLongSideByFrame.removeValue(forKey: frame.url) }
+        FrameShowProbe.displayedByFrame[key] = (kind, top.1)
+        if let film { FrameShowProbe.filmByFrame[key] = film }
+        else { FrameShowProbe.filmByFrame.removeValue(forKey: key) }
+        if let nativeLongSide { FrameShowProbe.nativeLongSideByFrame[key] = nativeLongSide }
+        else { FrameShowProbe.nativeLongSideByFrame.removeValue(forKey: key) }
     }
     #endif
 
@@ -803,9 +813,10 @@ private struct FramePicture: View {
                 .onDisappear {
                     if model.frameHistogramFrame == frame.url { model.frameHistogram = nil; model.frameHistogramFrame = nil }
                     #if DEBUG
-                    FrameShowProbe.displayedByFrame.removeValue(forKey: frame.url)
-                    FrameShowProbe.filmByFrame.removeValue(forKey: frame.url)
-                    FrameShowProbe.nativeLongSideByFrame.removeValue(forKey: frame.url)
+                    let key = FrameShowProbe.key(model, frame.url)
+                    FrameShowProbe.displayedByFrame.removeValue(forKey: key)
+                    FrameShowProbe.filmByFrame.removeValue(forKey: key)
+                    FrameShowProbe.nativeLongSideByFrame.removeValue(forKey: key)
                     #endif
                 }
                 .onChange(of: view.currentAutomaticRequest, initial: true) { _, request in

@@ -3660,13 +3660,14 @@ enum Automation {
     /// The frame view's film render at the size it is shown, if it is made.
     static func shownFilm(_ model: RollModel) -> CGImage? {
         guard let frame = model.shownFrame else { return nil }
-        if let displayed = FrameShowProbe.filmByFrame[frame.url] { return displayed }
+        let key = FrameShowProbe.key(model, frame.url)
+        if let displayed = FrameShowProbe.filmByFrame[key] { return displayed }
         guard let layout = model.frameLayout, let films = model.films else { return nil }
         let stock = model.stockIndex(for: frame)
         let settings = model.printSettings(for: frame, stock: stock)
         let geometry = model.geometrySettings(for: frame)
         let showingUncropped = model.isCropTabShown
-        let nativeLongSide = FrameShowProbe.nativeLongSideByFrame[frame.url]
+        let nativeLongSide = FrameShowProbe.nativeLongSideByFrame[key]
         let room = model.frameZoomRoom
             ?? layout.zoomRoom(frame, fullPixels: nativeLongSide, geometry: geometry, showingUncropped: showingUncropped)
         let pixels = FrameGeometry.renderPixels(layout: layout, zoom: model.frameZoom, room: room, frame: frame,
