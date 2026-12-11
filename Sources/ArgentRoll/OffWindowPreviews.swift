@@ -172,7 +172,8 @@ extension OffWindowPreviews {
     }
 
     struct Plan: Sendable {
-        let source: SourceStamp
+        let snapshot: FrameHeaders.Snapshot
+        var source: SourceStamp { snapshot.source }
         let generation: UInt64
         let route: DecoderRoute
         let stock: Stock?
@@ -227,14 +228,14 @@ extension OffWindowPreviews {
             let decodeSide: Int
             switch request.picture {
             case .film(_, let settings):
-                decodeSide = FilmPreviews.frameDecodeSide(forPixels: request.pixels, frame: request.frame, geometry: settings.geometry)
+                decodeSide = FilmPreviews.frameDecodeSide(forPixels: request.pixels, frame: plan.snapshot.frame, geometry: settings.geometry)
             case .neutral:
                 decodeSide = request.pixels
             }
-            let input = try decode(request.frame, route: plan.route, sampling: .scaled(side: decodeSide, fillsSide: true),
+            let input = try decode(plan.snapshot.frame, route: plan.route, sampling: .scaled(side: decodeSide, fillsSide: true),
                                    gpu: gpu, resize: resize, check: check)
             try check()
-            let lens = LensResolver.resolve(LensFile(reading: request.frame.baseURL), settings: request.picture.lens)
+            let lens = LensResolver.resolve(LensFile(reading: plan.snapshot.frame.baseURL), settings: request.picture.lens)
             let scene = try LensStage(gpu: gpu, patches: patches).correct(input, with: lens)
             decoded = scene
             try check()
@@ -273,7 +274,7 @@ extension OffWindowPreviews {
                     work.remove(.decode)
                 } else {
                     work.insert(.decode)
-                    decoded = try? replay(source, frame: request.frame, gpu: gpu, resize: resize, patches: patches, check: check)
+                    decoded = try? replay(source, frame: plan.snapshot.frame, gpu: gpu, resize: resize, patches: patches, check: check)
                     try check()
                 }
             }

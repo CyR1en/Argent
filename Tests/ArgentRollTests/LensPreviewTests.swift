@@ -356,10 +356,7 @@ extension LensPreviewTests {
         #expect(try await fresh.automaticDefringe(frame, settings: .default) == replacement)
     }
 
-    @Test(.enabled(if: FileManager.default.fileExists(atPath: LensPreviewTests.replacementSample.path)))
-    func automaticDefringeReadsTheReplacementMergeAndItsBaseFromAnOldFrame() async throws {
-        let roll = try MergeRollFixture()
-        defer { roll.remove() }
+    private func replaceMerge(in roll: MergeRollFixture) async throws -> (original: Frame, current: Frame) {
         // The original members have headers but no RAW pixels. Decoding either one would fail.
         _ = try roll.document([roll.raw(1), roll.raw(2)], base: 0)
         let original = try #require(await RollScanner.scan(roll.folder).frames.first)
@@ -372,7 +369,14 @@ extension LensPreviewTests {
         _ = try roll.document(members, base: 1, named: original.name)
         let current = try #require(FrameHeaders.shared.current(original)?.frame)
         try #require(current.baseURL.lastPathComponent == "B.ARW")
+        return (original, current)
+    }
 
+    @Test(.enabled(if: FileManager.default.fileExists(atPath: LensPreviewTests.replacementSample.path)))
+    func automaticDefringeReadsTheReplacementMergeAndItsBaseFromAnOldFrame() async throws {
+        let roll = try MergeRollFixture()
+        defer { roll.remove() }
+        let (original, current) = try await replaceMerge(in: roll)
         let films = try FilmPreviews(stocks: [], decoderChoices: DecoderChoices(route: .apple))
         _ = films.lensCorrection(for: original, settings: .default)
         let cold = try await films.automaticDefringe(original, settings: .default)
@@ -388,9 +392,84 @@ extension LensPreviewTests {
         #expect(films.frameDecode(of: current, lens: .default, pixels: 8000)?.texture === held.texture)
 
         // Losing a member leaves the document's own stamp unchanged.
-        try FileManager.default.removeItem(at: members[0])
+        try FileManager.default.removeItem(at: current.rawURLs[0])
         await #expect(throws: SourceDigests.Failure.unreadable(original.name)) {
             _ = try await films.automaticDefringe(original, settings: .default)
+        }
+    }
+
+    @Test(.enabled(if: FileManager.default.fileExists(atPath: LensPreviewTests.replacementSample.path)))
+    func brushAndMaskUseTheReplacementMergeFromAnOldFrame() async throws {
+        let roll = try MergeRollFixture()
+        defer { roll.remove() }
+        let (original, current) = try await replaceMerge(in: roll)
+        var info = original.info
+        info.orientation = .right
+        let stale = original.reading(info)
+        let films = try FilmPreviews(stocks: [], decoderChoices: DecoderChoices(route: .apple))
+        await films.holdFrameDecode(stale, lens: .default, pixels: 512)
+        _ = await films.lensFile(for: stale)
+        let brush = films.brushPicture(for: stale, lens: .default)
+        #expect(brush?.frame.orientation == Int(current.info.orientation.rawValue))
+        #expect(brush?.frame == films.brushPicture(for: current, lens: .default)?.frame)
+        // The held preview is too small for a smart mask. Its separate decode must use the same members.
+        let mask = try #require(await films.maskInputPicture(stale, lens: .default))
+        let again = try #require(await films.maskInputPicture(current, lens: .default))
+        #expect(mask.image === again.image)
+    }
+
+    @Test(.enabled(if: FileManager.default.fileExists(atPath: LensPreviewTests.replacementSample.path)))
+    func offWindowUsesTheReplacementMergeOnAMissAndAHit() async throws {
+        let roll = try MergeRollFixture()
+        defer { roll.remove() }
+        let (original, current) = try await replaceMerge(in: roll)
+        let films = try FilmPreviews(stocks: [], decoderChoices: DecoderChoices(route: .apple))
+        let request = OffWindowPreviews.Request(frame: original, picture: .neutral(lens: .default), space: .sRGB, pixels: 512)
+        let cold = try await films.offWindowPreview(request)
+        let shown = try #require(await films.frameNeutral(current, lens: .default, space: .sRGB, pixels: 512))
+        #expect(try bytes(cold.image) == bytes(shown))
+        #expect(try films.offWindowWork(for: request).isEmpty)
+        let hit = try await films.offWindowPreview(request)
+        #expect(hit.work.isEmpty && hit.image === shown)
+    }
+
+    @Test(.enabled(if: FileManager.default.fileExists(atPath: LensPreviewTests.replacementSample.path)))
+    func aRemovalCannotCropTheReplacementUsingTheOldMerge() async throws {
+        let roll = try MergeRollFixture()
+        defer { roll.remove() }
+        let (original, current) = try await replaceMerge(in: roll)
+        let films = try FilmPreviews(stocks: [], decoderChoices: DecoderChoices(route: .apple))
+        let box = try RemovalPatch.Box(x: 0, y: 0, width: 32, height: 32)
+        await films.holdFrameDecode(current, lens: .default, pixels: 8000)
+        await #expect(throws: RemovalError.invalid("the raw changed while it was read")) {
+            _ = try await films.removalInput(original, lens: .default, box: box)
+        }
+        let stamp = try #require(SourceStamp.of(current.url))
+        _ = try await films.removalInput(current, lens: .default, box: box, matching: stamp)
+
+        // Even an identical document written again after planning is a different version.
+        try Data(contentsOf: current.url).write(to: current.url, options: .atomic)
+        await #expect(throws: RemovalError.invalid("the raw changed while it was read")) {
+            _ = try await films.removalInput(current, lens: .default, box: box, matching: stamp)
+        }
+    }
+
+    @Test(.enabled(if: FileManager.default.fileExists(atPath: LensPreviewTests.replacementSample.path)))
+    func concurrentLensReadsReturnTheRequestedBase() async throws {
+        let roll = try MergeRollFixture()
+        defer { roll.remove() }
+        let (original, current) = try await replaceMerge(in: roll)
+        let films = try FilmPreviews(stocks: [])
+        let old = LensFile(reading: original.baseURL), new = LensFile(reading: current.baseURL)
+        try #require(old != new)
+        await withTaskGroup(of: Bool.self) { group in
+            for i in 0..<64 {
+                group.addTask {
+                    let useOld = i.isMultiple(of: 2)
+                    return await films.lensFile(for: useOld ? original : current) == (useOld ? old : new)
+                }
+            }
+            for await matched in group { #expect(matched) }
         }
     }
 

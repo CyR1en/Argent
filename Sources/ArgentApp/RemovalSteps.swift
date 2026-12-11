@@ -24,7 +24,7 @@ protocol RemovalSteps: Sendable {
     /// The plan of a removal made again: its patch's own object over its own box.
     func plan(retrying patch: RemovalPatch, on frame: RemovalFrame) throws -> RemovalPipeline.Plan
     /// The decode over `box` with `lens`'s removals composited: `lens` holds only the removals made before the one being made.
-    func crop(_ frame: Frame, lens: LensSettings, box: RemovalPatch.Box) async throws -> RemovalPipeline.Crop
+    func crop(_ frame: Frame, matching stamp: SourceStamp, lens: LensSettings, box: RemovalPatch.Box) async throws -> RemovalPipeline.Crop
     func prepare(_ crop: RemovalPipeline.Crop, plan: RemovalPipeline.Plan, steps: Int, guidance: Float, seed: UInt64) throws -> RemovalPipeline.Prepared
     /// Runs the job in the queue. `progress` returns once the row says it, so a caption is never behind its run. Cancelling the task
     /// takes the job out of the queue or stops it between two steps.
@@ -80,6 +80,7 @@ struct RemovalRequest: Sendable {
     }
 
     var frame: Frame
+    var stamp: SourceStamp
     /// The frame's lens settings as it is shown now: the picture the selection was made on, whose decode the frame view may hold.
     var shown: LensSettings
     /// The frame's lens settings with only the removals made before this one.
@@ -111,7 +112,7 @@ extension RemovalSteps {
             if old.notes.seed == seed { seed &+= 1 }
             plan = try self.plan(retrying: old, on: frame)
         }
-        let crop = try await self.crop(request.frame, lens: request.lens, box: plan.box)
+        let crop = try await self.crop(request.frame, matching: request.stamp, lens: request.lens, box: plan.box)
         let prepared = try prepare(crop, plan: plan, steps: request.steps, guidance: request.guidance, seed: seed)
         try Task.checkCancellation()
         // A new removal in smooth surroundings, a speck of dust on a sky, is filled from them with no model. Try Again and
@@ -255,8 +256,8 @@ final class LiveRemovalSteps: RemovalSteps, @unchecked Sendable {
         try RemovalPipeline.plan(retrying: patch, frameWidth: frame.width, frameHeight: frame.height)
     }
 
-    func crop(_ frame: Frame, lens: LensSettings, box: RemovalPatch.Box) async throws -> RemovalPipeline.Crop {
-        try await films.removalInput(frame, lens: lens, box: box)
+    func crop(_ frame: Frame, matching stamp: SourceStamp, lens: LensSettings, box: RemovalPatch.Box) async throws -> RemovalPipeline.Crop {
+        try await films.removalInput(frame, lens: lens, box: box, matching: stamp)
     }
 
     func prepare(_ crop: RemovalPipeline.Crop, plan: RemovalPipeline.Plan, steps: Int, guidance: Float, seed: UInt64) throws -> RemovalPipeline.Prepared {
