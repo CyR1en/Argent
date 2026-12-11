@@ -356,6 +356,44 @@ extension LensPreviewTests {
         #expect(try await fresh.automaticDefringe(frame, settings: .default) == replacement)
     }
 
+    @Test(.enabled(if: FileManager.default.fileExists(atPath: LensPreviewTests.replacementSample.path)))
+    func automaticDefringeReadsTheReplacementMergeAndItsBaseFromAnOldFrame() async throws {
+        let roll = try MergeRollFixture()
+        defer { roll.remove() }
+        // The original members have headers but no RAW pixels. Decoding either one would fail.
+        _ = try roll.document([roll.raw(1), roll.raw(2)], base: 0)
+        let original = try #require(await RollScanner.scan(roll.folder).frames.first)
+        try #require(original.isMerged)
+        let members = try ["A.ARW", "B.ARW"].map { name in
+            let url = roll.folder.appendingPathComponent(name)
+            try FileManager.default.copyItem(at: Self.replacementSample, to: url)
+            return url
+        }
+        _ = try roll.document(members, base: 1, named: original.name)
+        let current = try #require(FrameHeaders.shared.current(original)?.frame)
+        try #require(current.baseURL.lastPathComponent == "B.ARW")
+
+        let films = try FilmPreviews(stocks: [], decoderChoices: DecoderChoices(route: .apple))
+        _ = films.lensCorrection(for: original, settings: .default)
+        let cold = try await films.automaticDefringe(original, settings: .default)
+        await films.holdFrameDecode(original, lens: .default, pixels: 8000)
+        let held = try #require(films.frameDecode(of: current, lens: .default, pixels: 8000))
+        try #require(LensStage.isFullSize(held))
+        #expect(held.lens == LensResolver.resolve(LensFile(reading: current.baseURL), settings: .default))
+        let warm = try await films.automaticDefringe(original, settings: .default)
+        let fresh = try FilmPreviews(stocks: [], decoderChoices: DecoderChoices(route: .apple))
+        let expected = try await fresh.automaticDefringe(current, settings: .default)
+        #expect(cold == expected)
+        #expect(warm == expected)
+        #expect(films.frameDecode(of: current, lens: .default, pixels: 8000)?.texture === held.texture)
+
+        // Losing a member leaves the document's own stamp unchanged.
+        try FileManager.default.removeItem(at: members[0])
+        await #expect(throws: SourceDigests.Failure.unreadable(original.name)) {
+            _ = try await films.automaticDefringe(original, settings: .default)
+        }
+    }
+
     @Test(.enabled(if: LensPreviewTests.hasSample))
     func defringeChangesTheSceneKeyWhileAutoAndPrintLimitsStayTheSame() async throws {
         let (folder, frame, stocks) = try scene()
