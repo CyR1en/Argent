@@ -39,6 +39,9 @@ enum SettingsSection: Hashable, Sendable {
         case .agents: .agents
         }
     }
+
+    /// The section is the whole of its pane, so asking for it shows the pane's top.
+    var isWholePane: Bool { self == .appearance || self == .agents }
 }
 
 /// What fills the workspace beside the rail.
@@ -93,11 +96,14 @@ extension RollModel {
         setPage(.settings)
     }
 
-    /// Opens Settings on `pane`, at its top: Argent > About Argent.
+    /// Opens Settings on `pane`, at its top, even if the pane is shown already and scrolled: Argent > About Argent. Not
+    /// under a sheet: changing the page would end a merge being planned or a Quick Develop, and finish onboarding for
+    /// someone who only asked which version this is. The command is disabled then.
     func showSettings(pane: SettingsPane) {
+        guard !isSheetShown else { return }
         settingsPane = pane
         pendingSettingsSection = nil
-        if onboarding.isPresented { onboarding.complete() }
+        settingsTopRequests &+= 1
         setPage(.settings)
     }
 

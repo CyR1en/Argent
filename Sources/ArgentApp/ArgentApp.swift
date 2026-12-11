@@ -280,6 +280,8 @@ struct ArgentCommands: Commands {
                 openWindow(id: "main")
                 model.showSettings(pane: .about)
             }
+            // Under a sheet the page stays: opening the pane would end a merge being planned, or finish onboarding.
+            .disabled(state.isSheetShown)
             Divider()
             Button("Check for Updates…") { model.updates.checkForUpdates() }
                 .disabled(!state.canCheckForUpdates)

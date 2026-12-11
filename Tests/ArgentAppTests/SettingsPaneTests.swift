@@ -35,6 +35,10 @@ import Testing
         #expect(SettingsSection.appearance.pane == .appearance)
         #expect(SettingsSection.maskModels.pane == .models && SettingsSection.removeModel.pane == .models)
         #expect(SettingsSection.agents.pane == .agents)
+        // Appearance and Agents are their panes whole, so asking for either shows its pane's top; the model packs are
+        // sections further down Models, scrolled to.
+        #expect(SettingsSection.appearance.isWholePane && SettingsSection.agents.isWholePane)
+        #expect(!SettingsSection.maskModels.isWholePane && !SettingsSection.removeModel.isWholePane)
     }
 
     /// The index's order, which the arrow keys and the drive hook's `settings PANE` go by, and a name and a symbol for each.
@@ -56,9 +60,33 @@ import Testing
             #expect(model.workspacePage == .settings && model.settingsPane == .models)
             #expect(model.pendingSettingsSection == .removeModel)
             // Argent > About Argent: the pane, with nothing left over to scroll to.
+            let asked = model.settingsTopRequests
             model.showSettings(pane: .about)
             #expect(model.workspacePage == .settings && model.settingsPane == .about)
             #expect(model.pendingSettingsSection == nil)
+            // Asked for again while it shows, perhaps scrolled: each asking is one more request for its top.
+            model.showSettings(pane: .about)
+            #expect(model.settingsPane == .about && model.settingsTopRequests == asked + 2)
+        }
+    }
+
+    /// About Argent under a sheet changes nothing: the page stays, and first-launch onboarding is neither closed nor marked
+    /// as done for someone who only asked which version this is. A section still finishes onboarding, as its Download does.
+    @Test func aboutArgentLeavesASheetAndOnboardingAlone() async throws {
+        try await Self.withModel { model in
+            model.showOnboarding()
+            #expect(model.onboarding.isPresented && model.isSheetShown && !model.onboarding.hasCompleted)
+            let page = model.workspacePage, asked = model.settingsTopRequests
+            model.showSettings(pane: .about)
+            #expect(model.onboarding.isPresented && !model.onboarding.hasCompleted)
+            #expect(model.workspacePage == page && model.settingsPane == .appearance && model.settingsTopRequests == asked)
+
+            model.showSettings(section: .maskModels)
+            #expect(!model.onboarding.isPresented && model.onboarding.hasCompleted)
+            #expect(model.workspacePage == .settings && model.settingsPane == .models)
+            // With the sheet gone, About opens.
+            model.showSettings(pane: .about)
+            #expect(model.workspacePage == .settings && model.settingsPane == .about)
         }
     }
 
@@ -123,13 +151,15 @@ import Testing
 
     /// A download under way first, then one that failed, then how many of the two packs are here.
     @Test func modelsSayADownloadThenAFailureThenWhatIsInstalled() {
+        // A percentage as this locale writes it: "42%" here, "42 %" in others.
+        func percent(_ fraction: Double) -> String { fraction.formatted(.percent.precision(.fractionLength(0))) }
         #expect(SettingsSummary.models([(.idle, false), (.idle, false)]) == "None installed")
         #expect(SettingsSummary.models([(.done, true), (.idle, false)]) == "1 of 2 installed")
         #expect(SettingsSummary.models([(.idle, true), (.done, true)]) == "Both installed")
         #expect(SettingsSummary.models([(.idle, true), (.failed("The download stopped"), false)]) == "Download failed")
         #expect(SettingsSummary.models([(.failed("The download stopped"), false), (.running(.downloading(0.42)), false)])
-            == "Downloading, 42%")
-        #expect(SettingsSummary.models([(.running(.downloading(0)), false), (.idle, true)]) == "Downloading, 0%")
+            == "Downloading, \(percent(0.42))")
+        #expect(SettingsSummary.models([(.running(.downloading(0)), false), (.idle, true)]) == "Downloading, \(percent(0))")
         #expect(SettingsSummary.models([(.idle, true), (.running(.checking), false)]) == "Installing…")
         #expect(SettingsSummary.models([(.running(.unpacking), false), (.idle, false)]) == "Installing…")
     }
@@ -141,7 +171,8 @@ import Testing
         #expect(SettingsSummary.develop(sixteen) == "Up to 4 GB")
         // The default is the Mac's: less where there is less memory.
         let twelve = DevelopMemorySettings(defaults: ScratchDefaults(), physicalMemory: 12 << 30, environment: [:])
-        #expect(SettingsSummary.develop(twelve) == "Up to 1.5 GB")
+        // One and a half as this locale writes it: "1.5" here, "1,5" in others.
+        #expect(SettingsSummary.develop(twelve) == "Up to \(1.5.formatted(.number.precision(.fractionLength(0...1)))) GB")
         let eight = DevelopMemorySettings(defaults: ScratchDefaults(), physicalMemory: 8 << 30, environment: [:])
         #expect(SettingsSummary.develop(eight) == "Up to 1 GB")
     }

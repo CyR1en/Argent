@@ -14,6 +14,8 @@ struct SettingsPage: View {
     private static let columnWidth: CGFloat = 640
     /// A pane narrower than this is compact (`settingsIsCompact`), and keeps less room at its sides.
     private static let compactBelow: CGFloat = 660
+    /// The shown pane's whole column, to scroll back to the top of.
+    private static let paneTop = "settingsPaneTop"
 
     @Environment(RollModel.self) private var model
     @Environment(AgentState.self) private var agents: AgentState?
@@ -89,10 +91,13 @@ struct SettingsPage: View {
                     .padding(.top, 20)
                     .padding(.bottom, 40)
                     .frame(maxWidth: .infinity)
+                    .id(Self.paneTop)
             }
             .scrollBounceBehavior(.basedOnSize)
             .onAppear { scrollToPendingSection(proxy: proxy) }
             .onChange(of: model.pendingSettingsSection) { scrollToPendingSection(proxy: proxy) }
+            // A pane asked for again while it shows (About Argent, with About scrolled) goes back to its top.
+            .onChange(of: model.settingsTopRequests) { scroll(proxy, to: Self.paneTop) }
         }
     }
 
@@ -144,10 +149,15 @@ struct SettingsPage: View {
         }
     }
 
-    /// A pane opens at its top. A section further down one is scrolled to, once its pane is the one shown.
+    /// A pane opens at its top. A section further down one is scrolled to, once its pane is the one shown; a section
+    /// that is its whole pane (Appearance, Agents) is the pane's top, which a pane shown already and scrolled goes back to.
     private func scrollToPendingSection(proxy: ScrollViewProxy) {
         guard let target = model.pendingSettingsSection, target.pane == model.settingsPane else { return }
         model.pendingSettingsSection = nil
+        if target.isWholePane { scroll(proxy, to: Self.paneTop) } else { scroll(proxy, to: target) }
+    }
+
+    private func scroll(_ proxy: ScrollViewProxy, to target: some Hashable) {
         if reduceMotion {
             proxy.scrollTo(target, anchor: .top)
         } else {
