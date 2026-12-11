@@ -278,6 +278,8 @@ struct FrameView: View {
     static var displayedByFrame: [URL: (kind: String, image: CGImage?)] = [:]
     /// Per-frame latest film image held by `FramePicture`, even while another overlay covers it.
     static var filmByFrame: [URL: CGImage] = [:]
+    /// Per-frame native long side already resolved off-main-actor by `FrameView`.
+    static var nativeLongSideByFrame: [URL: Int] = [:]
 
     static func record(_ frame: URL, refined: Bool, side: Int = 0, seconds: CFTimeInterval = 0) {
         shown.append((frame, refined, CACurrentMediaTime(), side, seconds))
@@ -734,6 +736,8 @@ private struct FramePicture: View {
         FrameShowProbe.displayedByFrame[frame.url] = (kind, top.1)
         if let film { FrameShowProbe.filmByFrame[frame.url] = film }
         else { FrameShowProbe.filmByFrame.removeValue(forKey: frame.url) }
+        if let nativeLongSide { FrameShowProbe.nativeLongSideByFrame[frame.url] = nativeLongSide }
+        else { FrameShowProbe.nativeLongSideByFrame.removeValue(forKey: frame.url) }
     }
     #endif
 
@@ -801,6 +805,7 @@ private struct FramePicture: View {
                     #if DEBUG
                     FrameShowProbe.displayedByFrame.removeValue(forKey: frame.url)
                     FrameShowProbe.filmByFrame.removeValue(forKey: frame.url)
+                    FrameShowProbe.nativeLongSideByFrame.removeValue(forKey: frame.url)
                     #endif
                 }
                 .onChange(of: view.currentAutomaticRequest, initial: true) { _, request in

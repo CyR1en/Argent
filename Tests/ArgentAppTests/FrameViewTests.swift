@@ -285,6 +285,7 @@ import Testing
         defer {
             FrameShowProbe.displayedByFrame.removeValue(forKey: frame.url)
             FrameShowProbe.filmByFrame.removeValue(forKey: frame.url)
+            FrameShowProbe.nativeLongSideByFrame.removeValue(forKey: frame.url)
         }
         model.isAdjustmentsShown = false
         model.selection = frame.id
@@ -352,7 +353,11 @@ import Testing
         #expect(model.films?.keepsFrameDecode(frame, lens: model.manualAdjustments(for: frame).lens,
                                               pixels: nativeLongSide) == true)
         let captured = try #require(Automation.shownFilm(model))
-        #expect(max(captured.width, captured.height) == expectedFullCropSide)
+        #expect(captured === zoomedImage)
+        // Also verify the cache lookup path when no live film probe entry is present.
+        FrameShowProbe.filmByFrame.removeValue(forKey: frame.url)
+        let cachedCaptured = try #require(Automation.shownFilm(model))
+        #expect(cachedCaptured === zoomedImage)
     }
 
     private func waitUntil(atMost seconds: TimeInterval, _ condition: () -> Bool) async throws -> Bool {
