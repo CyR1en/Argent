@@ -323,6 +323,21 @@ extension LensPreviewTests {
 
 extension LensPreviewTests {
     @Test(.enabled(if: LensPreviewTests.hasSample))
+    func automaticDefringeUsesTheFullRawWithOrWithoutAnExistingCorrection() async throws {
+        let (folder, frame, stocks) = try scene()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let films = try FilmPreviews(stocks: stocks, decoderChoices: DecoderChoices(route: .apple))
+        let cold = try await films.automaticDefringe(frame, settings: .default)
+        let prior = try LensSettings(arguments: "defringe-purple=20,defringe-green=20")
+        await films.holdFrameDecode(frame, lens: prior, pixels: 8000)
+        let held = try #require(films.frameDecode(of: frame, lens: prior, pixels: 8000))
+        #expect(LensStage.isFullSize(held))
+        let warm = try await films.automaticDefringe(frame, settings: prior)
+        #expect(warm == cold)
+        #expect(films.frameDecode(of: frame, lens: prior, pixels: 8000)?.texture === held.texture)
+    }
+
+    @Test(.enabled(if: LensPreviewTests.hasSample))
     func defringeChangesTheSceneKeyWhileAutoAndPrintLimitsStayTheSame() async throws {
         let (folder, frame, stocks) = try scene()
         defer { try? FileManager.default.removeItem(at: folder) }

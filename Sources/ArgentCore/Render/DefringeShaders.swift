@@ -12,9 +12,12 @@ extension ShaderSource {
     #define DF_ROWS 8
     #define DF_SPAN 128
     float3 yk(float3 rgb) { return float3(dot(rgb, float3(0.2627,0.6780,0.0593)), rgb.r-rgb.g, rgb.b-rgb.g); }
-    float hue_score(float2 e, float low, float high, constant float* table, float feather) {
+    float camera_angle(float2 e) {
         float angle = atan2(0.629564*e.x-0.533624*e.y, 0.343440*e.x+0.183699*e.y) * (180.0/M_PI_F);
-        if (angle < 0) angle += 360;
+        return angle < 0 ? angle + 360 : angle;
+    }
+    float hue_score(float2 e, float low, float high, constant float* table, float feather) {
+        float angle = camera_angle(e);
         float x = angle/5;
         int j = min(int(x),71);
         float K = mix(table[21+j], table[21+(j+1)%72], x-j);
@@ -28,6 +31,59 @@ extension ShaderSource {
     float weight(float3 p, float low, float high, constant float* table, constant DefringeParams& P) {
         float floor=smoothstep(P.chromaLow,P.chromaHigh,length(p.yz)/(p.x+P.y0));
         return floor==0 ? 0 : floor*hue_score(p.yz,low,high,table,P.feather);
+    }
+
+    // Measure a narrow peak in chroma across a luminance step. Check both sides:
+    // a coloured surface normally continues on one, and a thin coloured line on
+    // a flat background has no step. A neighbour along the edge rejects specks.
+    kernel void defringe_measure(texture2d<half, access::read> scene [[texture(0)]],
+                                 device atomic_uint* counts [[buffer(0)]],
+                                 constant float4& angles [[buffer(1)]],
+                                 uint2 gid [[thread_position_in_grid]]) {
+        constexpr int reach = 8;
+        if (any(gid < uint2(reach)) || gid.x + reach >= scene.get_width() || gid.y + reach >= scene.get_height()) return;
+        float3 p = yk(float3(scene.read(gid).rgb));
+        float magnitude = length(p.yz);
+        if (!(p.x > 0.012f && magnitude > 0.14f * (p.x + 0.004f))) return;
+        float angle = camera_angle(p.yz);
+        if (angle < 90) angle += 360;
+        if (!((angle >= angles.x && angle < angles.y) || (angle >= angles.z && angle < angles.w))) return;
+        // Bin zero estimates the prevalence of this colour from a 4x4 subsample.
+        // Bins 1...8 count every candidate of the corresponding width.
+        uint bin = (uint(angle) % 360) * (reach + 1);
+        if (gid.x % 4 == 0 && gid.y % 4 == 0) atomic_fetch_add_explicit(&counts[bin], 16u, memory_order_relaxed);
+        int2 at = int2(gid);
+        for (int axis = 0; axis < 2; ++axis) {
+            int2 step = axis == 0 ? int2(1,0) : int2(0,1);
+            float3 a = yk(float3(scene.read(uint2(at - reach*step)).rgb));
+            float3 b = yk(float3(scene.read(uint2(at + reach*step)).rgb));
+            float bright = max(a.x,b.x), dark = min(a.x,b.x);
+            if (bright < 0.10f || bright < 3 * dark || p.x < dark*0.8f || p.x > bright*1.2f) continue;
+            if (max(length(a.yz),length(b.yz)) > 0.65f * magnitude) continue;
+            // A one-pixel diagonal continues one column to either side in the next row.
+            bool continues = false;
+            for (int offset = -1; offset <= 1; ++offset) {
+                float2 next = yk(float3(scene.read(uint2(at + step.yx + offset*step)).rgb)).yz;
+                if (length(next) >= 0.4f*magnitude && dot(next,p.yz) >= 0.9f*magnitude*length(next)) {
+                    continues = true;
+                    break;
+                }
+            }
+            if (!continues) continue;
+            // Count the contiguous stripe along the normal, stopping at a
+            // neutral or opposite-coloured neighbour even on a two-tone rim.
+            int width = 1;
+            for (int side = -1; side <= 1; side += 2) {
+                for (int d = 1; d < reach && width <= reach; ++d) {
+                    float3 q = yk(float3(scene.read(uint2(at + side*step*d)).rgb));
+                    if (dot(q.yz,p.yz) < 0.5f*magnitude*magnitude) break;
+                    ++width;
+                }
+            }
+            if (width > reach) continue;
+            atomic_fetch_add_explicit(&counts[bin+width], 1u, memory_order_relaxed);
+            return;
+        }
     }
 
     // The kernels below are main's (c4850806), run only where they may change a pixel: everything they compute is computed as
@@ -64,9 +120,7 @@ extension ShaderSource {
             out.write(original, uint2(gid.x, y));
             const float3 p = yk(float3(original.rgb));
             if (!(p.x <= 0) && !(length(p.yz)/(p.x+P.y0) <= P.chromaLow*0.999f)) {
-                float2 e=p.yz;
-                float angle = atan2(0.629564*e.x-0.533624*e.y, 0.343440*e.x+0.183699*e.y) * (180.0/M_PI_F);
-                if (angle < 0) angle += 360;
+                float angle = camera_angle(p.yz);
                 const bool purple = P.purpleRadius > 0;
                 if ((purple || P.greenRadius > 0) && may_weigh(angle, purple ? P.purpleLow : P.greenLow, purple ? P.purpleHigh : P.greenHigh,
                                                                tables + (purple ? 0 : 93), P.feather)) {

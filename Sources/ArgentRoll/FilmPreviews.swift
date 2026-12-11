@@ -2241,57 +2241,79 @@ extension FilmPreviews {
     /// `CancellationError` when the task was cancelled or a roll reset or a develop's trim let the work go, the decoder's error
     /// when the raw cannot be decoded, and `RemovalError.invalid` for a box outside the frame or a raw that changed meanwhile.
     public func removalInput(_ frame: Frame, lens: LensSettings, box: RemovalPatch.Box) async throws -> RemovalPipeline.Crop {
+        try await withFullDecode(frame, for: .removal) { [self] decoded, _ in
+            try RemovalPipeline.Crop(box: box, rgb: lensStage.removalInput(decoded, removals: lens.removals, box: box),
+                                     decoder: decoded.decoderVersion)
+        }
+    }
+
+    public func automaticDefringe(_ frame: Frame, settings: LensSettings) async throws -> LensSettings.Defringe {
+        try await withFullDecode(frame, for: .defringe) { [self] decoded, source in
+            try lensStage.automaticDefringe(decoded, with: lens(frame, source, settings))
+        }
+    }
+
+    private enum FullDecodeUse: String {
+        case removal = "removal-input"
+        case defringe = "auto-defringe"
+    }
+
+    private func withFullDecode<T: Sendable>(_ frame: Frame, for use: FullDecodeUse,
+                                              process: @escaping @Sendable (LinearFrame, SourceStamp) throws -> T) async throws -> T {
         try Task.checkCancellation()
+        let operation = use.rawValue
         let generation = lock.withLock { decodeGeneration }
-        let path = frame.url.path, removals = lens.removals
+        let path = frame.url.path
         // The decode before the stage is one whatever the lens settings, so the frame view's is found by its file, not its key.
         let held = lock.withLock { frameLinear.last(where: { $0.key.hasPrefix(path + "|") })?.entry }.flatMap { entry in
             entry.source != nil && entry.input.map { $0.lens == nil && LensStage.isFullSize($0) } == true ? entry : nil
         }
-        let made: Result<RemovalPipeline.Crop, any Error>? = await QueuedWork.runStoppable(on: held == nil ? decodeQueue : renderQueue,
-                                                                                         priority: .high) { [self] stopped in
+        let queue = held == nil ? decodeQueue : renderQueue
+        let made: Result<T, any Error>? = await QueuedWork.runStoppable(on: queue, priority: .high) { [self] stopped in
             func halted() -> Bool { stopped() || !isCurrentDecode(generation) }
             guard !halted() else { return nil }
             let decoded: LinearFrame, source: SourceStamp
             if let held, let input = held.input, let stamp = held.source {
                 (decoded, source) = (input, stamp)
             } else {
-                guard let snapshot = FrameHeaders.shared.current(frame) else { return .failure(RemovalError.invalid("the raw cannot be read")) }
-                note("removal-input-turn \(frame.name) +")
+                guard let snapshot = FrameHeaders.shared.current(frame) else {
+                    return .failure(use == .removal ? RemovalError.invalid("the raw cannot be read") : SourceDigests.Failure.unreadable(frame.name))
+                }
+                note("\(operation)-turn \(frame.name) +")
                 guard decodeTurns.beginPreview(stopped: halted) else {
-                    note("removal-input-turn \(frame.name) -")
+                    note("\(operation)-turn \(frame.name) -")
                     return nil
                 }
-                note("removal-input-turn \(frame.name) -")
-                note("removal-input-decode \(frame.name) +")
-                // The develop's own decode, in its tiles, since its pixels are the ones the patch is laid into.
+                note("\(operation)-turn \(frame.name) -")
+                note("\(operation)-decode \(frame.name) +")
+                // The same tiles as a develop, so the tools see the pixels the lens stage will receive.
                 var options = DecodeOptions()
                 options.tileSize = RollDeveloper.decodeTile
                 options.learnedTileSize = lock.withLock { _learnedDecodeTile }
                 options.lensCorrection = false
                 let result = Result { try frames.decode(frame, with: decoder, options: options, stopped: halted) }
                 decodeTurns.endPreview()
-                note("removal-input-decode \(frame.name) -")
+                note("\(operation)-decode \(frame.name) -")
                 trimWhenIdle()
                 switch result {
                 case .failure(let error): return .failure(error)
                 case .success(let whole):
-                    lock.withLock { _lastRemovalInputTile = whole.pins?.tileSize }
+                    if use == .removal { lock.withLock { _lastRemovalInputTile = whole.pins?.tileSize } }
                     (decoded, source) = (whole, snapshot.source)
                 }
             }
             guard !halted() else { return nil }
-            note("removal-input \(frame.name) +")
+            note("\(operation) \(frame.name) +")
             decodeTurns.beginRender()
-            let crop = Result {
-                try RemovalPipeline.Crop(box: box, rgb: lensStage.removalInput(decoded, removals: removals, box: box),
-                                         decoder: decoded.decoderVersion)
-            }
+            let result = Result { try process(decoded, source) }
             decodeTurns.endRender()
-            note("removal-input \(frame.name) -")
-            // A raw that changed during its decode gives pixels of neither version: no removal is made from them.
-            guard SourceStamp.of(frame.url) == source else { return .failure(RemovalError.invalid("the raw changed while it was read")) }
-            return crop
+            note("\(operation) \(frame.name) -")
+            // A raw that changed during its decode gives pixels of neither version: discard the result.
+            guard !halted() else { return nil }
+            guard SourceStamp.of(frame.url) == source else {
+                return .failure(use == .removal ? RemovalError.invalid("the raw changed while it was read") : SourceDigests.Failure.changedWhileRead)
+            }
+            return result
         }
         guard let made else { throw CancellationError() }
         return try made.get()

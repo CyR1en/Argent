@@ -69,7 +69,8 @@ public final class Defringe {
         amount > 0 && reach(amount: amount) * scale >= Constants.leastReach
     }
     private struct Pipelines {
-        let flags: MTLComputePipelineState, horizontal: MTLComputePipelineState, repair: MTLComputePipelineState
+        let measure: MTLComputePipelineState, flags: MTLComputePipelineState
+        let horizontal: MTLComputePipelineState, repair: MTLComputePipelineState
     }
 
     private static let pipelineLock = NSLock()
@@ -103,8 +104,8 @@ public final class Defringe {
                 }
                 return try device.makeComputePipelineState(function: function)
             }
-            let made = Pipelines(flags: try pipeline("defringe_flags"), horizontal: try pipeline("defringe_horizontal"),
-                                 repair: try pipeline("defringe_repair"))
+            let made = Pipelines(measure: try pipeline("defringe_measure"), flags: try pipeline("defringe_flags"),
+                                 horizontal: try pipeline("defringe_horizontal"), repair: try pipeline("defringe_repair"))
             Self.cachedPipelines[key] = made
             return made
         }
@@ -198,5 +199,67 @@ public final class Defringe {
         buffer.commit()
         withExtendedLifetime((source, destination, sums, flags, control, spans, list, tables)) { buffer.waitUntilCompleted() }
         if let error = buffer.error { throw error }
+    }
+}
+
+extension Defringe {
+    /// Measure the full-size scene immediately before repair. Only the angle × width histogram leaves the GPU.
+    func automaticSettings(for scene: LinearFrame) throws -> LensSettings.Defringe {
+        // Stay inside the camera's purple and green tracks, away from blue sky and yellow foliage.
+        let purpleAngles = 290..<395, greenAngles = 150..<225
+        var angles = SIMD4<Float>(Float(purpleAngles.lowerBound), Float(purpleAngles.upperBound),
+                                  Float(greenAngles.lowerBound), Float(greenAngles.upperBound))
+        let stride = 9, bins = 360 * stride
+        guard let counts = gpu.device.makeBuffer(length: bins * MemoryLayout<UInt32>.stride, options: .storageModeShared)
+        else { throw GPUError.textureAllocation }
+        memset(counts.contents(), 0, counts.length)
+        guard let buffer = gpu.queue.makeCommandBuffer() else { throw GPUError.noCommandQueue }
+        guard let encoder = buffer.makeComputeCommandEncoder() else { throw GPUError.noEncoder }
+        encoder.setComputePipelineState(pipelines.measure)
+        encoder.setTexture(scene.texture, index: 0)
+        encoder.setBuffer(counts, offset: 0, index: 0)
+        encoder.setBytes(&angles, length: MemoryLayout.size(ofValue: angles), index: 1)
+        encoder.dispatchPixels(pipelines.measure, width: scene.width, height: scene.height)
+        encoder.endEncoding()
+        buffer.commit()
+        withExtendedLifetime(scene) { buffer.waitUntilCompleted() }
+        if let error = buffer.error { throw error }
+        defer { withExtendedLifetime(counts) {} }
+        let histogram = counts.contents().bindMemory(to: UInt32.self, capacity: bins)
+        func band(_ track: HueTrack, angles: Range<Int>, fallback: ClosedRange<Float>) -> (Float, ClosedRange<Float>) {
+            var population = 0
+            var widths = [Int](repeating: 0, count: stride)
+            var hues = [Int](repeating: 0, count: 101)
+            for angle in angles {
+                let bin = (angle % 360) * stride
+                let hue = Int(track.coordinate(of: Float(angle) + 0.5).rounded())
+                population += Int(histogram[bin])
+                for w in 1..<stride {
+                    let count = Int(histogram[bin + w])
+                    widths[w] += count
+                    hues[hue] += count
+                }
+            }
+            // Require about 550 edge pixels at 33 MP and at least 0.4% of this colour on
+            // rims. The latter keeps grass and coloured lighting from dominating the repair.
+            let total = hues.reduce(0, +)
+            guard total >= max(24, scene.width * scene.height / 60_000), total * 250 >= population else { return (0, fallback) }
+            func percentile(_ counts: [Int], _ percent: Int) -> Int {
+                var cumulative = 0
+                for (i, count) in counts.enumerated() {
+                    cumulative += count
+                    if cumulative * 100 >= total * percent { return i }
+                }
+                return counts.count - 1
+            }
+            // The weaker sides of a rim vary more in hue than its peak. Widen the
+            // central 90% by a third on each side and reach one pixel past the stripe.
+            let low = percentile(hues, 5), high = percentile(hues, 95)
+            let pad = max(Int(LensSettings.Defringe.minimumHueWidth) / 2, (high - low) / 3)
+            return (Float(percentile(widths, 75) + 1), Float(low - pad)...Float(high + pad))
+        }
+        let purple = band(.purple, angles: purpleAngles, fallback: LensSettings.Defringe.default.purpleHue)
+        let green = band(.green, angles: greenAngles, fallback: LensSettings.Defringe.default.greenHue)
+        return try LensSettings.Defringe(purpleAmount: purple.0, purpleHue: purple.1, greenAmount: green.0, greenHue: green.1)
     }
 }

@@ -54,6 +54,89 @@ import Testing
         .identity.defringing(DefringeParameters(try LensSettings(arguments: arguments).defringe))
     }
 
+    @Test func autoMeasuresEachRimAndRepairsTheUncorrectedOriginal() throws {
+        let gpu = try GPU(), stage = try LensStage(gpu: gpu)
+        let green = camera(SIMD3(0.32, 0.56, 0.32))
+        let input = try frame(gpu) { x, _ in
+            if x < 60 || x >= 184 { return .init(repeating: 0.04) }
+            if x < 62 { return purple }
+            if x >= 179 { return green }
+            return .init(repeating: 0.9)
+        }
+        let before = pixels(input.texture)
+        let settings = try stage.automaticDefringe(input, with: .identity)
+        #expect(settings.purpleAmount > 0 && settings.greenAmount > settings.purpleAmount)
+        #expect(settings.purpleHue.contains(Defringe.HueTrack.purple.coordinate(of: 0)))
+        #expect(settings.greenHue.contains(Defringe.HueTrack.green.coordinate(of: 180)))
+        let applied = ResolvedLensCorrection.identity.defringing(DefringeParameters(settings))
+        #expect(try stage.automaticDefringe(input, with: applied) == settings)
+        #expect(pixels(input.texture) == before)
+        let after = pixels(try stage.correct(input, with: applied).texture)
+        for x in [60, 61, 179, 181, 183] {
+            #expect(chroma(rgb(after, x, 64)) < 0.1 * chroma(rgb(before, x, 64)))
+            #expect(abs(luminance(rgb(after, x, 64)) - luminance(rgb(before, x, 64))) < 0.001)
+        }
+    }
+
+    @Test func autoTracksHueAndLeavesTheOtherBandOff() throws {
+        let gpu = try GPU(), stage = try LensStage(gpu: gpu)
+        for angle: Float in [180, 315, 15] {
+            let a = angle * .pi / 180
+            let colour = camera(SIMD3(repeating: 0.45) + 0.10 * SIMD3(cos(a) + sin(a), -2 * cos(a), cos(a) - sin(a)))
+            let input = try frame(gpu) { _, y in
+                if (62..<65).contains(y) { return colour }
+                return .init(repeating: y < 62 ? 0.9 : 0.03)
+            }
+            let settings = try stage.automaticDefringe(input, with: .identity)
+            if angle == 180 {
+                #expect(settings.greenAmount > 0 && settings.purpleAmount == 0)
+                #expect(settings.greenHue.contains(Defringe.HueTrack.green.coordinate(of: angle)))
+            } else {
+                #expect(settings.purpleAmount > 0 && settings.greenAmount == 0)
+                #expect(settings.purpleHue.contains(Defringe.HueTrack.purple.coordinate(of: angle)))
+            }
+        }
+    }
+
+    @Test func autoFindsSinglePixelDiagonalsAndOpposingOpticalHalos() throws {
+        let gpu = try GPU(), stage = try LensStage(gpu: gpu)
+        let diagonal = try frame(gpu) { x, y in
+            if x == y { return purple }
+            return .init(repeating: x < y ? 0.02 : 0.9)
+        }
+        let thin = try stage.automaticDefringe(diagonal, with: .identity)
+        #expect(thin.purpleAmount > 0 && thin.greenAmount == 0)
+
+        // The same step in all three channels, with red and blue less in focus than green.
+        let blurred = try frame(gpu) { x, _ in
+            let d = Float(x) - 127.5
+            func step(_ sigma: Float) -> Float { 0.46 + 0.44 * erf(d / (sigma * sqrt(2))) }
+            return camera(SIMD3(step(3), step(1), step(3)))
+        }
+        let halos = try stage.automaticDefringe(blurred, with: .identity)
+        #expect(halos.purpleAmount > thin.purpleAmount && halos.greenAmount > 0)
+    }
+
+    @Test func autoSkipsNeutralEdgesBroadObjectsFlatLinesAndIsolatedColour() throws {
+        let gpu = try GPU(), stage = try LensStage(gpu: gpu)
+        let input = try frame(gpu) { x, y in
+            if x < 40 { return purple }
+            if x > 190 { return camera(SIMD3(0.32, 0.56, 0.32)) }
+            if (70...71).contains(x) || (x == 120 && y % 4 == 0) { return purple }
+            return .init(repeating: x < 120 ? 0.04 : 0.9)
+        }
+        #expect(try stage.automaticDefringe(input, with: .identity) == .default)
+    }
+
+    @Test func autoAvoidsStrippingACommonColourForASmallRim() throws {
+        let gpu = try GPU(), stage = try LensStage(gpu: gpu)
+        let input = try frame(gpu) { x, y in
+            if x < 150 || (x == 200 && y < 52) { return purple }
+            return .init(repeating: x < 200 ? 0.04 : 0.9)
+        }
+        #expect(try stage.automaticDefringe(input, with: .identity) == .default)
+    }
+
     @Test func purpleStripHasAnAmountDeepHardFront() throws {
         let gpu = try GPU(), stage = try LensStage(gpu: gpu)
         let input = try frame(gpu) { x, _ in x < 80 ? .init(repeating: 0.65) : purple }
