@@ -23,6 +23,10 @@ struct RenderedImageKey: Hashable, Sendable {
     /// (`FilmPreviews.refineFrame`), rather than the scaled one it replaced. Not part of the slot,
     /// so the refined picture takes the place of the scaled decode's.
     var refined = false
+    /// Source decode long side for a frame-sized cropped render when it differs from `pixels`
+    /// (`FilmPreviews.frameDecodeSide`). Not part of the slot, so a zoomed-in decode cancels and
+    /// replaces a capped fitted decode for the same output size.
+    var decodeSide: Int? = nil
     /// The decode identity before the settings-dependent scene suffix.
     var familyDecode: String? = nil
     var geometry: GeometrySettings = .identity
@@ -30,20 +34,24 @@ struct RenderedImageKey: Hashable, Sendable {
     let isManual: Bool
 
     static func film(_ decode: String, stock: Int, stockID: String, stockDigest: String? = nil, settings: DevelopSettings, space: OutputSpace,
-                     pixels: Int, frameSized: Bool = false, refined: Bool = false, cropped: Bool = true, familyDecode: String? = nil) -> Self {
+                     pixels: Int, frameSized: Bool = false, refined: Bool = false, cropped: Bool = true,
+                     decodeSide: Int? = nil, familyDecode: String? = nil) -> Self {
         var settings = settings
         settings.manual = settings.manual.ignoringInactiveLensHue()
         let manual = settings.manual.adjustments.clearing([.lens, .geometry]).isIdentity == false
+        let normalizedDecodeSide = decodeSide.flatMap { $0 == pixels ? nil : $0 }
         return Self(decode: decode, stock: stock, stockID: stockID, stockDigest: stockDigest, settings: settings, space: space, pixels: pixels,
                     frameSized: frameSized, renderVersion: RenderGraph.version(for: settings), refined: refined,
-                    familyDecode: familyDecode, geometry: .identity, cropped: cropped, isManual: manual)
+                    decodeSide: normalizedDecodeSide, familyDecode: familyDecode, geometry: .identity, cropped: cropped, isManual: manual)
     }
 
     static func neutral(_ decode: String, space: OutputSpace, pixels: Int, refined: Bool = false,
-                        geometry: GeometrySettings = .identity, cropped: Bool = true, familyDecode: String? = nil) -> Self {
-        Self(decode: decode, stock: nil, stockID: nil, stockDigest: nil, settings: nil, space: space, pixels: pixels,
-             frameSized: true, renderVersion: nil, refined: refined, familyDecode: familyDecode,
-             geometry: geometry.ignoringInactiveState, cropped: cropped, isManual: false)
+                        geometry: GeometrySettings = .identity, cropped: Bool = true,
+                        decodeSide: Int? = nil, familyDecode: String? = nil) -> Self {
+        let normalizedDecodeSide = decodeSide.flatMap { $0 == pixels ? nil : $0 }
+        return Self(decode: decode, stock: nil, stockID: nil, stockDigest: nil, settings: nil, space: space, pixels: pixels,
+                    frameSized: true, renderVersion: nil, refined: refined, decodeSide: normalizedDecodeSide,
+                    familyDecode: familyDecode, geometry: geometry.ignoringInactiveState, cropped: cropped, isManual: false)
     }
 
     var family: Family {

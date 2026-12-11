@@ -3661,10 +3661,26 @@ enum Automation {
     }
 
     /// The frame view's film render at the size it is shown, if it is made.
-    private static func shownFilm(_ model: RollModel) -> CGImage? {
-        guard let frame = model.shownFrame, let layout = model.frameLayout, let films = model.films else { return nil }
-        return films.cachedFrameFilm(frame, stock: model.stockIndex(for: frame), settings: model.settings(for: frame, stock: model.stockIndex(for: frame)),
-                                     space: model.output.space, pixels: layout.pixels(frame))
+    static func shownFilm(_ model: RollModel) -> CGImage? {
+        guard let frame = model.shownFrame else { return nil }
+        let key = FrameShowProbe.key(model, frame.url)
+        if let displayed = FrameShowProbe.filmByFrame[key] { return displayed }
+        guard let layout = model.frameLayout, let films = model.films else { return nil }
+        let stock = model.stockIndex(for: frame)
+        let settings = model.printSettings(for: frame, stock: stock)
+        let geometry = model.geometrySettings(for: frame)
+        let showingUncropped = model.isCropTabShown
+        let nativeLongSide = FrameShowProbe.nativeLongSideByFrame[key]
+        let room = model.frameZoomRoom
+            ?? layout.zoomRoom(frame, fullPixels: nativeLongSide, geometry: geometry, showingUncropped: showingUncropped)
+        let pixels = FrameGeometry.renderPixels(layout: layout, zoom: model.frameZoom, room: room, frame: frame,
+                                                isDeveloping: model.isDeveloping, geometry: geometry,
+                                                showingUncropped: showingUncropped)
+        let maximumDecodeSide = FrameGeometry.maximumDecodeSide(zoom: model.frameZoom, isDeveloping: model.isDeveloping,
+                                                                nativeLongSide: nativeLongSide)
+        return films.cachedFrameFilm(frame, stock: stock, stockOverride: model.previewStock(for: frame, stock: stock),
+                                     settings: settings, space: model.output.space, pixels: pixels,
+                                     cropped: !showingUncropped, maximumDecodeSide: maximumDecodeSide)
     }
 
     /// One line for the layout and one for each layer at least 200 points on a side: its

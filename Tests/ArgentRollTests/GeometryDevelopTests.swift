@@ -414,4 +414,73 @@ struct GeometryDevelopTests {
         #expect(preview.image.width == 112 && preview.image.height == 160)
         expectSize(preview.image, try resolve(geometry))
     }
+
+    @Test func zoomedCropLiftsDecodeCapInsteadOfReusingCappedFitRender() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let films = try fixture.previews()
+        let tightCrop = try GeometrySettings(crop: .init(x: 0.375, y: 0.375, width: 0.25, height: 0.25))
+        let cropSettings = try settings(tightCrop)
+        let outputPixels = 80
+        let cappedMaxSide = 160
+        let nativeMaxSide = Self.sourceWidth
+
+        #expect(FilmPreviews.frameDecodeSide(forPixels: outputPixels, frame: fixture.frame, geometry: tightCrop,
+                                             maximumSide: cappedMaxSide) == cappedMaxSide)
+        #expect(FilmPreviews.frameDecodeSide(forPixels: outputPixels, frame: fixture.frame, geometry: tightCrop,
+                                             maximumSide: nativeMaxSide) == nativeMaxSide)
+
+        // Fit renders under the interactive crop cap (160 px decode -> 40x28 crop) and refines that decode.
+        let fittedFilm = try #require(await films.frameFilm(fixture.frame, stock: 0, settings: cropSettings, space: .sRGB,
+                                                            pixels: outputPixels, maximumDecodeSide: cappedMaxSide))
+        let fittedNeutral = try #require(await films.frameNeutral(fixture.frame, lens: cropSettings.lens, space: .sRGB,
+                                                                  pixels: outputPixels, geometry: tightCrop,
+                                                                  maximumDecodeSide: cappedMaxSide))
+        #expect(fittedFilm.width == 40 && fittedFilm.height == 28)
+        #expect(fittedNeutral.width == 40 && fittedNeutral.height == 28)
+        #expect(films.cachedFrameFilm(fixture.frame, stock: 0, settings: cropSettings, space: .sRGB,
+                                      pixels: outputPixels, maximumDecodeSide: cappedMaxSide) === fittedFilm)
+        #expect(films.cachedFrameFilm(fixture.frame, stock: 0, settings: cropSettings, space: .sRGB,
+                                      pixels: outputPixels, maximumDecodeSide: nativeMaxSide) == nil)
+        #expect(films.cachedFrameNeutral(fixture.frame, lens: cropSettings.lens, space: .sRGB,
+                                         pixels: outputPixels, geometry: tightCrop,
+                                         maximumDecodeSide: cappedMaxSide) === fittedNeutral)
+        #expect(films.cachedFrameNeutral(fixture.frame, lens: cropSettings.lens, space: .sRGB,
+                                         pixels: outputPixels, geometry: tightCrop,
+                                         maximumDecodeSide: nativeMaxSide) == nil)
+
+        // Refine the capped Fit decode and store refined renders under the same output pixel size.
+        #expect(await films.refineFrame(fixture.frame, lens: cropSettings.lens, pixels: outputPixels,
+                                        geometry: tightCrop, maximumDecodeSide: cappedMaxSide))
+        let refinedFittedFilm = try #require(await films.frameFilm(fixture.frame, stock: 0, settings: cropSettings, space: .sRGB,
+                                                                   pixels: outputPixels, maximumDecodeSide: cappedMaxSide))
+        let refinedFittedNeutral = try #require(await films.frameNeutral(fixture.frame, lens: cropSettings.lens, space: .sRGB,
+                                                                         pixels: outputPixels, geometry: tightCrop,
+                                                                         maximumDecodeSide: cappedMaxSide))
+        #expect(refinedFittedFilm.width == 40 && refinedFittedFilm.height == 28)
+        #expect(refinedFittedNeutral.width == 40 && refinedFittedNeutral.height == 28)
+        #expect(films.isRefinedFrameFilm(refinedFittedFilm, frame: fixture.frame, stock: 0, settings: cropSettings,
+                                         space: .sRGB, pixels: outputPixels, maximumDecodeSide: cappedMaxSide))
+        #expect(!films.isRefinedFrameFilm(refinedFittedFilm, frame: fixture.frame, stock: 0, settings: cropSettings,
+                                          space: .sRGB, pixels: outputPixels, maximumDecodeSide: nativeMaxSide))
+
+        // Zooming in lifts the decode cap to native while requesting the exact same output pixel size.
+        let zoomedFilm = try #require(await films.frameFilm(fixture.frame, stock: 0, settings: cropSettings, space: .sRGB,
+                                                            pixels: outputPixels, maximumDecodeSide: nativeMaxSide))
+        let zoomedNeutral = try #require(await films.frameNeutral(fixture.frame, lens: cropSettings.lens, space: .sRGB,
+                                                                  pixels: outputPixels, geometry: tightCrop,
+                                                                  maximumDecodeSide: nativeMaxSide))
+        #expect(zoomedFilm.width == 80 && zoomedFilm.height == 56)
+        #expect(zoomedNeutral.width == 80 && zoomedNeutral.height == 56)
+        #expect(films.cachedFrameFilm(fixture.frame, stock: 0, settings: cropSettings, space: .sRGB,
+                                      pixels: outputPixels, maximumDecodeSide: nativeMaxSide) === zoomedFilm)
+        #expect(films.cachedFrameFilm(fixture.frame, stock: 0, settings: cropSettings, space: .sRGB,
+                                      pixels: outputPixels, maximumDecodeSide: cappedMaxSide) == nil)
+        #expect(films.cachedFrameNeutral(fixture.frame, lens: cropSettings.lens, space: .sRGB,
+                                         pixels: outputPixels, geometry: tightCrop,
+                                         maximumDecodeSide: nativeMaxSide) === zoomedNeutral)
+        #expect(films.cachedFrameNeutral(fixture.frame, lens: cropSettings.lens, space: .sRGB,
+                                         pixels: outputPixels, geometry: tightCrop,
+                                         maximumDecodeSide: cappedMaxSide) == nil)
+    }
 }
