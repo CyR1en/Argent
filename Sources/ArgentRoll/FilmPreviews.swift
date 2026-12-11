@@ -2265,8 +2265,10 @@ extension FilmPreviews {
         let generation = lock.withLock { decodeGeneration }
         let path = frame.url.path
         // The decode before the stage is one whatever the lens settings, so the frame view's is found by its file, not its key.
-        let held = lock.withLock { frameLinear.last(where: { $0.key.hasPrefix(path + "|") })?.entry }.flatMap { entry in
-            entry.source != nil && entry.input.map { $0.lens == nil && LensStage.isFullSize($0) } == true ? entry : nil
+        let held: LinearEntry? = lock.withLock { frameLinear.last(where: { $0.key.hasPrefix(path + "|") })?.entry }.flatMap { entry in
+            guard let input = entry.input, input.lens == nil, LensStage.isFullSize(input),
+                  let stamp = entry.source, stamp == SourceStamp.of(frame.url) else { return nil }
+            return entry
         }
         let queue = held == nil ? decodeQueue : renderQueue
         let made: Result<T, any Error>? = await QueuedWork.runStoppable(on: queue, priority: .high) { [self] stopped in

@@ -48,12 +48,15 @@ extension ShaderSource {
         float angle = camera_angle(p.yz);
         if (angle < 90) angle += 360;
         if (!((angle >= angles.x && angle < angles.y) || (angle >= angles.z && angle < angles.w))) return;
-        // Bin zero estimates the prevalence of this colour from a 4x4 subsample.
-        // Bins 1...8 count every candidate of the corresponding width.
+        // Bin zero counts every qualifying pixel so repeating textures cannot fall between samples.
+        // Bins 1...8 count candidates by width.
         uint bin = (uint(angle) % 360) * (reach + 1);
-        if (gid.x % 4 == 0 && gid.y % 4 == 0) atomic_fetch_add_explicit(&counts[bin], 16u, memory_order_relaxed);
+        atomic_fetch_add_explicit(&counts[bin], 1u, memory_order_relaxed);
+
+        // A sloping rim may cross both axes. Give it one vote at the shorter span.
         int2 at = int2(gid);
-        for (int axis = 0; axis < 2; ++axis) {
+        int shortest = reach + 1;
+        for (int axis = 0; axis < 2 && shortest > 1; ++axis) {
             int2 step = axis == 0 ? int2(1,0) : int2(0,1);
             float3 a = yk(float3(scene.read(uint2(at - reach*step)).rgb));
             float3 b = yk(float3(scene.read(uint2(at + reach*step)).rgb));
@@ -74,15 +77,16 @@ extension ShaderSource {
             // neutral or opposite-coloured neighbour even on a two-tone rim.
             int width = 1;
             for (int side = -1; side <= 1; side += 2) {
-                for (int d = 1; d < reach && width <= reach; ++d) {
+                for (int d = 1; d < reach && width < shortest; ++d) {
                     float3 q = yk(float3(scene.read(uint2(at + side*step*d)).rgb));
                     if (dot(q.yz,p.yz) < 0.5f*magnitude*magnitude) break;
                     ++width;
                 }
             }
-            if (width > reach) continue;
-            atomic_fetch_add_explicit(&counts[bin+width], 1u, memory_order_relaxed);
-            return;
+            shortest = min(shortest, width);
+        }
+        if (shortest <= reach) {
+            atomic_fetch_add_explicit(&counts[bin+shortest], 1u, memory_order_relaxed);
         }
     }
 

@@ -337,6 +337,25 @@ extension LensPreviewTests {
         #expect(films.frameDecode(of: frame, lens: prior, pixels: 8000)?.texture === held.texture)
     }
 
+    private static let replacementSample = sample.deletingLastPathComponent()
+        .appendingPathComponent("ILCE-7M4_DSC06676_FullFrame-LossLess-Compressed-Small.ARW")
+
+    @Test(.enabled(if: LensPreviewTests.hasSample && FileManager.default.fileExists(atPath: LensPreviewTests.replacementSample.path)))
+    func automaticDefringeDiscardsTheHeldDecodeAfterReplacingTheRaw() async throws {
+        let (folder, frame, stocks) = try scene()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let films = try FilmPreviews(stocks: stocks, decoderChoices: DecoderChoices(route: .apple))
+        await films.holdFrameDecode(frame, lens: .default, pixels: 8000)
+        let held = try #require(films.frameDecode(of: frame, lens: .default, pixels: 8000))
+        try #require(LensStage.isFullSize(held))
+        let original = try #require(SourceStamp.of(frame.url))
+        try Data(contentsOf: Self.replacementSample).write(to: frame.url, options: .atomic)
+        try #require(SourceStamp.of(frame.url) != original)
+        let replacement = try await films.automaticDefringe(frame, settings: .default)
+        let fresh = try FilmPreviews(stocks: stocks, decoderChoices: DecoderChoices(route: .apple))
+        #expect(try await fresh.automaticDefringe(frame, settings: .default) == replacement)
+    }
+
     @Test(.enabled(if: LensPreviewTests.hasSample))
     func defringeChangesTheSceneKeyWhileAutoAndPrintLimitsStayTheSame() async throws {
         let (folder, frame, stocks) = try scene()

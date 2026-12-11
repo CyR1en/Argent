@@ -117,6 +117,32 @@ import Testing
         #expect(halos.purpleAmount > thin.purpleAmount && halos.greenAmount > 0)
     }
 
+    @Test func autoMeasuresTheSameSlopingRimAfterTransposing() throws {
+        let gpu = try GPU(), stage = try LensStage(gpu: gpu)
+        // The stripe spans four columns but only two rows. Both axes cross the step.
+        func pixel(_ x: Int, _ y: Int) -> SIMD3<Float> {
+            let distance = x - 2 * y
+            if (0..<4).contains(distance) { return purple }
+            return .init(repeating: distance < 0 ? 0.04 : 0.9)
+        }
+        let original = try frame(gpu, pixel)
+        let transposed = try frame(gpu, width: 128, height: 256) { pixel($1, $0) }
+        let settings = try stage.automaticDefringe(original, with: .identity)
+        #expect(settings.purpleAmount == 3) // Two rows plus one pixel to reach a donor.
+        #expect(try stage.automaticDefringe(transposed, with: .identity) == settings)
+    }
+
+    @Test func autoCountsRepeatedColourBetweenGridLines() throws {
+        let gpu = try GPU(), stage = try LensStage(gpu: gpu)
+        for phase in 0..<4 {
+            let input = try frame(gpu) { x, y in
+                if (x < 150 && x % 4 != phase) || (x == 200 && y < 52) { return purple }
+                return .init(repeating: x < 200 ? 0.04 : 0.9)
+            }
+            #expect(try stage.automaticDefringe(input, with: .identity) == .default)
+        }
+    }
+
     @Test func autoSkipsNeutralEdgesBroadObjectsFlatLinesAndIsolatedColour() throws {
         let gpu = try GPU(), stage = try LensStage(gpu: gpu)
         let input = try frame(gpu) { x, y in
