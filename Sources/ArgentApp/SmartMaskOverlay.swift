@@ -59,7 +59,8 @@ final class MaskSeedCoverage: MaskCoverageField, @unchecked Sendable {
             if let resolved = try? ResolvedGeometry(request.geometry, sourceWidth: srcW, sourceHeight: srcH, applyCrop: true),
                !resolved.isIdentity {
                 guard let sourceFractions = GeometryCoverageWarp.sourceFractions(for: request.fractions, resolved: resolved) else { return nil }
-                let decodePixels = FilmPreviews.frameDecodeSide(forPixels: pixels, frame: request.frame, geometry: request.geometry, cropped: true)
+                let decodePixels = request.decode.decodePixels
+                    ?? FilmPreviews.frameDecodeSide(forPixels: pixels, frame: request.frame, geometry: request.geometry, cropped: true)
                 guard let sourceRegion = await refined?.regionCoverage(of: Mask(components: components, adjustments: adjustments),
                                                                        version: request.version, on: request.frame,
                                                                        lens: request.lens?.settings ?? .default,

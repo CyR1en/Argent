@@ -177,6 +177,10 @@ import Testing
         let zoom = FrameZoom().stepped(.actualSize, in: room)
         #expect(FrameGeometry.renderPixels(layout: layout, zoom: zoom, room: room, frame: frame, isDeveloping: true) == 2268)
         #expect(FrameGeometry.renderPixels(layout: layout, zoom: zoom, room: room, frame: frame, isDeveloping: false) == 7008)
+        #expect(FrameGeometry.maximumDecodeSide(zoom: FrameZoom(), isDeveloping: false, nativeLongSide: 7008) == nil)
+        #expect(FrameGeometry.maximumDecodeSide(zoom: zoom, isDeveloping: true, nativeLongSide: 7008) == nil)
+        #expect(FrameGeometry.maximumDecodeSide(zoom: zoom, isDeveloping: false, nativeLongSide: 7008) == 7008)
+        #expect(FrameGeometry.maximumDecodeSide(zoom: zoom, isDeveloping: false, nativeLongSide: nil) == 7008)
         let developing = make(layout, zoom, room, frame, isDeveloping: true)
         #expect(abs(developing.picture.width - 3504) < 1e-6 && abs(developing.picture.height - 2336) < 1e-6)
     }

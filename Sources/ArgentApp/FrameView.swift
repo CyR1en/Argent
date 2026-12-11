@@ -263,6 +263,15 @@ struct FrameView: View {
 /// When the frame view last put a picture up, for the drive hook's latency measurements: the
 /// settings a new film was rendered with, and when the Auto comparison appeared.
 @MainActor enum FrameShowProbe {
+    struct Key: Hashable {
+        let model: ObjectIdentifier
+        let frame: URL
+    }
+
+    static func key(_ model: RollModel, _ frame: URL) -> Key {
+        Key(model: ObjectIdentifier(model), frame: frame)
+    }
+
     static var film: (settings: DevelopSettings, time: CFTimeInterval)?
     static var automaticShown: CFTimeInterval?
     /// The latest films put up, oldest first: the frame, whether from a refined decode, when, the film's longer side and its time
@@ -274,6 +283,12 @@ struct FrameView: View {
     /// What the frame view draws on top, as of its last body: the frame, which picture (film, neutral,
     /// automatic, preview or placeholder) and the picture, the one its state already holds.
     static var displayed: (frame: URL, kind: String, image: CGImage?)?
+    /// Per-model, per-frame latest top picture so concurrent windows do not overwrite each other.
+    static var displayedByFrame: [Key: (kind: String, image: CGImage?)] = [:]
+    /// Per-model, per-frame latest film image held by `FramePicture`, even while another overlay covers it.
+    static var filmByFrame: [Key: CGImage] = [:]
+    /// Per-model, per-frame native long side already resolved off-main-actor by `FrameView`.
+    static var nativeLongSideByFrame: [Key: Int] = [:]
 
     static func record(_ frame: URL, refined: Bool, side: Int = 0, seconds: CFTimeInterval = 0) {
         shown.append((frame, refined, CACurrentMediaTime(), side, seconds))
@@ -288,6 +303,7 @@ struct FrameView: View {
 private struct RefineRequest: Equatable {
     var frame: URL
     var pixelSize: Int
+    var decodePixels: Int
     var source: SourceStamp?
     var filmShown: Bool
     var developing: Bool
@@ -352,6 +368,8 @@ private struct FramePicture: View {
     @State private var film: CGImage?
     /// The size `film` was rendered at, so only a resize waits before rendering again.
     @State private var filmPixels: Int?
+    /// The source decode long side `film` was rendered from (`decodePixels`).
+    @State private var filmDecodePixels: Int?
     @State private var filmCropped = true
     /// The settings `film` was rendered with. During a drag the model is often a step ahead of the
     /// film on screen, and the clipping view must judge the film against its own print's ends.
@@ -377,10 +395,10 @@ private struct FramePicture: View {
     @State private var neutral: NeutralPicture?
     @State private var automatic: CGImage?
     @State private var automaticRequest: FilmRequest?
-    /// The size whose decode has been refined, the develop's own decode area-resized
+    /// The decode size whose decode has been refined, the develop's own decode area-resized
     /// (`FilmPreviews.refineFrame`): the film, the Auto comparison and the neutral raw are then
     /// made again from it.
-    @State private var refinedPixels: Int?
+    @State private var refinedDecodePixels: Int?
     /// The frame that was open before this one, as it was last shown: held under this frame's pictures while they fade in
     /// over it, a tenth of a second, so one frame gives way to the next and nothing of the surround shows between them.
     /// Only with a picture of this frame to hand, and not while an arrow key is held (`takeCached`).
@@ -404,8 +422,10 @@ private struct FramePicture: View {
         FrameGeometry.renderPixels(layout: layout, zoom: zoom, room: room, frame: frame, isDeveloping: model.isDeveloping,
                                    geometry: cropGeometry, showingUncropped: showingUncropped)
     }
-    private var refined: Bool { refinedPixels == pixels }
-    private var maximumDecodeSide: Int? { zoom.isFitted ? nil : (nativeLongSide ?? 7008) }
+    private var refined: Bool { refinedDecodePixels == decodePixels }
+    private var maximumDecodeSide: Int? {
+        FrameGeometry.maximumDecodeSide(zoom: zoom, isDeveloping: model.isDeveloping, nativeLongSide: nativeLongSide)
+    }
     /// The embedded JPEG decodes at the fitted raw decode's size.
     private var previewPixels: Int {
         FilmPreviews.frameDecodeSide(forPixels: fitPixels, frame: frame, geometry: displayGeometry, cropped: cropped)
@@ -416,7 +436,8 @@ private struct FramePicture: View {
     private var currentAutomaticRequest: FilmRequest? {
         stock.map { FilmRequest(frame: frame.url, stock: $0, stockKey: model.filmStockKey(for: frame, at: $0),
             settings: displayedSettings(from: model.automaticSettings(for: frame, stock: $0)),
-            space: model.output.space, pixelSize: pixels, analyzed: model.analysis(for: frame) != nil, source: model.sourceStamp(for: frame),
+            space: model.output.space, pixelSize: pixels, decodePixels: decodePixels,
+            analyzed: model.analysis(for: frame) != nil, source: model.sourceStamp(for: frame),
             refined: refined, cropped: cropped) }
     }
 
@@ -605,8 +626,11 @@ private struct FramePicture: View {
             // A zoomed picture runs on to the workspace's rounded edges, which cut it; the frame
             // with its own settings is marked on the filmstrip, as on the sheet, not under it.
             .position(geometry.center)
+            let filmCurrent = filmPixels == pixels && filmDecodePixels == decodePixels
             MaskOverlayView(frame: frame, geometry: geometry, neutralWidth: splits ? split.neutralWidth(at: model.splitPosition) : nil,
-                            decode: MaskOverlayDecode(pixels: filmPixels == pixels ? filmPixels : nil, refined: refined))
+                            decode: MaskOverlayDecode(pixels: filmCurrent ? filmPixels : nil,
+                                                      decodePixels: filmCurrent ? filmDecodePixels : nil,
+                                                      refined: refined))
             // The Remove tab's selection, stroke and hovered outline, where the masks' overlay is while that tab shows.
             RemoveOverlayView(frame: frame, geometry: geometry, neutralWidth: splits ? split.neutralWidth(at: model.splitPosition) : nil)
             // The masks' pins, over the overlay and the handles; the canvas under them takes their presses.
@@ -716,7 +740,14 @@ private struct FramePicture: View {
         let clipped = shownClipping.map { ("clipping-\($0.kind == .highlights ? "highlights" : "shadows")", Optional($0.image)) }
         let top: (String, CGImage?) = showsNeutral ? ("neutral", visibleNeutral) : showsAutomatic ? ("automatic", automatic)
             : clipped ?? (film != nil ? ("film", film) : preview != nil ? ("preview", preview) : ("placeholder", nil))
-        FrameShowProbe.displayed = (frame.url, splits ? "split-" + top.0 : top.0, top.1)
+        let kind = splits ? "split-" + top.0 : top.0
+        let key = FrameShowProbe.key(model, frame.url)
+        FrameShowProbe.displayed = (frame.url, kind, top.1)
+        FrameShowProbe.displayedByFrame[key] = (kind, top.1)
+        if let film { FrameShowProbe.filmByFrame[key] = film }
+        else { FrameShowProbe.filmByFrame.removeValue(forKey: key) }
+        if let nativeLongSide { FrameShowProbe.nativeLongSideByFrame[key] = nativeLongSide }
+        else { FrameShowProbe.nativeLongSideByFrame.removeValue(forKey: key) }
     }
     #endif
 
@@ -733,28 +764,32 @@ private struct FramePicture: View {
                 .task(id: PreviewRequest(frame: frame.url, pixelSize: view.previewPixels, source: model.sourceStamp(for: frame))) { await view.loadPreview() }
                 .task(id: view.stock.map { FilmRequest(frame: frame.url, stock: $0, stockKey: model.filmStockKey(for: frame, at: $0),
                                                        settings: view.printSettings(stock: $0),
-                                                       space: model.output.space, pixelSize: view.pixels, analyzed: model.isMeasured(frame),
+                                                       space: model.output.space, pixelSize: view.pixels,
+                                                       decodePixels: view.decodePixels, analyzed: model.isMeasured(frame),
                                                        source: model.sourceStamp(for: frame), refined: view.refined,
                                                        developTrimGeneration: model.developTrimGeneration, cropped: view.cropped) }) { await view.loadFilm() }
-                .task(id: PreviewRequest(frame: frame.url, pixelSize: view.pixels, source: model.sourceStamp(for: frame),
+                .task(id: PreviewRequest(frame: frame.url, pixelSize: view.pixels, decodePixels: view.decodePixels,
+                                         source: model.sourceStamp(for: frame),
                                          refined: view.refined, space: model.output.space, lens: view.pictureLensSettings,
                                          developTrimGeneration: model.developTrimGeneration,
                                          geometry: view.pictureGeometrySettings, cropped: view.cropped)) { await view.loadNeutral() }
-                .task(id: RefineRequest(frame: frame.url, pixelSize: view.pixels, source: model.sourceStamp(for: frame),
-                                        filmShown: view.film != nil && view.filmPixels == view.pixels && view.filmCropped == view.cropped,
+                .task(id: RefineRequest(frame: frame.url, pixelSize: view.pixels, decodePixels: view.decodePixels,
+                                        source: model.sourceStamp(for: frame),
+                                        filmShown: view.film != nil && view.filmPixels == view.pixels
+                                            && view.filmDecodePixels == view.decodePixels && view.filmCropped == view.cropped,
                                         developing: model.isDeveloping,
                                         decodeKept: model.films?.keepsFrameDecode(frame, lens: view.pictureLensSettings,
                                                                                  pixels: view.decodePixels) == true,
                                         refined: view.refined, geometry: view.pictureGeometrySettings,
                                         cropped: view.cropped)) { await view.refine() }
                 // A decode for another size starts scaled again.
-                .onChange(of: view.decodePixels) { view.refinedPixels = nil }
+                .onChange(of: view.decodePixels) { view.refinedDecodePixels = nil }
                 // A memory setting change that switches RAW 9's develop tile drops kept RAW 9 refinements.
                 .onChange(of: model.developMemory.choice) {
                     if model.films?.isFrameDecodeRefined(frame, lens: view.pictureLensSettings, pixels: view.pixels,
                                                         geometry: view.pictureGeometrySettings, cropped: view.cropped,
                                                         maximumDecodeSide: view.maximumDecodeSide) != true {
-                        view.refinedPixels = nil
+                        view.refinedDecodePixels = nil
                     }
                 }
                 .task(id: view.currentAutomaticRequest) { await view.loadAutomatic() }
@@ -777,6 +812,12 @@ private struct FramePicture: View {
                 // A frame opened again after its stock or source changed elsewhere starts without the old one.
                 .onDisappear {
                     if model.frameHistogramFrame == frame.url { model.frameHistogram = nil; model.frameHistogramFrame = nil }
+                    #if DEBUG
+                    let key = FrameShowProbe.key(model, frame.url)
+                    FrameShowProbe.displayedByFrame.removeValue(forKey: key)
+                    FrameShowProbe.filmByFrame.removeValue(forKey: key)
+                    FrameShowProbe.nativeLongSideByFrame.removeValue(forKey: key)
+                    #endif
                 }
                 .onChange(of: view.currentAutomaticRequest, initial: true) { _, request in
                     model.isAutoComparisonReady = view.automaticRequest != nil && view.automaticRequest == request
@@ -822,15 +863,19 @@ private struct FramePicture: View {
         guard SourceStamp.of(frame.url) == model.sourceStamp(for: frame) else { return }
         if let films = model.films, let stock {
             let settings = displayedSettings(from: model.printSettings(for: frame, stock: stock)), space = model.output.space
+            let decodeLimit = maximumDecodeSide
             film = films.cachedFrameFilm(frame, stock: stock, stockOverride: model.previewStock(for: frame, stock: stock),
-                                         settings: settings, space: space, pixels: pixels, cropped: cropped)
+                                         settings: settings, space: space, pixels: pixels, cropped: cropped,
+                                         maximumDecodeSide: decodeLimit)
             filmCropped = cropped
             filmPixels = film == nil ? nil : pixels
+            filmDecodePixels = film == nil ? nil : decodePixels
             filmSettings = film == nil ? nil : settings
             filmSpace = film == nil ? nil : space
             if film != nil { model.maskEditor.pictureShown(for: frame, settings: settings) }
             neutral = films.cachedFrameNeutral(frame, lens: pictureLensSettings, space: space, pixels: pixels,
-                                               geometry: pictureGeometrySettings, cropped: cropped).map {
+                                               geometry: pictureGeometrySettings, cropped: cropped,
+                                               maximumDecodeSide: decodeLimit).map {
                 NeutralPicture(image: $0, geometry: pictureGeometrySettings, cropped: cropped)
             }
         }
@@ -901,6 +946,8 @@ private struct FramePicture: View {
     private func loadFilm() async {
         guard let stock, let films = model.films else {
             film = nil
+            filmPixels = nil
+            filmDecodePixels = nil
             filmSettings = nil
             filmSpace = nil
             return
@@ -919,6 +966,8 @@ private struct FramePicture: View {
         let printSettings = model.printSettings(for: frame, stock: stock), space = model.output.space
         let settings = displayedSettings(from: printSettings)
         let decodeLimit = maximumDecodeSide
+        let decodeSize = FilmPreviews.frameDecodeSide(forPixels: size, frame: frame, geometry: settings.geometry, cropped: cropped,
+                                                      maximumSide: decodeLimit ?? FilmPreviews.maximumInteractiveCropDecodeSide)
         let archivedStock = model.previewStock(for: frame, stock: stock)
         let stockKey = model.filmStockKey(for: frame, at: stock)
         let fromRefined = refined
@@ -926,7 +975,8 @@ private struct FramePicture: View {
         // settles. Cached choices still pass through frameFilm to cancel obsolete work.
         if film != nil, filmCropped == cropped, filmPixels != size,
            films.cachedFrameFilm(frame, stock: stock, stockOverride: archivedStock,
-                                 settings: settings, space: space, pixels: size, cropped: cropped) == nil {
+                                 settings: settings, space: space, pixels: size, cropped: cropped,
+                                 maximumDecodeSide: decodeLimit) == nil {
             do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
         }
         // One render at a time: the request holds these settings until this one ends (`printing`), and a film of settings the
@@ -940,23 +990,24 @@ private struct FramePicture: View {
                                                 maximumDecodeSide: decodeLimit),
               !Task.isCancelled, SourceStamp.of(frame.url) == source, model.output.space == space,
               model.filmStockKey(for: frame, at: stock) == stockKey else { return }
-        show(image, at: size, settings: settings, space: space)
+        show(image, at: size, decodePixels: decodeSize, settings: settings, space: space)
         // What the print cost, for the ceiling on a moving gradient's next flushes.
         model.maskEditor.filmShown(for: frame, settings: settings, renderedIn: CACurrentMediaTime() - requested)
         // A develop lets the decodes go; the one made again is scaled until refined in its turn.
         if fromRefined, !films.isFrameDecodeRefined(frame, lens: settings.lens, pixels: size,
                                                   geometry: settings.geometry, cropped: cropped,
-                                                  maximumDecodeSide: decodeLimit) { refinedPixels = nil }
+                                                  maximumDecodeSide: decodeLimit) { refinedDecodePixels = nil }
         #if DEBUG
         FrameShowProbe.film = (settings, CACurrentMediaTime())
         FrameShowProbe.lastFilm = (frame.url, ObjectIdentifier(image), image.width, image.height, CACurrentMediaTime())
         FrameShowProbe.record(frame.url, refined: films.isRefinedFrameFilm(image, frame: frame, stock: stock, stockOverride: archivedStock,
-                                                                           settings: settings, space: space, pixels: size, cropped: cropped),
+                                                                           settings: settings, space: space, pixels: size, cropped: cropped,
+                                                                           maximumDecodeSide: decodeLimit),
                               side: max(image.width, image.height), seconds: CACurrentMediaTime() - requested)
         #endif
         if let image = film,
            let request = currentAutomaticRequest, request.settings == settings, request.space == space,
-           request.pixelSize == size, request.cropped == cropped {
+           request.pixelSize == size, request.decodePixels == decodeSize, request.cropped == cropped {
             automatic = image
             automaticRequest = request
             model.isAutoComparisonReady = true
@@ -965,11 +1016,12 @@ private struct FramePicture: View {
         await prefetch(films)
     }
 
-    private func show(_ image: CGImage, at size: Int, settings: DevelopSettings, space: OutputSpace) {
+    private func show(_ image: CGImage, at size: Int, decodePixels: Int, settings: DevelopSettings, space: OutputSpace) {
         // A removal's change of the picture, against the film on screen: the object is seen to go, or to come back.
         let removalArrives = film != nil && RemovalArrival.isOne(from: filmSettings, to: settings)
         filmCropped = cropped
         filmPixels = size
+        filmDecodePixels = decodePixels
         filmSettings = settings
         filmSpace = space
         guard image !== film else { return }
@@ -1002,9 +1054,10 @@ private struct FramePicture: View {
               let films = model.films, model.manualIssue(for: frame) == nil else { return }
         model.isAutoComparisonReady = automaticRequest == request
         let archivedStock = model.previewStock(for: frame, stock: request.stock)
+        let decodeLimit = maximumDecodeSide
         guard let image = await films.frameFilm(frame, stock: request.stock, stockOverride: archivedStock,
                                                 settings: request.settings, space: request.space,
-                                                pixels: request.pixelSize, cropped: request.cropped, maximumDecodeSide: maximumDecodeSide),
+                                                pixels: request.pixelSize, cropped: request.cropped, maximumDecodeSide: decodeLimit),
               !Task.isCancelled, SourceStamp.of(frame.url) == request.source,
               request == currentAutomaticRequest else { return }
         automatic = image
@@ -1066,27 +1119,29 @@ private struct FramePicture: View {
     /// frame view's decode replaced by the develop's own, so the pictures show what a develop resized
     /// to them shows. Never during a develop, whose memory gate does not count it.
     private func refine() async {
-        guard let films = model.films, film != nil, filmPixels == pixels, filmCropped == cropped,
+        guard let films = model.films, film != nil, filmPixels == pixels, filmDecodePixels == decodePixels, filmCropped == cropped,
               !refined, !model.isDeveloping else { return }
-        let size = pixels
+        let size = pixels, decodeSize = decodePixels, decodeLimit = maximumDecodeSide
         do { try await Task.sleep(for: FilmPreviews.refineSettle) } catch { return }
         guard await films.refineFrame(frame, lens: pictureLensSettings, pixels: size,
-                                      geometry: pictureGeometrySettings, cropped: cropped, maximumDecodeSide: maximumDecodeSide),
-              !Task.isCancelled, size == pixels else { return }
-        refinedPixels = size
+                                      geometry: pictureGeometrySettings, cropped: cropped, maximumDecodeSide: decodeLimit),
+              !Task.isCancelled, size == pixels, decodeSize == decodePixels else { return }
+        refinedDecodePixels = decodeSize
     }
 
     private func loadNeutral() async {
         guard let films = model.films else { return }
         let source = model.sourceStamp(for: frame)
-        if cropped, visibleNeutral != nil {
+        let size = pixels, lens = pictureLensSettings, space = model.output.space
+        let geometry = pictureGeometrySettings, isCropped = cropped, decodeLimit = maximumDecodeSide
+        if isCropped, visibleNeutral != nil {
             do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
         }
-        guard let image = await films.frameNeutral(frame, lens: pictureLensSettings, space: model.output.space, pixels: pixels,
-                                                    geometry: pictureGeometrySettings, cropped: cropped,
-                                                    maximumDecodeSide: maximumDecodeSide), !Task.isCancelled,
+        guard let image = await films.frameNeutral(frame, lens: lens, space: space, pixels: size,
+                                                    geometry: geometry, cropped: isCropped,
+                                                    maximumDecodeSide: decodeLimit), !Task.isCancelled,
               SourceStamp.of(frame.url) == source else { return }
-        neutral = NeutralPicture(image: image, geometry: pictureGeometrySettings, cropped: cropped)
+        neutral = NeutralPicture(image: image, geometry: geometry, cropped: isCropped)
     }
 
     /// With this frame on screen, gets the next one in the direction of travel ready to show

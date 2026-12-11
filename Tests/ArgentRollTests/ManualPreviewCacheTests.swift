@@ -267,6 +267,46 @@ import Testing
         #expect(cache.store(picture, for: other))
         #expect(cache.storedBytes == 256)
     }
+
+    @Test func decodeSideSeparatesCroppedRendersInTheSameSlot() throws {
+        let settings = DevelopSettings()
+        let implicit = RenderedImageKey.film("frame|source|apple", stock: 0, stockID: "test-stock",
+                                             settings: settings, space: .sRGB, pixels: 1752, frameSized: true)
+        let matching = RenderedImageKey.film("frame|source|apple", stock: 0, stockID: "test-stock",
+                                             settings: settings, space: .sRGB, pixels: 1752, frameSized: true, decodeSide: 1752)
+        #expect(implicit == matching && matching.decodeSide == nil)
+
+        let fitted = RenderedImageKey.film("frame|source|apple", stock: 0, stockID: "test-stock",
+                                           settings: settings, space: .sRGB, pixels: 1752, frameSized: true,
+                                           refined: true, decodeSide: 4912)
+        let zoomed = RenderedImageKey.film("frame|source|apple", stock: 0, stockID: "test-stock",
+                                           settings: settings, space: .sRGB, pixels: 1752, frameSized: true,
+                                           decodeSide: 7008)
+        #expect(fitted != zoomed && fitted.slot == zoomed.slot)
+
+        let cache = RenderedImageCache()
+        let fittedImage = try image(width: 4, height: 3, bytesPerRow: 16)
+        let zoomedImage = try image(width: 6, height: 4, bytesPerRow: 24)
+        let fitTicket = cache.beginRequest(for: fitted)
+        let fitOperation = BlockOperation()
+        cache.attach(fitOperation, to: fitTicket)
+        #expect(cache.store(fittedImage, for: fitted, ticket: fitTicket))
+        #expect(cache.image(for: fitted) === fittedImage)
+        #expect(cache.image(for: zoomed) == nil)
+
+        let zoomTicket = cache.beginRequest(for: zoomed)
+        #expect(fitOperation.isCancelled && !cache.isCurrent(fitTicket))
+        #expect(cache.image(for: zoomed, ticket: zoomTicket) == nil)
+        #expect(cache.store(zoomedImage, for: zoomed, ticket: zoomTicket))
+        #expect(cache.image(for: zoomed) === zoomedImage)
+        #expect(cache.image(for: fitted) == nil && cache.count == 1)
+
+        let neutralFitted = RenderedImageKey.neutral("frame|source|apple", space: .sRGB, pixels: 1752,
+                                                     refined: true, decodeSide: 4912)
+        let neutralZoomed = RenderedImageKey.neutral("frame|source|apple", space: .sRGB, pixels: 1752,
+                                                     decodeSide: 7008)
+        #expect(neutralFitted != neutralZoomed && neutralFitted.slot == neutralZoomed.slot)
+    }
 }
 
 private final class ManualPreviewRenderCount: @unchecked Sendable {

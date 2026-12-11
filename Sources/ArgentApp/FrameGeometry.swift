@@ -52,6 +52,13 @@ struct FrameGeometry: Equatable {
         isDeveloping ? layout.pixels(frame, geometry: geometry, showingUncropped: showingUncropped) : zoom.pixels(in: room)
     }
 
+    /// The source decode cap for cropped frame-view renders: `nil` uses Fit's interactive cap
+    /// (`FilmPreviews.maximumInteractiveCropDecodeSide`), which stays in force during a develop so a
+    /// settled zoom cannot allocate a native crop decode outside the develop's memory gate.
+    static func maximumDecodeSide(zoom: FrameZoom, isDeveloping: Bool, nativeLongSide: Int?) -> Int? {
+        isDeveloping || zoom.isRenderedFitted ? nil : (nativeLongSide ?? 7008)
+    }
+
     /// The rectangle `FramePicture` draws. `rendered` is the film's and the neutral raw's sizes in
     /// pixels, those on screen: one rendered for this size is shown one to one, so its own size is the
     /// box; until then the layout's box, which the decode comes out at. A render for another size, the

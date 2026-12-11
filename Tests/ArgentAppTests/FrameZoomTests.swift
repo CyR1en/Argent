@@ -271,4 +271,19 @@ import Testing
         model.closeFrame()
         #expect(model.frameZoom == FrameZoom() && model.frameZoomRoom == nil)
     }
+
+    @Test func renderedFittedStateFollowsSettledZoomNotLivePinches() {
+        let fit = FrameZoom()
+        #expect(fit.isRenderedFitted)
+        let pinchingFromFit = fit.zoomed(to: 1.5, around: CGPoint(x: 732, y: 440), in: Self.room, floor: FrameZoom.pinchFloor)
+        #expect(!pinchingFromFit.isFitted && pinchingFromFit.isRenderedFitted)
+        let settled = pinchingFromFit.settled(in: Self.room)
+        #expect(!settled.isFitted && !settled.isRenderedFitted)
+        let pinchingFromZoomed = settled.zoomed(to: 2.0, around: CGPoint(x: 732, y: 440), in: Self.room, floor: FrameZoom.pinchFloor)
+        #expect(!pinchingFromZoomed.isRenderedFitted)
+        #expect(settled.stepped(.fit, in: Self.room).isRenderedFitted)
+        let sprangBack = fit.zoomed(to: 0.85, around: CGPoint(x: 732, y: 440), in: Self.room, floor: FrameZoom.pinchFloor)
+            .settled(in: Self.room)
+        #expect(sprangBack == FrameZoom() && sprangBack.isRenderedFitted)
+    }
 }

@@ -201,6 +201,8 @@ struct MaskOverlayRequest: Hashable, Sendable {
 struct MaskOverlayDecode: Hashable, Sendable {
     /// The longer side of the film up, once it is the film for this zoom; nil while the last zoom's is scaled in its place.
     var pixels: Int?
+    /// The source decode long side for `pixels`, when a zoomed cropped frame decodes above Fit's cap.
+    var decodePixels: Int? = nil
     var refined: Bool
 }
 
