@@ -468,7 +468,12 @@ public final class MaskInference: @unchecked Sendable {
 
     /// A develop is about to admit its first frame: DA3 goes, after any run under way. The tab may stay open; the next Sky click
     /// loads it again (0.14 s) and, while the develop runs, lets it go after.
-    public func developWillStart() { unloadSky(releasingPictures: true) }
+    public func developWillStart() {
+        // Only a click should retry across a trim. Drop the tab's speculative request first.
+        let left = lock.withLock { leaveAhead() }
+        left?.cancel()
+        unloadSky(releasingPictures: true)
+    }
 
     private func unloadSky(releasingPictures: Bool) {
         let engine = engine, turns = turns

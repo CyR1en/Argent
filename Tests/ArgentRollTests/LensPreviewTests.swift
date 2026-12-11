@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import Metal
+import Synchronization
 import Testing
 @testable import ArgentCore
 @testable import ArgentRoll
@@ -482,23 +483,91 @@ extension LensPreviewTests {
     }
 
     @Test(.enabled(if: FileManager.default.fileExists(atPath: LensPreviewTests.replacementSample.path)))
-    func aTrimDuringMaskValidationCannotRefillThePictureCache() async throws {
+    func aTrimDuringMaskValidationDropsTheOldAttemptAndStopsWhenCancelled() async throws {
         let roll = try MergeRollFixture()
         defer { roll.remove() }
         let (original, _) = try await replaceMerge(in: roll)
         let films = try FilmPreviews(stocks: [], decoderChoices: DecoderChoices(route: .apple))
+        let headers = Mutex(0)
         films.observeWork = { [weak films] event in
-            if event == "mask-input-header \(original.name) +" { films?.trimForDevelop() }
+            guard event == "mask-input-header \(original.name) +" else { return }
+            headers.withLock { $0 += 1 }
+            films?.trimForDevelop()
         }
         #expect(await films.maskInputPicture(original, lens: .default) == nil)
         #expect(films.heldBytes == 0)
         let models = MaskModels(directory: nil, ledgerFile: roll.root.appendingPathComponent("ledger.json"))
         let masks = BundledSmartMasks(films: films, models: models, app: "Argent test")
-        #expect(await masks.picture(of: original, lens: .default, stopped: { false }) == nil)
+        let stopped: @Sendable () -> Bool = { headers.withLock { $0 >= 2 } }
+        #expect(await masks.picture(of: original, lens: .default, stopped: stopped) == nil)
+        #expect(headers.withLock { $0 } == 2)
         #expect(films.heldBytes == 0)
         films.observeWork = nil
         _ = try #require(await masks.picture(of: original, lens: .default, stopped: { false }))
         #expect(films.heldBytes > 0)
+    }
+
+    @Test(.enabled(if: FileManager.default.fileExists(atPath: LensPreviewTests.replacementSample.path)),
+          arguments: ["mask-input-header", "mask-input-decode"])
+    func anActiveMaskClickSurvivesADevelopTrim(during phase: String) async throws {
+        let roll = try MergeRollFixture()
+        defer { roll.remove() }
+        let (original, current) = try await replaceMerge(in: roll)
+        let films = try FilmPreviews(stocks: [], decoderChoices: DecoderChoices(route: .apple))
+        let models = MaskModels(directory: nil, ledgerFile: roll.root.appendingPathComponent("ledger.json"))
+        let masks = BundledSmartMasks(films: films, models: models, app: "Argent test")
+        let inference = MaskInference(engine: masks, turns: films.decodeTurns)
+        let headers = Mutex(0)
+        films.observeWork = { [weak films, weak inference] event in
+            if event == "mask-input-header \(original.name) +" { headers.withLock { $0 += 1 } }
+            if event == "\(phase) \(original.name) +", headers.withLock({ $0 == 1 }) {
+                inference?.developWillStart()
+                films?.trimForDevelop()
+            }
+        }
+        let sha = try SourceDigests.read(current.url).sha256
+        let result = await inference.ask(.person, on: original, sourceSHA256: sha, lens: .default).outcome.value
+        switch result {
+        case .found(_, let frame), .nothingFound(_, _, let frame):
+            #expect(frame.orientation == Int(current.info.orientation.rawValue))
+        case .failed(let reason): Issue.record("Smart mask failed with \(reason)")
+        case .cancelled: Issue.record("The click was still active")
+        }
+        #expect(headers.withLock { $0 } == 2)
+        #expect(inference.statistics.runs == 1)
+        #expect(films.heldBytes > 0)
+    }
+
+    enum MaskChange: CaseIterable, Sendable { case roll, document, member }
+
+    @Test(arguments: MaskChange.allCases)
+    func aMaskRetryNeverCrossesRollOrSourceChanges(_ change: MaskChange) async throws {
+        let roll = try MergeRollFixture()
+        defer { roll.remove() }
+        _ = try roll.document([roll.raw(1), roll.raw(2)], base: 0)
+        let frame = try #require(await RollScanner.scan(roll.folder).frames.first)
+        try #require(frame.isMerged)
+        let films = try FilmPreviews(stocks: [], decoderChoices: DecoderChoices(route: .apple))
+        let models = MaskModels(directory: nil, ledgerFile: roll.root.appendingPathComponent("ledger.json"))
+        let masks = BundledSmartMasks(films: films, models: models, app: "Argent test")
+        let headers = Mutex(0)
+        films.observeWork = { [weak films] event in
+            if event == "mask-input-decode \(frame.name) +" { Issue.record("Decoded a different source") }
+            guard event == "mask-input-header \(frame.name) -",
+                  headers.withLock({ $0 += 1; return $0 == 1 }) else { return }
+            if change == .roll {
+                films?.removeAll()
+            } else {
+                // Even a readable replacement with the same content belongs to another file version.
+                let url = change == .document ? frame.url : frame.rawURLs[1]
+                do { try Data(contentsOf: url).write(to: url, options: .atomic) }
+                catch { Issue.record(error) }
+                films?.trimForDevelop()
+            }
+        }
+        #expect(await masks.picture(of: frame, lens: .default, stopped: { false }) == nil)
+        #expect(headers.withLock { $0 } == (change == .roll ? 1 : 2))
+        #expect(films.heldBytes == 0)
     }
 
     @Test(.enabled(if: FileManager.default.fileExists(atPath: LensPreviewTests.replacementSample.path)))

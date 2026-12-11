@@ -311,6 +311,8 @@ public final class FilmPreviews: @unchecked Sendable {
     private let lock = NSLock()
     /// Invalidates work started before a roll reset or develop trim, including running decodes.
     private var decodeGeneration: UInt64 = 0
+    /// Only a develop trim can be retried. Work from a closed roll must never start again.
+    private var rollGeneration: UInt64 = 0
     private var decodes = 0
     private var diskHits = 0
     /// Each frame's auto-development measurement, from its sheet decode, the first one made
@@ -1805,6 +1807,7 @@ public final class FilmPreviews: @unchecked Sendable {
         refineQueue.cancelAllOperations()
         lensLock.withLock { lenses.removeAll() }
         lock.withLock {
+            rollGeneration &+= 1
             decodeGeneration &+= 1
             for operation in frameDecodes.values { operation.cancel() }
             for operation in sheetDecodes.values { operation.cancel() }
@@ -2419,17 +2422,23 @@ extension FilmPreviews {
     struct MaskInputRequest: Sendable {
         let snapshot: FrameHeaders.Snapshot
         let generation: UInt64
+        fileprivate let roll: UInt64
     }
 
-    /// Header validation can take long enough for a develop to trim the cache. Both direct and shared
-    /// requests belong to the generation in which validation began.
-    func maskInputRequest(_ frame: Frame) -> MaskInputRequest? {
+    /// Each attempt belongs to the generation in which validation began. A smart-mask click may try
+    /// again after a trim, but only for the same roll, RAW or merge document, and member versions.
+    func maskInputRequest(_ frame: Frame, retrying previous: MaskInputRequest? = nil) -> MaskInputRequest? {
         guard !Task.isCancelled else { return nil }
-        let generation = lock.withLock { decodeGeneration }
+        let (generation, roll) = lock.withLock { (decodeGeneration, rollGeneration) }
+        if let previous {
+            guard previous.roll == roll, previous.generation != generation else { return nil }
+        }
+        guard let source = previous?.snapshot.source ?? SourceStamp.of(frame.url) else { return nil }
         note("mask-input-header \(frame.name) +")
         defer { note("mask-input-header \(frame.name) -") }
-        guard let snapshot = FrameHeaders.shared.current(frame), !Task.isCancelled, isCurrentDecode(generation) else { return nil }
-        return MaskInputRequest(snapshot: snapshot, generation: generation)
+        guard let snapshot = FrameHeaders.shared.current(frame, matching: source), !Task.isCancelled,
+              previous?.snapshot.membersAreCurrent != false else { return nil }
+        return MaskInputRequest(snapshot: snapshot, generation: generation, roll: roll)
     }
 
     func isCurrent(_ request: MaskInputRequest) -> Bool { isCurrentDecode(request.generation) }

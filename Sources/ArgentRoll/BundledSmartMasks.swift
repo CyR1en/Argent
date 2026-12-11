@@ -101,11 +101,23 @@ public final class BundledSmartMasks: SmartMaskEngine, @unchecked Sendable {
     /// share it. An asker whose task is cancelled lets go of it, and with nobody left waiting its decode is given up: skipped if it
     /// has not begun, dropped at its end if it has (`FilmPreviews.maskInputPicture`).
     public func picture(of frame: Frame, lens: LensSettings, stopped: @escaping @Sendable () -> Bool) async -> SmartPictureHandle? {
-        guard !stopped(), let request = films.maskInputRequest(frame) else { return nil }
+        var previous: FilmPreviews.MaskInputRequest?
+        while !stopped(), let request = films.maskInputRequest(frame, retrying: previous) {
+            previous = request
+            guard !stopped(), !Task.isCancelled else { return nil }
+            guard films.isCurrent(request) else { continue }
+            if let picture = await picture(for: request, lens: lens, stopped: stopped) { return picture }
+        }
+        return nil
+    }
+
+    private func picture(for request: FilmPreviews.MaskInputRequest, lens: LensSettings,
+                         stopped: @Sendable () -> Bool) async -> SmartPictureHandle? {
+        let frame = request.snapshot.frame
         let films = films
         let key = PictureKey(scene: films.key(request.snapshot, lens: lens), generation: request.generation)
         if let found = lock.withLock({ pictures.last(where: { $0.key == key }) }) {
-            guard !stopped(), films.isCurrent(request) else { return nil }
+            guard !Task.isCancelled, !stopped(), films.isCurrent(request) else { return nil }
             return SmartPictureHandle(frame: frame.url, content: found)
         }
         let made = await making.value(for: key, priority: .userInitiated) { () -> Picture? in
@@ -114,7 +126,7 @@ public final class BundledSmartMasks: SmartMaskEngine, @unchecked Sendable {
             }
             return Picture(key: key, frame: request.snapshot.frame, input: input, vision: vision)
         }
-        guard let made, !stopped() else { return nil }
+        guard let made, !Task.isCancelled, !stopped() else { return nil }
         let current = lock.withLock {
             guard films.isCurrent(request) else { return false }
             if !pictures.contains(where: { $0.key == key }) {
