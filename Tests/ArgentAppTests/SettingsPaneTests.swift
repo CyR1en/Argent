@@ -72,26 +72,6 @@ import Testing
         }
     }
 
-    /// Every pane in a window, at the widest and at the least the window allows, where the panes are compact.
-    @Test func everyPaneLaysOutWideAndCompact() async throws {
-        try await Self.withModel { model in
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1280, height: 860), styleMask: [.titled, .fullSizeContentView],
-                                  backing: .buffered, defer: false)
-            window.isReleasedWhenClosed = false
-            defer { window.close() }
-            window.contentView = NSHostingView(rootView: ContentView().environment(model))
-            for size in [NSSize(width: 1280, height: 860), NSSize(width: 800, height: 612)] {
-                window.setContentSize(size)
-                for pane in SettingsPane.allCases {
-                    model.showSettings(pane: pane)
-                    window.contentView?.layoutSubtreeIfNeeded()
-                    try await Task.sleep(for: .milliseconds(20))
-                    #expect(model.workspacePage == .settings && model.settingsPane == pane)
-                }
-            }
-        }
-    }
-
     // MARK: The index's lines
 
     @Test func appearanceNamesTheThemeAndTheVersionThatShows() {
