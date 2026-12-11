@@ -180,10 +180,10 @@ import Testing
         #expect(settings.themeID == "graphite")
         let palette = settings.palette
         #expect(palette.isDark)
-        #expect(palette.chrome == 0x2f3133 && palette.workspace == 0x373a3c && palette.photoSurround == 0x2a2c2e)
-        #expect(palette.well == 0x2c2f31 && palette.placeholder == 0x3e4143 && palette.control == 0x45484a)
-        #expect(palette.text == 0xf2f2f0 && palette.selection == 0xf4f3ef && palette.floatingOpaque == 0x323436)
-        #expect(palette.primaryTop == 0xe2e4e6 && palette.primaryBottom == 0xc3c6c9 && palette.onPrimary == 0x1d1f21)
+        #expect(palette.chrome == 0x1d1e20 && palette.workspace == 0x222325 && palette.photoSurround == 0x2a2c2e)
+        #expect(palette.well == 0x17181a && palette.placeholder == 0x2d2e30 && palette.control == 0x363739)
+        #expect(palette.text == 0xf2f2f0 && palette.selection == 0xffce98 && palette.floatingOpaque == 0x2a2b2d)
+        #expect(palette.primaryTop == 0xffd7aa && palette.primaryBottom == 0xf0b679 && palette.onPrimary == 0x1d1f21)
     }
 
     @Test func modeChoosesTheVersionAndSystemFollowsTheMac() {

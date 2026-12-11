@@ -33,12 +33,12 @@ enum Motion {
 
 /// The one display face, Hanken Grotesk (SIL Open Font License 1.1, its licence beside it), used
 /// where a name is the subject: a stock's on the dock's chooser and at the head of the Stock Builder's
-/// panel, and Argent's own in the About window and the welcome. Everything else is SF Pro.
+/// panel, and Argent's wordmark and page titles. Controls use SF Pro.
 enum DisplayFace {
     static let family = "Hanken Grotesk"
     private static let log = Logger(subsystem: "camera.argent.Argent", category: "type")
 
-    /// Registers the bundled face for this process; without it the two places fall back to SF Pro.
+    /// Registers the bundled face for this process; without it these titles fall back to SF Pro.
     static func register() {
         guard let url = Bundle.module.url(forResource: "HankenGrotesk-Variable", withExtension: "ttf",
                                           subdirectory: "Resources/Fonts")

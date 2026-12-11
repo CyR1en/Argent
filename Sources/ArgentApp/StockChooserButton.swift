@@ -5,6 +5,7 @@ import SwiftUI
 /// view the open frame's, marked when it is the frame's own.
 struct StockChooserButton: View {
     let isExpanded: Bool
+    let compact: Bool
     let action: () -> Void
     @Environment(RollModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -12,32 +13,45 @@ struct StockChooserButton: View {
     var body: some View {
         let frame = model.shownFrame
         let isOwn = frame.map(model.hasOwnStock) ?? false
+        let name = model.shownStockName ?? "No stock"
+        let help = Self.help(stockCount: model.builtInStockIndices.count, isFrame: frame != nil, isOwn: isOwn, roll: model.stockName)
         Button(action: action) {
             HStack(spacing: 6) {
-                FilmCanister(stockID: model.shownStock?.id, canisterColor: model.shownStock?.canisterColor)
-                Text(verbatim: model.shownStockName ?? "No stock")
-                    .font(DisplayFace.font(size: 13, face: "SemiBold"))
-                    .lineLimit(1)
-                    // Reserve the longest bundled name so auditioning stock keeps the adjacent controls still.
-                    .frame(width: 80, alignment: .leading)
-                    .contentTransition(.opacity)
+                FilmCanister(stockID: model.shownStock?.id, canisterColor: model.shownStock?.canisterColor, scale: 1.3)
+                if !compact {
+                    stockLabel(scope: frame == nil ? "Roll stock" : "Frame stock", name: name)
+                }
                 Image(systemName: "chevron.up")
                     .font(.system(size: 9, weight: .semibold))
                     .rotationEffect(.degrees(isExpanded ? 180 : 0))
                     .foregroundStyle(isExpanded ? Graphite.dockAccent : Graphite.secondaryText)
             }
-            .frame(height: 32)
+            .frame(height: 40)
         }
         .buttonStyle(.graphite(.secondary, size: .small, isOn: isExpanded))
         .modifier(FrameOverrideIndicator(isOwn: isOwn))
         .disabled(model.stockNames.isEmpty)
         .animation(reduceMotion ? nil : Graphite.Motion.quick, value: isExpanded)
-        .help(Self.help(stockCount: model.builtInStockIndices.count, isFrame: frame != nil, isOwn: isOwn, roll: model.stockName))
+        .help(compact ? "\(name) · \(help)" : help)
         .accessibilityLabel(frame == nil ? "Choose film stock" : "Choose film stock for this frame")
         .accessibilityValue((model.shownStockName ?? "None") + RollControlsView.ownership(ControlsScope(frame: frame), isOwn: isOwn)
                             + (isExpanded ? ", expanded" : ", collapsed"))
         .accessibilityHint(isExpanded ? "Close the stock chooser."
                            : frame == nil ? "Choose a stock for the whole roll." : "Choose a stock for this frame only.")
+    }
+
+    private func stockLabel(scope: String, name: String) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(verbatim: scope)
+                .font(Graphite.Typeface.caption.weight(.medium))
+                .foregroundStyle(Graphite.secondaryText)
+            Text(verbatim: name)
+                .font(DisplayFace.font(size: 14, face: "SemiBold"))
+                .contentTransition(.opacity)
+        }
+        .lineLimit(1)
+        // Keep the adjacent controls still when changing stocks.
+        .frame(width: 92, alignment: .leading)
     }
 
     /// The stock's number key, as the Stock menu has it: the first nine stocks, in library order.

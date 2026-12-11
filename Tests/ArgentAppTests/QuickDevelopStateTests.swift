@@ -23,6 +23,45 @@ import Testing
         }
     }
 
+    @Test func toolbarReviewsOnlyTheNamedFramesAndNeverStartsADevelop() async throws {
+        try await Self.withModel { model, frames, _ in
+            let jobs = FlagStateTests.capture(model)
+            model.select(frames[1])
+            let roll = DevelopTarget(model)
+            #expect(roll == .roll(.all))
+            roll.open(model)
+            #expect(model.workspacePage == .develop && model.quickDevelop == nil)
+            model.closeDevelopPage()
+
+            model.select(frames[3], .toggle)
+            let selected = DevelopTarget(model)
+            #expect(selected == .selected(2))
+            selected.open(model)
+            #expect(model.quickDevelopFrames == [frames[1], frames[3]])
+            #expect(!selected.isEnabled(model))
+            model.cancelQuickDevelop()
+
+            model.select(frames[1])
+            selected.open(model)
+            #expect(model.quickDevelop == nil && model.workspacePage == .roll)
+            model.openFrame()
+            let frame = DevelopTarget(model)
+            #expect(frame == .frame)
+            frame.open(model)
+            #expect(model.quickDevelopFrames == [frames[1]])
+            model.cancelQuickDevelop()
+            model.closeFrame()
+
+            model.setFlag(true, for: frames[3])
+            model.showFrames(.flagged)
+            let filtered = DevelopTarget(model)
+            #expect(filtered == .roll(.flagged))
+            filtered.open(model)
+            #expect(model.workspacePage == .develop && model.framesToDevelop() == [frames[3]])
+            #expect(jobs.runs.isEmpty && model.developTask == nil)
+        }
+    }
+
     @Test func aMenusDevelopAsksOnTheRollAndDevelopsAtOnceOnTheDevelopPage() async throws {
         try await Self.withModel { model, frames, fixture in
             let jobs = FlagStateTests.capture(model), destination = try #require(model.developDestination)

@@ -141,13 +141,13 @@ enum ThemeCatalog {
     static let themes: [AppTheme] = [
         AppTheme(
             id: "graphite", name: "Graphite",
-            light: light("Light", chrome: 0xd2d4d6, workspace: 0xdfe1e3, well: 0xcfd1d3, text: 0x1d1f21,
-                         secondary: 0.78, tertiary: 0.72, top: 0x45484b, bottom: 0x2f3133, on: 0xf2f2f0),
+            light: light("Light", chrome: 0xe5e4e2, workspace: 0xf3f2ef, well: 0xe4e3e0, text: 0x1d1f21,
+                         secondary: 0.78, tertiary: 0.72, top: 0x874820, bottom: 0x713916, on: 0xffffff),
             dark: [ThemeVersion(id: "dark", title: "Dark", palette: ThemePalette(
-                isDark: true, chrome: 0x2f3133, workspace: 0x373a3c, photoSurround: 0x2a2c2e, well: 0x2c2f31,
-                placeholder: 0x3e4143, control: 0x45484a, text: 0xf2f2f0, secondaryOpacity: 0.68, tertiaryOpacity: 0.58,
-                selection: 0xf4f3ef, primaryTop: 0xe2e4e6, primaryBottom: 0xc3c6c9, onPrimary: 0x1d1f21,
-                floatingOpaque: 0x323436))]),
+                isDark: true, chrome: 0x1d1e20, workspace: 0x222325, photoSurround: 0x2a2c2e, well: 0x17181a,
+                placeholder: 0x2d2e30, control: 0x363739, text: 0xf2f2f0, secondaryOpacity: 0.74, tertiaryOpacity: 0.61,
+                selection: 0xffce98, primaryTop: 0xffd7aa, primaryBottom: 0xf0b679, onPrimary: 0x1d1f21,
+                floatingOpaque: 0x2a2b2d))]),
         AppTheme(
             id: "middle-gray", name: "Middle gray",
             light: light("Light", chrome: 0xa3a3a3, workspace: 0xb0b0b0, surround: 0x777777, well: 0x9a9a9a, text: 0x141414,
@@ -230,7 +230,7 @@ struct WindowShellStyle {
         opacity = reduceTransparency ? 1 : 1 - transparency
         let chrome = palette.chrome
         let red = chrome >> 16, green = chrome >> 8 & 255, blue = chrome & 255
-        // A channel spread under 2% includes Graphite's cool gray. Keep that slight cast as designed.
+        // A channel spread under 2% includes Graphite's near neutrals. Keep that slight cast as designed.
         let neutral = max(red, green, blue) - min(red, green, blue) <= 5
         tint = neutral ? chrome : ThemePalette.mix(ThemePalette.neutralGray(matching: chrome), chrome, saturation)
         if neutral {

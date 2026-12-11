@@ -31,7 +31,7 @@ struct SettingsAppearance: View {
                 ThemeProof(mode: .dark, version: settings.darkVersion(of: theme), settings: settings)
             }
             .padding(.top, compact ? 10 : 14)
-            appearanceLine("Theme", note: "A theme brings both of its versions, and Mode says which shows") { EmptyView() }
+            appearanceLine("Theme", note: "Choose a palette for the workspace and controls.") { EmptyView() }
                 .padding(.top, compact ? 14 : 22)
             // Equal columns, drawn at once: a lazy grid would have its scroll view move the page when a change
             // of theme lays it out again.
@@ -53,7 +53,7 @@ struct SettingsAppearance: View {
 
     private var modeNote: String {
         guard settings.mode == .system else { return "" }
-        return "Follows the Mac, \(settings.systemIsDark ? "dark" : "light") now"
+        return "Currently \(settings.systemIsDark ? "dark" : "light") on this Mac"
     }
 
     private func appearanceLine<Control: View>(_ title: String, note: String,
@@ -252,7 +252,7 @@ private struct ThemeTile: View {
             .frame(height: 56)
             .background(shape.fill(Graphite.ink(isHovered ? SettingsAppearance.tileHoverInk : SettingsAppearance.tileRestInk)))
             .overlay {
-                shape.strokeBorder(isSelected ? Graphite.text : contrast == .increased ? Graphite.strongBorder : Graphite.border,
+                shape.strokeBorder(isSelected ? Graphite.selection : contrast == .increased ? Graphite.strongBorder : Graphite.border,
                                    lineWidth: isSelected ? 1.5 : 1)
             }
             .contentShape(shape)
