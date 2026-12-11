@@ -265,14 +265,8 @@ import Testing
 
         let defaults = UserDefaults.standard
         let storedInspector = defaults.object(forKey: "manualInspectorShown")
-        let previousDisplayed = FrameShowProbe.displayed
-        let previousLastFilm = FrameShowProbe.lastFilm
-        let previousShown = FrameShowProbe.shown
         defer {
             defaults.set(storedInspector, forKey: "manualInspectorShown")
-            FrameShowProbe.displayed = previousDisplayed
-            FrameShowProbe.lastFilm = previousLastFilm
-            FrameShowProbe.shown = previousShown
         }
 
         let model = RollModel(bookmarks: BookmarkStore(file: folder.appendingPathComponent("bookmarks.json"), securityScoped: false),
@@ -288,20 +282,23 @@ import Testing
         }
 
         let frame = try #require(model.roll?.frames.first)
+        defer {
+            FrameShowProbe.displayedByFrame.removeValue(forKey: frame.url)
+            FrameShowProbe.filmByFrame.removeValue(forKey: frame.url)
+        }
         model.isAdjustmentsShown = false
         model.selection = frame.id
         model.openFrame()
 
-        FrameShowProbe.displayed = nil
-        FrameShowProbe.lastFilm = nil
-        FrameShowProbe.shown.removeAll()
         let (window, _) = ContextMenuTests.window(ContentView().environment(model), size: CGSize(width: 1280, height: 860))
         defer { window.close() }
 
         _ = try #require(await model.settledDecision())
         await model.prepareManualAdjustments(for: frame)
         let ready = try await waitUntil(atMost: 20) {
-            model.frameZoomRoom?.fullPixelsKnown == true && FrameShowProbe.displayed?.kind == "film" && model.canAdjust(frame)
+            model.frameZoomRoom?.fullPixelsKnown == true
+                && FrameShowProbe.displayedByFrame[frame.url]?.kind == "film"
+                && model.canAdjust(frame)
         }
         try #require(ready, "FrameView did not settle its initial uncropped film")
         let uncroppedRoom = try #require(model.frameZoomRoom)
@@ -309,45 +306,53 @@ import Testing
         try #require(nativeLongSide > FilmPreviews.maximumInteractiveCropDecodeSide)
 
         // Pick a centered crop whose native cropped long side matches Fit's pixels so zooming in keeps
-        // the same output pixel size while lifting the source decode cap from 4912 to native.
+        // the exact same output pixel size while lifting the source decode cap from 4912 to native.
         let fraction = Float(uncroppedRoom.fitPixels) / Float(nativeLongSide)
         let crop = try GeometrySettings(crop: .init(x: (1 - fraction) / 2, y: (1 - fraction) / 2,
                                                     width: fraction, height: fraction))
         let expectedFullCropSide = FrameZoom.outputFullPixels(nativeLongSide: nativeLongSide, frame: frame, geometry: crop)
         let expectedCappedSide = Int((Double(FilmPreviews.maximumInteractiveCropDecodeSide) * Double(fraction)).rounded())
+        try #require(expectedFullCropSide == uncroppedRoom.fitPixels)
         try #require(expectedCappedSide < expectedFullCropSide - 100)
 
-        FrameShowProbe.shown.removeAll()
         model.setGeometry(crop, for: frame)
 
+        let stock = model.stockIndex(for: frame)
         let fitRefined = try await waitUntil(atMost: 25) {
-            guard let shown = FrameShowProbe.displayed, shown.frame == frame.url, shown.kind == "film",
-                  let image = shown.image, max(image.width, image.height) <= expectedCappedSide + 2 else { return false }
-            return FrameShowProbe.shown.last(where: { $0.frame == frame.url })?.refined == true
+            guard let shown = FrameShowProbe.displayedByFrame[frame.url], shown.kind == "film",
+                  let image = shown.image, max(image.width, image.height) <= expectedCappedSide + 2,
+                  let films = model.films else { return false }
+            let settings = model.printSettings(for: frame, stock: stock)
+            return films.isRefinedFrameFilm(image, frame: frame, stock: stock, settings: settings,
+                                            space: model.output.space, pixels: expectedFullCropSide, cropped: true,
+                                            maximumDecodeSide: nil)
         }
         try #require(fitRefined, "Cropped frame did not render and refine under the fitted decode cap")
-        let fitImage = try #require(FrameShowProbe.displayed?.image)
+        let fitImage = try #require(FrameShowProbe.displayedByFrame[frame.url]?.image)
         let fitSide = max(fitImage.width, fitImage.height)
         #expect(abs(fitSide - expectedCappedSide) <= 2)
         let croppedRoom = try #require(model.frameZoomRoom)
         #expect(model.frameZoom.isRenderedFitted)
-        #expect(abs(croppedRoom.fitPixels - croppedRoom.fullPixels) <= 2)
+        try #require(croppedRoom.fitPixels == croppedRoom.fullPixels)
+        let fittedPixels = model.frameZoom.pixels(in: croppedRoom)
 
         model.zoomFrame(.zoomIn)
         #expect(model.frameZoom.isZoomed && !model.frameZoom.isRenderedFitted)
-        #expect(abs(model.frameZoom.pixels(in: croppedRoom) - croppedRoom.fitPixels) <= 2)
+        try #require(model.frameZoom.pixels(in: croppedRoom) == fittedPixels)
 
         let zoomedUpgraded = try await waitUntil(atMost: 25) {
-            guard let shown = FrameShowProbe.displayed, shown.frame == frame.url, shown.kind == "film",
+            guard let shown = FrameShowProbe.displayedByFrame[frame.url], shown.kind == "film",
                   let image = shown.image else { return false }
-            return max(image.width, image.height) >= expectedFullCropSide - 2
+            return max(image.width, image.height) == expectedFullCropSide
         }
         try #require(zoomedUpgraded, "Zooming into the cropped frame stayed stuck on the capped Fit render")
-        let zoomedImage = try #require(FrameShowProbe.displayed?.image)
-        #expect(max(zoomedImage.width, zoomedImage.height) >= expectedFullCropSide - 2)
+        let zoomedImage = try #require(FrameShowProbe.displayedByFrame[frame.url]?.image)
+        #expect(max(zoomedImage.width, zoomedImage.height) == expectedFullCropSide)
         #expect(max(zoomedImage.width, zoomedImage.height) > fitSide)
         #expect(model.films?.keepsFrameDecode(frame, lens: model.manualAdjustments(for: frame).lens,
                                               pixels: nativeLongSide) == true)
+        let captured = try #require(Automation.shownFilm(model))
+        #expect(max(captured.width, captured.height) == expectedFullCropSide)
     }
 
     private func waitUntil(atMost seconds: TimeInterval, _ condition: () -> Bool) async throws -> Bool {
