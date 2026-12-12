@@ -128,6 +128,9 @@ import Testing
             #expect(RollHeading.subtitle(model).hasPrefix("4 of 8"))
             model.flagFilter = .flagged
             #expect(RollHeading.subtitle(model).hasPrefix("2 of 3"), "\(RollHeading.subtitle(model))")
+            let title = WorkspaceTopBar.context(model)
+            #expect(title.subtitle.hasPrefix("2 of 3 · \(frames[3].name)"))
+            #expect(title.detail.hasPrefix("\(frames[3].name), 2 of 3 ·"))
         }
     }
 
@@ -204,6 +207,9 @@ import Testing
             #expect(model.isFrameOpen && model.shownFrame?.id == 3 && !model.isShown(frames[3]))
             // Why it is left out: not flagged, under Flagged; and flagged, under Unflagged.
             #expect(RollHeading.subtitle(model).hasPrefix("Not flagged ·"), "\(RollHeading.subtitle(model))")
+            let title = WorkspaceTopBar.context(model)
+            #expect(title.subtitle.hasPrefix("Not flagged · \(frames[3].name)"))
+            #expect(title.detail.hasPrefix("\(frames[3].name), Not flagged ·"))
             model.flagFilter = .unflagged
             model.selection = 1
             #expect(RollHeading.subtitle(model).hasPrefix("Flagged ·"), "\(RollHeading.subtitle(model))")

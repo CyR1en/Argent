@@ -14,7 +14,7 @@ struct ImportSourceSheet: View {
                 .font(Graphite.Typeface.panelTitle)
                 .foregroundStyle(Graphite.text)
                 .accessibilityAddTraits(.isHeader)
-            Text("Argent copies the frames into a new roll folder and keeps it on the Rolls page. Nothing on the source is changed.")
+            Text("Choose a source to review photos before copying them. You can also open a folder in place.")
                 .font(Graphite.Typeface.body)
                 .foregroundStyle(Graphite.secondaryText)
                 .fixedSize(horizontal: false, vertical: true)
@@ -28,7 +28,7 @@ struct ImportSourceSheet: View {
                     .padding(.vertical, 10)
             }
             ForEach(model.cards) { card in
-                SourceRow(symbol: "sdcard", title: card.name, detail: cardDetail(card), isChosen: chosen == card.id,
+                ImportSourceRow(symbol: "sdcard", title: card.name, detail: cardDetail(card), isChosen: chosen == card.id,
                           trailing: .choice) {
                     chosen = card.id
                 }
@@ -36,16 +36,16 @@ struct ImportSourceSheet: View {
                 .help(card.rawCount == nil ? RollModel.mayNotReadText(card.name) : "Import the card's frames")
             }
             ForEach(model.drives) { drive in
-                SourceRow(symbol: "externaldrive", title: drive.name, detail: "Choose a folder of ARW files on it", trailing: .more) {
+                ImportSourceRow(symbol: "externaldrive", title: drive.name, detail: "Choose a folder of ARW files on it", trailing: .more) {
                     model.chooseImportFolder(at: drive.volume)
                 }
             }
             SourceSection(title: "Folders")
-            SourceRow(symbol: "folder", title: "Import from a folder…", detail: "Copies its ARW files into a new roll", trailing: .more) {
+            ImportSourceRow(symbol: "folder", title: "Import from a folder…", detail: "Copies its ARW files into a new roll", trailing: .more) {
                 model.chooseImportFolder()
             }
-            SourceRow(symbol: "folder.badge.plus", title: "Add an existing folder…",
-                      detail: "Keeps the folder where it is and adds it as a roll. Nothing is copied.", trailing: .key("\u{2318}O")) {
+            ImportSourceRow(symbol: "folder.badge.plus", title: "Add an existing folder…",
+                      detail: "Opens the folder in place without copying any files.", trailing: .key("\u{2318}O")) {
                 model.chooseExistingFolder()
             }
             HStack(spacing: Graphite.Metric.s) {
@@ -100,7 +100,7 @@ private struct SourceSection: View {
 }
 
 /// One source: its symbol, name and what choosing it does, and at its end a choice, a way on, or its key.
-private struct SourceRow: View {
+struct ImportSourceRow: View {
     enum Trailing: Equatable {
         case choice
         case more
@@ -114,6 +114,8 @@ private struct SourceRow: View {
     let trailing: Trailing
     let action: () -> Void
     @State private var isHovered = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
@@ -121,7 +123,8 @@ private struct SourceRow: View {
         Button(action: action) {
             HStack(spacing: 13) {
                 Image(systemName: symbol)
-                    .font(.system(size: 17, weight: .light))
+                    .font(.system(size: 17, weight: .regular))
+                    .foregroundStyle(Graphite.dockAccent)
                     .frame(width: 38, height: 38)
                     .background(Graphite.ink(0.07), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                     .accessibilityHidden(true)
@@ -149,8 +152,12 @@ private struct SourceRow: View {
                         .accessibilityHidden(true)
                 case .key(let key):
                     Text(verbatim: key)
-                        .font(Graphite.Typeface.caption)
-                        .foregroundStyle(Graphite.tertiaryText)
+                        .font(Graphite.Typeface.small.weight(.medium))
+                        .foregroundStyle(Graphite.secondaryText)
+                        .padding(.horizontal, 6)
+                        .frame(height: 22)
+                        .background(Graphite.ink(0.05), in: RoundedRectangle(cornerRadius: 5))
+                        .accessibilityHidden(true)
                 }
             }
             .foregroundStyle(Graphite.text)
@@ -160,15 +167,18 @@ private struct SourceRow: View {
                 shape.fill(Graphite.ink(isChosen ? 0.09 : isHovered && isEnabled ? 0.06 : 0.03))
             }
             .overlay {
-                shape.strokeBorder(isChosen ? Graphite.ink(0.55) : Graphite.ink(0.1), lineWidth: isChosen ? 1.5 : 0.5)
+                shape.strokeBorder(isChosen ? Graphite.selection : contrast == .increased ? Graphite.strongBorder : Graphite.border,
+                                   lineWidth: isChosen ? 1.5 : 1)
             }
             .contentShape(shape)
         }
         .buttonStyle(.plain)
         .opacity(isEnabled ? 1 : 0.45)
         .onHover { isHovered = $0 }
+        .animation(reduceMotion ? nil : Graphite.Motion.quick, value: isHovered)
         .padding(.bottom, 6)
+        .accessibilityLabel(title)
+        .accessibilityValue(detail)
         .accessibilityAddTraits(isChosen ? .isSelected : [])
-        .accessibilityHint(detail)
     }
 }

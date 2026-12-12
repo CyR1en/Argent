@@ -1,8 +1,8 @@
 import SwiftUI
 
 /// The contact sheet's second row, under the top bar: which frames show (All, Flagged, Unflagged,
-/// each with its live count), which is also which frames Develop develops, and at its trailing end
-/// the thumbnails' size, small to large, in the steps View > Larger and Smaller Thumbnails and a
+/// each with its live count), which is also which frames Develop develops. On the roll, Flag acts on
+/// the current selection. At the trailing end is the thumbnails' size, small to large, in the steps View > Larger and Smaller Thumbnails and a
 /// pinch take. Short of room, as on the Develop page beside its panel in a narrow window, it gives up
 /// the size control, which the View menu, its keys and a pinch still are, before it would hold the
 /// workspace wider than the window has room for.
@@ -10,16 +10,16 @@ struct SheetFilterBar: View {
     @Environment(RollModel.self) private var model
 
     var body: some View {
+        let total = model.roll?.frames.count ?? 0
+        let flagged = model.flaggedCount
         ViewThatFits(in: .horizontal) {
-            row(showsSize: true)
-            row(showsSize: false)
+            row(total: total, flagged: flagged, showsSize: true)
+            row(total: total, flagged: flagged, showsSize: false)
         }
     }
 
-    private func row(showsSize: Bool) -> some View {
-        let total = model.roll?.frames.count ?? 0
-        let flagged = model.flaggedCount
-        return HStack(spacing: Graphite.Metric.m) {
+    private func row(total: Int, flagged: Int, showsSize: Bool) -> some View {
+        HStack(spacing: Graphite.Metric.m) {
             GraphiteSegmented(selection: Binding(get: { model.flagFilter }, set: { model.showFrames($0) }),
                               segments: FlagFilter.allCases.map { filter in
                                   .init(value: filter, title: Self.title(filter, total: total, flagged: flagged),
@@ -30,6 +30,9 @@ struct SheetFilterBar: View {
                 .disabled(!model.canChangeFilter)
                 .fixedSize()
                 .accessibilityLabel("Show")
+            if model.workspacePage == .roll {
+                SheetFlagButton()
+            }
             Spacer(minLength: Graphite.Metric.m)
             GraySurroundToggle()
             if showsSize { ThumbnailSizeControl() }
@@ -76,6 +79,27 @@ struct SheetFilterBar: View {
 
     private static func name(_ filter: FlagFilter) -> String {
         filter == .all ? "All" : filter.title
+    }
+}
+
+/// The same action as Frame > Flag, including its mixed-selection and filtered-sheet behaviour.
+private struct SheetFlagButton: View {
+    @Environment(RollModel.self) private var model
+
+    var body: some View {
+        let selection = model.selectionFlag
+        let verb = selection.isFlagged ? "Unflag" : "Flag"
+        let title = selection.isSeveral ? "\(verb) \(model.selected.count)" : verb
+        Button { model.flagSelection(nil) } label: {
+            Label(title, systemImage: selection.isFlagged ? "flag.fill" : "flag")
+                .labelStyle(GraphiteActionLabelStyle())
+                .monospacedDigit()
+                .frame(minWidth: 62)
+        }
+        .buttonStyle(.graphite(.secondary))
+        .disabled(!selection.isKnown || !model.canChangeFlags || model.isSheetShown)
+        .help("\(verb) the selected \(selection.isSeveral ? "frames" : "frame"). F.")
+        .accessibilityLabel(selection.isSeveral ? "\(verb) \(model.selected.count) selected frames" : "\(verb) selected frame")
     }
 }
 

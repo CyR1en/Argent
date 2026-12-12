@@ -112,10 +112,12 @@ struct TitleStripLayout: Layout {
 }
 
 /// The roll's title strip: "Argent", what the workspace shows centred, and at the trailing end the
-/// view's actions: Open frame (or Compare in the frame view) beside Adjust, directly above the
-/// inspector column. The Develop page has none there: its one action is the button at the foot of
+/// view's actions: Open frame (or Compare in the frame view), Adjust and a way into Develop.
+/// The Develop page has none there: its one action is the button at the foot of
 /// its panel (`DevelopPageButton`).
 struct WorkspaceTopBar: View {
+    typealias Context = (title: String, subtitle: String, shortSubtitle: String?, detail: String, badge: String?)
+
     /// The dock under the sheet says whether Auto is ready, so the title need not.
     var dockShowsAuto = false
     @Environment(RollModel.self) private var model
@@ -123,21 +125,25 @@ struct WorkspaceTopBar: View {
     @Environment(AgentState.self) private var agents: AgentState?
 
     var body: some View {
-        // The secondary action gives up its title for its symbol before the title moves off the
-        // centre or shortens, as in a small window. One container renders the strip's glass together.
+        let context = Self.context(model, dockShowsAuto: dockShowsAuto)
+        // Keep the actions named ahead of showing extra EXIF. In a narrow window the two editing
+        // actions keep their symbols and Develop keeps its name.
         GlassEffectContainer(spacing: Graphite.Metric.xs) {
             ViewThatFits(in: .horizontal) {
-                strip(compact: false)
-                strip(compact: true)
+                if let frame = model.shownFrame {
+                    strip(context, compact: false, exposure: RollHeading.exposure(frame))
+                }
+                strip(context, compact: false)
+                strip(context, compact: true)
             }
         }
     }
 
-    private func strip(compact: Bool) -> some View {
-        let context = Self.context(model, dockShowsAuto: dockShowsAuto)
-        return TitleStripLayout {
+    private func strip(_ context: Context, compact: Bool, exposure: [String] = []) -> some View {
+        TitleStripLayout {
             Wordmark()
-            ContextTitle(title: context.title, subtitle: context.subtitle, shortSubtitle: context.shortSubtitle,
+            ContextTitle(title: context.title, subtitle: ([context.subtitle] + exposure).joined(separator: " · "),
+                         shortSubtitle: context.shortSubtitle,
                          detail: context.detail, badge: context.badge)
             if model.workspacePage == .roll {
                 HStack(spacing: Graphite.Metric.xs) {
@@ -146,6 +152,7 @@ struct WorkspaceTopBar: View {
                     }
                     RollActionButton(compact: compact)
                     AdjustTitleButton(compact: compact)
+                    DevelopTitleButton()
                 }
                 .fixedSize()
             } else if AgentTitleButton.isVisible(in: agents) {
@@ -162,12 +169,11 @@ struct WorkspaceTopBar: View {
     /// the frame is among those shown, its file name, "Neutral RAW" while the neutral raw shows, whether the frame was not developed, is edited or has its
     /// own Rated at or Lab balance, and whether it is flagged. The whole line
     /// (`RollHeading.subtitle`, with the exposure) is its detail, for the help tag and VoiceOver.
-    static func context(_ model: RollModel, dockShowsAuto: Bool = false)
-        -> (title: String, subtitle: String, shortSubtitle: String?, detail: String, badge: String?) {
+    static func context(_ model: RollModel, dockShowsAuto: Bool = false) -> Context {
         guard let roll = model.roll else { return ("Argent", "", nil, "", nil) }
-        let detail = RollHeading.subtitle(model)
-        if model.isFrameOpen, let frame = model.selectedFrame {
-            var parts = [model.shownPosition(of: frame), frame.name]
+        let (count, detail) = RollHeading.summary(model)
+        if let frame = model.shownFrame {
+            var parts = [count, frame.name]
             // A merged frame counts the frames it holds: "7 of 20 · DSC04101-merged · 3 frames" (docs/bracket-merge-plan.md, 4.3).
             if let merge = frame.merge { parts.append(RollModel.framesText(merge.members.count)) }
             if model.isNeutralShown { parts.append("Neutral RAW") }
@@ -180,13 +186,71 @@ struct WorkspaceTopBar: View {
             return (roll.name, parts.joined(separator: " · "), parts.dropFirst().joined(separator: " · "),
                     "\(frame.name), \(detail)", nil)
         }
-        var parts = [model.shownCountText]
+        var parts = [count]
         if !dockShowsAuto, let auto = AutoStatusLabel.text(model) { parts.append(auto) }
         return (roll.name, parts.joined(separator: " · "), nil, detail, nil)
     }
 }
 
-/// The roll's one action in the title strip: on the contact sheet Open frame, the selected frame at the size of the
+/// The toolbar names the scope before the click. The rail and Command-D always open the full Develop page.
+enum DevelopTarget: Equatable {
+    case roll(FlagFilter)
+    case selected(Int)
+    case frame
+    case progress
+
+    @MainActor init(_ model: RollModel) {
+        if model.isDeveloping { self = .progress }
+        else if model.isFrameOpen { self = .frame }
+        else if model.hasSeveralSelected { self = .selected(model.selected.count) }
+        else { self = .roll(model.flagFilter) }
+    }
+
+    var title: String {
+        switch self {
+        case .roll(.all): "Develop roll…"
+        case .roll(.flagged): "Develop flagged…"
+        case .roll(.unflagged): "Develop unflagged…"
+        case .selected(let count): "Develop \(count) selected…"
+        case .frame: "Develop frame…"
+        case .progress: "View progress"
+        }
+    }
+
+    @MainActor func isEnabled(_ model: RollModel) -> Bool {
+        guard model.workspacePage == .roll, !model.isSheetShown else { return false }
+        switch self {
+        case .selected, .frame: return model.selectionFlag.canDevelopFrame
+        case .roll: return model.isDevelopEntryAvailable()
+        case .progress: return true
+        }
+    }
+
+    @MainActor func open(_ model: RollModel) {
+        guard self == DevelopTarget(model), isEnabled(model) else { return }
+        switch self {
+        case .selected, .frame: model.developSelection()
+        case .roll, .progress: model.showDevelopPage()
+        }
+    }
+}
+
+private struct DevelopTitleButton: View {
+    @Environment(RollModel.self) private var model
+
+    var body: some View {
+        let target = DevelopTarget(model)
+        Button { target.open(model) } label: {
+            Label(target.title, systemImage: target == .progress ? "progress.indicator" : "square.and.arrow.up")
+                .labelStyle(GraphiteActionLabelStyle())
+        }
+        .buttonStyle(.graphite(.primary))
+        .disabled(!target.isEnabled(model))
+        .help(target == .progress ? "Show the current develop." : "Review output settings before developing. Command-D opens the full Develop page.")
+    }
+}
+
+/// The first action in the title strip: on the contact sheet Open frame, the selected frame at the size of the
 /// window; in the frame view Compare, the split comparison of the neutral raw and film, which without stocks has no film
 /// and no neutral raw to set beside it. One button for both, so its glass keeps its place between the two views and
 /// takes the next title's width, while the titles give way to each other (`ReshapingTitle`).
@@ -203,7 +267,7 @@ private struct RollActionButton: View {
             Label {
                 ReshapingTitle(text: compares ? "Compare" : "Open frame")
             } icon: {
-                Image(systemName: "rectangle.on.rectangle")
+                Image(systemName: compares ? "rectangle.split.2x1" : "arrow.up.left.and.arrow.down.right")
             }
             .labelStyle(GraphiteActionLabelStyle(iconOnly: compact))
             .foregroundStyle(Graphite.shellText)

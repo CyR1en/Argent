@@ -143,7 +143,8 @@ private struct SpineItem: View {
         Button(action: action) {
             VStack(spacing: 3) {
                 Image(systemName: symbol)
-                    .font(.system(size: 15, weight: .light))
+                    .font(.system(size: 15, weight: isSelected ? .medium : .regular))
+                    .foregroundStyle(isSelected ? Graphite.selection : isHovered ? Graphite.text : Graphite.secondaryText)
                     .frame(width: AdjustSpine.lens.width, height: AdjustSpine.lens.height)
                     .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(adjustSpineSpace)) } action: { place($0) }
                     .overlay(alignment: .topTrailing) {

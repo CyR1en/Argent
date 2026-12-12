@@ -15,7 +15,7 @@ struct RollsPage: View {
     @Environment(RollModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
-    /// The title's frame and the drop card's, in the page's points from its top left, for the backdrop.
+    /// The title's frame (the first-roll choices in an empty library) and the drop card's, for the backdrop.
     @State private var headerFrame: CGRect?
     @State private var dropFrame: CGRect?
     @State private var filter = ""
@@ -27,13 +27,20 @@ struct RollsPage: View {
     /// The page's own coordinate space, the backdrop's.
     nonisolated private static let space = "RollsPage"
 
+    private var showsFirstRoll: Bool { model.library.isEmpty && !model.importSession.isCopying }
+
     var body: some View {
         ZStack {
-            ScrollView {
-                column
+            GeometryReader { room in
+                ScrollView {
+                    column
+                        .frame(minHeight: showsFirstRoll ? room.size.height : nil)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .scrollIndicators(.automatic)
+                .allowsHitTesting(!model.isImportSourceShown)
+                .accessibilityHidden(model.isImportSourceShown)
             }
-            .scrollBounceBehavior(.basedOnSize)
-            .scrollIndicators(.automatic)
             if model.isImportSourceShown {
                 Color.black.opacity(0.3)
                     .contentShape(Rectangle())
@@ -60,6 +67,8 @@ struct RollsPage: View {
                 if AppearanceSettings.shared.showsOpenRollBackdrop, contrast != .increased {
                     OpenRollBackdrop(column: headerFrame, heroZone: model.openRollHero == .dropTargeted ? dropFrame : nil,
                                      hero: model.openRollHero, reduceMotion: reduceMotion)
+                        // The header has a clear zone, but roll names and folder paths scroll over the pattern.
+                        .opacity(showsFirstRoll ? 1 : 0.35)
                         .accessibilityHidden(true)
                 }
                 // The page's empty room moves the window, as the rail's does: the window has no title bar.
@@ -100,8 +109,10 @@ struct RollsPage: View {
     private var column: some View {
         let rolls = model.libraryRolls(matching: filter, oldestFirst: oldestFirst)
         return VStack(alignment: .leading, spacing: 0) {
-            header
-                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: { headerFrame = $0 }
+            if !showsFirstRoll {
+                header
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: { headerFrame = $0 }
+            }
             if let message = model.message {
                 RollsMessage(message: message, hint: model.openRollMessageHint) { model.message = nil }
                     .padding(.top, Graphite.Metric.xl)
@@ -128,16 +139,25 @@ struct RollsPage: View {
                                    done: done, total: total)
                 }
             }
-            if rolls.isEmpty {
-                if model.library.isEmpty {
-                    if !model.importSession.isCopying { EmptyLibrary().padding(.top, 72) }
-                } else {
-                    Text(verbatim: "No roll is named \u{201C}\(filter)\u{201D}")
-                        .font(Graphite.Typeface.row)
-                        .foregroundStyle(Graphite.secondaryText)
-                        .frame(maxWidth: .infinity)
-                        .padding(.top, 72)
+            if showsFirstRoll {
+                EmptyLibrary()
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: { headerFrame = $0 }
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, model.message != nil || model.offeredCard != nil ? 24 : 0)
+                    .opacity(model.openRollHero == .dropTargeted ? 0 : 1)
+            } else if rolls.isEmpty, !model.library.isEmpty {
+                VStack(spacing: Graphite.Metric.m) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 26, weight: .light))
+                        .foregroundStyle(Graphite.tertiaryText)
+                        .accessibilityHidden(true)
+                    Text("No matching rolls")
+                        .font(Graphite.Typeface.panelTitle)
+                    Button("Clear filter") { filter = "" }
+                        .buttonStyle(.graphite(.secondary))
                 }
+                .frame(maxWidth: .infinity)
+                .padding(.top, 72)
             } else {
                 ForEach(RollMonth.grouping(rolls, oldestFirst: oldestFirst)) { month in
                     PageSectionHeading(title: month.title, detail: month.rolls.count == 1 ? "1 roll" : "\(month.rolls.count) rolls")
@@ -151,13 +171,13 @@ struct RollsPage: View {
         }
         .frame(maxWidth: Self.columnWidth)
         .padding(.horizontal, 44)
-        .padding(.top, 36)
-        .padding(.bottom, 110)
+        .padding(.top, showsFirstRoll ? 20 : 36)
+        .padding(.bottom, showsFirstRoll ? 20 : 110)
         .frame(maxWidth: .infinity)
     }
 
     private var header: some View {
-        HStack(alignment: .bottom, spacing: Graphite.Metric.m) {
+        HStack(alignment: .center, spacing: Graphite.Metric.m) {
             PageHeading(title: "Rolls", subtitle: subtitle)
             Spacer(minLength: Graphite.Metric.m)
             if !model.library.isEmpty {
@@ -187,9 +207,11 @@ struct RollsPage: View {
 
     private var subtitle: String {
         let rolls = model.library.count
-        guard rolls > 0 else { return "Import a card or a folder to begin" }
+        guard rolls > 0 else { return "Importing your first roll" }
         let frames = model.libraryFrameCount
-        return (rolls == 1 ? "1 roll" : "\(rolls) rolls") + (frames > 0 ? " · \(frames.formatted()) frames" : "")
+        let count = rolls == 1 ? "1 roll" : "\(rolls.formatted()) rolls"
+        guard frames > 0 else { return count }
+        return count + (frames == 1 ? " · 1 frame" : " · \(frames.formatted()) frames")
     }
 }
 
@@ -369,7 +391,7 @@ private struct RollRowFace<Strip: View>: View {
                     .foregroundStyle(Graphite.tertiaryText)
                 HStack(spacing: Graphite.Metric.s) {
                     Text(verbatim: name)
-                        .font(.system(size: 18, weight: .semibold))
+                    .font(DisplayFace.font(size: 19, face: "SemiBold"))
                         .foregroundStyle(Graphite.text)
                         .lineLimit(1)
                         .truncationMode(.middle)
@@ -402,7 +424,7 @@ private struct RollRowFace<Strip: View>: View {
                             .truncationMode(.middle)
                     }
                     .font(Graphite.Typeface.caption.monospacedDigit())
-                    .foregroundStyle(isWarning ? RollColors.edgePrint : Graphite.tertiaryText)
+                    .foregroundStyle(isWarning ? Graphite.dockAccent : Graphite.tertiaryText)
                     .padding(.top, 7)
                 }
             }
@@ -411,7 +433,7 @@ private struct RollRowFace<Strip: View>: View {
             .frame(width: Self.metaWidth, alignment: .leading)
             .overlay(alignment: .leading) {
                 if isMarked {
-                    Capsule().fill(Graphite.text).frame(width: 2).padding(.vertical, 6)
+                    Capsule().fill(Graphite.selection).frame(width: 3).padding(.vertical, 6)
                         .accessibilityHidden(true)
                 }
             }
@@ -467,6 +489,8 @@ struct FilmStrip: View {
     let developed: Int?
     let edge: String
     var shift: CGFloat = 0
+    /// The sample strip is centred with a fade at each end. Library strips start at the roll's first frame.
+    var centered = false
 
     static let frame = CGSize(width: 144, height: 96)
     /// From one frame's left edge to the next's.
@@ -479,14 +503,16 @@ struct FilmStrip: View {
         Color.clear
             .frame(maxWidth: .infinity)
             .frame(height: Self.frame.height + 2 * Self.rebate)
-            .overlay(alignment: .leading) {
+            .overlay(alignment: centered ? .center : .leading) {
                 film
                     .offset(x: shift)
             }
             .clipped()
             .mask {
-                LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black, location: 0.72),
-                                       .init(color: .clear, location: 0.99)],
+                LinearGradient(stops: [.init(color: centered ? .clear : .black, location: 0),
+                                       .init(color: .black, location: 0.14),
+                                       .init(color: .black, location: centered ? 0.86 : 0.72),
+                                       .init(color: .clear, location: 1)],
                                startPoint: .leading, endPoint: .trailing)
             }
             .accessibilityHidden(true)
@@ -665,30 +691,53 @@ private struct RollsMessage: View {
 /// The filter over the rolls, by name.
 private struct FilterField: View {
     @Binding var text: String
+    @Environment(RollModel.self) private var model
+    @FocusState private var focused: Bool
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: Graphite.Metric.controlRadius, style: .continuous)
         HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(Graphite.secondaryText)
-                .accessibilityHidden(true)
+            Button { focused = true } label: {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Graphite.secondaryText)
+            }
+            .buttonStyle(.plain)
+            .keyboardShortcut("f")
+            .disabled(model.isSheetShown || model.isImportSourceShown)
+            .help("Find a roll by name. Command-F.")
+            .accessibilityLabel("Find a roll")
             TextField("Filter rolls", text: $text)
                 .textFieldStyle(.plain)
                 .font(Graphite.Typeface.label)
+                .focused($focused)
+                .onExitCommand {
+                    if text.isEmpty { focused = false } else { text = "" }
+                }
             if !text.isEmpty {
-                Button { text = "" } label: {
+                Button { text = ""; focused = true } label: {
                     Image(systemName: "xmark.circle.fill").font(.system(size: 11))
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(Graphite.tertiaryText)
                 .help("Show every roll")
                 .accessibilityLabel("Clear the filter")
+            } else if !focused {
+                Text("⌘F")
+                    .font(Graphite.Typeface.caption)
+                    .foregroundStyle(Graphite.tertiaryText)
+                    .accessibilityHidden(true)
             }
         }
         .padding(.horizontal, 10)
         .frame(width: 190, height: Graphite.Metric.controlHeight)
         .glassEffect(Graphite.controlGlass(), in: shape)
+        .overlay {
+            if focused {
+                shape.strokeBorder(Graphite.selection, lineWidth: Graphite.Metric.focusRing)
+                    .allowsHitTesting(false)
+            }
+        }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Filter rolls")
     }
@@ -698,41 +747,43 @@ private struct FilterField: View {
 private struct EmptyLibrary: View {
     @Environment(RollModel.self) private var model
 
+    private static let samples = ["TrainWindow", "CliffCoast", "Portrait", "DesertRoad", "NightDiner"]
+        .compactMap { bundledProofPhotograph($0, subdirectory: "Resources/AppearanceSamples") }
+
     var body: some View {
         VStack(spacing: 0) {
-            FilmStrip(covers: [], slots: 2, developed: 0, edge: "ARGENT  \u{25C2} UNEXPOSED \u{25B8}")
-                .frame(width: 210)
-                .mask {
-                    LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.25),
-                                           .init(color: .black, location: 0.75), .init(color: .clear, location: 1)],
-                                   startPoint: .leading, endPoint: .trailing)
-                }
-                .padding(.bottom, 28)
-            Text("No rolls yet")
-                .font(Graphite.Typeface.pageTitle)
+            FilmStrip(covers: Self.samples, slots: Self.samples.count, developed: nil,
+                      edge: "ARGENT   ◂  COLOUR NEGATIVE  ▸   35 MM", centered: true)
+                .padding(.bottom, 26)
+            Text("Start your first roll")
+                .font(DisplayFace.font(size: 32, face: "SemiBold"))
                 .foregroundStyle(Graphite.text)
-            Text("Import a camera card or a folder of ARW files. Argent copies it into a roll and keeps it here.")
+                .accessibilityAddTraits(.isHeader)
+            Text("A roll is a folder of Sony RAW files (.ARW).")
                 .font(Graphite.Typeface.row)
                 .foregroundStyle(Graphite.secondaryText)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 380)
-                .padding(.top, 8)
-            HStack(spacing: Graphite.Metric.m) {
-                Button("Add an existing folder…") { model.chooseExistingFolder() }
-                    .buttonStyle(.graphite(.secondary, size: .large))
-                    .help("Open a folder of ARW files where it is, and keep it as a roll. Command-O.")
-                Button { model.showImportSource() } label: { Label("Import roll", systemImage: "plus") }
-                    .buttonStyle(.graphite(.primary, size: .large))
-                    .disabled(!model.canShowImportSource)
-                    .help(model.importSourceHelp)
+                .padding(.top, 6)
+            VStack(spacing: 2) {
+                ImportSourceRow(symbol: "sdcard", title: "Import roll…",
+                                detail: "Copy photos from a card or folder into a new roll.", trailing: .key("⌘I")) {
+                    model.showImportSource()
+                }
+                .disabled(!model.canShowImportSource)
+                .help(model.importSourceHelp)
+                ImportSourceRow(symbol: "folder", title: "Add existing folder…",
+                                detail: "Work with photos where they are, without copying.", trailing: .key("⌘O")) {
+                    model.chooseExistingFolder()
+                }
+                .help("Open a folder of ARW files in place. Command-O.")
             }
-            .padding(.top, 28)
-            Text("or drop a folder or a card anywhere on the window")
+            .frame(maxWidth: 440)
+            .padding(.top, 24)
+            Label("You can also drop a folder or card anywhere in this window.", systemImage: "arrow.down.to.line")
                 .font(Graphite.Typeface.small)
                 .foregroundStyle(Graphite.tertiaryText)
-                .padding(.top, 14)
+                .padding(.top, 12)
         }
-        .frame(maxWidth: .infinity)
+        .frame(maxWidth: 608)
     }
 }
 

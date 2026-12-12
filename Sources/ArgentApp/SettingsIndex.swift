@@ -29,12 +29,12 @@ extension SettingsPane {
     /// The line under the pane's title. About has a heading of its own.
     var note: String {
         switch self {
-        case .appearance: "A theme, and whether Argent shows its light or its dark version."
-        case .workspace: "What surrounds your photographs: the window, the frame view and the Rolls page."
-        case .models: "Optional downloads that Masks and Remove run on this Mac."
-        case .develop: "How much of this Mac Argent may use while it develops a roll."
-        case .agents: "Let an app that runs agents see and adjust the open roll."
-        case .updates: "How new builds of Argent reach this Mac."
+        case .appearance: "Choose a light or dark appearance, or follow your Mac."
+        case .workspace: "Customize the window, the area around your photos and the Rolls backdrop."
+        case .models: "Manage optional downloads for Masks and Remove."
+        case .develop: "Set how much memory Argent can use while developing a roll."
+        case .agents: "Turn agent access on or off and manage connections."
+        case .updates: "Choose a release channel and manage automatic updates."
         case .about: ""
         }
     }
@@ -235,7 +235,7 @@ private struct SettingsIndexRow: View {
             HStack(spacing: 11) {
                 Image(systemName: pane.symbol)
                     .font(.system(size: 15))
-                    .foregroundStyle(isSelected ? Graphite.text : Graphite.secondaryText)
+                    .foregroundStyle(isSelected ? Graphite.selection : Graphite.secondaryText)
                     .frame(width: 20)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {

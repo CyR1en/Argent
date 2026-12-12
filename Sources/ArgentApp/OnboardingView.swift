@@ -1,4 +1,3 @@
-import AppKit
 import ArgentRoll
 import SwiftUI
 
@@ -105,7 +104,7 @@ struct OnboardingView: View {
             }
             Spacer(minLength: Graphite.Metric.s)
             if onboarding.step != .maskModels {
-                Button("Skip") { onboarding.complete() }
+                Button("Skip setup") { onboarding.complete() }
                     .buttonStyle(.graphite(.quiet, size: .small))
                     .help("Skip setup and go straight to Argent. You can change any setting later in Settings.")
             }
@@ -142,68 +141,32 @@ struct OnboardingView: View {
     // MARK: Step 1 — Welcome
 
     private var welcomeStep: some View {
-        VStack(spacing: 0) {
-            appMark
-                .padding(.bottom, 16)
-
+        VStack(alignment: .leading, spacing: 0) {
+            if let photograph = SettingsAbout.photograph {
+                let shape = RoundedRectangle(cornerRadius: Graphite.Metric.m, style: .continuous)
+                Image(decorative: photograph, scale: 2)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 172, alignment: .bottom)
+                    .clipShape(shape)
+                    .overlay { shape.strokeBorder(Graphite.border, lineWidth: 1) }
+                    .accessibilityHidden(true)
+                    .padding(.bottom, 20)
+            }
             Text("Welcome to Argent")
-                .font(DisplayFace.font(size: 30, face: "Medium"))
+                .font(DisplayFace.font(size: 32, face: "SemiBold"))
                 .foregroundStyle(Graphite.text)
                 .accessibilityAddTraits(.isHeader)
-
-            Text("A digital roll. A film finish.")
-                .font(Graphite.Typeface.sectionTitle)
+            Text("Develop Sony RAW files as a roll of film. Choose a stock for the whole roll, then fine-tune individual frames. Your originals stay untouched.")
+                .font(Graphite.Typeface.row)
+                .lineSpacing(3)
                 .foregroundStyle(Graphite.secondaryText)
-                .padding(.top, 6)
-
-            Text("Native film development for Sony RAW files, built around the roll. Set your look, preferences and optional smart mask models before you begin.")
-                .font(Graphite.Typeface.body)
-                .foregroundStyle(Graphite.secondaryText)
-                .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: 480)
-                .padding(.top, 10)
-
-            HStack(alignment: .top, spacing: Graphite.Metric.m) {
-                WelcomePillar(
-                    symbol: "film.stack",
-                    title: "Work by the roll",
-                    bodyText: "Import a camera card or open an existing folder of ARW files. Your originals are never modified."
-                )
-                WelcomePillar(
-                    symbol: "square.3.layers.3d",
-                    title: "Modelled stocks",
-                    bodyText: "14 colour negative and print stocks with automatic roll exposure and lab balance."
-                )
-                WelcomePillar(
-                    symbol: "slider.horizontal.3",
-                    title: "Refine and develop",
-                    bodyText: "Fine-tune Light, Curves, Lens and smart Masks, then develop to JPEG, HEIC or 16-bit TIFF."
-                )
-            }
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.top, 26)
+                .frame(maxWidth: 560, alignment: .leading)
+                .padding(.top, 6)
         }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 6)
-    }
-
-    @ViewBuilder private var appMark: some View {
-        if let icon = NSApp?.applicationIconImage {
-            Image(nsImage: icon)
-                .resizable()
-                .interpolation(.high)
-                .frame(width: 72, height: 72)
-                .shadow(color: Graphite.shadow.opacity(0.6), radius: 10, y: 4)
-                .accessibilityHidden(true)
-        } else {
-            Image(systemName: "film.stack")
-                .font(.system(size: 34, weight: .light))
-                .foregroundStyle(Graphite.text)
-                .frame(width: 68, height: 68)
-                .background(Graphite.ink(SettingsAppearance.tileRestInk), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .accessibilityHidden(true)
-        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     // MARK: Step 2 — Appearance
@@ -212,7 +175,7 @@ struct OnboardingView: View {
         VStack(alignment: .leading, spacing: 0) {
             stepHeading(
                 title: "Choose your look",
-                subtitle: "Pick a mode and theme. The window updates live, while your photograph surround stays neutral."
+                subtitle: "Preview a theme in light or dark mode. You can also follow your Mac’s appearance."
             )
             SettingsAppearance(settings: settings, compact: true)
                 .padding(.top, 16)
@@ -461,7 +424,7 @@ struct OnboardingView: View {
     @ViewBuilder private func footerLeading(_ onboarding: OnboardingController) -> some View {
         switch onboarding.step {
         case .welcome:
-            Text("You can revisit this anytime from Help › Welcome to Argent.")
+            Text("Setup is optional. You can customize Argent later in Settings.")
                 .font(Graphite.Typeface.small)
                 .foregroundStyle(Graphite.tertiaryText)
                 .lineLimit(1)
@@ -485,12 +448,7 @@ struct OnboardingView: View {
 
     @ViewBuilder private func footerTrailing(_ onboarding: OnboardingController) -> some View {
         switch onboarding.step {
-        case .welcome:
-            Button("Get Started") { onboarding.advance() }
-                .buttonStyle(.graphite(.primary))
-                .keyboardShortcut(.defaultAction)
-                .fixedSize()
-        case .appearance, .preferences:
+        case .welcome, .appearance, .preferences:
             Button("Continue") { onboarding.advance() }
                 .buttonStyle(.graphite(.primary))
                 .keyboardShortcut(.defaultAction)
@@ -605,41 +563,6 @@ private struct StepChip: View {
         .onHover { isHovered = $0 }
         .accessibilityLabel("Step \(step.rawValue + 1): \(step.title)")
         .accessibilityAddTraits(isActive ? .isSelected : [])
-    }
-}
-
-private struct WelcomePillar: View {
-    let symbol: String
-    let title: String
-    let bodyText: String
-    @Environment(\.colorSchemeContrast) private var contrast
-
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: Graphite.Metric.m, style: .continuous)
-        VStack(alignment: .leading, spacing: 8) {
-            Image(systemName: symbol)
-                .font(.system(size: 18, weight: .light))
-                .foregroundStyle(Graphite.text)
-                .frame(width: 34, height: 34)
-                .background(Graphite.ink(Pill.fillInk), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .accessibilityHidden(true)
-
-            Text(verbatim: title)
-                .font(Graphite.Typeface.chipTitle)
-                .foregroundStyle(Graphite.text)
-
-            Text(verbatim: bodyText)
-                .font(Graphite.Typeface.small)
-                .foregroundStyle(Graphite.secondaryText)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(shape.fill(Graphite.ink(SettingsAppearance.tileRestInk)))
-        .overlay {
-            shape.strokeBorder(contrast == .increased ? Graphite.strongBorder : Graphite.border, lineWidth: 1)
-        }
-        .accessibilityElement(children: .combine)
     }
 }
 

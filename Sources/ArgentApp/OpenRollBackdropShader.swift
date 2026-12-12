@@ -34,8 +34,8 @@ struct OpenRollBackdropFrame: Equatable {
     nonisolated static let widestFalloff: CGFloat = 110
     nonisolated static let narrowestFalloff: CGFloat = 48
     /// A lit cell's opacity on a dark palette and on a light one.
-    nonisolated static let darkStrength: Float = 0.17
-    nonisolated static let lightStrength: Float = 0.14
+    nonisolated static let darkStrength: Float = 0.095
+    nonisolated static let lightStrength: Float = 0.085
 
     let device: MTLDevice
     /// The size of the uniforms the fragment function reads, as the compiled pipeline reports it.

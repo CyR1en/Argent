@@ -88,7 +88,8 @@ struct WorkspaceDock: View {
             }
             .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             DockDivider(height: 22)
-            StockChooserButton(isExpanded: center == .stocks) {
+            // Leave space for two whole thumbnails and the flag beside Adjust at the minimum window width.
+            StockChooserButton(isExpanded: center == .stocks, compact: model.isFrameOpen && width < 460) {
                 model.toggleStockPanel()
             }
             .fixedSize()
@@ -128,7 +129,7 @@ struct WorkspaceDock: View {
                         Text(verbatim: "Film stock · \(scope)")
                             .textCase(.uppercase)
                             .tracking(0.6)
-                            .font(.system(size: 9, weight: .semibold))
+                            .font(Graphite.Typeface.pageSection)
                             .foregroundStyle(Graphite.dockAccent)
                         if let character {
                             Text(verbatim: character)

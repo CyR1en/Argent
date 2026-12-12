@@ -24,7 +24,7 @@ private struct RollDockLine: View {
     @Environment(RollModel.self) private var model
 
     var body: some View {
-        HStack(spacing: compact ? 6 : 18) {
+        HStack(spacing: compact ? 4 : 12) {
             RollDockField(title: "Rated at", value: ratedAtFace, selection: ratedAt, compact: compact,
                           spokenValue: ratedAtDescription) {
                 ForEach(RollControls.RatedAt.allCases, id: \.self) { position in
@@ -52,15 +52,11 @@ private struct RollDockLine: View {
                 .help("Grain in every frame of the roll and every develop, as on the Develop page")
             }
 
-            if showsStatus, let status = AutoStatusLabel.text(model) {
+            if showsStatus {
                 Spacer(minLength: 0)
-                Label(status, systemImage: model.isBalanced ? "checkmark.circle" : "ellipsis.circle")
-                    .font(.system(size: 10))
-                    .foregroundStyle(Graphite.secondaryText)
+                AutoStatusLabel()
                     .fixedSize()
-                    .preference(key: ShowsAutoStatus.self, value: true)
-                    .help(model.isBalanced ? "Auto has settled the roll's exposure and lab balance."
-                          : "Auto is measuring the frames and balancing the roll.")
+                    .padding(.trailing, Graphite.Metric.s)
             }
         }
     }
@@ -87,6 +83,8 @@ private struct RollDockField<Value: Hashable, Items: View>: View {
     let compact: Bool
     var spokenValue: String? = nil
     @ViewBuilder let items: () -> Items
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isHovered = false
 
     var body: some View {
         Menu {
@@ -96,26 +94,28 @@ private struct RollDockField<Value: Hashable, Items: View>: View {
         } label: {
             VStack(alignment: .leading, spacing: 2) {
                 Text(verbatim: title)
-                    .font(.system(size: compact ? 8 : 9, weight: .semibold))
+                    .font(Graphite.Typeface.caption.weight(.medium))
                     .foregroundStyle(Graphite.secondaryText)
                 HStack(spacing: 5) {
                     Text(verbatim: value)
-                        .font(.system(size: compact ? 11 : 13, weight: .medium))
+                        .font(Graphite.Typeface.chipTitle)
                         .monospacedDigit()
-                    if !compact {
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 8, weight: .medium))
-                            .foregroundStyle(Graphite.secondaryText)
-                    }
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(Graphite.secondaryText)
                 }
                 .foregroundStyle(Graphite.text)
             }
             .lineLimit(1)
-            .padding(.horizontal, 2)
-            .frame(height: 36)
+            .padding(.horizontal, compact ? 5 : 10)
+            .frame(minWidth: compact ? nil : 90, minHeight: 40, alignment: .leading)
+            .background(isHovered ? Graphite.hoverFill : .clear,
+                        in: RoundedRectangle(cornerRadius: Graphite.Metric.controlRadius, style: .continuous))
             .contentShape(Rectangle())
         }
         .graphiteMenu()
+        .onHover { isHovered = $0 }
+        .animation(reduceMotion ? nil : Graphite.Motion.quick, value: isHovered)
         .accessibilityRepresentation {
             Picker(title, selection: selection, content: items)
                 .pickerStyle(.menu)

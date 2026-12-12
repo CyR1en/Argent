@@ -74,7 +74,7 @@ import SwiftUI
 
     // MARK: Primary
 
-    /// The primary action's colour, lit from above: pale silver in Graphite's dark version.
+    /// The primary action's colour, lit from above: the warm edge print of a negative in Graphite.
     static var primaryTop: Color { colors.primaryTop }
     static var primaryBottom: Color { colors.primaryBottom }
     /// Text on the primary colour: at least 4.5 to 1 against either edge (`ThemeTests`).
@@ -91,16 +91,14 @@ import SwiftUI
 
     // MARK: Type
 
-    /// One scale of seven sizes, 11, 12, 13, 14, 15, 19 and 26 points, in two weights: regular,
-    /// and semibold for titles and the primary action. A view takes its type from here rather than
-    /// sizing its own.
+    /// The display face for Argent and page titles, system type for the working controls.
     enum Typeface {
         /// "Settings", "Drop a roll here".
-        static let pageTitle = Font.system(size: 26, weight: .semibold)
+        static let pageTitle = DisplayFace.font(size: 28, face: "SemiBold")
         /// "Choose stock", "Develop roll", "Adjust".
         static let panelTitle = Font.system(size: 19, weight: .semibold)
         /// "Argent" at the upper left of the Open roll page.
-        static let wordmark = Font.system(size: 19)
+        static let wordmark = DisplayFace.font(size: 20, face: "SemiBold")
         static let sectionTitle = Font.system(size: 15, weight: .semibold)
         /// A list row's name ("Sample roll"), a setting's ("Format") and the line under a page's
         /// or a sheet's title.
@@ -530,16 +528,15 @@ private struct ToggleWash<S: Shape>: View {
 // MARK: - Floating surfaces
 
 extension View {
-    /// A borderless frosted floating surface with the workspace's drop shadow: a dock, a side panel,
-    /// a notice or a tag. Controls on it draw plainly (`isOnGlass`); with Increase Contrast it takes
-    /// a firm edge, and with Reduce Transparency its fill turns solid. `besideWorkspace` is for a
-    /// panel in the inspector's column: its shadow stays off the workspace across the gutter.
+    /// A frosted surface for docks, side panels, notices and tags. Increase Contrast strengthens
+    /// the rim and Reduce Transparency makes the fill solid. Set `besideWorkspace` to keep
+    /// the inspector's shadow off the workspace across the gutter.
     func graphiteFloating(cornerRadius: CGFloat = Graphite.Metric.dockRadius, besideWorkspace: Bool = false) -> some View {
         modifier(FloatingSurface(cornerRadius: cornerRadius, isCard: false,
                                  sparedLeadingGap: besideWorkspace ? Graphite.Metric.inspectorGutter : nil))
     }
 
-    /// A card on the workspace, sharing the same borderless floating surface and drop shadow with a
+    /// A card on the workspace, sharing the floating surface and drop shadow with a
     /// denser fill for forms and settings sections.
     func graphiteCard(cornerRadius: CGFloat = Graphite.Metric.panelRadius) -> some View {
         modifier(FloatingSurface(cornerRadius: cornerRadius, isCard: true))
@@ -588,9 +585,11 @@ struct FloatingSurface: ViewModifier {
                                 sparedLeadingGap: sparedLeadingGap)
             }
             .overlay {
-                if contrast == .increased {
-                    shape.strokeBorder(Graphite.strongBorder, lineWidth: 1).allowsHitTesting(false)
-                }
+                // A fine rim keeps the panel distinct from the matte even when transparency is reduced.
+                shape.strokeBorder(contrast == .increased ? Graphite.strongBorder : Graphite.ink(0.09),
+                                   lineWidth: contrast == .increased ? 1 : 0.75)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
             }
     }
 }

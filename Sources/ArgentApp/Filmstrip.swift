@@ -13,7 +13,7 @@ struct FilmstripDock: View {
             // Place the strip once its host has laid out, so its first scroll reaches the selected frame.
             Color.clear
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { stripRoom = $0 }
-                .overlay(alignment: .leading) { Filmstrip(room: stripRoom) }
+                .overlay { Filmstrip(room: stripRoom) }
             if let frame = model.shownFrame {
                 FlagToggle(frame: frame)
                     .fixedSize()
@@ -322,7 +322,7 @@ private struct FlagToggle: View {
         Button { model.toggleFlag(frame) } label: {
             Image(systemName: isFlagged ? "flag.fill" : "flag")
                 .font(.system(size: 14, weight: .light))
-                .foregroundStyle(Graphite.text)
+                .foregroundStyle(isFlagged ? Graphite.dockAccent : Graphite.text)
                 .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
                 .symbolEffect(.bounce, options: .nonRepeating, value: reduceMotion ? false : isFlagged)
                 .animation(reduceMotion ? nil : Graphite.Motion.quick, value: isFlagged)

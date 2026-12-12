@@ -18,10 +18,16 @@ import SwiftUI
     /// roll…" while the roll's aims are its frames' own, before it settles; a develop's row says so
     /// while it runs.
     static func subtitle(_ model: RollModel) -> String {
-        guard let roll = model.roll else { return "" }
+        summary(model).detail
+    }
+
+    /// The visible title and its full description share one count or position in the filtered roll.
+    static func summary(_ model: RollModel) -> (count: String, detail: String) {
+        guard let roll = model.roll else { return ("", "") }
         let balancing = model.isBalancing && !model.isDeveloping ? ["Balancing roll…"] : []
-        if model.isFrameOpen, let frame = model.selectedFrame {
-            var parts = [model.shownPosition(of: frame)]
+        if let frame = model.shownFrame {
+            let position = model.shownPosition(of: frame)
+            var parts = [position]
             // A merged frame counts the frames it holds (docs/bracket-merge-plan.md, 4.3).
             if let merge = frame.merge { parts.append(RollModel.framesText(merge.members.count)) }
             if model.isNeutralShown {
@@ -33,13 +39,14 @@ import SwiftUI
             if model.isOverridden(frame) { parts.append("own settings") }
             if model.hasManualAdjustments(frame) { parts.append("edited") }
             parts += exposure(frame)
-            return (parts + balancing).joined(separator: " · ")
+            return (position, (parts + balancing).joined(separator: " · "))
         }
+        let count = model.shownCountText
         var parts: [String] = []
         if let days = days(roll.frames) { parts.append(days) }
-        parts.append(model.shownCountText)
+        parts.append(count)
         if let camera = camera(roll.frames) { parts.append(camera) }
-        return (parts + balancing).joined(separator: " · ")
+        return (count, (parts + balancing).joined(separator: " · "))
     }
 
     /// "1/250 s", "ƒ/4", "ISO 100", as far as the Exif gives them.
