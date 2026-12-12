@@ -24,6 +24,25 @@ import Testing
     /// The import sheet's pane.
     private static let pane = CGSize(width: 330, height: 300)
 
+    @Test func aCroppedFilmRevealsNoUncroppedPreviewAfterTheFade() async throws {
+        try await AutoDecisionStateTests.withRoll { fixture in
+            let frame = Frame(id: 0, url: fixture.raw(0), info: .init())
+            let snapshot = try #require(FrameHeaders.shared.current(frame))
+            let jpeg = try Self.image(120, 80)
+            let square = try #require(FilmPreviews.FilmPicture(image: Self.image(80, 80), snapshot: snapshot, correction: .identity))
+            var layers = FilmLayers()
+            #expect(layers.underlay(preview: jpeg) === jpeg)
+            layers.outgoing = .preview(jpeg)
+            layers.show(square, stock: nil)
+            #expect(layers.underlay(preview: jpeg) === jpeg)
+            layers.outgoing = nil
+            #expect(layers.underlay(preview: jpeg) == nil)
+            #expect(try layers.underlay(preview: Self.image(240, 160)) == nil)
+            layers.discardIfStockChanged(to: nil)
+            #expect(layers.underlay(preview: jpeg) === jpeg)
+        }
+    }
+
     @Test func aFailedRestoreRevealsTheCameraPreviewEvenMidFade() async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             let frame = Frame(id: 0, url: fixture.raw(0), info: .init())

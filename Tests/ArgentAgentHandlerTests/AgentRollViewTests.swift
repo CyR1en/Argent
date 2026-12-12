@@ -135,7 +135,7 @@ struct AgentRollViewTests {
             "reference": reference.value, "mode": .string("stocks"), "stocks": .array(choices),
             "try_settings": .object(["exposure": .number(1.5)]),
         ]) { _, request in
-            guard case .film(let index, let settings) = request.picture else { throw AgentCode.internalError }
+            guard case .film(let index, let settings, _) = request.picture else { throw AgentCode.internalError }
             #expect(request.frame == frame && request.pixels == 512 && request.space == .sRGB)
             #expect(settings.manual.adjustments.exposureEV == 1.5 && settings.lens == lens)
             #expect(settings.manual.referenceStops == baseline.aim.level && settings.grainSeed == frame.grainSeed)

@@ -2271,7 +2271,7 @@ extension FilmPreviews {
         guard Self.previewSource(plan.snapshot.frame)?.source == plan.source else { throw OffWindowPreviews.Failure.sourceChanged }
         guard isCurrentDecode(plan.generation) else { throw OffWindowPreviews.Failure.unavailable }
         if work.contains(.cover), let coverage = preview.cover, let scene = plan.coverScene,
-           let mask = plan.mask, mask.isEnabled, let cover = request.cover, case .film(_, let settings) = request.picture {
+           let mask = plan.mask, mask.isEnabled, let cover = request.cover, case .film(_, let settings, _) = request.picture {
             let key = OffWindowPreviews.coverKey(scene: scene.id, mask: mask, version: settings.manual.adjustments.masks.version,
                                                  fractions: cover.fractions)
             lock.withLock {
@@ -2307,8 +2307,10 @@ extension FilmPreviews {
         let decode = scene?.key, route = scene?.route ?? decoderChoices.route
 
         switch request.picture {
-        case .film(let index, let settings):
-            guard let stock = stockEntry(index) else { throw OffWindowPreviews.Failure.invalidRequest }
+        case .film(let index, let settings, let stockOverride):
+            guard let installed = stockEntry(index) else { throw OffWindowPreviews.Failure.invalidRequest }
+            let stock = stockOverride ?? installed
+            guard stock.stock.id == installed.stock.id else { throw OffWindowPreviews.Failure.invalidRequest }
             let masks = settings.manual.adjustments.masks
             var mask: Mask?
             if let cover = request.cover {

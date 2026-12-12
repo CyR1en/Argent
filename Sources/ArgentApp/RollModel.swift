@@ -1193,6 +1193,10 @@ final class RollModel {
         settings(for: frame, stock: stock, manual: manualEdits[frame.url])
     }
 
+    func automaticSettings(for frame: Frame, stock: Int) -> DevelopSettings {
+        settings(for: frame, stock: stock, manual: manualEdits[frame.url]?.startingPointForComparison)
+    }
+
     /// What the frame view prints `frame` with: its settings, with a moving gradient's shape as the press last
     /// flushed it, and a moving mask row's values, in place of the edit's (`printedEdit`), so the print follows a
     /// drag the edit takes only on its release. Everywhere else, the sheet, the strip and the stock panel included, the edit's.

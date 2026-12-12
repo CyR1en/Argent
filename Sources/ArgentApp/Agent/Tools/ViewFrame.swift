@@ -222,26 +222,28 @@ enum AgentFrameView {
             guard model.unavailableStockReason(for: frame) == nil, model.stock(for: frame) != nil else { throw AgentCode.stockMissing }
             stock = model.stockIndex(for: frame)
         }
-        let settings: DevelopSettings
+        let look: OffWindowPreviews.Picture
         do {
-            settings = try AgentFrameLook.film(for: frame, stock: stock, startingPoint: options.picture == .startingPoint,
-                                              exposure: options.exposure, in: model)
+            look = try AgentFrameLook.film(for: frame, stock: stock, startingPoint: options.picture == .startingPoint,
+                                           exposure: options.exposure, usePinnedStock: options.stock == nil, in: model)
         } catch {
             throw AgentCode.previewUnavailable
         }
         if let id = options.overlay {
-            guard let mask = settings.manual.adjustments.masks.masks.first(where: { $0.id == id })
+            guard case .film(_, let settings, _) = look,
+                  let mask = settings.manual.adjustments.masks.masks.first(where: { $0.id == id })
             else { throw Refusal(code: .unknownReference, field: "overlay_mask_id") }
             if !mask.pendingSmart.isEmpty { throw Refusal(code: .maskPending, field: "overlay_mask_id") }
             guard mask.isEnabled, !mask.components.isEmpty
             else { throw Refusal(code: .previewUnavailable, field: "overlay_mask_id") }
         }
-        return .film(stock: stock, settings: settings)
+        return look
     }
 
     private static func samePicture(_ first: OffWindowPreviews.Picture, _ second: OffWindowPreviews.Picture) -> Bool {
         switch (first, second) {
-        case (.film(let a, let settingsA), .film(let b, let settingsB)): a == b && settingsA == settingsB
+        case (.film(let a, let settingsA, let pinA), .film(let b, let settingsB, let pinB)):
+            a == b && settingsA == settingsB && pinA?.digest == pinB?.digest
         case (.neutral(let a), .neutral(let b)): a == b
         default: false
         }
@@ -254,7 +256,7 @@ enum AgentFrameView {
         let image = rendered.image
         let fullSize = AgentFrameLook.size(image.width, image.height)
         let grain: Bool
-        if case .film(_, let settings) = picture { grain = settings.grain > 0 } else { grain = false }
+        if case .film(_, let settings, _) = picture { grain = settings.grain > 0 } else { grain = false }
         var fields: AgentObject = ["reference": reference.value, "picture": .string(options.picture.rawValue),
                                    "frame_changed": .bool(false)]
         if let starting { fields["starting_point"] = .string(starting) }

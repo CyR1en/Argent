@@ -87,7 +87,7 @@ enum AgentRollView {
 
     fileprivate struct RenderKey: Hashable {
         enum Look: Hashable {
-            case film(Int, DevelopSettings)
+            case film(Int, DevelopSettings, String?)
             case neutral(LensSettings)
         }
 
@@ -151,7 +151,7 @@ enum AgentRollView {
         var renderKey: RenderKey? {
             guard let revision = reference.revision, let request else { return nil }
             let look: RenderKey.Look = switch request.picture {
-            case .film(let stock, let settings): .film(stock, settings)
+            case .film(let stock, let settings, let pinned): .film(stock, settings, pinned?.digest)
             case .neutral(let lens): .neutral(lens)
             }
             return RenderKey(frame: reference.frameID, revision: revision, pixels: request.pixels, look: look)
@@ -359,11 +359,14 @@ enum AgentRollView {
         var issue: AgentCode?
         if source != nil {
             let exposure: Float?
+            let usePinnedStock: Bool
             switch target.look {
             case .trial(let choice, let trialExposure):
                 stock = choice
                 exposure = trialExposure
+                usePinnedStock = false
             case .contact, .edited, .startingPoint:
+                usePinnedStock = true
                 if model.unavailableStockReason(for: frame) == nil {
                     stock = StockChoice(index: model.stockIndex(for: frame), in: model)
                 }
@@ -379,10 +382,9 @@ enum AgentRollView {
                 stock = nil
             } else if let stock {
                 do {
-                    let settings = try AgentFrameLook.film(for: frame, stock: stock.index, startingPoint: starting != nil,
-                                                           exposure: exposure, in: model)
-                    request = OffWindowPreviews.Request(frame: frame, picture: .film(stock: stock.index, settings: settings),
-                                                        space: .sRGB, pixels: side, printLimits: true)
+                    let look = try AgentFrameLook.film(for: frame, stock: stock.index, startingPoint: starting != nil,
+                                                       exposure: exposure, usePinnedStock: usePinnedStock, in: model)
+                    request = OffWindowPreviews.Request(frame: frame, picture: look, space: .sRGB, pixels: side, printLimits: true)
                     picture = starting == nil ? .edited : .startingPoint
                 } catch {
                     issue = .previewUnavailable

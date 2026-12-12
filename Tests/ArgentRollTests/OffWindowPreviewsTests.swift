@@ -112,6 +112,27 @@ struct OffWindowPreviewsTests {
         #expect(films.decodeCount == before.0 && films.renderTimes(since: 0).count == before.1 && films.renderedCacheBytes == before.2)
     }
 
+    @Test func archivedFilmUsesTheWindowsPinnedStockAndCacheKey() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let films = fixture.films
+        let installed = try await fixture.windowFilm()
+        let black = try LUT3D(size: 2, values: Array(repeating: 0, count: 24))
+        let archived = Stock(id: "toy", displayName: "Toy", status: "synthetic", boxSpeed: 400, densityRange: 2.5,
+                             negative: .identity(size: 2), print: black)
+        let pin = (stock: archived, digest: archived.digest)
+        let request = OffWindowPreviews.Request(frame: fixture.frame, picture: .film(stock: 0, settings: .init(), stockOverride: pin),
+                                                space: .displayP3, pixels: 144)
+        let miss = try await films.offWindowPreview(request)
+        #expect(miss.work.contains(.render))
+        let window = try #require(await films.frameFilm(fixture.frame, stock: 0, stockOverride: pin, settings: .init(),
+                                                        space: .displayP3, pixels: 144))
+        #expect(window !== installed)
+        let hit = try await films.offWindowPreview(request)
+        #expect(hit.work.isEmpty && hit.image === window)
+        #expect(try await films.offWindowPreview(fixture.request()).image === installed)
+    }
+
     @Test func hitDoesNotRefreshTheWindowsEvictionOrder() throws {
         let cache = RenderedImageCache(entryLimit: 2)
         let space = OutputSpace.displayP3

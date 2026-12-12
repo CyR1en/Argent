@@ -138,6 +138,12 @@ struct FilmLayers {
     private(set) var stock: FilmRequest.StockKey?
     var outgoing: Underlay?
 
+    /// A camera JPEG and a cropped film can have different aspect ratios. After the fade
+    /// only the film may be visible, even if the JPEG arrives later.
+    func underlay(preview: CGImage?) -> CGImage? {
+        outgoing?.image ?? (picture == nil ? preview : nil)
+    }
+
     mutating func show(_ picture: FilmPreviews.FilmPicture, stock: FilmRequest.StockKey?) {
         self.picture = picture
         self.stock = stock
@@ -214,7 +220,7 @@ struct FrameCell: View {
         let cellGeometry = model.manualAdjustments(for: frame).geometry
         let aspect = FrameAspect.ratio(for: frame, geometry: cellGeometry)
         let isCurrent = shownSource == version
-        let film = layers.image, underlay = layers.outgoing?.image ?? preview
+        let film = layers.image, underlay = layers.underlay(preview: preview)
         let showsUnderlay = isCurrent && underlay != nil, showsFilm = isCurrent && film != nil, showsFailure = isCurrent && previewFailed
         // One structure whatever is up, the pictures hidden rather than left out: a recycled cell takes
         // its next frame's pictures without SwiftUI building or tearing down any of its views, which is
@@ -228,7 +234,7 @@ struct FrameCell: View {
                 .overlay {
                     if showsFailure, !showsFilm { NoPreview(width: width) }
                 }
-                .opacity(showsUnderlay ? 0 : 1)
+                .opacity(showsUnderlay || showsFilm ? 0 : 1)
             picture(underlay ?? Self.noPicture)
                 .opacity(showsUnderlay ? 1 : 0)
             picture(film ?? Self.noPicture)
@@ -310,13 +316,14 @@ struct FrameCell: View {
     }
 
     private func show(_ picture: FilmPreviews.FilmPicture, stock: FilmRequest.StockKey?, animation: Animation?) {
-        guard let previous = layers.picture, let animation else {
+        let previous = layers.picture.map(FilmLayers.Underlay.film) ?? preview.map(FilmLayers.Underlay.preview)
+        guard let previous, let animation else {
             layers.outgoing = nil
             withAnimation(animation) { layers.show(picture, stock: stock) }
             return
         }
         let generation = filmGeneration &+ 1
-        layers.outgoing = .film(previous)
+        layers.outgoing = previous
         withAnimation(animation) {
             layers.show(picture, stock: stock)
             filmGeneration = generation

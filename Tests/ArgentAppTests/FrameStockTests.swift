@@ -421,6 +421,15 @@ import Testing
             #expect(model.adjustmentIssue(for: frame) == nil)
             #expect(model.previewStock(for: frame, stock: stockIndex)?.digest == legacyDigest)
             #expect(model.filmStockKey(for: frame, at: stockIndex)?.digest == legacyDigest)
+            for starting in [true, false] {
+                let look = try AgentFrameLook.film(for: frame, stock: stockIndex, startingPoint: starting, exposure: nil, in: model)
+                guard case .film(_, let settings, let pin) = look else {
+                    Issue.record("Expected the archived film")
+                    return
+                }
+                #expect(pin?.digest == legacyDigest && pin?.stock.digest == legacyDigest)
+                #expect(settings.manual.adjustments.contrast == (starting ? 0 : 25))
+            }
 
             // Saving an edit keeps the archived digest on both top-level stock and manual baseline, and reopens cleanly.
             model.saveManualFrame(frame)
