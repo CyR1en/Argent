@@ -51,8 +51,17 @@ extension RollModel {
         guard !Task.isCancelled else { return }
         // Reopening joins the read that dismissal left running. Even the new caller must compare
         // against the library as it was when that read began.
-        let pending = shelfPresetLoad ?? (previous: lookPresets, task: Task.detached(priority: .utility) { [presetStore] in
-            try? await load(presetStore)
+        let previous = lookPresets
+        let pending = shelfPresetLoad ?? (previous: previous, task: Task.detached(priority: .utility) { [weak self, presetStore] in
+            let before = presetStore.directoryStamp
+            let first = try? await load(presetStore)
+            guard presetStore.directoryStamp != before else { return first }
+            // The listing missed an external edit. Share one follow-up read too, unless an
+            // edit in this window has already replaced the library. Never publish a torn scan.
+            guard await self?.lookPresets == previous else { return nil }
+            let retry = presetStore.directoryStamp
+            let refreshed = try? await load(presetStore)
+            return presetStore.directoryStamp == retry ? refreshed : nil
         })
         shelfPresetLoad = pending
         let update = await pending.task.value

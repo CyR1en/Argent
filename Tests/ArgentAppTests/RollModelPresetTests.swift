@@ -67,6 +67,43 @@ import Testing
         }
     }
 
+    @Test(arguments: [false, true])
+    func reopeningDuringAnExternalEditSharesOneFreshListing(deleting: Bool) async throws {
+        try await AutoDecisionStateTests.withRoll { fixture in
+            let model = fixture.model()
+            let preset = UserPreset(name: "Outside the app", includedParts: [.stock], baseStockID: "toy")
+            let external = PresetStore(folder: model.presetStore.folder)
+            if deleting {
+                try external.save(preset)
+                model.reloadLookPresets()
+            }
+            try await confirmation("Initial scan and one shared retry", expectedCount: 2) { scanned in
+                let listed = AsyncStream.makeStream(of: Void.self)
+                let release = AsyncStream.makeStream(of: Void.self)
+                defer { release.continuation.finish() }
+                let read: @Sendable (PresetStore) async throws -> [UserPreset] = { store in
+                    scanned()
+                    let result = Result { try store.loadAll().presets }
+                    listed.continuation.finish()
+                    for await _ in release.stream {}
+                    return try result.get()
+                }
+                let dismissed = Task.immediate { await model.refreshShelfPresets(load: read) }
+                for await _ in listed.stream {}
+                dismissed.cancel()
+                if deleting { try external.delete(id: preset.id) }
+                else { try external.save(preset) }
+                let reopened = Task.immediate { await model.refreshShelfPresets(load: read) }
+                let joined = Task.immediate { await model.refreshShelfPresets(load: read) }
+                release.continuation.finish()
+                await dismissed.value
+                await reopened.value
+                await joined.value
+                #expect(model.lookPresets.map(\.id) == (deleting ? [] : [preset.id]))
+            }
+        }
+    }
+
     @Test func replacingTheRollDismissesItsPresetLibrary() async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             let model = fixture.model(), gate = MeasurementGate()
