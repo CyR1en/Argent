@@ -266,7 +266,8 @@ public enum ExposureAnalyzer {
                                clipFloorStops: Float = ExposureAnalyzer.clipFloorStops) -> (analysis: ExposureAnalysis, descriptor: SequenceDescriptor) {
         let noise = info.flatMap { DecodedNoise.appleDecode(model: $0.model, iso: $0.iso, pins: frame.pins) }
         // The analysis' histogram and the descriptor's detail take the same log of each cell's light.
-        let (grid, stops) = gridAndStops(texture: frame.texture, noise: noise, clipFloorStops: clipFloorStops)
+        let (grid, stops) = gridAndStops(texture: frame.texture, noise: noise, clipFloorStops: clipFloorStops,
+                                         pool: frame.image.pool)
         var analysis = analyze(grid: grid, allStops: stops)
         analysis.asShotTemperature = frame.readback?.asShotTemperature
         analysis.sceneEV100 = info?.sceneEV100.map(Float.init)
@@ -302,7 +303,7 @@ public enum ExposureAnalyzer {
         let width = texture.width, height = texture.height
         guard width > 0, height > 0 else { return }
         let blocks = (height + 31) / 32
-        let bands = min(blocks, 16, 2 * processors, max(1, width * height / 65_536))
+        let bands = min(blocks, 16, 2 * processors, (width * height + 65_535) / 65_536)
         let destination = UncheckedRaw(pointer: target)
         let source = UncheckedTexture(texture: texture)
         forEachBand(blocks, bands: bands) { _, range in
@@ -354,23 +355,24 @@ public enum ExposureAnalyzer {
     }
 
     /// `grid(texture:)` and its `luminanceStops`, taken as the grid is made.
-    static func gridAndStops(texture: MTLTexture, noise: DecodedNoise?, clipFloorStops: Float) -> (grid: Grid, stops: [Float]) {
+    static func gridAndStops(texture: MTLTexture, noise: DecodedNoise?, clipFloorStops: Float,
+                             pool: TexturePool? = nil) -> (grid: Grid, stops: [Float]) {
         let width = texture.width, height = texture.height
         let layout = GridLayout(width: width, height: height)
         guard layout.count > 0 else {
             let grid = grid(pixels: pixels(of: texture), width: width, height: height, noise: noise, clipFloorStops: clipFloorStops)
             return (grid, luminanceStops(grid))
         }
-        let storage = UnsafeMutableRawPointer.allocate(byteCount: width * height * 8, alignment: 64)
-        defer { storage.deallocate() }
-        read(texture, into: storage)
-        var grid: Grid?
-        let stops = [Float](unsafeUninitializedCapacity: layout.count) { buffer, initialized in
-            grid = cellGrid(layout, pixels: UnsafeRawPointer(storage), noise: noise, clipFloorStops: clipFloorStops,
-                            brightestBeyond: 0, stops: buffer.baseAddress!)
-            initialized = layout.count
+        return TexturePool.withReadback(pool: pool, bytes: width * height * 8) { storage in
+            read(texture, into: storage)
+            var grid: Grid?
+            let stops = [Float](unsafeUninitializedCapacity: layout.count) { buffer, initialized in
+                grid = cellGrid(layout, pixels: UnsafeRawPointer(storage), noise: noise, clipFloorStops: clipFloorStops,
+                                brightestBeyond: 0, stops: buffer.baseAddress!)
+                initialized = layout.count
+            }
+            return (grid!, stops)
         }
-        return (grid!, stops)
     }
 
     /// The grid's shape for a frame of `width` by `height`: one sample a `step` by `step` cell.
@@ -423,6 +425,53 @@ public enum ExposureAnalyzer {
         // Lane by lane: the vector conversion asks the OS version at every call, and takes twice as long.
         let h = base.load(fromByteOffset: offset, as: SIMD4<Float16>.self)
         return SIMD4<Float>(Float(h.x), Float(h.y), Float(h.z), Float(h.w))
+    }
+
+    /// Iterate within this cell in row order so the sums round the same. Previews
+    /// at 960 and 1440 pixels have four and six pixels per cell row. Fixed bounds
+    /// let the compiler unroll these loops. All offsets stay in the RGBA16F frame.
+    @inline(__always)
+    private static func cellChannels(_ pixels: UnsafeRawPointer, rowBytes: Int, xs: Range<Int>, ys: Range<Int>)
+        -> (SIMD4<Float>, SIMD4<Float>) {
+        var sum = SIMD4<Float>.zero, peak = SIMD4<Float>.zero
+        @inline(__always)
+        func add(_ offset: Int) {
+            let v = pixel(pixels, offset)
+            sum += v
+            peak = simd_max(peak, v)
+        }
+
+        var start = ys.lowerBound &* rowBytes &+ xs.lowerBound &* 8
+        switch xs.count {
+        case 1:
+            for _ in ys {
+                add(start)
+                start &+= rowBytes
+            }
+        case 4:
+            for _ in ys {
+                for i in 0..<4 { add(start &+ i &* 8) }
+                start &+= rowBytes
+            }
+        case 6:
+            for _ in ys {
+                for i in 0..<6 { add(start &+ i &* 8) }
+                start &+= rowBytes
+            }
+        default:
+            for _ in ys {
+                var offset = start
+                let end = start &+ xs.count &* 8
+                while offset <= end &- 16 {
+                    add(offset)
+                    add(offset &+ 8)
+                    offset &+= 16
+                }
+                if offset < end { add(offset) }
+                start &+= rowBytes
+            }
+        }
+        return (sum, peak)
     }
 
     /// Revisit a cell that contains nonfinite RGB or clipped light, skipping whole pixels.
@@ -487,15 +536,8 @@ public enum ExposureAnalyzer {
                                     // Add pixels in row order, keeping a maximum per channel. Any nonfinite RGB
                                     // makes its channel's sum nonfinite, so only those cells need per-pixel tests.
                                     // Alpha never participates in the test or the peak.
-                                    var sum = SIMD4<Float>.zero, peak = SIMD4<Float>.zero
-                                    for y in y0..<y1 {
-                                        let start = y * rowBytes + x0 * 8
-                                        for offset in stride(from: start, to: start + (x1 - x0) * 8, by: 8) {
-                                            let v = pixel(pixels, offset)
-                                            sum += v
-                                            peak = simd_max(peak, v)
-                                        }
-                                    }
+                                    let (total, peak) = cellChannels(pixels, rowBytes: rowBytes, xs: x0..<x1, ys: y0..<y1)
+                                    var sum = total
                                     let n: Int32, brightest: Float
                                     if sum.x.isFinite && sum.y.isFinite && sum.z.isFinite {
                                         n = Int32((x1 - x0) * (y1 - y0))

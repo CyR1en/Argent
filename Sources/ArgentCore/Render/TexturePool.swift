@@ -28,6 +28,21 @@ public final class TexturePool: @unchecked Sendable {
     private var lruKeys: [Key] = []
     private var idleBytes = 0
     private var allocations = 0
+    private var readback: Readback?
+
+    /// The CPU reads a preview's half floats for exposure analysis. One idle
+    /// buffer can use spare pool space. A returned texture always has priority.
+    private final class Readback {
+        let bytes: Int
+        let pointer: UnsafeMutableRawPointer
+
+        init(bytes: Int) {
+            self.bytes = bytes
+            pointer = .allocate(byteCount: bytes, alignment: 64)
+        }
+
+        deinit { pointer.deallocate() }
+    }
 
     /// `maxIdleBytes` caps what the pool keeps while nothing is using it. A texture returned past the cap takes the
     /// place of the idle ones that have waited longest, which are freed, so a roll that mixes frame sizes can neither
@@ -44,8 +59,31 @@ public final class TexturePool: @unchecked Sendable {
     /// Textures waiting for reuse.
     public var idleCount: Int { lock.withLock { idle.values.reduce(0) { $0 + $1.count } } }
 
-    /// The bytes of the textures waiting for reuse.
-    public var idleByteCount: Int { lock.withLock { idleBytes } }
+    /// The bytes held for reuse, including the preview readback.
+    public var idleByteCount: Int { lock.withLock { idleBytes + (readback?.bytes ?? 0) } }
+
+    /// Hand out the buffer exclusively until the synchronous read and measurement
+    /// finish. A large frame can need hundreds of MB, so only cache up to 12 MiB.
+    static func withReadback<R>(pool: TexturePool?, bytes: Int, _ body: (UnsafeMutableRawPointer) -> R) -> R {
+        guard let pool, bytes <= min(12 << 20, pool.maxIdleBytes) else {
+            let fresh = UnsafeMutableRawPointer.allocate(byteCount: bytes, alignment: 64)
+            defer { fresh.deallocate() }
+            return body(fresh)
+        }
+        let buffer = pool.lock.withLock { () -> Readback? in
+            guard let buffer = pool.readback, buffer.bytes >= bytes else { return nil }
+            pool.readback = nil
+            return buffer
+        } ?? Readback(bytes: bytes)
+        let result = body(buffer.pointer)
+        pool.lock.withLock {
+            if pool.keepsIdle, buffer.bytes <= pool.maxIdleBytes - pool.idleBytes,
+               buffer.bytes > (pool.readback?.bytes ?? 0) {
+                pool.readback = buffer
+            }
+        }
+        return result
+    }
 
     /// `pixelFormat` is `rgba16Float`, `rg32Float` for two channels at full precision, or `rgba32Float` for four.
     public func acquire(width: Int, height: Int, usage: MTLTextureUsage = [.shaderRead, .shaderWrite],
@@ -69,6 +107,7 @@ public final class TexturePool: @unchecked Sendable {
     /// Frees every idle texture, for example under memory pressure.
     public func trim() {
         lock.withLock {
+            readback = nil
             idle.removeAll()
             lruKeys.removeAll()
             idleBytes = 0
@@ -83,6 +122,7 @@ public final class TexturePool: @unchecked Sendable {
             lock.withLock {
                 keepsIdle = newValue
                 if !newValue {
+                    readback = nil
                     idle.removeAll()
                     lruKeys.removeAll()
                     idleBytes = 0
@@ -111,6 +151,7 @@ public final class TexturePool: @unchecked Sendable {
                 }
             }
             guard idleBytes + key.byteCount <= maxIdleBytes else { return }
+            if let buffer = readback, buffer.bytes > maxIdleBytes - idleBytes - key.byteCount { readback = nil }
             idle[key, default: []].append(texture)
             lruKeys.append(key)
             idleBytes += key.byteCount
@@ -123,6 +164,7 @@ public final class TexturePool: @unchecked Sendable {
 public final class PooledTexture {
     public let texture: MTLTexture
     private let home: (pool: TexturePool, key: TexturePool.Key)?
+    var pool: TexturePool? { home?.pool }
     /// A number no other `PooledTexture` of this process has had, for caches keyed by what a texture held when it was made, such as a
     /// smart mask's refinement of one decode (`MaskGuideID`). A texture the pool hands out again is a new loan with a new serial, so an
     /// entry keyed by it can never be mistaken for another decode's, as an object's address could once the object is gone.

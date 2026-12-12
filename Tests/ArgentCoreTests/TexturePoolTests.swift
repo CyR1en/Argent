@@ -5,6 +5,45 @@ import Testing
 @Suite struct TexturePoolTests {
     private func identity(_ texture: MTLTexture) -> ObjectIdentifier { ObjectIdentifier(texture as AnyObject) }
 
+    @Test func previewReadbackLendsOneBufferExclusivelyAndTrimsIt() throws {
+        let pool = TexturePool(device: try #require(MTLCreateSystemDefaultDevice()))
+        let original = TexturePool.withReadback(pool: pool, bytes: 8192) { Int(bitPattern: $0) }
+        #expect(pool.idleByteCount == 8192)
+        TexturePool.withReadback(pool: pool, bytes: 2048) { first in
+            #expect(Int(bitPattern: first) == original)
+            #expect(pool.idleByteCount == 0)
+            first.storeBytes(of: UInt64(137), as: UInt64.self)
+            TexturePool.withReadback(pool: pool, bytes: 4096) { second in
+                #expect(first != second)
+                second.storeBytes(of: UInt64(918), as: UInt64.self)
+            }
+            #expect(first.load(as: UInt64.self) == 137)
+        }
+        #expect(pool.idleByteCount == 8192)
+        pool.trim()
+        #expect(pool.idleByteCount == 0)
+        TexturePool.withReadback(pool: pool, bytes: (12 << 20) + 8) { _ in }
+        #expect(pool.idleByteCount == 0)
+    }
+
+    @Test func previewReadbackYieldsToTexturesAndDevelopMemoryPolicy() throws {
+        let pool = TexturePool(device: try #require(MTLCreateSystemDefaultDevice()), maxIdleBytes: 2048)
+        TexturePool.withReadback(pool: pool, bytes: 1024) { _ in }
+        #expect(pool.idleByteCount == 1024)
+        _ = try pool.acquire(width: 16, height: 16)
+        #expect(pool.idleCount == 1 && pool.idleByteCount == 2048)
+        TexturePool.withReadback(pool: pool, bytes: 1024) { _ in }
+        #expect(pool.idleCount == 1 && pool.idleByteCount == 2048)
+        pool.trim()
+        TexturePool.withReadback(pool: pool, bytes: 1024) { _ in pool.keepsIdleTextures = false }
+        #expect(pool.idleByteCount == 0)
+        pool.keepsIdleTextures = true
+        TexturePool.withReadback(pool: pool, bytes: 1024) { _ in }
+        #expect(pool.idleByteCount == 1024)
+        pool.keepsIdleTextures = false
+        #expect(pool.idleByteCount == 0)
+    }
+
     @Test func reusesATextureOnceItsLeaseEnds() throws {
         let device = try #require(MTLCreateSystemDefaultDevice())
         let pool = TexturePool(device: device)

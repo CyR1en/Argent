@@ -2,6 +2,20 @@ import Testing
 @testable import ArgentCore
 
 @Suite struct ExposureAnalysisCellTests {
+    @Test func completeAndPartialCellRowsAccumulateInReferenceOrder() {
+        // Six-wide cells with four- and five-wide tails, transposed thin crops,
+        // and odd cell widths exercise both the fixed loops and the pair loop.
+        for (width, height) in [(1440, 23), (1444, 16), (1445, 17), (1, 1445), (11, 1445), (1204, 13), (1685, 11)] {
+            for kind in [0, 2] {
+                let pixels = ExposureAnalysisParityTests.frame(width, height, kind: kind, seed: UInt64(width))
+                let noise = ExposureAnalysisParityTests.noise
+                let grid = ExposureAnalyzer.grid(pixels: pixels, width: width, height: height, noise: noise)
+                let expected = ReferenceAnalyzer.grid(pixels: pixels, width: width, height: height, noise: noise)
+                ExposureAnalysisParityTests().expectSame(grid, expected, "\(width)×\(height), kind \(kind)")
+            }
+        }
+    }
+
     @Test func invalidRGBDropsTheWholePixelBeforeFindingTheClip() {
         let width = 960, height = 4
         let base: [Float16] = [0.125, 0.25, 0.5, .nan]
