@@ -47,12 +47,17 @@ extension RollModel {
 
     /// The shelf can open with whatever is already in memory. Don't stall its animation on file reads,
     /// or overwrite a save, import or deletion that happened while the library was being read.
-    func refreshShelfPresets() async {
-        let previous = lookPresets
-        let update = await Task.detached(priority: .utility) { [presetStore] in
-            try? presetStore.loadAll().presets
-        }.value
-        guard !Task.isCancelled, let update, update != previous, lookPresets == previous else { return }
+    func refreshShelfPresets(load: @escaping @Sendable (PresetStore) async throws -> [UserPreset] = { try $0.loadAll().presets }) async {
+        guard !Task.isCancelled else { return }
+        // Reopening joins the read that dismissal left running. Even the new caller must compare
+        // against the library as it was when that read began.
+        let pending = shelfPresetLoad ?? (previous: lookPresets, task: Task.detached(priority: .utility) { [presetStore] in
+            try? await load(presetStore)
+        })
+        shelfPresetLoad = pending
+        let update = await pending.task.value
+        if shelfPresetLoad?.task == pending.task { shelfPresetLoad = nil }
+        guard !Task.isCancelled, let update, update != pending.previous, lookPresets == pending.previous else { return }
         lookPresets = update
     }
 

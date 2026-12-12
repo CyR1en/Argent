@@ -192,6 +192,7 @@ final class RollModel {
     }
     let presetStore: PresetStore
     var lookPresets: [UserPreset] = []
+    @ObservationIgnored var shelfPresetLoad: (previous: [UserPreset], task: Task<[UserPreset]?, Never>)?
     var presetDocumentImportError: String?
     var presetSelectionAfterStockImport: UUID?
     var stockImportSource: StockImportSource?
