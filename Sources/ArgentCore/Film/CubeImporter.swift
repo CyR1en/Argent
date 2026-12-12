@@ -78,8 +78,18 @@ public enum CubeImporter {
         guard (2...128).contains(size) else { throw LUTError.badSize(size) }
         guard options.boxSpeed.isFinite, options.boxSpeed > 0 else { throw StockError.badValue("Box speed must be positive") }
         let halation = try options.halation.profile()
+        // The source may have been edited after initialization. Check the shape before borrowing its storage.
+        let count = cube.size * cube.size * cube.size
+        guard cube.values.count == count * 3 else {
+            throw LUTError.wrongEntryCount(expected: count, found: cube.values.count / 3)
+        }
         let encoding = LogEncoding()
-        let values = LUT3D.gridValues(size: size) { printValue(at: $0, of: cube, from: options.inputSpace, encoding: encoding) }
+        let inputSpace = options.inputSpace
+        let values = try cube.withSampler { sampler in
+            try LUT3D.gridValues(size: size, decoding: inputSpace == .rawPrint ? nil : encoding) {
+                printValue(sceneOrRaw: $0, of: sampler, from: inputSpace)
+            }
+        }
         return Stock(id: id, displayName: name, status: "custom", boxSpeed: options.boxSpeed,
                      densityRange: encoding.range * log10(Float(2)), negative: .identity(size: 2, encoding: encoding),
                      print: try LUT3D(size: size, encoding: encoding, values: values), grain: options.grain.table,
@@ -90,24 +100,26 @@ public enum CubeImporter {
     /// own axes for `rawPrint`): the value `bake` holds at each node, and the reference its grid is measured against.
     static func printValue(at input: SIMD3<Float>, of cube: LUT3D, from inputSpace: InputSpace,
                            encoding: LogEncoding) -> SIMD3<Float> {
+        let scene = inputSpace == .rawPrint ? input
+            : SIMD3(encoding.decode(input.x), encoding.decode(input.y), encoding.decode(input.z))
+        return cube.withSampler { printValue(sceneOrRaw: scene, of: $0, from: inputSpace) }
+    }
+
+    private static func printValue(sceneOrRaw input: SIMD3<Float>, of cube: LUT3D.Sampler,
+                                   from inputSpace: InputSpace) -> SIMD3<Float> {
+        let encoded: SIMD3<Float>
         switch inputSpace {
         case .rawPrint:
             return cube.sampleTrilinear(encoded: input)
-        case .displaySRGB, .sonySLog3:
-            let scene = SIMD3(encoding.decode(input.x), encoding.decode(input.y), encoding.decode(input.z))
-            let encoded: SIMD3<Float>
-            switch inputSpace {
-            case .displaySRGB:
-                let rgb = rec2020ToSRGB(neutralDisplay(scene))
-                encoded = SIMD3(LUT3D.srgbEncode(rgb.x), LUT3D.srgbEncode(rgb.y), LUT3D.srgbEncode(rgb.z))
-            case .sonySLog3:
-                let rgb = rec2020ToSGamut3Cine(scene)
-                encoded = SIMD3(sLog3(rgb.x), sLog3(rgb.y), sLog3(rgb.z))
-            case .rawPrint: return input
-            }
-            let rgb = cube.sampleTrilinear(encoded: encoded)
-            return sRGBToRec2020(SIMD3(sRGBDecode(rgb.x), sRGBDecode(rgb.y), sRGBDecode(rgb.z)))
+        case .displaySRGB:
+            let rgb = rec2020ToSRGB(neutralDisplay(input))
+            encoded = SIMD3(LUT3D.srgbEncode(rgb.x), LUT3D.srgbEncode(rgb.y), LUT3D.srgbEncode(rgb.z))
+        case .sonySLog3:
+            let rgb = rec2020ToSGamut3Cine(input)
+            encoded = SIMD3(sLog3(rgb.x), sLog3(rgb.y), sLog3(rgb.z))
         }
+        let rgb = cube.sampleTrilinear(encoded: encoded)
+        return sRGBToRec2020(SIMD3(sRGBDecode(rgb.x), sRGBDecode(rgb.y), sRGBDecode(rgb.z)))
     }
 
     private static func sLog3(_ linear: Float) -> Float {
