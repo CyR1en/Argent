@@ -214,9 +214,9 @@ public struct StructuralGrain: Sendable, Equatable, Codable {
 }
 
 /// Phase 3 capture-light transforms: per scene illuminant, the matrix `K_L`, the layer gains `h_L` and the
-/// post-compression camera gray `g'_L` (docs/film-emulation-plan.md, section 2.7). Stocks baked since 2026-12-08
-/// carry the stock's own exposure matrix as every light's `K_L`, so the native light's entry is the native transform
-/// (`Stock.captureIlluminant(_:)`); archived revisions keep the simplex fits they were released with.
+/// post-compression camera gray `g'_L` (docs/film-emulation-plan.md, section 2.7). The native light remains the
+/// native transform. Other lights use signed matrices fitted offline to their spectral prints. Archived
+/// revisions retain the transforms they were released with.
 public struct CaptureResponse: Sendable, Equatable {
     public struct IlluminantTransform: Sendable, Equatable {
         public var displayName: String

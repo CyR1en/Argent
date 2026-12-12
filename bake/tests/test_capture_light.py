@@ -70,3 +70,29 @@ def test_the_gate_rejects_the_simplex_matrices_it_replaced(stocks, reflectances)
         skin = next(r for r in rows if r["set"] == "skin")
         assert skin in V.failures(rows)
         assert skin["median"] > V.GATE["skin"]["median"] and skin["hue"] > V.GATE["skin"]["hue"]
+
+
+@pytest.mark.parametrize("name", ALL_STOCKS)
+def test_held_out_print_fits_improve_both_sets_without_moving_native_light(stocks, name, reflectances):
+    profile = stocks[name]
+    trials = V.held_out(profile, reflectances)
+    assert len(trials) == 4
+    for key, data in reflectances.items():
+        observed = np.vstack([held[key] for held, _ in trials])
+        assert sorted(map(bytes, data)) == sorted(map(bytes, observed))
+    for stock in (profile, *map(profile.with_print_variant, profile.print_variants)):
+        before = V.measure(stock, reflectances, V.native_response(profile))
+        after = V.pooled(stock, trials)
+        assert V.failures(after) == []
+        for a, b in zip(before, after, strict=True):
+            case = stock.id, a["light"], a["set"]
+            assert (a["light"], a["set"]) == (b["light"], b["set"])
+            if a["light"] == profile.capture_response["nativeIlluminant"]:
+                assert b == pytest.approx(a, abs=1e-9), case
+                continue
+            assert b["median"] < a["median"], case
+            if a["set"] == "skin":
+                assert b["p90"] < a["p90"], case
+                assert abs(b["hue"]) < 5, case
+            else:
+                assert b["p90"] <= a["p90"] + 0.2, case

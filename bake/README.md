@@ -45,7 +45,9 @@ revision as its manifest and only the LUTs no bundled stock holds byte for byte:
 bundled stock by the SHA-256 the revision's manifest declares, and verifies it. A revision that changes only manifests
 adds its manifests to the app, and one whose LUT a later bake changes keeps its own copy; `scripts/stock-archive.py`
 fails the build if any revision would not load. `2026-12-08-schema3` replaced `2026-12-06-schema3` when every capture
-light moved to the stock's own exposure matrix.
+light moved to the stock's own exposure matrix. `2026-12-12-schema3` fits the non-native capture lights
+to each negative and its print. The native transforms and all LUTs are unchanged. The archive retains the
+December 8 manifests for edits pinned to that revision.
 
 ## Layout
 
@@ -107,10 +109,22 @@ Process and paper alternatives add named binary LUTs. Each binary begins with ei
 The negative (`negative.py`, `profile.py`, `unmixing.py`, `densitometry.py`):
 
 1. Physical layer exposure comes from a regularized fit to 307 Morimoto natural reflectances and 100 NIST skin reflectances. The physical matrix maps the stock's native camera gray to unit layer exposure. For 3200 K film this gray is the gamut-compressed, equal-CIE-Y Planckian gray in the D55-pinned Rec. 2020 camera space.
-   Each capture light the app offers (`captureResponse`) keeps that matrix and changes only the gray a card under
-   the light decodes to and each layer's gain against the native light (`tools/fit_capture_response.py`; `--check`
-   compares the profiles). `tools/verify_capture_light.py` and `tests/test_capture_light.py` measure every light
-   against spectral truth on skin and natural objects.
+   The native capture light keeps that transform exactly. Each other light in `captureResponse` has its own
+   signed matrix. Its rows sum to one, preserving gray, and the spectra still determine the camera gray and
+   the three layer gains. The renderer uses the same matrix multiply for every light.
+
+   The offline fit minimizes relative layer errors weighted by their effect on the finished print. It estimates
+   a local CIEDE2000 metric from small layer perturbations and downweights outliers. Natural objects have twice
+   the total weight of skin. Print variants share the fit, and Portra 160 Natural shares Portra 160's matrix.
+   After camera white balance the matrix's Frobenius norm may grow by at most 2% over the native matrix under
+   the same light. For independent, equal-variance RGB errors this limits the combined RMS error of the three
+   layers, each relative to its white exposure. The bound assumes no particular camera noise profile.
+
+   From `bake/`, run `PYTHONPATH=. ../.venv/bin/python tools/fit_capture_response.py` to regenerate the profiles
+   or add `--check` to check them without writing. Run `PYTHONPATH=. ../.venv/bin/python tools/verify_capture_light.py`
+   to compare each shipped print with spectral predictions. Add `--native-matrix` for the previous mapping or
+   `--cross-validate` to pool four held-out folds, fitting each on the other three quarters of both sets. These
+   checks measure the spectral model on the project reflectances. Real cameras and mixed lighting can differ.
 2. A homogeneous soft floor with epsilon 0.02 preserves the native reference ray. The lower limit applies when converting to the log address.
 3. Mid-gray sits at 11.49 / box speed lux-seconds: an ISO 2720 meter reading (K 12.5, q 0.65)
    plus Kodak R-27's half stop. The original six gray-card windows intersect at H × S between

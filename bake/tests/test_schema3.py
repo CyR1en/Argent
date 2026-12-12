@@ -58,17 +58,21 @@ def test_native_gray_capture_and_grain_over_schema3_domain(stocks, name):
     if p.capture_illuminant_kelvin:
         assert np.allclose(gains, 1, atol=1e-12, rtol=0)
         assert not np.allclose(p.exposure_matrix.sum(axis=1), 1, atol=.1)
-    # Every capture light exposes through the stock's own matrix in the manifest's unit-row form; a light changes
-    # only the gray it decodes to and the gain the film sees (colour audit A1, tools/fit_capture_response.py).
+    # Signed fits keep the gray axis and orientation and bound total noise gain after white balance.
     unit_rows = negative.exposure_matrix(p) * p.native_reference_gray
     assert np.linalg.det(unit_rows) > 0
     np.testing.assert_allclose(unit_rows.sum(axis=1), 1, rtol=0, atol=1e-5)
     for light in p.capture_response["illuminants"].values():
-        assert np.array_equal(np.array(light["matrix"]), unit_rows)
+        matrix = np.asarray(light["matrix"])
+        gray = np.asarray(light["cameraGray"])
+        assert np.linalg.det(matrix) > 0
+        np.testing.assert_allclose(matrix.sum(axis=1), 1, rtol=0, atol=1e-5)
+        assert np.linalg.norm(matrix / gray) <= 1.020001 * np.linalg.norm(unit_rows / gray)
         assert min(np.min(light["targetGain"]), np.min(light["cameraGray"])) > 0
     # The native light's entry is the native transform as the app reads it (Float), so choosing it renders exactly
     # as choosing no light.
     native = p.capture_response["illuminants"][p.capture_response["nativeIlluminant"]]
+    assert np.array_equal(native["matrix"], unit_rows)
     assert native["targetGain"] == [1.0, 1.0, 1.0]
     assert np.array_equal(np.float32(native["cameraGray"]), np.float32(p.native_reference_gray))
     record = grain.grain_table(p, 3.)
