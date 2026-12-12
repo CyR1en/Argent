@@ -1,8 +1,12 @@
 extension ShaderSource {
+    /// Linear output limits shared with the interval proof in OutputGamutInteriorTests. Two lines let the lower
+    /// bound follow the shadows down without excluding saturated midtones.
+    static let outputGamutInterior = (ceiling: 0.85, shadows: (slope: 0.18, offset: 0.002), lights: (slope: 0.08, offset: 0.01))
+
     /// The output gamut mapping (`OutputGamut.map`, its CPU reference, step for step), in a library of its own
     /// (`GPU.outputGamutStage()`). It reads and writes float, so a picture in half or full floats maps alike.
     ///
-    /// `output_gamut_map` is the mapping as it was first written, line for line: the shaders compile with fast math, so the same
+    /// `output_gamut_map` retains the original mapping for saved recipes: the shaders compile with fast math, so the same
     /// sums written another way (a ray `r0 + s * dr`, a cusp from a table, a secant) round to other bits, and a picture's bytes are
     /// the mapping's contract. What makes the stage fast is only which pixels reach it (`output_gamut_unchanged`) and how they are
     /// dispatched (a list of them, `OutputGamutStage`): every pixel it might move is mapped by `output_gamut_map` itself.
@@ -24,7 +28,15 @@ extension ShaderSource {
         float workingReach;
         int marchSteps;
         int halvings;
+        int blueTangent;
     };
+
+    // Reciprocal C/L on the plane tangent to sRGB red = 0 at 264° (OutputGamut.blueLimit).
+    static float output_gamut_blue_limit(float hueA, float hueB, constant OutputGamutParameters& p) {
+        if (!p.blueTangent || hueB >= 0.0f || hueA < \(OutputGamut.blueStart)f) { return 0.0f; }
+        float inverse = -(\(OutputGamut.blueNormal.x)f * hueA + \(OutputGamut.blueNormal.y)f * hueB);
+        return inverse * p.saturationReach > 1.0f ? inverse : 0.0f;
+    }
 
     static float3 output_gamut_cube(float3 v) { return v * v * v; }
 
@@ -49,6 +61,8 @@ extension ShaderSource {
         float chroma = sqrt(lab.y * lab.y + lab.z * lab.z);
         if (!(chroma > 1e-5f) || !isfinite(lightness) || !isfinite(chroma)) { return rgb; }
 
+        float hueA = lab.y / chroma, hueB = lab.z / chroma;
+        float blue = output_gamut_blue_limit(hueA, hueB, p);
         float reach = 1.0f / p.threshold;
         float3 white = p.rootsFromLab[0];
         float3 rHi = reach * roots;
@@ -62,13 +76,12 @@ extension ShaderSource {
         float3 spaceHi = max(c0, 0.0f) * vHi.x + min(c0, 0.0f) * vLo.x
                        + max(c1, 0.0f) * vHi.y + min(c1, 0.0f) * vLo.y
                        + max(c2, 0.0f) * vHi.z + min(c2, 0.0f) * vLo.z;
-        if (min3(spaceLo.x, spaceLo.y, spaceLo.z) >= 1e-5f && max3(spaceHi.x, spaceHi.y, spaceHi.z) <= 1.0f - 1e-5f) {
+        if (blue == 0.0f && min3(spaceLo.x, spaceLo.y, spaceLo.z) >= 1e-5f && max3(spaceHi.x, spaceHi.y, spaceHi.z) <= 1.0f - 1e-5f) {
             return rgb;
         }
         int steps = p.marchSteps, halvings = p.halvings;
 
         // The hue's cusp.
-        float hueA = lab.y / chroma, hueB = lab.z / chroma;
         float3 step = p.rootsFromLab[1] * hueA + p.rootsFromLab[2] * hueB;
         float lo = 0.0f, hi = p.saturationReach;
         for (int i = 1; i <= steps; i++) {
@@ -82,6 +95,7 @@ extension ShaderSource {
             float3 v = p.spaceFromLMS * output_gamut_cube(white + mid * step);
             if (min3(v.x, v.y, v.z) < 0.0f) { hi = mid; } else { lo = mid; }
         }
+        if (blue > 0.0f) { lo = min(lo, 1.0f / blue); }
         float3 top = p.spaceFromLMS * output_gamut_cube(white + lo * step);
         float cuspL = powr(1.0f / max3(top.x, top.y, top.z), 1.0f / 3.0f);
 
@@ -93,7 +107,9 @@ extension ShaderSource {
         float focal = min(max(cuspL + 0.5f * side * (e1 - sqrt(max(e1 * e1 - 2.0f * k * abs(offset), 0.0f))), 1e-4f), 1.0f - 1e-4f);
 
         float3 toward = float3(lightness - focal, lab.y, lab.z);
-        if (output_gamut_inside(output_gamut_light(reach, focal, toward, p.spaceFromLMS, p))) { return rgb; }
+        if (blue > 0.0f && reach * (chroma * blue - toward.x) > focal) {
+            reach = focal / (chroma * blue - toward.x);
+        } else if (output_gamut_inside(output_gamut_light(reach, focal, toward, p.spaceFromLMS, p))) { return rgb; }
         lo = 0.0f;
         hi = reach;
         for (int i = 1; i <= steps; i++) {
@@ -138,11 +154,22 @@ extension ShaderSource {
     // ---- Which pixels `output_gamut_map` leaves as they are, without its searches ----
     //
     // `output_gamut_map` leaves a colour as it is where the point `reach` of the way out along its line from the focal gray is
-    // inside the space. Its first test bounds that point for every focal gray in [0, 1]; most colours fail it and go on to the
-    // cusp's search (8 steps and 20 halvings) only to find the point inside. Here the cusp's lightness comes from a table over hue
+    // inside the space. First bound that point in linear light for every focal gray, before even taking cube roots.
+    // For the remaining colours the cusp's lightness comes from a table over hue
     // (`OutputGamutCuspBin`, an interval holding the search's answer), the focal gray from it as an interval (`output_gamut_focal`),
     // and the point's box from that interval, with a margin of 1e-3 against the 1e-5 or so the searches' own rounding moves it:
     // a colour this finds inside is one the search finds inside too, so it is left as it is either way.
+
+    // With threshold 0.95 the point at reach is spaceFromLMS * (cbrt(lms) - 0.05 * focal)^3 / 0.95^3.
+    // The inverse matrix averages the space's channels, so each LMS value is in [lo, hi] too. The two lines below
+    // leave room for the largest error of the secant of that cube-root expression on [lo, hi], even after the
+    // matrix's negative weights. OutputGamutInteriorTests bounds the error over the whole region and all focal grays.
+    static bool output_gamut_linear_inside(float3 space, float threshold) {
+        float lo = min3(space.x, space.y, space.z), hi = max3(space.x, space.y, space.z);
+        float shadows = \(outputGamutInterior.shadows.slope)f * hi + \(outputGamutInterior.shadows.offset)f;
+        float lights = \(outputGamutInterior.lights.slope)f * hi + \(outputGamutInterior.lights.offset)f;
+        return threshold == 0.95f && hi <= \(outputGamutInterior.ceiling)f && lo >= min(shadows, lights);
+    }
 
     // One bin of the table over hue: the cusp's lightness at the bin's start and its rise across it, and how far the search's
     // answer can be from that line anywhere in the bin (measured, with margins; `OutputGamutStage.cuspTable`).
@@ -201,6 +228,8 @@ extension ShaderSource {
     // True only where `output_gamut_map` leaves `rgb` exactly as it is; false sends the pixel to `output_gamut_map`.
     static bool output_gamut_unchanged(float3 rgb, constant OutputGamutParameters& p, constant OutputGamutCuspBin* table, uint bins) {
         float3 lms = p.lmsFromWorking * rgb;
+        float3 space = p.spaceFromLMS * lms;
+        if (output_gamut_linear_inside(space, p.threshold)) { return true; }
         float3 roots = float3(copysign(powr(abs(lms.x), 1.0f / 3.0f), lms.x),
                               copysign(powr(abs(lms.y), 1.0f / 3.0f), lms.y),
                               copysign(powr(abs(lms.z), 1.0f / 3.0f), lms.z));
@@ -209,7 +238,7 @@ extension ShaderSource {
         float chroma = sqrt(lab.y * lab.y + lab.z * lab.z);
         if (!(chroma > 1e-5f) || !isfinite(lightness) || !isfinite(chroma)) { return true; }
         float reach = 1.0f / p.threshold;
-        if (output_gamut_box_inside(roots, reach, 0.0f, 1.0f, 1e-3f, p)) { return true; }
+        if (output_gamut_blue_limit(lab.y / chroma, lab.z / chroma, p) > 0.0f) { return false; }
         float2 cusp = output_gamut_cusp_interval(lab, table, bins);
         float2 focal = output_gamut_focal(lightness, chroma, cusp.x, cusp.y, p);
         return output_gamut_box_inside(roots, reach, focal.x, focal.y, 1e-3f, p);
@@ -224,6 +253,7 @@ extension ShaderSource {
         if (index > count) { return; }
         float angle = -M_PI_F + 2.0f * M_PI_F * (float(index) / float(count));
         float hueA = cos(angle), hueB = sin(angle);
+        float blue = output_gamut_blue_limit(hueA, hueB, p);
         int steps = p.marchSteps, halvings = p.halvings;
         float3 white = p.rootsFromLab[0];
         float3 step = p.rootsFromLab[1] * hueA + p.rootsFromLab[2] * hueB;
@@ -239,6 +269,7 @@ extension ShaderSource {
             float3 v = p.spaceFromLMS * output_gamut_cube(white + mid * step);
             if (min3(v.x, v.y, v.z) < 0.0f) { hi = mid; } else { lo = mid; }
         }
+        if (blue > 0.0f) { lo = min(lo, 1.0f / blue); }
         float3 top = p.spaceFromLMS * output_gamut_cube(white + lo * step);
         cusps[index] = powr(1.0f / max3(top.x, top.y, top.z), 1.0f / 3.0f);
     }

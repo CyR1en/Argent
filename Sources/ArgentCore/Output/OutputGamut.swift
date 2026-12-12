@@ -24,11 +24,14 @@ public enum OutputGamut: String, Sendable, Hashable, CaseIterable {
     /// 2026-12-08-1: Oklab, the adaptive focal point toward the cusp at alpha 0.5, threshold 0.95, power 1.2, limit Rec. 2020.
     case v2026_12_08_1 = "2026-12-08-1"
 
+    /// The same shoulder with a continuous inner boundary at the fold of the sRGB blue primary.
+    case v2026_12_12_1 = "2026-12-12-1"
+
     /// What a new frame takes.
-    public static let current = OutputGamut.v2026_12_08_1
+    public static let current = OutputGamut.v2026_12_12_1
     public static let currentVersion = current.rawValue
     /// Every mapping version this build renders, oldest first; the clip has none.
-    public static let versions = [v2026_12_08_1.rawValue]
+    public static let versions = [v2026_12_08_1.rawValue, v2026_12_12_1.rawValue]
 
     /// The mapping as a recipe names it (`Recipe.Render.outputGamut`), `nil` for the clip.
     public var version: String? { self == .clip ? nil : rawValue }
@@ -45,6 +48,10 @@ public enum OutputGamut: String, Sendable, Hashable, CaseIterable {
         switch self {
         case .clip: return nil
         case .v2026_12_08_1: return Parameters.v2026_12_08_1[space]
+        case .v2026_12_12_1:
+            var parameters = Parameters.v2026_12_08_1[space]
+            if space == .sRGB { parameters?.blueTangent = 1 }
+            return parameters
         }
     }
 
@@ -85,6 +92,22 @@ extension OutputGamut {
         /// inside this many times: a march, so a line that leaves the space and comes back finds where it first left.
         public var marchSteps: Int32
         public var halvings: Int32
+        public var blueTangent: Int32 = 0
+    }
+
+    // In sRGB near 264.2°, red as a function of C/L dips below zero and returns before green reaches
+    // zero. Even a perfect first-root search would jump at the double root. Continue the red boundary
+    // on its tangent at 264°, just before re-entry becomes possible, until it meets green = 0.
+    // At L = 1 the first red zero is C = 0.579904. The gradient of linear red with respect to Lab
+    // there, divided by its L component, gives the plane L + 23.37486 a − 0.722874 b = 0.
+    // The reciprocal saturation limit is zero outside that arc. The GPU uses these same constants.
+    static let blueStart: Float = -0.10452846 // cos(264°)
+    static let blueNormal = SIMD2<Float>(23.37486, -0.72287405)
+
+    static func blueLimit(_ hueA: Float, _ hueB: Float, _ p: Parameters) -> Float {
+        guard p.blueTangent != 0, hueB < 0, hueA >= blueStart else { return 0 }
+        let inverse = -(blueNormal.x * hueA + blueNormal.y * hueB)
+        return inverse * p.saturationReach > 1 ? inverse : 0
     }
 
     /// The CPU reference: the Metal source (`ShaderSource.outputGamut`) step for step, so the two agree to rounding.
@@ -110,6 +133,8 @@ extension OutputGamut {
             let mid = (lo + hi) * 0.5
             if saturated(mid).min() < 0 { hi = mid } else { lo = mid }
         }
+        let blue = blueLimit(hueA, hueB, p)
+        if blue > 0 { lo = min(lo, 1 / blue) }
         let cuspL = Foundation.cbrt(1 / saturated(lo).max())
 
         // The focal gray (Ottosson's adaptive L0 toward the cusp).
@@ -125,8 +150,12 @@ extension OutputGamut {
             matrix * cube(p.rootsFromLab * SIMD3<Float>(focal + s * toward.x, s * toward.y, s * toward.z))
         }
         func inside(_ v: SIMD3<Float>) -> Bool { v.min() >= 0 && v.max() <= 1 }
-        let reach = 1 / p.threshold
-        if inside(light(reach, p.spaceFromLMS)) { return rgb }
+        var reach = 1 / p.threshold
+        // Intersect the line with the same plane used for the cusp. Shorten the search only
+        // when it would cross the plane, still checking for an earlier exit through another channel.
+        if blue > 0 && reach * (chroma * blue - toward.x) > focal {
+            reach = focal / (chroma * blue - toward.x)
+        } else if inside(light(reach, p.spaceFromLMS)) { return rgb }
         lo = 0
         hi = reach
         for i in 1...steps {

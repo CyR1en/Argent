@@ -403,12 +403,12 @@ struct OutputStagesBenchTests {
             for (name, texture) in inputs {
                 let before = Self.texels(texture)
                 for space in OutputSpace.allCases {
-                    let expected = Self.texels(try #require(try main.mapped(texture, into: space, gamut: .current)))
-                    let copied = try #require(try stage.map(texture, into: space, gamut: .current, inPlace: false))
+                    let expected = Self.texels(try #require(try main.mapped(texture, into: space, gamut: .v2026_12_08_1)))
+                    let copied = try #require(try stage.map(texture, into: space, gamut: .v2026_12_08_1, inPlace: false))
                     let got = Self.texels(copied.texture)
                     #expect(got == expected, "\(name) into \(space), a copy: \(Self.differingTexels(got, expected)) samples differ")
                     let given = try Self.copy(gpu, texture)
-                    #expect(try stage.map(given, into: space, gamut: .current, inPlace: true) == nil)
+                    #expect(try stage.map(given, into: space, gamut: .v2026_12_08_1, inPlace: true) == nil)
                     let inPlace = Self.texels(given)
                     #expect(inPlace == expected, "\(name) into \(space), in place: \(Self.differingTexels(inPlace, expected)) samples differ")
                     #expect(try stage.map(texture, into: space, gamut: .clip, inPlace: false) == nil)
@@ -457,6 +457,8 @@ struct OutputStagesBenchTests {
                 float3 v = p.spaceFromLMS * output_gamut_cube(white + mid * step);
                 if (min3(v.x, v.y, v.z) < 0.0f) { hi = mid; } else { lo = mid; }
             }
+            float blue = output_gamut_blue_limit(hueA, hueB, p);
+            if (blue > 0.0f) { lo = min(lo, 1.0f / blue); }
             float3 top = p.spaceFromLMS * output_gamut_cube(white + lo * step);
             float cuspL = powr(1.0f / max3(top.x, top.y, top.z), 1.0f / 3.0f);
             float2 interval = output_gamut_cusp_interval(lab, table, sizes.x);
@@ -514,7 +516,7 @@ struct OutputStagesBenchTests {
                 let before = Self.texels(texture)
                 let sizes: [Int?] = [nil, 2048, 480]
                 for space in OutputSpace.allCases {
-                    for gamut in [OutputGamut.clip, .current] {
+                    for gamut in [OutputGamut.clip, .v2026_12_08_1] {
                         for longEdge in sizes {
                             try autoreleasepool {
                                 let what = "\(name) \(space) \(gamut.rawValue) \(longEdge.map(String.init) ?? "full")"
