@@ -76,31 +76,12 @@ public struct SequenceDescriptor: Sendable, Equatable {
                                     let rows = Self.gridSpan(v, of: height, over: gridHeight)
                                     for u in 0..<width {
                                         let columns = Self.gridSpan(u, of: width, over: gridWidth)
-                                        let n = Float(rows.count * columns.count)
-                                        var light = SIMD3<Float>(repeating: 0), share: Float = 0, offset: Float = 0
-                                        // The spread is taken about the block's first cell, so a flat block's is exactly zero.
-                                        let first = stops[rows.lowerBound * gridWidth + columns.lowerBound]
-                                        for row in rows {
-                                            for column in columns {
-                                                let index = row * gridWidth + column
-                                                light += all[index]
-                                                share += gridUnclipped[index]
-                                                offset += stops[index] - first
-                                            }
-                                        }
-                                        let mean = offset / n
-                                        var spread: Float = 0
-                                        for row in rows {
-                                            for column in columns {
-                                                let d = stops[row * gridWidth + column] - first - mean
-                                                spread += d * d
-                                            }
-                                        }
-                                        light /= n
+                                        let (means, detail) = Self.block(rows: rows, columns: columns, stride: gridWidth,
+                                                                         all: all, unclipped: gridUnclipped, stops: stops)
                                         let cell = v * width + u
-                                        rgbOut[3 * cell] = light.x; rgbOut[3 * cell + 1] = light.y; rgbOut[3 * cell + 2] = light.z
-                                        unclippedOut[cell] = share / n
-                                        detailOut[cell] = (spread / n).squareRoot()
+                                        rgbOut[3 * cell] = means.x; rgbOut[3 * cell + 1] = means.y; rgbOut[3 * cell + 2] = means.z
+                                        unclippedOut[cell] = means.w
+                                        detailOut[cell] = detail
                                     }
                                 }
                                 detailCount = count
@@ -114,6 +95,54 @@ public struct SequenceDescriptor: Sendable, Equatable {
         }
         unclipped = unclippedCells
         detail = detailCells
+    }
+
+    /// The means of RGB and unclipped share, and the spread of the stops. The fourth lane lets
+    /// the share use the same adds and division as the light, each in the grid's original order.
+    @inline(__always)
+    private static func block(rows: Range<Int>, columns: Range<Int>, stride: Int, all: UnsafePointer<SIMD3<Float>>,
+                              unclipped: UnsafePointer<Float>, stops: UnsafePointer<Float>) -> (SIMD4<Float>, Float) {
+        // Measure offsets from the first cell so a flat block's spread is exactly zero.
+        let first = stops[rows.lowerBound * stride + columns.lowerBound]
+
+        @inline(__always)
+        func measure(_ width: Int) -> (SIMD4<Float>, Float) {
+            let n = Float(width * rows.count)
+            var sum = SIMD4<Float>.zero, offset: Float = 0
+            for row in rows {
+                let base = row * stride + columns.lowerBound
+                let light = all + base, share = unclipped + base, levels = stops + base
+                for column in 0..<width {
+                    sum += SIMD4(light[column], share[column])
+                    offset += levels[column] - first
+                }
+            }
+            let mean = offset / n
+            var spread: Float = 0
+            for row in rows {
+                let levels = stops + (row * stride + columns.lowerBound)
+                for column in 0..<width {
+                    let d = levels[column] - first - mean
+                    spread += d * d
+                }
+            }
+            return (sum / n, (spread / n).squareRoot())
+        }
+
+        // A 240-cell grid gives blocks three or four columns wide. The analyzer's long side
+        // can reach 479 cells, or eight per block. Constant widths let both loops unroll
+        // without regrouping the sums. Rounding on a narrow portrait can give wider blocks.
+        switch columns.count {
+        case 1: return measure(1)
+        case 2: return measure(2)
+        case 3: return measure(3)
+        case 4: return measure(4)
+        case 5: return measure(5)
+        case 6: return measure(6)
+        case 7: return measure(7)
+        case 8: return measure(8)
+        default: return measure(columns.count)
+        }
     }
 
     /// The grid columns or rows that descriptor column or row `index` of `count` holds over a grid

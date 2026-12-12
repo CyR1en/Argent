@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import Metal
+import simd
 
 /// What auto development measures in a frame, once, from the contact sheet's scene-linear
 /// decode, so the sheet, the frame view and the develop print it the same way.
@@ -424,14 +425,32 @@ public enum ExposureAnalyzer {
         return SIMD4<Float>(Float(h.x), Float(h.y), Float(h.z), Float(h.w))
     }
 
+    /// Revisit a cell that contains nonfinite RGB or clipped light, skipping whole pixels.
+    @inline(__always)
+    private static func filteredCell(_ pixels: UnsafeRawPointer, rowBytes: Int, xs: Range<Int>, ys: Range<Int>,
+                                     clip: Float) -> (sum: SIMD4<Float>, count: Int32, brightest: Float) {
+        var sum = SIMD4<Float>.zero, count: Int32 = 0, brightest: Float = 0
+        for y in ys {
+            for x in xs {
+                let v = pixel(pixels, y * rowBytes + x * 8)
+                guard v.x.isFinite && v.y.isFinite && v.z.isFinite else { continue }
+                let peak = max(max(v.x, v.y), v.z)
+                guard peak < clip else { continue }
+                sum += v
+                count &+= 1
+                brightest = max(brightest, peak)
+            }
+        }
+        return (sum, count, brightest)
+    }
+
     /// The grid of `layout`'s cells over `pixels`, the frame's RGBA half floats row by row, each cell's
     /// light the mean of its pixels. `brightestBeyond` is the brightest finite light the caller's array
     /// holds past the frame. With `stops`, each cell's `luminanceStops` too, written there.
     ///
     /// The same sums as one pass that adds a cell's pixels in rows from its first: the bands of cell
-    /// rows are summed at once, all their finite light with its brightest, and each cell is finished as
-    /// though it kept all of it, which a cell whose brightest is under the frame's clip does, the same
-    /// sum; only a cell that holds a clipped pixel is read again for what it keeps once the clip is known.
+    /// rows are summed at once and each cell initially keeps all its finite light. Once the frame's
+    /// clip is known, the maximum for each band and cell tells us which cells to revisit.
     private static func cellGrid(_ layout: GridLayout, pixels: UnsafeRawPointer, noise: DecodedNoise?,
                                  clipFloorStops: Float, brightestBeyond: Float,
                                  stops: UnsafeMutablePointer<Float>? = nil) -> Grid {
@@ -442,7 +461,6 @@ public enum ExposureAnalyzer {
         let maxima = UnsafeMutablePointer<Float>.allocate(capacity: count)
         let bands = min(rows, max(1, min(2 * processors, width * height / 32_768)))
         let bandBrightest = UnsafeMutablePointer<Float>.allocate(capacity: bands)
-        bandBrightest.initialize(repeating: 0, count: bands)
         defer { counts.deallocate(); maxima.deallocate(); bandBrightest.deallocate() }
         let covered = min(columns * step, width)
         let stopsFloor = 0.18 * exp2(ExposureAnalyzer.floorStops)
@@ -461,51 +479,55 @@ public enum ExposureAnalyzer {
                         // rows that no cell holds.
                         forEachBand(rows, bands: bands) { band, cellRows in
                             let pixels = work.pixels
-                            var outside: Float = 0
+                            var bandPeak: Float = 0
                             for row in cellRows {
                                 let y0 = row * step, y1 = min(y0 + step, height)
                                 for column in 0..<columns {
                                     let x0 = column * step, x1 = min(x0 + step, width)
-                                    var sum = SIMD4<Float>(repeating: 0), n: Int32 = 0, brightest: Float = 0
+                                    // Add pixels in row order, keeping a maximum per channel. Any nonfinite RGB
+                                    // makes its channel's sum nonfinite, so only those cells need per-pixel tests.
+                                    // Alpha never participates in the test or the peak.
+                                    var sum = SIMD4<Float>.zero, peak = SIMD4<Float>.zero
                                     for y in y0..<y1 {
                                         let start = y * rowBytes + x0 * 8
                                         for offset in stride(from: start, to: start + (x1 - x0) * 8, by: 8) {
                                             let v = pixel(pixels, offset)
-                                            guard v.x.isFinite && v.y.isFinite && v.z.isFinite else { continue }
-                                            sum += v; n &+= 1
-                                            brightest = max(brightest, max(max(v.x, v.y), v.z))
+                                            sum += v
+                                            peak = simd_max(peak, v)
                                         }
                                     }
+                                    let n: Int32, brightest: Float
+                                    if sum.x.isFinite && sum.y.isFinite && sum.z.isFinite {
+                                        n = Int32((x1 - x0) * (y1 - y0))
+                                        brightest = max(max(peak.x, peak.y), peak.z)
+                                    } else {
+                                        (sum, n, brightest) = filteredCell(pixels, rowBytes: rowBytes, xs: x0..<x1,
+                                                                          ys: y0..<y1, clip: .infinity)
+                                    }
+                                    bandPeak = max(bandPeak, brightest)
                                     let index = row * columns + column
                                     work.counts[index] = n; work.maxima[index] = brightest
-                                    let keptCount = Float(n)
-                                    var cellLight = n > 0 ? SIMD3(sum.x, sum.y, sum.z) / keptCount : SIMD3<Float>(repeating: 0)
+                                    var cellAll = n > 0 ? SIMD3(sum.x, sum.y, sum.z) / Float(n) : .zero
+                                    if let noise, n > 0 { cellAll = noise.unlifted(cellAll) }
                                     out.weight[index] = n > 0 ? layout.ringWeight(column: column, row: row) : 0
-                                    let pixelCount = max(Float(n), 1)
-                                    var cellAll = SIMD3(sum.x, sum.y, sum.z) / pixelCount
-                                    if let noise {
-                                        if n > 0 { cellLight = noise.unlifted(cellLight) }
-                                        cellAll = noise.unlifted(cellAll)
-                                    }
-                                    out.light[index] = cellLight
+                                    out.light[index] = cellAll
                                     out.all[index] = cellAll
-                                    out.unclipped[index] = keptCount / pixelCount
+                                    out.unclipped[index] = n > 0 ? 1 : 0
                                     work.stops?[index] = log2(max((cellAll * Rec2020.luma).sum(), stopsFloor))
                                 }
                                 if covered < width {
                                     for y in y0..<y1 {
                                         for x in covered..<width {
                                             let v = pixel(pixels, y * rowBytes + x * 8)
-                                            if v.x.isFinite && v.y.isFinite && v.z.isFinite { outside = max(outside, max(max(v.x, v.y), v.z)) }
+                                            if v.x.isFinite && v.y.isFinite && v.z.isFinite { bandPeak = max(bandPeak, max(max(v.x, v.y), v.z)) }
                                         }
                                     }
                                 }
                             }
-                            work.bandBrightest[band] = outside
+                            work.bandBrightest[band] = bandPeak
                         }
                         var brightest = brightestBeyond
                         for band in 0..<bands { brightest = max(brightest, bandBrightest[band]) }
-                        for index in 0..<count { brightest = max(brightest, maxima[index]) }
                         for y in min(rows * step, height)..<height {
                             for x in 0..<width {
                                 let v = pixel(pixels, y * rowBytes + x * 8)
@@ -513,31 +535,23 @@ public enum ExposureAnalyzer {
                             }
                         }
                         // A frame whose brightest light could not have clipped keeps all of it.
-                        let clip = brightest >= 0.18 * exp2(clipFloorStops) ? brightest * 0.97 : .infinity
-                        // The cells that hold a clipped pixel: their light without them.
-                        var clipped: [Int] = []
-                        for index in 0..<count where !(maxima[index] < clip) { clipped.append(index) }
-                        clipped.withUnsafeBufferPointer { clippedCells in
-                            let list = UncheckedIndices(indices: clippedCells.baseAddress)
-                            forEachBand(clippedCells.count, bands: cellBands(clippedCells.count)) { _, range in
-                                for item in range {
-                                    let index = list.indices![item]
-                                    let row = index / columns, column = index % columns
+                        if brightest >= 0.18 * exp2(clipFloorStops) {
+                            let clip = brightest * 0.97
+                            forEachBand(rows, bands: bands) { band, cellRows in
+                                guard work.bandBrightest[band] >= clip else { return }
+                                for row in cellRows {
                                     let y0 = row * step, y1 = min(y0 + step, height)
-                                    let x0 = column * step, x1 = min(x0 + step, width)
-                                    var kept = SIMD4<Float>(repeating: 0), k: Int32 = 0
-                                    for y in y0..<y1 {
-                                        for x in x0..<x1 {
-                                            let v = pixel(work.pixels, y * rowBytes + x * 8)
-                                            guard v.x.isFinite && v.y.isFinite && v.z.isFinite else { continue }
-                                            if max(max(v.x, v.y), v.z) < clip { kept += v; k &+= 1 }
-                                        }
+                                    for column in 0..<columns {
+                                        let index = row * columns + column
+                                        guard work.maxima[index] >= clip else { continue }
+                                        let x0 = column * step, x1 = min(x0 + step, width)
+                                        let (kept, k, _) = filteredCell(work.pixels, rowBytes: rowBytes, xs: x0..<x1,
+                                                                        ys: y0..<y1, clip: clip)
+                                        var cellLight = k > 0 ? SIMD3(kept.x, kept.y, kept.z) / Float(k) : .zero
+                                        if let noise, k > 0 { cellLight = noise.unlifted(cellLight) }
+                                        out.light[index] = cellLight
+                                        out.unclipped[index] = Float(k) / max(Float(work.counts[index]), 1)
                                     }
-                                    let keptCount = Float(k)
-                                    var cellLight = k > 0 ? SIMD3(kept.x, kept.y, kept.z) / keptCount : SIMD3<Float>(repeating: 0)
-                                    if let noise, k > 0 { cellLight = noise.unlifted(cellLight) }
-                                    out.light[index] = cellLight
-                                    out.unclipped[index] = keptCount / max(Float(work.counts[index]), 1)
                                 }
                             }
                         }
@@ -862,21 +876,27 @@ public enum ExposureAnalyzer {
             samples.sort { $0.value < $1.value }
             return
         }
+        // The key is cheap to recover from the sample. Scattering just the samples saves two
+        // arrays of keys and keeps each pass to a single stream of writes.
+        @inline(__always)
+        func levelKey(_ value: Float) -> UInt32 {
+            let bits = value == 0 ? UInt32.zero : value.bitPattern
+            return bits & 0x8000_0000 != 0 ? ~bits : bits | 0x8000_0000
+        }
         let digitBits = 11, buckets = 1 << digitBits, passes = 3
-        let keys = UnsafeMutablePointer<UInt32>.allocate(capacity: 2 * n)
         let histograms = UnsafeMutablePointer<Int>.allocate(capacity: passes * buckets)
-        defer { keys.deallocate(); histograms.deallocate() }
+        defer { histograms.deallocate() }
         histograms.initialize(repeating: 0, count: passes * buckets)
         var ordered = true
+        var varyingBits: UInt32 = 0
         let orderable = samples.withUnsafeBufferPointer { source -> Bool in
-            var previous: UInt32 = 0
+            var previous = levelKey(source[0].value)
             for i in 0..<n {
                 let value = source[i].value
                 if value.isNaN { return false }
-                let bits = (value == 0 ? Float(0) : value).bitPattern
-                let key = bits & 0x8000_0000 != 0 ? ~bits : bits | 0x8000_0000
-                keys[i] = key
+                let key = levelKey(value)
                 if key < previous { ordered = false }
+                varyingBits |= key ^ previous
                 previous = key
                 for pass in 0..<passes {
                     histograms[pass * buckets + Int((key >> UInt32(pass * digitBits)) & UInt32(buckets - 1))] += 1
@@ -889,37 +909,33 @@ public enum ExposureAnalyzer {
             return
         }
         guard !ordered else { return }
-        // Initialized whole, as an array's elements must be: the passes' scatters overwrite every element anyway.
-        var scratch = [LevelSample](repeating: LevelSample(value: 0, weight: 0), count: n)
-        var sourceKeys = keys, targetKeys = keys + n
+        // An unordered input has at least one varying digit. Its first scatter fills every slot.
         var inSamples = true
-        samples.withUnsafeMutableBufferPointer { a in
-            scratch.withUnsafeMutableBufferPointer { b in
+        let scratch = [LevelSample](unsafeUninitializedCapacity: n) { b, initialized in
+            samples.withUnsafeMutableBufferPointer { a in
                 var source = a.baseAddress!, target = b.baseAddress!
                 for pass in 0..<passes {
+                    let shift = UInt32(pass * digitBits), mask = UInt32(buckets - 1)
+                    if (varyingBits >> shift) & mask == 0 { continue }
                     let counts = histograms + pass * buckets
-                    // A digit every key shares moves nothing.
-                    if (0..<buckets).contains(where: { counts[$0] == n }) { continue }
                     var offset = 0
                     for bucket in 0..<buckets {
                         let c = counts[bucket]
                         counts[bucket] = offset
                         offset += c
                     }
-                    let shift = UInt32(pass * digitBits), mask = UInt32(buckets - 1)
                     for i in 0..<n {
-                        let key = sourceKeys[i]
-                        let bucket = Int((key >> shift) & mask)
+                        let sample = source[i]
+                        let bucket = Int((levelKey(sample.value) >> shift) & mask)
                         let at = counts[bucket]
                         counts[bucket] = at + 1
-                        targetKeys[at] = key
-                        target[at] = source[i]
+                        target[at] = sample
                     }
-                    swap(&sourceKeys, &targetKeys)
                     swap(&source, &target)
                     inSamples.toggle()
                 }
             }
+            initialized = n
         }
         if !inSamples { samples = scratch }
     }
@@ -932,10 +948,6 @@ private struct CellWork: @unchecked Sendable {
     let maxima: UnsafeMutablePointer<Float>
     let bandBrightest: UnsafeMutablePointer<Float>
     let stops: UnsafeMutablePointer<Float>?
-}
-
-private struct UncheckedIndices: @unchecked Sendable {
-    let indices: UnsafePointer<Int>?
 }
 
 private struct CellOutput: @unchecked Sendable {
