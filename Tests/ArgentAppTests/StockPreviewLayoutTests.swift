@@ -24,6 +24,21 @@ import Testing
     /// The import sheet's pane.
     private static let pane = CGSize(width: 330, height: 300)
 
+    @Test func aFailedRestoreRevealsTheCameraPreviewEvenMidFade() throws {
+        let preview = FilmRequest.StockKey(id: "custom", digest: "preview")
+        let saved = FilmRequest.StockKey(id: "custom", digest: "saved")
+        var layers = FilmLayers()
+        let first = try Self.image(60, 40), second = try Self.image(120, 80)
+        layers.outgoing = first
+        layers.show(second, stock: preview)
+
+        // A failed resize of this stock keeps its picture. A different revision is another stock.
+        layers.discardIfStockChanged(to: preview)
+        #expect(layers.image === second && layers.outgoing === first)
+        layers.discardIfStockChanged(to: saved)
+        #expect(layers.image == nil && layers.outgoing == nil)
+    }
+
     @Test func rendersAtThePanesOwnPixels() {
         let landscape = Self.frame(), portrait = Self.frame(portrait: true)
         let retina = StockPreviewLayout(pane: Self.pane, displayScale: 2)

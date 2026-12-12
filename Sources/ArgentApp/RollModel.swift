@@ -19,6 +19,7 @@ final class RollModel {
     private(set) var picked = MultiSelection<Frame.ID>() {
         didSet {
             if picked.lead != oldValue.lead {
+                stockPreview = nil
                 if case .frame = halationAdjusting { suspendHalationAdjusting(writing: true) }
                 curveGraphFocusRequest = nil
                 if inspectorNavigation.destination != nil { inspectorNavigation.clearDestination() }
@@ -191,6 +192,7 @@ final class RollModel {
     }
     let presetStore: PresetStore
     var lookPresets: [UserPreset] = []
+    @ObservationIgnored var shelfPresetLoad: (previous: [UserPreset], task: Task<[UserPreset]?, Never>)?
     var presetDocumentImportError: String?
     var presetSelectionAfterStockImport: UUID?
     var stockImportSource: StockImportSource?
@@ -325,6 +327,7 @@ final class RollModel {
     /// Rolls page or Settings. A roll opening shows the roll.
     var requestedPage = WorkspacePage.roll {
         didSet {
+            if requestedPage != oldValue { stockPreview = nil }
             if requestedPage == .roll { developPageReturnsToFrame = false }
             if requestedPage != oldValue, workspacePage != .roll { endInspectorInteraction() }
         }
@@ -333,8 +336,11 @@ final class RollModel {
     @ObservationIgnored var developPageReturnsToFrame = false
     /// The page Settings was opened over, which closing Settings returns to.
     @ObservationIgnored var settingsReturnPage: WorkspacePage = .roll
-    /// The stock panel over the bottom of the workspace, in place of its dock (Stock in the rail).
-    var isStockPanelShown = false
+    /// The stock shelf unfolds above the palette. Browsing it never sets the roll or frame's stock.
+    var isStockPanelShown = false {
+        didSet { if !isStockPanelShown { stockPreview = nil } }
+    }
+    var stockPreview: StockPreview?
     /// The frame view's split comparison: the neutral raw left of a divider the pointer moves,
     /// film right of it, in one picture so the two keep one geometry, zoom and pan.
     var isSplitComparing = false
@@ -513,6 +519,7 @@ final class RollModel {
     /// The frame view is showing the selected frame, in place of the contact sheet.
     private(set) var isFrameOpen = false {
         didSet {
+            if isFrameOpen != oldValue { stockPreview = nil }
             if !isFrameOpen {
                 endInspectorInteraction()
                 if inspectorNavigation.destination != nil { inspectorNavigation.clearDestination() }
@@ -746,6 +753,7 @@ final class RollModel {
     /// choosing the roll's makes follow the roll again; on the sheet the whole roll's.
     func selectStock(_ index: Int) {
         guard let stock = installedStocks[safe: index] else { return }
+        stockPreview = nil
         if let frame = shownFrame {
             setFrameLook(for: frame, stockID: stock.id)
         } else if let folder = roll?.folder {
@@ -813,6 +821,7 @@ final class RollModel {
         if previousActiveID != activeID || referencedIDs.contains(where: { previousDigests[$0] != nextDigests[$0] }) {
             settingsChanged()
         }
+        stockPreview = nil
         stockVersion &+= 1
         return library
     }
@@ -1914,6 +1923,7 @@ final class RollModel {
         opening = nil
         openingRollLook = nil
         rollLookUndoBase = nil
+        stockPreview = nil
         clearManualSession()
         // Each start is matched by one stop, also when the same folder opens again.
         accessedFolder?.stopAccessingSecurityScopedResource()

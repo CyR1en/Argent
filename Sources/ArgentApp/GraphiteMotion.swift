@@ -395,21 +395,6 @@ extension AnyTransition {
 
 // MARK: - A button reshaping
 
-/// A button's title that gives way to the next, each out of focus as it goes and comes, while the button, one view
-/// whatever it says, takes the next title's width and its glass with it. The caller's animation paces both
-/// (`Graphite.Motion.reshape`).
-struct ReshapingTitle: View {
-    let text: String
-
-    var body: some View {
-        ZStack {
-            Text(verbatim: text)
-                .id(text)
-                .transition(.blurReplace)
-        }
-    }
-}
-
 /// A button budding off the one before it: narrow and against that one's edge, drawing out to its place and size. In a
 /// `GlassEffectContainer` the two are one drop of glass until it has come clear.
 private struct Bud: ViewModifier {

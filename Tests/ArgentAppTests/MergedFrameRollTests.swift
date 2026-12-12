@@ -50,6 +50,47 @@ func writeMergeDocument(_ raws: [URL], base: Int) throws -> URL {
         }
     }
 
+    @Test func stockSampleSharesTheReplacementBasesDecodeSize() async throws {
+        try await AutoDecisionStateTests.withRoll { fixture in
+            let model = fixture.model(), gate = MeasurementGate()
+            let (original, document) = try await Self.openMerged(fixture, in: model, through: gate)
+            defer { AutoDecisionStateTests.close(model, gate) }
+            var info = original.info
+            info.orientation = .right
+            let stale = original.reading(info)
+            let layout = FrameLayout(area: CGSize(width: 1200, height: 600), displayScale: 2)
+            try #require(layout.pixels(stale) == 1200)
+            var request = FilmRequest(frame: stale.url, stock: 0, settings: .init(), space: .sRGB,
+                                      pixelSize: 144, source: SourceStamp.of(document))
+            try writeMergeDocument(original.rawURLs, base: 2)
+            #expect(await request.cellSource(for: stale, sharing: layout) == nil)
+            request.source = SourceStamp.of(document)
+            let sample = try #require(await request.cellSource(for: stale, sharing: layout))
+            #expect(sample.snapshot.frame.baseURL == original.rawURLs[2])
+            #expect(sample.frameViewSide == 1800)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func aFilmWaitingForTheResizeRejectsAChangedDocumentOrMember(changeMember: Bool) async throws {
+        try await AutoDecisionStateTests.withRoll { fixture in
+            let model = fixture.model(), gate = MeasurementGate()
+            let (merged, document) = try await Self.openMerged(fixture, in: model, through: gate)
+            defer { AutoDecisionStateTests.close(model, gate) }
+            let request = FilmRequest(frame: merged.url, stock: 0, settings: .init(), space: .sRGB,
+                                      pixelSize: 300, source: SourceStamp.of(document))
+            let cell = try #require(await request.cellSource(for: merged, sharing: nil))
+            try #require(cell.snapshot.isCurrent)
+            if changeMember {
+                try fixture.replace(2)
+                #expect(SourceStamp.of(document) == request.source)
+            } else {
+                try writeMergeDocument(merged.rawURLs, base: 0)
+            }
+            #expect(!cell.snapshot.isCurrent)
+        }
+    }
+
     @Test func theWatcherSeesAMemberChangeAndGo() async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             let model = fixture.model(), gate = MeasurementGate()

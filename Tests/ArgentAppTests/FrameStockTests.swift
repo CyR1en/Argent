@@ -7,6 +7,31 @@ import Testing
 /// In the frame view the dock's stock picker, the stock panel, the Stock menu and the film settings set the open frame's own
 /// stock and grain; on the sheet they set the whole roll's.
 @MainActor @Suite(.serialized) struct FrameStockTests {
+    @Test func aRollPreviewPreservesFrameOverridesAndEndsWhenOpeningAFrame() async throws {
+        try await AutoDecisionStateTests.withRoll { fixture in
+            try AutoDecisionStateTests.writeToyStock("alternate", in: fixture.stocks)
+            try AutoDecisionStateTests.writeToyStock("third", in: fixture.stocks)
+            let model = fixture.model()
+            await model.open(fixture.roll)
+            let frames = try #require(model.roll?.frames)
+            let roll = model.stockIndex
+            let others = model.installedStocks.indices.filter { $0 != roll }
+            try #require(others.count == 2)
+            model.setStock(others[0], for: frames[0])
+            model.select(frames[1])
+            let revision = model.editRevision
+            model.toggleStockPanel()
+            model.stockPreview = StockPreview(index: others[1], source: .pointer)
+            #expect(model.workspaceStockIndex(for: frames[0]) == others[0])
+            #expect(model.workspaceStockIndex(for: frames[1]) == others[1])
+            #expect(model.stockIndex(for: frames[1]) == roll && model.stockIndex == roll)
+            model.showFrame()
+            #expect(model.stockPreview == nil && model.isStockShelfVisible)
+            #expect(model.workspaceStockIndex(for: frames[1]) == roll)
+            #expect(model.editRevision == revision)
+        }
+    }
+
     @Test func theFrameViewsStockAndGrainAreTheOpenFramesAlone() async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             try AutoDecisionStateTests.writeToyStock("alternate", in: fixture.stocks)

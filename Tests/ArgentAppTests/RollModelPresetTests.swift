@@ -20,6 +20,53 @@ import Testing
         }
     }
 
+    @Test func reopeningTheShelfRefreshesPresetsAndDismissalDropsPendingResults() async throws {
+        try await withRoll { model, frames in
+            let preset = model.makePreset(from: frames[0], name: "Saved film", includedParts: [.stock])
+            try model.presetStore.save(preset)
+            await model.refreshShelfPresets()
+            #expect(model.lookPresets.map(\.id) == [preset.id])
+
+            try model.presetStore.delete(id: preset.id)
+            let dismissed = Task { await model.refreshShelfPresets() }
+            dismissed.cancel()
+            await dismissed.value
+            #expect(model.lookPresets.map(\.id) == [preset.id])
+            await model.refreshShelfPresets()
+            #expect(model.lookPresets.isEmpty)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func reopeningDuringAReadSharesTheScanAndKeepsInterveningEdits(saveDuringRead: Bool) async throws {
+        try await AutoDecisionStateTests.withRoll { fixture in
+            let model = fixture.model()
+            let original = UserPreset(name: "Original", includedParts: [.stock], baseStockID: "toy")
+            let saved = UserPreset(name: "Saved", includedParts: [.stock], baseStockID: "toy")
+            try await confirmation("One directory scan") { scanned in
+                let release = AsyncStream.makeStream(of: Void.self)
+                defer { release.continuation.finish() }
+                let read: @Sendable (PresetStore) async throws -> [UserPreset] = { _ in
+                    scanned()
+                    for await _ in release.stream {}
+                    return [original]
+                }
+                let dismissed = Task.immediate { await model.refreshShelfPresets(load: read) }
+                dismissed.cancel()
+                if saveDuringRead {
+                    try model.presetStore.save(original)
+                    try model.presetStore.save(saved)
+                    model.reloadLookPresets()
+                }
+                let reopened = Task.immediate { await model.refreshShelfPresets(load: read) }
+                release.continuation.finish()
+                await dismissed.value
+                await reopened.value
+                #expect(model.lookPresets.map(\.id) == (saveDuringRead ? [original.id, saved.id] : [original.id]))
+            }
+        }
+    }
+
     @Test func replacingTheRollDismissesItsPresetLibrary() async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             let model = fixture.model(), gate = MeasurementGate()

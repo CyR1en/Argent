@@ -5,12 +5,12 @@ import SwiftUI
 struct RollDock: View {
     var body: some View {
         ViewThatFits(in: .horizontal) {
-            RollDockLine(compact: false, showsStatus: true)
-            RollDockLine(compact: false, showsStatus: false)
-            RollDockLine(compact: true, showsStatus: false)
-            RollDockLine(compact: true, showsStatus: false, showsGrain: false)
+            RollDockLine(compact: false)
+            RollDockLine(compact: true)
+            RollDockLine(compact: true, showsGrain: false)
+            RollDockLine(compact: true, showsGrain: false, showsBalance: false)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity)
         .frame(height: 40)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Whole roll")
@@ -19,12 +19,12 @@ struct RollDock: View {
 
 private struct RollDockLine: View {
     let compact: Bool
-    let showsStatus: Bool
     var showsGrain = true
+    var showsBalance = true
     @Environment(RollModel.self) private var model
 
     var body: some View {
-        HStack(spacing: compact ? 4 : 12) {
+        HStack(spacing: compact ? 2 : 4) {
             RollDockField(title: "Rated at", value: ratedAtFace, selection: ratedAt, compact: compact,
                           spokenValue: ratedAtDescription) {
                 ForEach(RollControls.RatedAt.allCases, id: \.self) { position in
@@ -34,7 +34,7 @@ private struct RollDockLine: View {
             .disabled(model.roll == nil)
             .help("The roll's Rated at: \(ratedAtDescription). Every frame without its own develops at it.")
 
-            if !model.rollUsesOnlyMonochrome {
+            if showsBalance, !model.rollUsesOnlyMonochrome {
                 RollDockField(title: "Lab balance", value: model.controls.labBalance.title,
                               selection: labBalance, compact: compact) {
                     ForEach(RollControls.LabBalance.allCases, id: \.self) { balance in
@@ -49,14 +49,7 @@ private struct RollDockLine: View {
                 RollDockField(title: "Grain", value: model.output.grain.title, selection: grain, compact: compact) {
                     ForEach(OutputSettings.Grain.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
-                .help("Grain in every frame of the roll and every develop, as on the Develop page")
-            }
-
-            if showsStatus {
-                Spacer(minLength: 0)
-                AutoStatusLabel()
-                    .fixedSize()
-                    .padding(.trailing, Graphite.Metric.s)
+                .help("Grain for every frame without its own setting.")
             }
         }
     }
@@ -83,8 +76,6 @@ private struct RollDockField<Value: Hashable, Items: View>: View {
     let compact: Bool
     var spokenValue: String? = nil
     @ViewBuilder let items: () -> Items
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var isHovered = false
 
     var body: some View {
         Menu {
@@ -92,7 +83,7 @@ private struct RollDockField<Value: Hashable, Items: View>: View {
                 .pickerStyle(.inline)
                 .labelsHidden()
         } label: {
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 1) {
                 Text(verbatim: title)
                     .font(Graphite.Typeface.caption.weight(.medium))
                     .foregroundStyle(Graphite.secondaryText)
@@ -108,14 +99,11 @@ private struct RollDockField<Value: Hashable, Items: View>: View {
             }
             .lineLimit(1)
             .padding(.horizontal, compact ? 5 : 10)
-            .frame(minWidth: compact ? nil : 90, minHeight: 40, alignment: .leading)
-            .background(isHovered ? Graphite.hoverFill : .clear,
-                        in: RoundedRectangle(cornerRadius: Graphite.Metric.controlRadius, style: .continuous))
+            .frame(minWidth: compact ? nil : 80, minHeight: 40, alignment: .leading)
             .contentShape(Rectangle())
         }
         .graphiteMenu()
-        .onHover { isHovered = $0 }
-        .animation(reduceMotion ? nil : Graphite.Motion.quick, value: isHovered)
+        .joinsHoverGlide(radius: Graphite.Metric.controlRadius)
         .accessibilityRepresentation {
             Picker(title, selection: selection, content: items)
                 .pickerStyle(.menu)

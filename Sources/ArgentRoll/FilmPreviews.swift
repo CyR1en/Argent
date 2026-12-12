@@ -744,7 +744,7 @@ public final class FilmPreviews: @unchecked Sendable {
                 return nil
             }
             guard !stopped(), isCurrentDecode(generation), renderedImages.isCurrent(ticket) else { return nil }
-            if let source = preview.source, SourceStamp.of(frame.url) == source {
+            if preview.snapshot?.isCurrent == true {
                 let scene = settings.manual.adjustments.masks.isEmpty ? nil : OffWindowPreviews.Scene(preview)
                 renderedImages.store(image, for: key, ticket: ticket, scene: scene)
             }
@@ -1059,7 +1059,7 @@ public final class FilmPreviews: @unchecked Sendable {
                 return nil
             }
             guard !stopped(), renderedImages.isCurrent(ticket) else { return nil }
-            let sourceMatches = entry.snapshot.map { SourceStamp.of(frame.url) == $0.source && $0.membersAreCurrent } ?? false
+            let sourceMatches = entry.snapshot?.isCurrent == true
             return lock.withLock {
                 guard decodeGeneration == generation, !isRaw9Refined || learnedTileGeneration == tileGeneration else { return nil }
                 if sourceMatches {
@@ -1213,7 +1213,7 @@ public final class FilmPreviews: @unchecked Sendable {
             }
             guard !stopped(), isCurrentDecode(generation),
                   let decoded = try? lensStage.correct(input, with: self.lens(frame, source, lens)) else { return nil }
-            let valid = SourceStamp.of(frame.url) == source && snapshot.membersAreCurrent
+            let valid = snapshot.isCurrent
             let entry = LinearEntry(decoded, requested: longSide, snapshot: valid ? snapshot : nil,
                                     refined: refined, input: input, sampling: sampling)
             guard entry.source != nil else { return entry }
@@ -1982,7 +1982,7 @@ public final class FilmPreviews: @unchecked Sendable {
         guard !stopped(), isCurrentDecode(generation) else { return nil }
         let scaled = lens == nil
         guard let scene = try? lens.map({ try lensStage.correct(decoded, with: $0) }) ?? decoded else { return nil }
-        guard let snapshot, SourceStamp.of(frame.url) == snapshot.source, snapshot.membersAreCurrent else {
+        guard let snapshot, snapshot.isCurrent else {
             return LinearEntry(scene, requested: Self.previewLongSide, snapshot: nil, scaled: scaled)
         }
         let source = snapshot.source, info = snapshot.frame.info
