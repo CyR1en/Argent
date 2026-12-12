@@ -61,18 +61,21 @@ enum AutoDetail {
                     let uPtr = uBuf.baseAddress!
                     let dPtr = dBuf.baseAddress!
                     let noise = descriptor.noise
+                    let tailStart: Float = 1.75
 
                     @inline(__always)
-                    func checkNeighbor(_ i: Int, _ j: Int, _ a: Patch, _ detI: Float) {
+                    func checkNeighbor(_ j: Int, _ a: Patch, _ detI: Float, highlight: Bool) {
                         guard uPtr[j] >= 0.9, let b = pPtr[j], max(detI, dPtr[j]) >= 0.045 else { return }
+                        let relative = b.stops - prior.level
+                        guard highlight ? relative >= tailStart : relative <= -tailStart else { return }
                         let pair = a.stops < b.stops ? Pair(low: a, high: b) : Pair(low: b, high: a)
                         let sep = pair.separation
                         guard sep >= 0.18 && sep <= 1.15 else { return }
                         let chroma = pair.low.rgb / pair.low.y - pair.high.rgb / pair.high.y
                         guard (chroma * chroma).sum() <= 0.09 else { return }
-                        if pair.low.stops - prior.level >= 1.75 {
+                        if highlight {
                             highlights.append(pair)
-                        } else if pair.high.stops - prior.level <= -1.75, reliableShadow(pair, noise: noise, iso: iso) {
+                        } else if reliableShadow(pair, noise: noise, iso: iso) {
                             shadows.append(pair)
                         }
                     }
@@ -83,9 +86,12 @@ enum AutoDetail {
                         for x in 0..<w {
                             let i = rowStart &+ x
                             guard uPtr[i] >= 0.9, let a = pPtr[i] else { continue }
+                            // Both patches must be in the same tail before their colour matters.
+                            let relative = a.stops - prior.level
+                            guard abs(relative) >= tailStart else { continue }
                             let detI = dPtr[i]
-                            if x &+ 1 < w { checkNeighbor(i, i &+ 1, a, detI) }
-                            if hasBelow { checkNeighbor(i, i &+ w, a, detI) }
+                            if x &+ 1 < w { checkNeighbor(i &+ 1, a, detI, highlight: relative > 0) }
+                            if hasBelow { checkNeighbor(i &+ w, a, detI, highlight: relative > 0) }
                         }
                     }
                 }
@@ -106,31 +112,20 @@ enum AutoDetail {
                   let skin = face.skin, skin.count == 3 else { return nil }
             return makePatch(SIMD3(skin[0], skin[1], skin[2]))
         }
-        // The stock resolved to each prediction's process and print, and the tone's negative table for its rating and
-        // light, are the same for every aim that names the same ones: each is made once and kept for those.
-        var resolvedFor: (process: String?, print: String?, stock: Stock)?
-        var negativesFor: (process: String?, print: String?, ratedAt: Float?, light: String?, table: [SIMD3<Float>])?
+        // Burn and dodge change only the tone. A level move needs fresh gray compensation and filtration,
+        // but all trials share the same process, print, rating and capture light.
+        let base = controls.settings(for: stock, aim: prior)
+        let resolved = (try? stock.resolved(processID: base.processID, printMediumID: base.printMediumID)) ?? stock
+        lazy var negatives = PrintTone.negativeTable(resolvedStock: resolved, settings: base)
         func predict(_ aim: PrintAim) -> PrintPatchResponse? {
-            let settings = controls.settings(for: stock, aim: aim)
-            let resolved: Stock
-            if let known = resolvedFor, known.process == settings.processID, known.print == settings.printMediumID {
-                resolved = known.stock
+            var settings = base
+            if aim.level == prior.level {
+                settings.tone = aim.tone
             } else {
-                resolved = (try? stock.resolved(processID: settings.processID, printMediumID: settings.printMediumID)) ?? stock
-                resolvedFor = (settings.processID, settings.printMediumID, resolved)
+                settings = controls.settings(for: stock, aim: aim)
             }
-            var negatives: [SIMD3<Float>]?
-            if settings.tone.isActive, resolved.monochrome == nil {
-                if let known = negativesFor, known.process == settings.processID, known.print == settings.printMediumID,
-                   known.ratedAt == settings.ratedAt, known.light == settings.captureIlluminantID {
-                    negatives = known.table
-                } else {
-                    let table = PrintTone.negativeTable(resolvedStock: resolved, settings: settings)
-                    negativesFor = (settings.processID, settings.printMediumID, settings.ratedAt, settings.captureIlluminantID, table)
-                    negatives = table
-                }
-            }
-            return try? PrintPatchResponse(resolvedStock: resolved, settings: settings, precomputedNegatives: negatives)
+            let table = settings.tone.isActive && resolved.monochrome == nil ? negatives : nil
+            return try? PrintPatchResponse(resolvedStock: resolved, settings: settings, precomputedNegatives: table)
         }
         guard let original = predict(prior) else { return prior }
         let (bright, dark, midBase, faceBase) = original.withFastSample { eval -> (Tail, Tail, [(Patch, Float)], [(Patch, Float)]) in
@@ -180,6 +175,7 @@ enum AutoDetail {
                     (brightNow, darkNow) = result
                     break
                 }
+                if candidate.burn == FittedTone.burnLimit { break }
             }
         }
         if darkNow.isAtRisk {
@@ -192,6 +188,7 @@ enum AutoDetail {
                     (brightNow, darkNow) = result
                     break
                 }
+                if candidate.dodge == FittedTone.dodgeLimit { break }
             }
         }
         if allowLevelMove, aim == prior, bright.isAtRisk != dark.isAtRisk {

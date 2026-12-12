@@ -321,7 +321,8 @@ extension SequenceAims {
                   link.regions.count == link.weights.count else { continue }
             func axes(_ rgb: SIMD3<Float>) -> SIMD2<Float>? {
                 guard rgb.min() > 0, rgb.max().isFinite else { return nil }
-                return SIMD2(log2(rgb.x) - log2(rgb.z), log2(rgb.y) - (log2(rgb.x) + log2(rgb.z)) / 2)
+                let r = log2(rgb.x), b = log2(rgb.z)
+                return SIMD2(r - b, log2(rgb.y) - (r + b) / 2)
             }
             let ca = AutoBalance.axes(pa.cast), cb = AutoBalance.axes(pb.cast)
             let center = (SIMD2(ca.redBlue, ca.greenMagenta) + SIMD2(cb.redBlue, cb.greenMagenta)) / 2
@@ -371,8 +372,43 @@ extension SequenceAims {
             let rb = SequenceEvidence.weightedMedian(samples.map { $0.cast.x }, weights)
             let gm = SequenceEvidence.weightedMedian(samples.map { $0.cast.y }, weights)
             guard samples.allSatisfy({ abs($0.cast.x-rb) <= 0.12 && abs($0.cast.y-gm) <= 0.10 }) else { continue }
-            let cast = AutoBalance.cast(redBlue: rb, greenMagenta: gm)
-            let indoor = SequenceEvidence.weightedMedian(samples.map(\.indoor), weights)
+            // An evenly coloured wall can pass every spatial test. An overlap may reconcile
+            // measured casts, but cannot establish a new illuminant outside their range.
+            // With no measured gray the overlap is still the only evidence available.
+            var low = SIMD3<Float>(repeating: .infinity), high = -low
+            var measuredLow = SIMD2<Float>(repeating: .infinity), measuredHigh = -measuredLow
+            var firstCast: SIMD3<Float>?
+            for i in group {
+                let url = input.frames[i].url
+                guard let analysis = input.analyses[url], analysis.grayEstimate.count == 3,
+                      analysis.grayEstimate.allSatisfy(\.isFinite), let aim = own[url] else { continue }
+                let measured = AutoBalance.axes(AutoBalance.cast(analysis))
+                let direct = SIMD2(measured.redBlue, measured.greenMagenta)
+                measuredLow = simd_min(measuredLow, direct)
+                measuredHigh = simd_max(measuredHigh, direct)
+                let axes = AutoBalance.axes(aim.cast)
+                let estimate = SIMD3(axes.redBlue, axes.greenMagenta, aim.indoorBalance)
+                low = simd_min(low, estimate)
+                high = simd_max(high, estimate)
+                if firstCast == nil { firstCast = aim.cast }
+            }
+            var target = SIMD3(rb, gm, SequenceEvidence.weightedMedian(samples.map(\.indoor), weights))
+            if firstCast != nil {
+                // Smoothing may include frames outside the overlap. Extend its range only
+                // as far as every direct estimate supports, independently on each axis.
+                low.x = min(low.x, measuredHigh.x)
+                low.y = min(low.y, measuredHigh.y)
+                high.x = max(high.x, measuredLow.x)
+                high.y = max(high.y, measuredLow.y)
+                target = simd_clamp(target, low, high)
+            }
+            let cast: SIMD3<Float>
+            if let firstCast, low.x == high.x, low.y == high.y {
+                cast = firstCast // Preserve a unanimous estimate bit for bit.
+            } else {
+                cast = AutoBalance.cast(redBlue: target.x, greenMagenta: target.y)
+            }
+            let indoor = target.z
             let keepsSkin = group.allSatisfy { i in
                 let url = input.frames[i].url
                 guard let a = input.analyses[url], let baseline = own[url] else { return false }
@@ -410,14 +446,13 @@ extension SequenceAims {
     }
 
     static func consistent(_ input: Input, links: [Link], parameters: Parameters) -> Result {
-        let frames = input.frames, original = frames.map { input.analyses[$0.url].map(AutoPrint.levelStops) }
+        let frames = input.frames
         var own: [URL: PrintAim] = [:]
         for frame in frames {
             guard let analysis = input.analyses[frame.url] else { continue }
-            var aim = AutoPrint.aim(analysis)
-            aim.indoorBalance = AutoBalance.indoorWeight(analysis, sceneEV100: frame.info.sceneEV100.map(Float.init))
-            own[frame.url] = aim
+            own[frame.url] = AutoPrint.aim(analysis, sceneEV100: frame.info.sceneEV100.map(Float.init))
         }
+        let original = frames.map { own[$0.url]?.level }
         let ev = frames.map(\.info.sceneEV100), prior = frames.map { input.analyses[$0.url].map(linkedPrior) }
         var links = usableLinks(links, own: original, parameters: parameters)
         let move = min(0.75, max(0, parameters.maximumMove))
@@ -493,8 +528,8 @@ extension SequenceAims {
     static func hybrid(_ input: Input, links: [Link], parameters: Parameters) -> Result {
         var baseline = RollSmoothing.aims(input.frames, analyses: input.analyses)
         protectAll(in: input, aims: &baseline, allowLevelMove: true)
-        let frames = input.frames, original = frames.map { input.analyses[$0.url].map(AutoPrint.levelStops) }
         let initial = input.analyses.mapValues { AutoPrint.levelStops($0) }
+        let frames = input.frames, original = frames.map { initial[$0.url] }
         var links = usableLinks(links, own: original, parameters: parameters)
         guard !links.isEmpty else { return Result(aims: baseline, initial: initial) }
 

@@ -399,10 +399,26 @@ extension SequenceAims {
             }
             guard let a = slope(edge.earlier, pi), let b = slope(edge.later, pj) else { return nil }
             rendered = edge
-            exposureDifference = ej - ei
+            exposureDifference = Self.exposureDifference(ej - ei, verifiedBy: edge.link)
             let ratio = 40 / max(10, (a + b) / 2)
             lightnessWeight = min(16, max(0.5, ratio * ratio))
             weight = Double(edge.link.confidence)
+        }
+
+        /// EXIF reports nominal times. For example, doubling ISO and changing 1/6 to
+        /// 1/13 s appears to move exposure by 0.115 stops even on identical RAW patches.
+        /// Within half a third-stop step, let the verified overlap reduce that difference.
+        /// Fade to the header by one full step. Never reverse or enlarge a camera move,
+        /// and never infer a move when the camera stayed still.
+        static func exposureDifference(_ header: Double, verifiedBy link: Link) -> Double {
+            let measured = -Double(link.shift)
+            let extent = max(abs(header), abs(measured))
+            guard header != 0, extent < 1.0 / 3, measured.isFinite,
+                  let change = link.lightChange, change.isFinite else { return header }
+            let supported = min(max(0, header), max(min(0, header), measured))
+            let coverage = min(1, max(0, Double(link.confidence * link.overlap)))
+            let weight = coverage * min(1, 2 - 6 * extent)
+            return header + weight * (supported - header)
         }
 
         func loss(_ p: Double, _ q: Double) -> Double {

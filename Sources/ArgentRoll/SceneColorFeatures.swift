@@ -153,18 +153,17 @@ struct SceneColorFeatures: Sendable {
                 }
             }
         }
-        var rotated = [Float](repeating: 0, count: bins), fixed = rotated
+        points.reserveCapacity(items.count)
+        oriented.reserveCapacity(items.count * bins)
+        upright.reserveCapacity(items.count * bins)
         for (item, entry) in items.enumerated() where kept[item] {
             let level = levels[entry.level].level, corner = entry.corner
             let pixelScale = SIMD2(Float(base.width) / Float(level.width), Float(base.height) / Float(level.height))
             points.append(Point(position: (SIMD2(Float(corner % level.width), Float(corner / level.width))
                 + SIMD2(repeating: 0.5)) * pixelScale - SIMD2(repeating: 0.5)))
-            for b in 0..<bins {
-                rotated[b] = described[item * 2 * bins + b]
-                fixed[b] = described[item * 2 * bins + bins + b]
-            }
-            oriented += rotated
-            upright += fixed
+            let offset = item * 2 * bins
+            oriented.append(contentsOf: described[offset..<(offset + bins)])
+            upright.append(contentsOf: described[(offset + bins)..<(offset + 2 * bins)])
         }
     }
 
@@ -444,21 +443,23 @@ struct SceneColorFeatures: Sendable {
         }
 
         func corners(_ gradients: [SIMD2<Float>], limit: Int, gridLimit: Int) -> [Int] {
-            var rows = [SIMD3<Float>](repeating: .zero, count: light.count)
-            for y in 1..<(height - 1) {
-                for x in 2..<(width - 2) {
-                    let i = y * width + x
-                    let l = tensor(gradients[i - 1]), m = tensor(gradients[i]), r = tensor(gradients[i + 1])
-                    rows[i] = l + 2 * m + r
-                }
-            }
+            // Corners start 18 pixels in. Their neighbors need responses from 17 in, and
+            // each response needs three tensor rows. Keep just the two preceding rows.
+            var previous = [SIMD3<Float>](repeating: .zero, count: width)
+            var current = previous
             var responses = [Float](repeating: 0, count: light.count)
-            for y in 17..<(height - 17) {
+            for y in 16..<(height - 16) {
                 for x in 17..<(width - 17) {
                     let i = y * width + x
-                    let cov = (rows[i - width] + 2 * rows[i] + rows[i + width]) / 16
-                    let trace = cov.x + cov.y
-                    responses[i] = cov.x * cov.y - cov.z * cov.z - 0.05 * trace * trace
+                    let l = tensor(gradients[i - 1]), m = tensor(gradients[i]), r = tensor(gradients[i + 1])
+                    let next = l + 2 * m + r
+                    if y >= 18 {
+                        let cov = (previous[x] + 2 * current[x] + next) / 16
+                        let trace = cov.x + cov.y
+                        responses[i - width] = cov.x * cov.y - cov.z * cov.z - 0.05 * trace * trace
+                    }
+                    previous[x] = current[x]
+                    current[x] = next
                 }
             }
             var candidates: [Int] = []

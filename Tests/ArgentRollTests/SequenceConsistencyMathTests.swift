@@ -204,6 +204,63 @@ import Testing
         #expect(S.resolve(roll, links: [edge], method: .sequenceConsistent, parameters: .frozenRender).links.count == 1)
     }
 
+    @Test func matchedSurfacesCannotSplitFramesWithTheSameMeasuredWhiteBalance() {
+        let frames = (0..<4).map { frame($0) }
+        var measured = analysis()
+        measured.grayEstimate = [0, 0, 0]
+        measured.asShotTemperature = 5500
+        let roll = input(frames, Array(repeating: measured, count: frames.count))
+        let own = roll.analyses.mapValues { AutoPrint.aim($0) }
+        var links = [link(0, 1), link(2, 3)]
+        for i in links.indices {
+            let tint: Float = i == 0 ? 0.2 : -0.2
+            let surface = SIMD3<Float>(exp2(tint), 1, exp2(-tint))
+            links[i].earlierSamples = links[i].earlierSamples.map { $0 * surface }
+            links[i].laterSamples = links[i].earlierSamples
+        }
+        #expect(S.sharedColor(roll, links: links, own: own) == own)
+        #expect(S.sharedColor(roll, links: links.reversed(), own: own) == own)
+    }
+
+    @Test func anOverlapCanRecoverItsOwnIlluminantAfterBroaderRollSmoothing() throws {
+        let frames = [frame(0), frame(1)]
+        var near = analysis(), far = analysis(), neutral = analysis()
+        near.grayEstimate = [0.30, 0, -0.30]
+        far.grayEstimate = [0.36, 0, -0.36]
+        neutral.grayEstimate = [0, 0, 0]
+        let baseline = PrintAim(cast: SIMD3(0.18, 0, -0.18))
+        let own = [frames[0].url: baseline, frames[1].url: baseline]
+        func shared(_ first: ExposureAnalysis, tint: Float) throws -> Float {
+            var edge = link(0, 1)
+            let surface = SIMD3<Float>(exp2(tint), 1, exp2(-tint))
+            edge.earlierSamples = edge.earlierSamples.map { $0 * surface }
+            edge.laterSamples = edge.earlierSamples
+            let result = S.sharedColor(input(frames, [first, far]), links: [edge], own: own)
+            #expect(result[frames[0].url] == result[frames[1].url])
+            return try #require(result[frames[0].url]).cast.x
+        }
+        #expect(abs(try shared(near, tint: 0.27) - 0.27) < 1e-6)
+        #expect(abs(try shared(near, tint: 0.33) - 0.30) < 1e-6)
+        #expect(try shared(neutral, tint: 0.27) == 0.18)
+    }
+
+    @Test func anOverlapMayReconcileDifferentEstimatesWithoutExtrapolating() throws {
+        let frames = [frame(0), frame(1)]
+        var cooler = analysis(), warmer = analysis()
+        cooler.grayEstimate = [0.05, 0, -0.05]
+        warmer.grayEstimate = [0.10, 0, -0.10]
+        let roll = input(frames, [cooler, warmer])
+        let a = frames[0].url, b = frames[1].url
+        let own = [a: PrintAim(cast: AutoBalance.cast(redBlue: 0.10, greenMagenta: -0.1), indoorBalance: 0.1),
+                   b: PrintAim(cast: AutoBalance.cast(redBlue: 0.20, greenMagenta: 0.1), indoorBalance: 0.2)]
+        let shared = S.sharedColor(roll, links: [link(0, 1)], own: own)
+        let result = try #require(shared[a])
+        #expect(shared[b] == result)
+        let axes = AutoBalance.axes(result.cast)
+        #expect(abs(axes.redBlue - 0.1) < 1e-6 && abs(axes.greenMagenta) < 1e-6)
+        #expect(result.indoorBalance == 0.1)
+    }
+
     private func analytic(_ e: S.Link, offsets: [Float], prior: [Float?], ev: [Double?], move: Float) throws -> S.BalancedEdge {
         let print = S.FramePrint(stock: stock, controls: RollControls(), cast: .zero)
         var r = S.Response(samples: [SIMD3(repeating: 0.18)], weights: [1], print: print, stock: stock)
@@ -217,6 +274,38 @@ import Testing
         }
         let physical = S.RenderedLink(link: e, earlier: curve(e.earlier), later: curve(e.later))
         return try #require(S.BalancedEdge(physical, exposure: ev, prior: prior, move: move))
+    }
+
+    @Test func nominalShutterRoundingDoesNotCreateABrightnessStep() throws {
+        // Both shots were made at f/8. At ISO 200 the header calls 1/12 s 1/13 s.
+        let a = ARWFrameInfo(exposureTime: 1.0 / 6, fNumber: 8, iso: 100)
+        let b = ARWFrameInfo(exposureTime: 1.0 / 13, fNumber: 8, iso: 200)
+        let ev = [a.sceneEV100, b.sceneEV100]
+        let prior: [Float?] = [0, 0]
+        let pair = try analytic(link(0, 1), offsets: [0, 0], prior: prior, ev: ev, move: 0.75)
+        #expect(pair.loss(0, 0) == 0)
+        let levels = S.balancedLevels(prior: prior, original: prior, edges: [pair], keys: ["a", "b"], move: 0.75)
+        #expect(levels == prior)
+    }
+
+    @Test func exposureEvidenceCanOnlyReduceASmallCameraDelta() {
+        func delta(_ camera: Double, _ observed: Float, overlap: Float = 1, confidence: Float = 1) -> Double {
+            var e = link(0, 1, shift: -observed)
+            e.lightChange = Float(camera) - observed
+            e.overlap = overlap
+            e.confidence = confidence
+            return S.BalancedEdge.exposureDifference(camera, verifiedBy: e)
+        }
+        #expect(delta(0.125, 0.0625) == 0.0625)
+        #expect(delta(-0.125, -0.0625) == -0.0625)
+        #expect(delta(0.125, 0, overlap: 0.5, confidence: 0.5) == 0.09375)
+        #expect(delta(0.125, -0.125) == 0)
+        #expect(delta(0.125, 0.2) == 0.125)
+        #expect(delta(0, 0.125) == 0)
+        #expect(delta(0.25, 0) == 0.125)
+        #expect(delta(1.0 / 3, 0) == 1.0 / 3)
+        #expect(delta(1, 0) == 1)
+        #expect(delta(0.125, .nan) == 0.125)
     }
 
     @Test func cameraWobbleCancelsExactlyOnMatchedPatches() throws {

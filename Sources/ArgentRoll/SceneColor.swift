@@ -118,10 +118,12 @@ package struct SceneColorSelection: Sendable, Equatable, Hashable, Codable {
     package static func matches(_ frames: [Frame], aims: [URL: PrintAim], stockDigest: String,
                                 ratedAt: RollControls.RatedAt, rawSHA256: [URL: String],
                                 decoderVersions: [URL: String]) -> [URL: Self]? {
-        let casts = frames.compactMap { aims[$0.url]?.cast }
-        guard casts.count == frames.count, let cast = SceneColor.commonCast(casts) else { return nil }
-        let indoor = RollSmoothing.median(frames.compactMap { aims[$0.url]?.indoorBalance })
-        let storedIndoor: Float? = indoor > 0 ? indoor : nil
+        let selected = frames.compactMap { aims[$0.url] }
+        guard selected.count == frames.count, let cast = SceneColor.commonCast(selected.map(\.cast)) else { return nil }
+        // nil preserves each frame's own weight for legacy daylight matches. A mixed selection
+        // must pin even a zero median so the indoor frames take the same correction.
+        let weights = selected.map(\.indoorBalance)
+        let storedIndoor = weights.contains(where: { $0 > 0 }) ? RollSmoothing.median(weights) : nil
         var matches: [URL: Self] = [:]
         for frame in frames {
             guard let sha256 = rawSHA256[frame.url], let version = decoderVersions[frame.url], !version.isEmpty else { return nil }
