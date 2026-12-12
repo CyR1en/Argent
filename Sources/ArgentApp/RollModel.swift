@@ -19,6 +19,7 @@ final class RollModel {
     private(set) var picked = MultiSelection<Frame.ID>() {
         didSet {
             if picked.lead != oldValue.lead {
+                stockPreview = nil
                 if case .frame = halationAdjusting { suspendHalationAdjusting(writing: true) }
                 curveGraphFocusRequest = nil
                 if inspectorNavigation.destination != nil { inspectorNavigation.clearDestination() }
@@ -144,7 +145,7 @@ final class RollModel {
     @ObservationIgnored private(set) var measuredFrom: [URL: SourceStamp] = [:]
     /// Versions paired with the headers on screen; preview task identities observe them.
     private(set) var sourceVersions: [URL: SourceStamp] = [:] { didSet { noteSelectionFlag() } }
-    @ObservationIgnored private var seenSources: [URL: SourceStamp] = [:]
+    private var seenSources: [URL: SourceStamp] = [:]
     @ObservationIgnored private var sourceRefreshTask: Task<Void, Never>?
     /// Measures the whole roll in the background, so roll smoothing sees every frame.
     @ObservationIgnored var analysisTask: Task<Void, Never>?
@@ -191,6 +192,7 @@ final class RollModel {
     }
     let presetStore: PresetStore
     var lookPresets: [UserPreset] = []
+    @ObservationIgnored var shelfPresetLoad: (previous: [UserPreset], task: Task<[UserPreset]?, Never>)?
     var presetDocumentImportError: String?
     var presetSelectionAfterStockImport: UUID?
     var stockImportSource: StockImportSource?
@@ -325,6 +327,7 @@ final class RollModel {
     /// Rolls page or Settings. A roll opening shows the roll.
     var requestedPage = WorkspacePage.roll {
         didSet {
+            if requestedPage != oldValue { stockPreview = nil }
             if requestedPage == .roll { developPageReturnsToFrame = false }
             if requestedPage != oldValue, workspacePage != .roll { endInspectorInteraction() }
         }
@@ -333,8 +336,11 @@ final class RollModel {
     @ObservationIgnored var developPageReturnsToFrame = false
     /// The page Settings was opened over, which closing Settings returns to.
     @ObservationIgnored var settingsReturnPage: WorkspacePage = .roll
-    /// The stock panel over the bottom of the workspace, in place of its dock (Stock in the rail).
-    var isStockPanelShown = false
+    /// The stock shelf unfolds above the palette. Browsing it never sets the roll or frame's stock.
+    var isStockPanelShown = false {
+        didSet { if !isStockPanelShown { stockPreview = nil } }
+    }
+    var stockPreview: StockPreview?
     /// The frame view's split comparison: the neutral raw left of a divider the pointer moves,
     /// film right of it, in one picture so the two keep one geometry, zoom and pan.
     var isSplitComparing = false
@@ -513,6 +519,7 @@ final class RollModel {
     /// The frame view is showing the selected frame, in place of the contact sheet.
     private(set) var isFrameOpen = false {
         didSet {
+            if isFrameOpen != oldValue { stockPreview = nil }
             if !isFrameOpen {
                 endInspectorInteraction()
                 if inspectorNavigation.destination != nil { inspectorNavigation.clearDestination() }
@@ -746,6 +753,7 @@ final class RollModel {
     /// choosing the roll's makes follow the roll again; on the sheet the whole roll's.
     func selectStock(_ index: Int) {
         guard let stock = installedStocks[safe: index] else { return }
+        stockPreview = nil
         if let frame = shownFrame {
             setFrameLook(for: frame, stockID: stock.id)
         } else if let folder = roll?.folder {
@@ -813,6 +821,7 @@ final class RollModel {
         if previousActiveID != activeID || referencedIDs.contains(where: { previousDigests[$0] != nextDigests[$0] }) {
             settingsChanged()
         }
+        stockPreview = nil
         stockVersion &+= 1
         return library
     }
@@ -1485,7 +1494,7 @@ final class RollModel {
             frames[index] = header.frame.renumbered(frames[index].id)
             self.roll = roll.replacing(frames: frames)
             sourceVersions[frame.url] = header.source
-            seenSources[frame.url] = header.source
+            header.recordSources(in: &seenSources)
             refreshFlags([frame.url])
             forgetDecision(for: frame.url)
             analyses[frame.url] = nil
@@ -1532,7 +1541,7 @@ final class RollModel {
             if let header = FrameHeaders.shared.current(frame, matching: source) {
                 frames[index] = header.frame
                 versions[frame.url] = header.source
-                seen[frame.url] = header.source
+                header.recordSources(in: &seen)
             } else {
                 // An unreadable replacement has no trustworthy header or measurement.
                 versions[frame.url] = nil
@@ -1738,6 +1747,22 @@ final class RollModel {
     /// The stamp paired with `frame`'s displayed header, also used by a develop's snapshot.
     func sourceStamp(for frame: Frame) -> SourceStamp? { sourceVersions[frame.url] }
 
+    /// The watcher can replace a member without changing the merge document. Use its stamps for
+    /// view identity so drawing the sheet never has to check files on disk.
+    func pictureSource(for frame: Frame) -> FrameSourceRequest {
+        var request = FrameSourceRequest(frame: frame.url, source: sourceStamp(for: frame))
+        if let merge = frame.merge {
+            for member in merge.members {
+                guard let stamp = seenSources[member.url] else {
+                    request.source = nil
+                    break
+                }
+                request.members[member.url] = stamp
+            }
+        }
+        return request
+    }
+
     /// One stat-only scan at a time, off the main actor. Changed headers are small reads;
     /// unchanged versions use the shared header cache and never reread the raw header.
     private func watchSources() {
@@ -1809,7 +1834,7 @@ final class RollModel {
                 for url in frame.sourceURLs { seen[url] = SourceStamp.of(url) }
                 guard let header = FrameHeaders.shared.current(frame) else { return frame }
                 sources[frame.url] = header.source
-                seen[frame.url] = header.source
+                header.recordSources(in: &seen)
                 return header.frame
             }
             return (roll: scanned.replacing(frames: frames), sources: sources, seen: seen)
@@ -1914,6 +1939,7 @@ final class RollModel {
         opening = nil
         openingRollLook = nil
         rollLookUndoBase = nil
+        stockPreview = nil
         clearManualSession()
         // Each start is matched by one stop, also when the same folder opens again.
         accessedFolder?.stopAccessingSecurityScopedResource()

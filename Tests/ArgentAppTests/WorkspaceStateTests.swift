@@ -247,16 +247,22 @@ import Testing
         }
     }
 
-    @Test func autoReadyIsSaidOnceByTheDockOrElseByTheTitle() async throws {
+    @Test func autoReadyBrieflyJoinsTheRollOrFrameSubtitle() async throws {
         try await FlagStateTests.withRoll { fixture in
             let model = FlagStateTests.model(fixture), gate = MeasurementGate()
             _ = try await FlagStateTests.open(fixture, in: model, through: gate)
             defer { AutoDecisionStateTests.close(model, gate) }
             _ = try #require(await model.settledDecision())
-            #expect(AutoStatusLabel.text(model) == "Auto ready")
-            // A dock short of room drops its Auto line, and the title says it instead.
-            #expect(WorkspaceTopBar.context(model).subtitle.hasSuffix(" · Auto ready"))
-            #expect(!WorkspaceTopBar.context(model, dockShowsAuto: true).subtitle.contains("Auto"))
+            for inFrame in [false, true] {
+                if inFrame { model.openFrame() }
+                let idle = WorkspaceTopBar.context(model)
+                let ready = WorkspaceTopBar.context(model, showsReady: true)
+                #expect(ready.subtitle == idle.subtitle + " · Auto ready")
+                #expect(ready.detail == idle.detail + " · Auto ready")
+                #expect(!idle.subtitle.contains("Auto"))
+            }
+            model.isBalanced = false
+            #expect(WorkspaceTopBar.context(model, showsReady: true).subtitle.hasSuffix(" · Balancing roll…"))
         }
     }
 

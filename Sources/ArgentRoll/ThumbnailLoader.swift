@@ -11,7 +11,7 @@ public final class FrameHeaders: @unchecked Sendable {
         public let frame: Frame
         public let source: SourceStamp
         /// A document's own stamp does not change when one of its members is replaced or removed.
-        let members: [(url: URL, source: SourceStamp)]
+        package let members: [(url: URL, source: SourceStamp)]
 
         init(frame: Frame, source: SourceStamp, members: [(url: URL, source: SourceStamp)] = []) {
             self.frame = frame
@@ -21,6 +21,23 @@ public final class FrameHeaders: @unchecked Sendable {
 
         var membersAreCurrent: Bool {
             members.allSatisfy { SourceStamp.of($0.url) == $0.source }
+        }
+
+        /// The same files can occupy a different position in the roll after renumbering.
+        func hasSameSource(as other: Snapshot) -> Bool {
+            frame.url == other.frame.url && source == other.source && frame.baseURL == other.frame.baseURL
+                && members.elementsEqual(other.members) { $0.url == $1.url && $0.source == $1.source }
+        }
+
+        /// The replacement document can name different files than the frame the watcher checked.
+        package func recordSources(in seen: inout [URL: SourceStamp]) {
+            seen[frame.url] = source
+            for member in members { seen[member.url] = member.source }
+        }
+
+        /// A delayed picture still represents the raw, or the document and every raw it used.
+        package var isCurrent: Bool {
+            SourceStamp.of(frame.url) == source && membersAreCurrent
         }
     }
 
@@ -114,7 +131,11 @@ public final class FrameHeaders: @unchecked Sendable {
 public final class ThumbnailLoader: @unchecked Sendable {
     private final class Entry {
         let image: CGImage
-        init(_ image: CGImage) { self.image = image }
+        let snapshot: FrameHeaders.Snapshot
+        init(_ image: CGImage, snapshot: FrameHeaders.Snapshot) {
+            self.image = image
+            self.snapshot = snapshot
+        }
     }
 
     private let cache = NSCache<NSString, Entry>()
@@ -140,8 +161,10 @@ public final class ThumbnailLoader: @unchecked Sendable {
 
     /// The thumbnail if it is already decoded at this size.
     public func cached(_ frame: Frame, maxPixelSize: Int) -> CGImage? {
-        guard let source = SourceStamp.of(frame.url) else { return nil }
-        return cache.object(forKey: key(frame, source: source, maxPixelSize) as NSString)?.image
+        guard let source = SourceStamp.of(frame.url),
+              let entry = cache.object(forKey: key(frame, source: source, maxPixelSize) as NSString),
+              entry.snapshot.membersAreCurrent else { return nil }
+        return entry.image
     }
 
     /// The frame's preview, upright, with its longer side at most `maxPixelSize`; `nil` when
@@ -155,11 +178,11 @@ public final class ThumbnailLoader: @unchecked Sendable {
                   let range = snapshot.frame.info.preview ?? snapshot.frame.info.fullSizePreview,
                   let image = try? EmbeddedJPEG.image(at: range, in: snapshot.frame.baseURL, maxPixelSize: maxPixelSize,
                                                       orientation: snapshot.frame.info.orientation),
-                  SourceStamp.of(frame.url) == snapshot.source
+                  snapshot.isCurrent
             else { return nil }
             lock.withLock {
                 guard thumbnailGeneration == generation else { return }
-                cache.setObject(Entry(image), forKey: key(frame, source: snapshot.source, maxPixelSize) as NSString,
+                cache.setObject(Entry(image, snapshot: snapshot), forKey: key(frame, source: snapshot.source, maxPixelSize) as NSString,
                                 cost: image.bytesPerRow * image.height)
             }
             return image
@@ -168,8 +191,10 @@ public final class ThumbnailLoader: @unchecked Sendable {
 
     /// The full-size embedded JPEG if it is already decoded at this size.
     public func cachedFullSize(_ frame: Frame, maxPixelSize: Int) -> CGImage? {
-        guard let source = SourceStamp.of(frame.url) else { return nil }
-        return large.object(forKey: key(frame, source: source, maxPixelSize) as NSString)?.image
+        guard let source = SourceStamp.of(frame.url),
+              let entry = large.object(forKey: key(frame, source: source, maxPixelSize) as NSString),
+              entry.snapshot.membersAreCurrent else { return nil }
+        return entry.image
     }
 
     /// The frame's largest embedded JPEG, the full crop size on the a7 IV, upright, with its
@@ -185,11 +210,11 @@ public final class ThumbnailLoader: @unchecked Sendable {
                   let range = snapshot.frame.info.fullSizePreview ?? snapshot.frame.info.preview,
                   let image = try? EmbeddedJPEG.image(at: range, in: snapshot.frame.baseURL, maxPixelSize: maxPixelSize,
                                                       orientation: snapshot.frame.info.orientation),
-                  SourceStamp.of(frame.url) == snapshot.source
+                  snapshot.isCurrent
             else { return nil }
             lock.withLock {
                 guard fullSizeGeneration == generation else { return }
-                large.setObject(Entry(image), forKey: key(frame, source: snapshot.source, maxPixelSize) as NSString,
+                large.setObject(Entry(image, snapshot: snapshot), forKey: key(frame, source: snapshot.source, maxPixelSize) as NSString,
                                 cost: image.bytesPerRow * image.height)
             }
             return image

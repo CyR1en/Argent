@@ -79,7 +79,6 @@ struct RollControlsView: View {
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel(ControlsScope.roll.title)
             }
-            AutoStatusLabel()
         }
         .foregroundStyle(Graphite.text)
         .frame(width: 228)

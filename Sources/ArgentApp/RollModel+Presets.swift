@@ -45,6 +45,31 @@ extension RollModel {
         if let result = try? presetStore.loadAll() { lookPresets = result.presets }
     }
 
+    /// The shelf can open with whatever is already in memory. Don't stall its animation on file reads,
+    /// or overwrite a save, import or deletion that happened while the library was being read.
+    func refreshShelfPresets(load: @escaping @Sendable (PresetStore) async throws -> [UserPreset] = { try $0.loadAll().presets }) async {
+        guard !Task.isCancelled else { return }
+        // Reopening joins the read that dismissal left running. Even the new caller must compare
+        // against the library as it was when that read began.
+        let previous = lookPresets
+        let pending = shelfPresetLoad ?? (previous: previous, task: Task.detached(priority: .utility) { [weak self, presetStore] in
+            let before = presetStore.directoryStamp
+            let first = try? await load(presetStore)
+            guard presetStore.directoryStamp != before else { return first }
+            // The listing missed an external edit. Share one follow-up read too, unless an
+            // edit in this window has already replaced the library. Never publish a torn scan.
+            guard await self?.lookPresets == previous else { return nil }
+            let retry = presetStore.directoryStamp
+            let refreshed = try? await load(presetStore)
+            return presetStore.directoryStamp == retry ? refreshed : nil
+        })
+        shelfPresetLoad = pending
+        let update = await pending.task.value
+        if shelfPresetLoad?.task == pending.task { shelfPresetLoad = nil }
+        guard !Task.isCancelled, let update, update != pending.previous, lookPresets == pending.previous else { return }
+        lookPresets = update
+    }
+
     func isPresetFile(_ url: URL) -> Bool {
         url.pathExtension.lowercased() == PresetStore.fileExtension
     }
@@ -168,6 +193,7 @@ extension RollModel {
             showClipboardNotice(ClipboardNotice(kind: .failed, text: "Could not apply preset", details: [reason]))
             return nil
         }
+        stockPreview = nil
         let included = preset.includedParts
         var parts: AdjustmentParts = []
         if included.contains(.light) { parts.formUnion([.light, .balance]) }

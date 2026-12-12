@@ -60,6 +60,13 @@ enum WorkspacePage: Equatable, Sendable {
     case importReview
 }
 
+/// A mouse exit must not clear a newer preview made with the arrow keys.
+struct StockPreview: Equatable {
+    enum Source { case pointer, keyboard }
+    let index: Int
+    let source: Source
+}
+
 /// The rail's navigation (`AppRail`) and workspace actions: which room the workspace shows (`rolls`, `roll`, `develop`,
 /// `settings`) and the roll's views and tools (`isFrameOpen`, `isStockPanelShown`, `isAdjustmentsShown`), so the menus,
 /// keys, title strip, dock and rail stay one.
@@ -78,6 +85,41 @@ extension RollModel {
 
     var isStockShelfVisible: Bool {
         workspacePage == .roll && isStockPanelShown && !stockNames.isEmpty
+    }
+
+    /// Only the workspace pictures use this choice. Recipes, Auto, menus and Develop read the committed stock.
+    func workspaceStockIndex(for frame: Frame) -> Int {
+        guard let stockPreview, isStockShelfVisible, !isSheetShown else { return stockIndex(for: frame) }
+        let inScope = isFrameOpen ? shownFrame?.url == frame.url : !hasOwnStock(frame)
+        return inScope ? stockPreview.index : stockIndex(for: frame)
+    }
+
+    var shelfStockIndices: [Int] {
+        let stocks = installedStocks
+        return builtInStockIndices + stocks.indices.filter { stocks[$0].isUserStock }
+    }
+
+    func stepStockPreview(by step: Int) {
+        guard isStockShelfVisible, !isSheetShown else { return }
+        let order = shelfStockIndices
+        guard let position = order.firstIndex(of: stockPreview?.index ?? shownStockIndex),
+              let index = order[safe: position + step], let name = stockNames[safe: index] else { return }
+        stockPreview = StockPreview(index: index, source: .keyboard)
+        announce("Previewing \(name). Return to apply, Escape to cancel.")
+    }
+
+    func chooseShelfStock(_ index: Int) {
+        guard isStockShelfVisible, !isSheetShown, installedStocks.indices.contains(index) else { return }
+        selectStock(index)
+        isStockPanelShown = false
+    }
+
+    /// Return belongs to the shelf while it is up, even if the grid or photograph has keyboard focus.
+    func acceptStockPreview() -> Bool {
+        guard isStockShelfVisible, !isSheetShown else { return false }
+        if let stockPreview { chooseShelfStock(stockPreview.index) }
+        else { isStockPanelShown = false }
+        return true
     }
 
     var adjustInspectorFrame: Frame? {
@@ -226,7 +268,7 @@ extension RollModel {
         setPage(target)
     }
 
-    /// The contact sheet of the active roll (dock Contact Sheet segment, library open, explicit reset to sheet).
+    /// The contact sheet of the active roll (toolbar switch, library open, explicit reset to sheet).
     func showRoll() {
         developPageReturnsToFrame = false
         setPage(.roll)
@@ -269,7 +311,7 @@ extension RollModel {
         if restoreFrame { openFrame() }
     }
 
-    /// Rail > Stock: the stock panel over the bottom of the workspace, on the roll.
+    /// The palette's stock button and Stock > Stock Panel.
     func toggleStockPanel() {
         if requestedPage != .roll || roll == nil {
             setPage(.roll)

@@ -50,6 +50,103 @@ func writeMergeDocument(_ raws: [URL], base: Int) throws -> URL {
         }
     }
 
+    @Test func stockSampleSharesTheReplacementBasesDecodeSize() async throws {
+        try await AutoDecisionStateTests.withRoll { fixture in
+            let model = fixture.model(), gate = MeasurementGate()
+            let (original, document) = try await Self.openMerged(fixture, in: model, through: gate)
+            defer { AutoDecisionStateTests.close(model, gate) }
+            var info = original.info
+            info.orientation = .right
+            let stale = original.reading(info)
+            let layout = FrameLayout(area: CGSize(width: 1200, height: 600), displayScale: 2)
+            try #require(layout.pixels(stale) == 1200)
+            var request = FilmRequest(frame: stale.url, stock: 0, settings: .init(), space: .sRGB,
+                                      pixelSize: 144, source: SourceStamp.of(document))
+            try writeMergeDocument(original.rawURLs, base: 2)
+            #expect(await request.cellSource(for: stale, sharing: layout) == nil)
+            request.source = SourceStamp.of(document)
+            let sample = try #require(await request.cellSource(for: stale, sharing: layout))
+            #expect(sample.snapshot.frame.baseURL == original.rawURLs[2])
+            #expect(sample.frameViewSide == 1800)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func aFilmWaitingForTheResizeRejectsAChangedDocumentOrMember(changeMember: Bool) async throws {
+        try await AutoDecisionStateTests.withRoll { fixture in
+            let model = fixture.model(), gate = MeasurementGate()
+            let (merged, document) = try await Self.openMerged(fixture, in: model, through: gate)
+            defer { AutoDecisionStateTests.close(model, gate) }
+            let request = FilmRequest(frame: merged.url, stock: 0, settings: .init(), space: .sRGB,
+                                      pixelSize: 300, source: SourceStamp.of(document))
+            let cell = try #require(await request.cellSource(for: merged, sharing: nil))
+            let shown = model.pictureSource(for: merged)
+            try #require(cell.snapshot.isCurrent && shown.isCurrent && shown.matches(cell.snapshot))
+            if changeMember {
+                try fixture.replace(2)
+                #expect(SourceStamp.of(document) == request.source)
+            } else {
+                try writeMergeDocument(merged.rawURLs, base: 0)
+            }
+            #expect(!cell.snapshot.isCurrent)
+            #expect(!shown.isCurrent)
+            try #require(model.forgetChangedSources())
+            let refreshed = model.pictureSource(for: try #require(model.roll?.frames.first))
+            #expect(refreshed != shown)
+            #expect(!refreshed.matches(cell.snapshot))
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func aPendingThumbnailIsDroppedAfterReplacementOrCancellation(cancel: Bool) async throws {
+        try await AutoDecisionStateTests.withRoll { fixture in
+            let model = fixture.model(), gate = MeasurementGate()
+            let (frame, _) = try await Self.openMerged(fixture, in: model, through: gate)
+            defer { AutoDecisionStateTests.close(model, gate) }
+            let version = model.pictureSource(for: frame), loader = ThumbnailLoader()
+            loader.queue.isSuspended = true
+            defer { loader.queue.isSuspended = false }
+            let pending = Task { await version.thumbnail(for: frame, pixels: 144, using: loader, arriving: nil) }
+            let deadline = ContinuousClock.now + .seconds(10)
+            while loader.queue.operationCount == 0, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            try #require(loader.queue.operationCount == 1)
+            if cancel {
+                pending.cancel()
+            } else {
+                try fixture.replace(2)
+                try #require(model.forgetChangedSources())
+                #expect(model.pictureSource(for: frame) != version)
+            }
+            loader.queue.isSuspended = false
+            #expect(await pending.value == nil)
+
+            // The fixture has a valid header but no embedded JPEG. Its current request
+            // must still complete so the cell can show its missing-preview state.
+            let next = model.pictureSource(for: frame)
+            let result = try #require(await next.thumbnail(for: frame, pixels: 144, using: loader, arriving: nil))
+            #expect(result.image == nil && !result.immediate)
+        }
+    }
+
+    @Test func aReplacementMergeCanShowNewMembersOnTheFirstRefresh() async throws {
+        try await AutoDecisionStateTests.withRoll { fixture in
+            let model = fixture.model(), gate = MeasurementGate()
+            let (merged, _) = try await Self.openMerged(fixture, in: model, through: gate)
+            defer { AutoDecisionStateTests.close(model, gate) }
+            let added = merged.url.deletingLastPathComponent().appendingPathComponent("new.ARW")
+            try FileManager.default.copyItem(at: fixture.raw(2), to: added)
+            try writeMergeDocument([fixture.raw(0), added], base: 1)
+            try #require(model.forgetChangedSources())
+            let current = try #require(model.roll?.frames.first { $0.url == merged.url })
+            let snapshot = try #require(FrameHeaders.shared.current(merged))
+            #expect(current.baseURL == added)
+            let source = model.pictureSource(for: current)
+            #expect(source.isCurrent && source.matches(snapshot))
+        }
+    }
+
     @Test func theWatcherSeesAMemberChangeAndGo() async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             let model = fixture.model(), gate = MeasurementGate()

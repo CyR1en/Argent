@@ -1513,8 +1513,7 @@ extension RollModel {
 
     func maskLens(for frame: Frame, settings: LensSettings, picture: FilmPreviews.FilmPicture? = nil) -> MaskLens? {
         if let picture {
-            guard let frame = picture.frame, let correction = picture.correction else { return nil }
-            return MaskLens(correction, extent: maskExtent(for: frame))
+            return MaskLens(picture.correction, extent: maskExtent(for: picture.frame))
         }
         guard let films, let snapshot = FrameHeaders.shared.current(frame) else { return nil }
         let correction = films.lensCorrection(for: snapshot, settings: settings)

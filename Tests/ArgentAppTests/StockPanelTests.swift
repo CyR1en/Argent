@@ -7,6 +7,52 @@ import Testing
 
 /// Scope and menu wording, plus the shelf's layout, paging and selection visibility.
 @MainActor @Suite struct StockPanelTests {
+    @Test func openingOrScrollingUnderAStationaryPointerDoesNotPreview() {
+        let hover = StockShelfHover()
+        let start = CGPoint(x: 40, y: 20)
+        hover.reset(at: start)
+        hover.point(at: "first", location: start)
+        #expect(hover.stockID == nil)
+
+        let moved = CGPoint(x: 42, y: 20)
+        hover.point(at: "first", location: moved)
+        #expect(hover.stockID == "first")
+        // A keyboard selection moves the shelf beneath the same pointer.
+        hover.reset(at: moved)
+        hover.point(at: "next", location: moved)
+        #expect(hover.stockID == nil)
+        hover.point(at: "next", location: CGPoint(x: 43, y: 20))
+        hover.leave("first")
+        #expect(hover.stockID == "next")
+    }
+
+    @Test func crossingBetweenSamplesKeepsTheLastPreviewUntilTheNextOneIsReady() async throws {
+        try await AutoDecisionStateTests.withRoll { fixture in
+            try AutoDecisionStateTests.writeToyStock("second", in: fixture.stocks)
+            try AutoDecisionStateTests.writeToyStock("third", in: fixture.stocks)
+            let model = fixture.model()
+            await model.open(fixture.roll)
+            model.toggleStockPanel()
+            let original = model.stockIndex
+            let others = model.installedStocks.indices.filter { $0 != original }
+            try #require(others.count == 2)
+            let first = model.installedStocks[others[0]].id
+            let second = model.installedStocks[others[1]].id
+            let hover = StockShelfHover()
+            hover.point(at: first, location: CGPoint(x: 5, y: 5))
+            await hover.previewWhenSettled(in: model)
+            #expect(model.stockPreview == StockPreview(index: others[0], source: .pointer))
+            hover.leave(first)
+            hover.point(at: second, location: CGPoint(x: 105, y: 5))
+            #expect(model.stockPreview?.index == others[0])
+            await hover.previewWhenSettled(in: model)
+            #expect(model.stockPreview == StockPreview(index: others[1], source: .pointer))
+            hover.leave(second)
+            await hover.previewWhenSettled(in: model)
+            #expect(model.stockPreview == nil && model.stockIndex == original)
+        }
+    }
+
     @Test func menusUseTheStockForTheirOwnScope() {
         var state = MenuState()
         #expect(!state.canSetFrameLabBalance)
@@ -98,6 +144,17 @@ import Testing
         #expect(narrow.sampleWidth == StockShelfLayout.minimumSampleWidth)
         #expect(narrow.viewportWidth + 2 * (StockShelfLayout.pagingWidth + StockShelfLayout.pagingGap) == 346)
         #expect(narrow.contentWidth > narrow.viewportWidth)
+    }
+
+    @Test func palettePagesFiveWholeStocksWithoutClippingEitherEnd() {
+        let layout = StockShelfLayout(width: 570 - 2 * 8, count: 14)
+        let pitch = layout.sampleWidth + StockShelfLayout.gap
+        let occupied = 5 * pitch - StockShelfLayout.gap
+        #expect(occupied <= layout.viewportWidth)
+        #expect(layout.viewportWidth - occupied < StockShelfLayout.gap)
+        #expect(layout.pageOffset(forward: true, from: 0) == 5 * pitch)
+        #expect(layout.offset(revealing: 4, from: 0) == 0)
+        #expect(layout.offset(revealing: 5, from: 0) + layout.viewportWidth == 6 * pitch - StockShelfLayout.gap)
     }
 
     @Test func pagingCanReachBothEnds() {
