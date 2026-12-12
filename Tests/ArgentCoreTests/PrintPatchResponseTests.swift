@@ -164,6 +164,21 @@ import Testing
         }
     }
 
+    @Test func sceneLogEncodingSaturatesBeforeANonUnitNegativeLookup() throws {
+        let wide = try LUT3D.parseCube("DOMAIN_MIN -1 -1 -1\nDOMAIN_MAX 2 2 2\n" + LUT3D.identity(size: 5).cubeText(title: "Wide"))
+        let stock = Stock(id: "wide", displayName: "Wide", status: "synthetic", boxSpeed: 400,
+                          densityRange: 2, negative: wide, print: .identity(size: 9))
+        let settings = DevelopSettings(ratedAt: 284)
+        let response = try PrintPatchResponse(stock: stock, settings: settings)
+        for rgb in [RGB.zero, RGB(-1, 0, -2), RGB(65, 70, 90), RGB(0.1, 0.18, 0.7)] {
+            let expected = stock.print.storedSample(storedDye(rgb, stock, settings) + settings.printOffset(for: stock))
+            #expect(response.sample(rgb, baseStops: 0).rgb == expected)
+            response.withFastSample { sample in
+                #expect(sample(rgb, 0).rgb == expected)
+            }
+        }
+    }
+
     @Test func widerPrintDomainStillClipsDyesAtZeroAndOne() throws {
         let print = try LUT3D.parseCube("DOMAIN_MIN -1 -1 -1\nDOMAIN_MAX 2 2 2\n" + LUT3D.identity(size: 2).cubeText(title: "Wide"))
         let encoding = LogEncoding(stopsBelowMidGray: 22, stopsAboveMidGray: 6)

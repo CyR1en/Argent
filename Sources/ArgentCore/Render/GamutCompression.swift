@@ -22,6 +22,9 @@ public enum GamutCompression {
     public static func compress(_ rgb: SIMD3<Float>) -> SIMD3<Float> {
         let ach = rgb.max()
         guard ach > 0 else { return rgb }
+        // Channels above one eighth of the peak have distance at most 0.875
+        // to rounding, safely inside the 0.90 knee even for very dark samples.
+        if rgb.min() > ach * 0.125 { return rgb }
         let distance = (ach - rgb) / ach
         guard any(distance .> threshold) else { return rgb }
         var result = rgb

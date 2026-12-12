@@ -63,6 +63,7 @@ private struct PatchTransform: Sendable {
     let ratingStops: Float
     let layerGain: Float
     let toneGray: SIMD3<Float>?
+    let usesSceneRGB: Bool
 
     init(stock: Stock, settings: DevelopSettings) {
         layerExposure = stock.negativeCoordinateSpace == .layerLog
@@ -73,6 +74,7 @@ private struct PatchTransform: Sendable {
         gradeContrast = settings.paperGrade.contrast
         ratingStops = settings.exposureStops(boxSpeed: stock.boxSpeed)
         layerGain = layerExposure == nil ? 1 : exp2(ratingStops)
+        usesSceneRGB = layerExposure == nil && monochromeWeights == nil && stock.silverPaper == nil
         toneGray = settings.tone.isActive ? settings.tone.stockGray(stock: stock, settings: settings) : nil
     }
 
@@ -84,6 +86,17 @@ private struct PatchTransform: Sendable {
     }
 
     @inline(__always)
+    func sceneAddress(_ compressed: SIMD3<Float>, unitDomain: Bool) -> SIMD3<Float> {
+        // Group the two divisions across RGB. A unit-domain lookup already
+        // clamps the encoded coordinates, just as the Metal sampler does.
+        let floor = SIMD3(repeating: logFloor)
+        let relative = compressed.replacing(with: floor, where: compressed .< floor) / encoding.midGray
+        let stops = SIMD3(log2(relative.x), log2(relative.y), log2(relative.z)) + ratingStops
+        let encoded = (stops + encoding.stopsBelowMidGray) / encoding.range
+        return unitDomain ? encoded : LUT3D.clamp(encoded, .zero, .one)
+    }
+
+    @inline(__always)
     func dye(_ scene: SIMD3<Float>, _ negative: LUT3D.Sampler) -> SIMD3<Float> {
         let compressed = GamutCompression.compress(scene)
         if let layerExposure {
@@ -91,7 +104,7 @@ private struct PatchTransform: Sendable {
         } else if let monochromeWeights {
             return negative.storedMonochrome(encode((compressed * monochromeWeights).sum()), diagonal: true)
         } else {
-            return negative.storedSample(SIMD3(encode(compressed.x), encode(compressed.y), encode(compressed.z)))
+            return negative.storedSample(sceneAddress(compressed, unitDomain: negative.isUnitDomain))
         }
     }
 
@@ -101,10 +114,16 @@ private struct PatchTransform: Sendable {
             let density = 0.5 + (sumDye.x - 0.5) * gradeContrast
             return (print.storedMonochrome(density, diagonal: false), density < 0 || density > 1)
         }
-        // The sampler already clamps to its domain. Only a non-unit domain needs the print's separate saturation.
-        let address = print.isUnitDomain ? sumDye : LUT3D.clamp(sumDye, .zero, .one)
-        let rgb = print.storedSample(address)
-        return (rgb, sumDye.min() < 0 || sumDye.max() > 1)
+        return colorPrint(sumDye, unitDomain: print.isUnitDomain, read: print.storedSample)
+    }
+
+    @inline(__always)
+    func colorPrint(_ dye: SIMD3<Float>, unitDomain: Bool, read: (SIMD3<Float>) -> SIMD3<Float>)
+        -> (rgb: SIMD3<Float>, clamped: Bool) {
+        // A non-unit table domain requires a separate print-density clamp.
+        let address = unitDomain ? dye : LUT3D.clamp(dye, .zero, .one)
+        let outside = any((dye .< .zero) .| (dye .> .one))
+        return (read(address), outside)
     }
 }
 
@@ -136,19 +155,27 @@ package struct PrintPatchResponse: Sendable {
     }
 
     @inline(__always)
-    private func amounts(_ rgb: SIMD3<Float>, _ baseStops: Float, _ sampler: LUT3D.Sampler) -> SIMD3<Float> {
+    private func amounts(_ rgb: SIMD3<Float>, _ baseStops: Float, negativeDye: (SIMD3<Float>) -> SIMD3<Float>) -> SIMD3<Float> {
         let adjustment = tone.isEmpty ? .zero : PatchTonePosition(baseStops).adjustment(tone)
         var scene = rgb
         if adjustment.w != 0 {
             scene = PrintTone.takingColour(from: rgb, share: adjustment.w, gray: adjustment.w > 0 ? transform.toneGray : nil)
         }
-        let dye = transform.dye(scene, sampler) + offset
+        let dye = negativeDye(scene) + offset
         return tone.isEmpty ? dye : dye + SIMD3(adjustment.x, adjustment.y, adjustment.z)
     }
 
     @inline(__always)
     package func sample(_ rgb: SIMD3<Float>, baseStops: Float) -> (rgb: SIMD3<Float>, clamped: Bool) {
-        let dye = negative.withSampler { amounts(rgb, baseStops, $0) }
+        // A scene-log RGB patch can read both tables directly without
+        // constructing two borrowed samplers for a single pixel.
+        if transform.usesSceneRGB {
+            let dye = amounts(rgb, baseStops) { scene in
+                negative.storedSample(transform.sceneAddress(GamutCompression.compress(scene), unitDomain: negative.isUnitDomain))
+            }
+            return transform.colorPrint(dye, unitDomain: print.isUnitDomain, read: print.storedSample)
+        }
+        let dye = negative.withSampler { sampler in amounts(rgb, baseStops) { transform.dye($0, sampler) } }
         if let silverPaper { return (SIMD3(repeating: silverPaper.light(dye.x)), false) }
         return print.withSampler { transform.printed(dye, $0) }
     }
@@ -156,11 +183,15 @@ package struct PrintPatchResponse: Sendable {
     /// Zero-ARC batch sampler over the same response (used by AutoDetail and sequence predictors).
     package func withFastSample<R>(_ body: ((SIMD3<Float>, Float) -> (rgb: SIMD3<Float>, clamped: Bool)) -> R) -> R {
         negative.withSampler { neg in
+            @inline(__always)
+            func dye(_ rgb: SIMD3<Float>, _ base: Float) -> SIMD3<Float> {
+                amounts(rgb, base) { transform.dye($0, neg) }
+            }
             if let silverPaper {
-                return body { rgb, base in (SIMD3(repeating: silverPaper.light(amounts(rgb, base, neg).x)), false) }
+                return body { rgb, base in (SIMD3(repeating: silverPaper.light(dye(rgb, base).x)), false) }
             }
             return print.withSampler { paper in
-                body { rgb, base in transform.printed(amounts(rgb, base, neg), paper) }
+                body { rgb, base in transform.printed(dye(rgb, base), paper) }
             }
         }
     }

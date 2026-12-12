@@ -192,7 +192,6 @@ public struct LUT3D: Sendable {
     @usableFromInline internal var domainSpan = SIMD3<Float>(repeating: 1)
     @usableFromInline internal var isUnitDomain = true
     @usableFromInline internal let maxIndexFloat: Float
-    @usableFromInline internal let maxIndexFloatMinusOne: Float
     @usableFromInline internal let maxIndexInt: Int
     @usableFromInline internal let strideY: Int
     @usableFromInline internal let strideZ: Int
@@ -215,7 +214,6 @@ public struct LUT3D: Sendable {
         self.encoding = encoding
         self.values = values
         self.maxIndexFloat = Float(size - 1)
-        self.maxIndexFloatMinusOne = Float(size - 2)
         self.maxIndexInt = size - 2
         self.strideY = size * 3
         self.strideZ = size * size * 3
@@ -774,23 +772,21 @@ public struct LUT3D: Sendable {
         @usableFromInline let domainSpan: SIMD3<Float>
         @usableFromInline let isUnitDomain: Bool
         @usableFromInline let maxIndexFloat: Float
-        @usableFromInline let maxIndexFloatMinusOne: Float
+        @usableFromInline let last: Int32
         @usableFromInline let strideY: Int
         @usableFromInline let strideZ: Int
-
-        @usableFromInline var last: Int32 { Int32(truncatingIfNeeded: strideY / 3 - 2) }
 
         @inline(__always)
         @usableFromInline init(ptr: UnsafePointer<Float>, domainMin: SIMD3<Float>, domainMax: SIMD3<Float>,
                                domainSpan: SIMD3<Float>, isUnitDomain: Bool, maxIndexFloat: Float,
-                               maxIndexFloatMinusOne: Float, strideY: Int, strideZ: Int) {
+                               last: Int32, strideY: Int, strideZ: Int) {
             self.ptr = ptr
             self.domainMin = domainMin
             self.domainMax = domainMax
             self.domainSpan = domainSpan
             self.isUnitDomain = isUnitDomain
             self.maxIndexFloat = maxIndexFloat
-            self.maxIndexFloatMinusOne = maxIndexFloatMinusOne
+            self.last = last
             self.strideY = strideY
             self.strideZ = strideZ
         }
@@ -862,7 +858,7 @@ public struct LUT3D: Sendable {
                 domainSpan: domainSpan,
                 isUnitDomain: isUnitDomain,
                 maxIndexFloat: maxIndexFloat,
-                maxIndexFloatMinusOne: maxIndexFloatMinusOne,
+                last: Int32(truncatingIfNeeded: maxIndexInt),
                 strideY: strideY,
                 strideZ: strideZ
             )
