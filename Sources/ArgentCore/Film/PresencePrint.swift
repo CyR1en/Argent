@@ -25,7 +25,8 @@ enum PresencePrint {
         }
         let s = presence.value(for: .vibrance) / 100
         if s != 0 {
-            let v = constants.vibrance, strength = v.strength(for: stockID), t = abs(s)
+            let v = constants.vibrance, t = abs(s)
+            let measured = v.strengths[stockID], strength = measured ?? v.defaultStrength
             q.vibranceAmount = s
             q.toProPhoto = PresencePrintParameters.nine(v.toProPhoto)
             q.fromProPhoto = PresencePrintParameters.nine(v.fromProPhoto)
@@ -52,8 +53,16 @@ enum PresencePrint {
                 let n = v.negative
                 q.vibrance = 2
                 q.negativeAmount = t * (1 + n.kappa * (1 - t))
-                q.keep = n.c / strength.negative
+                var scale = strength.negative
                 q.keepPower = n.q
+                if t > 0.5, measured != nil, let limit = v.negativeLimit {
+                    // Match the measured response at −50 and −100, with no slope change
+                    // at the joins. Resolve both coefficients once for the whole print.
+                    let u = 2 * t - 1, w = u * u * (3 - 2 * u)
+                    scale *= 1 + w * (limit.strengthMultiplier - 1)
+                    q.keepPower += w * (limit.power - n.q)
+                }
+                q.keep = n.c / scale
                 value = n.value
             }
             q.valueAmount = (s > 0 ? 1 : -1) * (value.b1 * t + value.b2 * t * t)

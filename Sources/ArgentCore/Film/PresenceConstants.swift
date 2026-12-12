@@ -166,6 +166,14 @@ public struct PresenceConstants: Sendable, Equatable {
         /// The strength per stock id and sign; a stock not listed takes `defaultStrength`.
         public let strengths: [String: Strength]
         public let defaultStrength: Strength
+        /// The measured end of the negative slider for the listed stocks. Older fits use one
+        /// power and strength throughout. An unlisted stock always keeps the base response.
+        var negativeLimit: NegativeLimit?
+
+        struct NegativeLimit: Sendable, Equatable {
+            let power: Float
+            let strengthMultiplier: Float
+        }
 
         public func strength(for stockID: String) -> Strength { strengths[stockID] ?? defaultStrength }
 

@@ -1,6 +1,6 @@
 # Vibrance with December Auto
 
-The November relationship between stock chroma and slider strength drifted as Auto balance changed. The five fitting photographs give a mean base chroma ratio of 1.160 for Portra 400, down from 1.571 in the original study. Neutral measures 0.923. This version fits all 15 stocks directly and inherits the other laws from 2026-11-23-1. Unlisted stocks still take strength 1 on both sides. Each new edit uses one scalar per sign, resolved in the same CPU parameter block as before.
+The November relationship between stock chroma and slider strength drifted as Auto balance changed. The five fitting photographs give a mean base chroma ratio of 1.160 for Portra 400, down from 1.571 in the original study. Neutral measures 0.923. This version fits all 15 stocks directly and inherits the other controls from 2026-11-23-1. Unlisted stocks retain the previous response with strength 1 on both sides. The CPU resolves all slider coefficients once per print. The same pixel shader serves all versions.
 
 ## Inputs
 
@@ -15,7 +15,15 @@ The training arrays follow the grid in order. Each validation object maps streng
 * Positive Vibrance favors the +50 fit. Try the joint +50 and +100 fit if the first choice fails. Each change must beat both the recorded strength and 1 at **both** validation settings. Pro 400H keeps its November positive strength.
 * Negative Vibrance combines −50 and −100 after dividing each error curve by its value at strength 1. This weights the two settings equally even though −100 produces much larger errors. The new fit must beat both alternatives at −100. Otherwise keep the better alternative. Portra 160 Natural takes 1.
 
-The 20 validation photographs participated in selecting strengths. Six separate photographs (contrast, flat, hazy, ISO, night and texture) were reserved for checking the selected table. A lower error means the slider response is closer to this reference. The metric makes no claim about a film's absolute appearance or a preferred rendering.
+The 20 validation photographs participated in selecting strengths. Six other photographs (contrast, flat, hazy, ISO, night and texture) were used for a separate check. A lower error means the slider response is closer to this reference. The metric makes no claim about a film's absolute appearance or a preferred rendering.
+
+### Strong negative Vibrance
+
+The fitted stock strength already works well at −50. At −100 the gain is entirely determined by the retained share `c S^q / strength`, where `S` is linear ProPhoto saturation. The remaining discrepancy was large on nearly neutral prints. We therefore checked both the percentage above and the median absolute difference in CIELAB chroma between the print and its own base scaled by the reference's chroma ratio.
+
+We varied the exponent from 0.7 to 2.25 on the five fitting photographs. At each exponent we interpolated the strength curves on a shared multiplier grid in steps of 0.01. Minimizing the mean error relative to each stock and photo's initial fit at power 1.2 gave a multiplier of 1.16. This reduced both errors on the validation set, with lower relative error on all 15 stocks and lower absolute error on 12. Lower powers penalized some saturated scenes more strongly. The `negativeLimit.validation` entries record both errors before and after this step, using all eligible blocks on the 20 photographs.
+
+For slider magnitude `t` above 0.5, use `u = 2t − 1` and `w = u² (3 − 2u)`. Interpolate the exponent from 1.4089598 to 1.2 and multiply the strength by `1 + 0.16 w`. This leaves the first half unchanged and joins it with matching slope. The gain still decreases for every saturation. The amplitude derivative is at least 0.8007, the exponent's slope has magnitude at most 0.627, and `−x log(x) ≤ 1 − x` for `x = S^q`. Thus the exponent change can offset at most `(0.699 × 0.627 / 1.2) (1 − x)` of a decrease of at least `0.8007 (1 − x)`. At full saturation the increasing strength further reduces the retained share.
 
 Regenerate from the project root with the standard library alone.
 
@@ -29,7 +37,7 @@ The six reserved photographs used the full Metal film renderer, with the Novembe
 
 | Slider | November error (%) | December error (%) | Stocks improved | Same | Higher |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| −100 | 86.59 | 68.39 | 15 | 0 | 0 |
+| −100 | 86.59 | 60.03 | 15 | 0 | 0 |
 | −50 | 7.80 | 5.77 | 15 | 0 | 0 |
 | +50 | 6.57 | 5.51 | 14 | 1 | 0 |
 | +100 | 16.68 | 15.40 | 10 | 1 | 4 |

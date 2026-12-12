@@ -22,7 +22,8 @@ extension PresenceConstants {
                 "kodak-ultramax-400": Vibrance.Strength(positive: 1.45, negative: 1.52),
                 "kodak-vision3-500t": Vibrance.Strength(positive: 1.19, negative: 1.29),
                 "kodak-vision3-500t-cinema": Vibrance.Strength(positive: 1.05, negative: 1.25),
-            ], defaultStrength: v.defaultStrength)
+            ], defaultStrength: v.defaultStrength,
+            negativeLimit: .init(power: 1.2, strengthMultiplier: 1.16))
         return PresenceConstants(
             version: "2026-12-12-1", source: base.source + ", scripts/presence/2026-12-12-1/method.json (Vibrance)",
             texture: base.texture, clarity: base.clarity, dehaze: base.dehaze,

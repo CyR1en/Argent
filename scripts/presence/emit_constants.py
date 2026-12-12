@@ -127,6 +127,7 @@ def vibrance_update(version, method):
     """Retain the other measured laws and matrices by reference to the pinned version."""
     parent = method["inherits"]
     previous = json.loads((HERE / parent / "method.json").read_text())["vibrance"]["strength"]
+    limit = method["negativeLimit"]
     rows = []
     for stock, data in sorted(method["stocks"].items()):
         prior = previous["stocks"].get(stock, previous["default"])
@@ -142,7 +143,8 @@ extension PresenceConstants {{
             lightnessReference: v.lightnessReference, saturationKnee: v.saturationKnee,
             positive: v.positive, negative: v.negative, strengths: [
 {chr(10).join(rows)}
-            ], defaultStrength: v.defaultStrength)
+            ], defaultStrength: v.defaultStrength,
+            negativeLimit: .init(power: {f(limit["power"])}, strengthMultiplier: {f(limit["strengthMultiplier"])}))
         return PresenceConstants(
             version: "{version}", source: base.source + ", scripts/presence/{version}/method.json (Vibrance)",
             texture: base.texture, clarity: base.clarity, dehaze: base.dehaze,

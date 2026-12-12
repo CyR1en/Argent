@@ -1,6 +1,27 @@
 {
   "inherits": "2026-11-23-1",
-  "about": "Stock Vibrance measured with December Auto. All other parameters and the fallback for unlisted stocks stay at the previous version.",
+  "about": "Stock Vibrance measured with December Auto. The negative endpoint applies only to listed stocks. Other controls and the fallback for unlisted stocks retain the previous fit.",
+  "negativeLimit": {
+    "power": 1.2,
+    "strengthMultiplier": 1.16,
+    "validation": {
+      "argent-neutral": {"basePercent": 36.01242, "endPercent": 27.98548, "baseChroma": 0.8428, "endChroma": 0.66848},
+      "cinestill-800t": {"basePercent": 101.32641, "endPercent": 90.14294, "baseChroma": 1.5927, "endChroma": 1.4905},
+      "fujifilm-c200": {"basePercent": 50.91854, "endPercent": 46.82388, "baseChroma": 0.82539, "endChroma": 0.80566},
+      "fujifilm-pro-400h": {"basePercent": 38.50917, "endPercent": 34.40004, "baseChroma": 0.55063, "endChroma": 0.55562},
+      "fujifilm-superia-400": {"basePercent": 54.77834, "endPercent": 50.39945, "baseChroma": 0.84764, "endChroma": 0.83184},
+      "kodak-colorplus-200": {"basePercent": 53.41432, "endPercent": 49.3026, "baseChroma": 0.76306, "endChroma": 0.75928},
+      "kodak-ektar-100": {"basePercent": 55.24448, "endPercent": 51.05977, "baseChroma": 1.07795, "endChroma": 1.04785},
+      "kodak-gold-200": {"basePercent": 53.48921, "endPercent": 49.76313, "baseChroma": 0.88447, "endChroma": 0.87485},
+      "kodak-portra-160": {"basePercent": 37.63014, "endPercent": 33.12171, "baseChroma": 0.54336, "endChroma": 0.54988},
+      "kodak-portra-160-natural": {"basePercent": 37.80946, "endPercent": 34.17254, "baseChroma": 0.61614, "endChroma": 0.49583},
+      "kodak-portra-400": {"basePercent": 40.97737, "endPercent": 37.19042, "baseChroma": 0.66726, "endChroma": 0.66216},
+      "kodak-portra-800": {"basePercent": 40.79259, "endPercent": 36.73947, "baseChroma": 0.65913, "endChroma": 0.66086},
+      "kodak-ultramax-400": {"basePercent": 50.63689, "endPercent": 46.65483, "baseChroma": 0.89728, "endChroma": 0.87939},
+      "kodak-vision3-500t": {"basePercent": 96.52366, "endPercent": 86.80213, "baseChroma": 1.56571, "endChroma": 1.49182},
+      "kodak-vision3-500t-cinema": {"basePercent": 102.49111, "endPercent": 90.06519, "baseChroma": 1.58015, "endChroma": 1.47661}
+    }
+  },
   "training": ["p-raw", "p-photo-saturated", "p-photo-sky", "p-photo-foliage", "p-photo-skin"],
   "validation": ["r-photo-horizon", "r-photo-mirror-lights", "r-photo-magenta-night", "r-photo-hall", "r-photo-fog-woods", "r-photo-dog-snow", "r-photo-gull-flight", "r-photo-disco", "r-photo-flower", "r-photo-birches", "r-photo-dog-woods", "r-photo-chickadee", "r-photo-tower", "r-photo-concrete", "r-photo-gulls", "r-photo-wave", "r-photo-chandeliers", "r-photo-holly", "r-photo-wave-shore", "r-photo-bird-branches"],
   "grid": [0.8, 0.9, 1.0, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.75, 2.0, 2.25, 2.5],

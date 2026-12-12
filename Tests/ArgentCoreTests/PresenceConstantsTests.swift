@@ -140,7 +140,7 @@ import Testing
         for c in [previous, current] {
             let edit = try Presence([.vibrance: 20], version: c.version)
             let restored = try JSONDecoder().decode(Presence.self, from: JSONEncoder().encode(edit))
-            for value: Float in [-100, -15, 25, 100] {
+            for value: Float in [-100, -50, -15, 25, 100] {
                 let step = try restored.setting(.vibrance, to: value)
                 let constants = try PresenceConstants.required(step.version)
                 let neutral = try PresencePrint.parameters(step, constants: constants, stockID: "argent-neutral")
@@ -148,7 +148,42 @@ import Testing
                 let strength = c.vibrance.strength(for: "argent-neutral")
                 #expect(step.version == c.version)
                 if value > 0 { #expect(neutral.gainAmplitude == unit.gainAmplitude * strength.positive) }
-                else { #expect(neutral.keep == unit.keep / strength.negative) }
+                else if value == -100 && c.version == current.version {
+                    #expect(neutral.keep == unit.keep / (strength.negative * 1.16))
+                    #expect(neutral.keepPower == 1.2)
+                    #expect(unit.keepPower == previous.vibrance.negative.q)
+                } else {
+                    #expect(neutral.keep == unit.keep / strength.negative)
+                    #expect(neutral.keepPower == unit.keepPower)
+                }
+            }
+        }
+    }
+
+    @Test func strongerNegativeVibranceNeverAddsSaturation() throws {
+        let fit = try #require(PresenceConstants.named("2026-12-12-1")), v = fit.vibrance
+        let old = try #require(PresenceConstants.named("2026-11-23-1"))
+        let samples: [Float] = [0.002, 0.01, 0.1, 0.3, 0.5, 0.75, 0.95, 1]
+        let colors = samples.map { v.fromProPhoto.applied(to: 0.4 * SIMD3<Float>(1, 1 - 0.5 * $0, 1 - $0)) }
+        for stock in v.strengths.keys.sorted() + ["unlisted"] {
+            var last = samples
+            for amount in 1...100 {
+                let edit = try Presence([.vibrance: -Float(amount)], version: fit.version)
+                let q = try PresencePrint.parameters(edit, constants: fit, stockID: stock)
+                if stock == "unlisted" {
+                    #expect(q.keep == old.vibrance.negative.c)
+                    #expect(q.keepPower == old.vibrance.negative.q)
+                } else if amount <= 50 {
+                    #expect(q.keep == v.negative.c / v.strength(for: stock).negative)
+                    #expect(q.keepPower == v.negative.q)
+                }
+                for i in colors.indices {
+                    let result = PresencePrint.applying(to: colors[i], parameters: q)
+                    let p = v.toProPhoto.applied(to: result)
+                    let saturation = (p.max() - p.min()) / p.max()
+                    #expect(saturation >= 0 && saturation <= last[i] + 1e-6, "\(stock) at −\(amount), S = \(samples[i])")
+                    last[i] = saturation
+                }
             }
         }
     }
@@ -158,14 +193,26 @@ import Testing
             struct Stock: Decodable {
                 let validation: [String: [String: Double]]
             }
+            struct Limit: Decodable {
+                struct Comparison: Decodable {
+                    let basePercent, endPercent, baseChroma, endChroma: Double
+                }
+                let validation: [String: Comparison]
+            }
+            let negativeLimit: Limit
             let stocks: [String: Stock]
         }
         let file = Self.root.appendingPathComponent("scripts/presence/2026-12-12-1/method.json")
-        let records = try JSONDecoder().decode(Record.self, from: Data(contentsOf: file)).stocks
+        let study = try JSONDecoder().decode(Record.self, from: Data(contentsOf: file))
+        let records = study.stocks, limit = study.negativeLimit.validation
         let old = try #require(PresenceConstants.named("2026-11-23-1")).vibrance
         let current = try #require(PresenceConstants.named("2026-12-12-1")).vibrance
         #expect(Set(records.keys) == Set(current.strengths.keys))
+        #expect(Set(limit.keys) == Set(records.keys))
+        #expect(limit.values.reduce(0.0) { $0 + $1.endChroma - $1.baseChroma } < 0)
         for (stock, record) in records {
+            let endpoint = try #require(limit[stock])
+            #expect(endpoint.endPercent < endpoint.basePercent, "\(stock) −100")
             let before = old.strength(for: stock), after = current.strength(for: stock)
             for v in [-100, 50, 100] {
                 let a = v > 0 ? before.positive : before.negative
@@ -175,6 +222,7 @@ import Testing
                 let measured = try #require(samples[String(format: "%.2f", b)])
                 let unit = try #require(samples["1.00"])
                 #expect(measured <= min(baseline, unit), "\(stock) \(v)")
+                if v == -100 { #expect(endpoint.endPercent < min(baseline, unit), "\(stock) endpoint") }
                 if a != b { #expect(measured < baseline, "\(stock) \(v)") }
             }
         }
