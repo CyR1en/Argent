@@ -11,7 +11,7 @@ import UniformTypeIdentifiers
 /// The workspace shows the page the rail asks for (`RollModel.workspacePage`): Rolls,
 /// Settings, an import's review, the roll, as its contact sheet or one frame, or the roll's Develop page. Over the roll
 /// float any notices at the top and at the bottom one dock, by context: the frame view's filmstrip or
-/// the sheet's whole-roll controls, or the stock panel in place of either while it is open.
+/// the sheet's whole-roll controls, with the stock shelf above either while it is open.
 ///
 /// The Stock Builder takes both while it is open: the workspace for the frame the stock is tried on (`StockBuilderStage`) and
 /// the panel's column for its controls (`StockBuilderPanel`), over whatever page was there, which comes back as it closes.
@@ -20,8 +20,6 @@ struct ContentView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.undoManager) private var undoManager
-    /// Whether the dock shows Auto's state, which the title strip then leaves out.
-    @State private var dockShowsAuto = false
     /// The row under the title strip, in the window: the rail, the workspace and the panel beside it.
     @State private var row = CGRect.zero
 
@@ -30,7 +28,7 @@ struct ContentView: View {
         // The stock being made, while the Stock Builder has the workspace and the panel's column.
         let stockBuilder = model.stockBuilderSession
         VStack(spacing: 0) {
-            TitleStrip(dockShowsAuto: dockShowsAuto, stockBuilder: stockBuilder)
+            TitleStrip(stockBuilder: stockBuilder)
                 // First for clicks: a scroll view beside it, the inspector's, runs up under the window's
                 // title bar, its clip hiding that part but not stopping it from taking them.
                 .zIndex(1)
@@ -79,9 +77,6 @@ struct ContentView: View {
                 }
             }
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { row = $0 }
-        }
-        .onPreferenceChange(ShowsAutoStatus.self) { [binding = $dockShowsAuto] shows in
-            binding.wrappedValue = shows
         }
         // A panel comes in from the window's edge as the workspace makes room for it, and goes the same way.
         .animation(reduceMotion ? nil : Graphite.Motion.surface, value: showsInspector)

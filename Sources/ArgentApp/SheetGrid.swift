@@ -412,6 +412,7 @@ final class SheetGridLayout: NSCollectionViewLayout {
     }
 
     private var content: Content?
+    var columns: Int? { content?.geometry.columns }
     private let layout = SheetGridLayout()
     private weak var scroller: NSScrollView?
     private weak var collection: SheetCollectionView?

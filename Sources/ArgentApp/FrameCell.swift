@@ -47,6 +47,8 @@ struct FilmRequest: Equatable {
     var refined = false
     var developTrimGeneration = 0
     var cropped = true
+    /// Committing the preview needs a fresh visible Auto baseline even if the picture is already cached.
+    var isStockPreview = false
 }
 
 extension RollModel {
@@ -76,9 +78,8 @@ struct FrameCell: View {
     /// The stock to render through, or `nil` for the embedded preview alone.
     let stock: Int?
     var priority: Operation.QueuePriority = .normal
-    /// The stock panel's tiles show the frame the frame view shows, while it is open, and
-    /// take their pictures from its decode.
-    var followsFrameView = false
+    /// A stock sample only shows its own film. It shares the open frame's decode when available.
+    var isStockSample = false
     /// The well's bed; the contact sheet leaves it out on the gray surround, which is then the
     /// bed itself.
     var showsBed = true
@@ -91,7 +92,8 @@ struct FrameCell: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var preview: CGImage?
     @State private var film: CGImage?
-    /// Changes with every new film image, so the old one fades out under the new one.
+    /// Keep the previous film opaque during a replacement. Otherwise the camera JPEG flashes through the fade.
+    @State private var outgoing: CGImage?
     @State private var filmGeneration = 0
     @State private var shownSource: FrameSourceRequest?
     /// The preview was asked for and the file gave none: missing, unreadable or without an
@@ -100,6 +102,14 @@ struct FrameCell: View {
 
     private var pixelSize: Int { Metrics.pixelSize(forWidth: width, scale: displayScale) }
 
+    private var filmRequest: FilmRequest? {
+        guard isActive, let stock else { return nil }
+        return FilmRequest(frame: frame.url, stock: stock, stockKey: model.filmStockKey(for: frame, at: stock),
+                           settings: model.settings(for: frame, stock: stock), space: model.output.space,
+                           pixelSize: pixelSize, analyzed: model.isMeasured(frame), source: model.sourceStamp(for: frame),
+                           developTrimGeneration: model.developTrimGeneration)
+    }
+
     /// Whether the pictures held are this frame's. A cell given another frame shows none of the last
     /// one's in the moment before its tasks run.
     private var picturesAreCurrent: Bool {
@@ -107,10 +117,12 @@ struct FrameCell: View {
     }
 
     var body: some View {
+        let request = filmRequest
         let cellGeometry = model.manualAdjustments(for: frame).geometry
         let aspect = FrameAspect.ratio(for: frame, geometry: cellGeometry)
         let isCurrent = picturesAreCurrent
-        let showsPreview = isCurrent && preview != nil, showsFilm = isCurrent && film != nil, showsFailure = isCurrent && previewFailed
+        let underlay = outgoing ?? preview
+        let showsUnderlay = isCurrent && underlay != nil, showsFilm = isCurrent && film != nil, showsFailure = isCurrent && previewFailed
         // One structure whatever is up, the pictures hidden rather than left out: a recycled cell takes
         // its next frame's pictures without SwiftUI building or tearing down any of its views, which is
         // what makes it cheap (`SheetGrid`).
@@ -123,9 +135,9 @@ struct FrameCell: View {
                 .overlay {
                     if showsFailure, !showsFilm { NoPreview(width: width) }
                 }
-                .opacity(showsPreview ? 0 : 1)
-            picture(preview ?? Self.noPicture)
-                .opacity(showsPreview ? 1 : 0)
+                .opacity(showsUnderlay ? 0 : 1)
+            picture(underlay ?? Self.noPicture)
+                .opacity(showsUnderlay ? 1 : 0)
             picture(film ?? Self.noPicture)
                 .opacity(showsFilm ? 1 : 0)
                 .id(filmGeneration)
@@ -133,8 +145,8 @@ struct FrameCell: View {
         }
         .frame(width: width, height: width * 2 / 3)
         .contentShape(Rectangle())
-        .task(id: isActive ? PreviewRequest(frame: frame.url, pixelSize: pixelSize, source: model.sourceStamp(for: frame)) : nil) {
-            guard isActive else { return }
+        .task(id: isActive && !isStockSample ? PreviewRequest(frame: frame.url, pixelSize: pixelSize, source: model.sourceStamp(for: frame)) : nil) {
+            guard isActive, !isStockSample else { return }
             resetPicturesIfNeeded()
             let source = model.sourceStamp(for: frame)
             guard SourceStamp.of(frame.url) == source else {
@@ -168,14 +180,11 @@ struct FrameCell: View {
             if loaded != nil { noteShown(preview: true) }
             #endif
         }
-        .task(id: isActive ? stock.map { FilmRequest(frame: frame.url, stock: $0, stockKey: model.filmStockKey(for: frame, at: $0),
-                                                     settings: model.settings(for: frame, stock: $0),
-                                                     space: model.output.space, pixelSize: pixelSize, analyzed: model.isMeasured(frame),
-                                                     source: model.sourceStamp(for: frame),
-                                                     developTrimGeneration: model.developTrimGeneration) } : nil) {
+        .task(id: request) {
             guard isActive else { return }
             resetPicturesIfNeeded()
-            guard let stock, let films = model.films else {
+            guard let request, let films = model.films else {
+                outgoing = nil
                 film = nil
                 return
             }
@@ -183,14 +192,13 @@ struct FrameCell: View {
             // whichever cell asks, or for its failure, which prints at the fallback aim; the
             // arrival changes this task's id and runs it again. Until the roll settles the film is
             // at the frame's own aim, and moves once, to the settled one (RollModel+Auto).
-            if !model.isMeasured(frame) {
-                await model.analyze(frame, priority: priority)
+            if !request.analyzed {
+                // All swatches share the roll's measurement. Only the photograph needs to ask for it.
+                if !isStockSample { await model.analyze(frame, priority: priority) }
                 return
             }
+            let stock = request.stock
             let archivedStock = model.previewStock(for: frame, stock: stock)
-            let request = FilmRequest(frame: frame.url, stock: stock, stockKey: model.filmStockKey(for: frame, at: stock),
-                                      settings: model.settings(for: frame, stock: stock),
-                                      space: model.output.space, pixelSize: pixelSize, source: model.sourceStamp(for: frame))
             guard SourceStamp.of(frame.url) == request.source else { return }
             let image = films.cachedFilm(frame, stock: request.stock, stockOverride: archivedStock,
                                          settings: request.settings, space: request.space,
@@ -199,7 +207,7 @@ struct FrameCell: View {
             if let image {
                 rendered = image
             } else {
-                let frameViewSide = followsFrameView
+                let frameViewSide = isStockSample
                     ? model.frameLayout.map {
                         FilmPreviews.frameDecodeSide(forPixels: $0.pixels(frame, geometry: cellGeometry), frame: frame, geometry: cellGeometry)
                     } : nil
@@ -207,11 +215,14 @@ struct FrameCell: View {
                                             settings: request.settings, space: request.space,
                                             maxPixelSize: request.pixelSize, priority: priority, frameViewSide: frameViewSide)
             }
-            guard !Task.isCancelled, SourceStamp.of(frame.url) == request.source, let rendered else { return }
-            // A film already made, on a cell that has just come back into the sheet, does not arrive
-            // again: it is simply there, and cells scrolling in do not each run a crossfade. The first
-            // film fades in over the preview; a later one takes a new identity, so the last fades out
-            // under it.
+            guard !Task.isCancelled, SourceStamp.of(frame.url) == request.source else { return }
+            guard let rendered else {
+                if isStockSample, film == nil { previewFailed = true }
+                return
+            }
+            // A tucked-away shelf still holds this picture. Reopening it must not crossfade it with itself.
+            guard rendered !== film else { return }
+            // Cached pictures in cells scrolling into view appear immediately.
             let isReturning = image != nil && film == nil
             let replaces = film != nil
             // A film for a new thumbnail size waits while the sheet's cells glide to that size: put up at once it would
@@ -221,15 +232,29 @@ struct FrameCell: View {
                 do { try await Task.sleep(for: .seconds(gliding)) } catch { return }
             }
             guard model.filmStockKey(for: frame, at: stock) == request.stockKey else { return }
-            let animation = reduceMotion || isReturning ? nil : (replaces ? Motion.stateChange : Motion.filmArrives)
-            withAnimation(animation) {
-                film = rendered
-                if replaces { filmGeneration += 1 }
-            }
-            if frame.isMerged, !followsFrameView { model.forgetArrivingPicture(for: frame) }
+            let arrival = isStockSample ? Graphite.Motion.quick : (replaces ? Motion.stateChange : Motion.filmArrives)
+            let animation = reduceMotion || isReturning ? nil : arrival
+            show(rendered, animation: animation)
+            if frame.isMerged, !isStockSample { model.forgetArrivingPicture(for: frame) }
             #if DEBUG
             noteShown(preview: false, stock: request.stock, settings: request.settings)
             #endif
+        }
+    }
+
+    private func show(_ image: CGImage, animation: Animation?) {
+        guard let previous = film, let animation else {
+            outgoing = nil
+            withAnimation(animation) { film = image }
+            return
+        }
+        let generation = filmGeneration &+ 1
+        outgoing = previous
+        withAnimation(animation) {
+            film = image
+            filmGeneration = generation
+        } completion: {
+            if filmGeneration == generation { outgoing = nil }
         }
     }
 
@@ -237,7 +262,7 @@ struct FrameCell: View {
     /// Records a picture put up for `SheetProbe`; the stock panel's tiles, which follow the frame view,
     /// are not the sheet's.
     private func noteShown(preview: Bool, stock: Int = 0, settings: DevelopSettings = DevelopSettings()) {
-        guard !followsFrameView else { return }
+        guard !isStockSample else { return }
         if preview { SheetProbe.previews[frame.url] = (pixelSize, CACurrentMediaTime()) }
         else { SheetProbe.films[frame.url] = (stock, settings, CACurrentMediaTime()) }
     }
@@ -248,6 +273,7 @@ struct FrameCell: View {
         guard source != shownSource else { return }
         shownSource = source
         preview = nil
+        outgoing = nil
         film = nil
         previewFailed = false
     }

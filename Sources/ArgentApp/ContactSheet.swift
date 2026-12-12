@@ -60,7 +60,6 @@ struct ContactSheet: View {
 
     @ViewBuilder private func sheet(_ frames: [Frame]) -> some View {
         let geometry = SheetGeometry(width: width, targetCell: Metrics.thumbnailWidths[model.sizeStep])
-        let columns = geometry.columns
         let flagged = model.flagged
         // The brackets the roll's headers show, on the roll's own sheet: each marked while all its frames are shown.
         let filter = model.flagFilter
@@ -92,13 +91,10 @@ struct ContactSheet: View {
         // dialog's buttons (`QuickDevelopSheet`). The model is read as a key comes, not as the sheet is drawn, which would
         // draw the sheet again at each choice made in the dialog.
         // With Shift an arrow, Home or End extends the selection from where it started to the frame reached.
-        .workspaceHorizontalArrows { step, key in move(step, extending: key.modifiers.contains(.shift)) }
-        .onKeyPress(keys: [.upArrow]) { move(-columns, extending: $0.modifiers.contains(.shift)) }
-        .onKeyPress(keys: [.downArrow]) { move(columns, extending: $0.modifiers.contains(.shift)) }
-        .onKeyPress(keys: [.home]) { moveToEnd(last: false, extending: $0.modifiers.contains(.shift)) }
-        .onKeyPress(keys: [.end]) { moveToEnd(last: true, extending: $0.modifiers.contains(.shift)) }
+        .modifier(WorkspaceNavigationKeys(surface: .sheet(grid)))
         .onKeyPress(.return) {
             guard !model.isSheetShown else { return .ignored }
+            if model.acceptStockPreview() { return .handled }
             model.openFrame()
             return .handled
         }
@@ -189,21 +185,6 @@ struct ContactSheet: View {
         formatter.timeStyle = .medium
         return formatter
     }()
-
-    private func move(_ offset: Int, extending: Bool) -> KeyPress.Result {
-        guard !model.isSheetShown else { return .ignored }
-        if extending { model.extendSelection(by: offset) } else { model.moveSelection(by: offset) }
-        if let selection = model.selection { grid.reveal(selection, centered: false, animated: true) }
-        return .handled
-    }
-
-    /// Home and End: the first or the last frame shown.
-    private func moveToEnd(last: Bool, extending: Bool) -> KeyPress.Result {
-        guard !model.isSheetShown else { return .ignored }
-        if extending { model.extendSelection(toLast: last) } else { model.moveSelection(toLast: last) }
-        if let selection = model.selection { grid.reveal(selection, centered: false, animated: true) }
-        return .handled
-    }
 }
 
 /// The sheet when the filter shows no frame: what is missing, why, and the way back to every frame.
@@ -310,7 +291,7 @@ struct SheetCell: View {
         // A merged frame is a bracket in one cell, between the same marks (docs/bracket-merge-plan.md, 4.3).
         let bracket = frame.merge.map { SheetBracketMark(leading: true, trailing: true, count: $0.members.count) } ?? bracket
         VStack(alignment: .leading, spacing: SheetGeometry.labelGap) {
-            FrameCell(frame: frame, width: width, stock: model.films == nil ? nil : model.stockIndex(for: frame),
+            FrameCell(frame: frame, width: width, stock: model.films == nil ? nil : model.workspaceStockIndex(for: frame),
                       showsBed: !model.graySurround, isActive: isActive)
                 .overlay(alignment: .topLeading) {
                     if isFlagged {

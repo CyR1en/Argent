@@ -8,8 +8,6 @@ import SwiftUI
 /// roll in the workspace (Open roll, Settings) it holds "Argent" alone. Its empty room moves the
 /// window. A card under review has its own (`ImportTopBar`).
 struct TitleStrip: View {
-    /// The dock under the sheet says whether Auto is ready, so the title need not.
-    var dockShowsAuto = false
     /// The stock being made, while the Stock Builder has the workspace: the strip then says so, and holds no action.
     var stockBuilder: StockBuilderSession?
     @Environment(RollModel.self) private var model
@@ -27,7 +25,7 @@ struct TitleStrip: View {
                     if AgentTitleButton.isVisible(in: agents) { AgentTitleButton(compact: false) }
                 }
             } else if model.workspacePage == .roll || model.workspacePage == .develop, model.roll != nil {
-                WorkspaceTopBar(dockShowsAuto: dockShowsAuto)
+                WorkspaceTopBar()
             } else if model.workspacePage == .importReview {
                 if AgentTitleButton.isVisible(in: agents) {
                     HStack(spacing: 0) {
@@ -112,20 +110,20 @@ struct TitleStripLayout: Layout {
 }
 
 /// The roll's title strip: "Argent", what the workspace shows centred, and at the trailing end the
-/// view's actions: Open frame (or Compare in the frame view), Adjust and a way into Develop.
+/// view switch, Compare in the frame view, Adjust and a way into Develop.
 /// The Develop page has none there: its one action is the button at the foot of
 /// its panel (`DevelopPageButton`).
 struct WorkspaceTopBar: View {
     typealias Context = (title: String, subtitle: String, shortSubtitle: String?, detail: String, badge: String?)
 
-    /// The dock under the sheet says whether Auto is ready, so the title need not.
-    var dockShowsAuto = false
     @Environment(RollModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(AgentState.self) private var agents: AgentState?
 
+    @State private var showsReady = false
+
     var body: some View {
-        let context = Self.context(model, dockShowsAuto: dockShowsAuto)
+        let context = Self.context(model, showsReady: showsReady)
         // Keep the actions named ahead of showing extra EXIF. In a narrow window the two editing
         // actions keep their symbols and Develop keeps its name.
         GlassEffectContainer(spacing: Graphite.Metric.xs) {
@@ -136,6 +134,12 @@ struct WorkspaceTopBar: View {
                 strip(context, compact: false)
                 strip(context, compact: true)
             }
+        }
+        .task(id: model.isBalanced) {
+            showsReady = model.isBalanced
+            guard showsReady else { return }
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            showsReady = false
         }
     }
 
@@ -150,7 +154,11 @@ struct WorkspaceTopBar: View {
                     if AgentTitleButton.isVisible(in: agents) {
                         AgentTitleButton(compact: compact)
                     }
-                    RollActionButton(compact: compact)
+                    WorkspaceViewPicker()
+                    if model.isFrameOpen {
+                        CompareTitleButton(compact: compact)
+                            .transition(reduceMotion ? .identity : .opacity)
+                    }
                     AdjustTitleButton(compact: compact)
                     DevelopTitleButton()
                 }
@@ -160,18 +168,16 @@ struct WorkspaceTopBar: View {
                     .fixedSize()
             }
         }
-        // The action's glass takes its next title's width, and the title's lines move to their new middle with it.
         .animation(reduceMotion ? nil : Graphite.Motion.reshape, value: model.isFrameOpen)
     }
 
-    /// The title's lines: the roll's name, over how many of its frames show and, unless the dock
-    /// under the sheet says it (`dockShowsAuto`), whether Auto is ready; in the frame view, where
-    /// the frame is among those shown, its file name, "Neutral RAW" while the neutral raw shows, whether the frame was not developed, is edited or has its
-    /// own Rated at or Lab balance, and whether it is flagged. The whole line
-    /// (`RollHeading.subtitle`, with the exposure) is its detail, for the help tag and VoiceOver.
-    static func context(_ model: RollModel, dockShowsAuto: Bool = false) -> Context {
+    /// The subtitle keeps the count or frame identity while Auto works. Its confirmation expires.
+    static func context(_ model: RollModel, showsReady: Bool = false) -> Context {
         guard let roll = model.roll else { return ("Argent", "", nil, "", nil) }
-        let (count, detail) = RollHeading.summary(model)
+        let (count, summary) = RollHeading.summary(model)
+        let ready = showsReady && model.isBalanced && model.films != nil
+        let status = ready ? ["Auto ready"] : model.isBalancing && !model.isDeveloping ? ["Balancing roll…"] : []
+        let detail = ready ? summary + " · Auto ready" : summary
         if let frame = model.shownFrame {
             var parts = [count, frame.name]
             // A merged frame counts the frames it holds: "7 of 20 · DSC04101-merged · 3 frames" (docs/bracket-merge-plan.md, 4.3).
@@ -182,13 +188,12 @@ struct WorkspaceTopBar: View {
             if model.hasManualAdjustments(frame) { parts.append("Edited") } else if model.isOverridden(frame) { parts.append("Own settings") }
             // In words on the frame's line, not as a badge by the roll's name, which would flag the roll.
             if model.isFlagged(frame) { parts.append("Flagged") }
+            parts += status
             // Narrow, the frame's name and state keep their room before its place in the roll does.
             return (roll.name, parts.joined(separator: " · "), parts.dropFirst().joined(separator: " · "),
                     "\(frame.name), \(detail)", nil)
         }
-        var parts = [count]
-        if !dockShowsAuto, let auto = AutoStatusLabel.text(model) { parts.append(auto) }
-        return (roll.name, parts.joined(separator: " · "), nil, detail, nil)
+        return (roll.name, ([count] + status).joined(separator: " · "), nil, detail, nil)
     }
 }
 
@@ -250,34 +255,36 @@ private struct DevelopTitleButton: View {
     }
 }
 
-/// The first action in the title strip: on the contact sheet Open frame, the selected frame at the size of the
-/// window; in the frame view Compare, the split comparison of the neutral raw and film, which without stocks has no film
-/// and no neutral raw to set beside it. One button for both, so its glass keeps its place between the two views and
-/// takes the next title's width, while the titles give way to each other (`ReshapingTitle`).
-private struct RollActionButton: View {
-    /// The symbol alone, in a narrow workspace.
-    var compact = false
+private struct WorkspaceViewPicker: View {
     @Environment(RollModel.self) private var model
 
     var body: some View {
-        let compares = model.isFrameOpen
-        Button {
-            if compares { model.isSplitComparing.toggle() } else { model.showFrame() }
-        } label: {
-            Label {
-                ReshapingTitle(text: compares ? "Compare" : "Open frame")
-            } icon: {
-                Image(systemName: compares ? "rectangle.split.2x1" : "arrow.up.left.and.arrow.down.right")
-            }
-            .labelStyle(GraphiteActionLabelStyle(iconOnly: compact))
-            .foregroundStyle(Graphite.shellText)
+        GraphiteSegmented(selection: Binding(get: { model.isFrameOpen }, set: { opens in
+            if opens { model.showFrame() } else { model.showRoll() }
+        }), segments: [
+            .init(value: false, title: "Contact sheet", help: "Show the contact sheet. Command-Up Arrow.", symbol: "square.grid.2x2"),
+            .init(value: true, title: "Single frame", help: "Open the selected frame. Return or Command-Down Arrow.",
+                  isEnabled: model.isFrameOpen || model.canOpenFrame, symbol: "photo")
+        ], size: .regular)
+        .fixedSize()
+    }
+}
+
+private struct CompareTitleButton: View {
+    let compact: Bool
+    @Environment(RollModel.self) private var model
+
+    var body: some View {
+        Button { model.isSplitComparing.toggle() } label: {
+            Label("Compare", systemImage: "rectangle.split.2x1")
+                .labelStyle(GraphiteActionLabelStyle(iconOnly: compact))
+                .foregroundStyle(Graphite.shellText)
         }
-        .buttonStyle(.graphite(compact ? .icon : .secondary, isOn: compares && model.isSplitComparing))
-        .disabled(compares ? model.films == nil : !model.canOpenFrame)
-        .help(compares ? "Compare the neutral RAW and film side by side, split by a divider you drag. Shift-Command-C. Hold Space for the whole neutral RAW."
-              : "Open the selected frame. Return or Command-Down Arrow.")
-        .accessibilityLabel(compares ? "Split compare" : "Open frame")
-        .accessibilityValue(compares ? (model.isSplitComparing ? "On" : "Off") : "")
+        .buttonStyle(.graphite(compact ? .icon : .secondary, isOn: model.isSplitComparing))
+        .disabled(model.films == nil)
+        .help("Compare the neutral RAW and film side by side, split by a divider you drag. Shift-Command-C. Hold Space for the whole neutral RAW.")
+        .accessibilityLabel("Split compare")
+        .accessibilityValue(model.isSplitComparing ? "On" : "Off")
     }
 }
 
@@ -324,38 +331,5 @@ struct GraphiteActionLabelStyle: LabelStyle {
             configuration.icon.font(.system(size: 14, weight: .light))
             if !iconOnly { configuration.title }
         }
-    }
-}
-
-/// Whether the roll's Auto has settled: "Auto ready", or "Balancing roll…" with a spinner while the
-/// frames are measured and the roll decides; nothing before a roll or without stocks.
-struct AutoStatusLabel: View {
-    @Environment(RollModel.self) private var model
-
-    var body: some View {
-        if let text = Self.text(model) {
-            StatusLabel(symbol: "checkmark.circle", text: text, isBusy: model.isBalancing && !model.isDeveloping)
-                .help(model.isBalanced ? "Auto has measured every frame and settled the roll's exposure and lab balance."
-                      : "Auto is measuring the frames and balancing the roll.")
-                // Shown in a dock, so the title strip leaves it out.
-                .preference(key: ShowsAutoStatus.self, value: true)
-        }
-    }
-
-    static func text(_ model: RollModel) -> String? {
-        guard model.roll != nil, model.films != nil else { return nil }
-        if model.isBalanced { return "Auto ready" }
-        if model.isBalancing { return "Balancing roll…" }
-        return nil
-    }
-}
-
-/// Whether a dock shows `AutoStatusLabel`: the docks drop it first when short of room, and the
-/// title strip says it only then, so the state is said once.
-struct ShowsAutoStatus: PreferenceKey {
-    static let defaultValue = false
-
-    static func reduce(value: inout Bool, nextValue: () -> Bool) {
-        value = value || nextValue()
     }
 }

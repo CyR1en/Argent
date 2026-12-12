@@ -6,14 +6,14 @@ import SwiftUI
 struct FilmstripDock: View {
     @Environment(RollModel.self) private var model
 
-    @State private var stripRoom: CGFloat = 0
-
     var body: some View {
         HStack(spacing: 6) {
-            // Place the strip once its host has laid out, so its first scroll reaches the selected frame.
-            Color.clear
-                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { stripRoom = $0 }
-                .overlay { Filmstrip(room: stripRoom) }
+            GeometryReader { geometry in
+                if geometry.size.width > 0 {
+                    Filmstrip(room: geometry.size.width, frames: model.shownFrames, selection: model.selection)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
             if let frame = model.shownFrame {
                 FlagToggle(frame: frame)
                     .fixedSize()
@@ -111,30 +111,42 @@ struct FilmstripWindow: Equatable {
 private struct Filmstrip: View {
     /// The room the dock gives the strip.
     let room: CGFloat
+    let frames: [Frame]
+    let selection: Frame.ID?
+    let window: FilmstripWindow
     @Environment(RollModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var position = ScrollPosition(edge: .leading)
+    @State private var position: ScrollPosition
     /// How far the strip is scrolled, a scroll of the trackpad's included.
-    @State private var offset: CGFloat = 0
-    /// Whether the strip has been placed once, centred on the open frame.
-    @State private var isPlaced = false
+    @State private var offset: CGFloat
+
+    /// Start on the selected frame. Scrolling there after insertion can expose the start of the roll for a beat.
+    init(room: CGFloat, frames: [Frame], selection: Frame.ID?) {
+        self.room = room
+        self.frames = frames
+        self.selection = selection
+        let window = FilmstripWindow(count: frames.count, slots: FilmstripWindow.slots(fitting: room))
+        self.window = window
+        let index = FilmstripWindow.index(of: selection, in: frames) ?? 0
+        let start = window.scrollOffset(showing: index, from: nil, in: room)
+        _position = State(initialValue: ScrollPosition(x: start))
+        _offset = State(initialValue: start)
+    }
 
     var body: some View {
-        let frames = model.shownFrames
-        let window = FilmstripWindow(count: frames.count, slots: FilmstripWindow.slots(fitting: room))
         let hasStocks = model.films != nil
         ScrollView(.horizontal) {
             LazyHStack(spacing: FilmstripWindow.gap) {
                 ForEach(Array(frames.enumerated()), id: \.element.id) { index, frame in
-                    FilmstripThumbnail(frame: frame, stock: hasStocks ? model.stockIndex(for: frame) : nil, number: index + 1, position: "\(index + 1) of \(frames.count)",
-                                       isOpen: frame.id == model.selection)
+                    FilmstripThumbnail(frame: frame, stock: hasStocks ? model.workspaceStockIndex(for: frame) : nil, number: index + 1, position: "\(index + 1) of \(frames.count)",
+                                       isOpen: frame.id == selection)
                 }
             }
             .padding(.horizontal, FilmstripWindow.inset)
             .frame(height: FilmstripWindow.thumbnail * 2 / 3 + 2 * FilmstripWindow.inset)
             // The open frame's ring: one, which goes along the strip to the next frame opened.
             .overlay(alignment: .topLeading) {
-                if let open = frames.firstIndex(where: { $0.id == model.selection }) {
+                if let open = frames.firstIndex(where: { $0.id == selection }) {
                     RoundedRectangle(cornerRadius: Metrics.cornerRadius + 2, style: .continuous)
                         .strokeBorder(Graphite.dockAccent, lineWidth: 1.5)
                         .frame(width: FilmstripWindow.thumbnail + 4, height: FilmstripWindow.thumbnail * 2 / 3 + 4)
@@ -148,12 +160,12 @@ private struct Filmstrip: View {
         .scrollIndicators(.never)
         .scrollPosition($position)
         .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.x } action: { _, x in offset = x }
-        .frame(width: room > 0 ? window.shownWidth(in: room) : 0)
+        .frame(width: window.shownWidth(in: room))
         .mask { edgeFade(window) }
         .opacity(frames.isEmpty ? 0 : 1)
-        .onChange(of: model.selection, initial: true) { follow(frames, window) }
-        .onChange(of: room) { follow(frames, window) }
-        .onChange(of: frames.map(\.id)) { follow(frames, window) }
+        .onChange(of: selection) { follow(animated: true) }
+        .onChange(of: room) { follow(animated: false) }
+        .onChange(of: frames.map(\.id)) { follow(animated: false) }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Filmstrip")
     }
@@ -173,12 +185,11 @@ private struct Filmstrip: View {
         }
     }
 
-    private func follow(_ frames: [Frame], _ window: FilmstripWindow) {
-        guard room > 0, let selected = FilmstripWindow.index(of: model.selection, in: frames) else { return }
-        let target = window.scrollOffset(showing: selected, from: isPlaced ? offset : nil, in: room)
-        guard !isPlaced || abs(target - offset) > 0.5 else { return }
-        let animation = isPlaced && !reduceMotion ? Graphite.Motion.spring(0.38, 0.9) : nil
-        isPlaced = true
+    private func follow(animated: Bool) {
+        guard let selected = FilmstripWindow.index(of: selection, in: frames) else { return }
+        let target = window.scrollOffset(showing: selected, from: offset, in: room)
+        guard abs(target - offset) > 0.5 else { return }
+        let animation = animated && !reduceMotion ? Graphite.Motion.spring(0.38, 0.9) : nil
         withAnimation(animation) { position.scrollTo(x: target) }
     }
 }

@@ -45,6 +45,17 @@ extension RollModel {
         if let result = try? presetStore.loadAll() { lookPresets = result.presets }
     }
 
+    /// The shelf can open with whatever is already in memory. Don't stall its animation on file reads,
+    /// or overwrite a save, import or deletion that happened while the library was being read.
+    func refreshShelfPresets() async {
+        let previous = lookPresets
+        let update = await Task.detached(priority: .utility) { [presetStore] in
+            try? presetStore.loadAll().presets
+        }.value
+        guard !Task.isCancelled, let update, update != previous, lookPresets == previous else { return }
+        lookPresets = update
+    }
+
     func isPresetFile(_ url: URL) -> Bool {
         url.pathExtension.lowercased() == PresetStore.fileExtension
     }
@@ -168,6 +179,7 @@ extension RollModel {
             showClipboardNotice(ClipboardNotice(kind: .failed, text: "Could not apply preset", details: [reason]))
             return nil
         }
+        stockPreview = nil
         let included = preset.includedParts
         var parts: AdjustmentParts = []
         if included.contains(.light) { parts.formUnion([.light, .balance]) }

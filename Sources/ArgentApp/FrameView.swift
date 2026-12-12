@@ -176,20 +176,7 @@ struct FrameView: View {
         .onTapGesture { focused = true }
         // Under a workspace sheet no key is the photograph's, wherever the keys are: Return and Escape go on to
         // the sheet's buttons (`QuickDevelopSheet`, `MaskModelsSheet`). The model is read as a key comes, not as the view is drawn.
-        .workspaceHorizontalArrows { step, _ in
-            model.moveSelection(by: step)
-            return .handled
-        }
-        .onKeyPress(.home) {
-            guard !model.isSheetShown else { return .ignored }
-            model.moveSelection(toLast: false)
-            return .handled
-        }
-        .onKeyPress(.end) {
-            guard !model.isSheetShown else { return .ignored }
-            model.moveSelection(toLast: true)
-            return .handled
-        }
+        .modifier(WorkspaceNavigationKeys(surface: .frame))
         .onKeyPress(.escape) {
             guard !model.isSheetShown else { return .ignored }
             if CropKeys.handleEscape(for: frame, model: model) { return .handled }
@@ -202,6 +189,7 @@ struct FrameView: View {
         // selected, as the tab's button does.
         .onKeyPress(.return) {
             guard !model.isSheetShown else { return .ignored }
+            if model.acceptStockPreview() { return .handled }
             if CropKeys.handleReturn(for: frame, model: model) { return .handled }
             if let frame = RemovePhotograph.frame(model), RemovePhotograph.canRemove(on: frame, model: model) {
                 model.commitRemoval(on: frame)
@@ -431,7 +419,8 @@ private struct FramePicture: View {
         FilmPreviews.frameDecodeSide(forPixels: fitPixels, frame: frame, geometry: displayGeometry, cropped: cropped)
     }
 
-    private var stock: Int? { model.films == nil ? nil : model.stockIndex(for: frame) }
+    private var stock: Int? { model.films == nil ? nil : model.workspaceStockIndex(for: frame) }
+    private var filmName: String { stock.flatMap { model.stockNames[safe: $0] } ?? "Film" }
 
     private var currentAutomaticRequest: FilmRequest? {
         stock.map { FilmRequest(frame: frame.url, stock: $0, stockKey: model.filmStockKey(for: frame, at: $0),
@@ -497,7 +486,7 @@ private struct FramePicture: View {
                                  neutralReady: visibleNeutral != nil,
                                  startingPoint: model.isComparingAuto ? (model.startingPoint(for: frame) == .original ? "Original" : "Auto") : nil,
                                  startingPointReady: showsAutomatic,
-                                 filmName: film != nil ? (model.stockName(for: frame) ?? "Film") : "Camera preview")
+                                 filmName: film != nil ? filmName : "Camera preview")
     }
 
     /// Whether the soft grounding shadow behind the photograph should show: only alongside Ambient
@@ -688,7 +677,7 @@ private struct FramePicture: View {
         if showsNeutral { return "Neutral RAW" }
         let right = model.isComparingAuto ? starting
             : shownClipping.map { $0.kind == .highlights ? "Clipped highlights" : "Clipped shadows" }
-            ?? (film != nil ? (model.stockName(for: frame) ?? "Film") : "Camera preview")
+            ?? (film != nil ? filmName : "Camera preview")
         return splits ? "Split: Neutral RAW left of the divider, \(right) right of it" : right
     }
 
@@ -767,7 +756,8 @@ private struct FramePicture: View {
                                                        space: model.output.space, pixelSize: view.pixels,
                                                        decodePixels: view.decodePixels, analyzed: model.isMeasured(frame),
                                                        source: model.sourceStamp(for: frame), refined: view.refined,
-                                                       developTrimGeneration: model.developTrimGeneration, cropped: view.cropped) }) { await view.loadFilm() }
+                                                       developTrimGeneration: model.developTrimGeneration, cropped: view.cropped,
+                                                       isStockPreview: $0 != model.stockIndex(for: frame)) }) { await view.loadFilm() }
                 .task(id: PreviewRequest(frame: frame.url, pixelSize: view.pixels, decodePixels: view.decodePixels,
                                          source: model.sourceStamp(for: frame),
                                          refined: view.refined, space: model.output.space, lens: view.pictureLensSettings,
@@ -990,7 +980,7 @@ private struct FramePicture: View {
                                                      settings: settings, space: space, pixels: size, cropped: cropped,
                                                      maximumDecodeSide: decodeLimit),
               !Task.isCancelled, SourceStamp.of(frame.url) == source, model.output.space == space,
-              model.filmStockKey(for: frame, at: stock) == stockKey else { return }
+              model.workspaceStockIndex(for: frame) == stock, model.filmStockKey(for: frame, at: stock) == stockKey else { return }
         let image = picture.image
         show(image, at: size, decodePixels: decodeSize, settings: settings, space: space)
         // What the print cost, for the ceiling on a moving gradient's next flushes.
@@ -1014,6 +1004,7 @@ private struct FramePicture: View {
             automaticRequest = request
             model.isAutoComparisonReady = true
         }
+        guard stock == model.stockIndex(for: frame) else { return }
         model.recordVisibleAutomatic(for: frame, stock: stock, aim: aim, settings: printSettings)
         await prefetch(films)
     }

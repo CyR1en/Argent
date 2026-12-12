@@ -20,6 +20,23 @@ import Testing
         }
     }
 
+    @Test func reopeningTheShelfRefreshesPresetsAndDismissalDropsPendingResults() async throws {
+        try await withRoll { model, frames in
+            let preset = model.makePreset(from: frames[0], name: "Saved film", includedParts: [.stock])
+            try model.presetStore.save(preset)
+            await model.refreshShelfPresets()
+            #expect(model.lookPresets.map(\.id) == [preset.id])
+
+            try model.presetStore.delete(id: preset.id)
+            let dismissed = Task { await model.refreshShelfPresets() }
+            dismissed.cancel()
+            await dismissed.value
+            #expect(model.lookPresets.map(\.id) == [preset.id])
+            await model.refreshShelfPresets()
+            #expect(model.lookPresets.isEmpty)
+        }
+    }
+
     @Test func replacingTheRollDismissesItsPresetLibrary() async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             let model = fixture.model(), gate = MeasurementGate()
