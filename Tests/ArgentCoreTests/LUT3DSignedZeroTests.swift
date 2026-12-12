@@ -62,6 +62,11 @@ import Testing
                 let same = (0..<3).allSatisfy { got[$0].bitPattern == want[$0].bitPattern }
                 #expect(same, "size \(size), at \(p): \(got) against \(want)")
                 if !same { return }
+                // Every fixture node is representable in half. Only the final storage rounds.
+                let stored = lut.withSampler { $0.storedSample(p) }
+                let matches = (0..<3).allSatisfy { stored[$0].bitPattern == Float(Float16(want[$0])).bitPattern }
+                #expect(matches, "stored size \(size), at \(p): \(stored) against \(want)")
+                if !matches { return }
             }
         }
     }

@@ -83,6 +83,25 @@ import simd
         }
     }
 
+    @Test func skippingInRangeLayerDivisionsPreservesTheCommonExposureScale() throws {
+        let s = try Self.stock(nativeIsTransform: true)
+        let rays: [SIMD3<Float>] = [
+            .zero, .one, SIMD3(1, 0, 0), SIMD3(0, 1, 0), SIMD3(0, 0, 1),
+            SIMD3(0.6, 0.15, 0.9), SIMD3(-0.05, 0.21, 0.12), SIMD3(1, 0.9999999, 0.99)
+        ]
+        for light in [nil, "daylight", "tungsten-3200k"] as [String?] {
+            let full = LayerExposureParameters(stock: s, illuminantID: light)
+            let fast = LayerExposureFast(stock: s, illuminantID: light)
+            for ray in rays {
+                for stops in stride(from: -48, through: 24, by: 1) {
+                    let rgb = ray * (0.18 * exp2(Float(stops)))
+                    let exposure = full.exposure(compressed: rgb, gain: 1)
+                    #expect(fast.address(exposed: rgb) == full.address(exposure, lut: s.negative))
+                }
+            }
+        }
+    }
+
     @Test func theNativeLightIsNoLightWhereItsEntryIsTheNativeTransform() throws {
         let stock = try Self.stock(nativeIsTransform: true)
         #expect(stock.captureIlluminant("daylight") == nil && stock.captureTransform("daylight") == nil)

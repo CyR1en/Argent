@@ -130,10 +130,13 @@ package struct LayerExposureFast: Sendable {
         let ex = max(0, e.x + hypot(e.x, epsilon * b.x)) / denom
         let ey = max(0, e.y + hypot(e.y, epsilon * b.y)) / denom
         let ez = max(0, e.z + hypot(e.z, epsilon * b.z)) / denom
+        // A layer inside its exposure range contributes a ratio of at least one.
+        // Keep the shared scale and divide only for channels that can reduce it.
+        let x = max(ex, 1e-12), y = max(ey, 1e-12), z = max(ez, 1e-12)
         var scale: Float = 1
-        scale = min(scale, maxExp.x / max(ex, 1e-12))
-        scale = min(scale, maxExp.y / max(ey, 1e-12))
-        scale = min(scale, maxExp.z / max(ez, 1e-12))
+        if x > maxExp.x { scale = maxExp.x / x }
+        if y > maxExp.y { scale = min(scale, maxExp.y / y) }
+        if z > maxExp.z { scale = min(scale, maxExp.z / z) }
         return SIMD3<Float>(
             log2(max(ex * scale, minExp.x) / 0.18),
             log2(max(ey * scale, minExp.y) / 0.18),
@@ -848,7 +851,9 @@ public struct LUT3D: Sendable {
 
     @inline(__always)
     package func withSampler<R>(_ body: (Sampler) throws -> R) rethrows -> R {
-        precondition(values.count == size * size * size * 3)
+        // Initialization already checked the full product. Only the mutable buffer
+        // can change length between reads.
+        precondition(values.count == strideZ &* size)
         return try values.withUnsafeBufferPointer { buf in
             let sampler = Sampler(
                 ptr: buf.baseAddress!,
@@ -879,9 +884,8 @@ public struct LUT3D: Sendable {
 
     /// The tetrahedral read at `p`, in nodes, of the table at `ptr` with `last + 2` nodes a side: the cube of the
     /// node at or below `p` (truncated, then clamped to the table) split into six tetrahedra by the order of `p`'s
-    /// fractions, as the reference always split it. Its comparisons, `f.x > f.y`, then `f.y > f.z` or `f.z > f.y`,
-    /// then `f.x > f.z` or `f.z > f.x`, pick the axes largest fraction first, each tie going the way it always has;
-    /// here they are taken as 0 or 1 and combined arithmetically, so nothing branches on the data. `p` is a clamped
+    /// fractions. Select each weight with the same strict comparisons as the six-case reference,
+    /// including the sign of a zero on a tied axis. The position is a clamped
     /// address, never NaN, so truncating it in one vector conversion is `Int(_:)` lane by lane. With `halfNodes`,
     /// each node is first rounded to Float16 as the Metal texture stores it.
     @inlinable
@@ -891,18 +895,20 @@ public struct LUT3D: Sendable {
         let cell = simd_clamp(simd_int(p), SIMD3<Int32>(repeating: 0), SIMD3<Int32>(repeating: last))
         let f = p - simd_float(cell)
         let base = (Int(cell.z) &* strideZ) &+ (Int(cell.y) &* strideY) &+ (Int(cell.x) &* 3)
-        let xy = f.x > f.y ? 1 : 0, yz = f.y > f.z ? 1 : 0, xz = f.x > f.z ? 1 : 0
-        let zy = f.z > f.y ? 1 : 0, zx = f.z > f.x ? 1 : 0
-        let yx = xy ^ 1
-        // The six orders: (x, y, z), (x, z, y), (z, x, y) when x > y; else (z, y, x), (y, z, x), (y, x, z).
-        let firstX = xy & (yz | xz), firstZ = (xy & ((yz | xz) ^ 1)) | (yx & zy)
-        let lastZ = (xy & yz) | (yx & ((zy | zx) ^ 1)), lastX = yx & (zy | zx)
-        let middleX = (firstX | lastX) ^ 1, middleZ = (firstZ | lastZ) ^ 1
-        let v0 = firstX != 0 ? f.x : (firstZ != 0 ? f.z : f.y)
-        let v1 = middleX != 0 ? f.x : (middleZ != 0 ? f.z : f.y)
-        let v2 = lastZ != 0 ? f.z : (lastX != 0 ? f.x : f.y)
-        let o1 = base &+ (firstX &* 3) &+ (firstZ &* strideZ) &+ (((firstX | firstZ) ^ 1) &* strideY)
-        let o2 = o1 &+ (middleX &* 3) &+ (middleZ &* strideZ) &+ (((middleX | middleZ) ^ 1) &* strideY)
+        let xy = f.x > f.y, yz = f.y > f.z, xz = f.x > f.z
+        let zy = f.z > f.y, zx = f.z > f.x
+        // From the near corner advance the largest fraction. From the far corner
+        // step back along the smallest. Both indices can be computed independently.
+        let first = xy ? (xz ? 3 : strideZ) : (zy ? strideZ : strideY)
+        let lastStep = xy ? (yz ? strideZ : strideY) : (zx ? 3 : strideZ)
+        let o1 = base &+ first
+        let o2 = (base &+ 3 &+ strideY &+ strideZ) &- lastStep
+        let hi = xy ? f.x : f.y, lo = xy ? f.y : f.x
+        let zFirst = xy ? !xz : zy
+        let zLast = xy ? yz : !zx
+        let v0 = zFirst ? f.z : hi
+        let v1 = zFirst ? hi : (zLast ? lo : f.z)
+        let v2 = zLast ? f.z : lo
         // Each node's three values in the first three lanes of one load; the far corner, which may end the table,
         // is loaded from the value before it. The fourth lane is carried along and dropped.
         let raw = UnsafeRawPointer(ptr)

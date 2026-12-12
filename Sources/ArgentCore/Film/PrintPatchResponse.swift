@@ -136,36 +136,31 @@ package struct PrintPatchResponse: Sendable {
     }
 
     @inline(__always)
-    package func sample(_ rgb: SIMD3<Float>, baseStops: Float) -> (rgb: SIMD3<Float>, clamped: Bool) {
-        if tone.isEmpty {
-            let amounts = negative.withSampler { transform.dye(rgb, $0) } + offset
-            if let silverPaper { return (SIMD3(repeating: silverPaper.light(amounts.x)), false) }
-            return print.withSampler { transform.printed(amounts, $0) }
+    private func amounts(_ rgb: SIMD3<Float>, _ baseStops: Float, _ sampler: LUT3D.Sampler) -> SIMD3<Float> {
+        let adjustment = tone.isEmpty ? .zero : PatchTonePosition(baseStops).adjustment(tone)
+        var scene = rgb
+        if adjustment.w != 0 {
+            scene = PrintTone.takingColour(from: rgb, share: adjustment.w, gray: adjustment.w > 0 ? transform.toneGray : nil)
         }
-        return withFastSample { sample in sample(rgb, baseStops) }
+        let dye = transform.dye(scene, sampler) + offset
+        return tone.isEmpty ? dye : dye + SIMD3(adjustment.x, adjustment.y, adjustment.z)
     }
 
-    /// Zero-ARC batch sampler over the same response (used by `AutoDetail` and sequence predictors).
+    @inline(__always)
+    package func sample(_ rgb: SIMD3<Float>, baseStops: Float) -> (rgb: SIMD3<Float>, clamped: Bool) {
+        let dye = negative.withSampler { amounts(rgb, baseStops, $0) }
+        if let silverPaper { return (SIMD3(repeating: silverPaper.light(dye.x)), false) }
+        return print.withSampler { transform.printed(dye, $0) }
+    }
+
+    /// Zero-ARC batch sampler over the same response (used by AutoDetail and sequence predictors).
     package func withFastSample<R>(_ body: ((SIMD3<Float>, Float) -> (rgb: SIMD3<Float>, clamped: Bool)) -> R) -> R {
-        negative.withSampler { negSampler in
-            @inline(__always)
-            func amounts(_ rgb: SIMD3<Float>, _ baseStops: Float) -> SIMD3<Float> {
-                var scene = rgb
-                var adjustment = SIMD4<Float>.zero
-                if !tone.isEmpty {
-                    adjustment = PatchTonePosition(baseStops).adjustment(tone)
-                    if adjustment.w != 0 {
-                        scene = PrintTone.takingColour(from: rgb, share: adjustment.w, gray: adjustment.w > 0 ? transform.toneGray : nil)
-                    }
-                }
-                let dye = transform.dye(scene, negSampler)
-                return dye + offset + SIMD3(adjustment.x, adjustment.y, adjustment.z)
-            }
+        negative.withSampler { neg in
             if let silverPaper {
-                return body { rgb, base in (SIMD3(repeating: silverPaper.light(amounts(rgb, base).x)), false) }
+                return body { rgb, base in (SIMD3(repeating: silverPaper.light(amounts(rgb, base, neg).x)), false) }
             }
-            return print.withSampler { printSampler in
-                body { rgb, base in transform.printed(amounts(rgb, base), printSampler) }
+            return print.withSampler { paper in
+                body { rgb, base in transform.printed(amounts(rgb, base, neg), paper) }
             }
         }
     }
