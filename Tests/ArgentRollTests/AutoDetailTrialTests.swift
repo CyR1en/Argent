@@ -41,14 +41,35 @@ import Testing
         #expect(protect(3.5, stock: stock, prior: prior) == prior)
     }
 
-    @Test func linkedPrintKeepsTheShadowDetailUsedToSolveItsLightness() throws {
-        // A deep toe benefits from dodging. The shared patches are the same, but
-        // only the first frame has enough shadow texture to justify a lift.
+    private func softToe() -> Stock {
         var paper = LUT3D.identity(size: 17)
         paper.values = paper.values.map { 0.02 + 0.96 * pow($0, 6) }
-        let stock = Stock(id: "soft-toe", displayName: "Soft", status: "synthetic", boxSpeed: 400,
-                          densityRange: 1.5, exposurePerUnit: SIMD3(repeating: 0.35),
-                          negative: .identity(size: 2), print: paper)
+        return Stock(id: "soft-toe", displayName: "Soft", status: "synthetic", boxSpeed: 400,
+                     densityRange: 1.5, exposurePerUnit: SIMD3(repeating: 0.35),
+                     negative: .identity(size: 2), print: paper)
+    }
+
+    @Test func borderlineShadowPairsGetAGradualLiftWithoutMovingTheWholePrint() {
+        let stock = softToe()
+        let prior = AutoPrint.aim(AutoDetailTests.analysis)
+        func protected(_ low: Float) -> PrintAim {
+            let grid = AutoDetailTests.descriptor(low: low, high: low + 0.375, midRows: 32)
+            return AutoDetail.protect(prior, descriptor: grid, analysis: AutoDetailTests.analysis,
+                                      stock: stock, controls: RollControls(), iso: 100)
+        }
+        let first = protected(-2.8125), next = protected(-2.75)
+        #expect(first.dodge > prior.dodge + 0.0625)
+        #expect(first.dodge < next.dodge && next.dodge < prior.dodge + 0.125)
+        #expect(first.level == prior.level && next.level == prior.level)
+        // A larger lift fails the guards in deeper shadows. Retain the smallest safe step.
+        let deep = protected(-3.375)
+        #expect(deep.dodge == prior.dodge + 0.0625 && deep.level == prior.level)
+    }
+
+    @Test func linkedPrintKeepsTheShadowDetailUsedToSolveItsLightness() throws {
+        // The shared patches are the same, but only the first frame has
+        // enough shadow texture to justify a lift.
+        let stock = softToe()
         let frames = (0..<2).map { i in
             Frame(id: i, url: URL(fileURLWithPath: "/linked-detail/\(i).ARW"),
                   info: ARWFrameInfo(captureDate: Date(timeIntervalSince1970: 1_790_050_000 + Double(i)),

@@ -21,7 +21,21 @@ enum AutoDetail {
         var clamped: Int = 0
         var reversed: Int = 0
         var separations: [Float] = []
-        var isAtRisk: Bool { deficit >= 0.5 }
+        private static let risk: Float = 0.5
+        var isAtRisk: Bool { deficit >= Self.risk }
+        private var minimumGain: Float { min(max(0.10 * deficit, 0.05), 0.10) }
+
+        func gainsEnough(over prior: Self) -> Bool {
+            prior.deficit - deficit >= prior.minimumGain
+        }
+
+        // Begin at 1/16 paper stop for borderline texture. Where the shortfall
+        // exceeds the risk threshold by two useful gains, try 3/16 in one go.
+        // Every trial still has to protect faces, midtones and both tails.
+        var firstDodge: Float {
+            let share = min(1, (deficit - Self.risk) / (2 * minimumGain))
+            return 0.0625 + 0.125 * share
+        }
 
         func protects(_ prior: Self) -> Bool {
             clamped <= prior.clamped && reversed <= prior.reversed && deficit <= prior.deficit + 0.15
@@ -138,9 +152,6 @@ enum AutoDetail {
         }
         guard bright.isAtRisk || dark.isAtRisk else { return prior }
 
-        func enoughGain(before: Float, after: Float) -> Bool {
-            before - after >= min(max(0.10 * before, 0.05), 0.10)
-        }
         func improves(_ aim: PrintAim, bright currentBright: Tail, dark currentDark: Tail, maxMidShift: Float = 3.5) -> (Tail, Tail)? {
             guard let response = predict(aim) else { return nil }
             return response.withFastSample { eval -> (Tail, Tail)? in
@@ -157,8 +168,8 @@ enum AutoDetail {
                 let newBright = measure(highlights, eval: eval), newDark = measure(shadows, eval: eval)
                 guard newBright.protects(bright), newDark.protects(dark),
                       newBright.protects(currentBright), newDark.protects(currentDark),
-                      (currentBright.isAtRisk && enoughGain(before: currentBright.deficit, after: newBright.deficit))
-                        || (currentDark.isAtRisk && enoughGain(before: currentDark.deficit, after: newDark.deficit)) else { return nil }
+                      (currentBright.isAtRisk && newBright.gainsEnough(over: currentBright))
+                        || (currentDark.isAtRisk && newDark.gainsEnough(over: currentDark)) else { return nil }
                 return (newBright, newDark)
             }
         }
@@ -170,7 +181,7 @@ enum AutoDetail {
                 var candidate = aim
                 candidate.burn = min(prior.burn + move, FittedTone.burnLimit)
                 if candidate != aim, let result = improves(candidate, bright: brightNow, dark: darkNow),
-                   enoughGain(before: brightNow.deficit, after: result.0.deficit) {
+                   result.0.gainsEnough(over: brightNow) {
                     aim = candidate
                     (brightNow, darkNow) = result
                     break
@@ -178,17 +189,21 @@ enum AutoDetail {
                 if candidate.burn == FittedTone.burnLimit { break }
             }
         }
-        if darkNow.isAtRisk {
-            for move: Float in [0.0625, 0.125, 0.25] {
+        if darkNow.isAtRisk, prior.dodge < FittedTone.dodgeLimit {
+            let first = min(prior.dodge + darkNow.firstDodge, FittedTone.dodgeLimit)
+            let eighth = min(prior.dodge + 0.125, FittedTone.dodgeLimit)
+            let small = min(prior.dodge + 0.0625, FittedTone.dodgeLimit)
+            let large = min(prior.dodge + 0.25, FittedTone.dodgeLimit)
+            // At the dodge limit several proposals can be the same print.
+            for (index, value) in [first, eighth, small, large].enumerated() {
+                if index > 0 && value == first || index > 1 && value == eighth { continue }
                 var candidate = aim
-                candidate.dodge = min(prior.dodge + move, FittedTone.dodgeLimit)
-                if candidate != aim, let result = improves(candidate, bright: brightNow, dark: darkNow),
-                   enoughGain(before: darkNow.deficit, after: result.1.deficit) {
+                candidate.dodge = value
+                if let result = improves(candidate, bright: brightNow, dark: darkNow),
+                   result.1.gainsEnough(over: darkNow) {
                     aim = candidate
-                    (brightNow, darkNow) = result
                     break
                 }
-                if candidate.dodge == FittedTone.dodgeLimit { break }
             }
         }
         if aim == prior, bright.isAtRisk != dark.isAtRisk {
