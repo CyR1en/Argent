@@ -6,15 +6,15 @@
     <description>Updates for Argent.</description>
     <language>en</language>
     <item>
-      <title>Nightly 2026-12-11 (99c7c33)</title>
+      <title>Nightly 2026-12-12 (3323100)</title>
       <guid isPermaLink="false">argent-nightly</guid>
-      <pubDate>Fri, 11 Dec 2026 05:11:45 +0000</pubDate>
+      <pubDate>Sat, 12 Dec 2026 03:59:28 +0000</pubDate>
       <sparkle:channel>nightly</sparkle:channel>
-      <sparkle:version>6640</sparkle:version>
-      <sparkle:shortVersionString>0.3.1 nightly (99c7c33)</sparkle:shortVersionString>
+      <sparkle:version>6750</sparkle:version>
+      <sparkle:shortVersionString>0.3.1 nightly (3323100)</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>27.0</sparkle:minimumSystemVersion>
-      <description>&lt;p&gt;Nightly 2026-12-11 (99c7c33) — &lt;a href="https://github.com/CyR1en/Argent/releases/tag/nightly"&gt;View release notes on GitHub&lt;/a&gt;.&lt;/p&gt;</description>
-      <enclosure url="https://github.com/CyR1en/Argent/releases/download/nightly/Argent-nightly.dmg" length="181086519" type="application/octet-stream" sparkle:edSignature="wepa/8AKImhiZgKqOxlbw8RtHSqafNLInNcmxRK9dS3Wk18syFTHXMUpYI+AB1xrPCwuyLn/FMXO0ym8iG9oDA==" />
+      <description>&lt;p&gt;Nightly 2026-12-12 (3323100) — &lt;a href="https://github.com/CyR1en/Argent/releases/tag/nightly"&gt;View release notes on GitHub&lt;/a&gt;.&lt;/p&gt;</description>
+      <enclosure url="https://github.com/CyR1en/Argent/releases/download/nightly/Argent-nightly.dmg" length="181205815" type="application/octet-stream" sparkle:edSignature="rWT8yfUD9ABKqwZf53fLOVpsd/C3YaC1OgR7isXZi4eTH0kRbhvg3iRG2XMA4ElunmwG/N1OQvHnjodt6IW5Cg==" />
     </item>
     <item>
       <title>Argent 0.3.1</title>
