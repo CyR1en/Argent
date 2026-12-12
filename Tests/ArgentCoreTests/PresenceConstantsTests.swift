@@ -88,8 +88,8 @@ import Testing
     /// stock keeps 1 for that sign: the negative strength of the three tungsten stocks, whose rule values (1.40, 1.33 and 1.22) raised
     /// the error at -100 from 93.1 to 99.2, 70.1 to 81.9 and 62.9 to 67.7 percent, and Cinema 500's positive, whose 0.99 changed nothing
     /// (measured 2026-11-23, `method.json`'s `heldOut`).
-    @Test func vibrancesStrengthIsMeasuredPerStockAndSign() throws {
-        let current = try #require(PresenceConstants.named(Presence.currentVersion)).vibrance
+    @Test func novemberStrengthsStayAtTheirRecordedValues() throws {
+        let current = try #require(PresenceConstants.named("2026-11-23-1")).vibrance
         let expected: [String: PresenceConstants.Vibrance.Strength] = [
             "cinestill-800t": .init(positive: 1.16, negative: 1),
             "fujifilm-c200": .init(positive: 1.29, negative: 1.53),
@@ -111,24 +111,7 @@ import Testing
             #expect(current.strength(for: stockID) == strength, "\(stockID)")
         }
         #expect(current.strength(for: LightCompilerBaselineTests.toyStock().id) == .init(positive: 1, negative: 1))
-        for url in LightCompilerBaselineTests.bakedStocks {
-            let stock = try Stock.load(from: url)
-            // Neutral joined the library (#38) after these strengths were measured, and its Vibrance is at the default 1 and 1.
-            // Measured 2026-12-10 as the eight newer stocks were (test-baselines-20261210.noindex/vibrance-neutral/): its chroma
-            // ratio is 0.9225, so the rule gives 1.13 and 1.37. On the 20 held-out frames 1.13 cuts the error at +100 (20.94 to
-            // 17.94 percent) and ties at +50 (6.96 to 6.94), and 1.37 raises it at -100 (37.10 to 42.68): the criterion would list
-            // 1.13 and 1. It is not listed, because the same run's control did not reproduce. Portra 400's chroma ratio reads
-            // 1.16 on today's build against the 1.57 the rule was fitted on, and 1.57 again on the 2026-11-23 code: Auto's balance
-            // has changed since, and Portra 400's listed 1.45 and 1.72 no longer cut the error at -100 or +50. So every stock's
-            // strength is owed a measurement on today's Auto, and Neutral's joins that version, not one of its own on the old
-            // scale. Until then it is recorded as a known issue and not passed over. Once Neutral is listed the issue no longer
-            // occurs, which fails here until this is taken out.
-            withKnownIssue("argent-neutral's Vibrance strength is measured but not listed") {
-                #expect(current.strengths[stock.id] != nil, "\(stock.id) needs a strength: method.json's rule gives one from its chroma ratio")
-            } when: {
-                stock.id == "argent-neutral"
-            }
-        }
+        #expect(current.strength(for: "argent-neutral") == .init(positive: 1, negative: 1))
 
         let legacy = try #require(PresenceConstants.named("2026-11-11-1")).vibrance
         #expect(legacy.strengths.count == 6)
@@ -137,10 +120,70 @@ import Testing
         }
     }
 
-    @Test func theStrengthRuleGivesEachListedStrength() throws {
+    @Test func remeasuredStrengthsKeepTheOtherLawsAndTheRecordedVersion() throws {
+        let previous = try #require(PresenceConstants.named("2026-11-23-1"))
+        let current = try #require(PresenceConstants.named("2026-12-12-1"))
+        let v = current.vibrance
+        #expect(current.texture == previous.texture && current.clarity == previous.clarity)
+        #expect(current.dehaze == previous.dehaze && current.saturation == previous.saturation)
+        #expect(v.positive == previous.vibrance.positive && v.negative == previous.vibrance.negative)
+        #expect(v.strengths.count == 15)
+        #expect(v.strength(for: "argent-neutral") == .init(positive: 1.11, negative: 1.20))
+        #expect(v.strength(for: "kodak-portra-400") == .init(positive: 1.24, negative: 1.34))
+        #expect(v.strength(for: "fujifilm-pro-400h").positive == previous.vibrance.strength(for: "fujifilm-pro-400h").positive)
+        #expect(v.strength(for: "kodak-portra-160-natural").negative == 1)
+        #expect(v.strength(for: LightCompilerBaselineTests.toyStock().id) == .init(positive: 1, negative: 1))
+        for url in LightCompilerBaselineTests.bakedStocks {
+            let stock = try Stock.load(from: url)
+            #expect(v.strengths[stock.id] != nil, "\(stock.id) needs a measured strength")
+        }
+        for c in [previous, current] {
+            let edit = try Presence([.vibrance: 20], version: c.version)
+            let restored = try JSONDecoder().decode(Presence.self, from: JSONEncoder().encode(edit))
+            for value: Float in [-100, -15, 25, 100] {
+                let step = try restored.setting(.vibrance, to: value)
+                let constants = try PresenceConstants.required(step.version)
+                let neutral = try PresencePrint.parameters(step, constants: constants, stockID: "argent-neutral")
+                let unit = try PresencePrint.parameters(step, constants: constants, stockID: "unknown")
+                let strength = c.vibrance.strength(for: "argent-neutral")
+                #expect(step.version == c.version)
+                if value > 0 { #expect(neutral.gainAmplitude == unit.gainAmplitude * strength.positive) }
+                else { #expect(neutral.keep == unit.keep / strength.negative) }
+            }
+        }
+    }
+
+    @Test func aChangedStrengthImprovesTheValidationErrorForItsSign() throws {
+        struct Record: Decodable {
+            struct Stock: Decodable {
+                let validation: [String: [String: Double]]
+            }
+            let stocks: [String: Stock]
+        }
+        let file = Self.root.appendingPathComponent("scripts/presence/2026-12-12-1/method.json")
+        let records = try JSONDecoder().decode(Record.self, from: Data(contentsOf: file)).stocks
+        let old = try #require(PresenceConstants.named("2026-11-23-1")).vibrance
+        let current = try #require(PresenceConstants.named("2026-12-12-1")).vibrance
+        #expect(Set(records.keys) == Set(current.strengths.keys))
+        for (stock, record) in records {
+            let before = old.strength(for: stock), after = current.strength(for: stock)
+            for v in [-100, 50, 100] {
+                let a = v > 0 ? before.positive : before.negative
+                let b = v > 0 ? after.positive : after.negative
+                let samples = try #require(record.validation[String(v)])
+                let baseline = try #require(samples[String(format: "%.2f", a)])
+                let measured = try #require(samples[String(format: "%.2f", b)])
+                let unit = try #require(samples["1.00"])
+                #expect(measured <= min(baseline, unit), "\(stock) \(v)")
+                if a != b { #expect(measured < baseline, "\(stock) \(v)") }
+            }
+        }
+    }
+
+    @Test func theChromaRatioRuleGivesTheNovemberStrengths() throws {
         let legacyStocks = Set(try #require(PresenceConstants.named("2026-11-11-1")).vibrance.strengths.keys)
         let twoDecimals = 0.005
-        for constants in PresenceConstants.all {
+        for constants in [PresenceConstants.v2026_11_11_1, .v2026_11_23_1] {
             let method = Self.root.appendingPathComponent("scripts/presence/\(constants.version)/method.json")
             let json = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: method)) as? [String: Any])
             let strength = try #require((json["vibrance"] as? [String: Any])?["strength"] as? [String: Any])

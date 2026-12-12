@@ -44,7 +44,7 @@ public struct Presence: Sendable, Equatable, Hashable {
     public enum Placement: Sendable { case scene, print }
 
     /// The constants' version a frame with Presence records. A version with no `PresenceConstants` cannot render.
-    public static let currentVersion = "2026-11-23-1"
+    public static let currentVersion = "2026-12-12-1"
     public static let identity = Presence()
 
     public private(set) var texture: Float = 0
