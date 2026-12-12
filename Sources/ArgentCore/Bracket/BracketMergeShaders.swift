@@ -440,17 +440,23 @@ extension ShaderSource {
         float4 a = acc[gid.y * w + gid.x];
         float3 rgb = a.w > 0 ? a.rgb / a.w : a.rgb;
         float4 b = base.read(gid);
-        // Beside a clip even a tiny weight can win outright when the base has zero
-        // weight. Check the outline per pixel, capping both readings below the range
-        // where the base might have reconstructed a real highlight.
+        // Beside a clip even a tiny weight can win outright when the base has zero weight.
         float clipped = 1.0f - baseTrust.read(gid).r * ramp(reference.read(gid).r, k.baseRampLow, k.baseRampHigh);
         if (clipped > 0.0f) {
-            float limit = k.baseRampHigh * k.inconsistentRatio;
-            float lb = min(clip_level(b.rgb, k), limit);
-            float lm = min(clip_level(rgb, k), limit);
-            float ratio = min(lb, lm) / max(max(lb, lm), 1e-6f);
-            float match = smoothstep(k.inconsistentRatio, 1.0f, ratio);
-            rgb = mix(rgb, b.rgb, clipped * (1.0f - match));
+            float levelB = clip_level(b.rgb, k), levelM = clip_level(rgb, k);
+            // Test the original levels first. Capping a displaced sky can make it
+            // indistinguishable from a midtone at the edge of the subject.
+            if (clip_conflict(levelB, levelM, float2(k.baseRampLow, k.baseRampHigh), k.inconsistentRatio)) {
+                rgb = b.rgb;
+            } else {
+                // Feather smaller disagreements only below the range where the base
+                // might have reconstructed a real highlight.
+                float limit = k.baseRampHigh * k.inconsistentRatio;
+                float lb = min(levelB, limit), lm = min(levelM, limit);
+                float ratio = min(lb, lm) / max(max(lb, lm), 1e-6f);
+                float match = smoothstep(k.inconsistentRatio, 1.0f, ratio);
+                rgb = mix(rgb, b.rgb, clipped * (1.0f - match));
+            }
         }
         out.write(half4(float4(rgb, b.a)), gid);
     }
