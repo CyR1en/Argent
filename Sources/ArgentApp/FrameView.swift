@@ -353,7 +353,8 @@ private struct FramePicture: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
     @State private var preview: CGImage?
-    @State private var film: CGImage?
+    @State private var layers = FilmLayers()
+    private var film: CGImage? { layers.image }
     /// The size `film` was rendered at, so only a resize waits before rendering again.
     @State private var filmPixels: Int?
     /// The source decode long side `film` was rendered from (`decodePixels`).
@@ -374,7 +375,7 @@ private struct FramePicture: View {
     /// The picture a new film replaces, held opaque under it until the film is fully in. Two
     /// pictures fading across each other let the placeholder through, a quarter of it halfway, a
     /// blink each time a zoom or a refinement brought a new render.
-    @State private var outgoing: CGImage?
+    private var outgoing: CGImage? { layers.outgoing }
     /// The clipping view of the latest film, over it while `RollModel.lightClipping` asks for that
     /// view. The last one made stays up until the next replaces it, so a drag never flickers back to film.
     @State private var clipping: ClippingPicture?
@@ -857,7 +858,11 @@ private struct FramePicture: View {
             let picture = films.cachedFramePicture(frame, stock: stock, stockOverride: model.previewStock(for: frame, stock: stock),
                                                    settings: settings, space: space, pixels: pixels, cropped: cropped,
                                                    maximumDecodeSide: decodeLimit)
-            film = picture?.image
+            if let picture {
+                layers.show(picture.image, stock: model.filmStockKey(for: frame, at: stock))
+            } else {
+                layers = FilmLayers()
+            }
             filmCropped = cropped
             filmPixels = film == nil ? nil : pixels
             filmDecodePixels = film == nil ? nil : decodePixels
@@ -934,13 +939,18 @@ private struct FramePicture: View {
         notePicture(pacing: model.frameSurround.currentSample == nil ? .instant : .live)
     }
 
+    private func clearFilmMetadata() {
+        filmPixels = nil
+        filmDecodePixels = nil
+        filmSettings = nil
+        filmSpace = nil
+        clipping = nil
+    }
+
     private func loadFilm() async {
         guard let stock, let films = model.films else {
-            film = nil
-            filmPixels = nil
-            filmDecodePixels = nil
-            filmSettings = nil
-            filmSpace = nil
+            layers = FilmLayers()
+            clearFilmMetadata()
             return
         }
         let size = pixels
@@ -976,13 +986,23 @@ private struct FramePicture: View {
         printing = print
         defer { if printing?.id == print.id { printing = nil } }
         let requested = CACurrentMediaTime()
-        guard let picture = await films.framePicture(frame, stock: stock, stockOverride: archivedStock,
-                                                     settings: settings, space: space, pixels: size, cropped: cropped,
-                                                     maximumDecodeSide: decodeLimit),
-              !Task.isCancelled, SourceStamp.of(frame.url) == source, model.output.space == space,
+        let picture = await films.framePicture(frame, stock: stock, stockOverride: archivedStock,
+                                               settings: settings, space: space, pixels: size, cropped: cropped,
+                                               maximumDecodeSide: decodeLimit)
+        guard !Task.isCancelled, SourceStamp.of(frame.url) == source, model.output.space == space,
               model.workspaceStockIndex(for: frame) == stock, model.filmStockKey(for: frame, at: stock) == stockKey else { return }
+        guard let picture else {
+            if layers.discardIfStockChanged(to: stockKey) {
+                clearFilmMetadata()
+                if model.framePictureShown?.frame == frame.url { model.framePictureShown = nil }
+                preview = model.thumbnails.cachedFullSize(frame, maxPixelSize: previewPixels) ?? largestThumbnail()
+                notePicture()
+                await loadPreview()
+            }
+            return
+        }
         let image = picture.image
-        show(image, at: size, decodePixels: decodeSize, settings: settings, space: space)
+        show(image, stock: stockKey, at: size, decodePixels: decodeSize, settings: settings, space: space)
         // What the print cost, for the ceiling on a moving gradient's next flushes.
         model.maskEditor.filmShown(for: frame, settings: settings, picture: picture, renderedIn: CACurrentMediaTime() - requested)
         // A develop lets the decodes go; the one made again is scaled until refined in its turn.
@@ -1009,7 +1029,8 @@ private struct FramePicture: View {
         await prefetch(films)
     }
 
-    private func show(_ image: CGImage, at size: Int, decodePixels: Int, settings: DevelopSettings, space: OutputSpace) {
+    private func show(_ image: CGImage, stock: FilmRequest.StockKey?, at size: Int, decodePixels: Int,
+                      settings: DevelopSettings, space: OutputSpace) {
         // A removal's change of the picture, against the film on screen: the object is seen to go, or to come back.
         let removalArrives = film != nil && RemovalArrival.isOne(from: filmSettings, to: settings)
         filmCropped = cropped
@@ -1017,7 +1038,10 @@ private struct FramePicture: View {
         filmDecodePixels = decodePixels
         filmSettings = settings
         filmSpace = space
-        guard image !== film else { return }
+        guard image !== film else {
+            if layers.stock != stock { layers.show(image, stock: stock) }
+            return
+        }
         // The JPEG or the last film stays under the new film until it is fully in.
         let replaced = film ?? preview
         preview = nil
@@ -1027,14 +1051,14 @@ private struct FramePicture: View {
             // place the whole window again for each film of a drag (T9).
             var transaction = Transaction(animation: nil)
             transaction.disablesAnimations = true
-            withTransaction(transaction) { outgoing = nil; film = image }
+            withTransaction(transaction) { layers.outgoing = nil; layers.show(image, stock: stock) }
         } else {
-            outgoing = replaced
+            layers.outgoing = replaced
             withAnimation(removalArrives ? RemovalArrival.animation : Motion.stateChange) {
-                film = image
+                layers.show(image, stock: stock)
                 filmGeneration += 1
             } completion: {
-                if outgoing === replaced { outgoing = nil }
+                if outgoing === replaced { layers.outgoing = nil }
             }
         }
         notePicture(pacing: isLiveEdit ? .live : .step, space: space)

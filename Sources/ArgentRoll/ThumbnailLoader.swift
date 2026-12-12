@@ -22,6 +22,11 @@ public final class FrameHeaders: @unchecked Sendable {
         var membersAreCurrent: Bool {
             members.allSatisfy { SourceStamp.of($0.url) == $0.source }
         }
+
+        /// A delayed picture still represents the raw, or the document and every raw it used.
+        package var isCurrent: Bool {
+            SourceStamp.of(frame.url) == source && membersAreCurrent
+        }
     }
 
     private final class Entry {
