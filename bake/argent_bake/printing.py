@@ -92,6 +92,15 @@ class ToneStage:
         return out
 
 
+def _transmission(amounts: np.ndarray, dyes: np.ndarray, base: np.ndarray | None = None) -> np.ndarray:
+    """Convert dye amounts to light, reusing the matrix product for the whole spectral batch."""
+    density = amounts @ dyes.T
+    if base is not None:
+        density = np.add(base, density, out=density if base.dtype == density.dtype else None)
+    np.negative(density, out=density)
+    return np.power(10.0, density, out=density if density.dtype.kind == "f" else None)
+
+
 class Printer:
     """The print model for one negative: its dye spectra and base fix how its amounts become light."""
 
@@ -100,7 +109,7 @@ class Printer:
         self.paper = paper
         self.stage = stage
         self._negative_dyes = negative_dyes
-        self._negative_base = np.zeros(WAVELENGTHS.size) if negative_base is None else negative_base
+        self._negative_base = np.zeros(WAVELENGTHS.size) if negative_base is None else np.asarray(negative_base)
         self._lamp = paper.sensitivity * paper.enlarger[:, None]
         if paper.writer:
             # Scanner signal is Status M transmission. Independent laser doses mix additively
@@ -121,17 +130,20 @@ class Printer:
 
     def log_exposure(self, amounts: np.ndarray) -> np.ndarray:
         """log10 paper exposure per layer, relative to a clear negative, for dye amounts (..., 3)."""
-        transmission = 10.0 ** -(self._negative_base + amounts @ self._negative_dyes.T)
+        transmission = _transmission(amounts, self._negative_dyes, self._negative_base)
         return np.log10(np.maximum(transmission @ self._lamp / self._clear, 1e-12))
 
     def __call__(self, amounts: np.ndarray, offsets: np.ndarray) -> np.ndarray:
         """Display-linear Rec. 2020 for negative dye amounts (..., 3) and filtration `offsets` (3,)."""
-        x = self.log_exposure(amounts) + offsets
+        return self._render_exposure(self.log_exposure(amounts) + offsets)
+
+    def _render_exposure(self, x: np.ndarray) -> np.ndarray:
+        """Print a filtered log exposure through the tone stage and paper."""
         if self.stage is not None:
             x = self.stage(x)
         paper_amounts = np.stack(
             [np.interp(x[..., k], self.paper.log_exposure, self.paper.curves[:, k]) for k in range(3)], axis=-1)
-        reflectance = 10.0 ** -(paper_amounts @ self.paper.dyes.T)
+        reflectance = _transmission(paper_amounts, self.paper.dyes)
         return (reflectance @ self._observer) @ self._to_rgb.T
 
 
@@ -198,11 +210,12 @@ def calibrate(printer: Printer, gray_amounts: np.ndarray, target: float | None =
     start = np.array([paper.log_exposure[np.argmin(np.abs(paper.curves[:, k] - middle[k]))] for k in range(3)])
     if printer.stage is not None:  # start where the stage sends mid-gray to the middle of the paper's curves
         start = printer.stage.inverse(start)
-    offsets = start - printer.log_exposure(gray_amounts)
+    gray_exposure = printer.log_exposure(gray_amounts)
+    offsets = start - gray_exposure
     goal = np.full(3, target)
 
     def error(candidate: np.ndarray) -> np.ndarray:
-        return printer(gray_amounts, candidate) - goal
+        return printer._render_exposure(gray_exposure + candidate) - goal
 
     residual = error(offsets)
     for _ in range(80):
@@ -236,14 +249,18 @@ def bake_print(printer: Printer, size: int, density_range: float, offsets: np.nd
     Input nodes are normalized negative dye amounts. Output is display-linear Rec. 2020,
     with signed coordinates for projection colors outside the working primaries.
     """
-    axis = np.linspace(0.0, 1.0, size)
-    blue, green, red = np.meshgrid(axis, axis, axis, indexing="ij")
-    nodes = np.stack([red, green, blue], axis=-1).reshape(-1, 3) * density_range
-    out = np.empty_like(nodes)
+    axis = np.linspace(0.0, 1.0, size) * density_range
+    # Each node is read once. Replace its dye amounts with RGB in the same grid.
+    lut = np.empty((size, size, size, 3), dtype=axis.dtype)
+    lut[..., 0] = axis
+    lut[..., 1] = axis[:, None]
+    lut[..., 2] = axis[:, None, None]
+    nodes = lut.reshape(-1, 3)
     for start in range(0, len(nodes), CHUNK):
-        out[start:start + CHUNK] = printer(nodes[start:start + CHUNK], offsets)
+        batch = nodes[start:start + CHUNK]
+        batch[:] = printer(batch, offsets)
     # Projection primaries can lie outside Rec.2020. Signed coordinates preserve their
     # positive physical spectrum for the final display gamut conversion.
     if printer.paper.medium != "transmission":
-        out = np.maximum(out, 0.)
-    return out.reshape(size, size, size, 3)
+        np.maximum(lut, 0., out=lut)
+    return lut

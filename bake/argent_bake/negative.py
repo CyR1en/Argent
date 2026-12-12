@@ -274,11 +274,22 @@ def density_range_for(peak: float) -> float:
     return max(DENSITY_RANGE_STEP, math.ceil(peak / DENSITY_RANGE_STEP - 1e-9) * DENSITY_RANGE_STEP)
 
 
+def _rgb_grid(axis: np.ndarray) -> np.ndarray:
+    """RGB triples in [blue][green][red] order, with red changing fastest."""
+    blue, green, red = np.meshgrid(axis, axis, axis, indexing="ij", copy=False)
+    return np.stack((red, green, blue), axis=-1)
+
+
 def input_grid(size: int, encoding: LogEncoding) -> np.ndarray:
     """Scene-linear RGB at every LUT node, shape (size, size, size, 3), indexed [b][g][r]."""
-    axis = np.linspace(0.0, 1.0, size)
-    blue, green, red = np.meshgrid(axis, axis, axis, indexing="ij")
-    return encoding.decode(np.stack([red, green, blue], axis=-1))
+    return _rgb_grid(encoding.decode(np.linspace(0.0, 1.0, size)))
+
+
+def _density_peaks(profile: StockProfile, grid: np.ndarray) -> tuple[float, float]:
+    plotted = profile.amount_curves
+    if profile.plotted_to is not None:
+        plotted = plotted[profile.log_exposure <= profile.plotted_to + 1e-9]
+    return float(plotted.max()), float(grid.max())
 
 
 def density_range(profile: StockProfile, size: int = 65, encoding: LogEncoding | None = None) -> float:
@@ -288,18 +299,15 @@ def density_range(profile: StockProfile, size: int = 65, encoding: LogEncoding |
     Keep the plotted top as headroom for lab balance and print exposure, which shift the
     Print LUT's input upward. Also check the actual LUT grid for saturated colors.
     """
-    plotted = profile.amount_curves[profile.log_exposure <= profile.plotted_to + 1e-9] if profile.plotted_to is not None \
-        else profile.amount_curves
-    grid = negative_grid(profile, size, encoding)
-    return density_range_for(max(float(plotted.max()), float(grid.max())))
+    peaks = _density_peaks(profile, negative_grid(profile, size, encoding))
+    return density_range_for(max(peaks))
 
 
 def negative_grid(profile, size, encoding=None):
     if profile.modelled_film is None:
         return dye_amounts(profile, input_grid(size, encoding or encoding_for(profile)))
     axis = mid_gray_log_exposure(profile.box_speed) + LOG2 * np.linspace(LOW_EV, HIGH_EV, size)
-    b, g, r = np.meshgrid(axis, axis, axis, indexing="ij")
-    return layer_amounts(profile, np.stack((r,g,b), axis=-1))
+    return layer_amounts(profile, _rgb_grid(axis))
 
 
 def lut_layer_exposure_peak(profile: StockProfile, size: int = 65, encoding=None) -> np.ndarray:
@@ -309,10 +317,10 @@ def lut_layer_exposure_peak(profile: StockProfile, size: int = 65, encoding=None
 
 def bake_negative(profile: StockProfile, size: int, encoding=None, density_scale=None) -> NegativeBake:
     grid = negative_grid(profile, size, encoding)
-    plotted = profile.amount_curves[profile.log_exposure <= profile.plotted_to + 1e-9]
-    range_ = density_scale or density_range_for(max(grid.max(), plotted.max()))
-    if grid.max() > range_ + 1e-9:
-        raise ValueError(f"profile {profile.id}: the couplers push an amount to {grid.max():.3f}, past the density range {range_}")
+    plotted_peak, lut_peak = _density_peaks(profile, grid)
+    range_ = density_scale or density_range_for(max(lut_peak, plotted_peak))
+    if lut_peak > range_ + 1e-9:
+        raise ValueError(f"profile {profile.id}: the couplers push an amount to {lut_peak:.3f}, past the density range {range_}")
     return NegativeBake(lut=grid / range_, density_range=range_)
 
 
@@ -457,8 +465,8 @@ def check_gates(profile: StockProfile) -> list:
                       f"joint fit largest dye fall {fall:.8f}; measured-source residual max {source_max:.6f} D, "
                       f"RMS {source_rms:.6f} D; raw largest status fall {largest_curve_fall(profile):.4f} D",
                       bool(fall <= 1e-12 and fitted.min() >= 0.)))
-    plotted = profile.amount_curves[profile.log_exposure <= (profile.plotted_to if profile.plotted_to is not None else np.inf) + 1e-9]
-    lut_peak = float(negative_grid(profile, 65).max())
-    gates.append(Gate("density range", f"largest amount {float(plotted.max()):.3f} on the plot, {lut_peak:.3f} on the "
-                      f"Negative LUT's grid, densityRange {density_range(profile):.1f}", True))
+    plotted_peak, lut_peak = _density_peaks(profile, negative_grid(profile, 65))
+    range_ = density_range_for(max(plotted_peak, lut_peak))
+    gates.append(Gate("density range", f"largest amount {plotted_peak:.3f} on the plot, {lut_peak:.3f} on the "
+                      f"Negative LUT's grid, densityRange {range_:.1f}", True))
     return gates

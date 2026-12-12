@@ -36,8 +36,9 @@ def compress(rgb, threshold=THRESHOLD, limit=LIMITS, power=POWER):
             or np.any(limit <= 1) or np.any(limit <= threshold)):
         raise ValueError("require finite 0 <= threshold < 1 < limit")
     ach = np.max(rgb, axis=-1, keepdims=True)
-    magnitude = np.where(ach > 0, np.abs(ach), 1)
-    distance = (ach - rgb) / magnitude
+    magnitude = np.where(ach > 0, ach, 1)
+    # A negative channel can overflow the subtraction or the ratio in the input dtype.
+    distance = np.subtract(ach, rgb, dtype=np.result_type(rgb, np.float64)) / magnitude
     scale = (limit - threshold) / (
         ((1 - threshold) / (limit - threshold)) ** (-power) - 1) ** (1 / power)
     nd = np.maximum(distance - threshold, 0) / scale

@@ -16,6 +16,8 @@ render that the bake does not use.
 """
 
 import json
+from copy import deepcopy
+from functools import lru_cache
 from importlib.resources import as_file, files
 from pathlib import Path
 
@@ -96,12 +98,21 @@ def load_paper(source) -> PaperModel:
     """Read a paper profile from a JSON path or an already-parsed dict."""
     if isinstance(source, (str, Path)):
         try:
-            data = json.loads(Path(source).read_text(encoding="utf-8"))
+            text = Path(source).read_text(encoding="utf-8")
+            # The model is frozen, but its arrays and writer settings are mutable.
+            return deepcopy(_paper_from_json(text))
         except (OSError, json.JSONDecodeError) as error:
             raise PaperError(f"cannot read paper {source}: {error}") from error
-    else:
-        data = source
+    return _parse_paper(source)
 
+
+@lru_cache
+def _paper_from_json(text: str) -> PaperModel:
+    """Share the curve inversion across stocks while picking up edits to the profile."""
+    return _parse_paper(json.loads(text))
+
+
+def _parse_paper(data) -> PaperModel:
     if not isinstance(data, dict):
         raise PaperError("paper profile must be a JSON object")
     name = data.get("id", "<unnamed>")
