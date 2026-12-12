@@ -97,6 +97,39 @@ func writeMergeDocument(_ raws: [URL], base: Int) throws -> URL {
         }
     }
 
+    @Test(arguments: [false, true])
+    func aPendingThumbnailIsDroppedAfterReplacementOrCancellation(cancel: Bool) async throws {
+        try await AutoDecisionStateTests.withRoll { fixture in
+            let model = fixture.model(), gate = MeasurementGate()
+            let (frame, _) = try await Self.openMerged(fixture, in: model, through: gate)
+            defer { AutoDecisionStateTests.close(model, gate) }
+            let version = model.pictureSource(for: frame), loader = ThumbnailLoader()
+            loader.queue.isSuspended = true
+            defer { loader.queue.isSuspended = false }
+            let pending = Task { await version.thumbnail(for: frame, pixels: 144, using: loader, arriving: nil) }
+            let deadline = ContinuousClock.now + .seconds(10)
+            while loader.queue.operationCount == 0, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            try #require(loader.queue.operationCount == 1)
+            if cancel {
+                pending.cancel()
+            } else {
+                try fixture.replace(2)
+                try #require(model.forgetChangedSources())
+                #expect(model.pictureSource(for: frame) != version)
+            }
+            loader.queue.isSuspended = false
+            #expect(await pending.value == nil)
+
+            // The fixture has a valid header but no embedded JPEG. Its current request
+            // must still complete so the cell can show its missing-preview state.
+            let next = model.pictureSource(for: frame)
+            let result = try #require(await next.thumbnail(for: frame, pixels: 144, using: loader, arriving: nil))
+            #expect(result.image == nil && !result.immediate)
+        }
+    }
+
     @Test func aReplacementMergeCanShowNewMembersOnTheFirstRefresh() async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             let model = fixture.model(), gate = MeasurementGate()
