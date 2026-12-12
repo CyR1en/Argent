@@ -91,6 +91,35 @@ import simd
         #expect(lower > 1 - Double(p.threshold) + 0.01)
     }
 
+    @Test func theBlueShortcutPreservesTheFullSearchOnBothSidesOfItsCutoff() throws {
+        let gpu = try GPU()
+        let p = try #require(OutputGamut.current.parameters(for: .sRGB))
+        var samples: [SIMD3<Float>] = []
+        for step in 0...64 {
+            let h = (264 + Double(step) / 64) * .pi / 180
+            let direction = SIMD2(cos(h), sin(h))
+            let limit = -simd_dot(SIMD2<Double>(OutputGamut.blueNormal), direction)
+            for lightness in [0.08, 0.2, 0.35, 0.45, 0.49, 0.62] {
+                for margin in [-0.05, -0.0001, 0, 0.00009, 0.00011, 0.001, 0.01] {
+                    let c = (lightness - (1 - Double(p.threshold)) - margin) / limit
+                    let lab = SIMD3(lightness, c * direction.x, c * direction.y)
+                    samples.append(SIMD3<Float>(GamutTestColour.fromOklab(lab)))
+                }
+            }
+        }
+        let texture = try GamutTestColour.texture(gpu, samples, format: .rgba32Float)
+        let result = try #require(try gpu.mapOutputGamut(texture, into: .sRGB, gamut: .current, inPlace: false))
+        let pixels = GamutTestColour.pixels(result.texture, count: samples.count)
+        var unchanged = 0, moved = 0
+        for (source, pixel) in zip(samples, pixels) {
+            let expected = OutputGamut.current.mapped(source, into: .sRGB)
+            let actual = SIMD3(pixel.x, pixel.y, pixel.z)
+            if expected == source { unchanged += 1 } else { moved += 1 }
+            #expect(simd_abs(actual - expected).max() <= 2e-5, "At \(source), GPU \(actual), CPU \(expected)")
+        }
+        #expect(unchanged > 0 && moved > 0)
+    }
+
     /// Straddle both lower bounds and the bright cutoff in all channel orders. Compare the actual shader with the
     /// frozen mapper so this also exercises its floating-point round trip through Oklab and the slower path.
     @Test func theEdgesKeepTheOriginalBits() throws {

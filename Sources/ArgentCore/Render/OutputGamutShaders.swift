@@ -238,7 +238,10 @@ extension ShaderSource {
         float chroma = sqrt(lab.y * lab.y + lab.z * lab.z);
         if (!(chroma > 1e-5f) || !isfinite(lightness) || !isfinite(chroma)) { return true; }
         float reach = 1.0f / p.threshold;
-        if (output_gamut_blue_limit(lab.y / chroma, lab.z / chroma, p) > 0.0f) { return false; }
+        // At reach the tangent requires L - C * blue >= (1 - threshold) * focal.
+        // Focal is at most one. Away from that plane the usual box test still applies.
+        float blue = output_gamut_blue_limit(lab.y / chroma, lab.z / chroma, p);
+        if (blue > 0.0f && lightness - chroma * blue < (1.0f - p.threshold) + 1e-4f) { return false; }
         float2 cusp = output_gamut_cusp_interval(lab, table, bins);
         float2 focal = output_gamut_focal(lightness, chroma, cusp.x, cusp.y, p);
         return output_gamut_box_inside(roots, reach, focal.x, focal.y, 1e-3f, p);
