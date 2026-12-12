@@ -85,6 +85,8 @@ import Testing
         Size(name: "output tile 8151x41 at 1/2, radius 8", width: 8151, height: 41, scale: 0.5, route: .outputTile),
         // The fine reduce, tile side 2 and 1, and side 1 where a band is a single output row.
         Size(name: "fine reduce 2 163x111 at 1/5", width: 163, height: 111, scale: 0.2, route: .fineReduce(tile: 2)),
+        Size(name: "fine reduce 2 149x99 fractional", width: 149, height: 99, scale: 0.207, route: .fineReduce(tile: 2)),
+        Size(name: "fine reduce 1 101x73 fractional", width: 101, height: 73, scale: 0.119, route: .fineReduce(tile: 1)),
         Size(name: "fine reduce 1 97x67 at 1/10", width: 97, height: 67, scale: 0.1, route: .fineReduce(tile: 1)),
         Size(name: "fine reduce 1 31x23 at 1/100", width: 31, height: 23, scale: 0.01, route: .fineReduce(tile: 1)),
         // A picture so reduced that one output row's fine cells take more rows than a band has: the per-tile fine reduce.
@@ -93,6 +95,29 @@ import Testing
         Size(name: "window native 129x97", width: 129, height: 97, scale: 1, route: nil, window: (2_011, 1_207, 7_008)),
         Size(name: "window general 61x47 radius 17", width: 61, height: 47, scale: 1, route: nil, window: (19_001, 9_003, 40_000)),
     ]
+
+    @Test func fineReduceTrimsOnlyWholeEmptySIMDGroups() {
+        for height in [1, 3, 64, 99, 301, 960] {
+            for scale in [4, 5, 7, 8, 10, 15, 16, 29, 100] {
+                for extra in [0, 1, height / 3, height / 2, height - 1] {
+                    let fh = scale * height + extra
+                    let tile = DyeCloudPrint.fineReduceTile(width: height, height: height, fw: fh, fh: fh)
+                    var required = 0
+                    for y in stride(from: 0, to: height, by: tile) {
+                        let fine = DyeCloudPrint.stripFineRows(y, min(y + tile, height), fh: fh, height: height)
+                        required = max(required, min(16, fine.bottom - fine.top))
+                    }
+                    for width in [16, 32, 64] {
+                        let rows = DyeCloudPrint.fineReduceRows(tile: tile, height: height, fh: fh, simdWidth: width)
+                        #expect(rows >= required && rows <= 16)
+                        #expect((16 * rows).isMultiple(of: width))
+                    }
+                }
+            }
+        }
+        #expect(DyeCloudPrint.fineReduceRows(tile: 2, height: 960, fh: 4_672, simdWidth: 32) == 12)
+        #expect(DyeCloudPrint.fineReduceRows(tile: 2, height: 100, fh: 500, simdWidth: 32) == 10)
+    }
 
     /// Each variant of the settings and the dye storage a size is rendered with.
     static let variants: [(grain: Float, dyes: DyeStorage, effects: Bool)] = {

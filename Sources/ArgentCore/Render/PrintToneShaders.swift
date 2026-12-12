@@ -1439,7 +1439,6 @@ extension ShaderSource {
         threadgroup float3 tgInvRms[4];
         threadgroup int2 tgL[4];
         threadgroup int2 tgR[4];
-        threadgroup int2 tgFine[2];
         threadgroup int2 tgLo[4];
         threadgroup int2 tgHi[4];
         threadgroup float3 tgReduce[32 * 4];
@@ -1489,14 +1488,11 @@ extension ShaderSource {
             tgLo[k] = l / outSz;
             tgHi[k] = (r + outSz - 1) / outSz;
         }
-        if (linear == 255u) {
-            tgFine[0] = (tileOrigin * fullSz) / outSz;
-            tgFine[1] = (tileEnd * fullSz + outSz - 1) / outSz;
-        }
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
-        int2 fineMin = tgFine[0];
-        int2 fineMax = tgFine[1];
+        // The first and last pixels already computed the tile's outer boundaries.
+        int2 fineMin = tgLo[0];
+        int2 fineMax = tgHi[nPix - 1];
         float3 acc[4] = { float3(0.f), float3(0.f), float3(0.f), float3(0.f) };
         float2 invFull = 1.f / float2(p.full);
 
@@ -1514,19 +1510,30 @@ extension ShaderSource {
                         za += w.x * float3(stripSmall.read(at).xyz);
                         zb += w.y * float3(stripLarge.read(at).xyz);
                     }
-                    int2 lcell = cell;
-                    for (int k = 0; k < nPix; k++) {
-                        if (cell.x >= tgLo[k].x && cell.x < tgHi[k].x && cell.y >= tgLo[k].y && cell.y < tgHi[k].y) {
-                            float3 z = (tgF[k] * za + tgG[k] * zb) * tgInvRms[k], amount;
-                            float4 px = tgPixel[k];
-                            float3 sr = tgSigmaRms[k];
-                            for (int c = 0; c < 3; c++) amount[c] = cloud_positive_fast(px[c], sr[c], z[c], qlut);
-                            float3 d = saturate(amount + tgOffset[k]);
-                            float3 light = paper_light(unit_lut_domain(d, print.domainMin.xyz, print.domainMax.xyz), lut, print);
-                            int2 overlap = min((lcell + 1) * outSz, tgR[k]) - max(lcell * outSz, tgL[k]);
-                            float2 weight = float2(overlap) * invFull;
-                            acc[k] += light * (weight.x * weight.y);
-                        }
+                    int2 cellLeft = cell * outSz, cellRight = cellLeft + outSz;
+                    // A tile has one or two rows and columns. A fine cell can straddle both
+                    // inner boundaries. Pack its covered pixels in row-major order so lanes
+                    // process their first overlap together, even for different output pixels.
+                    uint mask = 1u;
+                    if (nPix > 1) {
+                        int2 hi = tgHi[0], lo = tgLo[nPix - 1];
+                        uint columns = cell.x < hi.x ? 1u : 0u;
+                        if (countX == 2 && cell.x >= lo.x) columns |= 2u;
+                        mask = cell.y < hi.y ? columns : 0u;
+                        if (countY == 2 && cell.y >= lo.y) mask |= columns << uint(countX);
+                    }
+                    while (mask) {
+                        int k = int(ctz(mask));
+                        mask &= mask - 1u;
+                        float3 z = (tgF[k] * za + tgG[k] * zb) * tgInvRms[k], amount;
+                        float4 px = tgPixel[k];
+                        float3 sr = tgSigmaRms[k];
+                        for (int c = 0; c < 3; c++) amount[c] = cloud_positive_fast(px[c], sr[c], z[c], qlut);
+                        float3 d = saturate(amount + tgOffset[k]);
+                        float3 light = paper_light(unit_lut_domain(d, print.domainMin.xyz, print.domainMax.xyz), lut, print);
+                        int2 overlap = min(cellRight, tgR[k]) - max(cellLeft, tgL[k]);
+                        float2 weight = float2(overlap) * invFull;
+                        acc[k] += light * (weight.x * weight.y);
                     }
                 }
             }
