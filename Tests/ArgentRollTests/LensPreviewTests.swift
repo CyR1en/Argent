@@ -461,6 +461,77 @@ extension LensPreviewTests {
     }
 
     @Test(.enabled(if: FileManager.default.fileExists(atPath: LensPreviewTests.replacementSample.path)))
+    func aQueuedFrameCannotUseDifferentMembersThanItsDecodeSize() async throws {
+        let roll = try MergeRollFixture()
+        defer { roll.remove() }
+        let (original, current) = try await replaceMerge(in: roll)
+        let films = try FilmPreviews(stocks: [Brackets.toyStock()], decoderChoices: DecoderChoices(route: .apple))
+        let settings = DevelopSettings()
+        films.decodeQueue.isSuspended = true
+        defer { films.decodeQueue.isSuspended = false }
+        let pending = Task { await films.framePicture(original, stock: 0, settings: settings, space: .sRGB, pixels: 512) }
+        let deadline = ContinuousClock.now + .seconds(10)
+        while films.decodeQueue.operationCount == 0, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try #require(films.decodeQueue.operationCount == 1)
+        try FileManager.default.removeItem(at: current.rawURLs[0])
+        try FileManager.default.copyItem(at: Self.replacementSample, to: current.rawURLs[0])
+        films.decodeQueue.isSuspended = false
+        #expect(await pending.value == nil)
+        #expect(films.decodeCount == 0 && films.renderedCacheCount == 0)
+        let next = try #require(await films.framePicture(original, stock: 0, settings: settings, space: .sRGB, pixels: 512))
+        #expect(next.snapshot.isCurrent && next.frame.baseURL == current.baseURL)
+    }
+
+    @Test(.enabled(if: FileManager.default.fileExists(atPath: LensPreviewTests.replacementSample.path)))
+    func aMemberReplacedDuringTheSheetLookupCannotSupplyThePendingPicture() async throws {
+        let roll = try MergeRollFixture()
+        defer { roll.remove() }
+        let (original, current) = try await replaceMerge(in: roll)
+        let disk = LinearDiskCache(folder: roll.root.appendingPathComponent("cache"))
+        let films = try FilmPreviews(stocks: [Brackets.toyStock()], diskCache: disk, decoderChoices: DecoderChoices(route: .apple))
+        let snapshot = try #require(FrameHeaders.shared.current(original))
+        let settings = DevelopSettings()
+        films.observeWork = { event in
+            guard event == "sheet-digest \(current.name) -" else { return }
+            // Identical RAW bytes in a new file leave the document valid and its own stamp unchanged.
+            do {
+                try FileManager.default.removeItem(at: current.baseURL)
+                try FileManager.default.copyItem(at: Self.replacementSample, to: current.baseURL)
+            } catch { Issue.record(error) }
+        }
+        let pending = await films.sheetPicture(original, stock: 0, settings: settings, space: .sRGB, maxPixelSize: 144)
+        films.observeWork = nil
+        try #require(!snapshot.isCurrent && SourceStamp.of(current.url) == snapshot.source)
+        #expect(pending == nil)
+        #expect(films.decodeCount == 0 && films.renderedCacheCount == 0)
+        let next = try #require(await films.sheetPicture(original, stock: 0, settings: settings, space: .sRGB, maxPixelSize: 144))
+        #expect(next.snapshot.isCurrent && next.frame.baseURL == current.baseURL)
+    }
+
+    @Test(.enabled(if: LensPreviewTests.hasSample), arguments: [false, true])
+    func anInvalidationDuringSheetVerificationDropsTheResultAndCacheEntry(trim: Bool) async throws {
+        let (folder, frame, stocks) = try scene()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let films = try FilmPreviews(stocks: stocks, decoderChoices: DecoderChoices(route: .apple))
+        let settings = DevelopSettings()
+        let verified = Mutex(false)
+        films.observeWork = { [weak films] event in
+            guard event == "sheet-verify \(frame.name) -" else { return }
+            verified.withLock { $0 = true }
+            if trim { films?.trimForDevelop() } else { films?.removeAll() }
+        }
+        let pending = await films.sheetPicture(frame, stock: 0, settings: settings, space: .sRGB, maxPixelSize: 144)
+        films.observeWork = nil
+        try #require(verified.withLock { $0 })
+        #expect(pending == nil)
+        #expect(films.renderedCacheCount == 0)
+        let next = try #require(await films.sheetPicture(frame, stock: 0, settings: settings, space: .sRGB, maxPixelSize: 144))
+        #expect(films.cachedSheetPicture(frame, stock: 0, settings: settings, space: .sRGB, maxPixelSize: 144)?.image === next.image)
+    }
+
+    @Test(.enabled(if: FileManager.default.fileExists(atPath: LensPreviewTests.replacementSample.path)))
     func cachedAndRenderedPicturesCarryTheReplacementsFrameAndCorrection() async throws {
         let roll = try MergeRollFixture()
         defer { roll.remove() }
@@ -641,6 +712,22 @@ extension LensPreviewTests {
         await #expect(throws: RemovalError.invalid("the raw changed while it was read")) {
             _ = try await films.removalInput(current, lens: .default, box: box, matching: stamp)
         }
+    }
+
+    @Test(.enabled(if: FileManager.default.fileExists(atPath: LensPreviewTests.replacementSample.path)))
+    func aRestoredMergeBaseReplacesLensDataReadWhileItWasMissing() async throws {
+        let roll = try MergeRollFixture()
+        defer { roll.remove() }
+        let (_, current) = try await replaceMerge(in: roll)
+        let films = try FilmPreviews(stocks: [])
+        let snapshot = try #require(FrameHeaders.shared.current(current))
+        let expected = LensFile(reading: current.baseURL)
+        try FileManager.default.removeItem(at: current.baseURL)
+        // The base went away between reading the headers and resolving the lens.
+        _ = films.lensCorrection(for: snapshot, settings: .default)
+        try FileManager.default.copyItem(at: Self.replacementSample, to: current.baseURL)
+        try #require(!snapshot.isCurrent && SourceStamp.of(current.url) == snapshot.source)
+        #expect(await films.lensFile(for: current) == expected)
     }
 
     @Test(.enabled(if: FileManager.default.fileExists(atPath: LensPreviewTests.replacementSample.path)))

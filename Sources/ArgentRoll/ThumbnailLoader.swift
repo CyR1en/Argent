@@ -23,6 +23,12 @@ public final class FrameHeaders: @unchecked Sendable {
             members.allSatisfy { SourceStamp.of($0.url) == $0.source }
         }
 
+        /// The same files can occupy a different position in the roll after renumbering.
+        func hasSameSource(as other: Snapshot) -> Bool {
+            frame.url == other.frame.url && source == other.source && frame.baseURL == other.frame.baseURL
+                && members.elementsEqual(other.members) { $0.url == $1.url && $0.source == $1.source }
+        }
+
         /// The replacement document can name different files than the frame the watcher checked.
         package func recordSources(in seen: inout [URL: SourceStamp]) {
             seen[frame.url] = source

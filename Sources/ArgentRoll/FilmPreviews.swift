@@ -247,16 +247,10 @@ public final class FilmPreviews: @unchecked Sendable {
     private let lensStage: LensStage
     private let geometryStage: GeometryStage
     private struct LensRecord {
-        let source: SourceStamp?
-        let baseURL: URL
+        var snapshot: FrameHeaders.Snapshot
         let file: LensFile
-        var decoded: (decoder: DecoderChoice, snapshot: FrameHeaders.Snapshot)?
+        var decoder: DecoderChoice?
         var applied: [(settings: LensSettings, lens: ResolvedLensCorrection)]
-
-        // A caller can still hold the old base after a merge document has been replaced at the same path.
-        func matches(_ frame: Frame, _ stamp: SourceStamp?) -> Bool {
-            source == stamp && baseURL == frame.baseURL
-        }
 
         mutating func correction(for settings: LensSettings) -> ResolvedLensCorrection {
             if let index = applied.firstIndex(where: { $0.settings == settings }) {
@@ -531,17 +525,13 @@ public final class FilmPreviews: @unchecked Sendable {
         return options
     }
 
-    private func lens(_ frame: Frame, _ source: SourceStamp?, _ settings: LensSettings) -> ResolvedLensCorrection {
-        resolveLens(frame, source, settings).correction
-    }
-
-    private func resolveLens(_ frame: Frame, _ source: SourceStamp?, _ settings: LensSettings) -> (file: LensFile, correction: ResolvedLensCorrection) {
-        let path = frame.url.path
+    private func resolveLens(_ snapshot: FrameHeaders.Snapshot, _ settings: LensSettings) -> (file: LensFile, correction: ResolvedLensCorrection) {
+        let frame = snapshot.frame, path = frame.url.path
         let kept = lensLock.withLock { lenses[path] }
-        let file = kept.flatMap { $0.matches(frame, source) ? $0.file : nil } ?? LensFile(reading: frame.baseURL)
+        let file = kept.flatMap { $0.snapshot.hasSameSource(as: snapshot) ? $0.file : nil } ?? LensFile(reading: frame.baseURL)
         return lensLock.withLock {
-            if lenses[path]?.matches(frame, source) != true {
-                lenses[path] = LensRecord(source: source, baseURL: frame.baseURL, file: file, decoded: nil, applied: [])
+            if lenses[path]?.snapshot.hasSameSource(as: snapshot) != true {
+                lenses[path] = LensRecord(snapshot: snapshot, file: file, decoder: nil, applied: [])
             }
             return (lenses[path]!.file, lenses[path]!.correction(for: settings))
         }
@@ -553,17 +543,17 @@ public final class FilmPreviews: @unchecked Sendable {
     }
 
     package func lensCorrection(for snapshot: FrameHeaders.Snapshot, settings: LensSettings) -> ResolvedLensCorrection {
-        lens(snapshot.frame, snapshot.source, settings)
+        resolveLens(snapshot, settings).correction
     }
 
     public func lensFile(for frame: Frame) async -> LensFile? {
         await Task.detached { [self] in
             guard let source = SourceStamp.of(frame.url) else { return nil }
             // An explicit read of an old base must not evict the current preview's decoder and lens.
-            if frame.isMerged, FrameHeaders.shared.current(frame, matching: source)?.frame.baseURL != frame.baseURL {
+            guard let snapshot = Self.previewSource(frame, at: source), snapshot.frame.baseURL == frame.baseURL else {
                 return LensFile(reading: frame.baseURL)
             }
-            return resolveLens(frame, source, .default).file
+            return resolveLens(snapshot, .default).file
         }.value
     }
 
@@ -593,7 +583,7 @@ public final class FilmPreviews: @unchecked Sendable {
 
     func key(_ snapshot: FrameHeaders.Snapshot, lens: LensSettings) -> String {
         let frame = snapshot.frame
-        return Self.key(snapshot, decoderChoices.choice(for: frame), self.lens(frame, snapshot.source, lens))
+        return Self.key(snapshot, decoderChoices.choice(for: frame), lensCorrection(for: snapshot, settings: lens))
     }
 
     /// Keep the exact source versions and lens geometry that made the pixels, even after the
@@ -617,8 +607,9 @@ public final class FilmPreviews: @unchecked Sendable {
         let source = source ?? SourceStamp.of(frame.url)
         let path = frame.url.path
         let scene = lensLock.withLock { () -> (FrameHeaders.Snapshot, DecoderChoice, ResolvedLensCorrection)? in
-            guard let source, lenses[path]?.source == source, let decoded = lenses[path]?.decoded else { return nil }
-            return (decoded.snapshot, decoded.decoder, lenses[path]!.correction(for: settings))
+            guard let source, let snapshot = lenses[path]?.snapshot, snapshot.source == source,
+                  let decoder = lenses[path]?.decoder else { return nil }
+            return (snapshot, decoder, lenses[path]!.correction(for: settings))
         }
         // Check the actual members of the decoded version outside the lock, without rereading their headers.
         guard let (snapshot, decoder, correction) = scene, snapshot.membersAreCurrent else {
@@ -637,8 +628,10 @@ public final class FilmPreviews: @unchecked Sendable {
         let decoder = DecoderChoice.of(entry.frame)
         let path = snapshot.frame.url.path
         lensLock.withLock {
-            if lenses[path]?.matches(snapshot.frame, snapshot.source) == true {
-                lenses[path]?.decoded = (decoder, snapshot)
+            if lenses[path]?.snapshot.hasSameSource(as: snapshot) == true {
+                // An ordinary RAW's first lens lookup may have needed only its stamp.
+                lenses[path]?.snapshot = snapshot
+                lenses[path]?.decoder = decoder
             }
         }
         return Self.key(snapshot, decoder, entry.frame.lens)
@@ -753,14 +746,15 @@ public final class FilmPreviews: @unchecked Sendable {
             return FilmPicture(image: cached, snapshot: scene.snapshot, correction: scene.correction)
         }
         guard let preview = await linearPreview(frame, lens: settings.lens, priority: priority, frameViewSide: frameViewSide, generation: generation),
-              !Task.isCancelled, isCurrentDecode(generation), renderedImages.isCurrent(ticket) else { return nil }
+              let snapshot = preview.snapshot, !Task.isCancelled, isCurrentDecode(generation),
+              renderedImages.isCurrent(ticket) else { return nil }
         // Kept under the decoder that made it.
         let key = filmKey(keepKey(frame, madeFrom: preview), stock, stockInfo, settings, space, maxPixelSize)
         let rendered: CGImage? = await QueuedWork.runStoppable(on: renderQueue, priority: priority, prepare: { operation in
             self.renderedImages.attach(operation, to: ticket)
         }) { [self] stopped in
             guard !stopped(), isCurrentDecode(generation), renderedImages.isCurrent(ticket) else { return nil }
-            if let cached = renderedImages.image(for: key, ticket: ticket) { return cached }
+            if let cached = renderedImages.image(for: key, ticket: ticket) { return snapshot.isCurrent ? cached : nil }
             note("sheet-render \(frame.name) \(maxPixelSize) +")
             decodeTurns.beginRender()
             defer {
@@ -776,12 +770,21 @@ public final class FilmPreviews: @unchecked Sendable {
                 return nil
             }
             guard !stopped(), isCurrentDecode(generation), renderedImages.isCurrent(ticket) else { return nil }
-            guard preview.snapshot?.isCurrent == true else { return nil }
+            note("sheet-verify \(frame.name) +")
+            let current = snapshot.isCurrent
+            note("sheet-verify \(frame.name) -")
+            guard current else { return nil }
             let scene = settings.manual.adjustments.masks.isEmpty ? nil : OffWindowPreviews.Scene(preview)
-            renderedImages.store(image, for: key, ticket: ticket, scene: scene)
-            return image
+            // Checking the files can take long enough for a trim to finish. Publish under
+            // the lock that advances the generation, with no file access inside it.
+            return lock.withLock {
+                guard decodeGeneration == generation, !stopped(), renderedImages.isCurrent(ticket) else { return nil }
+                renderedImages.store(image, for: key, ticket: ticket, scene: scene)
+                return image
+            }
         }
-        return FilmPicture(image: rendered, snapshot: preview.snapshot, correction: preview.frame.lens)
+        guard !Task.isCancelled, isCurrentDecode(generation) else { return nil }
+        return FilmPicture(image: rendered, snapshot: snapshot, correction: preview.frame.lens)
     }
 
     /// Renders an uninstalled LUT import for its sheet's preview (`uninstalledStockPreview`), with the frame's output gamut
@@ -1067,8 +1070,9 @@ public final class FilmPreviews: @unchecked Sendable {
             } ? FilmPicture(image: cached, snapshot: scene.snapshot, correction: scene.correction) : nil
         }
         guard let entry = await frameDecode(frame, lens: settings.lens, longSide: decodeSide, priority: priority,
-                                           generation: generation),
-              !Task.isCancelled, isCurrentDecode(generation), renderedImages.isCurrent(ticket) else { return nil }
+                                           generation: generation, verified: snapshot),
+              !Task.isCancelled, isCurrentDecode(generation), renderedImages.isCurrent(ticket),
+              let decoded = entry.snapshot, decoded.hasSameSource(as: snapshot) else { return nil }
         let isRaw9Refined = entry.refined && DecoderChoice.of(entry.frame) == .raw9
         let key = filmKey(keepKey(frame, madeFrom: entry), stock, stockInfo, settings, space, pixels,
                           frameSized: true, refined: entry.refined, cropped: cropped, decodeSide: decodeSide)
@@ -1077,7 +1081,7 @@ public final class FilmPreviews: @unchecked Sendable {
         }) { [self] stopped in
             guard !stopped(), isCurrentDecode(generation), renderedImages.isCurrent(ticket) else { return nil }
             if isRaw9Refined, lock.withLock({ learnedTileGeneration != tileGeneration }) { return nil }
-            if let cached = renderedImages.image(for: key, ticket: ticket) { return cached }
+            if let cached = renderedImages.image(for: key, ticket: ticket) { return snapshot.isCurrent ? cached : nil }
             note("frame-render \(frame.name) \(pixels) +")
             decodeTurns.beginRender()
             defer {
@@ -1094,15 +1098,17 @@ public final class FilmPreviews: @unchecked Sendable {
                 return nil
             }
             guard !stopped(), renderedImages.isCurrent(ticket) else { return nil }
-            guard entry.snapshot?.isCurrent == true else { return nil }
+            guard snapshot.isCurrent else { return nil }
             return lock.withLock {
-                guard decodeGeneration == generation, !isRaw9Refined || learnedTileGeneration == tileGeneration else { return nil }
+                guard decodeGeneration == generation, !isRaw9Refined || learnedTileGeneration == tileGeneration,
+                      !stopped(), renderedImages.isCurrent(ticket) else { return nil }
                 let scene = settings.manual.adjustments.masks.isEmpty ? nil : OffWindowPreviews.Scene(entry)
                 renderedImages.store(image, for: key, ticket: ticket, scene: scene)
                 return image
             }
         }
-        return FilmPicture(image: rendered, snapshot: entry.snapshot, correction: entry.frame.lens)
+        guard !Task.isCancelled, isCurrentDecode(generation) else { return nil }
+        return FilmPicture(image: rendered, snapshot: decoded, correction: entry.frame.lens)
     }
 
     /// The neutral raw for the frame view: the film's own decode with no film, scene-linear
@@ -1172,7 +1178,7 @@ public final class FilmPreviews: @unchecked Sendable {
     /// already queued, and returns the result; `nil` when the raw cannot be decoded or the task
     /// was cancelled first. A window resized to a new size decodes again.
     private func frameDecode(_ frame: Frame, lens: LensSettings, longSide: Int, priority: Operation.QueuePriority,
-                             generation: UInt64) async -> LinearEntry? {
+                             generation: UInt64, verified: FrameHeaders.Snapshot? = nil) async -> LinearEntry? {
         guard isCurrentDecode(generation) else { return nil }
         let interactive = priority.rawValue >= Operation.QueuePriority.high.rawValue
         if interactive { offWindowLane.beginWindowWork() }
@@ -1198,7 +1204,9 @@ public final class FilmPreviews: @unchecked Sendable {
             }
         }) { [self] stopped in
             guard !stopped(), isCurrentDecode(generation) else { return nil }
-            guard let snapshot = FrameHeaders.shared.current(frame) else { return nil }
+            // A request sized from a verified frame cannot switch to a newer base while queued.
+            guard let snapshot = verified ?? FrameHeaders.shared.current(frame),
+                  verified == nil || snapshot.isCurrent else { return nil }
             // A full-size input kept here may later be borrowed by Auto Defringe or a removal.
             let frame = snapshot.frame
             let source = snapshot.source
@@ -1246,7 +1254,7 @@ public final class FilmPreviews: @unchecked Sendable {
                 sampling = .scaled(side: longSide, fillsSide: true)
             }
             guard !stopped(), isCurrentDecode(generation),
-                  let decoded = try? lensStage.correct(input, with: self.lens(frame, source, lens)) else { return nil }
+                  let decoded = try? lensStage.correct(input, with: lensCorrection(for: snapshot, settings: lens)) else { return nil }
             let valid = snapshot.isCurrent
             let entry = LinearEntry(decoded, requested: longSide, snapshot: valid ? snapshot : nil,
                                     refined: refined, input: input, sampling: sampling)
@@ -1939,7 +1947,7 @@ public final class FilmPreviews: @unchecked Sendable {
             }
             let frame = lookup.frame
             let choice = decoderChoices.choice(for: frame)
-            let lens = self.lens(frame, source, lens)
+            let lens = lensCorrection(for: lookup, settings: lens)
             let decode = Self.key(lookup, choice, lens)
             if let entry = linear.object(forKey: decode as NSString), !(measuring && entry.scaled) {
                 return .decoded(entry)
@@ -1957,6 +1965,8 @@ public final class FilmPreviews: @unchecked Sendable {
             // a request given up on stops the read between megabytes, and decodes nothing.
             var content: SourceDigests.Verified?
             if diskCache != nil {
+                note("sheet-digest \(frame.name) +")
+                defer { note("sheet-digest \(frame.name) -") }
                 do {
                     content = try digests.digest(of: frame.url, stopped: { stopped() || !self.isCurrentDecode(generation) })
                 } catch SourceDigests.Failure.stopped {
@@ -1970,9 +1980,16 @@ public final class FilmPreviews: @unchecked Sendable {
                                                  mergeLaw: frame.isMerged ? BracketMerge.lawVersion : nil) }
             }
             guard !stopped(), isCurrentDecode(generation) else { return .stopped }
-            // A RAW needs only its stamp for the lookup. Verify its header after the cancellable
-            // content read, before using either the disk cache or a new decode.
-            guard let snapshot = FrameHeaders.shared.current(frame, matching: source) else {
+            // A merge's key and lens came from the exact members in lookup. Reopening its
+            // document here could pick up replacement members with the same document stamp.
+            let snapshot: FrameHeaders.Snapshot
+            if frame.isMerged {
+                guard lookup.isCurrent else { return .stopped }
+                snapshot = lookup
+            } else if let header = FrameHeaders.shared.current(frame, matching: source) {
+                // An ordinary RAW needed only its stamp before the cancellable content read.
+                snapshot = header
+            } else {
                 return SourceStamp.of(frame.url) == source ? .failed(source) : .stopped
             }
             if let key = diskKey(choice), let kept = diskCache?.load(key, pool: gpu.texturePool) {
@@ -2280,9 +2297,9 @@ extension FilmPreviews {
         guard (1...OffWindowPreviews.maximumLongSide).contains(request.pixels) else { throw OffWindowPreviews.Failure.invalidRequest }
         let generation = lock.withLock { decodeGeneration }
         guard let snapshot = Self.previewSource(request.frame) else { throw OffWindowPreviews.Failure.sourceUnavailable }
-        let frame = snapshot.frame, source = snapshot.source
+        let frame = snapshot.frame
         let scene: (key: String, route: DecoderRoute)? = lensLock.withLock {
-            guard let kept = lenses[frame.url.path], kept.matches(frame, source), let decoder = kept.decoded?.decoder else { return nil }
+            guard let kept = lenses[frame.url.path], kept.snapshot.hasSameSource(as: snapshot), let decoder = kept.decoder else { return nil }
             let settings = request.picture.lens
             let correction = kept.applied.first { $0.settings == settings }?.lens ?? LensResolver.resolve(kept.file, settings: settings)
             return (Self.key(snapshot, decoder, correction), OffWindowPreviews.route(for: decoder))
@@ -2370,7 +2387,7 @@ extension FilmPreviews {
 
     public func automaticDefringe(_ frame: Frame, settings: LensSettings) async throws -> LensSettings.Defringe {
         try await withFullDecode(frame, for: .defringe) { [self] decoded, snapshot in
-            try lensStage.automaticDefringe(decoded, with: lens(snapshot.frame, snapshot.source, settings))
+            try lensStage.automaticDefringe(decoded, with: lensCorrection(for: snapshot, settings: settings))
         }
     }
 
@@ -2515,7 +2532,7 @@ extension FilmPreviews {
                 }
                 note("mask-input-turn \(frame.name) -")
                 note("mask-input-decode \(frame.name) +")
-                let lens = self.lens(frame, snapshot.source, lens)
+                let lens = lensCorrection(for: snapshot, settings: lens)
                 var options = Self.frameDecodeOptions(longSide: MaskInputPicture.longSide)
                 options.lensCorrection = false
                 let result = try? lensStage.correct(frames.decode(frame, with: decoder, options: options, stopped: halted), with: lens)
