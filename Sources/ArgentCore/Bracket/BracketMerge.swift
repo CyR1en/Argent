@@ -21,17 +21,20 @@ import simd
 ///   smoothly to zero at `Law.trustEnd`, and the least of that over `Law.clipReach` sensor pixels around it.
 ///   Where the darkest member's light says a brighter member clipped, that member's trust falls the same way,
 ///   however its own decode reads: Apple's highlight recovery can rebuild a clipped pixel below the clip.
-/// - **Weight.** Trust over the member's luminance variance at the base's light in the pixel's cell
-///   (`BodyNoise` at the member's ISO), so every member is weighed at the same light and the mean is unbiased.
+/// - **Weight.** Weigh members at the same light in each cell, by their noise and by how closely their
+///   detail agrees with the base. The latter uses pixel differences before averaging, so a blurred or
+///   slightly displaced edge loses weight even when the means match.
+/// - **Edges near clips.** Where a clip suppressed the base, check the result against the base up to
+///   the light both can represent. Keep the base's outline on a disagreement narrower than a cell.
 /// - **All clipped.** Where no member has weight, the darkest member that covers the pixel stands, as it
 ///   decodes today.
 /// - **Movement.** Each member against the base on a grid of cells (`Law.cellsOnLongSide`), over the pixels
 ///   both trust whole: where they differ by more than both frames' noise plus what `Law.alignmentPixels` of
-///   misalignment can change, and by more than `Law.movedStops`, or one clips where the other's light says
-///   it should not, the member's weight falls to zero over a feathered edge and the base stands alone. Where the base
-///   cannot hold such a region (it clips there, or sits in noise), one member is chosen for all of it.
+///   misalignment can change, and by more than `Law.movedStops`, or one nears clipping where the other
+///   sees a dark subject, the member's weight falls to zero over a feathered edge. Where the base
+///   cannot hold most of such a region (it clips there, or sits in noise), one member can take it whole.
 public struct BracketMerge {
-    public static let lawVersion = 1
+    public static let lawVersion = 2
 
     public struct Member: Sendable {
         /// This member's exposure over the base's, in stops; 0 for the base.
@@ -86,7 +89,7 @@ public struct BracketMerge {
         }
     }
 
-    /// The law's constants. None was tuned on the brackets the tests then judge it on.
+    /// The law's constants.
     public enum Law {
         /// Where a member's trust starts to fall and where it is gone, as fractions of its clip. G1 measured
         /// RAW 9 against itself a stop and more apart: up to 0.8 of the clip a pixel's light agrees within 0.003
@@ -122,22 +125,27 @@ public struct BracketMerge {
         /// one frame clips against the other's light before the cell counts as moved. Chosen.
         public static let comparableShare: Float = 0.25
         public static let inconsistentShare: Float = 0.25
-        /// Two frames disagree about a clip when one clips (past its trust ramp) and the other's light puts it
-        /// under this fraction of its clip, or the other's light puts it past its ramp and it reads under this:
-        /// 0.68 stop under the ramp's end, far past the noise of a frame that holds the light. Above it, a pixel
-        /// the other frame says clipped is taken for highlight recovery, which G1 saw rebuild clipped pixels as
-        /// low as 0.56 of their light, all of them over this. Chosen.
+        /// At the end of the trust ramp, a reading below this fraction of clip disagrees by over
+        /// 0.68 stop. Use the same ratio along the ramp. Cap the comparison at the ramp's end
+        /// so recovered highlights (down to 0.56 of clip in G1) do not count as movement.
         public static let inconsistentLevel: Float = 0.5
         /// Neighbouring pixels share noise through the demosaic and the decoder's noise reduction: a cell's
         /// `n` sensor pixels count as `n / 4` independent ones, a Bayer quad's worth each. Chosen.
         public static let correlatedSamples: Float = 4
+        /// Allow 0.02 stop between decodes even at high signal to noise, above the
+        /// 0.003-stop median difference in G1.
+        public static let detailTolerance: Float = exp2(0.02) - 1
         /// A moved cell's exclusion grows by one cell and then feathers over two, so the edge falls between
         /// cells' worth of pixels, not on a cell's edge. Chosen.
         public static let growCells = 1
         public static let featherCells = 2
-        /// The base holds a moved region when it holds this share of its pixels well: under its trust ramp and
-        /// with a signal four times its modelled noise. Chosen.
+        /// With almost the entire region usable, excluding just the moving members suffices.
         public static let baseHoldsShare: Float = 0.9
+        /// Otherwise use one exposure for the whole region. Switch away from the selected
+        /// moment only if another exposure rescues a quarter of the region and holds a
+        /// majority where the base did not.
+        public static let minimumHoldShare: Float = 0.5
+        public static let minimumHoldGain: Float = 0.25
         public static let holdsSNR: Float = 4
     }
 
@@ -225,10 +233,11 @@ public struct BracketMerge {
         let scale = max(baseImage.scale, 1e-3)
         let radius = max(1, Int((Law.clipReach * scale).rounded(.up)))
         let grid = Self.grid(width: width, height: height)
-        let constants = constants(base: members[base], grid: grid)
+        let constants = constants(base: members[base], grid: grid, scale: scale,
+                                  learned: baseImage.decoderVersion == AppleRawDecoder.learnedDecoderVersion)
         func parameters(_ i: Int) -> Parameters {
             parameterSet(members[i], stops: members[i].stops - baseStops, darkness: darkness[i]!, radius: radius,
-                         usesReference: i != darkest, reports: i != base)
+                         usesReference: i != darkest, isBase: i == base)
         }
 
         let device = gpu.device
@@ -299,6 +308,7 @@ public struct BracketMerge {
                     encoder.setTexture(frame.texture, index: 1)
                     encoder.setTexture(baseTrust, index: 2)
                     encoder.setTexture(rows, index: 3)
+                    encoder.setTexture(baseCells, index: 4)
                     encoder.setBuffer(memberStats, offset: 0, index: 0)
                     encoder.setBytes(&k, length: MemoryLayout<Constants>.stride, index: 1)
                     encoder.setBytes(&p, length: MemoryLayout<Parameters>.stride, index: 2)
@@ -327,6 +337,7 @@ public struct BracketMerge {
                 encoder.setTexture(reference, index: 2)
                 encoder.setTexture(keepTexture, index: 3)
                 encoder.setTexture(baseCells, index: 4)
+                encoder.setTexture(baseTrust, index: 5)
                 encoder.setBuffer(sums, offset: 0, index: 0)
                 encoder.setBytes(&k, length: MemoryLayout<Constants>.stride, index: 1)
                 encoder.setBytes(&p, length: MemoryLayout<Parameters>.stride, index: 2)
@@ -356,8 +367,8 @@ public struct BracketMerge {
             frameHolder = nil
         }
 
-        // Step 4's regions: every member's moved cells, grown, in connected regions. The base keeps a region it
-        // holds; any other goes whole to the member that holds most of it.
+        // Step 4's regions: every member's moved cells, grown, in connected regions. Prefer
+        // the selected moment even when another member has slightly cleaner shadows.
         var movedAny = [Bool](repeating: false, count: grid.count)
         for report in cellsOf.values where report.moved.contains(true) {
             for c in 0..<grid.count where report.moved[c] { movedAny[c] = true }
@@ -373,15 +384,17 @@ public struct BracketMerge {
             let baseN = cells.reduce(Float(0)) { $0 + baseCellStats[$1].w }
             let baseHolds = cells.reduce(Float(0)) { $0 + baseCellStats[grid.count + $1].x }
             guard baseN > 0, baseHolds < Law.baseHoldsShare * baseN else { continue }
-            var best = (member: base, share: baseHolds / baseN)
-            for i in members.indices where i != base {
+            let baseShare = baseHolds / baseN
+            var best = (member: base, share: baseShare)
+            for i in members.indices where i != base && baseShare < Law.minimumHoldShare {
                 guard let report = cellsOf[i] else { continue }
                 let n = cells.reduce(Float(0)) { $0 + report.covered[$1] }
                 let holds = cells.reduce(Float(0)) { $0 + report.holds[$1] }
-                // Only a member that covers the whole region may take it; ties go to the base, then the nearer exposure.
-                guard n >= baseN, n > 0 else { continue }
+                // Only a member that covers the whole region may take it. Prefer the nearer exposure on a tie.
+                guard n >= baseN else { continue }
                 let share = holds / n
-                if share > best.share || (share == best.share && best.member != base
+                guard share >= Law.minimumHoldShare, share - baseShare >= Law.minimumHoldGain else { continue }
+                if share > best.share || (share == best.share
                                           && abs(members[i].stops - baseStops) < abs(members[best.member].stops - baseStops)) {
                     best = (i, share)
                 }
@@ -402,15 +415,19 @@ public struct BracketMerge {
         }
         let moved = wantsMoved ? try movedMask(movedCoarse, grid: grid, width: width, height: height) : nil
 
-        if !contributed && paintMasks.isEmpty {
+        if !contributed && paintMasks.keys.allSatisfy({ $0 == base }) {
             return Result(frame: baseImage, ceilingStops: ceiling, movedRegions: regionCount, moved: moved)
         }
         let out = try gpu.texturePool.acquire(width: width, height: height)
         try run { encoder in
+            var k = constants
             encoder.setComputePipelineState(pipelines.finish)
             encoder.setBuffer(sums, offset: 0, index: 0)
+            encoder.setBytes(&k, length: MemoryLayout<Constants>.stride, index: 1)
             encoder.setTexture(baseImage.texture, index: 0)
             encoder.setTexture(out.texture, index: 1)
+            encoder.setTexture(baseTrust, index: 2)
+            encoder.setTexture(reference, index: 3)
             encoder.dispatchPixels(pipelines.finish, width: width, height: height)
         }
         for (i, mask) in paintMasks.sorted(by: { $0.key < $1.key }) {
@@ -440,16 +457,17 @@ public struct BracketMerge {
     struct Constants {
         var basis0: SIMD4<Float>, basis1: SIMD4<Float>, basis2: SIMD4<Float>
         var noiseLuma: SIMD4<Float>
-        var var0: Float, baseRampLow: Float, baseRampHigh: Float, baseClip: Float
-        var inconsistentLevel: Float, holdsSNR: Float
-        var gridWidth: UInt32, gridHeight: UInt32
+        var var0: Float, baseShot: Float, baseRead: Float
+        var baseRampLow: Float, baseRampHigh: Float, inconsistentRatio: Float, holdsSNR: Float
+        var gridWidth: UInt32, gridHeight: UInt32, alignmentRadius: UInt32
+        var noiseArea: Float, detailTolerance: Float, learned: UInt32
     }
 
     struct Parameters {
         var h0: SIMD4<Float>, h1: SIMD4<Float>, h2: SIMD4<Float>
         var gain: Float, rampLow: Float, rampHigh: Float, predictLow: Float, predictHigh: Float
-        var shot: Float, read: Float, units: Float, clip: Float, darkness: Float
-        var radius: Int32, identity: UInt32, usesReference: UInt32, keeps: UInt32, reports: UInt32, pad: UInt32 = 0
+        var shot: Float, read: Float, darkness: Float
+        var radius: Int32, identity: UInt32, usesReference: UInt32, keeps: UInt32, isBase: UInt32
     }
 
     struct Grid {
@@ -469,6 +487,10 @@ public struct BracketMerge {
     /// ISO, times its gain.
     struct NoiseTerms {
         var shot: Float, read: Float, units: Float
+
+        // The same variance model in decoded light, ready to use at every pixel.
+        var decodedShot: Float { shot * units }
+        var decodedRead: Float { read * units * units }
     }
 
     func noiseTerms(_ member: Member, stops: Double) -> NoiseTerms {
@@ -478,29 +500,30 @@ public struct BracketMerge {
         return NoiseTerms(shot: Float(sensor.shot), read: Float(sensor.read), units: units)
     }
 
-    func constants(base: Member, grid: Grid) -> Constants {
+    func constants(base: Member, grid: Grid, scale: Float, learned: Bool) -> Constants {
         let b = noiseTerms(base, stops: 0)
         let l2 = Self.noiseLuma * Self.noiseLuma
-        let var0 = b.units * b.units * simd_reduce_add(l2 * b.read)
+        let var0 = b.decodedRead * simd_reduce_add(l2)
         let basis = Self.clipBasis.transpose
         return Constants(basis0: SIMD4(basis[0], 0), basis1: SIMD4(basis[1], 0), basis2: SIMD4(basis[2], 0),
-                         noiseLuma: SIMD4(Self.noiseLuma, 0), var0: var0,
-                         baseRampLow: Law.trustStart * base.clip, baseRampHigh: Law.trustEnd * base.clip, baseClip: base.clip,
-                         inconsistentLevel: Law.inconsistentLevel, holdsSNR: Law.holdsSNR,
-                         gridWidth: UInt32(grid.width), gridHeight: UInt32(grid.height))
+                         noiseLuma: SIMD4(Self.noiseLuma, 0), var0: var0, baseShot: b.decodedShot, baseRead: b.decodedRead,
+                         baseRampLow: Law.trustStart * base.clip, baseRampHigh: Law.trustEnd * base.clip,
+                         inconsistentRatio: Law.inconsistentLevel / Law.trustEnd, holdsSNR: Law.holdsSNR,
+                         gridWidth: UInt32(grid.width), gridHeight: UInt32(grid.height), alignmentRadius: UInt32(Law.alignmentPixels),
+                         noiseArea: Law.correlatedSamples * scale * scale, detailTolerance: Law.detailTolerance, learned: learned ? 1 : 0)
     }
 
     func parameterSet(_ member: Member, stops: Double, darkness: Float, radius: Int, usesReference: Bool,
-                      reports: Bool) -> Parameters {
+                      isBase: Bool) -> Parameters {
         let h = member.toMember.map(Float.init)
         let gain = Float(exp2(-stops))
         let terms = noiseTerms(member, stops: stops)
         return Parameters(h0: SIMD4(h[0], h[1], h[2], 0), h1: SIMD4(h[3], h[4], h[5], 0), h2: SIMD4(h[6], h[7], h[8], 0),
                           gain: gain, rampLow: Law.trustStart * member.clip, rampHigh: Law.trustEnd * member.clip,
                           predictLow: Law.trustStart * member.clip * gain, predictHigh: Law.trustEnd * member.clip * gain,
-                          shot: terms.shot, read: terms.read, units: terms.units, clip: member.clip, darkness: darkness,
+                          shot: terms.decodedShot, read: terms.decodedRead, darkness: darkness,
                           radius: Int32(radius), identity: member.isIdentity ? 1 : 0, usesReference: usesReference ? 1 : 0,
-                          keeps: 0, reports: reports ? 1 : 0)
+                          keeps: 0, isBase: isBase ? 1 : 0)
     }
 
     // MARK: Movement

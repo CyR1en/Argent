@@ -146,11 +146,11 @@ import Testing
         defer { try? FileManager.default.removeItem(at: root) }
         let url = root.appendingPathComponent("DSC04101-merged.argentmerge")
         let baseJSON = String(decoding: try Self.document().encoded(), as: UTF8.self)
-        for (old, new) in [("\"law\": 1", "\"law\": 2"), ("\"registration\": 1", "\"registration\": 2")] {
-            let later = Data(baseJSON.replacingOccurrences(of: old, with: new).utf8)
+        for (key, version) in [("law", BracketMerge.lawVersion + 1), ("registration", BracketRegistration.version + 1)] {
+            let later = Data(baseJSON.replacingOccurrences(of: "\"\(key)\": 1", with: "\"\(key)\": \(version)").utf8)
             try later.write(to: url)
-            #expect(throws: MergeDocument.ReadFailure.newerVersion(2)) { try MergeDocument.read(url) }
-            #expect(throws: MergeDocument.ReadFailure.newerVersion(2)) { try Self.document().write(to: url) }
+            #expect(throws: MergeDocument.ReadFailure.newerVersion(version)) { try MergeDocument.read(url) }
+            #expect(throws: MergeDocument.ReadFailure.newerVersion(version)) { try Self.document().write(to: url) }
             #expect(try Data(contentsOf: url) == later)
         }
 
