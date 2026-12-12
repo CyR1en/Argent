@@ -24,19 +24,25 @@ import Testing
     /// The import sheet's pane.
     private static let pane = CGSize(width: 330, height: 300)
 
-    @Test func aFailedRestoreRevealsTheCameraPreviewEvenMidFade() throws {
-        let preview = FilmRequest.StockKey(id: "custom", digest: "preview")
-        let saved = FilmRequest.StockKey(id: "custom", digest: "saved")
-        var layers = FilmLayers()
-        let first = try Self.image(60, 40), second = try Self.image(120, 80)
-        layers.outgoing = first
-        layers.show(second, stock: preview)
+    @Test func aFailedRestoreRevealsTheCameraPreviewEvenMidFade() async throws {
+        try await AutoDecisionStateTests.withRoll { fixture in
+            let frame = Frame(id: 0, url: fixture.raw(0), info: .init())
+            let snapshot = try #require(FrameHeaders.shared.current(frame))
+            let preview = FilmRequest.StockKey(id: "custom", digest: "preview")
+            let saved = FilmRequest.StockKey(id: "custom", digest: "saved")
+            var layers = FilmLayers()
+            let first = try #require(FilmPreviews.FilmPicture(image: Self.image(60, 40), snapshot: snapshot, correction: .identity))
+            let second = try #require(FilmPreviews.FilmPicture(image: Self.image(120, 80), snapshot: snapshot, correction: .identity))
+            layers.outgoing = .film(first)
+            layers.show(second, stock: preview)
 
-        // A failed resize of this stock keeps its picture. A different revision is another stock.
-        layers.discardIfStockChanged(to: preview)
-        #expect(layers.image === second && layers.outgoing === first)
-        layers.discardIfStockChanged(to: saved)
-        #expect(layers.image == nil && layers.outgoing == nil)
+            // A failed resize of this stock keeps its picture. A different revision is another stock.
+            layers.discardIfStockChanged(to: preview)
+            #expect(layers.image === second.image && layers.outgoing?.image === first.image)
+            #expect(layers.picture?.frame == snapshot.frame && layers.picture?.correction == second.correction)
+            layers.discardIfStockChanged(to: saved)
+            #expect(layers.picture == nil && layers.outgoing == nil)
+        }
     }
 
     @Test func rendersAtThePanesOwnPixels() {

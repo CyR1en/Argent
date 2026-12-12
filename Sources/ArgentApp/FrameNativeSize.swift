@@ -16,9 +16,9 @@ struct FrameNativeSize {
                      read: @Sendable (URL) async -> Int = { url in
                          await Task.detached(priority: .userInitiated) { FrameZoom.fullPixels(of: url) }.value
                      }) async -> FrameNativeSize? {
-        guard !Task.isCancelled, SourceStamp.of(request.frame) == request.source else { return nil }
+        guard !Task.isCancelled, request.isCurrent else { return nil }
         let pixels = await read(request.frame)
-        guard !Task.isCancelled, SourceStamp.of(request.frame) == request.source else { return nil }
+        guard !Task.isCancelled, request.isCurrent else { return nil }
         return FrameNativeSize(request: request, pixels: pixels)
     }
 }

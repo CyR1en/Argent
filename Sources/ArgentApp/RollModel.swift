@@ -145,7 +145,7 @@ final class RollModel {
     @ObservationIgnored private(set) var measuredFrom: [URL: SourceStamp] = [:]
     /// Versions paired with the headers on screen; preview task identities observe them.
     private(set) var sourceVersions: [URL: SourceStamp] = [:] { didSet { noteSelectionFlag() } }
-    @ObservationIgnored private var seenSources: [URL: SourceStamp] = [:]
+    private var seenSources: [URL: SourceStamp] = [:]
     @ObservationIgnored private var sourceRefreshTask: Task<Void, Never>?
     /// Measures the whole roll in the background, so roll smoothing sees every frame.
     @ObservationIgnored var analysisTask: Task<Void, Never>?
@@ -1494,7 +1494,7 @@ final class RollModel {
             frames[index] = header.frame.renumbered(frames[index].id)
             self.roll = roll.replacing(frames: frames)
             sourceVersions[frame.url] = header.source
-            seenSources[frame.url] = header.source
+            header.recordSources(in: &seenSources)
             refreshFlags([frame.url])
             forgetDecision(for: frame.url)
             analyses[frame.url] = nil
@@ -1541,7 +1541,7 @@ final class RollModel {
             if let header = FrameHeaders.shared.current(frame, matching: source) {
                 frames[index] = header.frame
                 versions[frame.url] = header.source
-                seen[frame.url] = header.source
+                header.recordSources(in: &seen)
             } else {
                 // An unreadable replacement has no trustworthy header or measurement.
                 versions[frame.url] = nil
@@ -1747,6 +1747,22 @@ final class RollModel {
     /// The stamp paired with `frame`'s displayed header, also used by a develop's snapshot.
     func sourceStamp(for frame: Frame) -> SourceStamp? { sourceVersions[frame.url] }
 
+    /// The watcher can replace a member without changing the merge document. Use its stamps for
+    /// view identity so drawing the sheet never has to check files on disk.
+    func pictureSource(for frame: Frame) -> FrameSourceRequest {
+        var request = FrameSourceRequest(frame: frame.url, source: sourceStamp(for: frame))
+        if let merge = frame.merge {
+            for member in merge.members {
+                guard let stamp = seenSources[member.url] else {
+                    request.source = nil
+                    break
+                }
+                request.members[member.url] = stamp
+            }
+        }
+        return request
+    }
+
     /// One stat-only scan at a time, off the main actor. Changed headers are small reads;
     /// unchanged versions use the shared header cache and never reread the raw header.
     private func watchSources() {
@@ -1818,7 +1834,7 @@ final class RollModel {
                 for url in frame.sourceURLs { seen[url] = SourceStamp.of(url) }
                 guard let header = FrameHeaders.shared.current(frame) else { return frame }
                 sources[frame.url] = header.source
-                seen[frame.url] = header.source
+                header.recordSources(in: &seen)
                 return header.frame
             }
             return (roll: scanned.replacing(frames: frames), sources: sources, seen: seen)

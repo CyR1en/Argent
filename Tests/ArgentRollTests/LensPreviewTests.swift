@@ -461,6 +461,43 @@ extension LensPreviewTests {
     }
 
     @Test(.enabled(if: FileManager.default.fileExists(atPath: LensPreviewTests.replacementSample.path)))
+    func cachedAndRenderedPicturesCarryTheReplacementsFrameAndCorrection() async throws {
+        let roll = try MergeRollFixture()
+        defer { roll.remove() }
+        let (original, current) = try await replaceMerge(in: roll)
+        var info = original.info
+        info.orientation = .right
+        let stale = original.reading(info)
+        try #require(stale.info.orientation != current.info.orientation)
+        let films = try FilmPreviews(stocks: [Brackets.toyStock()], decoderChoices: DecoderChoices(route: .apple))
+        let settings = DevelopSettings()
+        let window = try #require(await films.framePicture(stale, stock: 0, settings: settings, space: .sRGB, pixels: 512))
+        let cached = try #require(films.cachedFramePicture(stale, stock: 0, settings: settings, space: .sRGB, pixels: 512))
+        let sheet = try #require(await films.sheetPicture(stale, stock: 0, settings: settings, space: .sRGB, maxPixelSize: 144))
+        let small = try #require(films.cachedSheetPicture(stale, stock: 0, settings: settings, space: .sRGB, maxPixelSize: 144))
+        #expect(window.image === cached.image && sheet.image === small.image)
+        let correction = LensResolver.resolve(LensFile(reading: current.baseURL), settings: settings.lens)
+        for picture in [window, cached, sheet, small] {
+            #expect(picture.frame.baseURL == current.baseURL && picture.frame.info == current.info)
+            #expect(picture.correction == correction && picture.snapshot.isCurrent)
+        }
+        let thumbnails = ThumbnailLoader()
+        _ = try #require(await thumbnails.thumbnail(for: stale, maxPixelSize: 144))
+        _ = try #require(await thumbnails.fullSize(for: stale, maxPixelSize: 512))
+        try FileManager.default.removeItem(at: current.rawURLs[0])
+        #expect(!window.snapshot.isCurrent && !sheet.snapshot.isCurrent)
+        #expect(thumbnails.cached(stale, maxPixelSize: 144) == nil)
+        #expect(thumbnails.cachedFullSize(stale, maxPixelSize: 512) == nil)
+
+        // Returning the same RAW makes the merge readable again, with a new member stamp.
+        try FileManager.default.copyItem(at: Self.replacementSample, to: current.rawURLs[0])
+        try #require(!window.snapshot.isCurrent)
+        let restored = try #require(await films.framePicture(current, stock: 0, settings: settings, space: .sRGB, pixels: 512))
+        let resized = try #require(await films.sheetPicture(current, stock: 0, settings: settings, space: .sRGB, maxPixelSize: 144))
+        #expect(restored.snapshot.isCurrent && resized.snapshot.isCurrent)
+    }
+
+    @Test(.enabled(if: FileManager.default.fileExists(atPath: LensPreviewTests.replacementSample.path)))
     func cachedPreviewsRequireTheMembersOfTheReplacementMerge() async throws {
         let roll = try MergeRollFixture()
         defer { roll.remove() }

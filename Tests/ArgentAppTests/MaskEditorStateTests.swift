@@ -1435,6 +1435,42 @@ extension MaskEditorStateTests {
         }
     }
 
+    @Test(.enabled(if: hasLensGeometrySample), arguments: [false, true])
+    func aDiscardedFilmReleasesItsMaskLensWhileTheFrameStaysOpen(sourceLost: Bool) async throws {
+        try await withGeometryBench { bench, lens, _ in
+            let model = bench.model, frame = bench.frame, films = try #require(model.films)
+            let key = FrameShowProbe.key(model, frame.url)
+            bench.editor.pictureHidden()
+            let view = FrameView(roll: try #require(model.roll), frame: frame)
+                .environment(model).environment(\.displayScale, 1)
+            let (window, host) = ContextMenuTests.window(view, size: CGSize(width: 600, height: 400))
+            defer { window.close() }
+            @MainActor func waitFor(_ kind: String) async throws {
+                for _ in 0..<300 where FrameShowProbe.displayedByFrame[key]?.kind != kind {
+                    host.layoutSubtreeIfNeeded()
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+                try #require(FrameShowProbe.displayedByFrame[key]?.kind == kind)
+            }
+            try await waitFor("film")
+            try #require(bench.editor.lens(on: frame) == lens)
+            if sourceLost {
+                // Ask again for the same stock after the raw has disappeared.
+                try FileManager.default.removeItem(at: frame.url)
+                model.developTrimGeneration &+= 1
+                try await waitFor("placeholder")
+            } else {
+                // The selected stock is no longer available to render. The JPEG still is.
+                films.reloadStocks([])
+                model.stockVersion &+= 1
+                try await waitFor("preview")
+            }
+            #expect(model.isFrameOpen)
+            #expect(FrameShowProbe.filmByFrame[key] == nil)
+            #expect(bench.editor.pictureLens(on: frame) == nil)
+        }
+    }
+
     @Test(.enabled(if: hasLensGeometrySample)) func equalShapeWritesAndAHandleDraggedBackLeaveLegacyBytesAlone() async throws {
         try await withGeometryBench { bench, _, _ in
             let shape = MaskShape.linear(.init(full: .init(x: 0.25, y: 0.125), zero: .init(x: 0.5, y: 0.375)))

@@ -83,7 +83,7 @@ struct FrameArrivals: Sendable {
             }
             arrivals.frames.append(header.frame)
             arrivals.sources[frame.url] = header.source
-            arrivals.seen[frame.url] = header.source
+            header.recordSources(in: &arrivals.seen)
         }
         arrivals.restored = RestoredRoll(frames: arrivals.frames,
                                          checked: RecipeStore.checked(for: arrivals.frames, library: library, check: .knownOnly))
