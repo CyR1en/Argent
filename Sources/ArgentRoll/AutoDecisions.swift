@@ -21,13 +21,14 @@ public enum AutoDecisions {
     /// 2026-12-12-1: smooth sparse histogram gaps and ignore measurements of failed frames.
     /// Linked colour stays within reliable baseline estimates. Matched RAW patches
     /// can discount discrepancies between nearly equivalent nominal shutter speeds.
+    /// Linked frames keep the burn and dodge used to solve their print lightness.
     public static let version = "2026-12-12-1"
     public static let sequenceVersion = "2026-12-12-1"
 
     private static func version(for method: SequenceAims.Method) -> String {
         method == .hybrid || method == .sequenceConsistent || method == .render || method == .smoothing ? sequenceVersion : version
     }
-    /// Roll smoothing and detail protection for unlinked frames, overridden on verified same-light overlaps.
+    /// Roll smoothing and detail protection with color and lightness matched on verified same-light overlaps.
     public static let method: SequenceAims.Method = .hybrid
 
     public static func method(for controls: RollControls) -> SequenceAims.Method { method }

@@ -1,12 +1,13 @@
-import ArgentCore
+import Foundation
 import Testing
+@testable import ArgentCore
 @testable import ArgentRoll
 
 @Suite struct AutoDetailTrialTests {
-    private func protect(_ low: Float, stock: Stock, prior: PrintAim = PrintAim(), allowLevelMove: Bool = true) -> PrintAim {
+    private func protect(_ low: Float, stock: Stock, prior: PrintAim = PrintAim()) -> PrintAim {
         AutoDetail.protect(prior, descriptor: AutoDetailTests.descriptor(low: low, high: low + 0.5),
                            analysis: AutoDetailTests.analysis, stock: stock, controls: RollControls(),
-                           iso: 100, allowLevelMove: allowLevelMove)
+                           iso: 100)
     }
 
     @Test func bothPatchesMustReachTheSameHighlightOrShadowRegion() throws {
@@ -36,8 +37,39 @@ import Testing
         var moved = prior
         moved.level += 0.125
         #expect(protect(2.75, stock: stock, prior: prior) == moved)
-        #expect(protect(2.75, stock: stock, prior: prior, allowLevelMove: false) == prior)
         // Reusing the prior level's filtration would also accept this move on the brighter texture.
         #expect(protect(3.5, stock: stock, prior: prior) == prior)
+    }
+
+    @Test func linkedPrintKeepsTheShadowDetailUsedToSolveItsLightness() throws {
+        // A deep toe benefits from dodging. The shared patches are the same, but
+        // only the first frame has enough shadow texture to justify a lift.
+        var paper = LUT3D.identity(size: 17)
+        paper.values = paper.values.map { 0.02 + 0.96 * pow($0, 6) }
+        let stock = Stock(id: "soft-toe", displayName: "Soft", status: "synthetic", boxSpeed: 400,
+                          densityRange: 1.5, exposurePerUnit: SIMD3(repeating: 0.35),
+                          negative: .identity(size: 2), print: paper)
+        let frames = (0..<2).map { i in
+            Frame(id: i, url: URL(fileURLWithPath: "/linked-detail/\(i).ARW"),
+                  info: ARWFrameInfo(captureDate: Date(timeIntervalSince1970: 1_790_050_000 + Double(i)),
+                                     exposureTime: 1 / 250, fNumber: 4, iso: 100, flashFired: false))
+        }
+        let x = frames[0].url, y = frames[1].url
+        let input = SequenceAims.Input(
+            frames: frames, analyses: [x: AutoDetailTests.analysis, y: AutoDetailTests.analysis],
+            descriptors: [x: AutoDetailTests.descriptor(low: -3.375, high: -3, midRows: 32),
+                          y: AutoDetailTests.descriptor(low: -3.375, high: -3, flat: true, midRows: 32)],
+            stock: stock, controls: RollControls())
+        let samples: [SIMD3<Float>] = (-3...1).map { SIMD3(repeating: 0.18 * exp2(Float($0))) }
+        let link = SequenceAims.Link(earlier: 0, later: 1, shift: 0, lightChange: 0, confidence: 1, overlap: 1,
+                                     correlation: 1, earlierSamples: samples, laterSamples: samples,
+                                     weights: Array(repeating: 1, count: samples.count))
+        let result = SequenceAims.resolve(input, links: [link], method: .hybrid, parameters: .frozenRender)
+        let a = try #require(result.aims[x]), b = try #require(result.aims[y])
+        #expect(a.dodge > b.dodge)
+        let expected = try #require(result.residual[x])
+        let final = try #require(SequenceAims.renderedLinks(input, links: result.links, aims: result.aims).first)
+        let gap = abs(final.earlier.lightness(at: a.level) - final.later.lightness(at: b.level))
+        #expect(abs(gap - expected) < 0.0001)
     }
 }

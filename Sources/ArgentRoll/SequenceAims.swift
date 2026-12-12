@@ -53,8 +53,8 @@ public enum SequenceAims {
         case control
         /// Roll smoothing followed by the stock-aware textured detail check.
         case detail
-        /// Roll smoothing and detail protection for unlinked frames, overridden on verified
-        /// same-light overlaps by sequence-consistent color and lightness solving.
+        /// Roll smoothing and detail protection, then color and lightness solving
+        /// on verified same-light overlaps using each frame's protected tone.
         case hybrid
         /// Candidate A: frames grouped by links, and roll smoothing's pull and cap applied to their
         /// levels once each is expressed at the group's exposure (the link shifts;
@@ -246,7 +246,7 @@ public enum SequenceAims {
         if method == .hybrid { return hybrid(input, links: links, parameters: parameters) }
         var smoothed = RollSmoothing.aims(input.frames, analyses: input.analyses)
         if method == .detail {
-            protectAll(in: input, aims: &smoothed, allowLevelMove: true)
+            protectAll(in: input, aims: &smoothed)
         }
         if method == .control || method == .detail {
             return Result(aims: smoothed, initial: input.analyses.mapValues { AutoPrint.levelStops($0) })
@@ -486,9 +486,8 @@ extension SequenceAims {
         init(_ value: T) { self.value = value }
     }
 
-    /// `AutoDetail.protect` for each of `indices`' frames (every frame for `nil`) with an aim, a descriptor and an
-    /// analysis, from its aim in `aims`. Each frame's is its own, so they are worked out side by side.
-    static func protectAll(in input: Input, aims: inout [URL: PrintAim], indices: [Int]? = nil, allowLevelMove: Bool) {
+    /// Each measured frame with a descriptor can choose its detail correction independently.
+    static func protectAll(in input: Input, aims: inout [URL: PrintAim]) {
         struct Job {
             let url: URL
             let prior: PrintAim
@@ -498,8 +497,7 @@ extension SequenceAims {
             let controls: RollControls
             let iso: Int?
         }
-        let jobs: [Job] = (indices ?? Array(input.frames.indices)).compactMap { index in
-            let frame = input.frames[index]
+        let jobs: [Job] = input.frames.compactMap { frame in
             guard let prior = aims[frame.url], let descriptor = input.descriptors[frame.url],
                   let analysis = input.analyses[frame.url] else { return nil }
             return Job(url: frame.url, prior: prior, descriptor: descriptor, analysis: analysis,
@@ -508,7 +506,7 @@ extension SequenceAims {
         }
         @Sendable func protect(_ job: Job) -> PrintAim {
             AutoDetail.protect(job.prior, descriptor: job.descriptor, analysis: job.analysis, stock: job.stock,
-                               controls: job.controls, iso: job.iso, allowLevelMove: allowLevelMove)
+                               controls: job.controls, iso: job.iso)
         }
         guard jobs.count > 1 else {
             for job in jobs { aims[job.url] = protect(job) }
@@ -527,7 +525,9 @@ extension SequenceAims {
 
     static func hybrid(_ input: Input, links: [Link], parameters: Parameters) -> Result {
         var baseline = RollSmoothing.aims(input.frames, analyses: input.analyses)
-        protectAll(in: input, aims: &baseline, allowLevelMove: true)
+        // Fix burn and dodge before building the print responses. Applying a second
+        // lift after the solve changes the very lightness we matched across frames.
+        protectAll(in: input, aims: &baseline)
         let initial = input.analyses.mapValues { AutoPrint.levelStops($0) }
         let frames = input.frames, original = frames.map { initial[$0.url] }
         var links = usableLinks(links, own: original, parameters: parameters)
@@ -551,7 +551,6 @@ extension SequenceAims {
         if edges.isEmpty { return Result(aims: baseline, initial: initial) }
 
         let levels = balancedLevels(prior: prior, original: original, edges: edges, keys: frames.map(\.url.path), move: move)
-        var linkedFrames = Set<Int>()
         var residuals: [URL: [Float]] = [:]
         for e in edges {
             guard let p = levels[e.i], let q = levels[e.j] else { continue }
@@ -560,10 +559,7 @@ extension SequenceAims {
             residuals[frames[e.j].url, default: []].append(delta)
             aims[frames[e.i].url]?.level = p
             aims[frames[e.j].url]?.level = q
-            linkedFrames.insert(e.i)
-            linkedFrames.insert(e.j)
         }
-        protectAll(in: input, aims: &aims, indices: linkedFrames.sorted(), allowLevelMove: false)
         return Result(aims: aims, initial: initial, links: links,
                       residual: residuals.mapValues { $0.reduce(0, +) / Float($0.count) })
     }
