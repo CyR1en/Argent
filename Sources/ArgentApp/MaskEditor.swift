@@ -191,8 +191,10 @@ final class MaskEditor {
     @ObservationIgnored private(set) var printSeconds: CFTimeInterval = 0
 
     /// A rendered or cached film is on screen: its lens is the geometry new shapes and edits use.
-    func pictureShown(for frame: Frame, settings: DevelopSettings) {
-        let now = model?.maskLens(for: frame, settings: settings.lens).map { PictureLens(frame: frame.url, lens: $0, settings: settings.lens) }
+    func pictureShown(for frame: Frame, settings: DevelopSettings, picture: FilmPreviews.FilmPicture? = nil) {
+        let now = model?.maskLens(for: frame, settings: settings.lens, picture: picture).map {
+            PictureLens(frame: frame.url, lens: $0, settings: settings.lens)
+        }
         if pictureLens != now {
             pictureLens = now
             canvas?.pictureChanged()
@@ -204,8 +206,8 @@ final class MaskEditor {
     }
 
     /// A newly rendered film also reports its print time to the active gradient or brush.
-    func filmShown(for frame: Frame, settings: DevelopSettings, renderedIn seconds: CFTimeInterval) {
-        pictureShown(for: frame, settings: settings)
+    func filmShown(for frame: Frame, settings: DevelopSettings, picture: FilmPreviews.FilmPicture? = nil, renderedIn seconds: CFTimeInterval) {
+        pictureShown(for: frame, settings: settings, picture: picture)
         guard press?.frame.url == frame.url || brush.stroke?.frame.url == frame.url else { return }
         printSeconds = max(0, seconds)
         brush.filmShown(renderedIn: seconds)

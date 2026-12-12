@@ -55,6 +55,14 @@ public final class LensStage {
         return try correctValidated(frame, with: correction, reusingDecode: false).scene
     }
 
+    public func automaticDefringe(_ frame: LinearFrame, with correction: ResolvedLensCorrection) throws -> LensSettings.Defringe {
+        guard Self.isFullSize(frame), frame.texture.pixelFormat == .rgba16Float else {
+            throw ManualDevelopmentError.invalidLens("Auto Defringe requires a full-size linear frame.")
+        }
+        let scene = try correct(frame, with: correction.defringing(nil))
+        return try defringe.automaticSettings(for: scene)
+    }
+
     /// The caller releases the decode after this call; its texture may hold the repaired scene.
     public func correct(_ frame: LinearFrame, with correction: ResolvedLensCorrection, reusingDecode: Bool) throws
         -> (scene: LinearFrame, spare: PooledTexture?) {

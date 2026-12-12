@@ -41,9 +41,11 @@ struct LensAdjustmentsView: View {
             .padding(.bottom, AdjustRowMetric.rowSpacing)
             LensAmountRow(frame: frame, control: .distortion, offersDistortionSwitch: true)
                 .disabled(!settings.distortion.isOn || !hasCurve)
-            InspectorSectionHeader(title: "Defringe")
-                .padding(.top, AdjustRowMetric.sectionSpacing)
-                .padding(.bottom, AdjustRowMetric.rowSpacing)
+            InspectorSectionHeader(title: "Defringe") {
+                AutoDefringeButton(frame: frame).id(frame.url)
+            }
+            .padding(.top, AdjustRowMetric.sectionSpacing)
+            .padding(.bottom, AdjustRowMetric.rowSpacing)
             LensAmountRow(frame: frame, control: .purpleAmount, offersDistortionSwitch: false)
             LensHueRow(frame: frame, title: "Purple Hue", low: .purpleHueLow, high: .purpleHueHigh)
                 .padding(.top, AdjustRowMetric.rowSpacing)
@@ -62,6 +64,57 @@ struct LensAdjustmentsView: View {
         }
         .disabled(!model.canAdjust(frame))
 
+    }
+}
+
+private struct AutoDefringeButton: View {
+    let frame: Frame
+    @Environment(RollModel.self) private var model
+    @State private var request: LensSettings?
+    @State private var message: String?
+
+    var body: some View {
+        if let message {
+            Text(verbatim: message)
+                .font(Graphite.Typeface.caption)
+                .foregroundStyle(Graphite.secondaryText)
+                .lineLimit(1)
+        }
+        Button {
+            message = nil
+            request = model.lensSettings(for: frame)
+        } label: {
+            Text(request == nil ? "Auto" : "Analyzing…")
+                .font(Graphite.Typeface.caption)
+                .padding(.horizontal, 5)
+                .frame(height: 18)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(InspectorQuietStyle())
+        .accessibilityLabel(request == nil ? "Auto Defringe" : "Analyzing fringes")
+        .help("Measure purple and green fringes at full size and set both amounts and hue ranges. If none are detected, keep the current settings.")
+        .disabled(request != nil || model.films == nil)
+        .onChange(of: model.lensSettings(for: frame)) { message = nil }
+        .task(id: request) {
+            guard let request, let films = model.films else { return }
+            let generation = model.manualGeneration
+            defer { self.request = nil }
+            do {
+                let suggestion = try await films.automaticDefringe(frame, settings: request)
+                guard !Task.isCancelled, generation == model.manualGeneration, model.shownFrame?.url == frame.url else { return }
+                if suggestion.isDefault {
+                    message = "No fringe found"
+                } else if !model.applyAutoDefringe(suggestion, measuredWith: request, for: frame) {
+                    message = "Settings changed"
+                } else if suggestion == request.defringe {
+                    message = "Already applied"
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                message = "Analysis failed"
+            }
+        }
     }
 }
 
@@ -201,6 +254,16 @@ private struct LensHueRow: View {
 }
 
 extension RollModel {
+    /// A delayed measurement must never replace a newer lens edit or join an active drag.
+    func applyAutoDefringe(_ suggestion: LensSettings.Defringe, measuredWith lens: LensSettings, for frame: Frame) -> Bool {
+        guard !suggestion.isDefault, canAdjust(frame), manualGestures[frame.url] == nil,
+              lensSettings(for: frame) == lens else { return false }
+        guard suggestion != lens.defringe else { return true }
+        beginManualGesture(for: frame)
+        defer { endManualGesture(for: frame, actionName: "Auto Defringe") }
+        return setManualAdjustments(manualAdjustments(for: frame).settingLens(lens.settingDefringe(suggestion)), for: frame)
+    }
+
     /// The least a Defringe hue range's two ends stand apart (`LensSettings.setting(_:to:)`).
     static let lensHueGap: Float = 10
 

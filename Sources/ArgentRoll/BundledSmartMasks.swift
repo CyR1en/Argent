@@ -11,9 +11,16 @@ import Vision
 /// Vision's 8-bit copy of it (17.5 MB at 3:2), so the frame the Masks tab opened on and the one a run is on can differ without a
 /// decode each time. `releasePictures` lets them go, as the tab closes and before a develop.
 public final class BundledSmartMasks: SmartMaskEngine, @unchecked Sendable {
+    /// Work from before a trim cannot satisfy a new request for the same scene.
+    struct PictureKey: Hashable, Sendable {
+        let scene: String
+        let generation: UInt64
+    }
+
     /// What a run finds in: the input picture and Vision's one pixel path over it (`AppleSegmentation.Picture`).
     struct Picture: @unchecked Sendable {
-        let key: String
+        let key: PictureKey
+        let frame: Frame
         let input: MaskInputPicture
         let vision: AppleSegmentation.Picture
     }
@@ -27,7 +34,7 @@ public final class BundledSmartMasks: SmartMaskEngine, @unchecked Sendable {
     private let lock = NSLock()
     private var pictures: [Picture] = []
     /// The pictures being made, each shared by whoever asks for it meanwhile and given up when nobody waits for it (`SharedWork`).
-    private let making = SharedWork<String, Picture>()
+    private let making = SharedWork<PictureKey, Picture>()
     /// Whether the last `find` ran S3OD or ViTMatte, for the queue's settle after it.
     private var releasedModels = false
 
@@ -94,22 +101,41 @@ public final class BundledSmartMasks: SmartMaskEngine, @unchecked Sendable {
     /// share it. An asker whose task is cancelled lets go of it, and with nobody left waiting its decode is given up: skipped if it
     /// has not begun, dropped at its end if it has (`FilmPreviews.maskInputPicture`).
     public func picture(of frame: Frame, lens: LensSettings, stopped: @escaping @Sendable () -> Bool) async -> SmartPictureHandle? {
-        let key = films.key(frame, lens: lens)
-        if let found = lock.withLock({ pictures.last(where: { $0.key == key }) }) { return SmartPictureHandle(frame: frame.url, content: found) }
+        var previous: FilmPreviews.MaskInputRequest?
+        while !stopped(), let request = films.maskInputRequest(frame, retrying: previous) {
+            previous = request
+            guard !stopped(), !Task.isCancelled else { return nil }
+            guard films.isCurrent(request) else { continue }
+            if let picture = await picture(for: request, lens: lens, stopped: stopped) { return picture }
+        }
+        return nil
+    }
+
+    private func picture(for request: FilmPreviews.MaskInputRequest, lens: LensSettings,
+                         stopped: @Sendable () -> Bool) async -> SmartPictureHandle? {
+        let frame = request.snapshot.frame
         let films = films
+        let key = PictureKey(scene: films.key(request.snapshot, lens: lens), generation: request.generation)
+        if let found = lock.withLock({ pictures.last(where: { $0.key == key }) }) {
+            guard !Task.isCancelled, !stopped(), films.isCurrent(request) else { return nil }
+            return SmartPictureHandle(frame: frame.url, content: found)
+        }
         let made = await making.value(for: key, priority: .userInitiated) { () -> Picture? in
-            guard let input = await films.maskInputPicture(frame, lens: lens), let vision = try? AppleSegmentation.Picture(input.image) else {
+            guard let input = await films.maskInputPicture(request, lens: lens), let vision = try? AppleSegmentation.Picture(input.image) else {
                 return nil
             }
-            return Picture(key: key, input: input, vision: vision)
+            return Picture(key: key, frame: request.snapshot.frame, input: input, vision: vision)
         }
-        lock.withLock {
-            if let made, !pictures.contains(where: { $0.key == key }) {
+        guard let made, !Task.isCancelled, !stopped() else { return nil }
+        let current = lock.withLock {
+            guard films.isCurrent(request) else { return false }
+            if !pictures.contains(where: { $0.key == key }) {
                 pictures.append(made)
                 if pictures.count > Self.keptPictures { pictures.removeFirst(pictures.count - Self.keptPictures) }
             }
+            return true
         }
-        guard let made, !stopped() else { return nil }
+        guard current else { return nil }
         return SmartPictureHandle(frame: frame.url, content: made)
     }
 
@@ -117,14 +143,14 @@ public final class BundledSmartMasks: SmartMaskEngine, @unchecked Sendable {
 
     // MARK: Finding
 
-    public func find(_ kind: SmartKind, on handle: SmartPictureHandle, frame: Frame, sourceSHA256: String,
+    public func find(_ kind: SmartKind, on handle: SmartPictureHandle, frame _: Frame, sourceSHA256: String,
                      stage: @escaping @Sendable (SmartStage) -> Void) async throws -> (SmartResult, MaskFrame) {
         guard let picture = handle.content as? Picture else { throw MaskError.invalid("a picture this engine did not make") }
         let source = SeedSource(sourceSHA256: sourceSHA256, decoderVersion: picture.input.source.pinsDecoderVersion ?? picture.input.source.decoderVersion,
                                 pinsVersion: picture.input.source.pinsVersion, app: app)
-        let maskFrame = try Self.maskFrame(of: frame, picture: picture.input)
+        let maskFrame = try Self.maskFrame(of: picture.frame, picture: picture.input)
         switch kind {
-        case .subject, .background: return (try await subject(picture, frame: frame, source: source, stage: stage), maskFrame)
+        case .subject, .background: return (try await subject(picture, source: source, stage: stage), maskFrame)
         case .person: return (try AppleSegmentation.person(picture.vision, source: source), maskFrame)
         case .sky: return (try await sky(picture, source: source, stage: stage), maskFrame)
         }
@@ -133,7 +159,7 @@ public final class BundledSmartMasks: SmartMaskEngine, @unchecked Sendable {
     /// The new Subject: the frozen design (`SmartSeed.subject`). Without S3OD, EoMT or ViTMatte it fails and says which: the tile offers the models first
     /// (`availability(of:)`). "Preparing masks" first when the models were not prepared for this Mac and macOS. S3OD and ViTMatte are loaded, run and let
     /// go inside the click.
-    private func subject(_ picture: Picture, frame: Frame, source: SeedSource, stage: @escaping @Sendable (SmartStage) -> Void) async throws -> SmartResult {
+    private func subject(_ picture: Picture, source: SeedSource, stage: @escaping @Sendable (SmartStage) -> Void) async throws -> SmartResult {
         if let missing = models.subjectMissing { throw missing }
         let visionResult = try AppleSegmentation.subject(picture.vision, source: source)
         if models.needsPreparation {
@@ -142,7 +168,7 @@ public final class BundledSmartMasks: SmartMaskEngine, @unchecked Sendable {
             stage(.finding)
         }
         lock.withLock { releasedModels = true }
-        let rule = LowLightRule.decide(Self.metadata(of: frame), medianLuminance: picture.input.medianLuminance)
+        let rule = LowLightRule.decide(Self.metadata(of: picture.frame), medianLuminance: picture.input.medianLuminance)
         let models = models, input = picture.input
         let steps = SmartSeed.SubjectModels(
             region: ModelProvenance(try models.identity(of: .subject)), gate: ModelProvenance(try models.identity(of: .water)), matte: ModelProvenance(try models.identity(of: .matte)),

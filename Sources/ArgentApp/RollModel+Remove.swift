@@ -389,13 +389,13 @@ extension RollModel {
 
     /// Starts a run for `frame`, after the frame's runs before it. `id` is the removal's: the one it takes, or the one it has.
     private func startRemovalRun(_ source: RemovalRequest.Source, id: UUID, outline: RemoveCoverage?, better: Bool, on frame: Frame) {
-        guard let steps = removalRuns.work else { return }
+        guard let steps = removalRuns.work, let stamp = manualReadySources[frame.url]?.source else { return }
         let isRemake = if case .retrying = source { true } else { false }
         let count = better ? RemovalJob.betterSteps : RemovalJob.defaultSteps
         let guidance = better ? RemovalJob.betterGuidance : RemovalJob.defaultGuidance
         let previous = removalRuns.last(on: frame.url), behind = !removalRuns.runs(on: frame.url).isEmpty
         let selectionLens = isRemake ? nil : lensSettings(for: frame)
-        let run = RemovalRuns.Run(id: id, frame: frame.url, isRemake: isRemake, selectionLens: selectionLens, outline: outline)
+        let run = RemovalRuns.Run(id: id, frame: frame.url, stamp: stamp, isRemake: isRemake, selectionLens: selectionLens, outline: outline)
         removalRuns.begin(run)
         let caption = openingCaption(behindAnother: behind, steps: count)
         if isRemake {
@@ -428,8 +428,10 @@ extension RollModel {
             earlier = before
         }
         setRemovalCaption(openingCaption(behindAnother: false, steps: count), for: run)
-        let stamp = SourceStamp.of(frame.url)
-        let request = RemovalRequest(frame: frame, shown: run.selectionLens ?? lensSettings(for: frame), lens: earlier,
+        guard SourceStamp.of(frame.url) == run.stamp else {
+            return removalFailed(run, why: "The RAW changed while the object was being removed.")
+        }
+        let request = RemovalRequest(frame: frame, stamp: run.stamp, shown: run.selectionLens ?? lensSettings(for: frame), lens: earlier,
                                      source: source, steps: count, guidance: guidance,
                                      seed: UInt64.random(in: 0...UInt64.max), faces: analysis(for: frame)?.faces ?? [])
         let patch: RemovalPatch
@@ -452,7 +454,7 @@ extension RollModel {
         }
         guard let current = roll?.frames.first(where: { $0.url == run.frame }) else { return endRemovalRun(run) }
         // A patch cut from a raw that has since been written over is not this picture's.
-        guard SourceStamp.of(run.frame) == stamp else { return removalFailed(run, why: "The RAW changed while the object was being removed.") }
+        guard SourceStamp.of(run.frame) == run.stamp else { return removalFailed(run, why: "The RAW changed while the object was being removed.") }
         takeRemoval(patch.ref, from: run, better: better, on: current)
     }
 

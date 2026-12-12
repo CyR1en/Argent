@@ -5,6 +5,26 @@ import Testing
 @testable import ArgentApp
 
 @MainActor @Suite struct QueuedRemovalGeometryTests {
+    @Test func aQueuedRemovalCannotCropAReplacementRaw() async throws {
+        let fixture = try await RemoveFixture()
+        let model = fixture.model, frame = fixture.frame
+        defer {
+            model.cancelRemovals(on: frame.url)
+            fixture.close()
+        }
+        let steps = try GeometryRemovalSteps(fake: fixture.steps)
+        model.removalRuns.steps = steps
+        model.removeObject(on: frame)
+        await steps.gate.arrived(1)
+        model.removeObject(on: frame)
+        try #require(fixture.rows.last?.caption == .queued)
+        try Data(contentsOf: frame.url).write(to: frame.url, options: .atomic)
+        steps.gate.release()
+        await model.removalsSettled()
+        #expect(fixture.steps.crops.count == 1)
+        #expect(fixture.removals.isEmpty)
+    }
+
     @Test func aQueuedRemovalKeepsTheGeometryAtReturn() async throws {
         let fixture = try await RemoveFixture()
         let model = fixture.model, frame = fixture.frame
@@ -73,8 +93,8 @@ private struct GeometryRemovalSteps: RemovalSteps {
         try fake.plan(retrying: patch, on: frame)
     }
 
-    func crop(_ frame: Frame, lens: LensSettings, box: RemovalPatch.Box) async throws -> RemovalPipeline.Crop {
-        try await fake.crop(frame, lens: lens, box: box)
+    func crop(_ frame: Frame, matching stamp: SourceStamp, lens: LensSettings, box: RemovalPatch.Box) async throws -> RemovalPipeline.Crop {
+        try await fake.crop(frame, matching: stamp, lens: lens, box: box)
     }
 
     func prepare(_ crop: RemovalPipeline.Crop, plan: RemovalPipeline.Plan, steps: Int, guidance: Float, seed: UInt64) throws -> RemovalPipeline.Prepared {

@@ -10,6 +10,18 @@ public final class FrameHeaders: @unchecked Sendable {
     public struct Snapshot: Sendable {
         public let frame: Frame
         public let source: SourceStamp
+        /// A document's own stamp does not change when one of its members is replaced or removed.
+        let members: [(url: URL, source: SourceStamp)]
+
+        init(frame: Frame, source: SourceStamp, members: [(url: URL, source: SourceStamp)] = []) {
+            self.frame = frame
+            self.source = source
+            self.members = members
+        }
+
+        var membersAreCurrent: Bool {
+            members.allSatisfy { SourceStamp.of($0.url) == $0.source }
+        }
     }
 
     private final class Entry {
@@ -22,6 +34,17 @@ public final class FrameHeaders: @unchecked Sendable {
     }
     private let cache = NSCache<NSString, Entry>()
     private let documents = NSCache<NSString, Document>()
+
+    #if DEBUG
+    // Evict one header without touching a rendered image or the headers of other tests.
+    func evictHeader(_ url: URL, source: SourceStamp) {
+        cache.removeObject(forKey: "\(url.path)|\(source.key)" as NSString)
+    }
+
+    func hasHeader(_ url: URL, source: SourceStamp) -> Bool {
+        cache.object(forKey: "\(url.path)|\(source.key)" as NSString) != nil
+    }
+    #endif
 
     public init() {
         cache.countLimit = 4096
@@ -65,15 +88,17 @@ public final class FrameHeaders: @unchecked Sendable {
         // A member keeps the URL the roll found it at, whatever the case of the document's name for it.
         let found = Dictionary(merge.members.map { ($0.url.lastPathComponent.lowercased(), $0.url) }, uniquingKeysWith: { a, _ in a })
         var members: [Frame.Merge.Member] = []
+        var versions: [(url: URL, source: SourceStamp)] = []
         for (member, place) in zip(document.members, document.memberURLs(beside: frame.url)) {
             let url = found[member.fileName.lowercased()] ?? place
             guard let snapshot = current(Frame(id: 0, url: url, info: ARWFrameInfo()), matching: nil),
                   member.isUnchanged(url, info: snapshot.frame.info, stamp: snapshot.source) else { return nil }
             members.append(Frame.Merge.Member(url: url, info: snapshot.frame.info))
+            versions.append((url, snapshot.source))
         }
         guard SourceStamp.of(frame.url) == source else { return nil }
         let now = Frame.Merge(document: document, members: members)
-        return Snapshot(frame: Frame(id: frame.id, url: frame.url, info: now.base.info, merge: now), source: source)
+        return Snapshot(frame: Frame(id: frame.id, url: frame.url, info: now.base.info, merge: now), source: source, members: versions)
     }
 }
 

@@ -58,6 +58,8 @@ final class RemovalRuns {
         /// This run and no other of the same removal: Try Again after a cancel is another.
         let token = UUID()
         let frame: URL
+        /// The verified source the selection belongs to, before the run waits for earlier removals.
+        let stamp: SourceStamp
         let isRemake: Bool
         /// A new removal keeps the lens settings at Return so a later lens edit cannot move the selection to other decode pixels.
         let selectionLens: LensSettings?

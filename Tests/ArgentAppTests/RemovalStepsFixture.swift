@@ -213,7 +213,7 @@ final class FakeRemovalSteps: RemovalSteps, @unchecked Sendable {
                                         frameWidth: frame.width, frameHeight: frame.height)
     }
 
-    func crop(_ frame: Frame, lens: LensSettings, box: RemovalPatch.Box) async throws -> RemovalPipeline.Crop {
+    func crop(_ frame: Frame, matching stamp: SourceStamp, lens: LensSettings, box: RemovalPatch.Box) async throws -> RemovalPipeline.Crop {
         lock.withLock { recorded.crops.append(Crop(frame: frame.url, removals: lens.removals.map(\.id), box: box)) }
         return try RemovalPipeline.Crop(box: box, rgb: [Float16](repeating: 0.18, count: box.width * box.height * 3), decoder: decoder)
     }

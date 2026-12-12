@@ -358,6 +358,13 @@ final class FakeSmartEngine: SmartMaskEngine, @unchecked Sendable {
         await settled { engine.lock.withLock { engine.pictures } == 4 }
         try await Task.sleep(for: .milliseconds(20))
         #expect(engine.lock.withLock { engine.picturesLetGo }.count == 3 && engine.lock.withLock { engine.pictures } == 4)
+        // A develop cancels speculative work before the trim, even if the tab remains open.
+        engine.lock.withLock { engine.holdsPictures = true }
+        queue.tabShows(second, lens: .default)
+        await settled { engine.lock.withLock { engine.pictures } == 5 }
+        queue.developWillStart()
+        await settled { engine.lock.withLock { engine.picturesLetGo }.count == 4 }
+        #expect(engine.lock.withLock { engine.picturesLetGo }.last == "DSC2.ARW" && queue.isTabOpen)
         queue.tabClosed()
         await queue.waitUntilIdle()
     }

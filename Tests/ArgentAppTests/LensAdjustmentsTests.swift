@@ -122,6 +122,30 @@ import Testing
         }
     }
 
+    @Test func autoDefringeIsOneEditAndDoesNotOverwriteNewerSettings() async throws {
+        try await withRoll { model, frames in
+            let frame = frames[0]
+            let lens = try LensSettings(arguments: "distortion-amount=120,vignette=-20,defringe-green=3")
+            let initial = try ManualAdjustments(exposureEV: 0.5, lens: lens)
+            try await edit(model, frame, initial)
+            model.manualUndoManager?.removeAllActions()
+            let suggestion = try LensSettings.Defringe(purpleAmount: 6, purpleHue: 35...55)
+            #expect(!model.applyAutoDefringe(.default, measuredWith: lens, for: frame))
+            #expect(!model.applyAutoDefringe(suggestion, measuredWith: .default, for: frame))
+            #expect(model.manualAdjustments(for: frame) == initial)
+            #expect(model.manualUndoManager?.canUndo == false)
+            #expect(model.applyAutoDefringe(suggestion, measuredWith: lens, for: frame))
+            let expected = initial.settingLens(lens.settingDefringe(suggestion))
+            #expect(model.manualAdjustments(for: frame) == expected)
+            #expect(model.applyAutoDefringe(suggestion, measuredWith: expected.lens, for: frame))
+            model.manualUndoManager?.undo()
+            #expect(model.manualAdjustments(for: frame) == initial)
+            #expect(model.manualUndoManager?.canUndo == false)
+            model.manualUndoManager?.redo()
+            #expect(model.manualAdjustments(for: frame) == expected)
+        }
+    }
+
     @Test func aDragAndASwitchFlipAreEachOneUndoStep() async throws {
         try await withRoll { model, frames in
             let frame = frames[0]

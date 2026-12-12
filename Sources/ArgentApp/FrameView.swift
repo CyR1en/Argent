@@ -864,15 +864,16 @@ private struct FramePicture: View {
         if let films = model.films, let stock {
             let settings = displayedSettings(from: model.printSettings(for: frame, stock: stock)), space = model.output.space
             let decodeLimit = maximumDecodeSide
-            film = films.cachedFrameFilm(frame, stock: stock, stockOverride: model.previewStock(for: frame, stock: stock),
-                                         settings: settings, space: space, pixels: pixels, cropped: cropped,
-                                         maximumDecodeSide: decodeLimit)
+            let picture = films.cachedFramePicture(frame, stock: stock, stockOverride: model.previewStock(for: frame, stock: stock),
+                                                   settings: settings, space: space, pixels: pixels, cropped: cropped,
+                                                   maximumDecodeSide: decodeLimit)
+            film = picture?.image
             filmCropped = cropped
             filmPixels = film == nil ? nil : pixels
             filmDecodePixels = film == nil ? nil : decodePixels
             filmSettings = film == nil ? nil : settings
             filmSpace = film == nil ? nil : space
-            if film != nil { model.maskEditor.pictureShown(for: frame, settings: settings) }
+            if let picture { model.maskEditor.pictureShown(for: frame, settings: settings, picture: picture) }
             neutral = films.cachedFrameNeutral(frame, lens: pictureLensSettings, space: space, pixels: pixels,
                                                geometry: pictureGeometrySettings, cropped: cropped,
                                                maximumDecodeSide: decodeLimit).map {
@@ -985,14 +986,15 @@ private struct FramePicture: View {
         printing = print
         defer { if printing?.id == print.id { printing = nil } }
         let requested = CACurrentMediaTime()
-        guard let image = await films.frameFilm(frame, stock: stock, stockOverride: archivedStock,
-                                                settings: settings, space: space, pixels: size, cropped: cropped,
-                                                maximumDecodeSide: decodeLimit),
+        guard let picture = await films.framePicture(frame, stock: stock, stockOverride: archivedStock,
+                                                     settings: settings, space: space, pixels: size, cropped: cropped,
+                                                     maximumDecodeSide: decodeLimit),
               !Task.isCancelled, SourceStamp.of(frame.url) == source, model.output.space == space,
               model.filmStockKey(for: frame, at: stock) == stockKey else { return }
+        let image = picture.image
         show(image, at: size, decodePixels: decodeSize, settings: settings, space: space)
         // What the print cost, for the ceiling on a moving gradient's next flushes.
-        model.maskEditor.filmShown(for: frame, settings: settings, renderedIn: CACurrentMediaTime() - requested)
+        model.maskEditor.filmShown(for: frame, settings: settings, picture: picture, renderedIn: CACurrentMediaTime() - requested)
         // A develop lets the decodes go; the one made again is scaled until refined in its turn.
         if fromRefined, !films.isFrameDecodeRefined(frame, lens: settings.lens, pixels: size,
                                                   geometry: settings.geometry, cropped: cropped,
