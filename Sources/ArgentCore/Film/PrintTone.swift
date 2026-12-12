@@ -265,7 +265,7 @@ public struct PrintTone: Sendable, Equatable, Hashable {
         let whiteHold = try whiteHold()
         let isMonochrome = stock.monochrome != nil
         let isLayerLog = stock.negativeCoordinateSpace == .layerLog
-        let gradeContrast = settings.paperGrade.contrast
+        let solveColour = holdsColour && !isMonochrome
         let uniformStop = map.uniformStop
         let logMidGray = log2(Float(0.18))
         // Negatives worked out ahead are the scene's gray (`negativeTable`): where the stock's own is another, each entry's is
@@ -285,12 +285,9 @@ public struct PrintTone: Sendable, Equatable, Hashable {
             stock.print.withSampler { printSampler in
                 @inline(__always)
                 func printed(_ amounts: SIMD3<Float>) -> SIMD3<Float> {
-                    let adjusted = isMonochrome
-                        ? SIMD3<Float>(repeating: 0.5 + (amounts.x - 0.5) * gradeContrast)
-                        : amounts
-                    return printSampler.sample(encoded: LUT3D.clamp(adjusted, .zero, SIMD3(repeating: 1)))
+                    printSampler.sample(encoded: LUT3D.clamp(amounts, .zero, SIMD3(repeating: 1)))
                 }
-                let white = printed(SIMD3(repeating: 1))
+                let white = solveColour && whiteHold != nil ? printed(SIMD3(repeating: 1)) : .zero
                 // The last entry below that the solve answered, and its plain offset.
                 var answered: (value: SIMD3<Float>, plain: SIMD3<Float>)?
                 let h: Float = 0.004
@@ -305,6 +302,9 @@ public struct PrintTone: Sendable, Equatable, Hashable {
                                                referenceStops: referenceStops, shape: shape)
                     guard stopsHere != 0 else { values.append(.zero); answered = nil; continue }
                     let colourShare = !isMonochrome ? min(max(-stopsHere, 0) * burnColour, 1) : 0
+                    let plain = stopsHere * uniformStop
+                    // Silver and measurements without the colour solve need neither LUT for the plain offset.
+                    guard solveColour else { values.append(SIMD4(plain, colourShare)); continue }
                     let negative: SIMD3<Float>
                     if let precomputedNegatives {
                         negative = precomputedNegatives[index]
@@ -317,8 +317,6 @@ public struct PrintTone: Sendable, Equatable, Hashable {
                         negative = negSampler.sample(encoded: SIMD3<Float>(repeating: encoding.encode(encoding.midGray * exp2(scene + rated))))
                     }
                     let film = negative + offset
-                    let plain = stopsHere * uniformStop
-                    guard holdsColour, !isMonochrome else { values.append(SIMD4(plain, colourShare)); continue }
                     let unmoved = printed(film)
                     let movedPlain = printed(film + plain)
                     let wanted = dot(movedPlain, luma)

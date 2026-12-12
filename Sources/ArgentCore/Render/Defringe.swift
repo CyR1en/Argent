@@ -39,23 +39,48 @@ public final class Defringe {
         {
             stride(from: 0, to: 360, by: 5).map { points[$0] ?? (plateau($0) ? level : 0) }
         }
-        public func coordinate(of angle: Float) -> Float {
+        private func wrappedAngle(_ angle: Float) -> Float {
             var a = angle.truncatingRemainder(dividingBy: 360)
             if a < 0 { a += 360 }
+            // A tiny negative angle can round to a full turn, past the last strength bin.
+            return a == 360 ? 0 : a
+        }
+        public func coordinate(of angle: Float) -> Float {
+            coordinate(wrapped: wrappedAngle(angle))
+        }
+        private func coordinate(wrapped angle: Float) -> Float {
+            var a = angle
             // Pick the turn nearest the track's midpoint, including the gap beyond its ends.
             if a < (knots[0] + knots[20]) / 2 - 180 { a += 360 }
             let i = min(max((0..<20).last(where: { knots[$0] <= a }) ?? 0, 0), 19)
             return Float(i * 5) + 5 * (a - knots[i]) / (knots[i + 1] - knots[i])
         }
         public func score(angle: Float, low: Float, high: Float) -> Float {
-            var a = angle.truncatingRemainder(dividingBy: 360)
-            if a < 0 { a += 360 }
+            guard angle.isFinite else { return 0 }
+            let a = wrappedAngle(angle)
             let x = a / 5
             let i = Int(x)
             let k = strength[i] + (strength[(i + 1) % 72] - strength[i]) * (x - Float(i))
-            let t = coordinate(of: a)
+            let t = coordinate(wrapped: a)
             let f = Self.feather
             return k * min(max((t - low + f) / f, 0), 1) * min(max((high + f - t) / f, 0), 1)
+        }
+
+        /// Invert the monotone track once per repair. The flags pass tests the arc by its centre
+        /// direction and cosine of its half-width, including windows that cross 360 degrees.
+        fileprivate func selectionArc(for band: DefringeParameters.Band?) -> SIMD3<Float> {
+            guard let band else { return .zero }
+            func radians(_ coordinate: Float) -> Float {
+                let x = coordinate / 5
+                // Extrapolate the first and last segments for the feather beyond 0 and 100.
+                let i = min(max(Int(x), 0), knots.count - 2)
+                return (knots[i] + (knots[i + 1] - knots[i]) * (x - Float(i))) * (.pi / 180)
+            }
+            // Keep the flags pass's rounding margin in track coordinates.
+            let padding = Self.feather + 0.05
+            let start = radians(band.hueLow - padding), end = radians(band.hueHigh + padding)
+            let centre = (start + end) / 2
+            return SIMD3(cos(centre), sin(centre), cos((end - start) / 2))
         }
     }
 
@@ -91,6 +116,7 @@ public final class Defringe {
         var y0 = Constants.shadowFloor, donorColour = Constants.donorColour
         var frontier = Constants.frontier, feather = HueTrack.feather
         var endRow: UInt32 = 0, layerRows: UInt32 = 0, colours: UInt32 = 1
+        var purpleArc: SIMD3<Float>, greenArc: SIMD3<Float>
     }
     public init(gpu: GPU) throws {
         let device = gpu.device
@@ -139,7 +165,9 @@ public final class Defringe {
             firstRow: 0, scratchFirstRow: 0, purpleRadius: radius(parameters.purple),
             purpleLow: parameters.purple?.hueLow ?? 0, purpleHigh: parameters.purple?.hueHigh ?? 0,
             greenRadius: radius(parameters.green), greenLow: parameters.green?.hueLow ?? 0,
-            greenHigh: parameters.green?.hueHigh ?? 0)
+            greenHigh: parameters.green?.hueHigh ?? 0,
+            purpleArc: HueTrack.purple.selectionArc(for: parameters.purple),
+            greenArc: HueTrack.green.selectionArc(for: parameters.green))
         let colours = p.purpleRadius > 0 && p.greenRadius > 0 ? 2 : 1
         let halo = Int(ceil(max(p.purpleRadius, p.greenRadius)))
         // A listed block packs its column and block into 16 bits each.

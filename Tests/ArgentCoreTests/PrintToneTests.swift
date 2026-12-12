@@ -743,9 +743,9 @@ import Testing
 
     /// The CPU's reading of a print (`PrintPatchResponse`, which Auto's sequence and detail measures predict with) is the
     /// render's under the tone step on every baked stock: a dodged and a burned flat field of the stock's gray, and of a pale
-    /// colour against it, whose colour the burn takes toward that gray on both paths (`print_tone_colour`). Measured
-    /// 2026-12-10: 0.0005 apart at the most on the 14 films, one half-float step of the print there, and 0.0017 on Neutral. A
-    /// CPU path that took the colour toward the scene's gray is 0.023 to 0.037 apart on the tungsten stocks' burned fields.
+    /// colour against it, whose colour the burn takes toward that gray on both paths (`print_tone_colour`).
+    /// With matching half-float storage, allow two half-float steps near white on every stock, including Neutral.
+    /// Taking colour toward the scene's gray instead misses by 0.023 to 0.037 on the tungsten stocks' burned fields.
     @Test func theCPUResponseIsTheRendersUnderTheToneStepOnEveryBakedStock() throws {
         let gpu = try GPU()
         var worst: Float = 0
@@ -765,11 +765,37 @@ import Testing
                     let predicted = response.sample(pixel, baseStops: log2(simd_dot(pixel, Rec2020.luma) / 0.18)).rgb
                     let apart = simd_reduce_max(abs(predicted - SIMD3(Float(out[0]), Float(out[1]), Float(out[2]))))
                     worst = max(worst, apart)
-                    #expect(apart < 3e-3, "\(stock.id) tint \(tint) at \(stops) stops: CPU \(predicted), render \(out[0]) \(out[1]) \(out[2])")
+                    #expect(apart <= 1.0 / 1024, "\(stock.id) tint \(tint) at \(stops) stops: CPU \(predicted), render \(out[0]) \(out[1]) \(out[2])")
                 }
             }
         }
         print("TONECPU the CPU response and the render under the tone step: \(worst) apart at the most")
+    }
+
+    @Test func silverPatchPredictionFollowsMetalWithFractionalRatingAndFilters() throws {
+        let gpu = try GPU()
+        for film in MonochromeFilm.stocks {
+            let papers: [String?] = [nil] + BWPaper.allCases.map(\.rawValue)
+            for paper in papers {
+                let stock = try film.resolved(processID: nil, printMediumID: paper)
+                let renderer = try FilmRenderer(gpu: gpu, stock: stock)
+                var settings = DevelopSettings(ratedAt: 284, printExposure: -0.25,
+                                               tone: PrintTone(burn: 1.2, dodge: 0.5, referenceStops: -0.3),
+                                               monochromeFilter: .orange)
+                settings.printMediumID = paper
+                let response = try PrintPatchResponse(stock: film, settings: settings)
+                for stops: Float in [-3.2, -0.25, 0.75, 2.8] {
+                    let tint = SIMD3<Float>(1.13, 0.98, 0.91)
+                    let field = try flat(gpu, stops: stops, gray: tint)
+                    let output = try render(gpu, renderer, field, settings)
+                    let input = LUT3D.half(tint * (0.18 * exp2(stops)))
+                    let base = log2(simd_dot(input, Rec2020.luma) / 0.18)
+                    let patch = response.sample(input, baseStops: base)
+                    let actual = SIMD3(Float(output[0]), Float(output[1]), Float(output[2]))
+                    #expect(simd_abs(actual - patch.rgb).max() <= 1.0 / 1024)
+                }
+            }
+        }
     }
 
     @Test func indoorCoolingLabBalanceDoesNotInjectWarmthIntoToneTable() throws {

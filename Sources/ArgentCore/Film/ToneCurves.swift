@@ -91,13 +91,34 @@ public struct ChannelCurve: Sendable, Equatable, Hashable, Codable {
     /// Shape-preserving cubic Hermite interpolation. Neighboring opposing slopes get a
     /// zero tangent; each interval stays inside its endpoint range, including inverted curves.
     public func compiled() -> CompiledChannelCurve {
-        compiled(sampleCount: CompiledChannelCurve.sampleCount)
+        isIdentity ? Self.currentIdentity : compiled(sampleCount: CompiledChannelCurve.sampleCount)
     }
 
     /// Graphs and renders share the recorded compiler, including its sampling grid.
     public func compiled(version: String) throws -> CompiledChannelCurve {
         guard ToneCurves.supports(version: version) else { throw ToneCurveError.unsupportedVersion(version) }
-        return compiled(sampleCount: version == ToneCurves.currentVersion ? CompiledChannelCurve.sampleCount : 1025)
+        if version == ToneCurves.currentVersion { return compiled() }
+        return isIdentity ? Self.legacyIdentity : compiled(sampleCount: Self.legacySampleCount)
+    }
+
+    // Reuse the original Hermite samples for untouched channels. Collinear handles can change
+    // their rounding, so only the two-handle identity shares this table.
+    private static let legacySampleCount = 1025
+    private static let currentIdentity = identity.compiled(sampleCount: CompiledChannelCurve.sampleCount)
+    private static let legacyIdentity = identity.compiled(sampleCount: legacySampleCount)
+
+    // The Gaussian falloffs depend only on the recorded sampling grid, shared by all channels.
+    private static let currentFalloffs = falloffs(count: CompiledChannelCurve.sampleCount)
+    private static let legacyFalloffs = falloffs(count: legacySampleCount)
+    private static func falloffs(count: Int) -> [SIMD4<Float>] {
+        (0..<count).map { i in
+            let t = Float(i) / Float(count - 1)
+            func weight(_ region: CurveRegion) -> Float {
+                let distance = (t - region.center) / 0.16
+                return exp(-distance * distance)
+            }
+            return SIMD4(weight(.shadows), weight(.darks), weight(.lights), weight(.highlights))
+        }
     }
 
     private func compiled(sampleCount: Int) -> CompiledChannelCurve {
@@ -120,6 +141,8 @@ public struct ChannelCurve: Sendable, Equatable, Hashable, Codable {
                 tangents[i] = scale * a * slopes[i]; tangents[i + 1] = scale * b * slopes[i]
             }
         }
+        let falloffs = regions.isIdentity ? nil : (sampleCount == Self.legacySampleCount ? Self.legacyFalloffs : Self.currentFalloffs)
+        let amounts = SIMD4(regions.shadows, regions.darks, regions.lights, regions.highlights) * 0.00075
         var samples = [Float](); samples.reserveCapacity(sampleCount)
         var interval = 0
         for i in 0..<sampleCount {
@@ -131,13 +154,14 @@ public struct ChannelCurve: Sendable, Equatable, Hashable, Codable {
                 + (-2 * u3 + 3 * u2) * y[interval + 1] + (u3 - u2) * h * tangents[interval + 1]
             // Smooth regional shifts act in perceptual tone, taper to zero at black and white,
             // and compose after the point curve. They don't alter the saved point handles.
-            var shift: Float = 0
-            for region in CurveRegion.allCases {
-                let distance = (t - region.center) / 0.16
-                shift += regions.value(for: region) * 0.00075 * exp(-distance * distance)
+            var value = base
+            if let falloffs {
+                let shifts = amounts * falloffs[i]
+                // Preserve the recorded compiler's left-to-right Float rounding.
+                let shift = shifts.x + shifts.y + shifts.z + shifts.w
+                value += shift * (4 * t * (1 - t))
             }
-            let weight = 4 * t * (1 - t)
-            samples.append(min(1, max(0, base + shift * weight)))
+            samples.append(min(1, max(0, value)))
         }
         return CompiledChannelCurve(samples: samples, active: hasEffect)
     }

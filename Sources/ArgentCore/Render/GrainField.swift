@@ -140,11 +140,12 @@ public final class GrainField: @unchecked Sendable {
         let work: MTLTextureUsage = [.shaderRead, .shaderWrite]
         let output = try makeTexture(side: side, format: .rgba16Float, usage: [.shaderRead, .shaderWrite])
         guard let commandBuffer = queue.makeCommandBuffer() else { throw GPUError.noCommandQueue }
+        // Each vertical pass finishes reading the horizontal blur before the next cloud writes it.
+        let scratch = kernels.contains { $0.count > 1 } ? try makeTexture(side: side, format: .rgba32Float, usage: work) : nil
         var fields: [MTLTexture] = []
         var variance: Float = 0
         for (index, weights) in kernels.enumerated() {
             let noise = try makeTexture(side: side, format: .rgba32Float, usage: work)
-            let scratch = try makeTexture(side: side, format: .rgba32Float, usage: work)
             var fieldSeed = seed &+ UInt32(index) &* 0x9e37_79b9
             try encode(pipelines.noise, textures: [noise], into: commandBuffer, side: side) { encoder in
                 encoder.setBytes(&fieldSeed, length: 4, index: 0)
@@ -152,7 +153,7 @@ public final class GrainField: @unchecked Sendable {
             // A separable kernel's 2D sum of squares is the square of its 1D sum of squares.
             let squares = weights.reduce(0) { $0 + $1 * $1 }
             variance += squares * squares
-            if weights.count > 1 {
+            if weights.count > 1, let scratch {
                 for horizontal in [true, false] {
                     let (from, to) = horizontal ? (noise, scratch) : (scratch, noise)
                     var params = (UInt32(weights.count / 2), UInt32(horizontal ? 1 : 0))

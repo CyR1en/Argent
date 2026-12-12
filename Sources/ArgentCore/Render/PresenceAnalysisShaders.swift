@@ -16,82 +16,110 @@ extension ShaderSource {
         uint stop;
     };
 
-    // SIMD 8-lane-per-output-pixel luminance area average for Clarity's guide (100% bit-exact with tone_base_guide).
-    // Dispatched with width = ow * 8, height = oh, threadgroup = 32 x 8 (4 output pixels per SIMD group).
-    kernel void presence_clarity_guide(texture2d<half, access::read> frame [[texture(0)]],
-                                       texture2d<float, access::write> out [[texture(1)]],
-                                       uint2 gid [[thread_position_in_grid]],
-                                       uint simdLane [[thread_index_in_simdgroup]]) {
-        uint ow = out.get_width(), oh = out.get_height();
-        uint ox = gid.x >> 3u, oy = gid.y;
-        uint lane = gid.x & 7u;
-        if (ox >= ow || oy >= oh) { return; }
+    // Clarity averages luminance and Dehaze averages RGB. The dot stays inside the weighted sum,
+    // so Clarity takes each sample's luminance before either axis is averaged.
+    template <bool LUMA>
+    static inline float3 presence_sample(float3 rgb) {
+        return LUMA ? float3(dot(rgb, float3(0.2627f, 0.6780f, 0.0593f))) : rgb;
+    }
+
+    // Read a row's texels together, then sum in order. Keep the first and last weights separate
+    // even for an unscaled image so the guide rounds as it did on the eight-lane path.
+    template <bool LUMA, uint N>
+    static inline float3 presence_area_row(texture2d<half, access::read> frame, uint y, uint first, uint stop,
+                                           float wxFirst, float wxLast, float wFullX) {
+        const uint count = stop - first;
+        float3 v[N];
+        for (uint k = 0; k < N; k++) { v[k] = float3(frame.read(uint2(min(first + k, stop - 1u), y)).rgb); }
+        float3 row = wxFirst * presence_sample<LUMA>(v[0]);
+        if (count > 1u) {
+            float3 last = v[1];
+            for (uint k = 1u; k < N; k++) {
+                if (k + 1u < count) { row += wFullX * presence_sample<LUMA>(v[k]); }
+                if (k + 1u == count) { last = v[k]; }
+            }
+            row += wxLast * presence_sample<LUMA>(last);
+        }
+        return row;
+    }
+
+    // A field pixel at up to 3:1 spans at most four source texels on either axis. One thread
+    // handles these small footprints. Otherwise eight lanes share a pixel's rows, summed in order.
+    template <bool LUMA, bool SINGLE>
+    static inline float3 presence_area_average(texture2d<half, access::read> frame, uint2 pixel, uint ow, uint oh,
+                                               uint lane, uint simdLane) {
         uint sw = frame.get_width(), sh = frame.get_height();
-        uint x0 = ox * sw, x1 = x0 + sw, y0 = oy * sh, y1 = y0 + sh;
+        uint x0 = pixel.x * sw, x1 = x0 + sw, y0 = pixel.y * sh, y1 = y0 + sh;
         uint ix0 = x0 / ow, ix1 = min((x1 + ow - 1u) / ow, sw);
         uint iy0 = y0 / oh, iy1 = min((y1 + oh - 1u) / oh, sh);
-        uint yCount = iy1 - iy0, xCount = ix1 - ix0;
-        const float3 lumaW(0.2627f, 0.6780f, 0.0593f);
         float wFullX = float(ow);
         float wxFirst = float(min((ix0 + 1u) * ow, x1) - x0);
         float wxLast = float(x1 - (ix1 - 1u) * ow);
-        if (yCount <= 8u && xCount <= 8u) {
+        float3 sum = float3(0.0f);
+        if (SINGLE) {
+            for (uint y = iy0; y < iy1; y++) {
+                float wy = float(min((y + 1u) * oh, y1) - max(y * oh, y0));
+                sum += wy * presence_area_row<LUMA, 4>(frame, y, ix0, ix1, wxFirst, wxLast, wFullX);
+            }
+        } else if (ix1 - ix0 <= 8u && iy1 - iy0 <= 8u) {
+            uint y = iy0 + lane;
             float wy = 0.0f;
-            float row = 0.0f;
-            if (lane < yCount) {
-                uint y = iy0 + lane;
+            float3 row = float3(0.0f);
+            if (y < iy1) {
                 wy = float(min((y + 1u) * oh, y1) - max(y * oh, y0));
-                // The row's texels read whole before they are summed, eight in flight; the sums are the loop's, in its order.
-                float3 v[8];
-                for (uint k = 0u; k < 8u; k++) { v[k] = float3(frame.read(uint2(min(ix0 + k, ix1 - 1u), y)).rgb); }
-                row = wxFirst * dot(v[0], lumaW);
-                if (xCount > 1u) {
-                    float3 last = v[1];
-                    for (uint k = 1u; k < 8u; k++) {
-                        if (k + 1u < xCount) { row += wFullX * dot(v[k], lumaW); }
-                        if (k + 1u == xCount) { last = v[k]; }
-                    }
-                    row += wxLast * dot(last, lumaW);
-                }
+                row = presence_area_row<LUMA, 8>(frame, y, ix0, ix1, wxFirst, wxLast, wFullX);
             }
             uint baseLane = simdLane & ~7u;
-            float sum = 0.0f;
-            for (uint k = 0u; k < yCount; k++) {
-                sum += simd_shuffle(wy, baseLane + k) * simd_shuffle(row, baseLane + k);
-            }
-            if (lane == 0u) {
-                float luminance = sum / (float(sw) * float(sh));
-                out.write(float4(clamp(log2(sqrt(luminance * luminance + 1e-12f)), -40.0f, 40.0f), 0.0f, 0.0f, 0.0f), uint2(ox, oy));
+            for (uint k = 0; k < iy1 - iy0; k++) {
+                sum += simd_shuffle(wy, baseLane + k)
+                       * float3(simd_shuffle(row.x, baseLane + k), simd_shuffle(row.y, baseLane + k), simd_shuffle(row.z, baseLane + k));
             }
         } else {
-            // A footprint over eight texels across or down: its rows eight at a time, a lane each, each row summed as one thread sums
-            // it, and the rows' weighted sums added in order as the loop adds them, so the eight lanes share the work to the same bits.
             uint baseLane = simdLane & ~7u;
-            float sum = 0.0f;
             for (uint y8 = iy0; y8 < iy1; y8 += 8u) {
                 uint y = y8 + lane;
                 float wy = 0.0f;
-                float row = 0.0f;
+                float3 row = float3(0.0f);
                 if (y < iy1) {
                     wy = float(min((y + 1u) * oh, y1) - max(y * oh, y0));
-                    row = wxFirst * dot(float3(frame.read(uint2(ix0, y)).rgb), lumaW);
+                    row = wxFirst * presence_sample<LUMA>(float3(frame.read(uint2(ix0, y)).rgb));
                     if (ix0 + 1u < ix1) {
                         for (uint x = ix0 + 1u; x + 1u < ix1; x++) {
-                            row += wFullX * dot(float3(frame.read(uint2(x, y)).rgb), lumaW);
+                            row += wFullX * presence_sample<LUMA>(float3(frame.read(uint2(x, y)).rgb));
                         }
-                        row += wxLast * dot(float3(frame.read(uint2(ix1 - 1u, y)).rgb), lumaW);
+                        row += wxLast * presence_sample<LUMA>(float3(frame.read(uint2(ix1 - 1u, y)).rgb));
                     }
                 }
                 uint rows = min(8u, iy1 - y8);
                 for (uint k = 0u; k < rows; k++) {
-                    sum += simd_shuffle(wy, baseLane + k) * simd_shuffle(row, baseLane + k);
+                    sum += simd_shuffle(wy, baseLane + k)
+                           * float3(simd_shuffle(row.x, baseLane + k), simd_shuffle(row.y, baseLane + k), simd_shuffle(row.z, baseLane + k));
                 }
             }
-            if (lane == 0u) {
-                float luminance = sum / (float(sw) * float(sh));
-                out.write(float4(clamp(log2(sqrt(luminance * luminance + 1e-12f)), -40.0f, 40.0f), 0.0f, 0.0f, 0.0f), uint2(ox, oy));
-            }
         }
+        return sum / (float(sw) * float(sh));
+    }
+
+    kernel void presence_clarity_guide(texture2d<half, access::read> frame [[texture(0)]],
+                                       texture2d<float, access::write> out [[texture(1)]],
+                                       uint2 gid [[thread_position_in_grid]],
+                                       uint simdLane [[thread_index_in_simdgroup]]) {
+        uint ow = out.get_width(), oh = out.get_height(), lane = gid.x & 7u;
+        uint2 pixel = uint2(gid.x >> 3u, gid.y);
+        if (pixel.x >= ow || pixel.y >= oh) { return; }
+        float luminance = presence_area_average<true, false>(frame, pixel, ow, oh, lane, simdLane).x;
+        if (lane == 0u) {
+            out.write(float4(clamp(log2(sqrt(luminance * luminance + 1e-12f)), -40.0f, 40.0f), 0.0f, 0.0f, 0.0f), pixel);
+        }
+    }
+
+    kernel void presence_clarity_small(texture2d<half, access::read> frame [[texture(0)]],
+                                       texture2d<float, access::write> out [[texture(1)]],
+                                       uint2 gid [[thread_position_in_grid]]) {
+        uint ow = out.get_width(), oh = out.get_height();
+        if (gid.x >= ow || gid.y >= oh) { return; }
+        float luminance = presence_area_average<true, true>(frame, gid, ow, oh, 0, 0).x;
+        out.write(float4(clamp(log2(sqrt(luminance * luminance + 1e-12f)), -40.0f, 40.0f), 0.0f, 0.0f, 0.0f), gid);
     }
 
     // tone_base_guide for a band of the field's rows, field row `outOrigin + gid.y` into the band's row gid.y. The same sums in the
@@ -243,82 +271,27 @@ extension ShaderSource {
         float guideFloor;
     };
 
-    // SIMD 8-lane-per-output-pixel RGB area average for Dehaze (100% bit-exact with presence_haze_area).
     kernel void presence_haze_area(texture2d<half, access::read> frame [[texture(0)]],
                                    device float4 *field [[buffer(0)]],
                                    constant PresenceHaze &p [[buffer(1)]],
                                    uint2 gid [[thread_position_in_grid]],
                                    uint simdLane [[thread_index_in_simdgroup]]) {
-        uint ow = p.width, oh = p.height;
-        uint ox = gid.x >> 3u, oy = gid.y;
+        uint2 pixel = uint2(gid.x >> 3u, gid.y);
         uint lane = gid.x & 7u;
-        if (ox >= ow || oy >= oh) { return; }
-        uint sw = frame.get_width(), sh = frame.get_height();
-        uint x0 = ox * sw, x1 = x0 + sw, y0 = oy * sh, y1 = y0 + sh;
-        uint ix0 = x0 / ow, ix1 = min((x1 + ow - 1u) / ow, sw);
-        uint iy0 = y0 / oh, iy1 = min((y1 + oh - 1u) / oh, sh);
-        uint yCount = iy1 - iy0, xCount = ix1 - ix0;
-        float wFullX = float(ow);
-        float wxFirst = float(min((ix0 + 1u) * ow, x1) - x0);
-        float wxLast = float(x1 - (ix1 - 1u) * ow);
-        if (yCount <= 8u && xCount <= 8u) {
-            float wy = 0.0f;
-            float3 row = float3(0.0f);
-            if (lane < yCount) {
-                uint y = iy0 + lane;
-                wy = float(min((y + 1u) * oh, y1) - max(y * oh, y0));
-                // The row's texels read whole before they are summed, eight in flight; the sums are the loop's, in its order.
-                float3 v[8];
-                for (uint k = 0u; k < 8u; k++) { v[k] = float3(frame.read(uint2(min(ix0 + k, ix1 - 1u), y)).rgb); }
-                row = wxFirst * v[0];
-                if (xCount > 1u) {
-                    float3 last = v[1];
-                    for (uint k = 1u; k < 8u; k++) {
-                        if (k + 1u < xCount) { row += wFullX * v[k]; }
-                        if (k + 1u == xCount) { last = v[k]; }
-                    }
-                    row += wxLast * last;
-                }
-            }
-            // Each row's weight and sum to the pixel's first lane, which adds them in order as one thread would.
-            uint baseLane = simdLane & ~7u;
-            float3 sum = float3(0.0f);
-            for (uint k = 0u; k < yCount; k++) {
-                sum += simd_shuffle(wy, baseLane + k)
-                       * float3(simd_shuffle(row.x, baseLane + k), simd_shuffle(row.y, baseLane + k), simd_shuffle(row.z, baseLane + k));
-            }
-            if (lane == 0u) {
-                field[oy * ow + ox] = float4(clamp(sum / (float(sw) * float(sh)), -65504.0f, 65504.0f), 0.0f);
-            }
-        } else {
-            // A footprint over eight texels across or down, as `presence_clarity_guide` takes it: a row a lane, eight at a time, the
-            // rows' weighted sums added in the loop's order.
-            uint baseLane = simdLane & ~7u;
-            float3 sum = float3(0.0f);
-            for (uint y8 = iy0; y8 < iy1; y8 += 8u) {
-                uint y = y8 + lane;
-                float wy = 0.0f;
-                float3 row = float3(0.0f);
-                if (y < iy1) {
-                    wy = float(min((y + 1u) * oh, y1) - max(y * oh, y0));
-                    row = wxFirst * float3(frame.read(uint2(ix0, y)).rgb);
-                    if (ix0 + 1u < ix1) {
-                        for (uint x = ix0 + 1u; x + 1u < ix1; x++) {
-                            row += wFullX * float3(frame.read(uint2(x, y)).rgb);
-                        }
-                        row += wxLast * float3(frame.read(uint2(ix1 - 1u, y)).rgb);
-                    }
-                }
-                uint rows = min(8u, iy1 - y8);
-                for (uint k = 0u; k < rows; k++) {
-                    sum += simd_shuffle(wy, baseLane + k)
-                           * float3(simd_shuffle(row.x, baseLane + k), simd_shuffle(row.y, baseLane + k), simd_shuffle(row.z, baseLane + k));
-                }
-            }
-            if (lane == 0u) {
-                field[oy * ow + ox] = float4(clamp(sum / (float(sw) * float(sh)), -65504.0f, 65504.0f), 0.0f);
-            }
+        if (pixel.x >= p.width || pixel.y >= p.height) { return; }
+        float3 light = presence_area_average<false, false>(frame, pixel, p.width, p.height, lane, simdLane);
+        if (lane == 0u) {
+            field[pixel.y * p.width + pixel.x] = float4(clamp(light, -65504.0f, 65504.0f), 0.0f);
         }
+    }
+
+    kernel void presence_haze_small(texture2d<half, access::read> frame [[texture(0)]],
+                                    device float4 *field [[buffer(0)]],
+                                    constant PresenceHaze &p [[buffer(1)]],
+                                    uint2 gid [[thread_position_in_grid]]) {
+        if (gid.x >= p.width || gid.y >= p.height) { return; }
+        float3 light = presence_area_average<false, true>(frame, gid, p.width, p.height, 0, 0);
+        field[gid.y * p.width + gid.x] = float4(clamp(light, -65504.0f, 65504.0f), 0.0f);
     }
 
     // Threadgroup-tiled horizontal dark-channel erosion (256x1 TG), exact edge-clamped minimum.
@@ -436,16 +409,22 @@ extension ShaderSource {
             moments[k] = float4(0.0f);
             within[k] = float2(0.0f);
         }
-        for (int t = 0; t < 2 * p.radius + 4; t++) {
-            const int j = clamp(at - p.radius + t, 0, length - 1);
-            const float4 v = in.read(columns ? uint2(first.x, j) : uint2(j, first.y));
+        // Keep four consecutive texels in flight. At step t, pixel k gets texel at + k - radius + t.
+        // Each step needs just one new read and all four sums advance in their original order.
+        float4 values[4];
+        for (int k = 0; k < 3; k++) {
+            const int j = clamp(at - p.radius + k, 0, length - 1);
+            values[k] = in.read(columns ? uint2(first.x, j) : uint2(j, first.y));
+        }
+        for (int t = 0; t <= 2 * p.radius; t++) {
+            const int j = clamp(at - p.radius + t + 3, 0, length - 1);
+            values[3] = in.read(columns ? uint2(first.x, j) : uint2(j, first.y));
             for (int k = 0; k < 4; k++) {
-                if (t >= k && t <= k + 2 * p.radius) {
-                    float d = v.x - c[k].x, e = v.y - c[k].y;
-                    moments[k] += float4(d, e, d * d, d * e);
-                    if (columns) { within[k] += v.zw; }
-                }
+                float d = values[k].x - c[k].x, e = values[k].y - c[k].y;
+                moments[k] += float4(d, e, d * d, d * e);
+                if (columns) { within[k] += values[k].zw; }
             }
+            for (int k = 0; k < 3; k++) { values[k] = values[k + 1]; }
         }
         float n = float(2 * p.radius + 1);
         for (int k = 0; k < 4; k++) {

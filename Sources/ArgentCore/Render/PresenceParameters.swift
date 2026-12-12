@@ -67,9 +67,10 @@ struct PresenceSceneParameters: Sendable {
 /// (`manual_print(presence_print(rgb, …))`), after the Print LUT and before the old compiler's print mapping and the tone curves.
 ///
 ///     Saturation  c = max(0, Y + saturationGain (c - Y)),  Y = (lumaR, lumaG, lumaB) · c          saturation 1
-///     Vibrance    p = toProPhoto c; V = max(p), S = (V - min(p)) / V, the hue h = atan2(oklabB · ∛(LMS p), oklabA · ∛(LMS p))
-///                 in degrees, l = log2(max(proPhotoLuma · p, 1e-9) / lightnessReference)
-///                 vibrance 1: gain = 1 + gainAmplitude exp(-S / fallOff) (1 - skinDepth B(h; skinCentre, skinWidth))
+///     Vibrance    p = toProPhoto c, u = max(p, 0), V = max(u), S = clamp((V - min(u)) / V, 0, 1) when V > 0
+///                 l = log2(max(proPhotoLuma · p, 1e-9) / lightnessReference)
+///                 vibrance 1: h = atan2(oklabB · ∛(LMS p), oklabA · ∛(LMS p)) in degrees, h and skinCentre in [-180, 180]
+///                             gain = 1 + gainAmplitude exp(-S / fallOff) (1 - skinDepth B(h; skinCentre, skinWidth))
 ///                                    exp(-((l - lightnessCentre) / lightnessWidth)² / 2),  B a raised cosine
 ///                 vibrance 2: gain = 1 - negativeAmount (1 - keep S^keepPower)
 ///                 S' = clamp(knee(S, gain, saturationKnee), 0, 1), V' = V 2^(valueAmount S^valueAlpha (1 - S)^valueBeta

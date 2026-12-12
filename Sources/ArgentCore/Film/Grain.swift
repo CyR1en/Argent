@@ -16,10 +16,15 @@ public struct GrainTable: Sendable, Equatable {
     /// The layer's sigma at a normalized dye amount, interpolated along its own column and held
     /// flat past either end. A pixel's grain follows its own density: coarser in the toe.
     public func sigma(layer: Int, amount: Float) -> Float {
+        var upper = 1
+        return sigma(layer: layer, amount: amount, upper: &upper)
+    }
+
+    /// For nondecreasing amounts, each layer can continue from the previous sample's upper knot.
+    private func sigma(layer: Int, amount: Float, upper: inout Int) -> Float {
         guard let first = amounts.first, let last = amounts.last else { return 0 }
         if amount <= first[layer] { return sigma48[0][layer] }
         if amount >= last[layer] { return sigma48[sigma48.count - 1][layer] }
-        var upper = 1
         while upper < amounts.count - 1, amounts[upper][layer] < amount { upper += 1 }
         let a0 = amounts[upper - 1][layer], a1 = amounts[upper][layer]
         let t = a1 > a0 ? (amount - a0) / (a1 - a0) : 0
@@ -28,9 +33,12 @@ public struct GrainTable: Sendable, Equatable {
 
     /// `count` samples of each layer's sigma over normalized amounts 0 to 1, for the shader.
     public func sampled(count: Int = 256) -> [SIMD3<Float>] {
-        (0..<count).map { index in
+        var red = 1, green = 1, blue = 1
+        return (0..<count).map { index in
             let amount = Float(index) / Float(count - 1)
-            return SIMD3(sigma(layer: 0, amount: amount), sigma(layer: 1, amount: amount), sigma(layer: 2, amount: amount))
+            return SIMD3(sigma(layer: 0, amount: amount, upper: &red),
+                         sigma(layer: 1, amount: amount, upper: &green),
+                         sigma(layer: 2, amount: amount, upper: &blue))
         }
     }
 }
@@ -48,10 +56,12 @@ public enum GrainModel {
         (5.137, 4.02), (10.27, 2.95), (17.58, 2.07), (20.55, 1.84), (41.1, 1.02),
     ]
 
+    private static let cloudDiametersMicrometres: [Float] = [6.5, 15]
+
     /// The dye clouds' noise power spectrum as two Gaussians: exp(-4.082 d^2 f^2) is the power
     /// of a Gaussian blur with sigma = d * sqrt(4.082) / (2 pi), 0.3216 d, so 2.09 and 4.82
     /// micrometres for the research's 6.5 and 15 micrometre clouds, each with half the power.
-    public static let cloudSigmasMicrometres: [Float] = [6.5 * 0.3216, 15 * 0.3216]
+    public static let cloudSigmasMicrometres: [Float] = cloudDiametersMicrometres.map { $0 * 0.3216 }
 
     /// The global grain amount: 1, the stocks' own granularity printed through the same paper
     /// curve as the picture. From M3 until 2026-10-07 it was 0.6, set because the print showed
@@ -122,23 +132,26 @@ public enum GrainModel {
         let sources = from / a, outputs = to / a
         // Output j covers develop pixels j * sources / outputs to (j + 1) * sources / outputs, each weighted by
         // its share inside, as `area_resize` weights them.
-        let weights: [[(pixel: Int, weight: Double)]] = (0..<outputs).map { j in
+        let weights: [[Double]] = (0..<outputs).map { j in
             let x0 = j * sources, x1 = x0 + sources
             return (x0 / outputs..<min((x1 + outputs - 1) / outputs, sources)).map { x in
-                (x, Double(min((x + 1) * outputs, x1) - max(x * outputs, x0)) / Double(sources))
+                Double(min((x + 1) * outputs, x1) - max(x * outputs, x0)) / Double(sources)
             }
-        }
-        func footprint(_ j: Int) -> [(pixel: Int, weight: Double)] {
-            let (period, place) = j.quotientAndRemainder(dividingBy: outputs)
-            return weights[place].map { ($0.pixel + period * sources, $0.weight) }
         }
         // Footprints further apart than the kernel reaches do not correlate.
         let lags = Int((Double(2 * radius + 2) * Double(to) / Double(from)).rounded(.up)) + 1
         return (0...lags).map { lag in
             var total = 0.0
             for j in 0..<outputs {
-                for (x, wx) in footprint(j) {
-                    for (y, wy) in footprint(j + lag) where abs(x - y) <= 2 * radius { total += wx * wy * own[abs(x - y)] }
+                // The weights repeat, while each footprint starts at floor(j * sources / outputs).
+                // Visit only the second footprint's taps within the kernel's reach, in the original order.
+                let right = weights[(j + lag) % outputs]
+                let offset = (j + lag) * sources / outputs - j * sources / outputs
+                for (x, wx) in weights[j].enumerated() {
+                    let center = x - offset
+                    let lo = max(0, center - 2 * radius), hi = min(right.count, center + 2 * radius + 1)
+                    guard lo < hi else { continue }
+                    for y in lo..<hi { total += wx * right[y] * own[abs(center - y)] }
                 }
             }
             return total / Double(outputs)
@@ -189,12 +202,19 @@ extension GrainModel {
         return 2 * .pi/k * step/3 * total
     }
 
+    /// The 48 µm aperture is independent of the frame's pitch. Integrate once for the standard
+    /// dye clouds and keep evaluating other diameters as authored.
+    private static let cloudVariances = Dictionary(uniqueKeysWithValues: cloudDiametersMicrometres.map {
+        (Double($0), diskVariance(diameter: Double($0)))
+    })
+
     /// The square aperture factors into two 1-D Gaussian covariance integrals against a
     /// triangle. The small-argument series retains the point-aperture limit.
     static func apertureRatio(diameter: Double, pitch: Double) -> Double {
         let k = 4.082*diameter*diameter, t = .pi*pitch/sqrt(k)
         let factor = t < 1e-3 ? 1-t*t/6+pow(t,4)/30
             : sqrt(.pi)*erf(t)/t + expm1(-t*t)/(t*t)
-        return sqrt(.pi/k/diskVariance(diameter: diameter))*factor
+        let variance = cloudVariances[diameter] ?? diskVariance(diameter: diameter)
+        return sqrt(.pi/k/variance)*factor
     }
 }
