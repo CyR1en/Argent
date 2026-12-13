@@ -489,9 +489,12 @@ extension SequenceAims {
         init(_ value: T) { self.value = value }
     }
 
-    /// Each measured frame with a descriptor can choose its detail correction independently.
-    static func protectAll(in input: Input, aims: inout [URL: PrintAim], shadowContrasts: [URL: Float] = [:]) {
+    /// Start with independent corrections. Only verified repeats with conflicting
+    /// shadow lifts can need another print prediction.
+    static func protectAll(in input: Input, aims: inout [URL: PrintAim], shadowContrasts: [URL: Float] = [:],
+                           repeatLinks: [Link] = []) {
         struct Job {
+            let index: Int
             let url: URL
             let prior: PrintAim
             let descriptor: SequenceDescriptor
@@ -500,16 +503,17 @@ extension SequenceAims {
             let controls: RollControls
             let iso: Int?
         }
-        let jobs: [Job] = input.frames.compactMap { frame in
+        let jobs: [Job] = input.frames.enumerated().compactMap { index, frame in
             guard let prior = aims[frame.url], let descriptor = input.descriptors[frame.url],
                   let analysis = input.analyses[frame.url] else { return nil }
-            return Job(url: frame.url, prior: prior, descriptor: descriptor, analysis: analysis,
+            return Job(index: index, url: frame.url, prior: prior, descriptor: descriptor, analysis: analysis,
                        stock: input.frameStocks[frame.url] ?? input.stock, controls: input.controls(for: frame.url),
                        iso: frame.info.iso)
         }
-        @Sendable func protect(_ job: Job) -> PrintAim {
+        @Sendable func protect(_ job: Job, maximumLift: Float = .infinity) -> PrintAim {
             AutoDetail.protect(job.prior, descriptor: job.descriptor, analysis: job.analysis, stock: job.stock,
-                               controls: job.controls, iso: job.iso, shadowContrast: shadowContrasts[job.url] ?? .infinity)
+                               controls: job.controls, iso: job.iso, shadowContrast: shadowContrasts[job.url] ?? .infinity,
+                               maximumLift: maximumLift)
         }
         guard jobs.count > 1 else {
             for job in jobs { aims[job.url] = protect(job) }
@@ -521,6 +525,34 @@ extension SequenceAims {
             let out = DetailBox(buffer)
             DispatchQueue.concurrentPerform(iterations: jobs.count) { k in
                 out.value[k] = protect(readJobs.value[k])
+            }
+        }
+        if !repeatLinks.isEmpty {
+            var lifts = [Float](repeating: 0, count: input.frames.count)
+            for (k, job) in jobs.enumerated() { lifts[job.index] = results[k].dodge - job.prior.dodge }
+            let limits = AutoDetail.repeatLiftLimits(in: input, links: repeatLinks, lifts: lifts)
+            // Subtracting two different base dodges can put the same 1/16-stop
+            // trial on opposite sides of the cutoff by a rounding error.
+            let tolerance = FittedTone.dodgeLimit.ulp
+            var retry: [(Int, Float)] = []
+            for (k, job) in jobs.enumerated() {
+                guard let cap = limits[job.index], lifts[job.index] - cap > tolerance else { continue }
+                if cap + tolerance < AutoDetail.minimumLift {
+                    // The independently accepted burn is still valid without the dodge.
+                    results[k].dodge = job.prior.dodge
+                } else {
+                    retry.append((k, max(AutoDetail.minimumLift, cap)))
+                }
+            }
+            if !retry.isEmpty {
+                let trials = retry
+                results.withUnsafeMutableBufferPointer { buffer in
+                    let out = DetailBox(buffer)
+                    DispatchQueue.concurrentPerform(iterations: trials.count) { i in
+                        let (k, cap) = trials[i]
+                        out.value[k] = protect(readJobs.value[k], maximumLift: cap)
+                    }
+                }
             }
         }
         for (k, job) in jobs.enumerated() { aims[job.url] = results[k] }
@@ -608,7 +640,7 @@ extension SequenceAims {
         // Fix burn and dodge before building the print responses. Applying a second
         // lift after the solve changes the very lightness we matched across frames.
         let contrasts = AutoDetail.shadowContrasts(in: input, links: links, lightTolerance: parameters.lightTolerance)
-        protectAll(in: input, aims: &baseline, shadowContrasts: contrasts)
+        protectAll(in: input, aims: &baseline, shadowContrasts: contrasts, repeatLinks: links)
         guard !links.isEmpty else { return Result(aims: baseline, initial: initial) }
 
         let ev = frames.map(\.info.sceneEV100), prior = frames.map { input.analyses[$0.url].map(linkedPrior) }

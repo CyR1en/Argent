@@ -34,7 +34,7 @@ enum AutoDetail {
         // Every trial still has to protect faces, midtones and both tails.
         var firstDodge: Float {
             let share = min(1, (deficit - Self.risk) / (2 * minimumGain))
-            return 0.0625 + 0.125 * share
+            return minimumLift + 0.125 * share
         }
 
         func protects(_ prior: Self) -> Bool {
@@ -47,6 +47,7 @@ enum AutoDetail {
     private static let shadowLimit: Float = -3.3
     private static let minimumSeparation: Float = 0.3
     private static let maximumSeparation: Float = 1.15
+    static let minimumLift: Float = 0.0625
     private static let shadowTop = 0.18 * exp2(shadowLimit + maximumSeparation)
     private static let minimumSpan = 0.18 * (exp2(shadowLimit + minimumSeparation) - exp2(shadowLimit))
 
@@ -94,8 +95,45 @@ enum AutoDetail {
         return result
     }
 
+    /// Two almost identical exposures can cross the detail threshold in different
+    /// directions as ISO changes. Limit only the extra lift, using the other
+    /// exposures' independent decisions. Never lend a lift to a noisy frame.
+    /// The usable links are ordered by frame pair. Count each neighbour once.
+    static func repeatLiftLimits(in input: SequenceAims.Input, links: [SequenceAims.Link],
+                                 lifts: [Float]) -> [Int: Float] {
+        struct Support {
+            var sum: Double = 0
+            var count = 0
+            mutating func add(_ value: Float) {
+                sum += Double(value)
+                count += 1
+            }
+        }
+        var support: [Int: Support] = [:]
+        var previous = (-1, -1)
+        for link in links {
+            let i = link.earlier, j = link.later
+            guard lifts[i] > 0 || lifts[j] > 0, previous != (i, j),
+                  link.overlap >= 0.9, link.correlation >= 0.95, abs(link.shift) <= 1.0 / 6,
+                  let light = link.lightChange, abs(light) <= 1.0 / 6 else { continue }
+            let a = input.frames[i], b = input.frames[j]
+            guard let ia = a.info.iso, let ib = b.info.iso, min(ia, ib) > 0, min(ia, ib) <= max(ia, ib) / 2,
+                  a.info.model == b.info.model, input.frameStocks[a.url] == nil, input.frameStocks[b.url] == nil,
+                  input.frameControls[a.url] == input.frameControls[b.url],
+                  let ma = input.analyses[a.url], let mb = input.analyses[b.url],
+                  ma.asShotTemperature == mb.asShotTemperature, ma.faces.isEmpty, mb.faces.isEmpty,
+                  let da = input.descriptors[a.url], let db = input.descriptors[b.url],
+                  da.noise == nil, db.noise == nil else { continue }
+            previous = (i, j)
+            if lifts[i] > 0 { support[i, default: Support()].add(lifts[j]) }
+            if lifts[j] > 0 { support[j, default: Support()].add(lifts[i]) }
+        }
+        return support.mapValues { Float($0.sum / Double($0.count)) }
+    }
+
     static func protect(_ prior: PrintAim, descriptor: SequenceDescriptor, analysis: ExposureAnalysis,
-                        stock: Stock, controls: RollControls, iso: Int?, shadowContrast: Float = .infinity) -> PrintAim {
+                        stock: Stock, controls: RollControls, iso: Int?, shadowContrast: Float = .infinity,
+                        maximumLift: Float = .infinity) -> PrintAim {
         let w = descriptor.width, h = descriptor.height
         // The sides are checked before they are multiplied: a descriptor's are public, and a product past `Int` traps.
         guard (1...SequenceDescriptor.longSide).contains(w), (1...SequenceDescriptor.longSide).contains(h) else { return prior }
@@ -240,11 +278,13 @@ enum AutoDetail {
                 if candidate.burn == FittedTone.burnLimit { break }
             }
         }
-        if darkNow.isAtRisk, prior.dodge < FittedTone.dodgeLimit {
-            let first = min(prior.dodge + darkNow.firstDodge, FittedTone.dodgeLimit)
-            let eighth = min(prior.dodge + 0.125, FittedTone.dodgeLimit)
-            let small = min(prior.dodge + 0.0625, FittedTone.dodgeLimit)
-            let large = min(prior.dodge + 0.25, FittedTone.dodgeLimit)
+        if darkNow.isAtRisk, prior.dodge < FittedTone.dodgeLimit, maximumLift >= minimumLift {
+            // A lower repeat limit must pass the same gain and protection checks.
+            let cap = min(prior.dodge + maximumLift, FittedTone.dodgeLimit)
+            let first = maximumLift.isFinite ? cap : min(prior.dodge + darkNow.firstDodge, cap)
+            let eighth = min(prior.dodge + 0.125, cap)
+            let small = min(prior.dodge + minimumLift, cap)
+            let large = min(prior.dodge + 0.25, cap)
             // At the dodge limit several proposals can be the same print.
             for (index, value) in [first, eighth, small, large].enumerated() {
                 if index > 0 && value == first || index > 1 && value == eighth { continue }
@@ -257,7 +297,7 @@ enum AutoDetail {
                 }
             }
         }
-        if aim == prior, bright.isAtRisk != dark.isAtRisk {
+        if maximumLift.isInfinite, aim == prior, bright.isAtRisk != dark.isAtRisk {
             var candidate = prior
             candidate.level = min(max(prior.level + (bright.isAtRisk ? 0.125 : -0.125), -AutoPrint.bound), AutoPrint.bound)
             if candidate != prior, improves(candidate, bright: bright, dark: dark, maxMidShift: 2.5) != nil { return candidate }
