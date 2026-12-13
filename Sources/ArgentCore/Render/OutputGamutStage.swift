@@ -7,10 +7,9 @@ import Metal
 /// and writes floats, so it takes a texture in half or in full floats as it comes. `GPU.outputGamutStage()` makes one, shared.
 ///
 /// Every pixel the mapping might move is mapped by the mapping as first written (`output_gamut_map`), so the stage's bits are its
-/// bits. It runs in two passes: the first leaves as they are the pixels a cheaper test proves the mapping leaves (most of a print:
-/// all but 318,000 of 33 million into sRGB, 821 into Display P3, on the sample), and lists the rest; the second maps the list, 32
-/// pixels to a SIMD group, where one pass held each listed pixel's 31 neighbours waiting on it. A 7008 by 4672 print into sRGB
-/// maps in 3 ms of GPU time instead of 9 (M5 Pro, measured).
+/// bits. The first pass skips pixels the mapping leaves unchanged, maps dense groups directly and gathers isolated
+/// pixels in a list. The second pass maps the list, so a few saturated pixels can share a SIMD group without holding
+/// their neighbours waiting for them.
 public final class OutputGamutStage: @unchecked Sendable {
     /// `OutputGamutCuspBin` in the shader, field for field.
     struct CuspBin {
@@ -98,7 +97,7 @@ public final class OutputGamutStage: @unchecked Sendable {
         let writable = inPlace && texture.usage.contains(.shaderWrite) && texture.usage.contains(.shaderRead)
             && device.readWriteTextureSupport == .tier2
         let output: PooledTexture? = writable ? nil : try copyTarget(like: texture)
-        // A sixteenth of the pixels: a print lists one in a hundred; past it, pass one maps a pixel itself.
+        // A sixteenth of the pixels. Dense groups and overflow are mapped in the first pass.
         let pixels = texture.width * texture.height
         var list = ListParameters(capacity: UInt32(min(pixels, max(4096, pixels / 16))), bins: UInt32(Self.cuspBins))
         let zeros = [UInt32](repeating: 0, count: 4)

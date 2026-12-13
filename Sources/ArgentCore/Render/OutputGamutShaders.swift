@@ -230,6 +230,9 @@ extension ShaderSource {
         float3 lms = p.lmsFromWorking * rgb;
         float3 space = p.spaceFromLMS * lms;
         if (output_gamut_linear_inside(space, p.threshold)) { return true; }
+        // An outside channel can go straight to the full mapper. It still makes
+        // the final decision, including on values rounded across the boundary.
+        if (min3(space.x, space.y, space.z) < 0.0f || max3(space.x, space.y, space.z) > 1.0f) { return false; }
         float3 roots = float3(copysign(powr(abs(lms.x), 1.0f / 3.0f), lms.x),
                               copysign(powr(abs(lms.y), 1.0f / 3.0f), lms.y),
                               copysign(powr(abs(lms.z), 1.0f / 3.0f), lms.z));
@@ -279,21 +282,23 @@ extension ShaderSource {
 
     // ---- The stage's two passes ----
     //
-    // Pass one tests every pixel and lists those `output_gamut_unchanged` cannot clear (a few in a hundred on a print; the rest
-    // are left as they are), so pass two maps them 32 to a SIMD group instead of each holding 31 cleared neighbours. A list as
-    // `listCount` and `listed` hold it: the count first, then pass two's threadgroup count, then a pixel a 32-bit word, y over x.
-    // A pixel past the list's capacity is mapped in pass one.
+    // Pass one maps dense groups and lists isolated pixels for pass two. The list
+    // holds a count, pass two's threadgroup count, then one 32-bit word per pixel,
+    // y over x. A pixel past the list's capacity is mapped in pass one.
 
     struct OutputGamutList {
         uint capacity;
         uint bins;
     };
 
-    // Lists `slow` pixels SIMD group by SIMD group, one atomic add a group, and says whether this one found no room.
+    // Return true for a pixel to map now. With at least two thirds of Apple's 32
+    // lanes active, mapping here saves the list for sparser groups. Skip both
+    // reductions in the common case where the whole group is already inside.
     static bool output_gamut_list(bool slow, uint2 gid, device atomic_uint* count, device uint* listed, uint capacity) {
-        uint below = simd_prefix_exclusive_sum(slow ? 1u : 0u);
+        if (!simd_any(slow)) { return false; }
         uint total = simd_sum(slow ? 1u : 0u);
-        if (total == 0u) { return false; }
+        if (total >= 22u) { return slow; }
+        uint below = simd_prefix_exclusive_sum(slow ? 1u : 0u);
         uint first = 0u;
         if (simd_is_first()) { first = atomic_fetch_add_explicit(count, total, memory_order_relaxed); }
         first = simd_broadcast_first(first);

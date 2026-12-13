@@ -120,12 +120,43 @@ import simd
         #expect(unchanged > 0 && moved > 0)
     }
 
+    /// A 16-wide group spans two rows per SIMD group. Walk from zero to 32 saturated
+    /// pixels in it and back, including enough sparse groups to overflow the list.
+    @Test func sparseAndDenseRunsKeepTheSamePixels() throws {
+        let gpu = try GPU()
+        var samples: [SIMD3<Float>] = []
+        samples.reserveCapacity(65 * 16 * 64)
+        for y in 0..<(65 * 16) {
+            let count = 32 - abs(y / 16 - 32)
+            for x in 0..<64 {
+                let lane = x % 16 + (y % 2) * 16
+                let vivid = (x + y).isMultiple(of: 2) ? SIMD3<Float>(0, 1, 0) : SIMD3<Float>(1, 0, 0)
+                samples.append(lane < count ? vivid : SIMD3(repeating: 0.18))
+            }
+        }
+        try check(samples, into: .sRGB, gpu: gpu, reference: MainOutputStages.Kernels(gpu: gpu))
+    }
+
+    private func check(_ samples: [SIMD3<Float>], into space: OutputSpace, gpu: GPU,
+                       reference: MainOutputStages.Kernels) throws {
+        let stage = try gpu.outputGamutStage(), gamut = OutputGamut.v2026_12_08_1
+        for format in [MTLPixelFormat.rgba16Float, .rgba32Float] {
+            let input = try GamutTestColour.texture(gpu, samples, format: format)
+            let expected = try #require(try reference.mapped(input, into: space, gamut: gamut))
+            let bytes = OutputStagesParityTests.texels(expected)
+            #expect(bytes != OutputStagesParityTests.texels(input))
+            let copy = try #require(try stage.map(input, into: space, gamut: gamut, inPlace: false))
+            #expect(OutputStagesParityTests.texels(copy.texture) == bytes)
+            #expect(try stage.map(input, into: space, gamut: gamut, inPlace: true) == nil)
+            #expect(OutputStagesParityTests.texels(input) == bytes)
+        }
+    }
+
     /// Straddle both lower bounds and the bright cutoff in all channel orders. Compare the actual shader with the
     /// frozen mapper so this also exercises its floating-point round trip through Oklab and the slower path.
     @Test func theEdgesKeepTheOriginalBits() throws {
-        let gpu = try GPU(), gamut = OutputGamut.v2026_12_08_1
+        let gpu = try GPU()
         let reference = try MainOutputStages.Kernels(gpu: gpu)
-        let stage = try gpu.outputGamutStage()
         for space in OutputSpace.allCases {
             let working = GamutTestColour.toSpace(space).inverse
             var colours: [SIMD3<Float>] = [.zero, .one, SIMD3(repeating: 1.5), SIMD3(1.4, 1, 0.6)]
@@ -142,15 +173,7 @@ import simd
                     }
                 }
             }
-            for format in [MTLPixelFormat.rgba16Float, .rgba32Float] {
-                let input = try GamutTestColour.texture(gpu, colours, format: format)
-                let expected = try #require(try reference.mapped(input, into: space, gamut: gamut))
-                let copy = try #require(try stage.map(input, into: space, gamut: gamut, inPlace: false))
-                let bytes = OutputStagesParityTests.texels(expected)
-                #expect(OutputStagesParityTests.texels(copy.texture) == bytes)
-                #expect(try stage.map(input, into: space, gamut: gamut, inPlace: true) == nil)
-                #expect(OutputStagesParityTests.texels(input) == bytes)
-            }
+            try check(colours, into: space, gpu: gpu, reference: reference)
         }
     }
 }
