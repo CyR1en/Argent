@@ -27,7 +27,8 @@ public enum AutoDecisions {
     /// Repeats at different ISO can retain independently confirmed color changes.
     public static let version = "2026-12-12-1"
     /// 2026-12-12-2: a fixed-view repeat can keep its own gray at the end of an ISO series.
-    public static let sequenceVersion = "2026-12-12-2"
+    /// 2026-12-13-1: shared ISO corrections respect every supported pair's color difference.
+    public static let sequenceVersion = "2026-12-13-1"
 
     private static func version(for method: SequenceAims.Method) -> String {
         method == .hybrid || method == .sequenceConsistent || method == .render || method == .smoothing ? sequenceVersion : version

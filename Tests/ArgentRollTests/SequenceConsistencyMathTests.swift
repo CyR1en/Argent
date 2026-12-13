@@ -208,26 +208,45 @@ import Testing
         let original = [a: PrintAim(level: 0.2, burn: 0.4), b: PrintAim(level: -0.1, dodge: 0.3)]
         var edge = link(0, 1)
         edge.castChange = SIMD2(-0.02, 0.048)
-        var weaker = edge
-        weaker.castChange = SIMD2(-0.01, 0.025)
-        var aims = original, reversed = original
-        S.restoreRepeatColor(roll, links: [edge, weaker, edge], aims: &aims)
-        S.restoreRepeatColor(roll, links: [weaker, edge], aims: &reversed)
-        #expect(aims == reversed)
+        var aims = original
+        S.restoreRepeatColor(roll, links: [edge, edge], aims: &aims)
         let first = AutoBalance.axes(try #require(aims[a]).cast)
         let last = AutoBalance.axes(try #require(aims[b]).cast)
         #expect(abs(first.redBlue - 0.01) < 1e-6 && abs(last.redBlue + 0.01) < 1e-6)
         #expect(abs(first.greenMagenta + 0.01) < 1e-6 && abs(last.greenMagenta - 0.03) < 1e-6)
         for url in [a, b] { aims[url]?.cast = .zero }
         #expect(aims == original)
+
+        var weaker = edge
+        weaker.castChange = SIMD2(-0.01, 0.025)
+        var reversed = original
+        S.restoreRepeatColor(roll, links: [edge, weaker, edge], aims: &aims)
+        S.restoreRepeatColor(roll, links: [weaker, edge], aims: &reversed)
+        #expect(aims == reversed)
+        let delta = RepeatColor.axes(try #require(aims[b]).cast) - RepeatColor.axes(try #require(aims[a]).cast)
+        #expect(abs(delta.x + 0.01) < 1e-6 && abs(delta.y - 0.025) < 1e-6)
     }
 
     @Test func linkedIsoCorrectionsStayOrderedAndBoundedInBothDirections() throws {
         // In the middle of this chain a small measured step follows a large
         // one. Treating both steps as distances from the origin reverses it.
-        let offsets: [Float] = [-0.002, 0.018, 0.043, 0.052, 0.083]
-        let observed: [Float] = [0.02, 0.024, 0.005, 0.03]
-        let expected: [Float] = [-0.002, 0.018, 0.042, 0.047, 0.05]
+        try checkRepeats([-0.002, 0.018, 0.043, 0.052, 0.083],
+                         observed: [(0, 1, 0.02), (1, 2, 0.024), (2, 3, 0.005), (3, 4, 0.03)],
+                         expected: [-0.002, 0.018, 0.042, 0.047, 0.05])
+    }
+
+    @Test func overlappingIsoPairsRespectEveryMeasuredDifference() throws {
+        // A stronger spanning pair must not pull the first endpoint past
+        // its share of the smaller, independently measured difference.
+        try checkRepeats([-0.02, 0.01, 0.02], observed: [(0, 1, 0.005), (0, 2, 0.04)],
+                         expected: [-0.005 * 2 / 3, 0.005 / 3, 0.02])
+        // The short 0–2 step caps frame 2, then frame 1 and its other neighbor.
+        try checkRepeats([0.002, 0.018, 0.03, 0.04],
+                         observed: [(0, 1, 0.016), (1, 2, 0.012), (0, 2, 0.005), (1, 3, 0.006)],
+                         expected: [0, 0.005, 0.005, 0.011])
+    }
+
+    private func checkRepeats(_ offsets: [Float], observed: [(Int, Int, Float)], expected: [Float]) throws {
         for reverse in [false, true] {
             let ids = reverse ? Array(offsets.indices.reversed()) : Array(offsets.indices)
             let frames = ids.map { i in
@@ -243,16 +262,16 @@ import Testing
                 a.asShotTemperature = 5400
                 return a
             })
-            let links = observed.indices.map { i in
-                var pair = link(i, i + 1)
-                let step = reverse ? -observed[observed.count - 1 - i] : observed[i]
+            let links = observed.map { i, j, value in
+                var pair = reverse ? link(ids[j], ids[i]) : link(i, j)
+                let step = reverse ? -value : value
                 pair.castChange = SIMD2(step, -step)
                 return pair
             }
             var aims = Dictionary(uniqueKeysWithValues: frames.map { ($0.url, PrintAim()) })
             var shuffled = aims
             S.restoreRepeatColor(roll, links: links, aims: &aims)
-            S.restoreRepeatColor(roll, links: [links[2], links[3], links[2], links[0], links[1]], aims: &shuffled)
+            S.restoreRepeatColor(roll, links: Array(links.reversed()) + [links[0]], aims: &shuffled)
             #expect(aims == shuffled)
             for (frame, i) in zip(frames, ids) {
                 let color = AutoBalance.axes(try #require(aims[frame.url]).cast)

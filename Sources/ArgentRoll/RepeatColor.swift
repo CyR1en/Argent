@@ -3,6 +3,59 @@ import Foundation
 import simd
 
 enum RepeatColor {
+    static let maximum: Float = 0.05
+
+    /// Joint bounds for one color axis. All linked frames have the same
+    /// starting cast, so the sign of a move is fixed by the frame's own gray.
+    struct AxisBounds {
+        private struct Step {
+            let to: Int
+            let limit: Float
+        }
+        private var moves: [Int: Float] = [:]
+        private var steps: [Int: [Step]] = [:]
+
+        mutating func include(_ i: Int, _ j: Int, left: Float, right: Float, direct: Float, measured: Float) {
+            guard measured * direct > 0, abs(direct) <= maximum else { return }
+            let limit = min(abs(measured), abs(direct))
+            if left * right <= 0 {
+                // Across the shared gray, split the supported difference in
+                // proportion to each distance. Respect every pair's share.
+                let scale = limit / max(limit, abs(left) + abs(right))
+                let a = scale * left, b = scale * right
+                if abs(a) < abs(moves[i] ?? .infinity) { moves[i] = a }
+                if abs(b) < abs(moves[j] ?? .infinity) { moves[j] = b }
+            } else {
+                // On the same side, magnitudes must obey near <= far <= near + limit.
+                // A frame with no spanning pair or incoming step starts at zero.
+                let (near, far) = left * direct > 0 ? (i, j) : (j, i)
+                if moves[far] == nil { moves[far] = copysign(maximum, left) }
+                steps[near, default: []].append(Step(to: far, limit: limit))
+                steps[far, default: []].append(Step(to: near, limit: 0))
+            }
+        }
+
+        mutating func apply(axis: Int, to changes: inout [Int: SIMD2<Float>]) {
+            // Each tighter bound can only reduce a magnitude. Propagate it
+            // along the affected steps, including back toward the shared
+            // gray when a second path has capped the farther frame.
+            var pending = steps.keys.filter { abs(moves[$0] ?? 0) < maximum }
+            var head = 0
+            while head < pending.count {
+                let i = pending[head]
+                head += 1
+                let amount = abs(moves[i] ?? 0)
+                for step in steps[i] ?? [] {
+                    let cap = amount + step.limit
+                    guard let current = moves[step.to], abs(current) > cap else { continue }
+                    moves[step.to] = copysign(cap, current)
+                    pending.append(step.to)
+                }
+            }
+            for (i, move) in moves where move != 0 { changes[i, default: .zero][axis] = move }
+        }
+    }
+
     static func axes(_ cast: SIMD3<Float>) -> SIMD2<Float> {
         let v = AutoBalance.axes(cast)
         return SIMD2(v.redBlue, v.greenMagenta)

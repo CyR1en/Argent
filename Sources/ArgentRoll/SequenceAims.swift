@@ -562,16 +562,7 @@ extension SequenceAims {
     /// camera white balance. Restore only differences erased by a common cast
     /// that the two gray estimates and the registered regions independently show.
     static func restoreRepeatColor(_ input: Input, links: [Link], aims: inout [URL: PrintAim]) {
-        // On one side of the shared estimate, a measured difference starts at
-        // the nearer frame's corrected position. Keep those steps until we
-        // know how far the nearer frames have moved.
-        struct Step {
-            let near, far, axis: Int
-            let order, shift: Float
-        }
-        let maximum: Float = 0.05
-        var steps: [Step] = []
-        var changes: [Int: SIMD2<Float>] = [:]
+        var bounds = [RepeatColor.AxisBounds(), RepeatColor.AxisBounds()]
         for link in links where link.castChange != .zero {
             let i = link.earlier, j = link.later, a = input.frames[i], b = input.frames[j]
             guard link.overlap >= 0.9, let light = link.lightChange, abs(light) <= 1.0 / 6,
@@ -581,40 +572,14 @@ extension SequenceAims {
 
             let center = RepeatColor.axes(left.cast)
             let p = RepeatColor.axes(AutoBalance.cast(ma)), q = RepeatColor.axes(AutoBalance.cast(mb))
-            var u = changes[i] ?? .zero, v = changes[j] ?? .zero
             for k in 0..<2 {
-                let measured = link.castChange[k], direct = q[k] - p[k]
-                guard measured * direct > 0, abs(direct) <= maximum else { continue }
-                let l = p[k] - center[k], r = q[k] - center[k]
-                let limit = min(abs(measured), abs(direct))
-                if l * r > 0 {
-                    let direction: Float = l < 0 ? -1 : 1
-                    let leftNearer = direction * direct > 0
-                    steps.append(Step(near: leftNearer ? i : j, far: leftNearer ? j : i, axis: k,
-                                      order: direction * (leftNearer ? p[k] : q[k]), shift: direction * limit))
-                    continue
-                }
-                // Split a spanning pair in proportion to the distances from
-                // the common estimate. Each frame moves toward its own gray.
-                let scale = limit / max(limit, abs(l) + abs(r))
-                if scale * abs(l) > abs(u[k]) { u[k] = scale * l }
-                if scale * abs(r) > abs(v[k]) { v[k] = scale * r }
-            }
-            if u != .zero { changes[i] = u }
-            if v != .zero { changes[j] = v }
-        }
-        // The signed coordinate strictly increases along each chain. Follow
-        // it outward once, taking the strongest path so duplicate links never
-        // add twice. The same per-frame bound applies to a whole chain.
-        steps.sort { $0.order < $1.order }
-        for step in steps {
-            let k = step.axis
-            let delta = (changes[step.near]?[k] ?? 0) + step.shift
-            if abs(delta) > abs(changes[step.far]?[k] ?? 0) {
-                changes[step.far, default: .zero][k] = min(maximum, max(-maximum, delta))
+                bounds[k].include(i, j, left: p[k] - center[k], right: q[k] - center[k],
+                                  direct: q[k] - p[k], measured: link.castChange[k])
             }
         }
-        RepeatColor.keepIndependentGray(input, links: links, changes: changes, maximum: maximum, aims: &aims)
+        var changes: [Int: SIMD2<Float>] = [:]
+        for k in 0..<2 { bounds[k].apply(axis: k, to: &changes) }
+        RepeatColor.keepIndependentGray(input, links: links, changes: changes, maximum: RepeatColor.maximum, aims: &aims)
         for (i, change) in changes where change != .zero {
             let url = input.frames[i].url
             guard var aim = aims[url] else { continue }
