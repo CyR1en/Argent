@@ -77,7 +77,7 @@ def statistics(test, truth) -> dict:
                 if chromatic.any() else 1.0)
 
 
-def predictions(profile, reflectances, response, film):
+def predictions(profile, reflectances, response, film, *, time_gray=True):
     """Yield one pair of Lab arrays per light and reflectance set, from the app and spectral routes."""
     spectra = lights(profile)
     every = np.vstack(list(reflectances.values()))
@@ -90,19 +90,19 @@ def predictions(profile, reflectances, response, film):
         route_exposure = soft_exposure(v, matrix, gray, gain)
         # Timing: a gray card under the light (record exposure 0.18 gain, on the route and in truth alike) back on
         # the mid-gray dye amounts it gets at box speed under the native light.
-        offset = film.amounts(np.full(3, MID_GRAY)) - film.amounts(MID_GRAY * gain)
+        offset = film.amounts(np.full(3, MID_GRAY)) - film.amounts(MID_GRAY * gain) if time_gray else np.zeros(3)
         truth = film.lab(film.amounts(truth_exposure), offset)
         test = film.lab(film.amounts(route_exposure), offset)
         for (name, _), lo, hi in zip(reflectances.items(), edges[:-1], edges[1:]):
             yield (key, name), (test[lo:hi], truth[lo:hi])
 
 
-def pooled(profile, trials, film=None) -> list:
-    """Compute statistics over samples, giving every held-out patch exactly one prediction."""
+def pooled(profile, trials, film=None, *, time_gray=True) -> list:
+    """Score each held-out patch once. Disable gray timing to keep the light's cast in both prints."""
     film = film or Film(profile)
     groups = {}
     for reflectances, response in trials:
-        for key, pair in predictions(profile, reflectances, response, film):
+        for key, pair in predictions(profile, reflectances, response, film, time_gray=time_gray):
             groups.setdefault(key, []).append(pair)
     rows = []
     for (key, name), pairs in groups.items():

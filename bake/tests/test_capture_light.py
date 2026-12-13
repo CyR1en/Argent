@@ -96,3 +96,20 @@ def test_held_out_print_fits_improve_both_sets_without_moving_native_light(stock
                 assert abs(b["hue"]) < 5, case
             else:
                 assert b["p90"] <= a["p90"] + 0.2, case
+
+
+@pytest.mark.parametrize("name", ["cinestill800t", "vision3500t"])
+def test_daylight_on_tungsten_film_also_improves_with_the_cast_left_in(stocks, name, reflectances):
+    profile = stocks[name]
+    trials = V.held_out(profile, reflectances)
+
+    def daylight(stock, samples):
+        rows = V.pooled(stock, samples, time_gray=False)
+        return {r["set"]: r for r in rows if r["light"] == "daylight"}
+
+    for stock in (profile, *map(profile.with_print_variant, profile.print_variants)):
+        old = daylight(stock, [(reflectances, V.native_response(profile))])
+        new = daylight(stock, trials)
+        for group in ("natural", "skin"):
+            assert new[group]["median"] < old[group]["median"], (stock.id, group)
+        assert new["skin"]["p90"] < old["skin"]["p90"], stock.id

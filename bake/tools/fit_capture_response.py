@@ -90,7 +90,7 @@ def native_matrix(profile) -> list:
     return (exposure_matrix(profile) * profile.native_reference_gray).tolist()
 
 
-def print_metric(film: Film, exposure: np.ndarray, gain: np.ndarray) -> np.ndarray:
+def print_metric(film: Film, exposure: np.ndarray, balance_gain: np.ndarray) -> np.ndarray:
     """A local quadratic approximation to squared print CIEDE2000 in relative layer errors.
 
     Print the true exposures and a small change in each layer in one batch. The distances to
@@ -99,7 +99,7 @@ def print_metric(film: Film, exposure: np.ndarray, gain: np.ndarray) -> np.ndarr
     """
     step = 0.002
     probes = np.vstack([exposure] + [exposure * (1 + d) for d in step * np.eye(3)])
-    offset = film.amounts(np.full(3, MID_GRAY)) - film.amounts(MID_GRAY * gain)
+    offset = film.amounts(np.full(3, MID_GRAY)) - film.amounts(MID_GRAY * balance_gain)
     truth, *changed = np.split(film.lab(film.amounts(probes), offset), 4)
 
     def distance2(x, y):
@@ -191,8 +191,18 @@ def capture_response(profile, reflectances=None) -> dict:
         if key != native_key:
             rgb = compress(decode_rgb(samples * (light / D55))) / gray
             target = ((samples * film_light) @ profile.sensitivity) / white
-            # One negative can have multiple prints. Fit their common transform once.
-            metric = np.mean([print_metric(film, target * gain, gain) for film in films], axis=0)
+            # The exposure is physical and fixed. Only the print balance varies.
+            exposure = target * gain
+
+            def print_average(balance):
+                return np.mean([print_metric(film, exposure, balance) for film in films], axis=0)
+
+            metric = print_average(gain)
+            if key == "daylight":
+                # Bare daylight on tungsten film can leave a pronounced blue cast.
+                # Integrate its cost from no correction to full gray timing with
+                # Simpson's rule. The midpoint in log exposure is sqrt(gain).
+                metric = (metric + 4 * print_average(np.sqrt(gain)) + print_average(np.ones(3))) / 6
             matrix = fit_matrix(np.asarray(native), rgb, target, gray, metric, weights)
         illuminants[key] = dict(displayName=name, matrix=matrix, targetGain=gain.tolist(), cameraGray=gray.tolist())
     return dict(nativeIlluminant=native_key, illuminants=illuminants, basis=BASIS)

@@ -116,6 +116,10 @@ The negative (`negative.py`, `profile.py`, `unmixing.py`, `densitometry.py`):
    The offline fit minimizes relative layer errors weighted by their effect on the finished print. It estimates
    a local CIEDE2000 metric from small layer perturbations and downweights outliers. Natural objects have twice
    the total weight of skin. Print variants share the fit, and Portra 160 Natural shares Portra 160's matrix.
+   On tungsten film in unfiltered daylight, photographers may keep some or all of the blue cast. For this
+   pairing the fit averages the metric over print balance using Simpson's rule in log exposure. The three
+   prints retain the cast, correct it halfway, or fully neutralize a gray card. Film exposure stays fixed.
+
    After camera white balance the matrix's Frobenius norm may grow by at most 2% over the native matrix under
    the same light. For independent, equal-variance RGB errors this limits the combined RMS error of the three
    layers, each relative to its white exposure. The bound assumes no particular camera noise profile.
