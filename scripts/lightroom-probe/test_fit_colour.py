@@ -57,6 +57,17 @@ def test_knee_is_continuous_monotone_and_stays_inside():
     np.testing.assert_allclose(F.knee(x, 0.6, 0.7), 0.6 * x)
 
 
+def test_knee_is_finite_for_mixed_gains_at_full_saturation():
+    x = np.array([[0.0], [0.7], [1.0]])
+    k = np.array([0.0, 0.6, 1.0, 1.25, 3.0])
+    with np.errstate(invalid="raise", divide="raise"):
+        mixed = F.knee(x, k, 0.7)
+        np.testing.assert_array_equal(F.knee(x, k[:3], 0.7), x * k[:3])
+    np.testing.assert_array_equal(mixed[:, :3], x * k[:3])
+    np.testing.assert_allclose(mixed[:, 3:], np.hstack([F.knee(x, g, 0.7) for g in k[3:]]))
+    np.testing.assert_allclose(mixed[-1], [0.0, 0.6, 1.0, 1.0, 1.0])
+
+
 def test_the_knee_keeps_every_channel_non_negative():
     out = F.sat_luma_knee(COLOURS, 1.0, F.LR_LUMA["prophoto"], 0.7)
     assert out.min() >= -1e-12
