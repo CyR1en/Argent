@@ -534,6 +534,15 @@ extension SequenceAims {
             let v = AutoBalance.axes(cast)
             return SIMD2(v.redBlue, v.greenMagenta)
         }
+        // On one side of the shared estimate, a measured difference starts at
+        // the nearer frame's corrected position. Keep those steps until we
+        // know how far the nearer frames have moved.
+        struct Step {
+            let near, far, axis: Int
+            let order, shift: Float
+        }
+        let maximum: Float = 0.05
+        var steps: [Step] = []
         var changes: [Int: SIMD2<Float>] = [:]
         for link in links where link.castChange != .zero {
             let i = link.earlier, j = link.later, a = input.frames[i], b = input.frames[j]
@@ -552,19 +561,35 @@ extension SequenceAims {
             var u = changes[i] ?? .zero, v = changes[j] ?? .zero
             for k in 0..<2 {
                 let measured = link.castChange[k], direct = q[k] - p[k]
-                guard measured * direct > 0, abs(direct) <= 0.05 else { continue }
-                // Move each frame toward its own gray estimate. Split the smaller
-                // supported difference in proportion to those distances. Repeated
-                // evidence can extend a move, never add the same difference twice.
-                let sign: Float = measured > 0 ? 1 : -1
-                let l = max(0, sign * (center[k] - p[k])), r = max(0, sign * (q[k] - center[k]))
+                guard measured * direct > 0, abs(direct) <= maximum else { continue }
+                let l = p[k] - center[k], r = q[k] - center[k]
                 let limit = min(abs(measured), abs(direct))
-                let scale = limit / max(limit, l + r)
-                if scale * l > abs(u[k]) { u[k] = -sign * (scale * l) }
-                if scale * r > abs(v[k]) { v[k] = sign * (scale * r) }
+                if l * r > 0 {
+                    let direction: Float = l < 0 ? -1 : 1
+                    let leftNearer = direction * direct > 0
+                    steps.append(Step(near: leftNearer ? i : j, far: leftNearer ? j : i, axis: k,
+                                      order: direction * (leftNearer ? p[k] : q[k]), shift: direction * limit))
+                    continue
+                }
+                // Split a spanning pair in proportion to the distances from
+                // the common estimate. Each frame moves toward its own gray.
+                let scale = limit / max(limit, abs(l) + abs(r))
+                if scale * abs(l) > abs(u[k]) { u[k] = scale * l }
+                if scale * abs(r) > abs(v[k]) { v[k] = scale * r }
             }
-            changes[i] = u
-            changes[j] = v
+            if u != .zero { changes[i] = u }
+            if v != .zero { changes[j] = v }
+        }
+        // The signed coordinate strictly increases along each chain. Follow
+        // it outward once, taking the strongest path so duplicate links never
+        // add twice. The same per-frame bound applies to a whole chain.
+        steps.sort { $0.order < $1.order }
+        for step in steps {
+            let k = step.axis
+            let delta = (changes[step.near]?[k] ?? 0) + step.shift
+            if abs(delta) > abs(changes[step.far]?[k] ?? 0) {
+                changes[step.far, default: .zero][k] = min(maximum, max(-maximum, delta))
+            }
         }
         for (i, change) in changes where change != .zero {
             let url = input.frames[i].url

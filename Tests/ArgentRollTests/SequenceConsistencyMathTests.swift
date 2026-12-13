@@ -222,6 +222,46 @@ import Testing
         #expect(aims == original)
     }
 
+    @Test func linkedIsoCorrectionsStayOrderedAndBoundedInBothDirections() throws {
+        // In the middle of this chain a small measured step follows a large
+        // one. Treating both steps as distances from the origin reverses it.
+        let offsets: [Float] = [-0.002, 0.018, 0.043, 0.052, 0.083]
+        let observed: [Float] = [0.02, 0.024, 0.005, 0.03]
+        let expected: [Float] = [-0.002, 0.018, 0.042, 0.047, 0.05]
+        for reverse in [false, true] {
+            let ids = reverse ? Array(offsets.indices.reversed()) : Array(offsets.indices)
+            let frames = ids.map { i in
+                let f = frame(i)
+                var info = f.info
+                info.model = "A"
+                info.iso = 100 << i
+                return Frame(id: i, url: f.url, info: info)
+            }
+            let roll = input(frames, ids.map { i in
+                var a = analysis()
+                a.grayEstimate = [offsets[i] / 2, -offsets[i], -offsets[i] / 2]
+                a.asShotTemperature = 5400
+                return a
+            })
+            let links = observed.indices.map { i in
+                var pair = link(i, i + 1)
+                let step = reverse ? -observed[observed.count - 1 - i] : observed[i]
+                pair.castChange = SIMD2(step, -step)
+                return pair
+            }
+            var aims = Dictionary(uniqueKeysWithValues: frames.map { ($0.url, PrintAim()) })
+            var shuffled = aims
+            S.restoreRepeatColor(roll, links: links, aims: &aims)
+            S.restoreRepeatColor(roll, links: [links[2], links[3], links[2], links[0], links[1]], aims: &shuffled)
+            #expect(aims == shuffled)
+            for (frame, i) in zip(frames, ids) {
+                let color = AutoBalance.axes(try #require(aims[frame.url]).cast)
+                #expect(abs(color.redBlue - expected[i]) < 1e-6)
+                #expect(abs(color.greenMagenta + expected[i]) < 1e-6)
+            }
+        }
+    }
+
     @Test func aRepeatCannotOverrideAConflictOrAnExistingColorDecision() {
         let roll = repeatInput(), a = roll.frames[0].url, b = roll.frames[1].url
         let original = [a: PrintAim(), b: PrintAim()]
