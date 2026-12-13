@@ -562,10 +562,6 @@ extension SequenceAims {
     /// camera white balance. Restore only differences erased by a common cast
     /// that the two gray estimates and the registered regions independently show.
     static func restoreRepeatColor(_ input: Input, links: [Link], aims: inout [URL: PrintAim]) {
-        func axes(_ cast: SIMD3<Float>) -> SIMD2<Float> {
-            let v = AutoBalance.axes(cast)
-            return SIMD2(v.redBlue, v.greenMagenta)
-        }
         // On one side of the shared estimate, a measured difference starts at
         // the nearer frame's corrected position. Keep those steps until we
         // know how far the nearer frames have moved.
@@ -579,17 +575,12 @@ extension SequenceAims {
         for link in links where link.castChange != .zero {
             let i = link.earlier, j = link.later, a = input.frames[i], b = input.frames[j]
             guard link.overlap >= 0.9, let light = link.lightChange, abs(light) <= 1.0 / 6,
-                  a.info.model == b.info.model, !a.info.model.isEmpty,
-                  let ia = a.info.iso, let ib = b.info.iso, min(ia, ib) > 0, min(ia, ib) <= max(ia, ib) / 2,
-                  let ma = input.analyses[a.url], let mb = input.analyses[b.url],
-                  let t = ma.asShotTemperature, t > 0, t.isFinite, t == mb.asShotTemperature,
-                  ma.faces.isEmpty, mb.faces.isEmpty,
-                  ma.grayEstimate.count == 3, mb.grayEstimate.count == 3,
-                  ma.grayEstimate.allSatisfy(\.isFinite), mb.grayEstimate.allSatisfy(\.isFinite),
+                  let (ma, mb) = RepeatColor.measurements(input, a, b),
                   let left = aims[a.url], let right = aims[b.url],
                   left.cast == right.cast, left.indoorBalance == right.indoorBalance else { continue }
 
-            let center = axes(left.cast), p = axes(AutoBalance.cast(ma)), q = axes(AutoBalance.cast(mb))
+            let center = RepeatColor.axes(left.cast)
+            let p = RepeatColor.axes(AutoBalance.cast(ma)), q = RepeatColor.axes(AutoBalance.cast(mb))
             var u = changes[i] ?? .zero, v = changes[j] ?? .zero
             for k in 0..<2 {
                 let measured = link.castChange[k], direct = q[k] - p[k]
@@ -623,10 +614,11 @@ extension SequenceAims {
                 changes[step.far, default: .zero][k] = min(maximum, max(-maximum, delta))
             }
         }
+        RepeatColor.keepIndependentGray(input, links: links, changes: changes, maximum: maximum, aims: &aims)
         for (i, change) in changes where change != .zero {
             let url = input.frames[i].url
             guard var aim = aims[url] else { continue }
-            let target = axes(aim.cast) + change
+            let target = RepeatColor.axes(aim.cast) + change
             aim.cast = AutoBalance.cast(redBlue: target.x, greenMagenta: target.y)
             aims[url] = aim
         }
