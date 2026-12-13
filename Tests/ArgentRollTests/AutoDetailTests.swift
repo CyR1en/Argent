@@ -93,9 +93,30 @@ import Testing
         let strong = Self.descriptor(low: -3.8, high: -3.1)
         #expect(protect(strong, contrast: 0.0043).dodge > 0)
         #expect(protect(strong, contrast: 0.010) == prior)
-        #expect(protect(Self.descriptor(low: -3.9, high: -3.5), contrast: 0.0043) == prior)
+        #expect(protect(Self.descriptor(low: -3.58, high: -3.25), contrast: 0.0043) == prior)
         let noisy = Self.descriptor(low: -3.8, high: -3.1, noise: DecodedNoise(read: SIMD3(repeating: 0.01), shot: .zero))
         #expect(protect(noisy, contrast: 0.0043) == prior)
+    }
+
+    @Test func identicalVerifiedShadowsUseTheSameDetailTestAcrossISO() throws {
+        let low = Frame(id: 0, url: URL(fileURLWithPath: "/detail/a.ARW"), info: ARWFrameInfo(iso: 800))
+        let high = Frame(id: 1, url: URL(fileURLWithPath: "/detail/b.ARW"), info: ARWFrameInfo(iso: 6400))
+        // The edge clears 0.3 stops but has less absolute contrast than an edge at −3.3 stops.
+        let texture = Self.descriptor(low: -3.58, high: -3.25)
+        let input = SequenceAims.Input(frames: [low, high], analyses: [low.url: Self.analysis, high.url: Self.analysis],
+                                       descriptors: [low.url: texture, high.url: texture],
+                                       stock: try Self.compressedStock(), controls: RollControls())
+        let samples = (0..<16).map { SIMD3<Float>(repeating: $0.isMultiple(of: 2) ? 0.013 : 0.024) }
+        var link = SequenceAims.Link(earlier: 0, later: 1, shift: 0, lightChange: 0, confidence: 1, overlap: 1,
+                                     correlation: 1, earlierSamples: samples, laterSamples: samples,
+                                     weights: Array(repeating: 1, count: samples.count))
+        link.regions = Array(0..<16)
+        let alone = SequenceAims.resolve(input, links: [], method: .hybrid, parameters: AutoDecisions.parameters)
+        let paired = SequenceAims.resolve(input, links: [link], method: .hybrid, parameters: AutoDecisions.parameters)
+        let expected = try #require(alone.aims[low.url]).dodge
+        #expect(try #require(alone.aims[high.url]).dodge < expected)
+        #expect(paired.aims[low.url]?.dodge == expected)
+        #expect(paired.aims[high.url]?.dodge == expected)
     }
 
     @Test func protectsTextureButLeavesMidtonesSmoothAndClippedInputAlone() throws {

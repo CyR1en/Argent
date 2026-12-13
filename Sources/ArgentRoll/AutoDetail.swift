@@ -48,7 +48,7 @@ enum AutoDetail {
     private static let minimumSeparation: Float = 0.3
     private static let maximumSeparation: Float = 1.15
     private static let shadowTop = 0.18 * exp2(shadowLimit + maximumSeparation)
-    private static let minimumContrast = 0.18 * (exp2(shadowLimit + minimumSeparation) - exp2(shadowLimit))
+    private static let minimumSpan = 0.18 * (exp2(shadowLimit + minimumSeparation) - exp2(shadowLimit))
 
     /// Some RAW formats have no calibrated noise model. On broad, verified overlaps,
     /// measure how much the same shadows differ at least one ISO stop apart. Use the
@@ -82,11 +82,13 @@ enum AutoDetail {
                 count += 1
                 regions |= 1 << link.regions[i]
             }
-            // Require a common shadow at −3 stops or below. Use the RMS disagreement
-            // as a noise estimate per patch. The two ends of an edge contribute
-            // two variances. Keep the absolute contrast of the old cutoff as a floor.
-            guard count >= 8, regions.nonzeroBitCount >= 2, low <= 0.18 / 8, squaredError.isFinite else { continue }
-            let contrast = max(minimumContrast, 4 * sqrt(2 * squaredError / Float(count)))
+            // The captures must share a shadow at −3 stops or below and span at least
+            // the faintest edge accepted at the old cutoff. Once confirmed, use the
+            // RMS disagreement per patch. The two ends of an edge contribute two
+            // variances. Perfect agreement gives both frames the same contrast test.
+            guard count >= 8, regions.nonzeroBitCount >= 2, low <= 0.18 / 8,
+                  high - low >= minimumSpan, squaredError.isFinite else { continue }
+            let contrast = 4 * sqrt(2 * squaredError / Float(count))
             if high - low >= contrast { result[url] = min(result[url] ?? .infinity, contrast) }
         }
         return result
