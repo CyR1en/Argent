@@ -62,6 +62,17 @@ def test_every_capture_light_meets_the_colour_gate(stocks, name, reflectances):
         assert V.failures(rows) == [], (stock.id, V.failures(rows))
 
 
+def test_measure_defaults_only_omitted_inputs(stocks, reflectances):
+    profile = stocks["portra400"]
+    assert V.measure(profile) == V.measure(profile, reflectances, profile.capture_response)
+    for response in ({}, {"illuminants": {}}):
+        with pytest.raises(ValueError, match="illuminants"):
+            V.measure(profile, reflectances, response)
+    for data in ({}, {"skin": reflectances["skin"][:0]}):
+        with pytest.raises(ValueError, match="reflectance"):
+            V.measure(profile, data)
+
+
 def test_the_gate_rejects_the_simplex_matrices_it_replaced(stocks, reflectances):
     for (name, key), matrix in SIMPLEX.items():
         p = stocks[name]
@@ -90,12 +101,26 @@ def test_cross_validation_keeps_test_surfaces_out_of_both_matrices(stocks, refle
     expected = F.native_matrix(negative)
     assert expected != F.native_matrix(profile)
     for key, held in first_held.items():
-        np.testing.assert_array_equal(trials[0][0][key], held)
-    for (_, fitted), (_, baseline) in zip(trials, control, strict=True):
-        prior = fitted["illuminants"][native]["matrix"]
-        assert all(e["matrix"] == prior for e in baseline["illuminants"].values())
-    assert trials[0][1]["illuminants"][native]["matrix"] == expected
-    assert trials[0][1]["illuminants"] == F.capture_response(negative, first_train)["illuminants"]
+        np.testing.assert_array_equal(trials[0].reflectances[key], held)
+    for fitted, baseline in zip(trials, control, strict=True):
+        prior = fitted.response["illuminants"][native]["matrix"]
+        assert all(e["matrix"] == prior for e in baseline.response["illuminants"].values())
+        np.testing.assert_array_equal(fitted.exposure_matrix, baseline.exposure_matrix)
+    assert trials[0].response["illuminants"][native]["matrix"] == expected
+    assert trials[0].response["illuminants"] == F.capture_response(negative, first_train)["illuminants"]
+
+
+@pytest.mark.parametrize("native", [False, True])
+def test_inhibitor_uses_the_training_matrix_when_scoring_each_fold(stocks, reflectances, native):
+    name = "pro400h"
+    profile = stocks[name]
+    assert profile.inhibitor_layer is not None and profile.couplers.any()
+    trials = V.held_out(profile, reflectances, refit_name=name, native=native)
+    for (train, held), trial in zip(V.folds(reflectances), trials, strict=True):
+        negative = V.refit_native(name, profile, train)
+        expected = V.measure(negative, held, trial.response)
+        assert expected != V.measure(profile, held, trial.response)
+        assert V.pooled(profile, [trial]) == expected
 
 
 @pytest.mark.parametrize("name", ALL_STOCKS)
@@ -104,7 +129,7 @@ def test_held_out_print_fits_improve_both_sets_without_moving_native_light(stock
     trials = V.held_out(profile, reflectances)
     assert len(trials) == 4
     for key, data in reflectances.items():
-        observed = np.vstack([held[key] for held, _ in trials])
+        observed = np.vstack([trial.reflectances[key] for trial in trials])
         assert sorted(map(bytes, data)) == sorted(map(bytes, observed))
     for stock in (profile, *map(profile.with_print_variant, profile.print_variants)):
         before = V.measure(stock, reflectances, V.native_response(profile))
@@ -134,7 +159,7 @@ def test_daylight_on_tungsten_film_also_improves_with_the_cast_left_in(stocks, n
         return {r["set"]: r for r in rows if r["light"] == "daylight"}
 
     for stock in (profile, *map(profile.with_print_variant, profile.print_variants)):
-        old = daylight(stock, [(reflectances, V.native_response(profile))])
+        old = daylight(stock, [V.Trial(reflectances, V.native_response(profile))])
         new = daylight(stock, trials)
         for group in ("natural", "skin"):
             assert new[group]["median"] < old[group]["median"], (stock.id, group)

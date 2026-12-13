@@ -23,7 +23,7 @@ native matrix as well as the alternate lights from its training quarters. --nati
 the native matrix at every light. Combine the flags for a paired baseline on the same folds.
 """
 import argparse
-from dataclasses import replace
+from dataclasses import dataclass, replace
 import json
 import sys
 from pathlib import Path
@@ -98,12 +98,27 @@ def predictions(profile, reflectances, response, film, *, time_gray=True):
             yield (key, name), (test[lo:hi], truth[lo:hi])
 
 
+@dataclass(frozen=True)
+class Trial:
+    reflectances: dict
+    response: dict
+    exposure_matrix: np.ndarray | None = None
+
+
 def pooled(profile, trials, film=None, *, time_gray=True) -> list:
     """Score each held-out patch once. Disable gray timing to keep the light's cast in both prints."""
-    film = film or Film(profile)
     groups = {}
-    for reflectances, response in trials:
-        for key, pair in predictions(profile, reflectances, response, film, time_gray=time_gray):
+    for trial in trials:
+        # The inhibitor layer recovers RGB with the negative's inverse matrix.
+        # Keep the requested paper and coupling, but use only this fold's fit.
+        if trial.exposure_matrix is not None:
+            stock = replace(profile, exposure_matrix=trial.exposure_matrix)
+            scoring_film = Film(stock)
+        else:
+            if film is None:
+                film = Film(profile)
+            stock, scoring_film = profile, film
+        for key, pair in predictions(stock, trial.reflectances, trial.response, scoring_film, time_gray=time_gray):
             groups.setdefault(key, []).append(pair)
     rows = []
     for (key, name), pairs in groups.items():
@@ -114,7 +129,15 @@ def pooled(profile, trials, film=None, *, time_gray=True) -> list:
 
 def measure(profile, reflectances=None, response=None, film=None) -> list:
     """Rows of {light, set, median, p90, max, hue, hue_p90, chroma} for each light of the response."""
-    return pooled(profile, [(reflectances or sets(), response or profile.capture_response)], film)
+    if reflectances is None:
+        reflectances = sets()
+    if response is None:
+        response = profile.capture_response
+    if not reflectances or not all(len(values) for values in reflectances.values()):
+        raise ValueError("expected nonempty reflectance sets")
+    if not response or not response.get("illuminants"):
+        raise ValueError("expected a capture response with illuminants")
+    return pooled(profile, [Trial(reflectances, response)], film)
 
 
 def native_response(profile):
@@ -143,7 +166,7 @@ def held_out(profile, reflectances, *, refit_name=None, native=False):
     for train, held in folds(reflectances):
         base = refit_native(refit_name, profile, train) if refit_name else profile
         response = native_response(base) if native else capture_response(base, train)
-        trials.append((held, response))
+        trials.append(Trial(held, response, base.exposure_matrix if refit_name else None))
     return trials
 
 
@@ -170,7 +193,7 @@ def measurements(reflectances, requested, cross_validate, native):
         if cross_validate:
             trials = held_out(profile, reflectances, refit_name=path.stem, native=native)
         else:
-            trials = [(reflectances, native_response(profile) if native else profile.capture_response)]
+            trials = [Trial(reflectances, native_response(profile) if native else profile.capture_response)]
         for stock in prints:
             yield stock, pooled(stock, trials)
 
