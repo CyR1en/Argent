@@ -487,7 +487,7 @@ extension SequenceAims {
     }
 
     /// Each measured frame with a descriptor can choose its detail correction independently.
-    static func protectAll(in input: Input, aims: inout [URL: PrintAim]) {
+    static func protectAll(in input: Input, aims: inout [URL: PrintAim], shadowContrasts: [URL: Float] = [:]) {
         struct Job {
             let url: URL
             let prior: PrintAim
@@ -506,7 +506,7 @@ extension SequenceAims {
         }
         @Sendable func protect(_ job: Job) -> PrintAim {
             AutoDetail.protect(job.prior, descriptor: job.descriptor, analysis: job.analysis, stock: job.stock,
-                               controls: job.controls, iso: job.iso)
+                               controls: job.controls, iso: job.iso, shadowContrast: shadowContrasts[job.url] ?? .infinity)
         }
         guard jobs.count > 1 else {
             for job in jobs { aims[job.url] = protect(job) }
@@ -525,12 +525,13 @@ extension SequenceAims {
 
     static func hybrid(_ input: Input, links: [Link], parameters: Parameters) -> Result {
         var baseline = RollSmoothing.aims(input.frames, analyses: input.analyses)
-        // Fix burn and dodge before building the print responses. Applying a second
-        // lift after the solve changes the very lightness we matched across frames.
-        protectAll(in: input, aims: &baseline)
         let initial = input.analyses.mapValues { AutoPrint.levelStops($0) }
         let frames = input.frames, original = frames.map { initial[$0.url] }
         var links = usableLinks(links, own: original, parameters: parameters)
+        // Fix burn and dodge before building the print responses. Applying a second
+        // lift after the solve changes the very lightness we matched across frames.
+        let contrasts = AutoDetail.shadowContrasts(in: input, links: links, lightTolerance: parameters.lightTolerance)
+        protectAll(in: input, aims: &baseline, shadowContrasts: contrasts)
         guard !links.isEmpty else { return Result(aims: baseline, initial: initial) }
 
         let ev = frames.map(\.info.sceneEV100), prior = frames.map { input.analyses[$0.url].map(linkedPrior) }

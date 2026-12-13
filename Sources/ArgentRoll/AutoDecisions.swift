@@ -22,6 +22,7 @@ public enum AutoDecisions {
     /// Linked colour stays within reliable baseline estimates. Matched RAW patches
     /// can discount discrepancies between nearly equivalent nominal shutter speeds.
     /// Linked frames keep the burn and dodge used to solve their print lightness.
+    /// Matched lower-ISO shadows can confirm texture in uncalibrated high-ISO frames.
     public static let version = "2026-12-12-1"
     public static let sequenceVersion = "2026-12-12-1"
 

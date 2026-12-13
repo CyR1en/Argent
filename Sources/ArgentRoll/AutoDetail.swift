@@ -43,8 +43,57 @@ enum AutoDetail {
         }
     }
 
+    private static let highISO = 6400
+    private static let shadowLimit: Float = -3.3
+    private static let minimumSeparation: Float = 0.3
+    private static let maximumSeparation: Float = 1.15
+    private static let shadowTop = 0.18 * exp2(shadowLimit + maximumSeparation)
+    private static let minimumContrast = 0.18 * (exp2(shadowLimit + minimumSeparation) - exp2(shadowLimit))
+
+    /// Some RAW formats have no calibrated noise model. On broad, verified overlaps,
+    /// measure how much the same shadows differ at least one ISO stop apart. Use the
+    /// clearest comparison for each frame. A missing estimate keeps the high-ISO cut.
+    static func shadowContrasts(in input: SequenceAims.Input, links: [SequenceAims.Link],
+                                lightTolerance: Float) -> [URL: Float] {
+        var result: [URL: Float] = [:]
+        for link in links {
+            let a = input.frames[link.earlier], b = input.frames[link.later]
+            guard let ia = a.info.iso, let ib = b.info.iso, max(ia, ib) >= highISO,
+                  min(ia, ib) > 0, min(ia, ib) <= max(ia, ib) / 2 else { continue }
+            let url = ia > ib ? a.url : b.url
+            guard let descriptor = input.descriptors[url], descriptor.noise == nil,
+                  let change = link.lightChange, abs(change) <= lightTolerance,
+                  link.overlap >= 0.75, link.weights.count == link.earlierSamples.count,
+                  link.weights.count == link.laterSamples.count, link.weights.count == link.regions.count else { continue }
+            let scale = exp2(ia > ib ? -link.shift : link.shift)
+            let samples = ia > ib ? link.earlierSamples : link.laterSamples
+            let reference = ia > ib ? link.laterSamples : link.earlierSamples
+            var low: Float = .infinity, high: Float = 0, squaredError: Float = 0
+            var count = 0, regions = 0
+            for i in samples.indices where link.weights[i] > 0 && link.weights[i].isFinite {
+                let y = (samples[i] * Rec2020.luma).sum()
+                // Only the luminance band a newly eligible edge can span, from −4 stops
+                // up to the old cutoff plus the largest allowed separation.
+                guard y >= 0.18 / 16, y <= shadowTop, (0..<16).contains(link.regions[i]) else { continue }
+                let z = (reference[i] * Rec2020.luma).sum() * scale
+                low = min(low, max(y, z))
+                high = max(high, min(y, z))
+                squaredError += (y - z) * (y - z)
+                count += 1
+                regions |= 1 << link.regions[i]
+            }
+            // Require a common shadow at −3 stops or below. Use the RMS disagreement
+            // as a noise estimate per patch. The two ends of an edge contribute
+            // two variances. Keep the absolute contrast of the old cutoff as a floor.
+            guard count >= 8, regions.nonzeroBitCount >= 2, low <= 0.18 / 8, squaredError.isFinite else { continue }
+            let contrast = max(minimumContrast, 4 * sqrt(2 * squaredError / Float(count)))
+            if high - low >= contrast { result[url] = min(result[url] ?? .infinity, contrast) }
+        }
+        return result
+    }
+
     static func protect(_ prior: PrintAim, descriptor: SequenceDescriptor, analysis: ExposureAnalysis,
-                        stock: Stock, controls: RollControls, iso: Int?) -> PrintAim {
+                        stock: Stock, controls: RollControls, iso: Int?, shadowContrast: Float = .infinity) -> PrintAim {
         let w = descriptor.width, h = descriptor.height
         // The sides are checked before they are multiplied: a descriptor's are public, and a product past `Int` traps.
         guard (1...SequenceDescriptor.longSide).contains(w), (1...SequenceDescriptor.longSide).contains(h) else { return prior }
@@ -84,12 +133,12 @@ enum AutoDetail {
                         guard highlight ? relative >= tailStart : relative <= -tailStart else { return }
                         let pair = a.stops < b.stops ? Pair(low: a, high: b) : Pair(low: b, high: a)
                         let sep = pair.separation
-                        guard sep >= 0.18 && sep <= 1.15 else { return }
+                        guard sep >= 0.18 && sep <= maximumSeparation else { return }
                         let chroma = pair.low.rgb / pair.low.y - pair.high.rgb / pair.high.y
                         guard (chroma * chroma).sum() <= 0.09 else { return }
                         if highlight {
                             highlights.append(pair)
-                        } else if reliableShadow(pair, noise: noise, iso: iso) {
+                        } else if reliableShadow(pair, noise: noise, iso: iso, shadowContrast: shadowContrast) {
                             shadows.append(pair)
                         }
                     }
@@ -214,14 +263,15 @@ enum AutoDetail {
         return aim
     }
 
-    private static func reliableShadow(_ pair: Pair, noise: DecodedNoise?, iso: Int?) -> Bool {
+    private static func reliableShadow(_ pair: Pair, noise: DecodedNoise?, iso: Int?, shadowContrast: Float) -> Bool {
         if let noise {
             let sigma = (0..<3).reduce(Float.zero) { sum, c in
                 sum + Rec2020.luma[c] * max(noise.sigma(pair.low.rgb[c], channel: c), noise.sigma(pair.high.rgb[c], channel: c))
             }
             return pair.high.y - pair.low.y >= 4 * sigma
         }
-        return pair.low.stops >= ((iso ?? 6400) >= 6400 ? -3.3 : -4) && pair.separation >= 0.3
+        guard pair.low.stops >= -4, pair.separation >= minimumSeparation else { return false }
+        return (iso ?? highISO) < highISO || pair.low.stops >= shadowLimit || pair.high.y - pair.low.y >= shadowContrast
     }
 
     private static func distributed<T>(_ all: [T], limit: Int) -> [T] {
