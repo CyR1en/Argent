@@ -495,9 +495,9 @@ public enum DevelopBudget {
 /// turns with the previews' decodes through `turns`, a frame starting only while none of those waits or
 /// runs. Safe to use from any thread.
 ///
-/// The floor is what the app holds besides the develop and the previews' decodes and pictures, read once
-/// before the first frame, when the previews have been quiet `floorQuiet` seconds (at most
-/// `floorWaitLimit` after the first frame asks). The excess is how far the floor, with what the previews
+/// The floor is what the app holds besides the develop and the previews' decodes and pictures. The first
+/// frame reads it after `floorQuiet` seconds of quiet (at most `floorWaitLimit` after asking), and can
+/// lower it if memory comes back before that frame starts. The excess is how far the floor, with what the previews
 /// hold now, is above `floorReference`: the frame view open at 2227 pixels held 0.1 GB more than the
 /// idle sheet after the trim, and a develop's peak rose with it one for one, over the target
 /// (docs/manual-development-validation.md, "Develops started with the frame view open").
@@ -579,18 +579,20 @@ final class MemoryGate: @unchecked Sendable {
     /// no other is let in until it leaves, so its merge never meets a second decode lane.
     func admit(decode: Int, filmPasses: Int = 0, masks: Int = 0, render: Int = 0, frame: Int? = nil, showsOver: TimeInterval? = nil,
                runsAlone: Bool = false, stopped: () -> Bool) -> Bool {
-        guard let floor = readFloor(stopped: stopped) else { return false }
+        guard let initialFloor = readFloor(stopped: stopped) else { return false }
         let (ceiling, maxInFlight, footprint, turns, reference) = (ceiling, maxInFlight, footprint, turns, floorReference)
         var aloneSince: TimeInterval?
-        var alone = false
         guard let waited = turns.admitFrame(fits: { inFlight in
             let now = ProcessInfo.processInfo.systemUptime
-            let excess = max(0, floor + turns.previewsHeldNow() - reference)
-            let besideAlone = lock.withLock {
+            let held = turns.previewsHeldNow()
+            let (excess, besideAlone) = lock.withLock {
+                // Another lane may have started the first frame while this one waited.
+                let excess = max(0, (floor ?? initialFloor) + held - reference)
                 largestExcess = max(largestExcess, excess)
-                return aloneFrame != nil
+                return (excess, aloneFrame != nil)
             }
-            alone = inFlight == 0
+            let alone = inFlight == 0
+            var releasedFloor: Int?
             let fits: Bool
             if besideAlone || (runsAlone && !alone) {
                 aloneSince = nil
@@ -599,7 +601,15 @@ final class MemoryGate: @unchecked Sendable {
                 // Weighed too, but it waits only for memory on its way back, so a develop never stalls.
                 let since = aloneSince ?? now
                 aloneSince = since
-                fits = now - since >= loneWait || footprint() + decode + masks + render <= ceiling - excess
+                if now - since >= loneWait {
+                    fits = true
+                } else {
+                    let live = footprint()
+                    fits = live + decode + masks + render <= ceiling - excess
+                    // Metal can return the last roll's textures during this wait. Only use a reading
+                    // that still reserves the extra costs for an above-reference floor.
+                    if now > since, held == 0, live > reference, live < initialFloor { releasedFloor = live }
+                }
             } else {
                 aloneSince = nil
                 let (toCome, rendering) = lock.withLock {
@@ -612,6 +622,14 @@ final class MemoryGate: @unchecked Sendable {
             // Counted under the turns' lock, before another frame can be weighed beside it.
             if fits {
                 lock.withLock {
+                    // The first frame fit under the original ceiling. Freeze the lower floor before
+                    // any decode starts, while the footprint still belongs to the idle app.
+                    if admissions == 0, let releasedFloor, floorRead?.quiet == true {
+                        floor = releasedFloor
+                        floorRead = (now - created, true)
+                    }
+                    admissions += 1
+                    if alone { lone += 1 }
                     recent.append((now, decode, alone, showsOver ?? pendingWindow, showsOver != nil))
                     if let frame, filmPasses > 0 { filmPassesToCome[frame] = filmPasses }
                     if let frame, masks > 0 { masksToCome[frame] = masks }
@@ -621,11 +639,7 @@ final class MemoryGate: @unchecked Sendable {
             }
             return fits
         }, stopped: stopped) else { return false }
-        lock.withLock {
-            admissions += 1
-            if waited { waits += 1 }
-            if alone { lone += 1 }
-        }
+        if waited { lock.withLock { waits += 1 } }
         return true
     }
 
