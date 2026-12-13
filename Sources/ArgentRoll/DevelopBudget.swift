@@ -601,15 +601,11 @@ final class MemoryGate: @unchecked Sendable {
                 // Weighed too, but it waits only for memory on its way back, so a develop never stalls.
                 let since = aloneSince ?? now
                 aloneSince = since
-                if now - since >= loneWait {
-                    fits = true
-                } else {
-                    let live = footprint()
-                    fits = live + decode + masks + render <= ceiling - excess
-                    // Metal can return the last roll's textures during this wait. Only use a reading
-                    // that still reserves the extra costs for an above-reference floor.
-                    if now > since, held == 0, live > reference, live < initialFloor { releasedFloor = live }
-                }
+                // Metal can return the last roll's textures up to and including the final retry.
+                // The timeout guarantees progress even if this frame still does not fit.
+                let live = footprint()
+                fits = now - since >= loneWait || live + decode + masks + render <= ceiling - excess
+                if now > since, held == 0, live > reference, live < initialFloor { releasedFloor = live }
             } else {
                 aloneSince = nil
                 let (toCome, rendering) = lock.withLock {
@@ -622,8 +618,8 @@ final class MemoryGate: @unchecked Sendable {
             // Counted under the turns' lock, before another frame can be weighed beside it.
             if fits {
                 lock.withLock {
-                    // The first frame fit under the original ceiling. Freeze the lower floor before
-                    // any decode starts, while the footprint still belongs to the idle app.
+                    // Freeze the lower floor before any decode starts, while the footprint still
+                    // belongs to the idle app. Keep reserving costs for an above-reference floor.
                     if admissions == 0, let releasedFloor, floorRead?.quiet == true {
                         floor = releasedFloor
                         floorRead = (now - created, true)

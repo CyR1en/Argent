@@ -1645,10 +1645,12 @@ private final class InFlight: @unchecked Sendable {
         #expect(gate.admit(decode: 300, stopped: { false }))
     }
 
-    @Test func theFirstWaitReleasesOnlyTheMemoryThatCameBack() {
+    // Cover both an ordinary retry and the final reading when the wait expires.
+    @Test(arguments: [5.0, 0.000_001])
+    func theFirstWaitReleasesOnlyTheMemoryThatCameBack(loneWait: TimeInterval) {
         let footprint = Footprint(900)
         let gate = MemoryGate(ceiling: 1800, maxInFlight: 2, floorReference: 250, pendingWindow: 30,
-                              loneWait: 5, footprint: { footprint.value })
+                              loneWait: loneWait, footprint: { footprint.value })
         // The first decode cannot fit under 1800 - (900 - 250). The prior roll returns 500 bytes.
         #expect(gate.admit(decode: 400, stopped: { footprint.value = 400; return false }))
         #expect(gate.floorReport.floor == 400)
@@ -1674,21 +1676,24 @@ private final class InFlight: @unchecked Sendable {
         let deadline = ProcessInfo.processInfo.systemUptime + 5
         // Both lanes read 900 before the memory comes back. The second needs the new floor
         // to fit beside the first, even though it started waiting with the old one.
-        let admitted = await withTaskGroup(of: Bool.self) { group in
-            for i in 0..<2 {
-                group.addTask {
-                    gate.admit(decode: 400, stopped: {
+        // admit blocks on a condition. Both lanes must be able to reach it
+        // even when the cooperative executor has only one worker.
+        @Sendable func start(_ i: Int) async -> Bool {
+            await withCheckedContinuation { continuation in
+                Thread.detachNewThread {
+                    let started = gate.admit(decode: 400, stopped: {
                         if footprint.value == 400 || ProcessInfo.processInfo.systemUptime >= deadline { return true }
                         let both = waiting.withLock { lanes in lanes.insert(i); return lanes.count == 2 }
                         if both { footprint.value = 400 }
                         return false
                     })
+                    continuation.resume(returning: started)
                 }
             }
-            var count = 0
-            for await started in group where started { count += 1 }
-            return count
         }
+        async let first = start(0)
+        async let second = start(1)
+        let admitted = await [first, second].count(where: { $0 })
         #expect(admitted == 2)
         #expect(gate.floorReport.floor == 400)
         #expect(gate.loneCount == 1)
