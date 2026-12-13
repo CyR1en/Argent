@@ -720,33 +720,44 @@ public struct LUT3D: Sendable {
         return try gridValues(axis: axis, transform: transform)
     }
 
-    /// Transform a regular grid, or its exact source nodes when the grids coincide.
+    /// Transform a regular grid, or use the exact source nodes when it is a subgrid.
     /// Each worker writes disjoint blue planes. Check cancellation between bounded
     /// batches on the calling task, since the dispatch workers need not inherit it.
-    static func gridValues(axis: [Float], matching source: [Float]? = nil,
+    static func gridValues(axis: [Float], matching source: LUT3D? = nil,
                            transform: @Sendable (SIMD3<Float>) -> SIMD3<Float>) throws -> [Float] {
         let size = axis.count
         guard (2...128).contains(size) else { throw LUTError.badSize(size) }
         let plane = size * size * 3
-        if let source, source.count != size * plane {
-            throw LUTError.wrongEntryCount(expected: size * size * size, found: source.count / 3)
+        let side = source?.size ?? size
+        precondition((side - 1).isMultiple(of: size - 1), "Each requested node must coincide with a source node")
+        let sourceStep = (side - 1) / (size - 1) * 3
+        if let source, source.values.count != side * side * side * 3 {
+            throw LUTError.wrongEntryCount(expected: side * side * side, found: source.values.count / 3)
         }
-        let batchSize = 16
+        // One batch for a 17-point draft. A 65- or 97-point save also avoids
+        // a final single plane with the latency of a whole batch.
+        let batchSize = 17
         return try [Float](unsafeUninitializedCapacity: size * plane) { buffer, initialized in
             let output = UncheckedPointer(pointer: buffer.baseAddress!)
             for start in stride(from: 0, to: size, by: batchSize) {
                 try Task.checkCancellation()
                 let count = min(batchSize, size - start)
-                let workers = size >= 33 ? count : 1
+                let workers = size >= batchSize ? count : 1
                 DispatchQueue.concurrentPerform(iterations: workers) { worker in
                     let first = start + worker * count / workers
                     let end = start + (worker + 1) * count / workers
                     var i = first * plane
                     for b in first..<end {
-                        for g in axis {
+                        for g in axis.indices {
+                            var j = (b * side + g) * side * sourceStep
                             for r in axis {
-                                let input = if let source { SIMD3(source[i], source[i + 1], source[i + 2]) }
-                                            else { SIMD3(r, g, axis[b]) }
+                                let input: SIMD3<Float>
+                                if let source {
+                                    input = SIMD3(source.values[j], source.values[j + 1], source.values[j + 2])
+                                    j += sourceStep
+                                } else {
+                                    input = SIMD3(r, axis[g], axis[b])
+                                }
                                 let rgb = transform(input)
                                 output.pointer[i] = rgb.x
                                 output.pointer[i + 1] = rgb.y

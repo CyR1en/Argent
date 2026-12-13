@@ -115,13 +115,15 @@ public enum CustomStockCompiler {
         let outputSize = printSize(size, foundation: foundation)
         let print: LUT3D
         if let foundation, foundation.monochrome == nil, offset == .zero,
-           foundation.print.isUnitDomain, foundation.print.size == outputSize {
+           foundation.print.isUnitDomain, (foundation.print.size - 1).isMultiple(of: outputSize - 1) {
+            // The preview takes every fourth node of a 65 grid or every sixth of a 97 grid.
             // Matching dye nodes are exact. Reconstructing an address with a reciprocal step and
             // interpolating it shifts 10 of the 97 coordinates and can change the stored half.
             try Task.checkCancellation()
-            let source = foundation.print.values
-            if printPresence.active == 0, printParameters.printActive == 0, curves == nil, finish.isIdentity {
-                print = try LUT3D(size: outputSize, values: source)
+            let source = foundation.print
+            if source.size == outputSize, printPresence.active == 0, printParameters.printActive == 0,
+               curves == nil, finish.isIdentity {
+                print = try LUT3D(size: outputSize, values: source.values)
             } else {
                 print = try makeLUT(size: outputSize, matching: source, sample: finishPrint)
             }
@@ -212,7 +214,7 @@ public enum CustomStockCompiler {
                            midGray: source.midGray)
     }
 
-    private static func makeLUT(size: Int, decoding encoding: LogEncoding? = nil, matching source: [Float]? = nil,
+    private static func makeLUT(size: Int, decoding encoding: LogEncoding? = nil, matching source: LUT3D? = nil,
                                 sample: @Sendable (SIMD3<Float>) -> SIMD3<Float>) throws -> LUT3D {
         // Custom stocks use the historical reciprocal step. Decode a negative axis
         // only once instead of repeating the same exponential at every node.

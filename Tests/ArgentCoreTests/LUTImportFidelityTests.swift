@@ -114,16 +114,55 @@ import Testing
         #expect(toned.print.values == expected)
     }
 
-    @Test func matchingSizeStillRespectsTheAuthorDomainAndPrintOffset() throws {
-        let unit = LUT3D.identity(size: 3)
+    @Test func matchingNodesStillRespectTheAuthorDomainAndPrintOffset() throws {
+        let unit = LUT3D.identity(size: 5)
         let custom = try LUT3D.parseCube("DOMAIN_MIN -1 0 0\nDOMAIN_MAX 1 2 1\n" + unit.cubeText(title: "Range"))
         for (lut, exposure) in [(custom, Float(0)), (unit, Float(1))] {
             let base = foundation(print: lut)
             let settings = DevelopSettings(printExposure: exposure)
             let spec = try CustomStockSpec(baking: base, settings: settings)
-            let stock = try CustomStockCompiler.compile(spec, id: "user-edit", name: "Edit", base: base, size: lut.size)
             let gray = SIMD3<Float>(repeating: 0.5)
-            #expect(stock.print.sample(encoded: gray) == lut.sample(encoded: gray + settings.printOffset(for: base)))
+            for size in [3, lut.size] {
+                let stock = try CustomStockCompiler.compile(spec, id: "user-edit", name: "Edit", base: base, size: size)
+                #expect(stock.print.sample(encoded: gray) == lut.sample(encoded: gray + settings.printOffset(for: base)))
+            }
         }
+    }
+
+    @Test func draftUsesExactNodesOfEachFinerPrintGrid() throws {
+        // The 13-point case also catches the reciprocal error at coordinate 7.
+        for (side, size) in [(65, 17), (97, 17), (25, 13)] {
+            let step = (side - 1) / (size - 1)
+            var lut = LUT3D.identity(size: side)
+            let paper = SIMD3<Float>(1.5, 1, 0.75)
+            var expected: [Float] = []
+            for b in stride(from: 0, to: side, by: step) {
+                for g in stride(from: 0, to: side, by: step) {
+                    for r in stride(from: 0, to: side, by: step) {
+                        let i = ((b * side + g) * side + r) * 3
+                        let rgb = SIMD3(Float(2 * r - b), Float(3 * g - r), Float(5 * b - g)) / 256
+                        for channel in 0..<3 {
+                            lut.values[i + channel] = rgb[channel]
+                            expected.append(rgb[channel] * paper[channel])
+                        }
+                    }
+                }
+            }
+            let base = foundation(print: lut)
+            var spec = CustomStockSpec(derivedFrom: base)
+            spec.paperTone = paper
+            let draft = try CustomStockCompiler.compile(spec, id: "user-draft", name: "Draft", base: base, size: size)
+            #expect(draft.print.values == expected)
+        }
+    }
+
+    @Test func draftInterpolatesBetweenNoncoincidentNodes() throws {
+        var lut = LUT3D.identity(size: 6)
+        lut.values[2 * 3] = 0.25
+        lut.values[3 * 3] = 1.5
+        let base = foundation(print: lut)
+        let draft = try CustomStockCompiler.compile(.init(derivedFrom: base), id: "user-draft", name: "Draft",
+                                                    base: base, size: 3)
+        #expect(draft.print.values[3] == 0.875)
     }
 }
