@@ -56,7 +56,8 @@ enum AgentFrameLook {
         var settings = try DevelopmentResolver.resolve(
             stock: resolved, stockDigest: digest, controls: model.controls(for: frame), aim: aim,
             manual: RollModel.printable(edit), grain: model.grain(for: frame).amount,
-            halation: OutputSettings.halationAmount(model.halation(for: frame)), grainSeed: frame.grainSeed
+            halation: OutputSettings.halationAmount(model.halation(for: frame)), grainSeed: frame.grainSeed,
+            isStockTrial: !usePinnedStock
         )
         if let exposure {
             let adjustments = try settings.manual.adjustments.setting(.exposure, to: exposure)

@@ -57,9 +57,13 @@ enum AgentRollView {
         let name: AgentValue
 
         @MainActor init?(index: Int, in model: RollModel) {
-            guard let stock = model.installedStocks[safe: index],
-                  let id = agentReadStockID(stock.id, installed: true),
-                  let revision = AgentReferences.stockRevision(stock, renderDigest: model.stockDigests[safe: index])
+            guard let stock = model.installedStocks[safe: index] else { return nil }
+            self.init(index: index, stock: stock, renderDigest: model.stockDigests[safe: index])
+        }
+
+        @MainActor init?(index: Int, stock: Stock, renderDigest: String?) {
+            guard let id = agentReadStockID(stock.id, installed: true),
+                  let revision = AgentReferences.stockRevision(stock, renderDigest: renderDigest)
             else { return nil }
             self.index = index
             self.id = id
@@ -380,10 +384,15 @@ enum AgentRollView {
                 picture = .neutral
                 if stock == nil { issue = .stockMissing }
                 stock = nil
-            } else if let stock {
+            } else if let choice = stock {
                 do {
-                    let look = try AgentFrameLook.film(for: frame, stock: stock.index, startingPoint: starting != nil,
+                    let look = try AgentFrameLook.film(for: frame, stock: choice.index, startingPoint: starting != nil,
                                                        exposure: exposure, usePinnedStock: usePinnedStock, in: model)
+                    if case .film(_, _, let pin?) = look {
+                        guard let resolved = StockChoice(index: choice.index, stock: pin.stock, renderDigest: pin.digest)
+                        else { throw AgentCode.stockMissing }
+                        stock = resolved
+                    }
                     request = OffWindowPreviews.Request(frame: frame, picture: look, space: .sRGB, pixels: side, printLimits: true)
                     picture = starting == nil ? .edited : .startingPoint
                 } catch {

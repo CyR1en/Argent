@@ -196,10 +196,12 @@ public enum DevelopmentResolver {
 
     /// Preview, comparison, and export use this same conversion. Grain, halation and stock choices stay live;
     /// unchanged automatic choices retain their recorded resolved render across analysis updates. `halation` is
-    /// the multiple of the stock's own (`OutputSettings.halationAmount`).
+    /// the multiple of the stock's own (`OutputSettings.halationAmount`). An explicit preview trial may select
+    /// another revision of the same stock. Resolve it like a stock switch, keeping the saved pin intact.
     public static func resolve(stock: Stock, stockDigest: String, controls: RollControls, aim: PrintAim,
                                manual: ManualEdit?, grain: Float, halation: Float = 1, grainSeed: UInt32,
-                               sharpen: Bool = true, origin: AutomaticBaseline.Origin = .auto) throws -> DevelopSettings {
+                               sharpen: Bool = true, origin: AutomaticBaseline.Origin = .auto,
+                               isStockTrial: Bool = false) throws -> DevelopSettings {
         var settings: DevelopSettings
         if let edit = manual {
             let baseline = edit.baseline
@@ -211,7 +213,7 @@ public enum DevelopmentResolver {
             if baseline.baseRender.hasRetiredPrintCorrections {
                 throw Failure.retiredBaseline
             }
-            if baseline.stockID == stock.id && baseline.stockDigest != stockDigest {
+            if !isStockTrial && baseline.stockID == stock.id && baseline.stockDigest != stockDigest {
                 throw Failure.stockChanged(stock.displayName)
             }
             if baseline.stockID == stock.id && baseline.stockDigest == stockDigest && baseline.controls == controls {
