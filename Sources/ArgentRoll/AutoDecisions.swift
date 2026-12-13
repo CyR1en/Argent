@@ -23,6 +23,7 @@ public enum AutoDecisions {
     /// can discount discrepancies between nearly equivalent nominal shutter speeds.
     /// Linked frames keep the burn and dodge used to solve their print lightness.
     /// Matched lower-ISO shadows can confirm texture in uncalibrated high-ISO frames.
+    /// Repeats at different ISO can retain independently confirmed color changes.
     public static let version = "2026-12-12-1"
     public static let sequenceVersion = "2026-12-12-1"
 

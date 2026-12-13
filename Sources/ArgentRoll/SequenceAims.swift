@@ -95,6 +95,9 @@ public enum SequenceAims {
         public var weights: [Float]
         /// Spatial regions of the verified scene-color samples, in the same order.
         var regions: [Int] = []
+        /// Later minus earlier in red–blue and green–magenta stops. Zero where
+        /// the registered regions do not support a small, uniform change.
+        var castChange: SIMD2<Float> = .zero
         /// Local log luminance relative to 18% gray, paired with the scene samples.
         var earlierBaseStops: [Float] = []
         var laterBaseStops: [Float] = []
@@ -523,6 +526,55 @@ extension SequenceAims {
         for (k, job) in jobs.enumerated() { aims[job.url] = results[k] }
     }
 
+    /// Sensor gain can shift the decoded color of a fixed scene even at the same
+    /// camera white balance. Restore only differences erased by a common cast
+    /// that the two gray estimates and the registered regions independently show.
+    static func restoreRepeatColor(_ input: Input, links: [Link], aims: inout [URL: PrintAim]) {
+        func axes(_ cast: SIMD3<Float>) -> SIMD2<Float> {
+            let v = AutoBalance.axes(cast)
+            return SIMD2(v.redBlue, v.greenMagenta)
+        }
+        var changes: [Int: SIMD2<Float>] = [:]
+        for link in links where link.castChange != .zero {
+            let i = link.earlier, j = link.later, a = input.frames[i], b = input.frames[j]
+            guard link.overlap >= 0.9, let light = link.lightChange, abs(light) <= 1.0 / 6,
+                  a.info.model == b.info.model, !a.info.model.isEmpty,
+                  let ia = a.info.iso, let ib = b.info.iso, min(ia, ib) > 0, min(ia, ib) <= max(ia, ib) / 2,
+                  let ma = input.analyses[a.url], let mb = input.analyses[b.url],
+                  let t = ma.asShotTemperature, t > 0, t.isFinite, t == mb.asShotTemperature,
+                  ma.faces.isEmpty, mb.faces.isEmpty,
+                  ma.grayEstimate.count == 3, mb.grayEstimate.count == 3,
+                  ma.grayEstimate.allSatisfy(\.isFinite), mb.grayEstimate.allSatisfy(\.isFinite),
+                  let left = aims[a.url], let right = aims[b.url],
+                  left.cast == right.cast, left.indoorBalance == right.indoorBalance else { continue }
+
+            let center = axes(left.cast), p = axes(AutoBalance.cast(ma)), q = axes(AutoBalance.cast(mb))
+            var u = changes[i] ?? .zero, v = changes[j] ?? .zero
+            for k in 0..<2 {
+                let measured = link.castChange[k], direct = q[k] - p[k]
+                guard measured * direct > 0, abs(direct) <= 0.05 else { continue }
+                // Move each frame toward its own gray estimate. Split the smaller
+                // supported difference in proportion to those distances. Repeated
+                // evidence can extend a move, never add the same difference twice.
+                let sign: Float = measured > 0 ? 1 : -1
+                let l = max(0, sign * (center[k] - p[k])), r = max(0, sign * (q[k] - center[k]))
+                let limit = min(abs(measured), abs(direct))
+                let scale = limit / max(limit, l + r)
+                if scale * l > abs(u[k]) { u[k] = -sign * (scale * l) }
+                if scale * r > abs(v[k]) { v[k] = sign * (scale * r) }
+            }
+            changes[i] = u
+            changes[j] = v
+        }
+        for (i, change) in changes where change != .zero {
+            let url = input.frames[i].url
+            guard var aim = aims[url] else { continue }
+            let target = axes(aim.cast) + change
+            aim.cast = AutoBalance.cast(redBlue: target.x, greenMagenta: target.y)
+            aims[url] = aim
+        }
+    }
+
     static func hybrid(_ input: Input, links: [Link], parameters: Parameters) -> Result {
         var baseline = RollSmoothing.aims(input.frames, analyses: input.analyses)
         let initial = input.analyses.mapValues { AutoPrint.levelStops($0) }
@@ -539,6 +591,7 @@ extension SequenceAims {
         var aims = baseline, edges: [BalancedEdge] = []
         while !links.isEmpty {
             aims = sharedColor(input, links: links, own: baseline)
+            restoreRepeatColor(input, links: links, aims: &aims)
             var responseAims = aims
             for (frame, level) in zip(frames, original) {
                 if let level { responseAims[frame.url]?.level = level }

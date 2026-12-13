@@ -158,10 +158,103 @@ import Testing
         }
         #expect(E.measuredShift(patches([0,0,0,0], SIMD3(0.2,0.2,0)), expected: 0) == nil)
         #expect(E.measuredShift(patches([-3,0,0,0], SIMD3(repeating: 0.18)), expected: 0) == nil)
-        #expect(E.measuredShift(patches([2,2,2,2], SIMD3(repeating: 0.18)), expected: 2) == 2)
+        #expect(E.measuredShift(patches([2,2,2,2], SIMD3(repeating: 0.18)), expected: 2)?.light == 2)
         var local = patches([0,0,0,0], SIMD3(repeating: 0.18))
         for i in local.tiles.indices where local.tiles[i] == 3 { local.b[i].x *= exp2(0.17) }
         #expect(E.measuredShift(local, expected: 0) == nil)
+    }
+
+    @Test func aRepeatNeedsSpatialAgreementOnEachColorAxis() throws {
+        func change(_ agreeing: Int, green: Float) throws -> SIMD2<Float> {
+            var patches = E.Patches()
+            for tile in 0..<16 {
+                let tint = tile < agreeing ? green : -green
+                let gain = SIMD3(exp2(Float(-0.008)), exp2(tint), exp2(Float(0.008)))
+                for y: Float in [0.03, 0.10, 0.22, 0.52] {
+                    patches.a.append(SIMD3(repeating: y))
+                    patches.b.append(y * gain)
+                    patches.tiles.append(tile)
+                }
+            }
+            return try #require(E.measuredShift(patches, expected: 0)).cast
+        }
+        let supported = try change(14, green: 0.02)
+        #expect(abs(supported.x + 0.016) < 0.00001 && abs(supported.y - 0.02) < 0.00001)
+        let mixed = try change(13, green: 0.02)
+        #expect(mixed.x == supported.x && mixed.y == 0)
+        #expect(try change(16, green: 0.001).y == 0)
+        #expect(try change(16, green: -0.07).y == 0)
+    }
+
+    private func repeatInput(iso: Int = 800, model: String = "A") -> S.Input {
+        func shot(_ i: Int, _ gain: Int, _ body: String) -> Frame {
+            let f = frame(i)
+            var info = f.info
+            info.model = body
+            info.iso = gain
+            info.exposureTime = info.exposureTime.map { $0 * 100 / Double(gain) }
+            return Frame(id: i, url: f.url, info: info)
+        }
+        var first = analysis(), last = analysis()
+        first.grayEstimate = [0.01, -0.01, -0.01]
+        last.grayEstimate = [-0.01, 0.03, 0.01]
+        first.asShotTemperature = 5400
+        last.asShotTemperature = 5400
+        return input([shot(0, 100, "A"), shot(1, iso, model)], [first, last])
+    }
+
+    @Test func verifiedIsoRepeatRestoresOnlyTheSmallerSupportedColorDifference() throws {
+        let roll = repeatInput(), a = roll.frames[0].url, b = roll.frames[1].url
+        let original = [a: PrintAim(level: 0.2, burn: 0.4), b: PrintAim(level: -0.1, dodge: 0.3)]
+        var edge = link(0, 1)
+        edge.castChange = SIMD2(-0.02, 0.048)
+        var weaker = edge
+        weaker.castChange = SIMD2(-0.01, 0.025)
+        var aims = original, reversed = original
+        S.restoreRepeatColor(roll, links: [edge, weaker, edge], aims: &aims)
+        S.restoreRepeatColor(roll, links: [weaker, edge], aims: &reversed)
+        #expect(aims == reversed)
+        let first = AutoBalance.axes(try #require(aims[a]).cast)
+        let last = AutoBalance.axes(try #require(aims[b]).cast)
+        #expect(abs(first.redBlue - 0.01) < 1e-6 && abs(last.redBlue + 0.01) < 1e-6)
+        #expect(abs(first.greenMagenta + 0.01) < 1e-6 && abs(last.greenMagenta - 0.03) < 1e-6)
+        for url in [a, b] { aims[url]?.cast = .zero }
+        #expect(aims == original)
+    }
+
+    @Test func aRepeatCannotOverrideAConflictOrAnExistingColorDecision() {
+        let roll = repeatInput(), a = roll.frames[0].url, b = roll.frames[1].url
+        let original = [a: PrintAim(), b: PrintAim()]
+        var edge = link(0, 1)
+        edge.castChange = SIMD2(-0.02, 0.03)
+        func unchanged(_ input: S.Input, _ link: S.Link, _ base: [URL: PrintAim]) -> Bool {
+            var aims = base
+            S.restoreRepeatColor(input, links: [link], aims: &aims)
+            return aims == base
+        }
+        #expect(unchanged(repeatInput(iso: 100), edge, original))
+        #expect(unchanged(repeatInput(model: "B"), edge, original))
+        var changed = roll
+        changed.analyses[b]?.asShotTemperature = 5100
+        #expect(unchanged(changed, edge, original))
+        changed = roll
+        changed.analyses[b]?.faces = [face(0.1)]
+        #expect(unchanged(changed, edge, original))
+        changed = roll
+        changed.analyses[b] = changed.analyses[a]
+        #expect(unchanged(changed, edge, original))
+        var conflict = edge
+        conflict.castChange = -edge.castChange
+        #expect(unchanged(roll, conflict, original))
+        conflict = edge
+        conflict.overlap = 0.7
+        #expect(unchanged(roll, conflict, original))
+        conflict = edge
+        conflict.lightChange = 0.25
+        #expect(unchanged(roll, conflict, original))
+        var prior = original
+        prior[a]?.cast = SIMD3(0.01, 0, -0.01)
+        #expect(unchanged(roll, edge, prior))
     }
 
     @Test func captureIntentAndMeasuredCyclesCutLinks() {

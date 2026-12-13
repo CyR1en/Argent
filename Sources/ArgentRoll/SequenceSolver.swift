@@ -38,7 +38,10 @@ extension SequenceAims {
             return nil
         }
         func flat(_ v: [SIMD3<Float>]) -> [Float] { v.flatMap { [$0.x, $0.y, $0.z] } }
-        let scalars = { (l: Link) in [l.shift, l.confidence, l.overlap, l.correlation, l.lightChange == nil ? 0 : 1, l.lightChange ?? 0] }
+        let scalars = { (l: Link) in
+            [l.shift, l.confidence, l.overlap, l.correlation, l.lightChange == nil ? 0 : 1, l.lightChange ?? 0,
+             l.castChange.x, l.castChange.y]
+        }
         return order(scalars(a), scalars(b)) ?? order(a.weights, b.weights)
             ?? order(a.earlierBaseStops, b.earlierBaseStops) ?? order(a.laterBaseStops, b.laterBaseStops)
             ?? (a.regions != b.regions ? a.regions.lexicographicallyPrecedes(b.regions) : nil)
