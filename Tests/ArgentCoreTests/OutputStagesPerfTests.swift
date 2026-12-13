@@ -6,6 +6,15 @@ import QuartzCore
 import Testing
 @testable import ArgentCore
 
+/// A failed blit or probe can leave the destination blank or unchanged.
+/// Surface Metal's diagnostic before checking the terminal state.
+private func completeOutputCommand(_ commandBuffer: MTLCommandBuffer) throws {
+    commandBuffer.commit()
+    commandBuffer.waitUntilCompleted()
+    if let error = commandBuffer.error { throw error }
+    try #require(commandBuffer.status == .completed)
+}
+
 @Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["ARGENT_BENCH"] == "1"))
 struct OutputStagesBenchTests {
     private static let root = URL(fileURLWithPath: #filePath)
@@ -55,8 +64,7 @@ struct OutputStagesBenchTests {
             let blit = try #require(cb.makeBlitCommandEncoder())
             blit.copy(from: displayTex, to: copyBuf.texture)
             blit.endEncoding()
-            cb.commit()
-            cb.waitUntilCompleted()
+            try completeOutputCommand(cb)
         }
         report("OutputGamut 33MP sRGB copy", try median {
             let out = try gamutStage.map(displayTex, into: .sRGB, gamut: .current, inPlace: false)
@@ -285,9 +293,7 @@ struct OutputStagesBenchTests {
         let commandBuffer = try #require(gpu.queue.makeCommandBuffer()), blit = try #require(commandBuffer.makeBlitCommandEncoder())
         blit.copy(from: texture, to: made)
         blit.endEncoding()
-        commandBuffer.commit()
-        commandBuffer.waitUntilCompleted()
-        try #require(commandBuffer.status == .completed)
+        try completeOutputCommand(commandBuffer)
         return made
     }
 
@@ -496,11 +502,8 @@ struct OutputStagesBenchTests {
             encoder.setBuffer(counters, offset: 4, index: 4)
             encoder.dispatchThreads(MTLSize(width: hues, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 64, height: 1, depth: 1))
             encoder.endEncoding()
-            commandBuffer.commit()
-            commandBuffer.waitUntilCompleted()
             // A probe that failed on the GPU leaves the counters at their zeros, which would read as no miss.
-            #expect(commandBuffer.status == .completed)
-            if let error = commandBuffer.error { throw error }
+            try completeOutputCommand(commandBuffer)
             let result = counters.contents().bindMemory(to: UInt32.self, capacity: 2)
             #expect(result[0] == 0, "\(space): \(result[0]) of \(hues) hues outside the table's interval, by up to \(Float(bitPattern: result[1]))")
         }
@@ -653,8 +656,7 @@ struct OutputStagesDumpTests {
             let commandBuffer = try #require(gpu.queue.makeCommandBuffer()), blit = try #require(commandBuffer.makeBlitCommandEncoder())
             blit.copy(from: texture, to: readable)
             blit.endEncoding()
-            commandBuffer.commit()
-            commandBuffer.waitUntilCompleted()
+            try completeOutputCommand(commandBuffer)
         }
         let bytesPerPixel: Int
         switch texture.pixelFormat {
