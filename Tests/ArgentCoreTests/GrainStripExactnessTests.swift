@@ -143,15 +143,20 @@ import Testing
                                                halation: variant.effects, sharpen: variant.effects)
                 let label = "\(id) \(size) grain \(variant.grain) \(variant.dyes) effects \(variant.effects)"
                 let perTile = try renderer.render(picture, settings: settings, presence: nil, grainWindow: window, dyes: variant.dyes)
+                try #require(perTile.image.texture.width == size.width && perTile.image.texture.height == size.height,
+                             "\(label) per tile")
+                try #require(perTile.image.texture.pixelFormat == .rgba16Float)
                 let expected = bits(perTile.image.texture)
                 let strips = DyeCloudPrint.Strips()
                 let stripped = try renderer.render(picture, settings: settings, presence: nil, grainWindow: window, dyes: variant.dyes,
                                                    grainStrips: strips)
                 let route = id == Self.plain ? nil : size.route
                 #expect(strips.route == route, "\(label): route \(String(describing: strips.route))")
+                try #require(stripped.image.texture.width == size.width && stripped.image.texture.height == size.height,
+                             "\(label) strips")
+                try #require(stripped.image.texture.pixelFormat == .rgba16Float)
                 let actual = bits(stripped.image.texture)
-                let differing = zip(expected, actual).filter { $0 != $1 }.count
-                #expect(differing == 0, "\(label): \(differing) of \(expected.count) half floats differ")
+                #expect(actual == expected, "\(label)")
                 if route == nil {
                     #expect(strips.textures.isEmpty, "\(label): strips held where the per-tile kernels ran")
                 } else {

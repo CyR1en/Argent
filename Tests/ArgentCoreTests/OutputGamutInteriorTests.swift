@@ -109,7 +109,9 @@ import simd
         }
         let texture = try GamutTestColour.texture(gpu, samples, format: .rgba32Float)
         let result = try #require(try gpu.mapOutputGamut(texture, into: .sRGB, gamut: .current, inPlace: false))
+        try OutputStagesParityTests.requireSameLayout(result.texture, as: texture)
         let pixels = GamutTestColour.pixels(result.texture, count: samples.count)
+        try #require(pixels.count == samples.count)
         var unchanged = 0, moved = 0
         for (source, pixel) in zip(samples, pixels) {
             let expected = OutputGamut.current.mapped(source, into: .sRGB)
@@ -143,9 +145,11 @@ import simd
         for format in [MTLPixelFormat.rgba16Float, .rgba32Float] {
             let input = try GamutTestColour.texture(gpu, samples, format: format)
             let expected = try #require(try reference.mapped(input, into: space, gamut: gamut))
+            try OutputStagesParityTests.requireSameLayout(expected, as: input)
             let bytes = OutputStagesParityTests.texels(expected)
             #expect(bytes != OutputStagesParityTests.texels(input))
             let copy = try #require(try stage.map(input, into: space, gamut: gamut, inPlace: false))
+            try OutputStagesParityTests.requireSameLayout(copy.texture, as: input)
             #expect(OutputStagesParityTests.texels(copy.texture) == bytes)
             #expect(try stage.map(input, into: space, gamut: gamut, inPlace: true) == nil)
             #expect(OutputStagesParityTests.texels(input) == bytes)

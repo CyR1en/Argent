@@ -287,7 +287,13 @@ struct OutputStagesBenchTests {
         blit.endEncoding()
         commandBuffer.commit()
         commandBuffer.waitUntilCompleted()
+        try #require(commandBuffer.status == .completed)
         return made
+    }
+
+    static func requireSameLayout(_ output: MTLTexture, as input: MTLTexture) throws {
+        try #require(output.width == input.width && output.height == input.height)
+        try #require(output.pixelFormat == input.pixelFormat)
     }
 
     /// A texture's texels as stored.
@@ -403,12 +409,16 @@ struct OutputStagesBenchTests {
             for (name, texture) in inputs {
                 let before = Self.texels(texture)
                 for space in OutputSpace.allCases {
-                    let expected = Self.texels(try #require(try main.mapped(texture, into: space, gamut: .v2026_12_08_1)))
+                    let reference = try #require(try main.mapped(texture, into: space, gamut: .v2026_12_08_1))
+                    try Self.requireSameLayout(reference, as: texture)
+                    let expected = Self.texels(reference)
                     let copied = try #require(try stage.map(texture, into: space, gamut: .v2026_12_08_1, inPlace: false))
+                    try Self.requireSameLayout(copied.texture, as: texture)
                     let got = Self.texels(copied.texture)
                     #expect(got == expected, "\(name) into \(space), a copy: \(Self.differingTexels(got, expected)) samples differ")
                     let given = try Self.copy(gpu, texture)
                     #expect(try stage.map(given, into: space, gamut: .v2026_12_08_1, inPlace: true) == nil)
+                    try Self.requireSameLayout(given, as: texture)
                     let inPlace = Self.texels(given)
                     #expect(inPlace == expected, "\(name) into \(space), in place: \(Self.differingTexels(inPlace, expected)) samples differ")
                     #expect(try stage.map(texture, into: space, gamut: .clip, inPlace: false) == nil)

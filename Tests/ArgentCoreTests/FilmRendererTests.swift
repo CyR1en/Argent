@@ -447,6 +447,8 @@ import Testing
         }
         let frame = LinearFrame(image: PooledTexture(unpooled: texture), decoderVersion: "test", scale: 1)
         let rendered = try renderer.render(frame, settings: settings)
+        try #require(rendered.image.texture.width == 2 && rendered.image.texture.height == 2)
+        try #require(rendered.image.texture.pixelFormat == .rgba16Float)
         var out = [Float16](repeating: 0, count: 2 * 2 * 4)
         out.withUnsafeMutableBytes { buffer in
             rendered.image.texture.getBytes(buffer.baseAddress!, bytesPerRow: 2 * 8,
