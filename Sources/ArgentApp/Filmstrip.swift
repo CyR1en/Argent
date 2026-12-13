@@ -235,9 +235,9 @@ private struct FilmstripThumbnail: View {
         return contrast == .increased ? Graphite.strongBorder : Graphite.secondaryText.opacity(0.6)
     }
 
+    // Keep adjacent prints at the same brightness. The rings carry selection and hover.
     private var picture: some View {
         FrameCell(frame: frame, width: FilmstripWindow.thumbnail, stock: stock, priority: .low)
-            .opacity(isOpen || isHovered || isMenuShown ? 1 : 0.72)
             .overlay(alignment: .bottomLeading) {
                 Text(verbatim: String(format: "%02d", number))
                     .font(.system(size: 8, design: .monospaced))

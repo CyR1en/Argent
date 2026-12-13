@@ -1253,6 +1253,25 @@ extension Schema3AndArchiveTests {
             }
         }
 
+        @Test(.enabled(if: !Self.revisions(of: "2026-12-08-schema3").isEmpty))
+        func nativeMatrixRevisionIsAvailableForEveryPinnedStock() throws {
+            let archive = StockArchive(roots: [Self.archiveRoot])
+            let revisions = Self.revisions(of: "2026-12-08-schema3")
+            #expect(revisions.count == 15)
+            for (id, digest) in revisions {
+                let stock = try #require(archive.revision(id: id, digest: digest), "\(id)")
+                #expect(stock.digest == digest)
+                guard let response = stock.captureResponse else { continue }
+                #expect(stock.captureIlluminant(response.nativeIlluminant) == nil)
+                for (key, entry) in response.illuminants {
+                    #expect(entry.matrix == stock.exposureTransform?.matrix, "\(id) \(key)")
+                    let layer = try #require(LayerExposure(stock: stock, captureIlluminantID: key))
+                    #expect(layer.matrix == entry.matrix && layer.cameraGray == entry.cameraGray
+                            && layer.targetGain == entry.targetGain, "\(id) \(key)")
+                }
+            }
+        }
+
         /// Edits pinned to a 2026-12-06-schema3 digest keep rendering as they did: each stock resolves by the digest the
         /// script filed it under, and every capture light it offers, its native one included, keeps its id and exposes
         /// through its own entry (a simplex fit then), as before every light took the stock's own matrix.

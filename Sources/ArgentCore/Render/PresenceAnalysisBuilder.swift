@@ -48,15 +48,28 @@ final class PresenceAnalysisBuilder: PresenceAnalysisBuilding, @unchecked Sendab
 
     private func record(_ build: Build) { lock.withLock { last = build } }
 
-    /// The analysis's kernels, in a library of their own after the tone base's, whose kernels and helpers they use: compiled the first
+    /// A footprint up to three pixels wide and high can touch at most four texels per axis, including partial edges.
+    /// One thread can read each such row together. On larger footprints eight lanes share a field pixel's rows.
+    private struct AreaAverage {
+        let single: MTLComputePipelineState
+        let rows: MTLComputePipelineState
+
+        func dispatch(_ encoder: MTLComputeCommandEncoder, frame: LinearFrame, size: (width: Int, height: Int)) {
+            let small = frame.width <= 3 * size.width && frame.height <= 3 * size.height
+            encoder.setComputePipelineState(small ? single : rows)
+            encoder.dispatchThreads(MTLSize(width: size.width * (small ? 1 : 8), height: size.height, depth: 1),
+                                    threadsPerThreadgroup: MTLSize(width: 32, height: 8, depth: 1))
+        }
+    }
+
+    /// The analysis's kernels, in a library of their own after the tone base's, whose structs and helpers they use: compiled the first
     /// time a frame has Texture, Clarity or Dehaze set, so a roll without them compiles nothing.
     private struct Kernels {
-        let toneBase: ToneBaseField.Kernels
-        let clarityGuide: MTLComputePipelineState
+        let clarityGuide: AreaAverage
         let bandGuide: MTLComputePipelineState
         let bandRows: MTLComputePipelineState
         let bandColumns: MTLComputePipelineState
-        let hazeArea: MTLComputePipelineState
+        let hazeArea: AreaAverage
         let hazeDarkRows: MTLComputePipelineState
         let hazeErodeColumns: MTLComputePipelineState
         let hazeTerms: MTLComputePipelineState
@@ -69,12 +82,11 @@ final class PresenceAnalysisBuilder: PresenceAnalysisBuilding, @unchecked Sendab
                 guard let function = library.makeFunction(name: name) else { throw GPUError.shaderFunctionMissing(name) }
                 return try device.makeComputePipelineState(function: function)
             }
-            toneBase = try ToneBaseField.Kernels(library: library, device: device)
-            clarityGuide = try pipeline("presence_clarity_guide")
+            clarityGuide = try AreaAverage(single: pipeline("presence_clarity_small"), rows: pipeline("presence_clarity_guide"))
             bandGuide = try pipeline("presence_band_guide")
             bandRows = try pipeline("presence_band_rows")
             bandColumns = try pipeline("presence_band_columns")
-            hazeArea = try pipeline("presence_haze_area")
+            hazeArea = try AreaAverage(single: pipeline("presence_haze_small"), rows: pipeline("presence_haze_area"))
             hazeDarkRows = try pipeline("presence_haze_dark_rows")
             hazeErodeColumns = try pipeline("presence_haze_erode_columns")
             hazeTerms = try pipeline("presence_haze_terms")
@@ -111,11 +123,9 @@ final class PresenceAnalysisBuilder: PresenceAnalysisBuilding, @unchecked Sendab
         let fields = PresenceAnalysis.ClarityFields(positive: try texture(size.width, size.height, label: "Presence Clarity, positive"),
                                                     negative: try texture(size.width, size.height, label: "Presence Clarity, negative"))
         let seconds = try run { encoder in
-            encoder.setComputePipelineState(made.clarityGuide)
             encoder.setTexture(frame.texture, index: 0)
             encoder.setTexture(guide, index: 1)
-            encoder.dispatchThreads(MTLSize(width: size.width * 8, height: size.height, depth: 1),
-                                    threadsPerThreadgroup: MTLSize(width: 32, height: 8, depth: 1))
+            made.clarityGuide.dispatch(encoder, frame: frame, size: size)
             encodeBoxes(encoder, made, parameters: positive, guide: guide, scratch: scratch, output: fields.positive)
             encodeBoxes(encoder, made, parameters: negative, guide: guide, scratch: scratch, output: fields.negative)
         }
@@ -336,12 +346,10 @@ final class PresenceAnalysisBuilder: PresenceAnalysisBuilding, @unchecked Sendab
 
         let waited = ContinuousClock.now
         let fieldSeconds = try run { encoder in
-            encoder.setComputePipelineState(made.hazeArea)
             encoder.setTexture(frame.texture, index: 0)
             encoder.setBuffer(light, offset: 0, index: 0)
             encoder.setBytes(&haze, length: MemoryLayout<Haze>.stride, index: 1)
-            encoder.dispatchThreads(MTLSize(width: size.width * 8, height: size.height, depth: 1),
-                                    threadsPerThreadgroup: MTLSize(width: 32, height: 8, depth: 1))
+            made.hazeArea.dispatch(encoder, frame: frame, size: size)
             eroded(encoder)
         }
         let quantiled = ContinuousClock.now
@@ -382,99 +390,67 @@ final class PresenceAnalysisBuilder: PresenceAnalysisBuilding, @unchecked Sendab
         return (PresenceAnalysis.HazeEstimate(transmission: transmission, airlight: SIMD3<Float>(airlight)), dark)
     }
 
-    /// Specialized zero-closure airlight quantile/median directly over the shared GPU `Float` and `SIMD4<Float>` buffers.
-    /// Produces the exact same result as `airlight(count:dark:colour:chosen:constants:)` at >20x speed.
-    private static func airlightFast(count: Int, minima: UnsafePointer<Float>, colours: UnsafePointer<SIMD4<Float>>,
-                                     chosen: UnsafeMutableBufferPointer<UInt32>, constants: PresenceConstants.Dehaze) -> SIMD3<Double> {
-        let q = Double(constants.airlightQuantile)
-        let h = q * Double(count - 1), below = Int(h.rounded(.down)), t = h - Double(below)
-        let capacity = count - below
-        // Maintain min-heap of the `capacity` largest Float values with fast register-cached rejection.
-        var heap = [Float](repeating: 0, count: capacity)
-        var filled = 0
-        var minTop: Float = -.infinity
-        var idx = 0
-        while idx < count && filled < capacity {
-            let v = minima[idx]
-            heap[filled] = v
-            var child = filled
-            while child > 0 {
-                let parent = (child - 1) >> 1
-                if heap[parent] > heap[child] {
-                    heap.swapAt(child, parent)
-                    child = parent
-                } else {
-                    break
-                }
-            }
-            filled += 1
-            idx += 1
-        }
-        if filled > 0 { minTop = heap[0] }
-        // Fast unrolled 4-wide scan: >99% of pixels fail `v > minTop` and never touch the heap.
-        while idx + 4 <= count {
-            let v0 = minima[idx], v1 = minima[idx + 1], v2 = minima[idx + 2], v3 = minima[idx + 3]
-            if v0 > minTop || v1 > minTop || v2 > minTop || v3 > minTop {
-                for off in 0..<4 {
-                    let v = minima[idx + off]
-                    if v > minTop {
-                        heap[0] = v
-                        var parent = 0
-                        while true {
-                            let left = (parent << 1) + 1, right = left + 1
-                            var least = parent
-                            if left < capacity && heap[left] < heap[least] { least = left }
-                            if right < capacity && heap[right] < heap[least] { least = right }
-                            if least == parent { break }
-                            heap.swapAt(parent, least)
-                            parent = least
+    /// The airlight quantile rounded up to the first Float at or above it. The field is Float, so testing against this
+    /// cutoff includes exactly the same ties as comparing every pixel to the interpolated Double.
+    private static func airlightCutoff(count: Int, minima: UnsafePointer<Float>, quantile: Float) -> Float {
+        let threshold = linear(count: count, Double(quantile)) { below in
+            let capacity = count - below
+            var largest = Largest<Float>(capacity: capacity)
+            for i in 0..<capacity { largest.offer(minima[i]) }
+
+            // In scan order a rising gradient can replace the heap root at every pixel. Visit widely spaced blocks
+            // first, then fill the gaps. Each block number is an odd multiple of exactly one power of two.
+            let blockSize = 1024
+            let blocks = (count - capacity + blockSize - 1) / blockSize
+            var step = 1
+            while step <= blocks / 2 { step *= 2 }
+            while step > 0 {
+                for block in stride(from: step, through: blocks, by: 2 * step) {
+                    let end = count - (block - 1) * blockSize
+                    var i = max(capacity, end - blockSize)
+                    var minimum = largest.values[0]
+                    while i + 4 <= end {
+                        if minima[i] > minimum || minima[i + 1] > minimum || minima[i + 2] > minimum || minima[i + 3] > minimum {
+                            for k in 0..<4 { largest.offer(minima[i + k]) }
+                            minimum = largest.values[0]
                         }
-                        minTop = heap[0]
+                        i += 4
                     }
+                    for j in i..<end { largest.offer(minima[j]) }
                 }
+                step /= 2
             }
-            idx += 4
+            let (low, high) = largest.neighbours
+            return (Double(low), Double(high))
         }
-        while idx < count {
-            let v = minima[idx]
-            if v > minTop {
-                heap[0] = v
-                var parent = 0
-                while true {
-                    let left = (parent << 1) + 1, right = left + 1
-                    var least = parent
-                    if left < capacity && heap[left] < heap[least] { least = left }
-                    if right < capacity && heap[right] < heap[least] { least = right }
-                    if least == parent { break }
-                    heap.swapAt(parent, least)
-                    parent = least
-                }
-                minTop = heap[0]
-            }
-            idx += 1
-        }
-        // Smallest is heap[0]; second smallest (if capacity > 1) is min of its children heap[1], heap[2].
-        let low = Double(heap[0])
-        let high: Double
-        if capacity > 2 {
-            high = Double(min(heap[1], heap[2]))
-        } else if capacity == 2 {
-            high = Double(heap[1])
-        } else {
-            high = low
-        }
-        let span = high - low
-        let threshold = t >= 0.5 ? high - span * (1 - t) : low + span * t
-        let thresholdF = Float(threshold)
+        let rounded = Float(threshold)
+        return Double(rounded) < threshold ? rounded.nextUp : rounded
+    }
+
+    /// Select directly from the shared GPU buffers, reusing the least channel's space for pixel indices.
+    static func airlightFast(count: Int, minima: UnsafePointer<Float>, colours: UnsafePointer<SIMD4<Float>>,
+                             chosen: UnsafeMutableBufferPointer<UInt32>, constants: PresenceConstants.Dehaze) -> SIMD3<Double> {
+        precondition(count > 0 && chosen.count >= count)
+        let cutoff = airlightCutoff(count: count, minima: minima, quantile: constants.airlightQuantile)
         var taken = 0
-        for pixel in 0..<count {
-            let v = minima[pixel]
-            if v >= thresholdF || Double(v) >= threshold {
-                if Double(v) >= threshold {
-                    chosen[taken] = UInt32(pixel)
+        var i = 0
+        while i + 4 <= count {
+            if minima[i] >= cutoff || minima[i + 1] >= cutoff || minima[i + 2] >= cutoff || minima[i + 3] >= cutoff {
+                for k in 0..<4 where minima[i + k] >= cutoff {
+                    chosen[taken] = UInt32(i + k)
                     taken += 1
                 }
             }
+            i += 4
+        }
+        for pixel in i..<count where minima[pixel] >= cutoff {
+            chosen[taken] = UInt32(pixel)
+            taken += 1
+        }
+        // A clipped sky can select hundreds of thousands of identical colours. Their median is already known.
+        let first = colours[Int(chosen[0])]
+        if chosen[..<taken].allSatisfy({ colours[Int($0)] == first }) {
+            return pointwiseMax(SIMD3(Double(first.x), Double(first.y), Double(first.z)), SIMD3(repeating: airlightFloor))
         }
         if constants.airlightBrightShare > 0 {
             let luma = SIMD3<Double>(Rec2020.luma)
@@ -544,10 +520,9 @@ final class PresenceAnalysisBuilder: PresenceAnalysisBuilding, @unchecked Sendab
     /// kept in a heap as they pass: the airlight's reads the top 0.1 % of the field.
     static func quantile(count: Int, _ q: Double, _ value: (Int) -> Double) -> Double {
         linear(count: count, q) { below in
-            var largest = Largest(capacity: count - below)
+            var largest = Largest<Double>(capacity: count - below)
             for i in 0..<count { largest.offer(value(i)) }
-            let top = largest.values.sorted()
-            return (top[0], top.count > 1 ? top[1] : top[0])
+            return largest.neighbours
         }
     }
 
@@ -598,16 +573,21 @@ final class PresenceAnalysisBuilder: PresenceAnalysisBuilding, @unchecked Sendab
     }
 
     /// The `capacity` largest values offered, in a heap with the least of them on top.
-    struct Largest {
+    struct Largest<Value: Comparable> {
         let capacity: Int
-        private(set) var values: [Double] = []
+        private(set) var values: [Value] = []
 
         init(capacity: Int) {
             self.capacity = capacity
             values.reserveCapacity(capacity)
         }
 
-        mutating func offer(_ value: Double) {
+        /// Once full, the heap's two smallest values bracket the quantile. The second is the smaller child of the root.
+        var neighbours: (low: Value, high: Value) {
+            (values[0], capacity > 2 ? min(values[1], values[2]) : values[capacity - 1])
+        }
+
+        mutating func offer(_ value: Value) {
             if values.count < capacity {
                 values.append(value)
                 var child = values.count - 1
@@ -616,17 +596,15 @@ final class PresenceAnalysisBuilder: PresenceAnalysisBuilding, @unchecked Sendab
                     child = (child - 1) / 2
                 }
             } else if value > values[0] {
-                values[0] = value
                 var parent = 0
-                while true {
+                while 2 * parent + 1 < capacity {
                     let left = 2 * parent + 1, right = left + 1
-                    var least = parent
-                    if left < values.count, values[left] < values[least] { least = left }
-                    if right < values.count, values[right] < values[least] { least = right }
-                    if least == parent { break }
-                    values.swapAt(parent, least)
+                    let least = right < capacity && values[right] < values[left] ? right : left
+                    if values[least] >= value { break }
+                    values[parent] = values[least]
                     parent = least
                 }
+                values[parent] = value
             }
         }
     }

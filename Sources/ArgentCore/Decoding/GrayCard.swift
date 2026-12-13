@@ -38,9 +38,32 @@ public enum GrayCard {
             let red = Double(halves[i * 4]), green = Double(halves[i * 4 + 1]), blue = Double(halves[i * 4 + 2])
             luminances[i] = 0.2627 * red + 0.6780 * green + 0.0593 * blue
         }
-        luminances.sort()
-        func percentile(_ p: Double) -> Double { luminances[min(luminances.count - 1, Int(p * Double(luminances.count - 1)))] }
-        let low = max(percentile(0.1), 1e-9)
-        return Reading(luminance: percentile(0.5), spread: percentile(0.9) / low)
+
+        // Keep the lower rank at each percentile, including the lower median for an even box.
+        let last = luminances.count - 1
+        let low = last / 10, middle = last / 2, high = 9 * last / 10
+        func select(_ range: Range<Int>, depth: Int) {
+            guard range.count > 1, range.contains(low) || range.contains(middle) || range.contains(high) else { return }
+            guard depth > 0 else {
+                luminances[range].sort()
+                return
+            }
+            // Partition around the median of three samples. All ties are in their final places at once.
+            let mid = range.lowerBound + range.count / 2, quarter = range.count / 4
+            let a = luminances[mid - quarter], b = luminances[mid], c = luminances[mid + quarter]
+            let pivot = min(max(a, c), max(min(a, c), b))
+            let equal = luminances[range].partition { $0 >= pivot }
+            let above = luminances[equal..<range.upperBound].partition { $0 > pivot }
+            select(range.lowerBound..<equal, depth: depth - 1)
+            select(above..<range.upperBound, depth: depth - 1)
+        }
+        // Preserve the sort's handling of non-finite samples and its stable ordering of signed zeros.
+        if luminances.contains(where: { !$0.isFinite || ($0.isZero && $0.sign == .minus) }) {
+            luminances.sort()
+        } else if luminances.indices.dropFirst().contains(where: { luminances[$0] < luminances[$0 - 1] }) {
+            // After ceil(log2(count)) partitions, sort only the ranges still holding a requested rank.
+            select(luminances.indices, depth: Int.bitWidth - last.leadingZeroBitCount)
+        }
+        return Reading(luminance: luminances[middle], spread: luminances[high] / max(luminances[low], 1e-9))
     }
 }

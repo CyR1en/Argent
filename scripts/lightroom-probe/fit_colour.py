@@ -342,11 +342,18 @@ def knee(x, k, t):
     """The literature note's roll-off (section 2.7): y = k x up to x0 = t / k, then a rational curve that reaches the
     boundary y = 1 at x = 1 with a positive slope. k <= 1 is linear. Works on arrays of x and k."""
     x, k = np.broadcast_arrays(np.asarray(x, np.float64), np.asarray(k, np.float64))
-    x0 = np.where(k > 1, t / np.maximum(k, 1e-9), np.inf)
-    u = np.clip((x - x0) / np.where(np.isfinite(x0), 1 - x0, 1), 0, None)
-    a = k * (1 - x0) / (1 - t)
+    linear = k <= 1
+    if np.all(linear):
+        return np.asarray(k * x)
+    # NumPy evaluates both branches. Unit gain keeps the unused roll-off finite
+    # even when a zero-gain sample lies on the saturation boundary.
+    gain = np.maximum(k, 1.0)
+    x0 = t / gain
+    span = 1 - x0
+    u = np.maximum((x - x0) / span, 0)
+    a = gain * span / (1 - t)
     rolled = t + (1 - t) * a * u / (1 + (a - 1) * u)
-    return np.where(x <= x0, k * x, np.minimum(rolled, 1.0))
+    return np.where(linear | (x <= x0), k * x, np.minimum(rolled, 1.0))
 
 
 def sat_lightroom(c, s, weights):
@@ -2085,12 +2092,13 @@ def variant_key(v):
     return f"{slider}{value:+d} {method} m{m:g}"
 
 
-def render_print(job, stock, flags=FLAGS, binary=SPIKE, extra=()):
+def render_print(job, stock, flags=FLAGS, binary=None, extra=()):
     """argent-spike's print of `job`'s raw on `stock`, straight from the render (--print-out), in memory."""
     SCRATCH.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=SCRATCH) as folder:
         path = Path(folder) / "print.npy"
-        probe.spike(source_raw(job), folder, STOCKS / stock, *flags, *map(str, extra), "--print-out", path, binary=binary)
+        probe.spike(source_raw(job), folder, STOCKS / stock, *flags, *map(str, extra), "--print-out", path,
+                    binary=SPIKE if binary is None else binary)
         return np.load(path)
 
 

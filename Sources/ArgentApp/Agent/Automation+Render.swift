@@ -14,8 +14,9 @@ extension AgentAutomation {
             return
         }
         let stock = model.stockIndex(for: frame)
-        let request = OffWindowPreviews.Request(frame: frame, picture: .film(stock: stock, settings: model.settings(for: frame, stock: stock)),
-                                                space: space ?? model.output.space, pixels: pixels)
+        let picture = OffWindowPreviews.Picture.film(stock: stock, settings: model.settings(for: frame, stock: stock),
+                                                      stockOverride: model.previewStock(for: frame, stock: stock))
+        let request = OffWindowPreviews.Request(frame: frame, picture: picture, space: space ?? model.output.space, pixels: pixels)
         Task {
             do {
                 let preview = try await films.offWindowPreview(request)

@@ -60,7 +60,7 @@ import Testing
         #expect(mapped.version == 27 && mapped.requiredVersion == 27)
 
         let bytes = try mapped.encoded()
-        #expect(String(decoding: bytes, as: UTF8.self).contains("\"outputGamut\" : \"2026-12-08-1\""))
+        #expect(String(decoding: bytes, as: UTF8.self).contains("\"outputGamut\" : \"\(OutputGamut.currentVersion)\""))
         #expect(!String(decoding: try clipped.encoded(), as: UTF8.self).contains("outputGamut"))
         #expect(try Recipe.decodeStrict(bytes) == mapped)
         #expect(try Recipe.decodeStrict(bytes).encoded() == bytes)
@@ -87,7 +87,7 @@ import Testing
         claimed.version = 26
         #expect(throws: Recipe.ReadFailure.invalid("an output gamut mapping requires recipe version 27")) { try claimed.validate() }
         let mapped = String(decoding: try scene.recipe(.current).encoded(), as: UTF8.self)
-        let unknown = Data(mapped.replacingOccurrences(of: "\"outputGamut\" : \"2026-12-08-1\"",
+        let unknown = Data(mapped.replacingOccurrences(of: "\"outputGamut\" : \"\(OutputGamut.currentVersion)\"",
                                                        with: "\"outputGamut\" : \"2099-01-01-1\"").utf8)
         #expect(throws: Recipe.ReadFailure.invalid("an output gamut mapping this build does not know")) {
             try Recipe.decodeStrict(unknown)
@@ -104,6 +104,10 @@ import Testing
         #expect(Recipe.outputGamut(of: before) == .clip && Recipe.outputGamut(of: mapped) == .current)
         #expect(try scene.recipe(Recipe.outputGamut(of: before)).encoded() == before.encoded())
         #expect(try scene.recipe(Recipe.outputGamut(of: mapped)) == mapped)
+        let first = try scene.recipe(.v2026_12_08_1)
+        let restored = try Recipe.decodeStrict(first.encoded())
+        #expect(Recipe.outputGamut(of: restored) == .v2026_12_08_1)
+        #expect(try scene.recipe(Recipe.outputGamut(of: restored)).encoded() == first.encoded())
     }
 
     /// The render graph's version is the same either way; a develop's render records its mapping, so a develop made under the

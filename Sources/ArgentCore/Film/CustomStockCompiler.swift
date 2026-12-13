@@ -58,27 +58,47 @@ public enum CustomStockCompiler {
         let printPresence = presence.acts(in: .print)
             ? try PresencePrint.parameters(presence, constants: PresenceConstants.required(presence.version), stockID: foundation?.id ?? id)
             : .bypass
-        let negativeSample: (SIMD3<Float>) -> SIMD3<Float> = { input in
-            let scene = SIMD3(inputEncoding.decode(input.x), inputEncoding.decode(input.y), inputEncoding.decode(input.z))
-            let adjusted = manual.applyingScene(to: scene, baseLog2: ManualRenderSettings.guideLog2(scene),
-                                               tables: tables, parameters: sceneParameters)
-            let exposed = adjusted * exp2(rating)
-            if layered, let foundation {
-                return layerNegative(foundation, exposed: exposed, mixer: weights)
-            }
-            if let weights {
-                let gray = (exposed * weights).sum()
-                return layer.sample(encoded: SIMD3(repeating: encoding.encode(gray)))
-            }
-            return layer.sample(encoded: SIMD3(encoding.encode(exposed.x), encoding.encode(exposed.y), encoding.encode(exposed.z)))
-        }
         // A foundation's negative is kept as it is, in its own coordinate space with its own transform and domain, unless
         // the spec changes what reaches it; then the new negative is a scene-log one, its old one evaluated through it.
         let rebaked = weights != nil || sceneParameters.sceneActive != 0 || rating != 0
         let keepsLayers = layered && !rebaked
-        let negative = rebaked ? try makeLUT(size: size, encoding: inputEncoding, sample: negativeSample) : layer
+        let negative: LUT3D
+        if rebaked {
+            // A layered negative uses the native transform at every node. Hoist its
+            // address bounds, floor and reference gray out of the grid.
+            let transform = layered ? foundation.map { LayerExposureFast(stock: $0, illuminantID: nil) } : nil
+            let gray = foundation?.exposureTransform?.nativeReferenceGray ?? SIMD3(repeating: 1)
+            let grayMix = max((gray * (weights ?? .one)).sum(), 1e-12)
+            let gain = exp2(rating)
+            negative = try layer.withSampler { sampler in
+                try makeLUT(size: size, decoding: inputEncoding) { scene in
+                    let adjusted = manual.applyingScene(to: scene, baseLog2: ManualRenderSettings.guideLog2(scene),
+                                                       tables: tables, parameters: sceneParameters)
+                    let exposed = adjusted * gain
+                    if let transform {
+                        // A monochrome mix puts this level on the foundation's neutral ray.
+                        let light = weights.map { gray * ((exposed * $0).sum() / grayMix) } ?? exposed
+                        return sampler.storedSample(transform.address(exposed: light))
+                    }
+                    if let weights {
+                        let value = (exposed * weights).sum()
+                        return sampler.sample(encoded: SIMD3(repeating: encoding.encode(value)))
+                    }
+                    return sampler.sample(encoded: SIMD3(encoding.encode(exposed.x), encoding.encode(exposed.y), encoding.encode(exposed.z)))
+                }
+            }
+        } else {
+            negative = layer
+        }
         let finish = Finish(spec)
-        let printSample: (SIMD3<Float>) -> SIMD3<Float> = { input in
+        let finishPrint: @Sendable (SIMD3<Float>) -> SIMD3<Float> = { rgb in
+            let withPresence = PresencePrint.applying(to: rgb, parameters: printPresence)
+            let baked = manual.applyingPrint(to: withPresence, parameters: printParameters, curves: curves)
+            let paper = foundation?.monochrome != nil && !(baked.x == baked.y && baked.y == baked.z)
+                ? SIMD3(repeating: (baked * luma).sum()) : baked
+            return finish.applying(to: paper)
+        }
+        let printSample: @Sendable (SIMD3<Float>) -> SIMD3<Float> = { input in
             var dye = input + offset
             if let foundation, foundation.monochrome != nil {
                 dye = foundation.paperAmounts(dye, grade: settings.paperGrade)
@@ -90,20 +110,33 @@ public enum CustomStockCompiler {
                 let scene = SIMD3(encoding.decode(dye.x), encoding.decode(dye.y), encoding.decode(dye.z))
                 rgb = CubeImporter.neutralDisplay(scene)
             }
-            let withPresence = PresencePrint.applying(to: rgb, parameters: printPresence)
-            let baked = manual.applyingPrint(to: withPresence, parameters: printParameters, curves: curves)
-            let paper = foundation?.monochrome != nil && !(baked.x == baked.y && baked.y == baked.z)
-                ? SIMD3(repeating: (baked * luma).sum()) : baked
-            return finish.applying(to: paper)
+            return finishPrint(rgb)
         }
-        let print = try makeLUT(size: printSize(size, foundation: foundation), sample: printSample)
+        let outputSize = printSize(size, foundation: foundation)
+        let print: LUT3D
+        if let foundation, foundation.monochrome == nil, offset == .zero,
+           foundation.print.isUnitDomain, (foundation.print.size - 1).isMultiple(of: outputSize - 1) {
+            // The preview takes every fourth node of a 65 grid or every sixth of a 97 grid.
+            // Matching dye nodes are exact. Reconstructing an address with a reciprocal step and
+            // interpolating it shifts 10 of the 97 coordinates and can change the stored half.
+            try Task.checkCancellation()
+            let source = foundation.print
+            if source.size == outputSize, printPresence.active == 0, printParameters.printActive == 0,
+               curves == nil, finish.isIdentity {
+                print = try LUT3D(size: outputSize, values: source.values)
+            } else {
+                print = try makeLUT(size: outputSize, matching: source, sample: finishPrint)
+            }
+        } else {
+            print = try makeLUT(size: outputSize, sample: printSample)
+        }
         let calibrated: SIMD3<Float>
         if analytical {
             let daylight = Float(0.18)
             let dye: SIMD3<Float>
             if keepsLayers, let foundation {
                 let gray = foundation.exposureTransform?.nativeReferenceGray ?? SIMD3(repeating: 1)
-                dye = layerNegative(foundation, exposed: gray * daylight, mixer: nil)
+                dye = foundation.negativeAmounts(exposed: gray * daylight, filter: .none)
             } else {
                 dye = negative.sample(encoded: SIMD3<Float>(repeating: negative.encoding.encode(daylight)))
             }
@@ -155,18 +188,6 @@ public enum CustomStockCompiler {
                      captureResponse: layers?.captureResponse)
     }
 
-    /// A layer-log foundation's normalized dye amounts for the rated, gamut-compressed scene light `exposed`, through its
-    /// exposure transform at its native light and onto its negative's v2 domain once (`Stock.negativeAmounts`). A monochrome mix makes the light the foundation's own
-    /// neutral, its reference gray scaled to the mix's level, before the transform.
-    private static func layerNegative(_ foundation: Stock, exposed: SIMD3<Float>, mixer: SIMD3<Float>?) -> SIMD3<Float> {
-        var light = exposed
-        if let mixer {
-            let gray = foundation.exposureTransform?.nativeReferenceGray ?? SIMD3(repeating: 1)
-            light = gray * ((light * mixer).sum() / max((gray * mixer).sum(), 1e-12))
-        }
-        return foundation.negativeAmounts(exposed: light, filter: .none, illuminantID: nil)
-    }
-
     private static let luma = SIMD3<Float>(0.2627, 0.6780, 0.0593)
 
     private static func negativeInputEncoding(_ source: LogEncoding, scene: ManualCurveParameters,
@@ -193,23 +214,17 @@ public enum CustomStockCompiler {
                            midGray: source.midGray)
     }
 
-    private static func makeLUT(size: Int, encoding: LogEncoding = .init(),
-                                sample: (SIMD3<Float>) -> SIMD3<Float>) throws -> LUT3D {
+    private static func makeLUT(size: Int, decoding encoding: LogEncoding? = nil, matching source: LUT3D? = nil,
+                                sample: @Sendable (SIMD3<Float>) -> SIMD3<Float>) throws -> LUT3D {
+        // Custom stocks use the historical reciprocal step. Decode a negative axis
+        // only once instead of repeating the same exponential at every node.
         let step = 1 / Float(size - 1)
-        var values: [Float] = []
-        values.reserveCapacity(size * size * size * 3)
-        for b in 0..<size {
-            try Task.checkCancellation()
-            for g in 0..<size {
-                for r in 0..<size {
-                    let value = sample(SIMD3(Float(r), Float(g), Float(b)) * step)
-                    values.append(value.x)
-                    values.append(value.y)
-                    values.append(value.z)
-                }
-            }
+        let axis = (0..<size).map { index in
+            let value = Float(index) * step
+            return encoding?.decode(value) ?? value
         }
-        return try LUT3D(size: size, encoding: encoding, values: values)
+        let values = try LUT3D.gridValues(axis: axis, matching: source, transform: sample)
+        return try LUT3D(size: size, encoding: encoding ?? .init(), values: values)
     }
 
     private static func exposureCalibration(print: LUT3D, at gray: SIMD3<Float>, densityRange: Float,
@@ -298,6 +313,9 @@ public enum CustomStockCompiler {
         let hues: [(angle: Float, shift: Float, saturation: Float)]
         let tones: [SIMD2<Float>]
         let hasColor: Bool
+        let hasTone: Bool
+
+        var isIdentity: Bool { !hasColor && !hasTone && spec.paperTone == nil }
 
         init(_ spec: CustomStockSpec) {
             self.spec = spec
@@ -310,6 +328,7 @@ public enum CustomStockCompiler {
                 let a = tint.hue * .pi / 180
                 return SIMD2(cos(a), sin(a)) * (0.075 * tint.strength)
             }
+            hasTone = spec.contrast != 1 || spec.shadowToe != 0 || spec.highlightShoulder != 0
             hasColor = spec.warmth != 0 || spec.tint != 0 || spec.saturation != 1 || spec.vibrance != 0
                 || !hues.isEmpty || split.contains { $0.strength != 0 }
         }
@@ -317,7 +336,7 @@ public enum CustomStockCompiler {
         func applying(to source: SIMD3<Float>) -> SIMD3<Float> {
             var rgb = source
             let y = (rgb * luma).sum()
-            if y >= 0 && y <= 1, spec.contrast != 1 || spec.shadowToe != 0 || spec.highlightShoulder != 0 {
+            if hasTone, y >= 0 && y <= 1 {
                 let anchor: Float = 0.18
                 let span = y < anchor ? anchor : 1 - anchor
                 let t = abs(y - anchor) / span

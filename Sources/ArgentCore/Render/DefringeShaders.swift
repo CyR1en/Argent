@@ -7,13 +7,18 @@ extension ShaderSource {
         float purpleRadius, purpleLow, purpleHigh, greenRadius, greenLow, greenHigh;
         float chromaLow, chromaHigh, y0, donorColour, frontier, feather;
         uint endRow, layerRows, colours;
+        float3 purpleArc, greenArc;
     };
     // Rows per flagged block, and columns per horizontal threadgroup as main's kernel takes them.
     #define DF_ROWS 8
     #define DF_SPAN 128
     float3 yk(float3 rgb) { return float3(dot(rgb, float3(0.2627,0.6780,0.0593)), rgb.r-rgb.g, rgb.b-rgb.g); }
+    float2 camera_chroma(float2 e) {
+        return float2(0.343440*e.x+0.183699*e.y, 0.629564*e.x-0.533624*e.y);
+    }
     float camera_angle(float2 e) {
-        float angle = atan2(0.629564*e.x-0.533624*e.y, 0.343440*e.x+0.183699*e.y) * (180.0/M_PI_F);
+        float2 c = camera_chroma(e);
+        float angle = atan2(c.y, c.x) * (180.0/M_PI_F);
         return angle < 0 ? angle + 360 : angle;
     }
     float hue_score(float2 e, float low, float high, constant float* table, float feather) {
@@ -93,16 +98,10 @@ extension ShaderSource {
     // The kernels below are main's (c4850806), run only where they may change a pixel: everything they compute is computed as
     // there, and what they leave out a pixel's repair would not have read, so the output is main's bit for bit.
 
-    // Whether a track's hue window takes `angle`: its coordinate as `hue_score` finds it, within the band's window widened by the
-    // feather and a margin far past any rounding of the arithmetic (hues 0 to 100 keep the window far from the coordinate's jump
-    // where the turn wraps). A NaN does.
-    bool may_weigh(float angle, float low, float high, constant float* table, float feather) {
-        float a = angle;
-        if (a < (table[0]+table[20])*0.5-180) a += 360;
-        int i = 0;
-        for (int n=1; n<20; ++n) if (a >= table[n]) i=n;
-        float t = i*5 + 5*(a-table[i])/(table[i+1]-table[i]);
-        return !(t <= low-feather-0.05f) && !(t >= high+feather+0.05f);
+    // The padded arc includes every positive hue_score. Comparing cosines also handles
+    // arcs wider than half a turn, and leaves the exact score to the donor and repair passes.
+    bool may_weigh(float2 chroma, float3 arc) {
+        return !(dot(chroma, arc.xy) < length(chroma) * arc.z);
     }
     // Most pixels of a frame have no weight, and the repair leaves them as they are. A thread per pixel of the band, a threadgroup
     // per 32 columns of an 8-row block: the scene copied to the output, which the repair overwrites where it takes a pixel; per
@@ -111,7 +110,7 @@ extension ShaderSource {
     // 128 columns the same for the horizontal pass; and the marked blocks listed for the repair's indirect dispatch, 8 to a group.
     kernel void defringe_flags(texture2d<half,access::read> scene [[texture(0)]], texture2d<half,access::write> out [[texture(2)]],
                                texture2d<uint,access::write> flags [[texture(3)]],
-                               constant DefringeParams& P [[buffer(0)]], constant float* tables [[buffer(1)]],
+                               constant DefringeParams& P [[buffer(0)]],
                                device atomic_uint* control [[buffer(2)]], device uint* list [[buffer(3)]],
                                device atomic_uint* spans [[buffer(4)]],
                                uint2 gid [[thread_position_in_grid]], uint2 group [[threadgroup_position_in_grid]],
@@ -124,13 +123,10 @@ extension ShaderSource {
             out.write(original, uint2(gid.x, y));
             const float3 p = yk(float3(original.rgb));
             if (!(p.x <= 0) && !(length(p.yz)/(p.x+P.y0) <= P.chromaLow*0.999f)) {
-                float angle = camera_angle(p.yz);
-                const bool purple = P.purpleRadius > 0;
-                if ((purple || P.greenRadius > 0) && may_weigh(angle, purple ? P.purpleLow : P.greenLow, purple ? P.purpleHigh : P.greenHigh,
-                                                               tables + (purple ? 0 : 93), P.feather)) {
-                    bits |= 1u;
-                }
-                if (P.colours == 2 && may_weigh(angle, P.greenLow, P.greenHigh, tables + 93, P.feather)) { bits |= 2u; }
+                float2 chroma = camera_chroma(p.yz);
+                if (P.purpleRadius > 0 && may_weigh(chroma, P.purpleArc)) { bits |= 1u; }
+                // Green occupies the first layer when alone, the second when both are on.
+                if (P.greenRadius > 0 && may_weigh(chroma, P.greenArc)) { bits |= P.colours; }
             }
         }
         bitsOf[local.y * 32 + local.x] = bits;

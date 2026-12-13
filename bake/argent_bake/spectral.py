@@ -67,6 +67,8 @@ def cie_1931(wl: np.ndarray = WAVELENGTHS) -> np.ndarray:
     """
     table_wl, table = _cmf_table()
     wl = np.asarray(wl, dtype=float)
+    if np.array_equal(wl, table_wl):
+        return table.copy()
     return np.stack([np.interp(wl, table_wl, table[:, k], left=0.0, right=0.0) for k in range(3)], axis=1)
 
 

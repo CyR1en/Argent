@@ -261,6 +261,7 @@ enum ShaderSource {
         const float power = \(GamutCompression.power)f;
         const float3 limits = float3(\(GamutCompression.limits.x)f, \(GamutCompression.limits.y)f, \(GamutCompression.limits.z)f);
         float3 distance = (ach - rgb) / abs(ach);
+        if (!any(distance > threshold)) { return rgb; }
         float3 width = limits - threshold;
         float3 scale = width / pow(pow((1.0f - threshold) / width, float3(-power)) - 1.0f, float3(1.0f / power));
         float3 nd = max(distance - threshold, float3(0.0f)) / scale;
@@ -355,37 +356,19 @@ enum ShaderSource {
         float3 f = p - float3(i0);
         float3 c000 = fetch(lut, i0.x, i0.y, i0.z);
         float3 c111 = fetch(lut, i1.x, i1.y, i1.z);
-        float3 result;
-        if (f.r > f.g) {
-            if (f.g > f.b) {
-                float3 c100 = fetch(lut, i1.x, i0.y, i0.z);
-                float3 c110 = fetch(lut, i1.x, i1.y, i0.z);
-                result = (1.0f - f.r) * c000 + (f.r - f.g) * c100 + (f.g - f.b) * c110 + f.b * c111;
-            } else if (f.r > f.b) {
-                float3 c100 = fetch(lut, i1.x, i0.y, i0.z);
-                float3 c101 = fetch(lut, i1.x, i0.y, i1.z);
-                result = (1.0f - f.r) * c000 + (f.r - f.b) * c100 + (f.b - f.g) * c101 + f.g * c111;
-            } else {
-                float3 c001 = fetch(lut, i0.x, i0.y, i1.z);
-                float3 c101 = fetch(lut, i1.x, i0.y, i1.z);
-                result = (1.0f - f.b) * c000 + (f.b - f.r) * c001 + (f.r - f.g) * c101 + f.g * c111;
-            }
-        } else {
-            if (f.b > f.g) {
-                float3 c001 = fetch(lut, i0.x, i0.y, i1.z);
-                float3 c011 = fetch(lut, i0.x, i1.y, i1.z);
-                result = (1.0f - f.b) * c000 + (f.b - f.g) * c001 + (f.g - f.r) * c011 + f.r * c111;
-            } else if (f.b > f.r) {
-                float3 c010 = fetch(lut, i0.x, i1.y, i0.z);
-                float3 c011 = fetch(lut, i0.x, i1.y, i1.z);
-                result = (1.0f - f.g) * c000 + (f.g - f.b) * c010 + (f.b - f.r) * c011 + f.r * c111;
-            } else {
-                float3 c010 = fetch(lut, i0.x, i1.y, i0.z);
-                float3 c110 = fetch(lut, i1.x, i1.y, i0.z);
-                result = (1.0f - f.g) * c000 + (f.g - f.r) * c010 + (f.r - f.b) * c110 + f.b * c111;
-            }
-        }
-        return result;
+        // The two intermediate vertices advance the largest fraction first and the
+        // smallest last. Keep the same tie order and sum in every tetrahedron so
+        // neighbouring pixels can share one sequence of reads and multiply-adds.
+        bool rg = f.r > f.g, rb = f.r > f.b, gb = f.g > f.b;
+        bool br = f.b > f.r, bg = f.b > f.g;
+        bool3 top = bool3(rg && rb, !rg && !bg, rg ? !rb : bg);
+        bool3 bottom = bool3(!rg && br, rg && !gb, rg ? gb : !br);
+        uint3 v1 = select(i0, i1, top), v2 = select(i1, i0, bottom);
+        float3 c1 = fetch(lut, v1.x, v1.y, v1.z);
+        float3 c2 = fetch(lut, v2.x, v2.y, v2.z);
+        float hi = max(max(f.r, f.g), f.b), lo = min(min(f.r, f.g), f.b);
+        float mid = clamp(f.b, min(f.r, f.g), max(f.r, f.g));
+        return (1.0f - hi) * c000 + (hi - mid) * c1 + (mid - lo) * c2 + lo * c111;
     }
 
     kernel void apply_lut3d(texture2d<half, access::read> inTexture [[texture(0)]],

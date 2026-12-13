@@ -266,7 +266,7 @@ import Testing
             if !links.isEmpty {
                 let move = min(0.75, max(0, params.maximumMove))
                 var baseline = RollSmoothing.aims(input.frames, analyses: input.analyses)
-                SequenceAims.protectAll(in: input, aims: &baseline, allowLevelMove: true)
+                SequenceAims.protectAll(in: input, aims: &baseline)
                 var responseAims = SequenceAims.sharedColor(input, links: links, own: baseline)
                 for (frame, level) in zip(input.frames, original) {
                     if let level { responseAims[frame.url]?.level = level }

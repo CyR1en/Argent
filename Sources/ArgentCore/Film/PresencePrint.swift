@@ -25,13 +25,11 @@ enum PresencePrint {
         }
         let s = presence.value(for: .vibrance) / 100
         if s != 0 {
-            let v = constants.vibrance, strength = v.strength(for: stockID), t = abs(s)
+            let v = constants.vibrance, t = abs(s)
+            let measured = v.strengths[stockID], strength = measured ?? v.defaultStrength
             q.vibranceAmount = s
             q.toProPhoto = PresencePrintParameters.nine(v.toProPhoto)
             q.fromProPhoto = PresencePrintParameters.nine(v.fromProPhoto)
-            q.proPhotoToLMS = PresencePrintParameters.nine(v.proPhotoToLMS)
-            q.oklabA = PresencePrintParameters.three(v.oklabA)
-            q.oklabB = PresencePrintParameters.three(v.oklabB)
             q.proPhotoLuma = PresencePrintParameters.three(v.proPhotoLuma)
             q.lightnessReference = v.lightnessReference
             q.saturationKnee = v.saturationKnee
@@ -39,10 +37,14 @@ enum PresencePrint {
             if s > 0 {
                 let p = v.positive
                 q.vibrance = 1
+                q.proPhotoToLMS = PresencePrintParameters.nine(v.proPhotoToLMS)
+                q.oklabA = PresencePrintParameters.three(v.oklabA)
+                q.oklabB = PresencePrintParameters.three(v.oklabB)
                 q.gainAmplitude = strength.positive * (p.a1 * s + p.a2 * s * s + p.a3 * s * s * s)
                 q.fallOff = max(p.x0 + p.x0v * (1 - s), p.minimumFallOff)
                 q.skinDepth = p.d
-                q.skinCentre = p.hueCentre
+                // Put both angles in atan2's signed range so their distance needs at most one wrap.
+                q.skinCentre = p.hueCentre.remainder(dividingBy: 360)
                 q.skinWidth = p.hueWidth
                 q.lightnessCentre = p.l0
                 q.lightnessWidth = p.sigma
@@ -51,8 +53,16 @@ enum PresencePrint {
                 let n = v.negative
                 q.vibrance = 2
                 q.negativeAmount = t * (1 + n.kappa * (1 - t))
-                q.keep = n.c / strength.negative
+                var scale = strength.negative
                 q.keepPower = n.q
+                if t > 0.5, measured != nil, let limit = v.negativeLimit {
+                    // Match the measured response at −50 and −100, with no slope change
+                    // at the joins. Resolve both coefficients once for the whole print.
+                    let u = 2 * t - 1, w = u * u * (3 - 2 * u)
+                    scale *= 1 + w * (limit.strengthMultiplier - 1)
+                    q.keepPower += w * (limit.power - n.q)
+                }
+                q.keep = n.c / scale
                 value = n.value
             }
             q.valueAmount = (s > 0 ? 1 : -1) * (value.b1 * t + value.b2 * t * t)
@@ -80,16 +90,17 @@ enum PresencePrint {
         let p = matrix(q.toProPhoto, c), clipped = pointwiseMax(p, .zero)
         let high = clipped.max(), low = clipped.min()
         guard high > 0 else { return c }
-        let s = (high - low) / high
-        let share = high > low ? (clipped - low) / (high - low) : .zero
-        let lms = matrix(q.proPhotoToLMS, p)
-        let cube = SIMD3(cbrt(lms.x), cbrt(lms.y), cbrt(lms.z))
-        let hue = atan2((vector(q.oklabB) * cube).sum(), (vector(q.oklabA) * cube).sum()) * (180 / .pi)
+        let chroma = high - low
+        let s = min(chroma / high, 1)
+        let share = chroma > 0 ? (clipped - low) / chroma : .zero
         let lightness = log2(max((vector(q.proPhotoLuma) * p).sum(), 1e-9) / q.lightnessReference)
         let gain: Float
         if q.vibrance == 1 {
-            var d = abs(hue - q.skinCentre).truncatingRemainder(dividingBy: 360)
-            d = min(d, 360 - d)
+            let lms = matrix(q.proPhotoToLMS, p)
+            let cube = SIMD3(cbrt(lms.x), cbrt(lms.y), cbrt(lms.z))
+            let hue = atan2((vector(q.oklabB) * cube).sum(), (vector(q.oklabA) * cube).sum()) * (180 / .pi)
+            let distance = abs(hue - q.skinCentre)
+            let d = min(distance, 360 - distance)
             let skin: Float = d < q.skinWidth ? 0.5 * (1 + cos(.pi * d / q.skinWidth)) : 0
             gain = 1 + q.gainAmplitude * exp(-s / q.fallOff) * (1 - q.skinDepth * skin) * bell(lightness, q.lightnessCentre, q.lightnessWidth)
         } else {
@@ -147,18 +158,20 @@ extension ShaderSource {
         float3 clipped = max(p, 0.0f);
         float high = max3(clipped.r, clipped.g, clipped.b), low = min3(clipped.r, clipped.g, clipped.b);
         if (high <= 0.0f) { return c; }
-        float s = (high - low) / high;
-        float3 share = high > low ? (clipped - low) / (high - low) : float3(0.0f);
-        float3 lms = presence_print_matrix(q.proPhotoToLMS, p);
-        // Metal has no cbrt, and powr below zero is undefined; deep blues and light outside the cube take L or S below zero.
-        float3 cube = copysign(powr(abs(lms), 1.0f / 3.0f), lms);
-        float hue = atan2(dot(float3(q.oklabB[0], q.oklabB[1], q.oklabB[2]), cube),
-                          dot(float3(q.oklabA[0], q.oklabA[1], q.oklabA[2]), cube)) * (180.0f / M_PI_F);
+        float chroma = high - low;
+        // Fast division can round V/V above 1, leaving powr(1 - s, beta) with a negative base.
+        float s = saturate(chroma / high);
+        float3 share = chroma > 0.0f ? (clipped - low) / chroma : float3(0.0f);
         float lightness = log2(max(dot(float3(q.proPhotoLuma[0], q.proPhotoLuma[1], q.proPhotoLuma[2]), p), 1e-9f) / q.lightnessReference);
         float gain;
         if (q.vibrance == 1u) {
-            float d = fmod(abs(hue - q.skinCentre), 360.0f);
-            d = min(d, 360.0f - d);
+            float3 lms = presence_print_matrix(q.proPhotoToLMS, p);
+            // Metal has no cbrt. Deep blues and light outside the cube can take L or S below zero.
+            float3 cube = copysign(powr(abs(lms), 1.0f / 3.0f), lms);
+            float hue = atan2(dot(float3(q.oklabB[0], q.oklabB[1], q.oklabB[2]), cube),
+                              dot(float3(q.oklabA[0], q.oklabA[1], q.oklabA[2]), cube)) * (180.0f / M_PI_F);
+            float distance = abs(hue - q.skinCentre);
+            float d = min(distance, 360.0f - distance);
             float skin = d < q.skinWidth ? 0.5f * (1.0f + cos(M_PI_F * d / q.skinWidth)) : 0.0f;
             gain = 1.0f + q.gainAmplitude * exp(-s / q.fallOff) * (1.0f - q.skinDepth * skin)
                  * presence_print_bell(lightness, q.lightnessCentre, q.lightnessWidth);

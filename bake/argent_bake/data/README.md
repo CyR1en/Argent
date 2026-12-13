@@ -19,6 +19,7 @@ colour-science and CVRL (the Phase 1 spike, `docs/M1-spikes.md`). The ISO 5-3 fi
 against the scanned page, and its Status M column against an independent transcription
 (`docs/M1-spikes.md`). LED-B1, FL2 and FL11 are bit-identical, on the 5 nm grid, to colour-science's
 copies, which `tools/fit_capture_response.py` read until 2026-12-08. The reflectance tables load
-bit-identically to the original files through `fit_exposure_matrix.load_japan` and `skin_locus.load_nist`;
-they choose no shipped constant: `tools/verify_capture_light.py` and `tests/test_capture_light.py`
-measure the capture lights on them.
+bit-identically to the original files through `fit_exposure_matrix.load_japan` and `skin_locus.load_nist`.
+`tools/fit_capture_response.py` uses these reflectances to fit each non-native capture light.
+`tools/verify_capture_light.py --cross-validate` and `tests/test_capture_light.py` check each held-out
+reflectance against a fit that excluded it.

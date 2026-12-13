@@ -120,6 +120,27 @@ import simd
             return r.gpuSeconds
         }
 
+        try measure("33MP heavy (strips, cold ToneBase)") {
+            renderer.clearToneBase()
+            return try renderer.render(full, settings: heavySettings, mayHoldGrainStrips: true).gpuSeconds
+        }
+
+        // Time the last colour conversion on a real print. Each pass reads the
+        // same source, so an earlier profile cannot hide work for the next one.
+        let printImage = try renderer.render(full, settings: standard, mayHoldGrainStrips: true).image
+        let gamut = try gpu.outputGamutStage()
+        for space in OutputSpace.allCases {
+            try measure("33MP output gamut (\(space.rawValue))") {
+                guard let command = gpu.queue.makeCommandBuffer() else { throw GPUError.noCommandQueue }
+                let mapped = try gamut.encode(printImage.texture, into: space, gamut: .current,
+                                              inPlace: false, commandBuffer: command)
+                command.commit()
+                command.waitUntilCompleted()
+                if let error = command.error { throw error }
+                return withExtendedLifetime((printImage, mapped)) { command.gpuEndTime - command.gpuStartTime }
+            }
+        }
+
         let toneField = try ToneBaseField(gpu: gpu)
         try measure("ToneBaseField 33MP") {
             let t = try toneField.field(for: full, parameters: .compiler2026_10_29_1)

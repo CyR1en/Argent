@@ -365,13 +365,17 @@ import Testing
         }
     }
 
-    /// The dye amounts scene mid-gray at box speed leaves on the negative: through the exposure transform at the native
-    /// reference gray on a layer-log stock, through the legacy encoding otherwise.
+    /// Under the stock's native illuminant, neutral gray need not have equal scene RGB.
+    static func nativeMidGray(_ stock: Stock) -> SIMD3<Float> {
+        let reference = stock.negativeCoordinateSpace == .layerLog ? stock.exposureTransform?.nativeReferenceGray : nil
+        return (reference ?? SIMD3(repeating: 1)) * stock.negative.encoding.midGray
+    }
+
+    /// The dye amounts mid-gray at box speed leaves on the negative.
     static func midGrayDensities(_ stock: Stock) -> SIMD3<Float> {
         let encoding = stock.negative.encoding
         if stock.negativeCoordinateSpace == .layerLog {
-            let gray = stock.exposureTransform?.nativeReferenceGray ?? SIMD3<Float>(repeating: 1)
-            return stock.sampleNegative(scene: gray * encoding.midGray, settings: DevelopSettings())
+            return stock.sampleNegative(scene: nativeMidGray(stock), settings: DevelopSettings())
         }
         return stock.negative.sample(encoded: SIMD3<Float>(repeating: encoding.encode(encoding.midGray)))
     }
@@ -428,15 +432,14 @@ import Testing
     }
 
     /// Renders a 2 by 2 frame of scene mid-gray through `stock`, at default settings unless given others.
-    static func renderedMidGray(_ stock: Stock, settings: DevelopSettings = DevelopSettings()) throws -> SIMD3<Float> {
+    static func renderedMidGray(_ stock: Stock, scene: SIMD3<Float> = SIMD3(repeating: 0.18),
+                                settings: DevelopSettings = DevelopSettings()) throws -> SIMD3<Float> {
         let gpu = try GPU()
         let renderer = try FilmRenderer(gpu: gpu, stock: stock)
         let texture = try gpu.makeTexture(width: 2, height: 2)
         var halves = [Float16](repeating: 1, count: 2 * 2 * 4)
         for i in 0..<4 {
-            halves[i * 4] = Float16(0.18)
-            halves[i * 4 + 1] = Float16(0.18)
-            halves[i * 4 + 2] = Float16(0.18)
+            for c in 0..<3 { halves[i * 4 + c] = Float16(scene[c]) }
         }
         halves.withUnsafeBytes { buffer in
             texture.replace(region: MTLRegionMake2D(0, 0, 2, 2), mipmapLevel: 0,
@@ -444,6 +447,8 @@ import Testing
         }
         let frame = LinearFrame(image: PooledTexture(unpooled: texture), decoderVersion: "test", scale: 1)
         let rendered = try renderer.render(frame, settings: settings)
+        try #require(rendered.image.texture.width == 2 && rendered.image.texture.height == 2)
+        try #require(rendered.image.texture.pixelFormat == .rgba16Float)
         var out = [Float16](repeating: 0, count: 2 * 2 * 4)
         out.withUnsafeMutableBytes { buffer in
             rendered.image.texture.getBytes(buffer.baseAddress!, bytesPerRow: 2 * 8,
@@ -579,15 +584,16 @@ import Testing
     func bakedCubesMatchTheirBinaries() throws {
         let folder = URL(fileURLWithPath: try #require(Self.path))
         let binary = try Stock.load(from: folder)
-        let copy = FileManager.default.temporaryDirectory.appendingPathComponent("argent-contract-\(UUID().uuidString)")
-        try FileManager.default.copyItem(at: folder, to: copy)
-        defer { try? FileManager.default.removeItem(at: copy) }
-        let cubes = ["negative.cube", "print.cube"].filter { FileManager.default.fileExists(atPath: copy.appendingPathComponent($0).path) }
-        try #require(cubes.count == 2, "the baked stock keeps no .cube files to compare")
-        for name in ["negative.lut3d", "print.lut3d"] { try? FileManager.default.removeItem(at: copy.appendingPathComponent(name)) }
-        let cube = try Stock.load(from: copy)
-        for (cubeLUT, binaryLUT) in [(cube.negative, binary.negative), (cube.print, binary.print)] {
+        // Schema 3 authenticates the binary assets. Read the bake's text exports
+        // independently so the manifest and the normal load path stay intact.
+        for (name, binaryLUT) in [("negative", binary.negative), ("print", binary.print)] {
+            try #require(FileManager.default.fileExists(atPath: folder.appendingPathComponent(name + ".lut3d").path))
+            let text = try String(contentsOf: folder.appendingPathComponent(name + ".cube"), encoding: .utf8)
+            let cubeLUT = try LUT3D.parseCube(text, encoding: binaryLUT.encoding)
+            try #require(cubeLUT.size == binaryLUT.size && cubeLUT.values.count == binaryLUT.values.count)
+            #expect(cubeLUT.domainMin == binaryLUT.domainMin && cubeLUT.domainMax == binaryLUT.domainMax)
             let difference = Self.cubeDifference(cubeLUT, binaryLUT)
+            #expect(difference.excess <= 0, "a value exceeds six-decimal rounding plus two half-ULPs by \(difference.excess)")
             #expect(difference.max <= Self.cubeTolerance, "max .cube vs .lut3d difference \(difference.max)")
         }
     }
@@ -596,7 +602,7 @@ import Testing
     func rendersMidGrayOnTheGPU() throws {
         let stock = try Stock.load(from: URL(fileURLWithPath: try #require(Self.path)))
         let anchor = try #require(Self.midGrayAnchor(for: stock))
-        let rendered = try Self.renderedMidGray(stock)
+        let rendered = try Self.renderedMidGray(stock, scene: Self.nativeMidGray(stock))
         for channel in 0..<3 {
             #expect(abs(rendered[channel] - anchor[channel]) < 0.015, "channel \(channel) = \(rendered), anchor \(anchor)")
         }

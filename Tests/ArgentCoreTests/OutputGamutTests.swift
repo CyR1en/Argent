@@ -94,7 +94,8 @@ enum GamutTestColour {
 @Suite struct OutputGamutTests {
     @Test func versionsAndTheRenderGraph() {
         #expect(OutputGamut(version: nil) == .clip)
-        #expect(OutputGamut(version: "2026-12-08-1") == .current)
+        #expect(OutputGamut(version: "2026-12-08-1") == .v2026_12_08_1)
+        #expect(OutputGamut(version: "2026-12-12-1") == .current)
         #expect(OutputGamut(version: "clip") == nil && OutputGamut(version: "2099-01-01-1") == nil)
         #expect(OutputGamut.current.version == OutputGamut.currentVersion && OutputGamut.clip.version == nil)
         // Settings clip unless given the mapping, as every picture did before it: the app gives each frame its own.
@@ -107,11 +108,12 @@ enum GamutTestColour {
         #expect(OutputGamut.clip.mapped(SIMD3(2, -1, 0.5), into: .sRGB) == SIMD3(2, -1, 0.5))
     }
 
-    /// The parameters' layout is the Metal struct's: five float3x3, five floats, two ints.
+    /// The parameters' layout is the Metal struct's: five float3x3, five floats, three ints.
     @Test func theParametersAreLaidOutAsTheKernelReadsThem() {
-        #expect(MemoryLayout<OutputGamut.Parameters>.size == 5 * 48 + 5 * 4 + 2 * 4)
+        #expect(MemoryLayout<OutputGamut.Parameters>.size == 5 * 48 + 5 * 4 + 3 * 4)
         #expect(MemoryLayout<OutputGamut.Parameters>.offset(of: \.threshold) == 240)
         #expect(MemoryLayout<OutputGamut.Parameters>.offset(of: \.marchSteps) == 260)
+        #expect(MemoryLayout<OutputGamut.Parameters>.offset(of: \.blueTangent) == 268)
     }
 
     /// The spaces' matrices are Core Image's conversions to within its profiles' rounding: what the mapping takes for the

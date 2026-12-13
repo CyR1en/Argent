@@ -43,27 +43,31 @@ enum AgentFrameLook {
 
     @MainActor
     static func film(for frame: Frame, stock: Int, startingPoint: Bool, exposure: Float?,
-                     in model: RollModel) throws -> DevelopSettings {
-        guard let installedStock = model.installedStocks[safe: stock], let digest = model.stockDigests[safe: stock]
+                     usePinnedStock: Bool = true, in model: RollModel) throws -> OffWindowPreviews.Picture {
+        guard let installedStock = model.installedStocks[safe: stock], let installedDigest = model.stockDigests[safe: stock]
         else { throw AgentCode.stockMissing }
-        let edit = AgentReferences.committedEdit(for: frame, in: model)
+        let committed = AgentReferences.committedEdit(for: frame, in: model)
+        let edit = startingPoint ? committed?.startingPointForComparison : committed
+        // A trial explicitly names an installed revision. A saved edit uses the
+        // same archived negative and print for settings, drawing and cache keys.
+        let (resolved, digest) = model.archivedBaselineStock(for: usePinnedStock ? edit : nil,
+                                                            installed: installedStock, digest: installedDigest)
         let aim = model.printAim(for: frame)
         var settings = try DevelopmentResolver.resolve(
-            stock: installedStock, stockDigest: digest, controls: model.controls(for: frame), aim: aim,
+            stock: resolved, stockDigest: digest, controls: model.controls(for: frame), aim: aim,
             manual: RollModel.printable(edit), grain: model.grain(for: frame).amount,
-            halation: OutputSettings.halationAmount(model.halation(for: frame)), grainSeed: frame.grainSeed
+            halation: OutputSettings.halationAmount(model.halation(for: frame)), grainSeed: frame.grainSeed,
+            isStockTrial: !usePinnedStock
         )
-        if startingPoint || exposure != nil {
-            var adjustments = settings.manual.adjustments
-            if startingPoint { adjustments = .identity.setting([.lens, .geometry], from: adjustments) }
-            if let exposure { adjustments = try adjustments.setting(.exposure, to: exposure) }
+        if let exposure {
+            let adjustments = try settings.manual.adjustments.setting(.exposure, to: exposure)
             settings.manual = try ManualRenderSettings(adjustments: adjustments,
                                                        referenceStops: edit?.baseline.aim.level ?? aim.level,
-                                                       version: settings.manual.version)
+                                                       version: edit?.curveVersion ?? settings.manual.version)
         }
         // The frame's own output gamut mapping, as the frame view and a develop take it.
         settings.outputGamut = model.outputGamut(for: frame)
-        return settings
+        return .film(stock: stock, settings: settings, stockOverride: digest == installedDigest ? nil : (resolved, digest))
     }
 
     @concurrent static func verify(_ url: URL, deadline: ContinuousClock.Instant) async throws -> SourceDigests.Verified {

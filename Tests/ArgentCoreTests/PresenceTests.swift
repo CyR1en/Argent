@@ -56,7 +56,7 @@ import Testing
     /// A saved `2026-11-11-1` Presence keeps its version across slider steps and Paste Only, normalizes to the current version when
     /// cleared to identity, and adopts the current version on `updatingVersion()`.
     @Test func recordedConstantsVersionSurvivesStepsAndUpdatesOnNewPin() throws {
-        #expect(Presence.currentVersion == "2026-11-23-1")
+        #expect(Presence.currentVersion == "2026-12-12-1")
         #expect(Presence.supports(version: "2026-11-11-1") && Presence.supports(version: "2026-11-23-1"))
         let recorded = try ManualAdjustments(presence: Presence([.vibrance: 35], version: "2026-11-11-1"))
         let stepped = try recorded.setting(.presence(.clarity), to: 15)

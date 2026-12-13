@@ -7,12 +7,13 @@ public enum OffWindowPreviews {
     public static let maximumWaiting = 2
 
     public enum Picture: Sendable {
-        case film(stock: Int, settings: DevelopSettings)
+        /// A saved frame can pin an archived revision of the stock at this index.
+        case film(stock: Int, settings: DevelopSettings, stockOverride: (stock: Stock, digest: String)? = nil)
         case neutral(lens: LensSettings)
 
         var lens: LensSettings {
             switch self {
-            case .film(_, let settings): settings.lens
+            case .film(_, let settings, _): settings.lens
             case .neutral(let lens): lens
             }
         }
@@ -227,7 +228,7 @@ extension OffWindowPreviews {
         if image == nil {
             let decodeSide: Int
             switch request.picture {
-            case .film(_, let settings):
+            case .film(_, let settings, _):
                 decodeSide = FilmPreviews.frameDecodeSide(forPixels: request.pixels, frame: plan.snapshot.frame, geometry: settings.geometry)
             case .neutral:
                 decodeSide = request.pixels
@@ -242,8 +243,10 @@ extension OffWindowPreviews {
             let texture: PooledTexture
             // A film's colours come into the space by its frame's mapping, the neutral scene's by the clip.
             let gamut: OutputGamut
+            let ownsTexture: Bool
             switch request.picture {
-            case .film(_, let settings):
+            case .film(_, let settings, _):
+                ownsTexture = true // This render is private to the preview.
                 gamut = settings.outputGamut
                 guard let renderer else { throw Failure.invalidRequest }
                 let rendered = try renderer.render(scene, settings: settings, mayHoldGrainStrips: true).image
@@ -256,17 +259,18 @@ extension OffWindowPreviews {
                     texture = rendered
                 }
             case .neutral:
+                ownsTexture = false
                 gamut = .clip
                 texture = scene.image
             }
             try check()
             image = try withExtendedLifetime(texture) {
                 try FilmPreviews.displayImage(texture.texture, space: request.space, gamut: gamut, maxPixelSize: request.pixels,
-                                              gpu: gpu, resize: resize, context: gpu.ciContext)
+                                              gpu: gpu, resize: resize, context: gpu.ciContext, ownsTexture: ownsTexture)
             }
         }
         if work.contains(.cover), let mask = plan.mask, let requestCover = request.cover,
-           case .film(_, let settings) = request.picture {
+           case .film(_, let settings, _) = request.picture {
             try check()
             if let source = plan.coverScene {
                 if let held = source.entry {

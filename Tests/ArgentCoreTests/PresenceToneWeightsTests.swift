@@ -13,7 +13,10 @@ import Testing
         root, version = Path(sys.argv[1]), sys.argv[2]
         sys.path.insert(0, str(root / "scripts" / "lightroom-probe"))
         import fit_texture_clarity
-        inputs = root / "scripts" / "presence" / version
+        # A Vibrance-only revision keeps the previous Texture and Clarity fits.
+        folder = root / "scripts" / "presence"
+        method = json.loads((folder / version / "method.json").read_text())
+        inputs = folder / method.get("inherits", version)
         clarity = json.loads((inputs / "clarity-round2.json").read_text())["recommendation"]["clarity-guided"]
         texture = json.loads((inputs / "texture-clarity.json").read_text())["candidates"]["texture-guided-band"]
         sides = {"clarityPositive": clarity["positive"], "clarityNegative": clarity["negative"],
@@ -54,8 +57,9 @@ import Testing
         (0.6, DevelopSettings(ratedAt: 200, labBalance: SIMD3(0.1, -0.05, 0.03), printExposure: 0.3)),
     ]
 
-    @Test func eachTableIsTheFitScriptsWeightAtTheTransfersLightness() throws {
-        let constants = try #require(PresenceConstants.named(Presence.currentVersion))
+    @Test(arguments: PresenceConstants.all.map(\.version))
+    func eachTableIsTheFitScriptsWeightAtTheTransfersLightness(_ version: String) throws {
+        let constants = try #require(PresenceConstants.named(version))
         var cases: [(label: String, weights: PresenceToneWeights, lightness: [Float])] = []
         for stock in try Self.stocks() {
             for render in Self.renders {

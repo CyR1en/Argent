@@ -5,10 +5,8 @@ import simd
 
 @testable import ArgentCore
 
-/// Choosing a stock's native capture light renders exactly as choosing none. Since 2026-12-08 every light's matrix is
-/// the stock's own exposure matrix (bake/tools/fit_capture_response.py), so the native light's entry is the native
-/// transform; before, it was a simplex fit of its own, and choosing the light the picker hides changed the render
-/// (colour audit A1). An archived revision keeps rendering as it was released.
+/// The native capture light remains the stock's native transform. The other lights now
+/// use signed unit-row fits. Archived revisions keep the transforms they shipped with.
 @Suite(.serialized) struct CaptureLightNativeTests {
     /// Every bundled stock with capture lights, as `argent_bake bake --all` writes them.
     private static let captureStocks = [
@@ -85,6 +83,25 @@ import simd
         }
     }
 
+    @Test func skippingInRangeLayerDivisionsPreservesTheCommonExposureScale() throws {
+        let s = try Self.stock(nativeIsTransform: true)
+        let rays: [SIMD3<Float>] = [
+            .zero, .one, SIMD3(1, 0, 0), SIMD3(0, 1, 0), SIMD3(0, 0, 1),
+            SIMD3(0.6, 0.15, 0.9), SIMD3(-0.05, 0.21, 0.12), SIMD3(1, 0.9999999, 0.99)
+        ]
+        for light in [nil, "daylight", "tungsten-3200k"] as [String?] {
+            let full = LayerExposureParameters(stock: s, illuminantID: light)
+            let fast = LayerExposureFast(stock: s, illuminantID: light)
+            for ray in rays {
+                for stops in stride(from: -48, through: 24, by: 1) {
+                    let rgb = ray * (0.18 * exp2(Float(stops)))
+                    let exposure = full.exposure(compressed: rgb, gain: 1)
+                    #expect(fast.address(exposed: rgb) == full.address(exposure, lut: s.negative))
+                }
+            }
+        }
+    }
+
     @Test func theNativeLightIsNoLightWhereItsEntryIsTheNativeTransform() throws {
         let stock = try Self.stock(nativeIsTransform: true)
         #expect(stock.captureIlluminant("daylight") == nil && stock.captureTransform("daylight") == nil)
@@ -119,9 +136,14 @@ import simd
             let lights = [nil, native] + response.illuminants.keys.filter { $0 != native }.sorted()
             let halves = try renders(stock, lights: lights)
             #expect(halves[1] == halves[0], "\(id)")
-            // Every light keeps the stock's own matrix: only its gray and gain differ from the native transform's.
-            for key in response.illuminants.keys {
-                #expect(response.illuminants[key]?.matrix == stock.exposureTransform?.matrix, "\(id) \(key)")
+            let base = try #require(stock.exposureTransform?.matrix)
+            #expect(response.illuminants[native]?.matrix == base)
+            for (key, light) in response.illuminants {
+                // A gray card through the actual float32 matrix exposes every layer at its physical gain.
+                let gray = SIMD3<Float>(repeating: 0.18) * light.cameraGray
+                let exposed = light.targetGain * (light.matrix * (gray / light.cameraGray))
+                #expect(simd_distance(exposed, 0.18 * light.targetGain) < 1e-6, "\(id) \(key)")
+                #expect(light.matrix.determinant > 0)
             }
             #expect(Set(halves.dropFirst(2)).count == halves.count - 2, "\(id)")
         }

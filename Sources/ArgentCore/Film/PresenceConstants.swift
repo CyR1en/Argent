@@ -10,6 +10,7 @@ import Foundation
 /// again means a new version beside the old once a frame may have saved one. `2026-11-11-1` holds V3's original six stocks' Vibrance
 /// strengths (leaving newer stocks at the default 1 and 1) and stays intact so recipes saved on it render the same. `2026-11-23-1`
 /// adds measured Vibrance strengths for the eight newer stocks from V3's chroma-ratio rule while keeping the original six unchanged.
+/// 2026-12-12-1 measures all fifteen stocks with the December Auto balance, including Neutral.
 public struct PresenceConstants: Sendable, Equatable {
     public let version: String
     /// The inputs it was written from, for `docs/provenance.md`.
@@ -24,7 +25,7 @@ public struct PresenceConstants: Sendable, Equatable {
     public let detailLimitStops: Float
 
     /// Every version this build renders, oldest first. `Presence.supports(version:)` reads it.
-    public static let all: [PresenceConstants] = [.v2026_11_11_1, .v2026_11_23_1]
+    public static let all: [PresenceConstants] = [.v2026_11_11_1, .v2026_11_23_1, .v2026_12_12_1]
 
     public static func named(_ version: String) -> PresenceConstants? { all.first { $0.version == version } }
 
@@ -165,6 +166,14 @@ public struct PresenceConstants: Sendable, Equatable {
         /// The strength per stock id and sign; a stock not listed takes `defaultStrength`.
         public let strengths: [String: Strength]
         public let defaultStrength: Strength
+        /// The measured end of the negative slider for the listed stocks. Older fits use one
+        /// power and strength throughout. An unlisted stock always keeps the base response.
+        var negativeLimit: NegativeLimit?
+
+        struct NegativeLimit: Sendable, Equatable {
+            let power: Float
+            let strengthMultiplier: Float
+        }
 
         public func strength(for stockID: String) -> Strength { strengths[stockID] ?? defaultStrength }
 

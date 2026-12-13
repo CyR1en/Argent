@@ -17,32 +17,31 @@ transform, so its row is the native-light assay of `verify_schema3.py --morimoto
 point. bake/tests/test_capture_light.py runs the gate on every profile.
 
     cd bake && PYTHONPATH=. ../.venv/bin/python tools/verify_capture_light.py [--json OUT] [--stock ID ...]
+
+--cross-validate pools four held-out quarters before computing statistics. Each fold estimates the
+native matrix as well as the alternate lights from its training quarters. --native-matrix uses
+the native matrix at every light. Combine the flags for a paired baseline on the same folds.
 """
 import argparse
-import csv
+from dataclasses import dataclass, replace
 import json
 import sys
-from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fit_capture_response import lights  # noqa: E402
-from fit_exposure_matrix import D55, STOCKS  # noqa: E402
+from fit_capture_response import capture_response, lights, native_matrix  # noqa: E402
+from fit_exposure_matrix import D55, REGULARIZATION, STOCKS, fit_regularized, folds  # noqa: E402
 from skin_locus import decode_rgb  # noqa: E402
 from argent_bake import spectral  # noqa: E402
-from argent_bake.chemistry import EPSILON, HIGH_EV, LOW_EV  # noqa: E402
-from argent_bake.checker import D65, TO_XYZ, delta_e_2000, xyz_to_lab  # noqa: E402
+from argent_bake.chemistry import EPSILON  # noqa: E402
+from argent_bake.checker import delta_e_2000  # noqa: E402
 from argent_bake.gamut import compress  # noqa: E402
-from argent_bake.negative import MID_GRAY, dye_amounts, layer_amounts, mid_gray_log_exposure  # noqa: E402
-from argent_bake.paper import paper_named  # noqa: E402
-from argent_bake.print_stage import stage_for  # noqa: E402
-from argent_bake.printing import Printer, calibrate  # noqa: E402
+from argent_bake.negative import MID_GRAY  # noqa: E402
 from argent_bake.profile import load_profile  # noqa: E402
+from capture_reference import FOREARMS, NATURAL_OBJECTS, Film, sets  # noqa: E402, F401
 
-NATURAL_OBJECTS = "morimoto_natural_objects_reflectance_380-780_5nm.csv"
-FOREARMS = "nist_skin_forearm_reflectance_379-781_3nm.csv"
 CHROMATIC = 10.0  # C*ab of the truth above which a sample's hue is compared
 
 # Limits per stock, light and set: the median CIEDE2000 within two just-noticeable differences, 2 x 2.3 (the JND
@@ -54,61 +53,12 @@ CHROMATIC = 10.0  # C*ab of the truth above which a sample's hue is compared
 GATE = {"skin": dict(median=4.6, hue=12.0), "natural": dict(median=4.6, hue=None)}
 
 
-def natural_objects() -> np.ndarray:
-    """Morimoto et al.'s 307 reflectances on the bake grid, (307, 81), clipped at zero as the fits clip them."""
-    text = spectral.load_data_text(NATURAL_OBJECTS)
-    rows = list(csv.reader(line for line in text.splitlines() if not line.startswith("#")))
-    assert [float(v) for v in rows[0][2:]] == list(spectral.WAVELENGTHS)
-    return np.clip(np.array([[float(v) for v in r[2:]] for r in rows[1:]]), 0, None)
-
-
-def forearms() -> np.ndarray:
-    """NIST's 100 forearms on the bake grid, (100, 81), interpolated as `skin_locus.load_nist` does."""
-    table = spectral.load_data_table(FOREARMS)
-    return np.clip(np.stack([np.interp(spectral.WAVELENGTHS, table[:, 0], table[:, s])
-                             for s in range(1, table.shape[1])]), 0, None)
-
-
-def sets() -> dict:
-    return {"natural": natural_objects(), "skin": forearms()}
-
-
 def soft_exposure(v, matrix, camera_gray, target_gain, epsilon=EPSILON):
     """Shaders.swift `layer_exposure`, at zero exposure stops, on gamut-compressed linear Rec. 2020 (n, 3)."""
     luminance = spectral.rgb_to_xyz_matrix()[1]
     e = target_gain * ((v / camera_gray) @ np.asarray(matrix).T)
     b = target_gain * (np.maximum(v @ luminance, 0)[:, None] / max(camera_gray @ luminance, 1e-12))
     return np.maximum(e + np.hypot(e, epsilon * b), 0) / (1 + np.hypot(1, epsilon))
-
-
-def address(e):
-    """Shaders.swift `layer_address`: stops from mid-gray, a ray-preserving ceiling and a floor at the domain."""
-    scale = np.minimum(1.0, np.min(MID_GRAY * 2.0 ** HIGH_EV / np.maximum(e, 1e-12), axis=1))
-    return np.log2(np.maximum(e * scale[:, None], MID_GRAY * 2.0 ** LOW_EV) / MID_GRAY)
-
-
-@dataclass
-class Film:
-    """One stock's film and print, point by point: the Negative LUT's and Print LUT's functions without the grid."""
-
-    profile: object
-
-    def __post_init__(self):
-        p = self.profile
-        paper = paper_named(p.paper)
-        self.printer = Printer(paper, p.dyes, p.base, stage=stage_for(p, paper))
-        self.filtration = calibrate(self.printer, dye_amounts(p, p.native_reference_gray * MID_GRAY))
-        self.mid = mid_gray_log_exposure(p.box_speed)
-        self.reflection = paper.medium != "transmission"
-
-    def amounts(self, exposure):
-        """Dye amounts for record exposures relative to mid-gray's (n, 3), as the Negative LUT gives them."""
-        return layer_amounts(self.profile, self.mid + np.log10(2.0) * address(np.atleast_2d(exposure)))
-
-    def lab(self, amounts, offset):
-        """CIELAB under D65 of the print of `amounts` moved by `offset` dye amounts, clamped at clear film."""
-        rgb = self.printer(np.maximum(amounts + offset, 0), self.filtration)
-        return xyz_to_lab((np.maximum(rgb, 0) if self.reflection else rgb) @ TO_XYZ.T, D65)
 
 
 def hue_shift(test, truth):
@@ -128,15 +78,11 @@ def statistics(test, truth) -> dict:
                 if chromatic.any() else 1.0)
 
 
-def measure(profile, reflectances=None, response=None, film=None) -> list:
-    """Rows of {light, set, median, p90, max, hue, hue_p90, chroma} for each light of `response` (the profile's)."""
-    reflectances = reflectances if reflectances is not None else sets()
-    response = response if response is not None else profile.capture_response
-    film = film or Film(profile)
+def predictions(profile, reflectances, response, film, *, time_gray=True):
+    """Yield one pair of Lab arrays per light and reflectance set, from the app and spectral routes."""
     spectra = lights(profile)
     every = np.vstack(list(reflectances.values()))
     edges = np.cumsum([0] + [len(r) for r in reflectances.values()])
-    rows = []
     for key, entry in response["illuminants"].items():
         _, light, film_light = spectra[key]
         matrix, gray, gain = (np.array(entry[k], dtype=float) for k in ("matrix", "cameraGray", "targetGain"))
@@ -145,12 +91,83 @@ def measure(profile, reflectances=None, response=None, film=None) -> list:
         route_exposure = soft_exposure(v, matrix, gray, gain)
         # Timing: a gray card under the light (record exposure 0.18 gain, on the route and in truth alike) back on
         # the mid-gray dye amounts it gets at box speed under the native light.
-        offset = film.amounts(np.full(3, MID_GRAY)) - film.amounts(MID_GRAY * gain)
+        offset = film.amounts(np.full(3, MID_GRAY)) - film.amounts(MID_GRAY * gain) if time_gray else np.zeros(3)
         truth = film.lab(film.amounts(truth_exposure), offset)
         test = film.lab(film.amounts(route_exposure), offset)
         for (name, _), lo, hi in zip(reflectances.items(), edges[:-1], edges[1:]):
-            rows.append(dict(light=key, set=name, **statistics(test[lo:hi], truth[lo:hi])))
+            yield (key, name), (test[lo:hi], truth[lo:hi])
+
+
+@dataclass(frozen=True)
+class Trial:
+    reflectances: dict
+    response: dict
+    exposure_matrix: np.ndarray | None = None
+
+
+def pooled(profile, trials, film=None, *, time_gray=True) -> list:
+    """Score each held-out patch once. Disable gray timing to keep the light's cast in both prints."""
+    groups = {}
+    for trial in trials:
+        # The inhibitor layer recovers RGB with the negative's inverse matrix.
+        # Keep the requested paper and coupling, but use only this fold's fit.
+        if trial.exposure_matrix is not None:
+            stock = replace(profile, exposure_matrix=trial.exposure_matrix)
+            scoring_film = Film(stock)
+        else:
+            if film is None:
+                film = Film(profile)
+            stock, scoring_film = profile, film
+        for key, pair in predictions(stock, trial.reflectances, trial.response, scoring_film, time_gray=time_gray):
+            groups.setdefault(key, []).append(pair)
+    rows = []
+    for (key, name), pairs in groups.items():
+        test, truth = zip(*pairs)
+        rows.append(dict(light=key, set=name, **statistics(np.vstack(test), np.vstack(truth))))
     return rows
+
+
+def measure(profile, reflectances=None, response=None, film=None) -> list:
+    """Rows of {light, set, median, p90, max, hue, hue_p90, chroma} for each light of the response."""
+    if reflectances is None:
+        reflectances = sets()
+    if response is None:
+        response = profile.capture_response
+    if not reflectances or not all(len(values) for values in reflectances.values()):
+        raise ValueError("expected nonempty reflectance sets")
+    if not response or not response.get("illuminants"):
+        raise ValueError("expected a capture response with illuminants")
+    return pooled(profile, [Trial(reflectances, response)], film)
+
+
+def native_response(profile):
+    """The 2026-12-08 response, retaining the physical layer gains, filter and camera white."""
+    entries = profile.capture_response["illuminants"]
+    matrix = native_matrix(profile)
+    return dict(profile.capture_response, illuminants={k: dict(e, matrix=matrix) for k, e in entries.items()})
+
+
+def refit_native(name, profile, train):
+    """Reproduce the negative's original fit using only the training reflectances."""
+    if name == "portra160natural":
+        # The creative variant shares the negative and differs in its coupling.
+        name = "portra160"
+        profile = load_profile(STOCKS / "portra160.json")
+    original = name in {"colorplus200", "ektar100", "gold200", "portra160", "portra400", "portra800", "ultramax400"}
+    family, strength = ("ridge to smooth", 0.003) if name == "colorplus200" else REGULARIZATION[name]
+    unit = fit_regularized(profile, train, family, strength, original_d55=original)
+    matrix = unit.round(6) if original else unit / profile.native_reference_gray
+    return replace(profile, exposure_matrix=matrix)
+
+
+def held_out(profile, reflectances, *, refit_name=None, native=False):
+    """Without a refit name, isolate the alternate-light fit with the shipped negative fixed."""
+    trials = []
+    for train, held in folds(reflectances):
+        base = refit_native(refit_name, profile, train) if refit_name else profile
+        response = native_response(base) if native else capture_response(base, train)
+        trials.append(Trial(held, response, base.exposure_matrix if refit_name else None))
+    return trials
 
 
 def failures(rows, gate=GATE) -> list:
@@ -163,26 +180,35 @@ def failures(rows, gate=GATE) -> list:
     return out
 
 
-def stocks():
-    """Every profile with capture lights and its print variants, (stock id, profile)."""
+def measurements(reflectances, requested, cross_validate, native):
+    """Fit each negative at most once per fold, then measure all its requested prints."""
     for path in sorted(STOCKS.glob("*.json")):
         profile = load_profile(path)
-        if profile.capture_response:
-            for stock in (profile, *map(profile.with_print_variant, profile.print_variants)):
-                yield stock.id, stock
+        if not profile.capture_response:
+            continue
+        prints = [profile] + [profile.with_print_variant(v) for v in profile.print_variants]
+        prints = [p for p in prints if not requested or p.id in requested]
+        if not prints:
+            continue
+        if cross_validate:
+            trials = held_out(profile, reflectances, refit_name=path.stem, native=native)
+        else:
+            trials = [Trial(reflectances, native_response(profile) if native else profile.capture_response)]
+        for stock in prints:
+            yield stock, pooled(stock, trials)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--json", type=Path, help="write every row here")
     parser.add_argument("--stock", nargs="+", help="only these stock ids")
+    parser.add_argument("--cross-validate", action="store_true", help="exclude each test patch from both matrix fits")
+    parser.add_argument("--native-matrix", action="store_true", help="use the native matrix under every light")
     args = parser.parse_args()
     reflectances = sets()
     report, failed = [], []
-    for stock_id, profile in stocks():
-        if args.stock and stock_id not in args.stock:
-            continue
-        rows = measure(profile, reflectances)
+    for profile, rows in measurements(reflectances, args.stock, args.cross_validate, args.native_matrix):
+        stock_id = profile.id
         native = profile.capture_response["nativeIlluminant"]
         print(f"\n{stock_id} (native {native})")
         for r in rows:

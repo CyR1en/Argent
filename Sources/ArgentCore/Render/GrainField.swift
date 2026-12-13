@@ -140,11 +140,12 @@ public final class GrainField: @unchecked Sendable {
         let work: MTLTextureUsage = [.shaderRead, .shaderWrite]
         let output = try makeTexture(side: side, format: .rgba16Float, usage: [.shaderRead, .shaderWrite])
         guard let commandBuffer = queue.makeCommandBuffer() else { throw GPUError.noCommandQueue }
+        // Each vertical pass finishes reading the horizontal blur before the next cloud writes it.
+        let scratch = kernels.contains { $0.count > 1 } ? try makeTexture(side: side, format: .rgba32Float, usage: work) : nil
         var fields: [MTLTexture] = []
         var variance: Float = 0
         for (index, weights) in kernels.enumerated() {
             let noise = try makeTexture(side: side, format: .rgba32Float, usage: work)
-            let scratch = try makeTexture(side: side, format: .rgba32Float, usage: work)
             var fieldSeed = seed &+ UInt32(index) &* 0x9e37_79b9
             try encode(pipelines.noise, textures: [noise], into: commandBuffer, side: side) { encoder in
                 encoder.setBytes(&fieldSeed, length: 4, index: 0)
@@ -152,7 +153,7 @@ public final class GrainField: @unchecked Sendable {
             // A separable kernel's 2D sum of squares is the square of its 1D sum of squares.
             let squares = weights.reduce(0) { $0 + $1 * $1 }
             variance += squares * squares
-            if weights.count > 1 {
+            if weights.count > 1, let scratch {
                 for horizontal in [true, false] {
                     let (from, to) = horizontal ? (noise, scratch) : (scratch, noise)
                     var params = (UInt32(weights.count / 2), UInt32(horizontal ? 1 : 0))
@@ -491,6 +492,17 @@ struct DyeCloudPrint {
         return (maxFineFor2X <= 16 && maxFineFor2Y <= 16) ? 2 : 1
     }
 
+    /// Keep the 16-column reduction order. Only omit complete trailing SIMD groups that would sum zeros.
+    /// Whole tiles start at multiples of `tile`, so an integral span has no fractional edges. Otherwise
+    /// the two edges together can cover up to two extra rows. Larger tiles iterate in 16-row chunks.
+    static func fineReduceRows(tile: Int, height: Int, fh: Int, simdWidth: Int) -> Int {
+        guard simdWidth > 0, 256.isMultiple(of: simdWidth) else { return 16 }
+        let (whole, remainder) = (tile * fh).quotientAndRemainder(dividingBy: height)
+        let maximum = whole + (remainder == 0 ? 0 : 2)
+        let rows = max(1, simdWidth / 16)
+        return min(16, (maximum + rows - 1) / rows * rows)
+    }
+
     /// The strips a whole-frame render of `frame` through `stock` with `settings` takes (`stripPlan`), `nil` where it has no
     /// structural grain or takes the per-tile kernels.
     static func stripPlan(stock: Stock, settings: DevelopSettings, width: Int, height: Int, scale: Float,
@@ -626,13 +638,14 @@ struct DyeCloudPrint {
         }
 
         /// A band's print through `pipeline`, reading its grain from `read`.
-        func stripPrint(_ pipeline: MTLComputePipelineState, band: inout StripBand, read: [MTLTexture], groups: MTLSize) throws {
+        func stripPrint(_ pipeline: MTLComputePipelineState, band: inout StripBand, read: [MTLTexture], groups: MTLSize,
+                        groupRows: Int = 16) throws {
             guard let e = cb.makeComputeCommandEncoder() else { throw GPUError.noEncoder }
             e.setComputePipelineState(pipeline)
             bindFast(e)
             e.setTexture(read[0], index: 5); e.setTexture(read[1], index: 6)
             e.setBytes(&band, length: MemoryLayout<StripBand>.stride, index: 10)
-            e.dispatchThreadgroups(groups, threadsPerThreadgroup: MTLSize(width: 16, height: 16, depth: 1))
+            e.dispatchThreadgroups(groups, threadsPerThreadgroup: MTLSize(width: 16, height: groupRows, depth: 1))
             e.endEncoding()
         }
 
@@ -663,11 +676,16 @@ struct DyeCloudPrint {
                   kernels[keyPath: pipeline].maxTotalThreadsPerThreadgroup >= 256 else {
                 return nil
             }
-            let band = plan.bandRows, summed = plan.summed, tile: Int
+            let state = kernels[keyPath: pipeline]
+            let band = plan.bandRows, summed = plan.summed, tile: Int, groupRows: Int
             switch route {
             case .native: return nil
-            case .outputTile: tile = 8
-            case .fineReduce(let side): tile = side
+            case .outputTile:
+                tile = 8
+                groupRows = 16
+            case .fineReduce(let side):
+                tile = side
+                groupRows = fineReduceRows(tile: side, height: frame.height, fh: fh, simdWidth: state.threadExecutionWidth)
             }
             let blurs = try strips.take(summed: false, width: fw, height: Strips.blurRows, format: .rgba16Float, gpu: gpu)
             let sums = summed ? try strips.take(summed: true, width: fw, height: Strips.fineRows, format: .rgba32Float, gpu: gpu) : []
@@ -689,8 +707,9 @@ struct DyeCloudPrint {
                     e.endEncoding()
                 }
                 var strip = StripBand(firstRow: Int32(y0), endRow: Int32(y1), fineTop: Int32(fine.top))
-                try stripPrint(kernels[keyPath: pipeline], band: &strip, read: summed ? sums : blurs,
-                               groups: MTLSize(width: (frame.width + tile - 1) / tile, height: (y1 - y0 + tile - 1) / tile, depth: 1))
+                try stripPrint(state, band: &strip, read: summed ? sums : blurs,
+                               groups: MTLSize(width: (frame.width + tile - 1) / tile, height: (y1 - y0 + tile - 1) / tile, depth: 1),
+                               groupRows: groupRows)
             }
             strips.route = route
             return samples.allocatedSize + weights.allocatedSize + (blurs + sums).reduce(0) { $0 + $1.allocatedSize }

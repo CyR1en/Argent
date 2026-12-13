@@ -30,6 +30,20 @@ import Testing
         }
     }
 
+    @Test func theInteriorShortcutPreservesValuesAcrossTheExposureRange() {
+        for peak: Float in [.leastNonzeroMagnitude, .leastNormalMagnitude, 1e-7, 0.18, 1, 65504, .greatestFiniteMagnitude] {
+            let limit = peak * 0.125
+            for low in [limit.nextDown, limit, limit.nextUp] where low > 0 && low <= peak {
+                guard (peak - low) / peak <= GamutCompression.threshold else { continue }
+                for c in 0..<3 {
+                    var rgb = SIMD3<Float>(repeating: peak)
+                    rgb[c] = low
+                    #expect(GamutCompression.compress(rgb) == rgb)
+                }
+            }
+        }
+    }
+
     @Test func limitsLandOnTheEdgeAndTheMaximumIsPreserved() {
         for channel in 0..<3 {
             var rgb = SIMD3<Float>(repeating: 1)

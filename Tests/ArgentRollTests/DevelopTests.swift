@@ -1645,6 +1645,81 @@ private final class InFlight: @unchecked Sendable {
         #expect(gate.admit(decode: 300, stopped: { false }))
     }
 
+    // Cover both an ordinary retry and the final reading when the wait expires.
+    @Test(arguments: [5.0, 0.000_001])
+    func theFirstWaitReleasesOnlyTheMemoryThatCameBack(loneWait: TimeInterval) {
+        let footprint = Footprint(900)
+        let gate = MemoryGate(ceiling: 1800, maxInFlight: 2, floorReference: 250, pendingWindow: 30,
+                              loneWait: loneWait, footprint: { footprint.value })
+        // The first decode cannot fit under 1800 - (900 - 250). The prior roll returns 500 bytes.
+        #expect(gate.admit(decode: 400, stopped: { footprint.value = 400; return false }))
+        #expect(gate.floorReport.floor == 400)
+        #expect(gate.floorReport.largestExcess == 650)
+        // The lowered ceiling is 1650, with 400 live and the first 400 still pending.
+        #expect(!gate.admit(decode: 851, stopped: { true }))
+        #expect(gate.admit(decode: 850, stopped: { true }))
+        gate.leave()
+        gate.leave()
+
+        // A later wait, even with no frames in flight, cannot renegotiate the floor.
+        footprint.value = 1400
+        #expect(gate.admit(decode: 400, stopped: { footprint.value = 300; return false }))
+        #expect(gate.floorReport.floor == 400)
+        gate.leave()
+    }
+
+    @Test func waitingLanesShareTheFirstAdmissionReading() async {
+        let footprint = Footprint(900)
+        let waiting = OSAllocatedUnfairLock(initialState: Set<Int>())
+        let gate = MemoryGate(ceiling: 1800, maxInFlight: 2, floorReference: 250, pendingWindow: 30,
+                              loneWait: 10, footprint: { footprint.value })
+        let deadline = ProcessInfo.processInfo.systemUptime + 5
+        // Both lanes read 900 before the memory comes back. The second needs the new floor
+        // to fit beside the first, even though it started waiting with the old one.
+        // admit blocks on a condition. Both lanes must be able to reach it
+        // even when the cooperative executor has only one worker.
+        @Sendable func start(_ i: Int) async -> Bool {
+            await withCheckedContinuation { continuation in
+                Thread.detachNewThread {
+                    let started = gate.admit(decode: 400, stopped: {
+                        if footprint.value == 400 || ProcessInfo.processInfo.systemUptime >= deadline { return true }
+                        let both = waiting.withLock { lanes in lanes.insert(i); return lanes.count == 2 }
+                        if both { footprint.value = 400 }
+                        return false
+                    })
+                    continuation.resume(returning: started)
+                }
+            }
+        }
+        async let first = start(0)
+        async let second = start(1)
+        let admitted = await [first, second].count(where: { $0 })
+        #expect(admitted == 2)
+        #expect(gate.floorReport.floor == 400)
+        #expect(gate.loneCount == 1)
+        #expect(gate.counts.waited == 2)
+        for _ in 0..<admitted { gate.leave() }
+    }
+
+    @Test func aCancelledWaitOrUnreliableReadingKeepsTheOriginalFloor() {
+        for (held, live, quiet, cancel) in [(0, 400, true, true), (100, 400, true, false),
+                                            (0, 400, false, false), (0, 0, true, false), (0, 250, true, false)] {
+            let turns = DecodeTurns()
+            let footprint = Footprint(900)
+            turns.previewsHeld = { held }
+            if !quiet { turns.beginRender() }
+            let gate = MemoryGate(ceiling: 1800, maxInFlight: 2, turns: turns, floorReference: 250,
+                                  floorWaitLimit: 0, loneWait: 5, footprint: { footprint.value })
+            let started = gate.admit(decode: 400, stopped: { footprint.value = live; return cancel })
+            #expect(started == !cancel)
+            #expect(gate.floorReport.quiet == quiet)
+            #expect(gate.floorReport.floor == 900 - held)
+            #expect(gate.counts.admitted == (cancel ? 0 : 1))
+            if started { gate.leave() }
+            if !quiet { turns.endRender() }
+        }
+    }
+
     /// A frame let in with none in flight waits, at most `loneWait`, for the footprint with its decode
     /// to fit, and its decode counts beside the footprint for `pendingWindow` when the next frame is
     /// weighed: a decode shows in the footprint only 0.17 to 0.42 s after it starts, and two frames let

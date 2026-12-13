@@ -1527,7 +1527,7 @@ extension SequenceEvidence {
 
     /// Check every supported tile before selecting response samples. Rejecting
     /// individual residuals first would hide both localized light changes and dispersion.
-    static func measuredShift(_ samples: Patches, expected: Float) -> Float? {
+    static func measuredShift(_ samples: Patches, expected: Float) -> (light: Float, cast: SIMD2<Float>)? {
         var residuals = [[Float]](repeating: [], count: 16), red = residuals, green = residuals
         for i in samples.tiles.indices {
             let t = samples.tiles[i], a = samples.a[i], b = samples.b[i]
@@ -1558,20 +1558,30 @@ extension SequenceEvidence {
         guard abs(rb) <= 0.20, abs(gm) <= 0.15,
               rs.allSatisfy({ abs($0 - rb) <= 0.12 && abs($0) <= 0.12 }),
               gs.allSatisfy({ abs($0 - gm) <= 0.10 && abs($0) <= 0.10 }) else { return nil }
-        return middle + expected
+        // A shift can pass the same-light test without being spatially coherent.
+        // For repeats keep only small differences (about 0.35–3.5% in the channel
+        // ratio) with the same sign in at least 14 of the frame's 16 regions.
+        func supported(_ values: [Float], _ center: Float) -> Float {
+            guard abs(center) >= 0.005, abs(center) <= 0.05, values.count >= 14 else { return 0 }
+            var count = 0
+            for value in values where value * center > 0 { count += 1 }
+            return count >= 14 ? center : 0
+        }
+        return (middle + expected, SIMD2(supported(rs, rb), supported(gs, gm)))
     }
 
     static func verified(_ r: Registration, a: Side, b: Side, sizeA: XY, sizeB: XY, limit: Int) -> SequenceAims.Link? {
         guard let ei = a.info.sceneEV100, let ej = b.info.sceneEV100, ei.isFinite, ej.isFinite else { return nil }
         let expected = Float(ei - ej)
         let samples = patches(r, a.pyramid, b.pyramid, sizeA: sizeA, sizeB: sizeB)
-        guard let shift = measuredShift(samples, expected: expected), limit > 0 else { return nil }
+        guard let change = measuredShift(samples, expected: expected), limit > 0 else { return nil }
         let ids = spread(samples.tiles.count, limit)
-        var link = SequenceAims.Link(earlier: a.index, later: b.index, shift: shift, lightChange: shift - expected,
+        var link = SequenceAims.Link(earlier: a.index, later: b.index, shift: change.light, lightChange: change.light - expected,
                                      confidence: r.confidence, overlap: r.overlap, correlation: r.confidence,
                                      earlierSamples: ids.map { samples.a[$0] }, laterSamples: ids.map { samples.b[$0] },
                                      weights: ids.map { _ in 1 })
         link.regions = ids.map { samples.tiles[$0] }
+        link.castChange = change.cast
         link.earlierBaseStops = ids.map { samples.basesA[$0] }
         link.laterBaseStops = ids.map { samples.basesB[$0] }
         return link

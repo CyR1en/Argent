@@ -18,13 +18,22 @@ public enum AutoDecisions {
     /// 2026-10-22-1: the first: one fixed snapshot of the whole roll, resolved once by `method`.
     /// 2026-11-05-2: aims carry a tone step, and the aim is fitted to Lightroom's Auto on the a7 IV
     /// (docs/research/auto/balance-research.md, section 7d).
-    public static let version = "2026-12-05-2"
-    public static let sequenceVersion = "2026-12-07-1"
+    /// 2026-12-12-1: smooth sparse histogram gaps and ignore measurements of failed frames.
+    /// Linked colour stays within reliable baseline estimates. Matched RAW patches
+    /// can discount discrepancies between nearly equivalent nominal shutter speeds.
+    /// Linked frames keep the burn and dodge used to solve their print lightness.
+    /// Matched lower-ISO shadows can confirm texture in uncalibrated high-ISO frames.
+    /// Nearly identical ISO repeats bound each other's additional shadow lift.
+    /// Repeats at different ISO can retain independently confirmed color changes.
+    public static let version = "2026-12-12-1"
+    /// 2026-12-12-2: a fixed-view repeat can keep its own gray at the end of an ISO series.
+    /// 2026-12-13-1: shared ISO corrections respect every supported pair's color difference.
+    public static let sequenceVersion = "2026-12-13-1"
 
     private static func version(for method: SequenceAims.Method) -> String {
         method == .hybrid || method == .sequenceConsistent || method == .render || method == .smoothing ? sequenceVersion : version
     }
-    /// Roll smoothing and detail protection for unlinked frames, overridden on verified same-light overlaps.
+    /// Roll smoothing and detail protection with color and lightness matched on verified same-light overlaps.
     public static let method: SequenceAims.Method = .hybrid
 
     public static func method(for controls: RollControls) -> SequenceAims.Method { method }
@@ -131,6 +140,14 @@ public enum AutoDecisions {
             self.identities = identities
             self.failed = failed
         }
+
+        /// The revision and record ignore measurements of failed frames. Keep their positions and
+        /// capture boundaries, but never let stale measurements vote in a cluster or form a link.
+        fileprivate var measuredInput: SequenceAims.Input {
+            var measured = input
+            for url in failed { measured.analyses[url] = nil }
+            return measured
+        }
     }
 
     // MARK: Decisions
@@ -160,20 +177,19 @@ public enum AutoDecisions {
                               parameters: SequenceAims.Parameters? = nil) -> Decision {
         let method = selection ?? Self.method(for: snapshot.input.controls)
         let parameters = parameters ?? Self.parameters(for: method)
-        let links = resolveLinks(of: snapshot, method: method, parameters: parameters)
-        return decide(snapshot, links: links, method: method, parameters: parameters)
+        let resolved = SequenceAims.resolve(snapshot.measuredInput, method: method, parameters: parameters)
+        return decide(snapshot, aims: resolved.aims, method: method, parameters: parameters)
     }
 
     package static func resolveLinks(of snapshot: Snapshot, method selection: SequenceAims.Method? = nil,
                                      parameters: SequenceAims.Parameters? = nil) -> [SequenceAims.Link] {
         let method = selection ?? Self.method(for: snapshot.input.controls)
         let parameters = parameters ?? Self.parameters(for: method)
-        var input = snapshot.input
+        if method == .control || method == .detail { return [] }
+        let input = snapshot.measuredInput
         if method == .sequenceConsistent || method == .hybrid {
-            for url in snapshot.failed { input.analyses[url] = nil }
             return SequenceEvidence.consistentLinks(input, parameters: parameters)
         }
-        if method == .control || method == .detail { return [] }
         return SequenceEvidence.links(input, parameters: parameters)
     }
 
@@ -182,11 +198,7 @@ public enum AutoDecisions {
                                parameters: SequenceAims.Parameters? = nil) -> Decision {
         let method = selection ?? Self.method(for: snapshot.input.controls)
         let parameters = parameters ?? Self.parameters(for: method)
-        var input = snapshot.input
-        if method == .sequenceConsistent || method == .hybrid {
-            for url in snapshot.failed { input.analyses[url] = nil }
-        }
-        let resolved = SequenceAims.resolve(input, links: links, method: method, parameters: parameters)
+        let resolved = SequenceAims.resolve(snapshot.measuredInput, links: links, method: method, parameters: parameters)
         return decide(snapshot, aims: resolved.aims, method: method, parameters: parameters)
     }
 

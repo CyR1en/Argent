@@ -53,8 +53,8 @@ public enum SequenceAims {
         case control
         /// Roll smoothing followed by the stock-aware textured detail check.
         case detail
-        /// Roll smoothing and detail protection for unlinked frames, overridden on verified
-        /// same-light overlaps by sequence-consistent color and lightness solving.
+        /// Roll smoothing and detail protection, then color and lightness solving
+        /// on verified same-light overlaps using each frame's protected tone.
         case hybrid
         /// Candidate A: frames grouped by links, and roll smoothing's pull and cap applied to their
         /// levels once each is expressed at the group's exposure (the link shifts;
@@ -95,6 +95,9 @@ public enum SequenceAims {
         public var weights: [Float]
         /// Spatial regions of the verified scene-color samples, in the same order.
         var regions: [Int] = []
+        /// Later minus earlier in red–blue and green–magenta stops. Zero where
+        /// the registered regions do not support a small, uniform change.
+        var castChange: SIMD2<Float> = .zero
         /// Local log luminance relative to 18% gray, paired with the scene samples.
         var earlierBaseStops: [Float] = []
         var laterBaseStops: [Float] = []
@@ -246,7 +249,7 @@ public enum SequenceAims {
         if method == .hybrid { return hybrid(input, links: links, parameters: parameters) }
         var smoothed = RollSmoothing.aims(input.frames, analyses: input.analyses)
         if method == .detail {
-            protectAll(in: input, aims: &smoothed, allowLevelMove: true)
+            protectAll(in: input, aims: &smoothed)
         }
         if method == .control || method == .detail {
             return Result(aims: smoothed, initial: input.analyses.mapValues { AutoPrint.levelStops($0) })
@@ -321,7 +324,8 @@ extension SequenceAims {
                   link.regions.count == link.weights.count else { continue }
             func axes(_ rgb: SIMD3<Float>) -> SIMD2<Float>? {
                 guard rgb.min() > 0, rgb.max().isFinite else { return nil }
-                return SIMD2(log2(rgb.x) - log2(rgb.z), log2(rgb.y) - (log2(rgb.x) + log2(rgb.z)) / 2)
+                let r = log2(rgb.x), b = log2(rgb.z)
+                return SIMD2(r - b, log2(rgb.y) - (r + b) / 2)
             }
             let ca = AutoBalance.axes(pa.cast), cb = AutoBalance.axes(pb.cast)
             let center = (SIMD2(ca.redBlue, ca.greenMagenta) + SIMD2(cb.redBlue, cb.greenMagenta)) / 2
@@ -371,8 +375,43 @@ extension SequenceAims {
             let rb = SequenceEvidence.weightedMedian(samples.map { $0.cast.x }, weights)
             let gm = SequenceEvidence.weightedMedian(samples.map { $0.cast.y }, weights)
             guard samples.allSatisfy({ abs($0.cast.x-rb) <= 0.12 && abs($0.cast.y-gm) <= 0.10 }) else { continue }
-            let cast = AutoBalance.cast(redBlue: rb, greenMagenta: gm)
-            let indoor = SequenceEvidence.weightedMedian(samples.map(\.indoor), weights)
+            // An evenly coloured wall can pass every spatial test. An overlap may reconcile
+            // measured casts, but cannot establish a new illuminant outside their range.
+            // With no measured gray the overlap is still the only evidence available.
+            var low = SIMD3<Float>(repeating: .infinity), high = -low
+            var measuredLow = SIMD2<Float>(repeating: .infinity), measuredHigh = -measuredLow
+            var firstCast: SIMD3<Float>?
+            for i in group {
+                let url = input.frames[i].url
+                guard let analysis = input.analyses[url], analysis.grayEstimate.count == 3,
+                      analysis.grayEstimate.allSatisfy(\.isFinite), let aim = own[url] else { continue }
+                let measured = AutoBalance.axes(AutoBalance.cast(analysis))
+                let direct = SIMD2(measured.redBlue, measured.greenMagenta)
+                measuredLow = simd_min(measuredLow, direct)
+                measuredHigh = simd_max(measuredHigh, direct)
+                let axes = AutoBalance.axes(aim.cast)
+                let estimate = SIMD3(axes.redBlue, axes.greenMagenta, aim.indoorBalance)
+                low = simd_min(low, estimate)
+                high = simd_max(high, estimate)
+                if firstCast == nil { firstCast = aim.cast }
+            }
+            var target = SIMD3(rb, gm, SequenceEvidence.weightedMedian(samples.map(\.indoor), weights))
+            if firstCast != nil {
+                // Smoothing may include frames outside the overlap. Extend its range only
+                // as far as every direct estimate supports, independently on each axis.
+                low.x = min(low.x, measuredHigh.x)
+                low.y = min(low.y, measuredHigh.y)
+                high.x = max(high.x, measuredLow.x)
+                high.y = max(high.y, measuredLow.y)
+                target = simd_clamp(target, low, high)
+            }
+            let cast: SIMD3<Float>
+            if let firstCast, low.x == high.x, low.y == high.y {
+                cast = firstCast // Preserve a unanimous estimate bit for bit.
+            } else {
+                cast = AutoBalance.cast(redBlue: target.x, greenMagenta: target.y)
+            }
+            let indoor = target.z
             let keepsSkin = group.allSatisfy { i in
                 let url = input.frames[i].url
                 guard let a = input.analyses[url], let baseline = own[url] else { return false }
@@ -410,14 +449,13 @@ extension SequenceAims {
     }
 
     static func consistent(_ input: Input, links: [Link], parameters: Parameters) -> Result {
-        let frames = input.frames, original = frames.map { input.analyses[$0.url].map(AutoPrint.levelStops) }
+        let frames = input.frames
         var own: [URL: PrintAim] = [:]
         for frame in frames {
             guard let analysis = input.analyses[frame.url] else { continue }
-            var aim = AutoPrint.aim(analysis)
-            aim.indoorBalance = AutoBalance.indoorWeight(analysis, sceneEV100: frame.info.sceneEV100.map(Float.init))
-            own[frame.url] = aim
+            own[frame.url] = AutoPrint.aim(analysis, sceneEV100: frame.info.sceneEV100.map(Float.init))
         }
+        let original = frames.map { own[$0.url]?.level }
         let ev = frames.map(\.info.sceneEV100), prior = frames.map { input.analyses[$0.url].map(linkedPrior) }
         var links = usableLinks(links, own: original, parameters: parameters)
         let move = min(0.75, max(0, parameters.maximumMove))
@@ -451,10 +489,12 @@ extension SequenceAims {
         init(_ value: T) { self.value = value }
     }
 
-    /// `AutoDetail.protect` for each of `indices`' frames (every frame for `nil`) with an aim, a descriptor and an
-    /// analysis, from its aim in `aims`. Each frame's is its own, so they are worked out side by side.
-    static func protectAll(in input: Input, aims: inout [URL: PrintAim], indices: [Int]? = nil, allowLevelMove: Bool) {
+    /// Start with independent corrections. Only verified repeats with conflicting
+    /// shadow lifts can need another print prediction.
+    static func protectAll(in input: Input, aims: inout [URL: PrintAim], shadowContrasts: [URL: Float] = [:],
+                           repeatLinks: [Link] = []) {
         struct Job {
+            let index: Int
             let url: URL
             let prior: PrintAim
             let descriptor: SequenceDescriptor
@@ -463,17 +503,17 @@ extension SequenceAims {
             let controls: RollControls
             let iso: Int?
         }
-        let jobs: [Job] = (indices ?? Array(input.frames.indices)).compactMap { index in
-            let frame = input.frames[index]
+        let jobs: [Job] = input.frames.enumerated().compactMap { index, frame in
             guard let prior = aims[frame.url], let descriptor = input.descriptors[frame.url],
                   let analysis = input.analyses[frame.url] else { return nil }
-            return Job(url: frame.url, prior: prior, descriptor: descriptor, analysis: analysis,
+            return Job(index: index, url: frame.url, prior: prior, descriptor: descriptor, analysis: analysis,
                        stock: input.frameStocks[frame.url] ?? input.stock, controls: input.controls(for: frame.url),
                        iso: frame.info.iso)
         }
-        @Sendable func protect(_ job: Job) -> PrintAim {
+        @Sendable func protect(_ job: Job, maximumLift: Float = .infinity) -> PrintAim {
             AutoDetail.protect(job.prior, descriptor: job.descriptor, analysis: job.analysis, stock: job.stock,
-                               controls: job.controls, iso: job.iso, allowLevelMove: allowLevelMove)
+                               controls: job.controls, iso: job.iso, shadowContrast: shadowContrasts[job.url] ?? .infinity,
+                               maximumLift: maximumLift)
         }
         guard jobs.count > 1 else {
             for job in jobs { aims[job.url] = protect(job) }
@@ -487,15 +527,77 @@ extension SequenceAims {
                 out.value[k] = protect(readJobs.value[k])
             }
         }
+        if !repeatLinks.isEmpty {
+            var lifts = [Float](repeating: 0, count: input.frames.count)
+            for (k, job) in jobs.enumerated() { lifts[job.index] = results[k].dodge - job.prior.dodge }
+            let limits = AutoDetail.repeatLiftLimits(in: input, links: repeatLinks, lifts: lifts)
+            // Subtracting two different base dodges can put the same 1/16-stop
+            // trial on opposite sides of the cutoff by a rounding error.
+            let tolerance = FittedTone.dodgeLimit.ulp
+            var retry: [(Int, Float)] = []
+            for (k, job) in jobs.enumerated() {
+                guard let cap = limits[job.index], lifts[job.index] - cap > tolerance else { continue }
+                if cap + tolerance < AutoDetail.minimumLift {
+                    // The independently accepted burn is still valid without the dodge.
+                    results[k].dodge = job.prior.dodge
+                } else {
+                    retry.append((k, max(AutoDetail.minimumLift, cap)))
+                }
+            }
+            if !retry.isEmpty {
+                let trials = retry
+                results.withUnsafeMutableBufferPointer { buffer in
+                    let out = DetailBox(buffer)
+                    DispatchQueue.concurrentPerform(iterations: trials.count) { i in
+                        let (k, cap) = trials[i]
+                        out.value[k] = protect(readJobs.value[k], maximumLift: cap)
+                    }
+                }
+            }
+        }
         for (k, job) in jobs.enumerated() { aims[job.url] = results[k] }
+    }
+
+    /// Sensor gain can shift the decoded color of a fixed scene even at the same
+    /// camera white balance. Restore only differences erased by a common cast
+    /// that the two gray estimates and the registered regions independently show.
+    static func restoreRepeatColor(_ input: Input, links: [Link], aims: inout [URL: PrintAim]) {
+        var bounds = [RepeatColor.AxisBounds(), RepeatColor.AxisBounds()]
+        for link in links where link.castChange != .zero {
+            let i = link.earlier, j = link.later, a = input.frames[i], b = input.frames[j]
+            guard link.overlap >= 0.9, let light = link.lightChange, abs(light) <= 1.0 / 6,
+                  let (ma, mb) = RepeatColor.measurements(input, a, b),
+                  let left = aims[a.url], let right = aims[b.url],
+                  left.cast == right.cast, left.indoorBalance == right.indoorBalance else { continue }
+
+            let center = RepeatColor.axes(left.cast)
+            let p = RepeatColor.axes(AutoBalance.cast(ma)), q = RepeatColor.axes(AutoBalance.cast(mb))
+            for k in 0..<2 {
+                bounds[k].include(i, j, left: p[k] - center[k], right: q[k] - center[k],
+                                  direct: q[k] - p[k], measured: link.castChange[k])
+            }
+        }
+        var changes: [Int: SIMD2<Float>] = [:]
+        for k in 0..<2 { bounds[k].apply(axis: k, to: &changes) }
+        RepeatColor.keepIndependentGray(input, links: links, changes: changes, maximum: RepeatColor.maximum, aims: &aims)
+        for (i, change) in changes where change != .zero {
+            let url = input.frames[i].url
+            guard var aim = aims[url] else { continue }
+            let target = RepeatColor.axes(aim.cast) + change
+            aim.cast = AutoBalance.cast(redBlue: target.x, greenMagenta: target.y)
+            aims[url] = aim
+        }
     }
 
     static func hybrid(_ input: Input, links: [Link], parameters: Parameters) -> Result {
         var baseline = RollSmoothing.aims(input.frames, analyses: input.analyses)
-        protectAll(in: input, aims: &baseline, allowLevelMove: true)
-        let frames = input.frames, original = frames.map { input.analyses[$0.url].map(AutoPrint.levelStops) }
         let initial = input.analyses.mapValues { AutoPrint.levelStops($0) }
+        let frames = input.frames, original = frames.map { initial[$0.url] }
         var links = usableLinks(links, own: original, parameters: parameters)
+        // Fix burn and dodge before building the print responses. Applying a second
+        // lift after the solve changes the very lightness we matched across frames.
+        let contrasts = AutoDetail.shadowContrasts(in: input, links: links, lightTolerance: parameters.lightTolerance)
+        protectAll(in: input, aims: &baseline, shadowContrasts: contrasts, repeatLinks: links)
         guard !links.isEmpty else { return Result(aims: baseline, initial: initial) }
 
         let ev = frames.map(\.info.sceneEV100), prior = frames.map { input.analyses[$0.url].map(linkedPrior) }
@@ -503,6 +605,7 @@ extension SequenceAims {
         var aims = baseline, edges: [BalancedEdge] = []
         while !links.isEmpty {
             aims = sharedColor(input, links: links, own: baseline)
+            restoreRepeatColor(input, links: links, aims: &aims)
             var responseAims = aims
             for (frame, level) in zip(frames, original) {
                 if let level { responseAims[frame.url]?.level = level }
@@ -516,7 +619,6 @@ extension SequenceAims {
         if edges.isEmpty { return Result(aims: baseline, initial: initial) }
 
         let levels = balancedLevels(prior: prior, original: original, edges: edges, keys: frames.map(\.url.path), move: move)
-        var linkedFrames = Set<Int>()
         var residuals: [URL: [Float]] = [:]
         for e in edges {
             guard let p = levels[e.i], let q = levels[e.j] else { continue }
@@ -525,10 +627,7 @@ extension SequenceAims {
             residuals[frames[e.j].url, default: []].append(delta)
             aims[frames[e.i].url]?.level = p
             aims[frames[e.j].url]?.level = q
-            linkedFrames.insert(e.i)
-            linkedFrames.insert(e.j)
         }
-        protectAll(in: input, aims: &aims, indices: linkedFrames.sorted(), allowLevelMove: false)
         return Result(aims: aims, initial: initial, links: links,
                       residual: residuals.mapValues { $0.reduce(0, +) / Float($0.count) })
     }

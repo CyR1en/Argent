@@ -56,8 +56,29 @@ typeset -A SCHEMA3_20261206_DIGESTS=(
   kodak-vision3-500t-cinema f2a9e95d6e196f39eeeef80cb798e92249478c27f5db89382ca79f6256565ec2
 )
 
+# 2026-12-08-schema3, before capture lights gained a print-weighted fit. Its LUTs are unchanged.
+SCHEMA3_20261208_COMMIT="c69a7893b2acb9f79e917b9a2a3ccf021dffe46b"
+typeset -A SCHEMA3_20261208_DIGESTS=(
+  argent-neutral            5d8c04d4dc68c8ef281cfb8316a4718525f12a76a2db591a4b2930406f9ebe72
+  cinestill-800t            b3dbc140445bb8f41e45b8e6ad7a4d1de8d3181c56567db6bc8f095b6c76edf4
+  fujifilm-c200             a4d5a5cd3cabc5a3410a28080003e0ff5e606b3fd46d9255c0170d62b3765439
+  fujifilm-pro-400h         1fa0b06f40c2a5142c4618c192aacefe026bc6833472f3b614b3c555442e9ae7
+  fujifilm-superia-400      c861abf86e9d59acb99e1fc0f955a11256064c0261f380663ef0910a8db896d3
+  kodak-colorplus-200       e19686c7e7636153ab4c8d873ca6fa38f9a818109832ebb3915f70d2d267e19a
+  kodak-ektar-100           c3ab1212d91c0c4d672c00292dd5710fc7e4f58d7e7f33cf9a77ce41e210eb5a
+  kodak-gold-200            c01f6d6f7faf9994ecbcd28e79b6dd925b3dfc839606cdea7c20771a22a65215
+  kodak-portra-160          cc1eb9d2ffff0c4894d4ef72dbbd75b85a8e4c6eed7ba06fb59c7479a88016ff
+  kodak-portra-160-natural  00052c6db082df6fe42ed078765b5b3c4687f9408c905f074ef164d327450620
+  kodak-portra-400          f9fd577c65d2db2f425d11d6754396832d673d0a2c90e3d28ef903619fbac120
+  kodak-portra-800          86602b3f7078e7314bcccb0f8fa7f8d575120652513546efe07f268a31e7640b
+  kodak-ultramax-400        49c3f6e98f0e4541c699cbfea1b2b555e4b202ccb91f450fae2c9a54d4a5f1f6
+  kodak-vision3-500t        d6347c149d6c4f1aac18018e3ea58a453e466baad2b786249fdee61d6ae4ec68
+  kodak-vision3-500t-cinema dac87246538e612b6bb63f4995016fd8f3ed2f5fe377eb7014b17feaf60b84d3
+)
+
 # Every archived revision: its commit, then the name of its digest table.
-REVISIONS=("$LEGACY_COMMIT" LEGACY_DIGESTS "$SCHEMA3_20261206_COMMIT" SCHEMA3_20261206_DIGESTS)
+REVISIONS=("$LEGACY_COMMIT" LEGACY_DIGESTS "$SCHEMA3_20261206_COMMIT" SCHEMA3_20261206_DIGESTS
+           "$SCHEMA3_20261208_COMMIT" SCHEMA3_20261208_DIGESTS)
 
 stamped() {
   [[ -f $STAMP_FILE ]] && grep -qxF "$1" "$STAMP_FILE"

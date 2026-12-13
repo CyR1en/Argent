@@ -272,34 +272,38 @@ public struct RollControls: Sendable, Equatable, Hashable, Codable {
     /// a `sceneLog` tungsten stock needs (`AutoBalance.stockReferenceCast`) is not added again (`referenceCast`).
     public static func grayCompensation(_ stock: Stock, exposureStops: SIMD3<Float>,
                                         captureIlluminantID: String?) -> SIMD3<Float> {
-        let atBox: SIMD3<Float>
-        if let layer = LayerExposure(stock: stock, captureIlluminantID: captureIlluminantID) {
-            atBox = stock.negative.sample(encoded: layer.address(SIMD3(repeating: LayerExposure.midGray), lut: stock.negative))
-        } else {
-            guard exposureStops != .zero else { return .zero }
-            let encoding = stock.negative.encoding
-            atBox = stock.negative.sample(encoded: SIMD3(repeating: encoding.encode(encoding.midGray)))
-        }
-        let shifted = negativeDye(stock, exposureStops: exposureStops, captureIlluminantID: captureIlluminantID)
+        let layer = LayerExposure(stock: stock, captureIlluminantID: captureIlluminantID)
+        if layer == nil && exposureStops == .zero { return .zero }
+        let atBox = boxDye(stock.negative, layer: layer)
+        let shifted = negativeDye(stock.negative, exposureStops: exposureStops, layer: layer)
         // The Print LUT reads dye amounts plus the offset the stops make through the stock's map (DevelopSettings.printOffset);
         // more dye means a lighter print, so cancelling the extra dye is the negative of it, read back as stops through the
         // same map, so the render's offset is that dye difference exactly.
         return stock.printExposureMap.stops(offset: -(shifted - atBox))
     }
 
+    private static func boxDye(_ negative: LUT3D, layer: LayerExposure?) -> SIMD3<Float> {
+        if let layer {
+            return negative.sample(encoded: layer.address(SIMD3(repeating: LayerExposure.midGray), lut: negative))
+        }
+        let encoding = negative.encoding
+        return negative.sample(encoded: SIMD3(repeating: encoding.encode(encoding.midGray)))
+    }
+
     /// The dye amounts `stock`'s Negative LUT gives a gray whose channels were exposed `exposureStops` off a metered
     /// mid-gray: through the legacy encoding on a `sceneLog` stock, through the exposure transform at
     /// `captureIlluminantID` on a `layerLog` one.
     static func negativeDye(_ stock: Stock, exposureStops: SIMD3<Float>, captureIlluminantID: String?) -> SIMD3<Float> {
-        if let layer = LayerExposure(stock: stock, captureIlluminantID: captureIlluminantID) {
-            let scene = GamutCompression.compress(LayerExposure.midGray * SIMD3(exp2(exposureStops.x), exp2(exposureStops.y),
-                                                                                exp2(exposureStops.z)))
-            return stock.negative.sample(encoded: layer.address(layer.exposure(scene), lut: stock.negative))
-        }
-        let encoding = stock.negative.encoding
-        let channels = GamutCompression.compress(encoding.midGray * SIMD3(exp2(exposureStops.x), exp2(exposureStops.y), exp2(exposureStops.z)))
-        return stock.negative.sample(encoded: SIMD3(encoding.encode(channels.x), encoding.encode(channels.y),
-                                                    encoding.encode(channels.z)))
+        negativeDye(stock.negative, exposureStops: exposureStops,
+                    layer: LayerExposure(stock: stock, captureIlluminantID: captureIlluminantID))
+    }
+
+    private static func negativeDye(_ negative: LUT3D, exposureStops: SIMD3<Float>, layer: LayerExposure?) -> SIMD3<Float> {
+        let encoding = negative.encoding
+        let midGray = layer == nil ? encoding.midGray : LayerExposure.midGray
+        let channels = GamutCompression.compress(midGray * SIMD3(exp2(exposureStops.x), exp2(exposureStops.y), exp2(exposureStops.z)))
+        if let layer { return negative.sample(encoded: layer.address(layer.exposure(channels), lut: negative)) }
+        return negative.sample(encoded: SIMD3(encoding.encode(channels.x), encoding.encode(channels.y), encoding.encode(channels.z)))
     }
 
     /// The cast, red, green and blue stops summing to zero against the daylight-pinned decode, of the gray the stock is
@@ -333,32 +337,44 @@ public struct RollControls: Sendable, Equatable, Hashable, Codable {
         func scaled(_ scale: Float) -> SIMD3<Float> {
             AutoBalance.luminanceNormalized(AutoBalance.cast(redBlue: rb * scale, greenMagenta: locusShare * scale + duv))
         }
+        // Only the balancing gray changes during the search. The reference, shadow and orange
+        // exposures on the negative are fixed, even when all eight bisections are needed.
         let map = stock.printExposureMap
-        func printed(_ exposure: SIMD3<Float>, labBalance: SIMD3<Float>) -> SIMD3<Float> {
-            let neg = negativeDye(stock, exposureStops: exposure, captureIlluminantID: captureIlluminantID)
-            return stock.print.sample(encoded: (neg + map.offset(along: labBalance)).clamped(lowerBound: .zero, upperBound: SIMD3(repeating: 1)))
+        let layer = LayerExposure(stock: stock, captureIlluminantID: captureIlluminantID)
+        let atBox = boxDye(stock.negative, layer: layer)
+        func dye(_ stops: SIMD3<Float>) -> SIMD3<Float> {
+            negativeDye(stock.negative, exposureStops: stops, layer: layer)
+        }
+        func offset(_ stops: SIMD3<Float>) -> SIMD3<Float> {
+            if layer == nil && stops == .zero { return .zero }
+            return map.offset(along: map.stops(offset: -(dye(stops) - atBox)))
+        }
+        func printed(_ amounts: SIMD3<Float>) -> SIMD3<Float> {
+            stock.print.sample(encoded: amounts.clamped(lowerBound: .zero, upperBound: SIMD3(repeating: 1)))
         }
         let baseVec = SIMD3<Float>(repeating: baseLevel)
-        let baseBalance = grayCompensation(stock, exposureStops: baseVec, captureIlluminantID: captureIlluminantID)
-        let baseBlack = printed(baseVec - SIMD3(repeating: 4.5), labBalance: baseBalance)
+        let baseOffset = offset(baseVec)
+        let shadowStops = baseVec - SIMD3(repeating: 4.5)
+        let baseBlack = printed(dye(shadowStops) + baseOffset)
         let orangeOffset = SIMD3<Float>(0.8, -0.2, -2.5)
-        let baseOrange = printed(baseVec + orangeOffset, labBalance: baseBalance)
+        let baseOrange = printed(dye(baseVec + orangeOffset) + baseOffset)
         let maxOrangeRatio = min(max(baseOrange.z / max(baseOrange.y, 1e-4) + 0.30, 0.52), 0.68)
         let sceneWarm = AutoBalance.luminanceNormalized(AutoBalance.axes(sceneCast).redBlue > rb ? sceneCast : rawFiltration)
-        func isSafe(_ scale: Float) -> Bool {
-            let filt = scaled(scale)
-            let balance = grayCompensation(stock, exposureStops: baseVec + filt, captureIlluminantID: captureIlluminantID)
-            let shadow = printed(baseVec - SIMD3(repeating: 4.5) + sceneWarm, labBalance: balance)
+        let shadowDye = dye(shadowStops + sceneWarm)
+        let orangeDye = dye(baseVec + sceneWarm + orangeOffset)
+        func isSafe(_ filtration: SIMD3<Float>) -> Bool {
+            let balance = offset(baseVec + filtration)
+            let shadow = printed(shadowDye + balance)
             if shadow.z > baseBlack.z + 0.016 || shadow.z - max(shadow.x, shadow.y) > 0.016 { return false }
-            let orange = printed(baseVec + sceneWarm + orangeOffset, labBalance: balance)
-            if orange.z / max(orange.y, 1e-4) > maxOrangeRatio { return false }
-            return true
+            let orange = printed(orangeDye + balance)
+            return !(orange.z / max(orange.y, 1e-4) > maxOrangeRatio)
         }
-        if isSafe(1) { return scaled(1) }
+        let full = scaled(1)
+        if isSafe(full) { return full }
         var lo = min(floorRB / rb, 1), hi: Float = 1
         for _ in 0..<8 {
             let mid = (lo + hi) * 0.5
-            if isSafe(mid) { lo = mid } else { hi = mid }
+            if isSafe(scaled(mid)) { lo = mid } else { hi = mid }
         }
         return scaled(lo)
     }
@@ -469,9 +485,10 @@ struct LayerExposure {
     func exposure(_ v: SIMD3<Float>) -> SIMD3<Float> {
         let e = targetGain * (matrix * (v / cameraGray))
         let b = targetGain * (max(0, simd_dot(v, Rec2020.luma)) / max(simd_dot(cameraGray, Rec2020.luma), 1e-12))
+        let normalizer = 1 + hypot(1, epsilon)
         var result = e
         for c in 0..<3 {
-            result[c] = max(0, e[c] + hypot(e[c], epsilon * b[c])) / (1 + hypot(1, epsilon))
+            result[c] = max(0, e[c] + hypot(e[c], epsilon * b[c])) / normalizer
         }
         return result
     }
@@ -515,9 +532,15 @@ public enum AutoPrint {
     /// the neutral aim before the frame is measured.
     public static func aim(_ analysis: ExposureAnalysis?) -> PrintAim {
         guard let analysis else { return PrintAim() }
-        let tone = FittedTone.strengths(analysis)
-        return PrintAim(level: FittedPlacement.aim(analysis), cast: AutoBalance.cast(analysis),
-                        burn: tone.burn, dodge: tone.dodge, indoorBalance: AutoBalance.indoorWeight(analysis))
+        return aim(analysis, sceneEV100: nil)
+    }
+
+    static func aim(_ analysis: ExposureAnalysis, sceneEV100: Float?) -> PrintAim {
+        let features = FittedPlacement.Features(analysis)
+        let tone = FittedTone.strengths(features)
+        let cast = AutoBalance.cast(analysis)
+        return PrintAim(level: FittedPlacement.aim(features), cast: cast, burn: tone.burn, dodge: tone.dodge,
+                        indoorBalance: AutoBalance.indoorWeight(analysis, cast: cast, sceneEV100: sceneEV100))
     }
 }
 
@@ -538,7 +561,7 @@ public enum FittedPlacement {
     public struct Features: Sendable, Equatable {
         /// `meanStops`.
         public var level: Float
-        /// How far the frame's light reaches: the histogram's 99th percentile, `noReach` without a histogram.
+        /// How far the frame's light reaches: the histogram's smoothed 99th percentile, `noReach` without a histogram.
         public var reach: Float
         /// The histogram's median less its 10th percentile, and its 90th percentile less its median.
         public var shadowSpread: Float
@@ -557,22 +580,31 @@ public enum FittedPlacement {
             level = analysis.meanStops
             let histogram = analysis.histogram.count == ExposureAnalysis.histogramBins ? analysis.histogram : []
             let total = histogram.reduce(0, +)
-            // Linear within the half-stop bins of the cumulative share.
-            func quantile(_ p: Float) -> Float {
+            // Each bin contributes one half-stop as its cumulative weight passes the
+            // requested percentile. A gap would contribute all its stops in a single
+            // step. Give sparse bins a minimum transition width of half a percent,
+            // centred on their actual mass. Denser bins keep their linear interpolation.
+            // All four quantiles share one walk and the same cumulative rounding.
+            if total > 0, total.isFinite {
+                let targets = SIMD4<Float>(0.1, 0.5, 0.9, 0.99) * total
+                let minimum = 0.005 * total
                 var below: Float = 0
-                for (index, share) in histogram.enumerated() where share > 0 {
-                    if below + share >= p * total {
-                        return ExposureAnalysis.histogramLowStops
-                            + ExposureAnalysis.histogramBinStops * (Float(index) + (p * total - below) / share)
-                    }
-                    below += share
+                var bins = SIMD4<Float>.zero
+                for weight in histogram {
+                    let width = max(weight, minimum)
+                    let start = below - 0.5 * (width - weight)
+                    bins += simd_clamp((targets - start) / width, .zero, SIMD4(repeating: 1))
+                    below += weight
                 }
-                return -ExposureAnalysis.histogramLowStops
+                let q = ExposureAnalysis.histogramLowStops + ExposureAnalysis.histogramBinStops * bins
+                shadowSpread = q.y - q.x
+                highlightSpread = q.z - q.y
+                reach = q.w
+            } else {
+                shadowSpread = 0
+                highlightSpread = 0
+                reach = FittedPlacement.noReach
             }
-            let q10 = quantile(0.1), q50 = quantile(0.5), q90 = quantile(0.9)
-            shadowSpread = q50 - q10
-            highlightSpread = q90 - q50
-            reach = histogram.isEmpty ? FittedPlacement.noReach : quantile(0.99)
             let share = total > 0 ? total : 1
             bright = histogram.isEmpty ? 0 : histogram[15...].reduce(0, +) / share
             dark = histogram.isEmpty ? 0 : histogram[..<4].reduce(0, +) / share
@@ -593,7 +625,13 @@ public enum FittedPlacement {
 
     /// The frame's print aim in scene stops against mid-gray, within `AutoPrint.bound`.
     public static func aim(_ analysis: ExposureAnalysis) -> Float {
-        let raw = zip(coefficients, Features(analysis).vector).reduce(0) { $0 + $1.0 * $1.1 }
+        aim(Features(analysis))
+    }
+
+    static func aim(_ f: Features) -> Float {
+        let c = coefficients
+        let raw = c[0] + c[1] * f.level + c[2] * f.reach + c[3] * f.faceWeight
+            + c[4] * f.faceOffset + c[5] * f.faceFrameLevel
         guard raw.isFinite else { return 0 }
         return min(max(raw, -AutoPrint.bound), AutoPrint.bound)
     }
@@ -615,9 +653,13 @@ public enum FittedTone {
     public static let dodgeCoefficients: [Float] = [-0.046, 0.043, -0.023, 0.043, -0.115]
 
     public static func strengths(_ analysis: ExposureAnalysis) -> (burn: Float, dodge: Float) {
-        let f = FittedPlacement.Features(analysis)
-        let burn = zip(burnCoefficients, [1, f.reach, f.bright, f.level]).reduce(0) { $0 + $1.0 * $1.1 }
-        let dodge = zip(dodgeCoefficients, [1, f.highlightSpread, f.level, f.shadowSpread, f.dark]).reduce(0) { $0 + $1.0 * $1.1 }
+        strengths(FittedPlacement.Features(analysis))
+    }
+
+    static func strengths(_ f: FittedPlacement.Features) -> (burn: Float, dodge: Float) {
+        let b = burnCoefficients, d = dodgeCoefficients
+        let burn = b[0] + b[1] * f.reach + b[2] * f.bright + b[3] * f.level
+        let dodge = d[0] + d[1] * f.highlightSpread + d[2] * f.level + d[3] * f.shadowSpread + d[4] * f.dark
         return (burn.isFinite ? min(max(burn, 0), burnLimit) : 0, dodge.isFinite ? min(max(dodge, 0), dodgeLimit) : 0)
     }
 }
@@ -680,10 +722,14 @@ public enum AutoBalance {
 
     public static func indoorWeight(_ analysis: ExposureAnalysis?, sceneEV100: Float? = nil) -> Float {
         guard let analysis else { return 0 }
+        return indoorWeight(analysis, cast: cast(analysis), sceneEV100: sceneEV100)
+    }
+
+    static func indoorWeight(_ analysis: ExposureAnalysis, cast: SIMD3<Float>, sceneEV100: Float?) -> Float {
         let ev = analysis.sceneEV100 ?? sceneEV100
         let darkShift: Float = analysis.meanStops.isFinite ? min(analysis.meanStops, 0) : 0
         let effectiveEV = ev.map { $0 + darkShift }
-        let redBlue = axes(cast(analysis)).redBlue
+        let redBlue = axes(cast).redBlue
         var tempSignal: Float = 0
         if let temp = analysis.asShotTemperature, temp.isFinite, temp > 0 {
             let warmCamera = smoothstep(1e6 / 4300, 1e6 / 3300, 1e6 / temp)

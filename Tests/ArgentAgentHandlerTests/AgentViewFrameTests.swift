@@ -94,10 +94,10 @@ struct AgentViewFrameTests {
                 #expect(request.space == .sRGB)
                 #expect(request.pixels == 1024)
                 switch (name, request.picture) {
-                case (.edited, .film(_, let settings)):
+                case (.edited, .film(_, let settings, _)):
                     #expect(settings.manual.adjustments.exposureEV == 1)
                     #expect(settings.lens == lens)
-                case (.startingPoint, .film(_, let settings)):
+                case (.startingPoint, .film(_, let settings, _)):
                     #expect(settings.manual.adjustments.exposureEV == 0)
                     #expect(settings.lens == lens)
                 case (.neutral, .neutral(let settings)):
@@ -283,7 +283,7 @@ struct AgentViewFrameTests {
                                        checkAccess: { _ in }, reportProgress: { _, _ in })
         let handler = AgentFrameView.handler { _, request in
             #expect(request.pixels == 2048)
-            guard case .film(let index, let settings) = request.picture else { throw AgentCode.internalError }
+            guard case .film(let index, let settings, _) = request.picture else { throw AgentCode.internalError }
             #expect(index == trial)
             #expect(settings.manual.adjustments.exposureEV == 1.5)
             return try fixture.render(request)

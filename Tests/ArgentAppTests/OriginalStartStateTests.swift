@@ -51,6 +51,32 @@ import Testing
         return settings
     }
 
+    @Test(arguments: [false, true])
+    func compareRemovesManualPaperBalanceBeforeResolvingThePin(original: Bool) async throws {
+        try await withFrame { _, model, _, _, frame in
+            let stock = model.stockIndex
+            model.recordVisibleAutomatic(for: frame, stock: stock, aim: model.printAim(for: frame),
+                                         settings: model.settings(for: frame, stock: stock))
+            if original { step(model) { model.startFrom(.original, for: frame) } }
+            let before = model.settings(for: frame, stock: stock)
+            let balance = PrintBalance(warmth: 27, magenta: -18)
+            step(model) { model.setManualAdjustments(.identity.settingBalance(balance), for: frame) }
+            let edited = model.settings(for: frame, stock: stock)
+            #expect(edited.labBalance != before.labBalance)
+            #expect(model.automaticSettings(for: frame, stock: stock) == before)
+            for starting in [true, false] {
+                let look = try AgentFrameLook.film(for: frame, stock: stock, startingPoint: starting, exposure: nil, in: model)
+                guard case .film(_, let settings, _) = look else {
+                    Issue.record("Expected the frame's film")
+                    return
+                }
+                #expect(settings.labBalance == (starting ? before : edited).labBalance)
+                if starting { #expect(settings.manual.isIdentity) }
+            }
+            #expect(model.manualEdits[frame.url]?.adjustments.balance == balance)
+        }
+    }
+
     @Test func startingFromOriginalClearsTheValuesInOneUndoStepAndAutoReleasesIt() async throws {
         try await withFrame { _, model, _, _, frame in
             let stock = model.stockIndex

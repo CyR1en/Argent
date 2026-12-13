@@ -130,10 +130,13 @@ package struct LayerExposureFast: Sendable {
         let ex = max(0, e.x + hypot(e.x, epsilon * b.x)) / denom
         let ey = max(0, e.y + hypot(e.y, epsilon * b.y)) / denom
         let ez = max(0, e.z + hypot(e.z, epsilon * b.z)) / denom
+        // A layer inside its exposure range contributes a ratio of at least one.
+        // Keep the shared scale and divide only for channels that can reduce it.
+        let x = max(ex, 1e-12), y = max(ey, 1e-12), z = max(ez, 1e-12)
         var scale: Float = 1
-        scale = min(scale, maxExp.x / max(ex, 1e-12))
-        scale = min(scale, maxExp.y / max(ey, 1e-12))
-        scale = min(scale, maxExp.z / max(ez, 1e-12))
+        if x > maxExp.x { scale = maxExp.x / x }
+        if y > maxExp.y { scale = min(scale, maxExp.y / y) }
+        if z > maxExp.z { scale = min(scale, maxExp.z / z) }
         return SIMD3<Float>(
             log2(max(ex * scale, minExp.x) / 0.18),
             log2(max(ey * scale, minExp.y) / 0.18),
@@ -189,7 +192,6 @@ public struct LUT3D: Sendable {
     @usableFromInline internal var domainSpan = SIMD3<Float>(repeating: 1)
     @usableFromInline internal var isUnitDomain = true
     @usableFromInline internal let maxIndexFloat: Float
-    @usableFromInline internal let maxIndexFloatMinusOne: Float
     @usableFromInline internal let maxIndexInt: Int
     @usableFromInline internal let strideY: Int
     @usableFromInline internal let strideZ: Int
@@ -212,7 +214,6 @@ public struct LUT3D: Sendable {
         self.encoding = encoding
         self.values = values
         self.maxIndexFloat = Float(size - 1)
-        self.maxIndexFloatMinusOne = Float(size - 2)
         self.maxIndexInt = size - 2
         self.strideY = size * 3
         self.strideZ = size * size * 3
@@ -281,15 +282,49 @@ public struct LUT3D: Sendable {
     // MARK: .cube
 
     public static func parseCube(_ text: String, encoding: LogEncoding = LogEncoding()) throws -> LUT3D {
+        var text = text
+        return try text.withUTF8 { try parseCubeBytes($0, encoding: encoding) }
+    }
+
+    // Numeric rows dominate a .cube. Read their three fields directly, retaining Float's rounding,
+    // exponent and signed-zero semantics. Headers, unusual whitespace and errors use the full parser.
+    private static func cubeRow(_ row: Slice<UnsafeBufferPointer<UInt8>>) -> SIMD3<Float>? {
+        var i = row.startIndex
+        @inline(__always) func skipSpace() {
+            while i < row.endIndex, row[i] == UInt8(ascii: " ") || row[i] == UInt8(ascii: "\t") { i += 1 }
+        }
+        @inline(__always) func number() -> Float? {
+            skipSpace()
+            let start = i
+            // Any other control byte (including NUL) must go through the full parser.
+            while i < row.endIndex, row[i] > UInt8(ascii: " ") { i += 1 }
+            guard start != i else { return nil }
+            return Float(String(decoding: row[start..<i], as: UTF8.self))
+        }
+        guard let r = number(), let g = number(), let b = number() else { return nil }
+        skipSpace()
+        return i == row.endIndex ? SIMD3(r, g, b) : nil
+    }
+
+    private static func parseCubeBytes(_ bytes: UnsafeBufferPointer<UInt8>, encoding: LogEncoding) throws -> LUT3D {
         var size = 0
         var values: [Float] = []
         var minimum: SIMD3<Float>?
         var maximum: SIMD3<Float>?
         var hasInputRange = false
         var domainLine = 0
-        let lines = text.split(omittingEmptySubsequences: false) { $0 == "\n" || $0 == "\r\n" }
-        for (index, rawLine) in lines.enumerated() {
-            let line = rawLine.trimmingCharacters(in: .whitespaces)
+        var start = 0, lineNumber = 0
+        while start < bytes.count {
+            let end = bytes[start...].firstIndex(of: UInt8(ascii: "\n")) ?? bytes.count
+            let crlf = end < bytes.count && end > start && bytes[end - 1] == UInt8(ascii: "\r")
+            let row = bytes[start..<(crlf ? end - 1 : end)]
+            start = end + 1
+            lineNumber += 1
+            if let rgb = cubeRow(row) {
+                values.append(rgb.x); values.append(rgb.y); values.append(rgb.z)
+                continue
+            }
+            let line = String(decoding: row, as: UTF8.self).trimmingCharacters(in: .whitespaces)
             if line.isEmpty || line.hasPrefix("#") { continue }
             let parts = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
             guard let first = parts.first else { continue }
@@ -300,23 +335,23 @@ public struct LUT3D: Sendable {
                 guard !hasInputRange, parts.count == 4, let r = Float(parts[1]), let g = Float(parts[2]), let b = Float(parts[3]),
                       r.isFinite, g.isFinite, b.isFinite,
                       first == "DOMAIN_MIN" ? minimum == nil : maximum == nil else {
-                    throw LUTError.malformedCube(line: index + 1, text: line)
+                    throw LUTError.malformedCube(line: lineNumber, text: line)
                 }
                 if first == "DOMAIN_MIN" { minimum = SIMD3(r, g, b) }
                 else { maximum = SIMD3(r, g, b) }
-                domainLine = index + 1
+                domainLine = lineNumber
             case "LUT_3D_INPUT_RANGE":
                 guard minimum == nil, maximum == nil, parts.count == 3,
                       let lower = Float(parts[1]), let upper = Float(parts[2]), lower.isFinite, upper.isFinite else {
-                    throw LUTError.malformedCube(line: index + 1, text: line)
+                    throw LUTError.malformedCube(line: lineNumber, text: line)
                 }
                 minimum = SIMD3(repeating: lower)
                 maximum = SIMD3(repeating: upper)
                 hasInputRange = true
-                domainLine = index + 1
+                domainLine = lineNumber
             case "LUT_3D_SIZE":
                 guard size == 0, parts.count == 2, let n = Int(parts[1]) else {
-                    throw LUTError.malformedCube(line: index + 1, text: line)
+                    throw LUTError.malformedCube(line: lineNumber, text: line)
                 }
                 // Bounds before the arithmetic below: a hostile header such as 2147483647
                 // overflows n*n*n*3, an uncatchable trap no caller can survive.
@@ -324,10 +359,10 @@ public struct LUT3D: Sendable {
                 size = n
                 values.reserveCapacity(n * n * n * 3)
             case "LUT_1D_SIZE":
-                throw LUTError.malformedCube(line: index + 1, text: "1D LUTs are not supported")
+                throw LUTError.malformedCube(line: lineNumber, text: "1D LUTs are not supported")
             default:
                 guard parts.count == 3, let r = Float(parts[0]), let g = Float(parts[1]), let b = Float(parts[2]) else {
-                    throw LUTError.malformedCube(line: index + 1, text: line)
+                    throw LUTError.malformedCube(line: lineNumber, text: line)
                 }
                 values.append(r); values.append(g); values.append(b)
             }
@@ -675,15 +710,66 @@ public struct LUT3D: Sendable {
         return span.indices.allSatisfy { span[$0].isFinite && span[$0] > 0 }
     }
 
-    static func gridValues(size: Int, transform: (SIMD3<Float>) -> SIMD3<Float>) -> [Float] {
-        var values = [Float]()
-        values.reserveCapacity(size * size * size * 3)
-        let scale = Float(size - 1)
-        for b in 0..<size { for g in 0..<size { for r in 0..<size {
-            let result = transform(SIMD3(Float(r), Float(g), Float(b)) / scale)
-            values.append(result.x); values.append(result.y); values.append(result.z)
-        } } }
-        return values
+    // Decode each coordinate once. A reciprocal multiply moves some nodes on the 97-point import grid.
+    static func gridValues(size: Int, decoding: LogEncoding? = nil,
+                           transform: @Sendable (SIMD3<Float>) -> SIMD3<Float>) throws -> [Float] {
+        let axis = (0..<size).map { index in
+            let value = Float(index) / Float(size - 1)
+            return decoding?.decode(value) ?? value
+        }
+        return try gridValues(axis: axis, transform: transform)
+    }
+
+    /// Transform a regular grid, or use the exact source nodes when it is a subgrid.
+    /// Each worker writes disjoint blue planes. Check cancellation between bounded
+    /// batches on the calling task, since the dispatch workers need not inherit it.
+    static func gridValues(axis: [Float], matching source: LUT3D? = nil,
+                           transform: @Sendable (SIMD3<Float>) -> SIMD3<Float>) throws -> [Float] {
+        let size = axis.count
+        guard (2...128).contains(size) else { throw LUTError.badSize(size) }
+        let plane = size * size * 3
+        let side = source?.size ?? size
+        precondition((side - 1).isMultiple(of: size - 1), "Each requested node must coincide with a source node")
+        let sourceStep = (side - 1) / (size - 1) * 3
+        if let source, source.values.count != side * side * side * 3 {
+            throw LUTError.wrongEntryCount(expected: side * side * side, found: source.values.count / 3)
+        }
+        // One batch for a 17-point draft. A 65- or 97-point save also avoids
+        // a final single plane with the latency of a whole batch.
+        let batchSize = 17
+        return try [Float](unsafeUninitializedCapacity: size * plane) { buffer, initialized in
+            let output = UncheckedPointer(pointer: buffer.baseAddress!)
+            for start in stride(from: 0, to: size, by: batchSize) {
+                try Task.checkCancellation()
+                let count = min(batchSize, size - start)
+                let workers = size >= batchSize ? count : 1
+                DispatchQueue.concurrentPerform(iterations: workers) { worker in
+                    let first = start + worker * count / workers
+                    let end = start + (worker + 1) * count / workers
+                    var i = first * plane
+                    for b in first..<end {
+                        for g in axis.indices {
+                            var j = (b * side + g) * side * sourceStep
+                            for r in axis {
+                                let input: SIMD3<Float>
+                                if let source {
+                                    input = SIMD3(source.values[j], source.values[j + 1], source.values[j + 2])
+                                    j += sourceStep
+                                } else {
+                                    input = SIMD3(r, axis[g], axis[b])
+                                }
+                                let rgb = transform(input)
+                                output.pointer[i] = rgb.x
+                                output.pointer[i + 1] = rgb.y
+                                output.pointer[i + 2] = rgb.z
+                                i += 3
+                            }
+                        }
+                    }
+                }
+                initialized += count * plane
+            }
+        }
     }
 
     /// Zero-ARC raw-pointer view for tight CPU sampling loops (and contention-free parallel reads). Valid only inside the
@@ -697,23 +783,21 @@ public struct LUT3D: Sendable {
         @usableFromInline let domainSpan: SIMD3<Float>
         @usableFromInline let isUnitDomain: Bool
         @usableFromInline let maxIndexFloat: Float
-        @usableFromInline let maxIndexFloatMinusOne: Float
+        @usableFromInline let last: Int32
         @usableFromInline let strideY: Int
         @usableFromInline let strideZ: Int
-
-        @usableFromInline var last: Int32 { Int32(truncatingIfNeeded: strideY / 3 - 2) }
 
         @inline(__always)
         @usableFromInline init(ptr: UnsafePointer<Float>, domainMin: SIMD3<Float>, domainMax: SIMD3<Float>,
                                domainSpan: SIMD3<Float>, isUnitDomain: Bool, maxIndexFloat: Float,
-                               maxIndexFloatMinusOne: Float, strideY: Int, strideZ: Int) {
+                               last: Int32, strideY: Int, strideZ: Int) {
             self.ptr = ptr
             self.domainMin = domainMin
             self.domainMax = domainMax
             self.domainSpan = domainSpan
             self.isUnitDomain = isUnitDomain
             self.maxIndexFloat = maxIndexFloat
-            self.maxIndexFloatMinusOne = maxIndexFloatMinusOne
+            self.last = last
             self.strideY = strideY
             self.strideZ = strideZ
         }
@@ -723,6 +807,44 @@ public struct LUT3D: Sendable {
             let input = LUT3D.clamp(encoded, domainMin, domainMax)
             let p = isUnitDomain ? (input * maxIndexFloat) : (((input - domainMin) / domainSpan) * maxIndexFloat)
             return LUT3D.tetrahedral(ptr, at: p, last: last, strideY: strideY, strideZ: strideZ, halfNodes: false)
+        }
+
+        // Imported cubes interpolate red, then green, then blue. Keep this ordering and
+        // arithmetic separate from the tetrahedral sampling of a baked stock.
+        @inline(__always)
+        func sampleTrilinear(encoded: SIMD3<Float>) -> SIMD3<Float> {
+            let input = LUT3D.clamp(encoded, domainMin, domainMax)
+            let p = isUnitDomain ? (input * maxIndexFloat) : (((input - domainMin) / domainSpan) * maxIndexFloat)
+            let cell = simd_clamp(simd_int(p), SIMD3<Int32>.zero, SIMD3<Int32>(repeating: last))
+            let f = p - simd_float(cell)
+            let base = (Int(cell.z) &* strideZ) &+ (Int(cell.y) &* strideY) &+ (Int(cell.x) &* 3)
+            @inline(__always) func load(_ o: Int) -> SIMD3<Float> { SIMD3<Float>(ptr[o], ptr[o &+ 1], ptr[o &+ 2]) }
+            @inline(__always) func mix(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ t: Float) -> SIMD3<Float> { (1 - t) * a + t * b }
+            let low0 = mix(load(base), load(base &+ 3), f.x)
+            let low1 = mix(load(base &+ strideY), load(base &+ strideY &+ 3), f.x)
+            let high0 = mix(load(base &+ strideZ), load(base &+ strideZ &+ 3), f.x)
+            let high1 = mix(load(base &+ strideZ &+ strideY), load(base &+ strideZ &+ strideY &+ 3), f.x)
+            return mix(mix(low0, low1, f.y), mix(high0, high1, f.y), f.z)
+        }
+
+        /// Silver negatives sample the body diagonal and silver prints the red axis.
+        /// On either line the other two tetrahedron weights vanish. Round just the two
+        /// participating texels and the interpolated result as Metal does.
+        @inline(__always)
+        func storedMonochrome(_ value: Float, diagonal: Bool) -> SIMD3<Float> {
+            let x = min(1, max(0, value))
+            guard isUnitDomain else {
+                return storedSample(diagonal ? SIMD3(repeating: x) : SIMD3(x, 0, 0))
+            }
+            let position = x * maxIndexFloat
+            let index = min(Int(position), Int(last))
+            let stride = diagonal ? 3 &+ strideY &+ strideZ : 3
+            let f = position - Float(index)
+            @inline(__always) func node(_ i: Int) -> SIMD3<Float> {
+                let o = i &* stride
+                return LUT3D.half(SIMD3(ptr[o], ptr[o &+ 1], ptr[o &+ 2]))
+            }
+            return LUT3D.half((1 - f) * node(index) + f * node(index &+ 1))
         }
 
         @inline(__always)
@@ -736,7 +858,9 @@ public struct LUT3D: Sendable {
 
     @inline(__always)
     package func withSampler<R>(_ body: (Sampler) throws -> R) rethrows -> R {
-        precondition(values.count == size * size * size * 3)
+        // Initialization already checked the full product. Only the mutable buffer
+        // can change length between reads.
+        precondition(values.count == strideZ &* size)
         return try values.withUnsafeBufferPointer { buf in
             let sampler = Sampler(
                 ptr: buf.baseAddress!,
@@ -745,7 +869,7 @@ public struct LUT3D: Sendable {
                 domainSpan: domainSpan,
                 isUnitDomain: isUnitDomain,
                 maxIndexFloat: maxIndexFloat,
-                maxIndexFloatMinusOne: maxIndexFloatMinusOne,
+                last: Int32(truncatingIfNeeded: maxIndexInt),
                 strideY: strideY,
                 strideZ: strideZ
             )
@@ -767,9 +891,8 @@ public struct LUT3D: Sendable {
 
     /// The tetrahedral read at `p`, in nodes, of the table at `ptr` with `last + 2` nodes a side: the cube of the
     /// node at or below `p` (truncated, then clamped to the table) split into six tetrahedra by the order of `p`'s
-    /// fractions, as the reference always split it. Its comparisons, `f.x > f.y`, then `f.y > f.z` or `f.z > f.y`,
-    /// then `f.x > f.z` or `f.z > f.x`, pick the axes largest fraction first, each tie going the way it always has;
-    /// here they are taken as 0 or 1 and combined arithmetically, so nothing branches on the data. `p` is a clamped
+    /// fractions. Select each weight with the same strict comparisons as the six-case reference,
+    /// including the sign of a zero on a tied axis. The position is a clamped
     /// address, never NaN, so truncating it in one vector conversion is `Int(_:)` lane by lane. With `halfNodes`,
     /// each node is first rounded to Float16 as the Metal texture stores it.
     @inlinable
@@ -779,18 +902,20 @@ public struct LUT3D: Sendable {
         let cell = simd_clamp(simd_int(p), SIMD3<Int32>(repeating: 0), SIMD3<Int32>(repeating: last))
         let f = p - simd_float(cell)
         let base = (Int(cell.z) &* strideZ) &+ (Int(cell.y) &* strideY) &+ (Int(cell.x) &* 3)
-        let xy = f.x > f.y ? 1 : 0, yz = f.y > f.z ? 1 : 0, xz = f.x > f.z ? 1 : 0
-        let zy = f.z > f.y ? 1 : 0, zx = f.z > f.x ? 1 : 0
-        let yx = xy ^ 1
-        // The six orders: (x, y, z), (x, z, y), (z, x, y) when x > y; else (z, y, x), (y, z, x), (y, x, z).
-        let firstX = xy & (yz | xz), firstZ = (xy & ((yz | xz) ^ 1)) | (yx & zy)
-        let lastZ = (xy & yz) | (yx & ((zy | zx) ^ 1)), lastX = yx & (zy | zx)
-        let middleX = (firstX | lastX) ^ 1, middleZ = (firstZ | lastZ) ^ 1
-        let v0 = firstX != 0 ? f.x : (firstZ != 0 ? f.z : f.y)
-        let v1 = middleX != 0 ? f.x : (middleZ != 0 ? f.z : f.y)
-        let v2 = lastZ != 0 ? f.z : (lastX != 0 ? f.x : f.y)
-        let o1 = base &+ (firstX &* 3) &+ (firstZ &* strideZ) &+ (((firstX | firstZ) ^ 1) &* strideY)
-        let o2 = o1 &+ (middleX &* 3) &+ (middleZ &* strideZ) &+ (((middleX | middleZ) ^ 1) &* strideY)
+        let xy = f.x > f.y, yz = f.y > f.z, xz = f.x > f.z
+        let zy = f.z > f.y, zx = f.z > f.x
+        // From the near corner advance the largest fraction. From the far corner
+        // step back along the smallest. Both indices can be computed independently.
+        let first = xy ? (xz ? 3 : strideZ) : (zy ? strideZ : strideY)
+        let lastStep = xy ? (yz ? strideZ : strideY) : (zx ? 3 : strideZ)
+        let o1 = base &+ first
+        let o2 = (base &+ 3 &+ strideY &+ strideZ) &- lastStep
+        let hi = xy ? f.x : f.y, lo = xy ? f.y : f.x
+        let zFirst = xy ? !xz : zy
+        let zLast = xy ? yz : !zx
+        let v0 = zFirst ? f.z : hi
+        let v1 = zFirst ? hi : (zLast ? lo : f.z)
+        let v2 = zLast ? f.z : lo
         // Each node's three values in the first three lanes of one load; the far corner, which may end the table,
         // is loaded from the value before it. The fourth lane is carried along and dropped.
         let raw = UnsafeRawPointer(ptr)
@@ -833,26 +958,7 @@ public struct LUT3D: Sendable {
     }
 
     func sampleTrilinear(encoded: SIMD3<Float>) -> SIMD3<Float> {
-        let n = size
-        let input = encoded.clamped(lowerBound: domainMin, upperBound: domainMax)
-        let p = isUnitDomain ? (input * maxIndexFloat) : (((input - domainMin) / domainSpan) * maxIndexFloat)
-        let i0x = max(0, min(Int(p.x), maxIndexInt))
-        let i0y = max(0, min(Int(p.y), maxIndexInt))
-        let i0z = max(0, min(Int(p.z), maxIndexInt))
-        let fx = p.x - Float(i0x), fy = p.y - Float(i0y), fz = p.z - Float(i0z)
-        let sy = strideY, sz = strideZ
-        let base = (i0z &* sz) &+ (i0y &* sy) &+ (i0x &* 3)
-        precondition(values.count == n * n * n * 3)
-        return values.withUnsafeBufferPointer { buf in
-            let ptr = buf.baseAddress!
-            @inline(__always) func load(_ o: Int) -> SIMD3<Float> { SIMD3<Float>(ptr[o], ptr[o &+ 1], ptr[o &+ 2]) }
-            @inline(__always) func mix(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ t: Float) -> SIMD3<Float> { (1 - t) * a + t * b }
-            let low0 = mix(load(base), load(base &+ 3), fx)
-            let low1 = mix(load(base &+ sy), load(base &+ sy &+ 3), fx)
-            let high0 = mix(load(base &+ sz), load(base &+ sz &+ 3), fx)
-            let high1 = mix(load(base &+ sz &+ sy), load(base &+ sz &+ sy &+ 3), fx)
-            return mix(mix(low0, low1, fy), mix(high0, high1, fy), fz)
-        }
+        withSampler { $0.sampleTrilinear(encoded: encoded) }
     }
 
     /// Includes the node quantization of a Metal LUT texture and the final color attachment store.

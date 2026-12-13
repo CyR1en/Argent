@@ -102,6 +102,53 @@ struct AgentRollViewTests {
         #expect(tile.fileName == .string(prefix + " " + String(repeating: "b", count: 109)))
     }
 
+    @Test func comparisonsReportTheStockRevisionThatWasRendered() async throws {
+        let fixture = try await Fixture(extraStocks: true)
+        defer { fixture.remove() }
+        let model = fixture.model, frame = fixture.frames[0]
+        let index = model.stockIndex(for: frame)
+        let installed = try #require(AgentRollView.StockChoice(index: index, in: model))
+        let folder = fixture.files.root.appendingPathComponent(installed.id)
+        try FileManager.default.copyItem(at: fixture.files.stocks.appendingPathComponent(installed.id), to: folder)
+        let manifest = folder.appendingPathComponent(Stock.manifestName)
+        var json = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: manifest)) as? [String: Any])
+        json["displayName"] = "Archived print"
+        json["halation"] = ["strength": 0.015, "greenShare": 0.25, "radiusMicrometres": 180]
+        try JSONSerialization.data(withJSONObject: json).write(to: manifest)
+        let stock = try Stock.load(from: folder)
+        try #require(stock.digest != model.stockDigests[index])
+        let archive = fixture.files.root.appendingPathComponent("Archive")
+        _ = try StockArchive.archive(stockAt: folder, into: archive)
+        model.stockArchive = StockArchive(roots: [archive])
+        let controls = model.controls(for: frame), aim = PrintAim()
+        let baseline = AutomaticBaseline(sourceSHA256: try SourceDigests.read(frame.url).sha256, stockID: stock.id,
+                                         stockDigest: stock.digest, controls: controls, aim: aim, analysisVersion: "fixture",
+                                         baseRender: Recipe.Render(settings: controls.settings(for: stock, aim: aim), grain: .off))
+        model.manualEdits[frame.url] = ManualEdit(adjustments: try ManualAdjustments(exposureEV: 1), baseline: baseline)
+        let reference = try fixture.reference(frame)
+        let comparison = try await fixture.run("compare_frames", [
+            "reference": reference.value, "mode": .string("starting_point"),
+        ], reuse: true) { _, request in
+            guard case .film(_, _, let pin?) = request.picture else { throw AgentCode.internalError }
+            #expect(pin.digest == stock.digest)
+            return try fixture.render(request)
+        }
+        let revision = try #require(AgentReferences.stockRevision(stock))
+        let archived = AgentValue.object(["id": .string(stock.id), "revision": .string(revision), "name": .string(stock.displayName)])
+        #expect(try photoMap(comparison, key: "panels").map { $0["stock"] } == [archived, archived])
+
+        let other = try #require(AgentRollView.StockChoice(index: (index + 1) % model.installedStocks.count, in: model))
+        let choices = [installed, other].map { AgentValue.object(["id": .string($0.id), "revision": .string($0.revision)]) }
+        let trial = try await fixture.run("compare_frames", [
+            "reference": reference.value, "mode": .string("stocks"), "stocks": .array(choices),
+        ], reuse: true) { _, request in
+            guard case .film(_, _, nil) = request.picture else { throw AgentCode.internalError }
+            return try fixture.render(request)
+        }
+        #expect(try photoMap(trial, key: "panels").map { $0["stock"] } == [installed.value, other.value])
+        #expect(model.manualEdits[frame.url]?.baseline == baseline)
+    }
+
     @Test func comparesThreeStockTrialsAtOneScaleWithoutAnEditOrAnUndo() async throws {
         let fixture = try await Fixture(extraStocks: true)
         defer { fixture.remove() }
@@ -135,7 +182,7 @@ struct AgentRollViewTests {
             "reference": reference.value, "mode": .string("stocks"), "stocks": .array(choices),
             "try_settings": .object(["exposure": .number(1.5)]),
         ]) { _, request in
-            guard case .film(let index, let settings) = request.picture else { throw AgentCode.internalError }
+            guard case .film(let index, let settings, _) = request.picture else { throw AgentCode.internalError }
             #expect(request.frame == frame && request.pixels == 512 && request.space == .sRGB)
             #expect(settings.manual.adjustments.exposureEV == 1.5 && settings.lens == lens)
             #expect(settings.manual.referenceStops == baseline.aim.level && settings.grainSeed == frame.grainSeed)

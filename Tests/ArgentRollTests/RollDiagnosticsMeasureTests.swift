@@ -114,7 +114,7 @@ import UniformTypeIdentifiers
     }
 
     /// `FittedPlacement`'s features and each coefficient's term, and the terms summed: the whole
-    /// frame's (intercept to dark), the faces' (`faceWeight`, `faceOffset`, `faceFrameLevel`), the raw
+    /// frame's (intercept to reach), the faces' (`faceWeight`, `faceOffset`, `faceFrameLevel`), the raw
     /// aim and the bounded one.
     struct Placement: Codable {
         var features: [String: Double]
@@ -496,7 +496,8 @@ import UniformTypeIdentifiers
               deltaAim: Double(AutoPrint.levelStops(a) - AutoPrint.levelStops(sheet)))
     }
 
-    static let featureNames = ["intercept", "level", "reach", "faceWeight", "faceOffset", "faceFrameLevel"]
+    static let frameFeatures = ["intercept", "level", "reach"]
+    static let featureNames = frameFeatures + ["faceWeight", "faceOffset", "faceFrameLevel"]
 
     /// `FittedPlacement`'s terms of `a`: each coefficient times its feature.
     static func terms(_ a: ExposureAnalysis) -> [Float] {
@@ -507,7 +508,7 @@ import UniformTypeIdentifiers
         let vector = FittedPlacement.Features(a).vector, t = terms(a)
         return Placement(features: Dictionary(uniqueKeysWithValues: zip(featureNames, vector.map(Double.init))),
                          terms: Dictionary(uniqueKeysWithValues: zip(featureNames, t.map(Double.init))),
-                         wholeFrame: Double(t[..<7].reduce(0, +)), faces: Double(t[7...].reduce(0, +)),
+                         wholeFrame: Double(t.prefix(frameFeatures.count).reduce(0, +)), faces: Double(t.dropFirst(frameFeatures.count).reduce(0, +)),
                          raw: Double(t.reduce(0, +)), aim: Double(FittedPlacement.aim(a)))
     }
 
@@ -699,15 +700,15 @@ import UniformTypeIdentifiers
         let d = match.shift
         let mismatch = Double(aims.1.level - aims.0.level - d)
         let ta = terms(a.analysis), tb = terms(b.analysis)
-        let whole = Double(tb[..<7].reduce(0, +) - ta[..<7].reduce(0, +))
-        let faces = Double(tb[7...].reduce(0, +) - ta[7...].reduce(0, +))
+        let whole = Double(tb.prefix(frameFeatures.count).reduce(0, +) - ta.prefix(frameFeatures.count).reduce(0, +))
+        let faces = Double(tb.dropFirst(frameFeatures.count).reduce(0, +) - ta.dropFirst(frameFeatures.count).reduce(0, +))
         let clamp = Double((ib.level - tb.reduce(0, +)) - (ia.level - ta.reduce(0, +)))
         let smoothing = Double((aims.1.level - ib.level) - (aims.0.level - ia.level))
         // Against frame i re-exposed by d: what the aim did for the exposure alone, and for the rest.
         let shifted = reexposed(a.grid, faces: a.analysis.faces, by: d)
         let ts = terms(shifted), shiftedAim = AutoPrint.levelStops(shifted)
         let notFollowed = Double(shiftedAim - ia.level - d)
-        let framingFaces = Double(tb[7...].reduce(0, +) - ts[7...].reduce(0, +))
+        let framingFaces = Double(tb.dropFirst(frameFeatures.count).reduce(0, +) - ts.dropFirst(frameFeatures.count).reduce(0, +))
         let framingWhole = Double(ib.level - shiftedAim) - framingFaces
         let counterfactual = ["exposureNotFollowed": notFollowed, "framingWhole": framingWhole, "framingFaces": framingFaces,
                               "smoothing": smoothing]

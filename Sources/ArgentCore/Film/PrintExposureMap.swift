@@ -57,6 +57,7 @@ public struct PrintExposureMap: Sendable, Equatable {
 
     /// The Print LUT offset for `stops` of paper exposure per layer, (red, green, blue): what `DevelopSettings.printOffset`
     /// adds for print exposure plus lab balance. Positive lightens: less light through more dye.
+    @inlinable
     public func offset(stops: SIMD3<Float>) -> SIMD3<Float> {
         if let offsetPerStop { return offsetPerStop * stops }
         return stops * Float(log10(2.0)) / (exposurePerUnit * densityRange)
@@ -64,6 +65,7 @@ public struct PrintExposureMap: Sendable, Equatable {
 
     /// The same offset with the diagonal's rounding of `stops * units`, which the tone step, a mask's balance and Auto's
     /// filtration check have always used for a direction in stops.
+    @inlinable
     public func offset(along stops: SIMD3<Float>) -> SIMD3<Float> {
         if let offsetPerStop { return offsetPerStop * stops }
         return stops * units
@@ -73,6 +75,7 @@ public struct PrintExposureMap: Sendable, Equatable {
     public var uniformStop: SIMD3<Float> { offset(along: SIMD3<Float>(repeating: 1)) }
 
     /// The stops of paper exposure per layer an offset of the Print LUT's input makes: `offset(stops:)` read back.
+    @inlinable
     public func stops(offset: SIMD3<Float>) -> SIMD3<Float> {
         if let stopsPerOffset { return stopsPerOffset * offset }
         return offset * exposurePerUnit * densityRange / Float(log10(2.0))

@@ -3,6 +3,18 @@ import ArgentRoll
 import AppKit
 import Foundation
 
+extension ManualEdit {
+    /// Compare through the same pin, lens and crop. Clear balance before resolving the edit,
+    /// since the resolver incorporates Warmth and Magenta into the paper filtration.
+    var startingPointForComparison: ManualEdit {
+        var copy = self
+        copy.adjustments = .identity.setting([.lens, .geometry], from: adjustments)
+        // A recorded light compiler can be unavailable. There is no light adjustment left to compile.
+        if !ManualRenderSettings.supports(version: curveVersion) { copy.curveVersion = ManualRenderSettings.currentVersion }
+        return copy
+    }
+}
+
 struct VisibleAutomatic: Equatable {
     let aim: PrintAim
     let settings: DevelopSettings
@@ -303,13 +315,6 @@ extension RollModel {
                 await prepareManualAdjustments(for: frame)
             }
         }
-    }
-
-    func automaticSettings(for frame: Frame, stock: Int) -> DevelopSettings {
-        var settings = settings(for: frame, stock: stock)
-        settings.manual = (try? ManualRenderSettings(adjustments: .identity.setting([.lens, .geometry], from: settings.manual.adjustments),
-                                                    referenceStops: settings.manual.referenceStops, version: settings.manual.version)) ?? .identity
-        return settings
     }
 
     func prepareManualAdjustments(for frame: Frame) async {

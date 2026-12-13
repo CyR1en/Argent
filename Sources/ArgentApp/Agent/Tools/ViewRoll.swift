@@ -57,9 +57,13 @@ enum AgentRollView {
         let name: AgentValue
 
         @MainActor init?(index: Int, in model: RollModel) {
-            guard let stock = model.installedStocks[safe: index],
-                  let id = agentReadStockID(stock.id, installed: true),
-                  let revision = AgentReferences.stockRevision(stock, renderDigest: model.stockDigests[safe: index])
+            guard let stock = model.installedStocks[safe: index] else { return nil }
+            self.init(index: index, stock: stock, renderDigest: model.stockDigests[safe: index])
+        }
+
+        @MainActor init?(index: Int, stock: Stock, renderDigest: String?) {
+            guard let id = agentReadStockID(stock.id, installed: true),
+                  let revision = AgentReferences.stockRevision(stock, renderDigest: renderDigest)
             else { return nil }
             self.index = index
             self.id = id
@@ -87,7 +91,7 @@ enum AgentRollView {
 
     fileprivate struct RenderKey: Hashable {
         enum Look: Hashable {
-            case film(Int, DevelopSettings)
+            case film(Int, DevelopSettings, String?)
             case neutral(LensSettings)
         }
 
@@ -151,7 +155,7 @@ enum AgentRollView {
         var renderKey: RenderKey? {
             guard let revision = reference.revision, let request else { return nil }
             let look: RenderKey.Look = switch request.picture {
-            case .film(let stock, let settings): .film(stock, settings)
+            case .film(let stock, let settings, let pinned): .film(stock, settings, pinned?.digest)
             case .neutral(let lens): .neutral(lens)
             }
             return RenderKey(frame: reference.frameID, revision: revision, pixels: request.pixels, look: look)
@@ -359,11 +363,14 @@ enum AgentRollView {
         var issue: AgentCode?
         if source != nil {
             let exposure: Float?
+            let usePinnedStock: Bool
             switch target.look {
             case .trial(let choice, let trialExposure):
                 stock = choice
                 exposure = trialExposure
+                usePinnedStock = false
             case .contact, .edited, .startingPoint:
+                usePinnedStock = true
                 if model.unavailableStockReason(for: frame) == nil {
                     stock = StockChoice(index: model.stockIndex(for: frame), in: model)
                 }
@@ -377,12 +384,16 @@ enum AgentRollView {
                 picture = .neutral
                 if stock == nil { issue = .stockMissing }
                 stock = nil
-            } else if let stock {
+            } else if let choice = stock {
                 do {
-                    let settings = try AgentFrameLook.film(for: frame, stock: stock.index, startingPoint: starting != nil,
-                                                           exposure: exposure, in: model)
-                    request = OffWindowPreviews.Request(frame: frame, picture: .film(stock: stock.index, settings: settings),
-                                                        space: .sRGB, pixels: side, printLimits: true)
+                    let look = try AgentFrameLook.film(for: frame, stock: choice.index, startingPoint: starting != nil,
+                                                       exposure: exposure, usePinnedStock: usePinnedStock, in: model)
+                    if case .film(_, _, let pin?) = look {
+                        guard let resolved = StockChoice(index: choice.index, stock: pin.stock, renderDigest: pin.digest)
+                        else { throw AgentCode.stockMissing }
+                        stock = resolved
+                    }
+                    request = OffWindowPreviews.Request(frame: frame, picture: look, space: .sRGB, pixels: side, printLimits: true)
                     picture = starting == nil ? .edited : .startingPoint
                 } catch {
                     issue = .previewUnavailable

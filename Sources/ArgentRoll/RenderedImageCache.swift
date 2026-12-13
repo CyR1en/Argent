@@ -31,18 +31,23 @@ struct RenderedImageKey: Hashable, Sendable {
     var familyDecode: String? = nil
     var geometry: GeometrySettings = .identity
     var cropped: Bool = true
+    /// Only a cropped warp can use the preview's constrained edge coverage. The usual render
+    /// identity drops this flag, since a full-size export never clamps those edges.
+    let clampCropEdges: Bool
     let isManual: Bool
 
     static func film(_ decode: String, stock: Int, stockID: String, stockDigest: String? = nil, settings: DevelopSettings, space: OutputSpace,
                      pixels: Int, frameSized: Bool = false, refined: Bool = false, cropped: Bool = true,
                      decodeSide: Int? = nil, familyDecode: String? = nil) -> Self {
+        let geometry = settings.geometry
         var settings = settings
         settings.manual = settings.manual.ignoringInactiveLensHue()
         let manual = settings.manual.adjustments.clearing([.lens, .geometry]).isIdentity == false
         let normalizedDecodeSide = decodeSide.flatMap { $0 == pixels ? nil : $0 }
         return Self(decode: decode, stock: stock, stockID: stockID, stockDigest: stockDigest, settings: settings, space: space, pixels: pixels,
                     frameSized: frameSized, renderVersion: RenderGraph.version(for: settings), refined: refined,
-                    decodeSide: normalizedDecodeSide, familyDecode: familyDecode, geometry: .identity, cropped: cropped, isManual: manual)
+                    decodeSide: normalizedDecodeSide, familyDecode: familyDecode, geometry: .identity, cropped: cropped,
+                    clampCropEdges: cropped && !geometry.isExactPixelMap && geometry.constrainToImage, isManual: manual)
     }
 
     static func neutral(_ decode: String, space: OutputSpace, pixels: Int, refined: Bool = false,
@@ -51,7 +56,8 @@ struct RenderedImageKey: Hashable, Sendable {
         let normalizedDecodeSide = decodeSide.flatMap { $0 == pixels ? nil : $0 }
         return Self(decode: decode, stock: nil, stockID: nil, stockDigest: nil, settings: nil, space: space, pixels: pixels,
                     frameSized: true, renderVersion: nil, refined: refined, decodeSide: normalizedDecodeSide,
-                    familyDecode: familyDecode, geometry: geometry.ignoringInactiveState, cropped: cropped, isManual: false)
+                    familyDecode: familyDecode, geometry: geometry.ignoringInactiveState, cropped: cropped,
+                    clampCropEdges: cropped && !geometry.isExactPixelMap && geometry.constrainToImage, isManual: false)
     }
 
     var family: Family {

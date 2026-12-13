@@ -58,6 +58,48 @@ import Testing
         #expect(AutoPrint.aim(nil) == PrintAim())
     }
 
+    @Test func aSparseHighlightCrossingOnePercentDoesNotSwingThePrint() {
+        func frame(_ peak: Float, scale: Float = 1) -> ExposureAnalysis {
+            var bins = [Float](repeating: 0, count: ExposureAnalysis.histogramBins)
+            bins[10] = scale * (1 - peak)
+            bins[18] = scale * peak
+            return Self.analysis(0.2, bins)
+        }
+        let a = AutoPrint.aim(frame(0.0099)), b = AutoPrint.aim(frame(0.0101))
+        // The former gap jumped 3.5 stops in reach, 0.63 stops in placement and 0.59 in burn.
+        #expect(b.level > a.level && b.level - a.level < 0.03)
+        #expect(b.burn > a.burn && b.burn - a.burn < 0.03)
+        var previous = FittedPlacement.Features(frame(0)).reach
+        for i in 1...200 {
+            let share = Float(i) / 10_000
+            let reach = FittedPlacement.Features(frame(share)).reach
+            #expect(reach >= previous - 0.0001 && reach - previous < 0.08)
+            #expect(abs(reach - FittedPlacement.Features(frame(share, scale: 10_000)).reach) < 0.0002)
+            previous = reach
+        }
+        #expect(previous > 4)
+    }
+
+    @Test func aFewStrayPixelsInTheGapHaveAProportionateEffect() {
+        func features(_ amount: Float) -> FittedPlacement.Features {
+            var bins = [Float](repeating: 0, count: ExposureAnalysis.histogramBins)
+            bins[1] = 0.1
+            bins[5] = 0.4
+            bins[7] = amount
+            bins[10] = 0.4 - amount
+            bins[15] = 0.09
+            bins[16] = amount
+            bins[19] = 0.01 - amount
+            return FittedPlacement.Features(Self.analysis(0.2, bins))
+        }
+        let empty = features(0), dust = features(1e-5)
+        #expect(abs(empty.reach - dust.reach) < 0.01)
+        #expect(abs(empty.shadowSpread - dust.shadowSpread) < 0.01)
+        #expect(abs(empty.highlightSpread - dust.highlightSpread) < 0.01)
+        let noMass = Self.analysis(0.2, [Float](repeating: 0, count: ExposureAnalysis.histogramBins))
+        #expect(AutoPrint.aim(noMass) == AutoPrint.aim(Self.analysis(0.2, [])))
+    }
+
     @Test func aFramesReachMovesItsAimALittleAndItsBurnMore() {
         // The same level with a long bright tail or without: the burn holds most of the range, and the aim prints it a little down.
         let tail = Self.analysis(-0.5, [0, 0, 0, 0, 0, 0, 0, 0.1, 0.2, 0.2, 0.1, 0.05, 0.05, 0.05, 0.05, 0.05, 0.05, 0.05, 0.05, 0.05])

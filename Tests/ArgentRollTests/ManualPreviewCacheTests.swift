@@ -22,6 +22,29 @@ import Testing
                      settings: DevelopSettings(manual: manual), pixels: 100, frameSized: frameSized)
     }
 
+    @Test(arguments: [false, true])
+    func previewCoverageBelongsToTheKeyOnlyWhenItCanChangeAnEdge(neutral: Bool) throws {
+        let crop = try GeometrySettings.CropRect(x: 0.241, y: 0.4, width: 0.2, height: 0.2)
+        let warped = try GeometrySettings(crop: crop, perspective: .init(scale: 50, offsetX: -1.8))
+        let exact = try GeometrySettings(crop: crop)
+        func key(_ geometry: GeometrySettings, cropped: Bool = true) throws -> RenderedImageKey {
+            if neutral { return .neutral("source", space: .sRGB, pixels: 1400, geometry: geometry, cropped: cropped) }
+            let manual = try ManualRenderSettings(adjustments: .identity.settingGeometry(geometry), referenceStops: 0)
+            return .film("source", stock: 0, stockID: "test-stock", settings: DevelopSettings(manual: manual),
+                         space: .sRGB, pixels: 1400, cropped: cropped)
+        }
+        let clamped = try key(warped), loose = try key(warped.settingConstrainToImage(false))
+        #expect(clamped != loose)
+        #expect(try key(exact) == key(exact.settingConstrainToImage(false)))
+        #expect(try key(warped, cropped: false) == key(warped.settingConstrainToImage(false), cropped: false))
+        let picture = try image()
+        for (first, other) in [(clamped, loose), (loose, clamped)] {
+            let cache = RenderedImageCache()
+            #expect(cache.store(picture, for: first))
+            #expect(cache.image(for: first) != nil && cache.image(for: other) == nil)
+        }
+    }
+
     @Test func chargesRowPaddingAndEvictsTheLeastRecentlyUsed() throws {
         let cache = RenderedImageCache(byteLimit: 256)
         let picture = try image()

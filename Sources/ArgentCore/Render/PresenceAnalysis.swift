@@ -63,12 +63,16 @@ final class PresenceAnalysis: @unchecked Sendable {
     let clarity: ClarityFields?
     let texture: TextureBand?
     let haze: HazeEstimate?
+    /// The textures' bytes as Metal allocated them. This analysis and its set of textures are immutable.
+    let bytes: Int
 
     init(key: Key, clarity: ClarityFields? = nil, texture: TextureBand? = nil, haze: HazeEstimate? = nil) {
         self.key = key
         self.clarity = clarity
         self.texture = texture
         self.haze = haze
+        bytes = (clarity?.positive.allocatedSize ?? 0) + (clarity?.negative.allocatedSize ?? 0)
+            + (texture?.coefficients.allocatedSize ?? 0) + (haze?.transmission.allocatedSize ?? 0)
     }
 
     var parts: Parts {
@@ -77,17 +81,6 @@ final class PresenceAnalysis: @unchecked Sendable {
         if texture != nil { parts.insert(.texture) }
         if haze != nil { parts.insert(.haze) }
         return parts
-    }
-
-    /// The textures' bytes as Metal allocated them.
-    var bytes: Int {
-        [clarity?.positive, clarity?.negative, texture?.coefficients, haze?.transmission].compactMap { $0 }
-            .reduce(0) { $0 + $1.allocatedSize }
-    }
-
-    /// This analysis with `made`'s parts added: the same textures, shared, for the parts this one already holds.
-    func adding(_ made: PresenceAnalysis) -> PresenceAnalysis {
-        PresenceAnalysis(key: key, clarity: clarity ?? made.clarity, texture: texture ?? made.texture, haze: haze ?? made.haze)
     }
 }
 
@@ -141,7 +134,7 @@ public final class PresenceAnalyses: @unchecked Sendable {
     /// buffer, so the airlight matches `fit_dehaze.py` to 1e-7. The least channel and its erosion are two `float` buffers, the guided
     /// filter takes two `rg32Float` and one `rgba32Float`, and the CPU reads the buffers in place, with no readback. The airlight keeps
     /// the pixels it chooses, every pixel of a field of one colour, in the least channel's buffer, so the CPU allocates only its
-    /// quantile's top `1 - airlightQuantile` of the field, 17 KB at 1024 by 1024 with its sorted copy. The count stays as the ceiling
+    /// quantile's top `1 - airlightQuantile` of the field, about 4 KB of Floats at 1024 by 1024. The count stays as the ceiling
     /// the develop's gate reads. At a 3:2 frame's 1024 by 683 field the build allocates 40.0 MB of the 47.6 MB it counts, and its peak
     /// footprint stays under the count where the airlight chooses the whole field (`PresenceAnalysisMeasureTests`).
     static let hazeWorkingBytesPerTexel = 8 + 2 * 4 + 3 * 16 + 4
@@ -166,25 +159,27 @@ public final class PresenceAnalyses: @unchecked Sendable {
             let index = entries.firstIndex { $0.key == key }
             if let index, entries[index].parts.isSuperset(of: parts) {
                 counts.hits += 1
+                if index == entries.count - 1 { return entries[index] }
                 let hit = entries.remove(at: index)
                 entries.append(hit)
                 return hit
             }
-            let kept = index.map { entries[$0] } ?? PresenceAnalysis(key: key)
-            let missing = parts.subtracting(kept.parts)
+            let kept = index.map { entries[$0] }
+            let missing = parts.subtracting(kept?.parts ?? [])
             let texture = missing.contains(.texture) ? try builder.texture(of: frame, constants: constants) : nil
             if texture != nil { counts.textureBuilds += 1 }
             let clarity = missing.contains(.clarity) ? try builder.clarity(of: frame, constants: constants) : nil
             if clarity != nil { counts.clarityBuilds += 1 }
             let haze = missing.contains(.haze) ? try builder.haze(of: frame, constants: constants) : nil
             if haze != nil { counts.hazeBuilds += 1 }
-            let made = kept.adding(PresenceAnalysis(key: key, clarity: clarity, texture: texture, haze: haze))
+            let made = PresenceAnalysis(key: key, clarity: kept?.clarity ?? clarity,
+                                       texture: kept?.texture ?? texture, haze: kept?.haze ?? haze)
             if let index { entries.remove(at: index) }
             if max(frame.width, frame.height) >= Self.keptMinimumLongSide {
                 entries.append(made)
                 evict(to: limit)
             }
-            if !entries.contains(where: { $0 === made }) { counts.unkept += 1 }
+            if entries.last !== made { counts.unkept += 1 }
             return made
         }
     }
