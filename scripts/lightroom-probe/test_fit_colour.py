@@ -294,21 +294,28 @@ np.save(path, F.chunked(lambda c: next(iter(F.METHODS[v[2]](c, value / 100, [v[3
 
 
 @pytest.mark.skipif(os.environ.get("ARGENT_SPIKE_TESTS") != "1", reason="renders through the real spike (set ARGENT_SPIKE_TESTS=1)")
-def test_a_build_that_is_the_prototype_reproduces_it_exactly(tmp_path):
+def test_a_build_that_is_the_prototype_reproduces_it_exactly(tmp_path, monkeypatch):
     fake = tmp_path / "argent-spike"
     fake.write_text(FAKE_BUILD.format(python=sys.executable, kit=str(Path(F.__file__).parent), spike=str(F.SPIKE)))
     fake.chmod(0o755)
     job, stock = F.HELD_OUT[0], "kodak-portra-400"
+    # The original run used November Auto. Score the Python prototype on the
+    # current unedited print, keeping both the archive and its scratch data intact.
+    monkeypatch.setattr(F, "RUNS", tmp_path / "runs")
+    monkeypatch.setattr(F, "SCRATCH", tmp_path / "scratch")
+    strengths = F.fitted_strengths()
+    variants = [F.stage_variant(slider, v, stock, strengths)
+                for slider, values in F.HELD_VALUES.items() for v in values]
+    F.frame_runs(job, stock, variants, F.vibrance_constants()["hsv"]["constants"])
+    kept = F.load_runs([job], [stock])[job][stock]
     scores, reproduce, identity = F.score_build(fake, list(F.HELD_VALUES), frames=[job], stocks=[stock])
     assert all(identity[s] == [True] for s in F.HELD_VALUES)
     assert all(d["mean"] == 0 and d["p99"] == 0 for s in F.HELD_VALUES for d in reproduce[s])
-    kept = F.load_runs([job], [stock])[job][stock]
-    strengths = F.fitted_strengths()
     for slider, values in F.HELD_VALUES.items():
         for v in values:
             want = F.metrics(kept[F.variant_key(F.stage_variant(slider, v, stock, strengths))])
             got = scores[slider][stock][str(v)]
-            for k in ("ratio%", "hueP95", "LP95"):
+            for k in F.METRIC_NAMES:
                 assert got[k] == pytest.approx(want[k], abs=1e-9)
 
 

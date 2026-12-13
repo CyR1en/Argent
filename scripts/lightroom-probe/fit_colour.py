@@ -2092,12 +2092,13 @@ def variant_key(v):
     return f"{slider}{value:+d} {method} m{m:g}"
 
 
-def render_print(job, stock, flags=FLAGS, binary=SPIKE, extra=()):
+def render_print(job, stock, flags=FLAGS, binary=None, extra=()):
     """argent-spike's print of `job`'s raw on `stock`, straight from the render (--print-out), in memory."""
     SCRATCH.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=SCRATCH) as folder:
         path = Path(folder) / "print.npy"
-        probe.spike(source_raw(job), folder, STOCKS / stock, *flags, *map(str, extra), "--print-out", path, binary=binary)
+        probe.spike(source_raw(job), folder, STOCKS / stock, *flags, *map(str, extra), "--print-out", path,
+                    binary=SPIKE if binary is None else binary)
         return np.load(path)
 
 
