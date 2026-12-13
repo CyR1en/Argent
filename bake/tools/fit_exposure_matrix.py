@@ -70,10 +70,14 @@ def load_japan(path) -> np.ndarray:
     return np.array([[float(v) for v in r[4:85]] for r in rows[1:] if r[2].strip().upper() == "TRUE"])
 
 
-def samples(profile, reflectance: np.ndarray):
+def samples(profile, reflectance: np.ndarray, *, original_d55=False):
     """(decoded colour over mid-gray, true layer exposure over mid-gray's) for reflectances (n, 81)."""
     reflectance = np.clip(reflectance, 0.0, None)
     sens = profile.sensitivity
+    if original_d55:
+        # The original daylight negatives were fitted before scene gamut compression.
+        exposure = ((reflectance * D55) @ sens) / ((GRAY * D55) @ sens)
+        return decode_rgb(reflectance) / MID_GRAY, exposure
     light = native_light(profile)
     gray = native_gray(light)
     exposure = ((reflectance * light) @ sens) / ((GRAY * light) @ sens)
@@ -170,9 +174,9 @@ REGULARIZATION = {
 }
 
 
-def fit_regularized(profile, sets: dict, family: str, strength: float) -> np.ndarray:
+def fit_regularized(profile, sets: dict, family: str, strength: float, *, original_d55=False) -> np.ndarray:
     """The fit with one of package G's regularizations: "row cap", "ridge to smooth", "ridge to identity"."""
-    data = [samples(profile, r) for r in sets.values()]
+    data = [samples(profile, r, original_d55=original_d55) for r in sets.values()]
     rgb = np.vstack([d[0] for d in data])
     exposure = np.vstack([d[1] for d in data])
     weights = set_weights([len(d[0]) for d in data])

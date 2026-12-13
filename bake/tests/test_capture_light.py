@@ -73,6 +73,32 @@ def test_the_gate_rejects_the_simplex_matrices_it_replaced(stocks, reflectances)
 
 
 @pytest.mark.parametrize("name", ALL_STOCKS)
+def test_native_refit_reproduces_the_shipping_prior(stocks, name, reflectances):
+    p = stocks[name]
+    refit = V.refit_native(name, p, reflectances)
+    np.testing.assert_allclose(F.native_matrix(refit), F.native_matrix(p), atol=1e-7, rtol=0)
+
+
+def test_cross_validation_keeps_test_surfaces_out_of_both_matrices(stocks, reflectances):
+    name = "portra400"
+    profile = stocks[name]
+    first_train, first_held = next(V.folds(reflectances))
+    trials = V.held_out(profile, reflectances, refit_name=name)
+    control = V.held_out(profile, reflectances, refit_name=name, native=True)
+    native = profile.capture_response["nativeIlluminant"]
+    negative = V.refit_native(name, profile, first_train)
+    expected = F.native_matrix(negative)
+    assert expected != F.native_matrix(profile)
+    for key, held in first_held.items():
+        np.testing.assert_array_equal(trials[0][0][key], held)
+    for (_, fitted), (_, baseline) in zip(trials, control, strict=True):
+        prior = fitted["illuminants"][native]["matrix"]
+        assert all(e["matrix"] == prior for e in baseline["illuminants"].values())
+    assert trials[0][1]["illuminants"][native]["matrix"] == expected
+    assert trials[0][1]["illuminants"] == F.capture_response(negative, first_train)["illuminants"]
+
+
+@pytest.mark.parametrize("name", ALL_STOCKS)
 def test_held_out_print_fits_improve_both_sets_without_moving_native_light(stocks, name, reflectances):
     profile = stocks[name]
     trials = V.held_out(profile, reflectances)

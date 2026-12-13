@@ -18,11 +18,12 @@ point. bake/tests/test_capture_light.py runs the gate on every profile.
 
     cd bake && PYTHONPATH=. ../.venv/bin/python tools/verify_capture_light.py [--json OUT] [--stock ID ...]
 
---cross-validate pools four held-out quarters before computing statistics. Each fit uses the other
-three quarters of each reflectance set. --native-matrix compares the same prints under the former
-policy of using the native matrix at every light.
+--cross-validate pools four held-out quarters before computing statistics. Each fold estimates the
+native matrix as well as the alternate lights from its training quarters. --native-matrix uses
+the native matrix at every light. Combine the flags for a paired baseline on the same folds.
 """
 import argparse
+from dataclasses import replace
 import json
 import sys
 from pathlib import Path
@@ -31,7 +32,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fit_capture_response import capture_response, lights, native_matrix  # noqa: E402
-from fit_exposure_matrix import D55, STOCKS, folds  # noqa: E402
+from fit_exposure_matrix import D55, REGULARIZATION, STOCKS, fit_regularized, folds  # noqa: E402
 from skin_locus import decode_rgb  # noqa: E402
 from argent_bake import spectral  # noqa: E402
 from argent_bake.chemistry import EPSILON  # noqa: E402
@@ -123,9 +124,27 @@ def native_response(profile):
     return dict(profile.capture_response, illuminants={k: dict(e, matrix=matrix) for k, e in entries.items()})
 
 
-def held_out(profile, reflectances):
-    """Variants share their base negative's fit, including when tested on held-out reflectances."""
-    return [(held, capture_response(profile, train)) for train, held in folds(reflectances)]
+def refit_native(name, profile, train):
+    """Reproduce the negative's original fit using only the training reflectances."""
+    if name == "portra160natural":
+        # The creative variant shares the negative and differs in its coupling.
+        name = "portra160"
+        profile = load_profile(STOCKS / "portra160.json")
+    original = name in {"colorplus200", "ektar100", "gold200", "portra160", "portra400", "portra800", "ultramax400"}
+    family, strength = ("ridge to smooth", 0.003) if name == "colorplus200" else REGULARIZATION[name]
+    unit = fit_regularized(profile, train, family, strength, original_d55=original)
+    matrix = unit.round(6) if original else unit / profile.native_reference_gray
+    return replace(profile, exposure_matrix=matrix)
+
+
+def held_out(profile, reflectances, *, refit_name=None, native=False):
+    """Without a refit name, isolate the alternate-light fit with the shipped negative fixed."""
+    trials = []
+    for train, held in folds(reflectances):
+        base = refit_native(refit_name, profile, train) if refit_name else profile
+        response = native_response(base) if native else capture_response(base, train)
+        trials.append((held, response))
+    return trials
 
 
 def failures(rows, gate=GATE) -> list:
@@ -148,8 +167,10 @@ def measurements(reflectances, requested, cross_validate, native):
         prints = [p for p in prints if not requested or p.id in requested]
         if not prints:
             continue
-        response = native_response(profile) if native else profile.capture_response
-        trials = held_out(profile, reflectances) if cross_validate else [(reflectances, response)]
+        if cross_validate:
+            trials = held_out(profile, reflectances, refit_name=path.stem, native=native)
+        else:
+            trials = [(reflectances, native_response(profile) if native else profile.capture_response)]
         for stock in prints:
             yield stock, pooled(stock, trials)
 
@@ -158,9 +179,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--json", type=Path, help="write every row here")
     parser.add_argument("--stock", nargs="+", help="only these stock ids")
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--cross-validate", action="store_true", help="predict each patch with a fit excluding it")
-    mode.add_argument("--native-matrix", action="store_true", help="use the native matrix under every light")
+    parser.add_argument("--cross-validate", action="store_true", help="exclude each test patch from both matrix fits")
+    parser.add_argument("--native-matrix", action="store_true", help="use the native matrix under every light")
     args = parser.parse_args()
     reflectances = sets()
     report, failed = [], []

@@ -126,9 +126,11 @@ The negative (`negative.py`, `profile.py`, `unmixing.py`, `densitometry.py`):
 
    From `bake/`, run `PYTHONPATH=. ../.venv/bin/python tools/fit_capture_response.py` to regenerate the profiles
    or add `--check` to check them without writing. Run `PYTHONPATH=. ../.venv/bin/python tools/verify_capture_light.py`
-   to compare each shipped print with spectral predictions. Add `--native-matrix` for the previous mapping or
-   `--cross-validate` to pool four held-out folds, fitting each on the other three quarters of both sets. These
-   checks measure the spectral model on the project reflectances. Real cameras and mixed lighting can differ.
+   to compare each shipped print with spectral predictions. Add `--native-matrix` for the previous mapping.
+   Use `--cross-validate` with and without `--native-matrix` for a paired test. Each of four folds refits
+   the native matrix on the other three quarters of both sets, then fits the other lights on the same
+   training samples. This keeps each test surface out of both the fit and its regularization target.
+   These checks measure the spectral model on the project reflectances. Real cameras and mixed lighting can differ.
 2. A homogeneous soft floor with epsilon 0.02 preserves the native reference ray. The lower limit applies when converting to the log address.
 3. Mid-gray sits at 11.49 / box speed lux-seconds: an ISO 2720 meter reading (K 12.5, q 0.65)
    plus Kodak R-27's half stop. The original six gray-card windows intersect at H × S between
