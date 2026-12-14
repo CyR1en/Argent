@@ -2,6 +2,7 @@ import AppKit
 import ArgentCore
 import ArgentRoll
 import Foundation
+import SwiftUI
 import Testing
 @testable import ArgentApp
 
@@ -434,6 +435,40 @@ import Testing
                 #expect(model.nativeCropSize(for: frames[1]) == nil)
                 model.resizeCrop(.width, to: 4100, for: frames[1])
                 #expect(model.geometrySettings(for: frames[1]) == .identity)
+            }
+        }
+    }
+
+    @Test func theInspectorFollowsAnOutsideRotationBeforeTheMouseComesUp() async throws {
+        try await withRoll { model, frames, undo in
+            let frame = frames[0]
+            try withOpenCrop(model, frame: frame) {
+                let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 680),
+                                      styleMask: [.titled], backing: .buffered, defer: false)
+                window.isReleasedWhenClosed = false
+                defer { window.close() }
+                let host = NSHostingView(rootView: CropTransformView(frame: frame).environment(model))
+                window.contentView = host
+                host.layoutSubtreeIfNeeded()
+                let ruler = try #require(AdjustmentSliderControl.sliders(in: .crop, under: host).first { $0.spec.isStraighten })
+                #expect(ruler.settledValue == 0)
+                let view = FrameGeometry(area: CGSize(width: 980, height: 680),
+                                         picture: CGRect(x: 40, y: 40, width: 900, height: 600), displayScale: 2)
+                let canvas = cropCanvas(model, frame: frame, geometry: view)
+                defer { canvas.teardown() }
+                let start = CGPoint(x: view.center.x, y: 17)
+                canvas.mouseDown(with: try mouse(.leftMouseDown, on: canvas, at: start))
+                for dx in [32.3, 64.6, -32.3] {
+                    let point = CGPoint(x: start.x + dx, y: start.y)
+                    canvas.mouseDragged(with: try mouse(.leftMouseDragged, on: canvas, at: point))
+                    host.layoutSubtreeIfNeeded()
+                    let angle = try #require(model.cropEditor.straightenAnglePill)
+                    #expect(Float(ruler.settledValue) == angle)
+                    #expect(model.manualAdjustments(for: frame).geometry == .identity && !undo.canUndo)
+                }
+                canvas.cancelDrag()
+                host.layoutSubtreeIfNeeded()
+                #expect(ruler.settledValue == 0)
             }
         }
     }

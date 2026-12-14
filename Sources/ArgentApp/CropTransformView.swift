@@ -444,7 +444,8 @@ private struct GeometryAdjustmentRow: View {
         let isControlledByWarp = (control == .vertical || control == .horizontal)
             && model.geometrySettings(for: frame).warpMode != .sliders
         let value = Binding(
-            get: { model.manualAdjustments(for: frame).value(for: slider) },
+            // Canvas gestures update the displayed geometry before committing the undo step.
+            get: { model.geometrySettings(for: frame).value(for: control) },
             set: { value in
                 guard !isControlledByWarp, model.lightGestureGeneration == gesture else { return }
                 model.moveGeometrySlider(control, to: value, for: frame)
