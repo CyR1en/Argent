@@ -291,6 +291,16 @@ import Testing
             model.manualUndoManager?.undo()
             #expect(angle() == 0)
             #expect(model.manualAdjustments(for: frame).exposureEV == 0.5)
+
+            // A press let go where it was turns nothing, and so does not bring a fine angle beside level to its rest.
+            model.setGeometry(try model.geometrySettings(for: frame).settingStraighten(0.1), for: frame)
+            // Where the dial is going, not where its glide has got to: a window another suite's covers does not animate.
+            for _ in 0..<400 where Float(dial.settledValue) != 0.1 { try await Task.sleep(for: .milliseconds(5)) }
+            try #require(Float(dial.settledValue) == 0.1)
+            try await hold(dial, at: { _ in dial.convert(NSPoint(x: dial.bounds.midX + 40, y: dial.bounds.midY), to: nil) }) { _ in
+                #expect(Float(dial.doubleValue) == 0.1)
+            }
+            #expect(angle() == 0.1 && Float(dial.doubleValue) == 0.1)
         }
     }
 

@@ -57,6 +57,13 @@ import Testing
         let atEdge = try GeometrySettings(crop: .init(x: 0, y: 0, width: 0.2, height: 0.2))
         let grown = try sizing(atEdge).resized(.width, to: 6000)
         #expect(grown.crop.x == 0 && grown.crop.y == 0 && sizing(grown).pixels == .init(width: 6000, height: 4000))
+        // The narrowest free crop is 350.4 pixels wide and reads 350: its height can still be typed, its width left as it is.
+        let narrow = try GeometrySettings(crop: .init(x: 0.4, y: 0.2, width: 0.05, height: 0.5), aspectLock: .free)
+        #expect(sizing(narrow).pixels.width == 350)
+        let taller = try sizing(narrow).resized(.height, to: 3000)
+        #expect(taller.crop.width == narrow.crop.width && sizing(taller).pixels == .init(width: 350, height: 3000))
+        let wider = try sizing(try .init(crop: .init(x: 0.2, y: 0.4, width: 0.5, height: 0.05), aspectLock: .free)).resized(.width, to: 5000)
+        #expect(wider.crop.height == 0.05 && sizing(wider).pixels == .init(width: 5000, height: 234))
     }
 
     @Test func smallFramesReportTheSameMinimumAsTheRenderer() throws {

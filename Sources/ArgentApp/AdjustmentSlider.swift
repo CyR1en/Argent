@@ -789,10 +789,13 @@ final class AdjustmentSliderControl: NSSlider {
                                           inMode: .eventTracking, dequeue: true) {
             // A reset, a paste or an undo put the dial elsewhere: the drag goes on from there.
             if gesture != held { held = gesture; angle = doubleValue }
+            // Only a move turns it: a press let go where it was leaves a fine angle beside level as it is, off the rest.
             let x = convert(next.locationInWindow, from: nil).x, fine = next.modifierFlags.contains(.shift)
-            angle = spec.dialed(from: angle, by: x - last, fine: fine)
-            last = x
-            setDial(spec.dialRest(angle, fine: fine))
+            if x != last {
+                angle = spec.dialed(from: angle, by: x - last, fine: fine)
+                last = x
+                setDial(spec.dialRest(angle, fine: fine))
+            }
             if next.type == .leftMouseUp { break }
         }
     }
@@ -805,8 +808,9 @@ final class AdjustmentSliderControl: NSSlider {
         needsDisplay = true
     }
 
-    /// The swipe under way on the dial: the angle it has reached, unsnapped, and the task that ends it once its events stop.
-    private var swipe: (angle: Double, end: Task<Void, Never>?)?
+    /// The swipe under way on the dial: the angle it has reached, unsnapped, the gesture it turns (`gesture`), and the task
+    /// that ends it once its events stop.
+    private var swipe: (angle: Double, held: Int, end: Task<Void, Never>?)?
 
     /// Two fingers swiped along the dial turn it as a drag does, one edit from the swipe's start to the end of its glide.
     /// A swipe that is more up and down than sideways is the page's scroll, as is a wheel's, which has no start or end.
@@ -824,10 +828,12 @@ final class AdjustmentSliderControl: NSSlider {
             isInteracting = true
             isTrackingPointer = true
             onEditingChanged?(true)
-            swipe = (doubleValue, nil)
+            swipe = (doubleValue, gesture, nil)
         }
         guard var turn = swipe else { return }
         turn.end?.cancel()
+        // A reset, a paste or an undo put the dial elsewhere: the swipe and its glide go on from there, as a drag does.
+        if gesture != turn.held { turn.held = gesture; turn.angle = doubleValue }
         turn.angle = spec.dialed(from: turn.angle, by: event.scrollingDeltaX, fine: event.modifierFlags.contains(.shift))
         // The fingers have lifted, or the glide after them has run out. A glide begins within a frame of the lift.
         let over = event.phase == .cancelled || event.momentumPhase == .ended || event.momentumPhase == .cancelled

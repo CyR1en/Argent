@@ -32,13 +32,15 @@ struct HorizonSample: Sendable {
 }
 
 extension RollModel {
-    func autoStraighten(for frame: Frame) async {
+    /// `source` is the picture Auto was asked about, the frame's file as it was at the press: a raw put in its place before
+    /// this runs is another photograph, which nobody asked to have turned.
+    func autoStraighten(for frame: Frame, source: FrameSourceRequest) async {
+        guard pictureSource(for: frame) == source, source.isCurrent else { return }
         guard canAdjust(frame), let view = cropEditor.canvas, view.targetFrame?.url == frame.url,
               let displayed = view.horizonSample else {
             cropEditor.validationMessage = "The photo is still loading. Try Auto again in a moment."
             return
         }
-        let source = pictureSource(for: frame)
         let settings = geometrySettings(for: frame)
         let lens = lensSettings(for: frame)
         let tool = cropEditor.activeTool

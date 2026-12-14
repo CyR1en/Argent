@@ -56,7 +56,7 @@ private struct OutputSizeControl: View {
 
     private var croppedPixels: ARWLayout.Size? {
         guard let frame, let source = model.nativeCropSize(for: frame)
-            ?? measured?.orientedSize(for: model.pictureSource(for: frame), portrait: frame.info.isPortrait) else { return nil }
+            ?? measured?.orientedSize(for: model.pictureSource(for: frame)) else { return nil }
         return CropSizing(source: source, settings: model.geometrySettings(for: frame)).pixels
     }
 

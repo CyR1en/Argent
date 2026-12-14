@@ -309,7 +309,8 @@ struct CropSizeFields: View {
     @State private var entry: Entry?
 
     private struct Entry {
-        let frame: URL
+        /// The picture the figures were typed against: a raw put in its place has other pixels to count.
+        let source: FrameSourceRequest
         let geometry: GeometrySettings
         let axis: CropSizing.Axis
         var text: String
@@ -354,7 +355,7 @@ struct CropSizeFields: View {
             if new != nil { model.cropEditor.validationMessage = nil }
             if let old, old == entry?.axis { commit() }
         }
-        .onChange(of: frame.url) { cancel() }
+        .onChange(of: model.pictureSource(for: frame)) { cancel() }
         .onChange(of: entryCommit.requests) {
             guard let draft = entry else { return }
             commit()
@@ -374,7 +375,7 @@ struct CropSizeFields: View {
             set: { value in
                 guard focus == axis else { return }
                 model.cropEditor.validationMessage = nil
-                entry = Entry(frame: frame.url, geometry: settings, axis: axis, text: value)
+                entry = Entry(source: model.pictureSource(for: frame), geometry: settings, axis: axis, text: value)
             }
         )
         return CropNumberField(axis: axis, text: text, focus: $focus)
@@ -393,7 +394,7 @@ struct CropSizeFields: View {
     private func commit() {
         guard let draft = entry else { return }
         entry = nil
-        guard draft.frame == frame.url, draft.frame == model.shownFrame?.url,
+        guard draft.source == model.pictureSource(for: frame), draft.source.frame == model.shownFrame?.url,
               draft.geometry == model.geometrySettings(for: frame) else { return }
         guard let size = Int(draft.text.trimmingCharacters(in: .whitespacesAndNewlines)), size > 0 else {
             model.cropEditor.validationMessage = "Enter a whole number of pixels."

@@ -980,6 +980,22 @@ import Testing
             #expect(angle() == 3)
             bench.undo.undo()
             #expect(angle() == 0)
+
+            // An undo, a reset or a paste under a glide puts the dial elsewhere, and the glide goes on from there: it does
+            // not bring back the angle the swipe had reached.
+            // Where the dial is going, not where its glide has got to: a window another suite's covers does not animate.
+            for _ in 0..<400 where dial.settledValue != 0 { try await Task.sleep(for: .milliseconds(5)) }
+            try #require(dial.settledValue == 0)
+            dial.scrollWheel(with: try swipe(-20, 0, phase: 1))
+            dial.scrollWheel(with: try swipe(0, 0, phase: 4))
+            dial.scrollWheel(with: try swipe(-10, 0, momentum: 1))
+            #expect(dial.doubleValue == 3)
+            dial.gesture += 1
+            dial.doubleValue = 0
+            dial.scrollWheel(with: try swipe(-5, 0, momentum: 2))
+            #expect(dial.doubleValue == 0.5)
+            dial.scrollWheel(with: try swipe(0, 0, momentum: 3))
+            #expect(!dial.isInteracting)
         }
     }
 }

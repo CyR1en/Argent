@@ -417,7 +417,8 @@ public struct GeometrySettings: Sendable, Equatable, Hashable, Codable {
     public static let straightenRange: ClosedRange<Float> = -45...45
 
     public private(set) var crop: CropRect
-    /// The framing before Straighten borrowed room at the edges. Only kept while the fit differs from it.
+    /// The framing before Straighten borrowed room at the edges. Only kept while the fit differs from it, which under a
+    /// warp it can at level too.
     /// A manual trim can land on exactly the same rectangle as an automatic fit, so the rectangle alone
     /// cannot tell us what to restore when the angle comes back.
     public private(set) var straightenReference: CropRect?
@@ -519,6 +520,15 @@ public struct GeometrySettings: Sendable, Equatable, Hashable, Codable {
         return copy
     }
 
+    /// A crop asked for by its rectangle, as an agent's is: the framing itself, even where it is the rectangle a turn had
+    /// already fitted. Straighten taken back then keeps it, where `settingCrop` with the same rectangle would leave the
+    /// larger frame the turn began from to come back.
+    public func settingRequestedCrop(_ crop: CropRect) -> GeometrySettings {
+        var copy = settingCrop(crop)
+        copy.straightenReference = nil
+        return copy
+    }
+
     public func settingAspectLock(_ aspectLock: AspectRatio) throws -> GeometrySettings {
         guard aspectLock.isValid else {
             throw ManualDevelopmentError.invalidGeometry("A custom aspect ratio has both sides above zero.")
@@ -562,7 +572,8 @@ public struct GeometrySettings: Sendable, Equatable, Hashable, Codable {
         guard canvas.containsCrop(next.crop) else {
             throw ManualDevelopmentError.invalidGeometry("No crop fits at this angle. Reduce the angle or the perspective correction.")
         }
-        if degrees != 0 { next.straightenReference = requested }
+        // Kept at level too: a warp can leave the request uncovered there, and the next turn fits the request, not this fit.
+        next.straightenReference = requested
         return next
     }
 
@@ -675,7 +686,7 @@ public struct GeometrySettings: Sendable, Equatable, Hashable, Codable {
                       perspective: c.decodeIfPresent(Perspective.self, forKey: .perspective) ?? .identity,
                       warpMode: c.decodeIfPresent(WarpMode.self, forKey: .warpMode) ?? .sliders,
                       constrainToImage: c.decodeIfPresent(Bool.self, forKey: .constrainToImage) ?? true)
-        if constrainToImage, straighten != 0, let reference = try c.decodeIfPresent(CropRect.self, forKey: .straightenReference) {
+        if constrainToImage, let reference = try c.decodeIfPresent(CropRect.self, forKey: .straightenReference) {
             guard crop.isFittedTurn(of: reference) else {
                 throw ManualDevelopmentError.invalidGeometry("The saved straighten frame doesn’t match the crop.")
             }

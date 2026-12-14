@@ -587,8 +587,10 @@ extension RollModel {
             setGeometry(restored, for: frame)
             return
         }
-        let showedNoCrop = current.constrainToImage && !current.crop.isFull
-            && CropInteraction.isFit(current.crop, restingCrop(of: current, for: frame))
+        // With a reference the question is answered, as it is for Edits' Crop line (`InspectorEdits.isCropped`): a trim
+        // of the person's that lands on the turn's own fit is still theirs.
+        let showedNoCrop = current.straightenReference.map(\.isFull) ?? (current.constrainToImage && !current.crop.isFull
+            && CropInteraction.isFit(current.crop, restingCrop(of: current, for: frame)))
         let next = keptInside(showedNoCrop ? cleared.settingCrop(.full) : cleared, sourceWidth: width, sourceHeight: height)
         guard (try? ResolvedGeometry(next, sourceWidth: width, sourceHeight: height, applyCrop: false)) != nil else { return }
         setGeometry(next, for: frame)

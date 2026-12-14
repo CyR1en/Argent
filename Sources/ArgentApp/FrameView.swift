@@ -419,7 +419,10 @@ private struct FramePicture: View {
         return showingUncropped ? cropGeometry.settingCrop(.full) : cropGeometry
     }
     private var horizonSample: HorizonSample? {
-        guard let film, !filmCropped, filmSettings?.geometry == displayGeometry else { return nil }
+        // The film on screen is the sample only while it is this lens's picture too: a render still on its way after a
+        // lens edit shows the lines of the picture before it.
+        guard let film, !filmCropped, let filmSettings, filmSettings.geometry == displayGeometry,
+              filmSettings.lens == model.lensSettings(for: frame) else { return nil }
         return HorizonSample(image: film, renderedAngle: displayGeometry.straighten)
     }
     private var aspectRatio: CGFloat {

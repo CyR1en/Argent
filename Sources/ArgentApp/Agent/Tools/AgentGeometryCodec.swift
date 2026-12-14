@@ -4,8 +4,7 @@ import ArgentRoll
 
 enum AgentGeometryCodec {
     static func nativeSourceDimensions(for frame: Frame) -> (width: Int, height: Int)? {
-        guard let native = FrameZoom.fullSize(of: frame.baseURL),
-              let size = FrameNativeSize.oriented(native, portrait: frame.info.isPortrait) else { return nil }
+        guard let size = FrameNativeSize.measure(frame.baseURL) else { return nil }
         return (size.width, size.height)
     }
 
@@ -183,7 +182,8 @@ struct AgentGeometryPatch {
         if let warp { next = try next.settingWarpMode(warp.mode) }
         let transformChanged = straighten != nil || !perspective.isEmpty || warp != nil || constrainToImage == true
         if let crop {
-            next = next.settingCrop(crop)
+            // Asked for by its rectangle, it is the framing, even where a turn had already fitted the same one.
+            next = next.settingRequestedCrop(crop)
             if next.constrainToImage {
                 let resolved: ResolvedGeometry
                 do {

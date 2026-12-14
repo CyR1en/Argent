@@ -85,6 +85,37 @@ import Testing
         #expect(edit == photo)
     }
 
+    /// A framing made at one angle under a warp can be uncovered at level. Level is then a fit like any other angle's: the
+    /// framing is kept beside it, through a save, and comes back with the angle, however the turn got there.
+    @Test func aFramingAWarpLeavesUncoveredAtLevelComesBackWithItsAngle() throws {
+        func turn(_ settings: Settings, _ degrees: Float) throws -> Settings {
+            try settings.straightened(to: degrees, sourceWidth: 6000, sourceHeight: 4000)
+        }
+        let framed = try Settings(straighten: 5, perspective: .init(vertical: 35, horizontal: 15, scale: 90, offsetX: -20))
+            .constrained(sourceWidth: 6000, sourceHeight: 4000)
+        #expect(framed.straightenReference == nil)
+        let level = try turn(framed, 0)
+        try #require(level.crop != framed.crop, "the warp leaves the framing uncovered at level")
+        #expect(level.straightenReference == framed.crop)
+        #expect(try ResolvedGeometry(level, sourceWidth: 6000, sourceHeight: 4000).containsCrop(level.crop))
+        let reopened = try JSONDecoder().decode(Settings.self, from: JSONEncoder().encode(level))
+        #expect(reopened == level)
+        #expect(try turn(reopened, 5) == framed)
+        for angle: Float in [-5, 2, 12] { #expect(try turn(level, angle) == turn(framed, angle)) }
+    }
+
+    /// A crop asked for by its rectangle is the framing, even where it is the one a turn had fitted: the turn taken back
+    /// keeps it, where the same rectangle set in passing leaves the frame the turn began from to come back.
+    @Test func aCropAskedForOnTheTurnsOwnFitIsKeptWhenTheTurnIsTakenBack() throws {
+        let turned = try Settings.identity.straightened(to: 12, sourceWidth: 6000, sourceHeight: 4000)
+        #expect(turned.straightenReference == .full)
+        #expect(turned.settingCrop(turned.crop) == turned)
+        #expect(try turned.settingCrop(turned.crop).straightened(to: 0, sourceWidth: 6000, sourceHeight: 4000).crop.isFull)
+        let asked = turned.settingRequestedCrop(turned.crop)
+        #expect(asked.straightenReference == nil && asked.crop == turned.crop)
+        #expect(try asked.straightened(to: 0, sourceWidth: 6000, sourceHeight: 4000).crop == turned.crop)
+    }
+
     @Test func turningAWideStripNeverSilentlyChangesItsProportions() throws {
         let strip = try Settings(crop: .init(x: 0, y: 0.4, width: 1, height: 0.05),
                                  aspectLock: .custom(width: 30, height: 1))

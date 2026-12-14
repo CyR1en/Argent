@@ -88,8 +88,10 @@ struct CropSizing {
         }
         if value == (axis == .width ? size.width : size.height) { return settings }
         let ratio = settings.aspectLock.ratio(canvasWidth: canvas.width, canvasHeight: canvas.height)
-        let width = axis == .width ? Double(value) : ratio.map { Double(value) * $0 } ?? Double(size.width)
-        let height = axis == .height ? Double(value) : ratio.map { Double(value) / $0 } ?? Double(size.height)
+        // A free crop's other side keeps its own extent, not its count of whole pixels: the smallest crop of a 7008-pixel
+        // canvas is 350.4 pixels wide, and 350 is under the least a crop may be.
+        let width = axis == .width ? Double(value) : ratio.map { Double(value) * $0 } ?? Double(settings.crop.width) * Double(canvas.width)
+        let height = axis == .height ? Double(value) : ratio.map { Double(value) / $0 } ?? Double(settings.crop.height) * Double(canvas.height)
         guard width <= Double(canvas.width) + 0.00001, height <= Double(canvas.height) + 0.00001 else {
             throw ManualDevelopmentError.invalidGeometry("This size exceeds the photo. Try a smaller value or unlock the ratio.")
         }
@@ -125,7 +127,7 @@ struct CropSizing {
 
 extension RollModel {
     func nativeCropSize(for frame: Frame) -> CropSizing.Size? {
-        frameNativeSize?.orientedSize(for: pictureSource(for: frame), portrait: frame.info.isPortrait)
+        frameNativeSize?.orientedSize(for: pictureSource(for: frame))
     }
 
     func cropSourceSize(for frame: Frame, nativeLongSide: Int? = nil) -> CropSizing.Size {

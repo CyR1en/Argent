@@ -10,7 +10,9 @@ struct CropTransformView: View {
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.valueEntryCommit) private var entryCommit
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var isLeveling = false
+    /// The picture Auto was asked about, while it looks: the frame's file as it was on screen at the press.
+    @State private var leveling: FrameSourceRequest?
+    private var isLeveling: Bool { leveling != nil }
     @State private var isEditingAspect = false
     @State private var aspectWidth = ""
     @State private var aspectHeight = ""
@@ -54,11 +56,11 @@ struct CropTransformView: View {
         }
         .onChange(of: frame.url) {
             isEditingAspect = false
-            isLeveling = false
+            leveling = nil
         }
         .onChange(of: model.cropFace) {
             model.cropEditor.validationMessage = nil
-            isLeveling = false
+            leveling = nil
             isEditingAspect = false
         }
         // A tool taken in hand elsewhere, by a key or the photograph's menu, brings the face that has its button.
@@ -210,7 +212,7 @@ struct CropTransformView: View {
                     .transition(.opacity)
                 } else {
                     HStack(spacing: 0) {
-                        Button { isLeveling = true } label: {
+                        Button { leveling = model.pictureSource(for: frame) } label: {
                             HStack(spacing: 6) {
                                 if isLeveling {
                                     ProgressView().controlSize(.mini)
@@ -224,14 +226,14 @@ struct CropTransformView: View {
                         .disabled(isLeveling || editor.isDragging)
                         .accessibilityLabel("Auto straighten")
                         .help("Detect the horizon in this photo and level it automatically.")
-                        .task(id: isLeveling) {
-                            guard isLeveling else { return }
-                            await model.autoStraighten(for: frame)
-                            if !Task.isCancelled { isLeveling = false }
+                        .task(id: leveling) {
+                            guard let asked = leveling else { return }
+                            await model.autoStraighten(for: frame, source: asked)
+                            if !Task.isCancelled { leveling = nil }
                         }
                         Graphite.hairline.frame(width: 1, height: foot).accessibilityHidden(true)
                         Button {
-                            isLeveling = false
+                            leveling = nil
                             editor.validationMessage = nil
                             toggleTool(.level)
                         } label: {

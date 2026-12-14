@@ -719,6 +719,23 @@ import Testing
         #expect(!model.geometrySettings(for: frame).constrainToImage)
     }
 
+    /// Auto is asked about the picture on screen at its press, the frame's file as it was then. A raw put in its place
+    /// before Auto runs is another photograph: nothing is done to it, and nothing said.
+    @Test func autoStraightenIsOnlyForThePictureItWasAskedAbout() async throws {
+        let (model, frame, folder) = try await fixture()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        _ = try ready(model, frame)
+        let asked = model.pictureSource(for: frame)
+        try #require(asked.isCurrent)
+        var replaced = asked
+        replaced.source = nil
+        await model.autoStraighten(for: frame, source: replaced)
+        #expect(model.cropEditor.validationMessage == nil && model.geometrySettings(for: frame) == .identity)
+        // The same press on the picture that is there gets as far as looking for it on the canvas, which this test has none of.
+        await model.autoStraighten(for: frame, source: asked)
+        #expect(model.cropEditor.validationMessage == "The photo is still loading. Try Auto again in a moment.")
+    }
+
     /// Straighten fits the intended crop at every step. Perspective edits keep their existing
     /// conservative behavior when an earlier crop cannot be inferred from the visible rectangle.
     @Test func clearingATurnLeavesNoCropBehind() async throws {
@@ -778,6 +795,21 @@ import Testing
         #expect(geometry().crop == requested)
         step { model.clearInspectorEdit(.crop, for: frame) }
         #expect(geometry().crop.isFull && items().isEmpty)
+
+        // The same holds when a Transform slider is cleared under the turn: the crop on screen lands on the turn's own fit,
+        // and what the turn kept says it is the person's, so it stays, listed, and is not swapped for the whole picture.
+        step { model.setGeometry(geometry().settingCrop(requested), for: frame) }
+        drag(.scale, through: [98])
+        drag(.straighten, through: [20])
+        let onTheFit = geometry().crop
+        #expect(geometry().straightenReference.map { CropInteraction.isFit($0, requested) } == true)
+        #expect(CropInteraction.isFit(onTheFit, model.restingCrop(of: geometry(), for: frame)))
+        #expect(items() == [.crop, .slider(.geometry(.straighten)), .slider(.geometry(.scale))])
+        step { model.clearInspectorEdit(.slider(.geometry(.scale)), for: frame) }
+        #expect(geometry().perspective.scale == 100 && geometry().straighten == 20 && geometry().crop == onTheFit)
+        #expect(items() == [.crop, .slider(.geometry(.straighten))])
+        step { model.setGeometry(.identity, for: frame) }
+        #expect(items().isEmpty)
 
         // A crop of the person's that Scale cuts down to just what the smaller picture leaves is kept as Scale comes back,
         // within one drag and across two: never the whole frame again.
