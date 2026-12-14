@@ -104,18 +104,6 @@ import Testing
         for angle: Float in [-5, 2, 12] { #expect(try turn(level, angle) == turn(framed, angle)) }
     }
 
-    /// A crop asked for by its rectangle is the framing, even where it is the one a turn had fitted: the turn taken back
-    /// keeps it, where the same rectangle set in passing leaves the frame the turn began from to come back.
-    @Test func aCropAskedForOnTheTurnsOwnFitIsKeptWhenTheTurnIsTakenBack() throws {
-        let turned = try Settings.identity.straightened(to: 12, sourceWidth: 6000, sourceHeight: 4000)
-        #expect(turned.straightenReference == .full)
-        #expect(turned.settingCrop(turned.crop) == turned)
-        #expect(try turned.settingCrop(turned.crop).straightened(to: 0, sourceWidth: 6000, sourceHeight: 4000).crop.isFull)
-        let asked = turned.settingRequestedCrop(turned.crop)
-        #expect(asked.straightenReference == nil && asked.crop == turned.crop)
-        #expect(try asked.straightened(to: 0, sourceWidth: 6000, sourceHeight: 4000).crop == turned.crop)
-    }
-
     @Test func turningAWideStripNeverSilentlyChangesItsProportions() throws {
         let strip = try Settings(crop: .init(x: 0, y: 0.4, width: 1, height: 0.05),
                                  aspectLock: .custom(width: 30, height: 1))

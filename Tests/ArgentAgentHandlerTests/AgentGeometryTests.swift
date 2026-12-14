@@ -201,27 +201,34 @@ struct AgentGeometryTests {
         #expect(fixture.model.manualEdits[frame.url] == before)
     }
 
-    /// A crop sent by its rectangle is the framing, even where it is the one Straighten had already fitted: Straighten
-    /// taken back keeps it, and does not bring the whole frame back.
-    @Test func aCropSentOnStraightensOwnFitIsKeptWhenStraightenIsTakenBack() async throws {
+    /// The crop get_frame reports under a turn is the turn's own fit. Sent back as it was read it changes nothing, as any
+    /// geometry read and sent back does, so Straighten taken back still gives the whole frame. Sent with the angle it is
+    /// to hold at, it is the crop asked for.
+    @Test func theTurnsOwnFitSentBackIsUnchangedAndACropSentWithItsAngleIsKept() async throws {
         let fixture = try await openRollWithRawLayout()
         defer { fixture.remove() }
         let frame = fixture.frames[0]
         try await fixture.openInspector(on: frame)
-        func geometry() throws -> GeometrySettings { try #require(fixture.model.manualEdits[frame.url]).adjustments.geometry }
-        func send(_ patch: AgentObject) async throws {
+        func geometry() -> GeometrySettings { fixture.model.manualAdjustments(for: frame).geometry }
+        func send(_ patch: AgentObject, outcome: String = "applied") async throws {
             let result = try await run(.adjustFrames, ["reference": fixture.reference(frame).value, "geometry": .object(patch)], in: fixture)
             try #require(result.code == nil)
-            #expect(result.fields["outcome"] == .string("applied"))
+            #expect(result.fields["outcome"] == .string(outcome))
         }
         try await send(["straighten": .number(12)])
-        let fitted = try geometry()
+        let fitted = geometry()
         #expect(fitted.straightenReference == .full && !fitted.crop.isFull)
-        try await send(["crop": crop(x: Double(fitted.crop.x), y: Double(fitted.crop.y),
-                                     width: Double(fitted.crop.width), height: Double(fitted.crop.height))])
-        #expect(try geometry().crop == fitted.crop && geometry().straightenReference == nil)
+        let own = crop(x: Double(fitted.crop.x), y: Double(fitted.crop.y),
+                       width: Double(fitted.crop.width), height: Double(fitted.crop.height))
+        try await send(["crop": own], outcome: "unchanged")
+        #expect(geometry() == fitted)
         try await send(["straighten": .number(0)])
-        #expect(try geometry().straighten == 0 && geometry().crop == fitted.crop)
+        #expect(geometry().crop.isFull)
+
+        try await send(["straighten": .number(12)])
+        #expect(geometry() == fitted)
+        try await send(["straighten": .number(0), "crop": own])
+        #expect(geometry().straighten == 0 && geometry().crop == fitted.crop && geometry().straightenReference == nil)
     }
 
     @Test func flippingAnOffsetFrameConstrainsItsImplicitCrop() async throws {

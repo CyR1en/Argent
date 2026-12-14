@@ -736,6 +736,29 @@ import Testing
         #expect(model.cropEditor.validationMessage == "The photo is still loading. Try Auto again in a moment.")
     }
 
+    /// A typed size counts the pixels of the raw they were read from. Once another file stands at its path the count is of
+    /// a picture that is gone, and nothing is resized, even before the roll has heard of the change.
+    @Test func aTypedSizeIsOnlyForTheRawItsPixelsWereReadFrom() async throws {
+        let (model, frame, folder) = try await fixture()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let undo = try ready(model, frame)
+        func resize(to width: Int) {
+            undo.beginUndoGrouping()
+            model.resizeCrop(.width, to: width, for: frame)
+            undo.endUndoGrouping()
+        }
+        let request = model.pictureSource(for: frame), native = CropSizing.Size(width: 6000, height: 4000)
+        try #require(request.isCurrent)
+        model.frameNativeSize = FrameNativeSize(request: request, size: native)
+        resize(to: 3000)
+        let resized = model.geometrySettings(for: frame)
+        #expect(CropSizing(source: native, settings: resized).pixels == .init(width: 3000, height: 2000))
+        try (Data(contentsOf: frame.url) + Data([0])).write(to: frame.url, options: .atomic)
+        #expect(model.pictureSource(for: frame) == request && !request.isCurrent)
+        resize(to: 1500)
+        #expect(model.geometrySettings(for: frame) == resized)
+    }
+
     /// Straighten fits the intended crop at every step. Perspective edits keep their existing
     /// conservative behavior when an earlier crop cannot be inferred from the visible rectangle.
     @Test func clearingATurnLeavesNoCropBehind() async throws {

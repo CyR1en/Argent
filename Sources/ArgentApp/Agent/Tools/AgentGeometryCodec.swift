@@ -182,8 +182,10 @@ struct AgentGeometryPatch {
         if let warp { next = try next.settingWarpMode(warp.mode) }
         let transformChanged = straighten != nil || !perspective.isEmpty || warp != nil || constrainToImage == true
         if let crop {
-            // Asked for by its rectangle, it is the framing, even where a turn had already fitted the same one.
-            next = next.settingRequestedCrop(crop)
+            // The rectangle the frame already has is the frame read and sent back, which changes nothing: under a turn it
+            // stays the turn's own fit, and the frame the turn began from comes back with the angle. A crop to keep at
+            // another angle is sent with that angle.
+            next = next.settingCrop(crop)
             if next.constrainToImage {
                 let resolved: ResolvedGeometry
                 do {

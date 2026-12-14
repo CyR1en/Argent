@@ -520,15 +520,6 @@ public struct GeometrySettings: Sendable, Equatable, Hashable, Codable {
         return copy
     }
 
-    /// A crop asked for by its rectangle, as an agent's is: the framing itself, even where it is the rectangle a turn had
-    /// already fitted. Straighten taken back then keeps it, where `settingCrop` with the same rectangle would leave the
-    /// larger frame the turn began from to come back.
-    public func settingRequestedCrop(_ crop: CropRect) -> GeometrySettings {
-        var copy = settingCrop(crop)
-        copy.straightenReference = nil
-        return copy
-    }
-
     public func settingAspectLock(_ aspectLock: AspectRatio) throws -> GeometrySettings {
         guard aspectLock.isValid else {
             throw ManualDevelopmentError.invalidGeometry("A custom aspect ratio has both sides above zero.")

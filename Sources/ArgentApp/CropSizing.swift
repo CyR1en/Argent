@@ -154,7 +154,10 @@ extension RollModel {
     }
 
     func resizeCrop(_ axis: CropSizing.Axis, to value: Int, for frame: Frame) {
-        guard nativeCropSize(for: frame) != nil else { return }
+        // A typed size counts the raw's own pixels: of the raw the size was read from, still the one on disk. Checked here,
+        // at the one edit that promises a count, and not where the size is only drawn or dragged against, which ask at
+        // every step and must not go to the disk for it.
+        guard nativeCropSize(for: frame) != nil, pictureSource(for: frame).isCurrent else { return }
         editCrop(for: frame, actionName: "Resize Crop") { try $0.resized(axis, to: value) }
     }
 
