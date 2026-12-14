@@ -719,9 +719,8 @@ import Testing
         #expect(!model.geometrySettings(for: frame).constrainToImage)
     }
 
-    /// Edits goes by what it shows: clearing a turn whose crop Edits did not list, the crop being all the turn left of the whole
-    /// picture, leaves no crop behind; a crop it listed stays. The crop tools themselves only ever shrink a crop, so a crop of the
-    /// person's that a transform cut down is never replaced by the whole frame as the transform comes back (Devin on #142).
+    /// Straighten fits the intended crop at every step. Perspective edits keep their existing
+    /// conservative behavior when an earlier crop cannot be inferred from the visible rectangle.
     @Test func clearingATurnLeavesNoCropBehind() async throws {
         let (model, frame, folder) = try await fixture()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -757,15 +756,26 @@ import Testing
         #expect(geometry().straighten == 0 && geometry().crop.isFull)
         #expect(model.inspectorEdits(for: frame).count(in: .crop) == 0)
 
-        // A drag past and back only shrinks the crop: it keeps 20°'s, smaller than 15° needs, which Edits lists as a crop.
+        // Passing through 20° must not leave the tighter crop behind when the user settles on 15°.
         drag(.straighten, through: [10, 20, 15])
+        #expect(CropInteraction.isFit(geometry().crop, try fit(15)))
+        #expect(items() == [.slider(.geometry(.straighten))])
+        drag(.straighten, through: [-10, 0])
+        #expect(geometry().crop.isFull && items().isEmpty)
+
+        // A deliberate crop can land exactly on the same fit as an untrimmed photo. Keep it listed
+        // and restore it when the turn is cleared, including after Undo.
+        let requested = try GeometrySettings.CropRect(x: 0.1, y: 0.1, width: 0.8, height: 0.8)
+        step { model.setGeometry(geometry().settingCrop(requested), for: frame) }
+        drag(.straighten, through: [25, 20])
         #expect(CropInteraction.isFit(geometry().crop, try fit(20)))
         #expect(items() == [.crop, .slider(.geometry(.straighten))])
-        // A crop Edits lists stays as the turn is cleared.
         step { model.clearInspectorEdit(.slider(.geometry(.straighten)), for: frame) }
-        #expect(geometry().straighten == 0)
-        #expect(CropInteraction.isFit(geometry().crop, try fit(20)))
-        #expect(items() == [.crop])
+        #expect(geometry().straighten == 0 && geometry().crop == requested && items() == [.crop])
+        undo.undo()
+        #expect(geometry().straighten == 20 && geometry().straightenReference == requested)
+        drag(.straighten, through: [0])
+        #expect(geometry().crop == requested)
         step { model.clearInspectorEdit(.crop, for: frame) }
         #expect(geometry().crop.isFull && items().isEmpty)
 

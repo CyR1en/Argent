@@ -17,6 +17,7 @@ enum CropKeys {
             editor.clearDragState()
         } else if editor.activeTool != .crop {
             editor.activeTool = .crop
+            editor.validationMessage = nil
         } else {
             model.exitCropTab(for: frame)
         }
@@ -25,7 +26,6 @@ enum CropKeys {
 
     @MainActor static func handleReturn(for frame: Frame, model: RollModel) -> Bool {
         guard model.isCropTabShown else { return false }
-        model.endCropAdjusting(for: frame)
         model.exitCropTab(for: frame)
         return true
     }
@@ -34,6 +34,7 @@ enum CropKeys {
 @MainActor extension CropEditor {
     func clearDragState() {
         isDragging = false
+        heldFit = nil
         activeHandle = nil
         straightenAnglePill = nil
         levelLine = nil

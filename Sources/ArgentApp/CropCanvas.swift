@@ -9,6 +9,7 @@ struct CropCanvas: NSViewRepresentable {
     let frame: Frame
     let geometry: @MainActor () -> FrameGeometry
     let nativeLongSide: Int?
+    let horizonSample: HorizonSample?
     let onPress: @MainActor () -> Void
 
     func makeNSView(context: Context) -> CropCanvasView {
@@ -22,6 +23,7 @@ struct CropCanvas: NSViewRepresentable {
         view.targetFrame = frame
         view.geometry = geometry
         view.nativeLongSide = nativeLongSide
+        view.horizonSample = horizonSample
         view.onPress = onPress
         view.window?.invalidateCursorRects(for: view)
     }
@@ -69,11 +71,12 @@ final class CropCanvasView: NSView {
     var targetFrame: Frame?
     var geometry: (@MainActor () -> FrameGeometry)?
     var nativeLongSide: Int?
+    var horizonSample: HorizonSample?
     var onPress: (@MainActor () -> Void)?
 
     private let editor: CropEditor
     private var drag: Drag?
-    private var flagsMonitor: Any?
+    private var eventMonitor: Any?
 
     init(editor: CropEditor) {
         self.editor = editor
@@ -95,7 +98,8 @@ final class CropCanvasView: NSView {
         let nearPicture = geometry.picture.insetBy(dx: -radius, dy: -radius).contains(point)
         if tool == .level { return nearPicture }
         let settings = model.geometrySettings(for: frame)
-        let (width, height) = FrameAspect.sourceDimensions(for: frame, nativeLongSide: nativeLongSide)
+        let size = model.cropSourceSize(for: frame, nativeLongSide: nativeLongSide)
+        let (width, height) = (size.width, size.height)
         let resolved = tool == .guided ? try? ResolvedGeometry(settings, sourceWidth: width, sourceHeight: height, applyCrop: false) : nil
         let handle = CropInteraction.hitTest(point: point, picture: geometry.picture, settings: settings, tool: tool,
                                              pendingFirstGuide: editor.pendingFirstGuide, resolved: resolved)
@@ -106,6 +110,12 @@ final class CropCanvasView: NSView {
             }
         }
         return handle != nil
+    }
+
+    func canFinishCrop(at point: CGPoint) -> Bool {
+        guard editor.activeTool == .crop, let geometry = geometry?(), let model, let frame = targetFrame else { return false }
+        return CropInteraction.hitTest(point: point, picture: geometry.picture, settings: model.geometrySettings(for: frame),
+                                       tool: .crop) == .interior
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
@@ -130,7 +140,8 @@ final class CropCanvasView: NSView {
 
     func teardown() {
         cancelDrag()
-        removeFlagsMonitor()
+        removeEventMonitor()
+        horizonSample = nil
         if editor.canvas === self { editor.canvas = nil }
     }
 
@@ -145,7 +156,8 @@ final class CropCanvasView: NSView {
         onPress?()
         let settings = model.geometrySettings(for: frame)
         let guides = currentGuides(in: settings)
-        let (width, height) = FrameAspect.sourceDimensions(for: frame, nativeLongSide: nativeLongSide)
+        let size = model.cropSourceSize(for: frame, nativeLongSide: nativeLongSide)
+        let (width, height) = (size.width, size.height)
         let resolved = try? ResolvedGeometry(settings, sourceWidth: width, sourceHeight: height, applyCrop: false)
         let handle = CropInteraction.hitTest(point: point, picture: geometry.picture, settings: settings,
                                              tool: editor.activeTool, pendingFirstGuide: editor.pendingFirstGuide, resolved: resolved)
@@ -166,6 +178,8 @@ final class CropCanvasView: NSView {
         editor.activeHandle = handle
         editor.validationMessage = nil
         switch gesture {
+        case .pan, .resize:
+            if model.frameZoom.isFitted { editor.heldFit = geometry.picture }
         case .level:
             editor.levelLine = (start: start, end: start)
         case .drawGuide:
@@ -212,6 +226,13 @@ final class CropCanvasView: NSView {
             }
         }
         model.endCropAdjusting(for: drag.frame, actionName: drag.gesture.actionName)
+        if editor.heldFit != nil, model.cropFace == .crop {
+            let edit = model.geometrySettings(for: drag.frame)
+            if edit.crop != drag.settings.crop {
+                editor.placement = edit.constrainToImage && !edit.crop.isFull
+                    ? FrameGeometry.CropPlacement(edit, in: drag.geometry) : nil
+            }
+        }
     }
 
     private func gesture(for handle: CropHandle?, guideCount: Int) -> Gesture? {
@@ -263,7 +284,8 @@ final class CropCanvasView: NSView {
         case .rotate:
             let center = drag.geometry.point(forNormalized: CGPoint(x: CGFloat(crop.midX), y: CGFloat(crop.midY)))
             let angle = CropInteraction.straightenDelta(startPoint: drag.start, currentPoint: point, center: center)
-            applyStraighten(drag.settings.straighten + angle, during: drag)
+            let degrees = drag.settings.straighten + angle
+            applyStraighten(abs(degrees) < 0.12 ? 0 : degrees, during: drag)
         case .level:
             editor.levelLine = (start: drag.startNormalized, end: end)
             editor.straightenAnglePill = CropInteraction.levelAngle(from: drag.startNormalized, to: end, canvasAspect: drag.canvasAspect)
@@ -279,13 +301,19 @@ final class CropCanvasView: NSView {
 
     private func clampedStraighten(_ angle: Float) -> Float {
         let range = GeometrySettings.straightenRange
-        return min(max(angle, range.lowerBound), range.upperBound)
+        return min(max((angle * 100).rounded() / 100, range.lowerBound), range.upperBound)
     }
 
     private func applyStraighten(_ value: Float, during drag: Drag) {
         let angle = clampedStraighten(value)
         editor.straightenAnglePill = angle
-        applyValidatedGeometry(during: drag) { try drag.settings.settingStraighten(angle) }
+        do {
+            let next = try drag.settings.straightened(to: angle, sourceWidth: drag.sourceWidth, sourceHeight: drag.sourceHeight)
+            model?.moveGeometry(next, for: drag.frame)
+            editor.validationMessage = nil
+        } catch {
+            editor.validationMessage = error.localizedDescription
+        }
     }
 
     private func currentGuides(in settings: GeometrySettings) -> [GeometrySettings.GuideLine] {
@@ -396,17 +424,36 @@ final class CropCanvasView: NSView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        removeFlagsMonitor()
+        removeEventMonitor()
         guard window != nil else { return }
-        flagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
-            if let self, event.window === self.window { self.window?.invalidateCursorRects(for: self) }
-            return event
+        eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged, .keyDown]) { [weak self] event in
+            guard let self, let window = self.window, event.window === window else { return event }
+            if event.type == .flagsChanged {
+                window.invalidateCursorRects(for: self)
+                return event
+            }
+            // An AppKit slider or a recently resigned pixel field can own focus instead of
+            // FrameView. Never take text commands or the sheet's own Return and Escape.
+            guard window.attachedSheet == nil, !(window.firstResponder is NSText),
+                  let model = self.model, let frame = self.targetFrame, !model.isSheetShown,
+                  model.isCropTabShown, model.shownFrame?.url == frame.url,
+                  event.modifierFlags.isDisjoint(with: [.command, .control, .option]) else { return event }
+            switch event.charactersIgnoringModifiers?.lowercased() {
+            case "\u{1b}": return CropKeys.handleEscape(for: frame, model: model) ? nil : event
+            case "\r", "\u{3}": return CropKeys.handleReturn(for: frame, model: model) ? nil : event
+            case String(CropKeys.toggleCrop.key): model.exitCropTab(for: frame)
+            case String(CropKeys.cycleGrid.key): self.editor.cycleGrid()
+            case String(CropKeys.swapOrientation.key) where !self.editor.isDragging:
+                model.swapCropOrientation(for: frame)
+            default: return event
+            }
+            return nil
         }
     }
 
-    private func removeFlagsMonitor() {
-        if let flagsMonitor { NSEvent.removeMonitor(flagsMonitor) }
-        flagsMonitor = nil
+    private func removeEventMonitor() {
+        if let eventMonitor { NSEvent.removeMonitor(eventMonitor) }
+        eventMonitor = nil
     }
 
     override func resetCursorRects() {
@@ -418,21 +465,21 @@ final class CropCanvasView: NSView {
         switch editor.activeTool {
         case .crop:
             let band = CropInteraction.outerRotateBand
-            addCursor(geometry.picture.insetBy(dx: -band, dy: -band), .crosshair)
+            addCursor(geometry.picture.insetBy(dx: -band, dy: -band), Self.rotateCursor)
             addCropCursors(CropInteraction.cropRectInArea(settings.crop, picture: geometry.picture))
         case .quad:
             if case .quad(let quad) = settings.warpMode {
                 for corner in quad.corners { addHandleCursor(corner, geometry: geometry, cursor: .openHand) }
             } else {
                 let band = CropInteraction.outerRotateBand
-                addCursor(geometry.picture.insetBy(dx: -band, dy: -band), .crosshair)
+                addCursor(geometry.picture.insetBy(dx: -band, dy: -band), Self.rotateCursor)
                 addCropCursors(CropInteraction.cropRectInArea(settings.crop, picture: geometry.picture))
             }
         case .level, .guided:
             addCursor(geometry.picture.insetBy(dx: -radius, dy: -radius), .crosshair)
             if editor.activeTool == .guided {
-                let (width, height) = FrameAspect.sourceDimensions(for: frame, nativeLongSide: nativeLongSide)
-                let resolved = try? ResolvedGeometry(settings, sourceWidth: width, sourceHeight: height, applyCrop: false)
+                let size = model.cropSourceSize(for: frame, nativeLongSide: nativeLongSide)
+                let resolved = try? ResolvedGeometry(settings, sourceWidth: size.width, sourceHeight: size.height, applyCrop: false)
                 for guide in currentGuides(in: settings) {
                     if let start = CropInteraction.displayGuidePoint(guide.start, resolved: resolved) {
                         addHandleCursor(start, geometry: geometry, cursor: .openHand)
@@ -445,8 +492,31 @@ final class CropCanvasView: NSView {
         }
     }
 
+    private static let rotateCursor: NSCursor = {
+        let size = CGSize(width: 24, height: 24)
+        let image = NSImage(size: size, flipped: false) { _ in
+            let path = NSBezierPath()
+            path.appendArc(withCenter: NSPoint(x: 12, y: 10), radius: 8, startAngle: 180, endAngle: 0, clockwise: true)
+            for x in [CGFloat(4), 20] {
+                path.move(to: CGPoint(x: x - 3, y: 12))
+                path.line(to: CGPoint(x: x, y: 8))
+                path.line(to: CGPoint(x: x + 3, y: 12))
+            }
+            path.lineCapStyle = .round
+            path.lineJoinStyle = .round
+            NSColor.black.setStroke()
+            path.lineWidth = 3.5
+            path.stroke()
+            NSColor.white.setStroke()
+            path.lineWidth = 1.7
+            path.stroke()
+            return true
+        }
+        return NSCursor(image: image, hotSpot: NSPoint(x: 12, y: 12))
+    }()
+
     private func addCropCursors(_ crop: CGRect) {
-        let edge = CropInteraction.edgeHitThickness
+        let edge = CropInteraction.edgeThickness(in: crop)
         addCursor(crop.insetBy(dx: edge, dy: edge), drag == nil ? .openHand : .closedHand)
         addCursor(CGRect(x: crop.minX, y: crop.minY - edge, width: crop.width, height: 2 * edge), .frameResize(position: .top, directions: .all))
         addCursor(CGRect(x: crop.minX, y: crop.maxY - edge, width: crop.width, height: 2 * edge), .frameResize(position: .bottom, directions: .all))
@@ -458,7 +528,7 @@ final class CropCanvasView: NSView {
             (CGPoint(x: crop.maxX, y: crop.maxY), .bottomRight), (CGPoint(x: crop.minX, y: crop.maxY), .bottomLeft),
         ]
         for (point, position) in corners {
-            addCursor(handleRect(at: point), .frameResize(position: position, directions: .all))
+            addCursor(handleRect(at: point, radius: CropInteraction.cornerRadius(in: crop)), .frameResize(position: position, directions: .all))
         }
     }
 
@@ -467,9 +537,8 @@ final class CropCanvasView: NSView {
         addCursor(handleRect(at: center), cursor)
     }
 
-    private func handleRect(at center: CGPoint) -> CGRect {
-        let radius = CropInteraction.handleHitRadius
-        return CGRect(x: center.x - radius, y: center.y - radius, width: 2 * radius, height: 2 * radius)
+    private func handleRect(at center: CGPoint, radius: CGFloat = CropInteraction.handleHitRadius) -> CGRect {
+        CGRect(x: center.x - radius, y: center.y - radius, width: 2 * radius, height: 2 * radius)
     }
 
     private func addCursor(_ rect: CGRect, _ cursor: NSCursor) {

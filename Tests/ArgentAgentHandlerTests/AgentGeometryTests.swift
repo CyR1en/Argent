@@ -128,6 +128,12 @@ struct AgentGeometryTests {
         } else {
             #expect(rect == .full)
         }
+        let restored = try await run(.adjustFrames, [
+            "reference": fixture.reference(frame).value,
+            "geometry": .object(["straighten": .number(0)]),
+        ], in: fixture)
+        #expect(restored.code == nil)
+        #expect(fixture.model.manualAdjustments(for: frame).geometry.crop == .full)
     }
 
     @Test func explicitCropOutsideStraightenedImageRequiresDisablingConstraint() async throws {

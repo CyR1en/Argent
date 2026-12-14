@@ -46,13 +46,8 @@ enum FrameAspect {
         let long = max(1, nativeLongSide)
         if geometry.isIdentity || showingUncropped { return long }
         let (width, height) = sourceDimensions(for: frame, nativeLongSide: long)
-        if let resolved = try? ResolvedGeometry(geometry, sourceWidth: width, sourceHeight: height, applyCrop: true) {
-            return max(1, max(resolved.outputWidth, resolved.outputHeight))
-        }
-        let (canvasWidth, canvasHeight) = geometry.orientation.swapsAxes ? (height, width) : (width, height)
-        let outputWidth = max(1, Int((Double(canvasWidth) * Double(geometry.crop.width)).rounded()))
-        let outputHeight = max(1, Int((Double(canvasHeight) * Double(geometry.crop.height)).rounded()))
-        return max(outputWidth, outputHeight)
+        let size = CropSizing(source: .init(width: width, height: height), settings: geometry).pixels
+        return max(size.width, size.height)
     }
 
     static func wellInsets(aspectRatio: CGFloat, wellWidth: CGFloat) -> (horizontal: CGFloat, vertical: CGFloat) {

@@ -60,15 +60,13 @@ struct FrameZoom: Equatable {
     /// How far a pinch may take the picture below fitting, to spring back from.
     static let pinchFloor: CGFloat = 0.8
 
-    /// The longer side of the raw at `url` as a full-size decode gives it: its header's crop, less
-    /// the trim of a mode Apple's decoder runs past its valid data (`RawMode.filled`), or a full-frame
-    /// a7 IV's when the header cannot be read. A merged frame's is its base's, whose geometry it takes.
-    static func fullPixels(of url: URL) -> Int {
-        guard let layout = try? ARWLayout.read(from: MergeDocument.baseURL(of: url)) else { return 7008 }
+    /// The full decode after the decoder's trim. A merged frame takes its base's geometry.
+    static func fullSize(of url: URL) -> ARWLayout.Size? {
+        guard let layout = try? ARWLayout.read(from: MergeDocument.baseURL(of: url)) else { return nil }
         if let picture = BodyProfile.named(layout.model)?.mode(for: layout)?.filled(for: layout, longSide: .max) {
-            return max(picture.width, picture.height)
+            return .init(width: picture.width, height: picture.height)
         }
-        return max(layout.cropSize.width, layout.cropSize.height)
+        return layout.cropSize
     }
 
     static func outputFullPixels(nativeLongSide: Int, frame: Frame, geometry: GeometrySettings, showingUncropped: Bool = false) -> Int {

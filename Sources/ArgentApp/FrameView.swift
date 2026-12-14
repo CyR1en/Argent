@@ -78,8 +78,6 @@ struct FrameView: View {
     @Environment(\.displayScale) private var displayScale
     @Environment(\.controlActiveState) private var activeState
     @FocusState private var focused: Bool
-    /// The raw's own longer side in pixels, for the source version it was read for.
-    @State private var fullPixels: FrameNativeSize?
     /// A drag's movement so far, while one moves the zoomed frame.
     @State private var dragged: CGSize?
     /// The drag under way began as a press a canvas took, or as a Control-click,
@@ -115,7 +113,7 @@ struct FrameView: View {
         GeometryReader { geometry in
             let layout = FrameLayout(area: geometry.size, origin: origin ?? geometry.frame(in: .global).origin,
                                      displayScale: displayScale)
-            let nativeLongSide = fullPixels?.pixels(for: request)
+            let nativeLongSide = model.frameNativeSize?.pixels(for: request)
             let room = layout.zoomRoom(frame, fullPixels: nativeLongSide, geometry: cropGeometry, showingUncropped: showingUncropped)
             // A press on the canvas leaves the keyboard with the photograph: arrows, Space and Escape
             // keep working after it, whichever control had the keyboard before.
@@ -163,15 +161,21 @@ struct FrameView: View {
         .pointerStyle(model.frameZoom.isZoomed ? (dragged == nil ? .grabIdle : .grabActive) : nil)
         .task(id: request) {
             guard let dimensions = await FrameNativeSize.load(request), !Task.isCancelled else { return }
-            fullPixels = dimensions
+            model.frameNativeSize = dimensions
         }
         .focusable()
         .focused($focused)
         .focusEffectDisabled()
         // Back to the sheet, unless the press was the canvas's or a Control-click's; the surround still closes the frame.
         .gesture(SpatialTapGesture(count: 2).onEnded { value in
-            guard !MaskEditor.isHandlingMenuClick, !canvasTakesPress(at: value.location) else { return }
-            model.closeFrame()
+            guard !MaskEditor.isHandlingMenuClick else { return }
+            if showingUncropped {
+                if model.cropEditor.canvas?.canFinishCrop(at: value.location) == true {
+                    model.exitCropTab(for: frame)
+                }
+                return
+            }
+            if !canvasTakesPress(at: value.location) { model.closeFrame() }
         })
         .onTapGesture { focused = true }
         // Under a workspace sheet no key is the photograph's, wherever the keys are: Return and Escape go on to
@@ -205,7 +209,7 @@ struct FrameView: View {
                 if model.isCropTabShown { model.exitCropTab(for: frame) }
                 else { model.showInspector(tab: .crop) }
             case KeyEquivalent(CropKeys.swapOrientation.key) where model.isCropTabShown:
-                model.swapCropOrientation(for: frame, nativeLongSide: fullPixels?.pixels(for: request))
+                model.swapCropOrientation(for: frame)
             case KeyEquivalent(CropKeys.cycleGrid.key) where model.isCropTabShown:
                 model.cropEditor.cycleGrid()
             default: return .ignored
@@ -231,6 +235,7 @@ struct FrameView: View {
         }
         .onAppear { focused = true; model.films?.setFocusedFrame(frame) }
         .onChange(of: frame.url) { model.films?.setFocusedFrame(frame) }
+        .onChange(of: showingUncropped) { focused = true }
         .onChange(of: model.maskEditor.photographFocusRequests) { focused = true }
         .restoreWorkspaceFocus { focused = true }
         // A key-up that goes to another window would leave the neutral raw showing.
@@ -403,8 +408,19 @@ private struct FramePicture: View {
     private var showsPreWarpForQuad: Bool {
         showingUncropped && CropInteraction.isQuadToolActive(tool: model.cropEditor.activeTool, settings: cropGeometry)
     }
+    /// A simple turn can use the same unwarped pixels for the entire drag. This keeps the image
+    /// under the pointer and avoids resampling it once per event or showing black corner wedges.
+    private var turnsLive: Bool {
+        showingUncropped && model.cropFace == .crop && cropGeometry.constrainToImage
+            && cropGeometry.warpMode == .sliders && cropGeometry.perspective == .identity
+    }
     private var displayGeometry: GeometrySettings {
-        showsPreWarpForQuad ? GeometrySettings.identity.settingOrientation(cropGeometry.orientation) : cropGeometry
+        if showsPreWarpForQuad || turnsLive { return .identity.settingOrientation(cropGeometry.orientation) }
+        return showingUncropped ? cropGeometry.settingCrop(.full) : cropGeometry
+    }
+    private var horizonSample: HorizonSample? {
+        guard let film, !filmCropped, filmSettings?.geometry == displayGeometry else { return nil }
+        return HorizonSample(image: film, renderedAngle: displayGeometry.straighten)
     }
     private var aspectRatio: CGFloat {
         FrameAspect.ratio(for: frame, geometry: cropGeometry, showingUncropped: showingUncropped)
@@ -468,6 +484,9 @@ private struct FramePicture: View {
             var live = FrameGeometry.make(layout: model.frameLayout ?? layout, zoom: model.frameZoom, room: model.frameZoomRoom ?? room,
                                           frame: frame, isDeveloping: model.isDeveloping, rendered: rendered,
                                           geometry: settings, showingUncropped: uncropped, nativeLongSide: nativeLongSide)
+            if uncropped && model.frameZoom.isFitted {
+                live = live.fittingCrop(settings, face: model.cropFace, held: model.cropEditor.heldFit, placement: model.cropEditor.placement)
+            }
             // What `splits` says in the body, for the event in hand: the neutral side is not a tool's.
             if neutralUp, model.isSplitComparing, !model.isComparing { live.filmEdge = SplitGeometry(live).dividerX(at: model.splitPosition) }
             return live
@@ -543,9 +562,11 @@ private struct FramePicture: View {
         // Split: the neutral raw left of the divider, while Space does not show the whole of it.
         let isSplit = model.isSplitComparing && visibleNeutral != nil
         let splits = isSplit && !model.isComparing
-        let geometry = FrameGeometry.make(layout: layout, zoom: zoom, room: room, frame: frame,
+        let base = FrameGeometry.make(layout: layout, zoom: zoom, room: room, frame: frame,
                                           isDeveloping: model.isDeveloping, rendered: renderedSizes,
                                           geometry: cropGeometry, showingUncropped: showingUncropped, nativeLongSide: nativeLongSide)
+        let geometry = showingUncropped && zoom.isFitted
+            ? base.fittingCrop(cropGeometry, face: model.cropFace, held: model.cropEditor.heldFit, placement: model.cropEditor.placement) : base
         let shown = geometry.picture.size
         // While rubber-band pinching below the minimum scale, keep the ambient colour field anchored
         // to the settled box so the surround stays calm instead of pumping during the spring bounce.
@@ -620,6 +641,7 @@ private struct FramePicture: View {
             // A zoomed picture runs on to the workspace's rounded edges, which cut it; the frame
             // with its own settings is marked on the filmstrip, as on the sheet, not under it.
             .position(geometry.center)
+            .clipShape(Rectangle().inset(by: showingUncropped ? 0 : -Graphite.Metric.dockBand))
             let filmCurrent = filmPixels == pixels && filmDecodePixels == decodePixels
             MaskOverlayView(frame: frame, geometry: geometry, neutralWidth: splits ? split.neutralWidth(at: model.splitPosition) : nil,
                             decode: MaskOverlayDecode(pixels: filmCurrent ? filmPixels : nil,
@@ -637,7 +659,7 @@ private struct FramePicture: View {
             if showingUncropped {
                 CropOverlayView(frame: frame, geometry: geometry, nativeLongSide: nativeLongSide, image: film ?? preview)
                 CropCanvas(editor: model.cropEditor, model: model, frame: frame, geometry: liveGeometry,
-                           nativeLongSide: nativeLongSide, onPress: onCanvasPress)
+                           nativeLongSide: nativeLongSide, horizonSample: horizonSample, onPress: onCanvasPress)
                     .frame(width: layout.area.width, height: layout.area.height)
                     .accessibilityHidden(true)
                     .onChange(of: model.cropEditor.activeTool) {
@@ -762,7 +784,8 @@ private struct FramePicture: View {
                                                        decodePixels: view.decodePixels, analyzed: model.isMeasured(frame),
                                                        source: model.sourceStamp(for: frame), refined: view.refined,
                                                        developTrimGeneration: model.developTrimGeneration, cropped: view.cropped,
-                                                       isStockPreview: $0 != model.stockIndex(for: frame)) }) { await view.loadFilm() }
+                                                       isStockPreview: $0 != model.stockIndex(for: frame),
+                                                       hasManualCrop: view.showingUncropped && model.hasManualAdjustments(frame)) }) { await view.loadFilm() }
                 .task(id: PreviewRequest(frame: frame.url, pixelSize: view.pixels, decodePixels: view.decodePixels,
                                          source: model.sourceStamp(for: frame),
                                          refined: view.refined, space: model.output.space, lens: view.pictureLensSettings,
@@ -825,7 +848,8 @@ private struct FramePicture: View {
             .resizable()
             .interpolation(.high)
             .aspectRatio(contentMode: .fit)
-            .clipShape(RoundedRectangle(cornerRadius: Metrics.cornerRadius))
+            .clipShape(RoundedRectangle(cornerRadius: showingUncropped ? 0 : Metrics.cornerRadius))
+            .rotationEffect(.degrees(turnsLive && !filmCropped ? Double(cropGeometry.straighten) : 0))
     }
 
     private var pictureLensSettings: LensSettings {
@@ -839,7 +863,7 @@ private struct FramePicture: View {
     }
 
     private func displayedSettings(from settings: DevelopSettings) -> DevelopSettings {
-        guard showsPreWarpForQuad else { return settings }
+        guard showingUncropped, settings.geometry != displayGeometry else { return settings }
         let manual = settings.manual
         guard let adjusted = try? ManualRenderSettings(adjustments: manual.adjustments.settingGeometry(displayGeometry),
                                                        referenceStops: manual.referenceStops, version: manual.version) else { return settings }

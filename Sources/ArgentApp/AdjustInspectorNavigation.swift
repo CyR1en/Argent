@@ -262,7 +262,8 @@ struct InspectorEdits {
         removals = values.removals
         geometry = values.geometry
         geometryControls = GeometrySettings.Control.allCases.filter { values.geometry.value(for: $0) != $0.defaultValue }
-        isCropped = !values.geometry.crop.isFull && !CropInteraction.isFit(values.geometry.crop, restingCrop)
+        isCropped = values.geometry.straightenReference.map { !$0.isFull }
+            ?? (!values.geometry.crop.isFull && !CropInteraction.isFit(values.geometry.crop, restingCrop))
     }
 
     var count: Int { AdjustInspectorTab.allCases.reduce(0) { $0 + count(in: $1) } }
@@ -503,7 +504,7 @@ extension RollModel {
         let geometry = values.geometry
         // Only a crop that is not the whole picture, kept inside it by Constrain to Image, can be the turn's own: nothing else
         // is worth solving for.
-        guard geometry.constrainToImage, !geometry.crop.isFull else { return InspectorEdits(values) }
+        guard geometry.constrainToImage, !geometry.crop.isFull, geometry.straightenReference == nil else { return InspectorEdits(values) }
         return InspectorEdits(values, restingCrop: restingCrop(of: geometry, for: frame))
     }
 
@@ -511,7 +512,8 @@ extension RollModel {
     /// each turn: Edits, the spine's summary and each of its eight dots ask at every step of a drag of any slider, and the
     /// answer moves only with the turn, the warp and the frame's size.
     func restingCrop(of geometry: GeometrySettings, for frame: Frame) -> GeometrySettings.CropRect {
-        let turn = geometry.settingCrop(.full), (width, height) = FrameAspect.sourceDimensions(for: frame)
+        let turn = geometry.settingCrop(.full), size = cropSourceSize(for: frame)
+        let (width, height) = (size.width, size.height)
         if let memo = restingCropMemo, memo.turn == turn, memo.width == width, memo.height == height { return memo.crop }
         let crop = uncroppedGeometry(geometry, for: frame).crop
         restingCropMemo = RestingCropMemo(turn: turn, width: width, height: height, crop: crop)
@@ -524,8 +526,9 @@ extension RollModel {
     /// Edits' Crop line clears to.
     func uncroppedGeometry(_ geometry: GeometrySettings, for frame: Frame) -> GeometrySettings {
         let full = geometry.settingCrop(.full)
-        let (width, height) = FrameAspect.sourceDimensions(for: frame)
-        return ((try? full.settingAspectLock(.original)) ?? full).constrained(sourceWidth: width, sourceHeight: height)
+        let size = cropSourceSize(for: frame)
+        let original = (try? full.settingAspectLock(.original)) ?? full
+        return (try? original.straightened(to: geometry.straighten, sourceWidth: size.width, sourceHeight: size.height)) ?? geometry
     }
 
     /// Edits' lines for `section` of `frame`, with the masks' and the removals' own names.
@@ -574,16 +577,16 @@ extension RollModel {
         }
     }
 
-    /// A turn or a warp cleared from Edits: `cleared` is `current` without it, in one undo step. Where the crop is all the turn
-    /// left of the whole picture (`restingCrop`), which Edits counts as no crop, the whole picture comes back with the turn
-    /// gone, fitted inside whatever turn is left, so the clearing leaves no crop that Edits would then list as the person's.
-    /// A crop Edits counted stays, left as it is where the picture covers it (`keptInside`).
-    ///
-    /// Edits goes by what it shows. The crop tools themselves only ever shrink a crop (`GeometrySettings.constrained`): a crop
-    /// of the person's that a turn has cut down to just what the turn leaves is the same rectangle as one the turn made, and
-    /// only a crop's history, which the frame does not keep, could tell them apart.
+    /// A saved Straighten reference distinguishes an automatic trim from an intentional one, even
+    /// when both end up the same size. Older edits and perspective corrections use the visible fit.
     private func clearTurn(to cleared: GeometrySettings, from current: GeometrySettings, for frame: Frame) {
-        let (width, height) = FrameAspect.sourceDimensions(for: frame)
+        let size = cropSourceSize(for: frame)
+        let (width, height) = (size.width, size.height)
+        if current.straightenReference != nil, cleared.straighten != current.straighten {
+            guard let restored = try? current.straightened(to: cleared.straighten, sourceWidth: width, sourceHeight: height) else { return }
+            setGeometry(restored, for: frame)
+            return
+        }
         let showedNoCrop = current.constrainToImage && !current.crop.isFull
             && CropInteraction.isFit(current.crop, restingCrop(of: current, for: frame))
         let next = keptInside(showedNoCrop ? cleared.settingCrop(.full) : cleared, sourceWidth: width, sourceHeight: height)

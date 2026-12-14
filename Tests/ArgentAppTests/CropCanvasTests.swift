@@ -406,6 +406,113 @@ import Testing
         #expect(CropInteraction.guideAxis(from: start, to: MaskPoint(x: 0.5, y: 0.5625), canvasAspect: 1.5) == .horizontal)
     }
 
+    @Test func typedSizesRespectTheCurrentSourceAndAreIndividualUndoSteps() async throws {
+        try await withRoll { model, frames, undo in
+            let frame = frames[0]
+            withOpenCrop(model, frame: frame) {
+                model.frameNativeSize = .init(request: model.pictureSource(for: frame), size: .init(width: 7008, height: 4672))
+                model.resizeCrop(.width, to: 150, for: frame)
+                #expect(model.cropEditor.validationMessage != nil && !undo.canUndo)
+                let size = checkUndoAndRedo("Resize Crop", model: model, frame: frame, undo: undo) {
+                    model.resizeCrop(.width, to: 5400, for: frame)
+                }
+                #expect(model.cropEditor.validationMessage == nil)
+                let source = model.cropSourceSize(for: frame)
+                #expect(CropSizing(source: source, settings: size).pixels == .init(width: 5400, height: 3600))
+                let unlocked = checkUndoAndRedo("Unlock Aspect Ratio", model: model, frame: frame, undo: undo) {
+                    model.toggleCropLock(for: frame)
+                }
+                #expect(unlocked.crop == size.crop && unlocked.aspectLock == .free)
+                let free = checkUndoAndRedo("Resize Crop", model: model, frame: frame, undo: undo) {
+                    model.resizeCrop(.height, to: 2222, for: frame)
+                }
+                #expect(CropSizing(source: source, settings: free).pixels == .init(width: 5400, height: 2222))
+                let locked = checkUndoAndRedo("Lock Aspect Ratio", model: model, frame: frame, undo: undo) {
+                    model.toggleCropLock(for: frame)
+                }
+                #expect(locked.crop == free.crop && locked.aspectLock == .custom(width: 2700, height: 1111))
+                #expect(model.nativeCropSize(for: frames[1]) == nil)
+                model.resizeCrop(.width, to: 4100, for: frames[1])
+                #expect(model.geometrySettings(for: frames[1]) == .identity)
+            }
+        }
+    }
+
+    @Test func outsideRotationAndDrawLineShareTheSameReversibleFit() async throws {
+        try await withRoll { model, frames, undo in
+            let frame = frames[0]
+            try withOpenCrop(model, frame: frame) {
+                let view = FrameGeometry(area: CGSize(width: 980, height: 680),
+                                         picture: CGRect(x: 40, y: 40, width: 900, height: 600), displayScale: 2)
+                let canvas = cropCanvas(model, frame: frame, geometry: view)
+                defer { canvas.teardown() }
+                #expect(canvas.canFinishCrop(at: view.center))
+                #expect(!canvas.canFinishCrop(at: CGPoint(x: 40, y: 40)))
+                let start = CGPoint(x: view.center.x, y: 17)
+                canvas.mouseDown(with: try mouse(.leftMouseDown, on: canvas, at: start))
+                #expect(model.cropEditor.activeHandle == .rotate)
+                canvas.mouseUp(with: try mouse(.leftMouseUp, on: canvas, at: CGPoint(x: start.x + 32.3, y: start.y)))
+                let turn = model.geometrySettings(for: frame)
+                #expect(turn.straighten == 5.71 && turn.straightenReference == .full)
+                #expect(undo.undoActionName == "Straighten")
+                model.cropEditor.activeTool = .level
+                #expect(!canvas.canFinishCrop(at: view.center))
+                canvas.mouseDown(with: try mouse(.leftMouseDown, on: canvas, at: CGPoint(x: 100, y: 300)))
+                canvas.mouseUp(with: try mouse(.leftMouseUp, on: canvas, at: CGPoint(x: 700, y: 360)))
+                #expect(model.geometrySettings(for: frame) == .identity)
+                #expect(model.cropEditor.activeTool == .crop && !model.cropEditor.isDragging)
+                undo.undo()
+                #expect(model.geometrySettings(for: frame) == turn)
+                undo.undo()
+                #expect(model.geometrySettings(for: frame) == .identity && !undo.canUndo)
+            }
+        }
+    }
+
+    @Test func cancellingAResizeReleasesTheCapturedViewportAndRestoresTheTurn() async throws {
+        try await withRoll { model, frames, undo in
+            let frame = frames[0]
+            try withOpenCrop(model, frame: frame) {
+                let turn = try GeometrySettings.identity.straightened(to: 14, sourceWidth: 6000, sourceHeight: 4000)
+                let seeded = model.manualAdjustments(for: frame).settingGeometry(turn)
+                model.manualEdits[frame.url]?.adjustments = seeded
+                let view = FrameGeometry(area: CGSize(width: 980, height: 680),
+                                         picture: CGRect(x: 40, y: 40, width: 900, height: 600), displayScale: 2)
+                    .fittingCrop(turn, face: .crop)
+                let canvas = cropCanvas(model, frame: frame, geometry: view)
+                defer { canvas.teardown() }
+                let box = CropInteraction.cropRectInArea(turn.crop, picture: view.picture)
+                let start = CGPoint(x: box.maxX, y: box.midY)
+                canvas.mouseDown(with: try mouse(.leftMouseDown, on: canvas, at: start))
+                canvas.mouseDragged(with: try mouse(.leftMouseDragged, on: canvas, at: CGPoint(x: start.x - 200, y: start.y)))
+                #expect(model.geometrySettings(for: frame).crop.width < turn.crop.width)
+                #expect(model.cropEditor.heldFit == view.picture)
+                canvas.cancelDrag()
+                #expect(model.cropEditor.heldFit == nil && model.geometrySettings(for: frame) == turn)
+                #expect(model.cropEditor.placement == nil)
+                #expect(!undo.canUndo)
+
+                canvas.mouseDown(with: try mouse(.leftMouseDown, on: canvas, at: start))
+                let end = CGPoint(x: start.x - 200, y: start.y)
+                canvas.mouseDragged(with: try mouse(.leftMouseDragged, on: canvas, at: end))
+                let trimmed = model.geometrySettings(for: frame)
+                canvas.mouseUp(with: try mouse(.leftMouseUp, on: canvas, at: end))
+                let placement = try #require(model.cropEditor.placement)
+                #expect(model.cropEditor.heldFit == nil)
+                #expect(model.geometrySettings(for: frame) == trimmed)
+                let released = view.fittingCrop(trimmed, face: .crop, placement: placement)
+                #expect(abs(released.picture.width - view.picture.width) < 0.001)
+                #expect(abs(released.picture.midX - view.picture.midX) < 0.001)
+                #expect(abs(released.picture.midY - view.picture.midY) < 0.001)
+                undo.undo()
+                #expect(model.geometrySettings(for: frame) == turn && !undo.canUndo)
+                #expect(view.fittingCrop(turn, face: .crop, placement: placement) == view.fittingCrop(turn, face: .crop))
+                model.cropEditor.reset()
+                #expect(model.cropEditor.placement == nil)
+            }
+        }
+    }
+
     @Test func liveCanvasAndSliderMovesCommitTogetherAsOneUndoStep() async throws {
         try await withRoll { model, frames, undo in
             let frame = frames[0]

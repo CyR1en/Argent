@@ -17,9 +17,8 @@ import SwiftUI
                    help: "The color space the developed files are written in, its profile embedded. Previews show the film in it too")
     }
 
-    static func size(_ output: Binding<OutputSettings>) -> some View {
-        OutputMenu(title: "Size", selection: output.size, options: OutputSettings.Size.pickerOptions, name: \.title,
-                   help: "Full camera resolution, or Instagram-sized long edge (1080 px or 1350 px, preserving camera aspect ratio)")
+    static func size(_ output: Binding<OutputSettings>, frame: Frame?) -> some View {
+        OutputSizeControl(size: output.size, frame: frame)
     }
 
     /// Grain: its two choices side by side, the stock panel's and the Roll menu's own.
@@ -31,6 +30,119 @@ import SwiftUI
     }
 
     static let grainHelp = "Natural develops the stock's film grain into the files; Off leaves it out"
+}
+
+extension OutputSettings.Size {
+    /// Use exactly the encoder's rounding, including its no-upscale rule.
+    func applied(to crop: ARWLayout.Size) -> ARWLayout.Size {
+        let longest = max(crop.width, crop.height)
+        guard let longEdge, longEdge < longest else { return crop }
+        let resized = AreaResize.size(width: crop.width, height: crop.height, scale: Double(longEdge) / Double(longest))
+        return .init(width: resized.width, height: resized.height)
+    }
+}
+
+/// A custom size takes effect only on Apply. The edit is separate from the crop and only
+/// limits the longest side of the finished picture, so small photos are never enlarged.
+private struct OutputSizeControl: View {
+    typealias Size = OutputSettings.Size
+    @Binding var size: Size
+    let frame: Frame?
+    @Environment(RollModel.self) private var model
+    @State private var measured: FrameNativeSize?
+    @State private var draft = ""
+    @State private var editing = false
+    @FocusState private var focused: Bool
+
+    private var croppedPixels: ARWLayout.Size? {
+        guard let frame, let source = model.nativeCropSize(for: frame)
+            ?? measured?.orientedSize(for: model.pictureSource(for: frame), portrait: frame.info.isPortrait) else { return nil }
+        return CropSizing(source: source, settings: model.geometrySettings(for: frame)).pixels
+    }
+
+    private var choice: Binding<Size?> {
+        Binding(get: { size }, set: { value in
+            if let value {
+                size = value
+            } else {
+                draft = String(size.longEdge ?? 2048)
+                editing = true
+            }
+        })
+    }
+
+    private var limit: Size.LongEdge? {
+        Int(draft.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap(Size.LongEdge.init)
+    }
+
+    var body: some View {
+        let sizes = Size.pickerOptions + (size.isCustom ? [size] : [])
+        OutputMenu(title: "Size", selection: choice, options: sizes.map(Optional.some) + [nil],
+                   name: { $0?.title ?? "Custom…" },
+                   help: "Limit the long edge after cropping. Smaller photos keep their native size.",
+                   dividerBefore: .some(nil))
+            .popover(isPresented: $editing, arrowEdge: .leading) {
+                VStack(alignment: .leading, spacing: Graphite.Metric.m) {
+                    Text("Resize on export")
+                        .font(Graphite.Typeface.label.weight(.semibold))
+                    HStack {
+                        Text("Long edge").font(Graphite.Typeface.label)
+                        Spacer()
+                        TextField("Long edge in pixels", text: $draft)
+                            .focused($focused)
+                            .textFieldStyle(.roundedBorder)
+                            .multilineTextAlignment(.trailing)
+                            .monospacedDigit()
+                            .frame(width: 82)
+                            .onSubmit(apply)
+                            .accessibilityLabel("Long edge in pixels")
+                        Text("px").foregroundStyle(Graphite.secondaryText)
+                    }
+                    Group {
+                        if let limit, let source = croppedPixels {
+                            let resized = Size.custom(limit).applied(to: source)
+                            if resized == source {
+                                Text("Native size · \(source.width) × \(source.height) px")
+                                    .monospacedDigit()
+                            } else {
+                                Text("Export · \(resized.width) × \(resized.height) px")
+                                    .monospacedDigit()
+                            }
+                        } else if limit != nil {
+                            Text("Keeps the crop’s aspect ratio. Smaller photos stay at their original size.")
+                        } else {
+                            Text("Enter a whole number from 1 to 16,384.")
+                        }
+                    }
+                    .font(Graphite.Typeface.small)
+                    .foregroundStyle(limit == nil ? Graphite.text : Graphite.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+                    HStack {
+                        Spacer()
+                        Button("Cancel") { editing = false }
+                            .buttonStyle(.graphite(.secondary, size: .small))
+                            .keyboardShortcut(.cancelAction)
+                        Button("Apply", action: apply)
+                            .buttonStyle(.graphite(.primary, size: .small))
+                            .disabled(limit == nil)
+                    }
+                }
+                .foregroundStyle(Graphite.text)
+                .frame(width: 228)
+                .padding(16)
+                .onAppear { focused = true }
+                .task(id: frame.map { model.pictureSource(for: $0) }) {
+                    guard let frame, model.nativeCropSize(for: frame) == nil else { return }
+                    measured = await FrameNativeSize.load(model.pictureSource(for: frame))
+                }
+            }
+    }
+
+    private func apply() {
+        guard let limit else { return }
+        size = .custom(limit)
+        editing = false
+    }
 }
 
 /// A pop-up of one output choice: the value on a matte face as wide as offered, its choices with

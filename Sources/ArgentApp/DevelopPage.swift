@@ -122,7 +122,8 @@ struct DevelopPanel: View {
 
     private var options: some View {
         @Bindable var model = model
-        return DevelopOutputRows(output: $model.output)
+        let frames = model.framesToDevelop()
+        return DevelopOutputRows(output: $model.output, frame: frames.count == 1 ? frames[0] : nil)
     }
 
     // MARK: Status and button
@@ -346,6 +347,7 @@ struct DevelopFolderField: View {
 /// choices kept for every roll (`RollModel.output`), and the quick develop dialog to its own until Develop is pressed.
 struct DevelopOutputRows: View {
     @Binding var output: OutputSettings
+    var frame: Frame? = nil
     /// The quick develop dialog's frames' own grain (`RollModel.quickDevelopGrain`): one frame's, shown in place of the roll's
     /// and not changed here, and a line under the row on what it reaches.
     var ownGrain: QuickDevelopGrain? = nil
@@ -362,12 +364,12 @@ struct DevelopOutputRows: View {
                         .help("One-click sRGB JPEG at 1080 px long edge (quality 90) for Instagram")
                     Button("1350 px") { output = output.applyingInstagramPreset(.instagramPortrait) }
                         .buttonStyle(.graphite(output.size == .instagramPortrait && output.isInstagramPreset ? .primary : .secondary, size: .small))
-                        .help("One-click sRGB JPEG at 1350 px long edge (quality 90) for vertical Instagram posts; preserves camera aspect ratio")
+                        .help("One-click sRGB JPEG at 1350 px long edge (quality 90) for vertical Instagram posts. Keeps the crop’s aspect ratio.")
                 }
             }
             row("Format") { OutputPicker.format($output) }
             row("Quality") { QualityControl(output: $output) }
-            row("Size") { OutputPicker.size($output) }
+            row("Size") { OutputPicker.size($output, frame: frame) }
             row("Color space") { OutputPicker.space($output) }
             if let own = ownGrain?.own {
                 row("Grain") {

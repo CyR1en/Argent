@@ -1,3 +1,4 @@
+import ArgentCore
 import ArgentRoll
 import Foundation
 import Testing
@@ -20,14 +21,14 @@ import Testing
         let url = folder.appendingPathComponent("frame.ARW")
         try Data([1]).write(to: url)
         let originalRequest = request(url)
-        let original = try #require(await FrameNativeSize.load(originalRequest, read: { _ in 7008 }))
+        let original = try #require(await FrameNativeSize.load(originalRequest, read: { _ in .init(width: 7008, height: 4672) }))
         try Data([2, 3]).write(to: url, options: .atomic)
         let replacementRequest = request(url)
         #expect(originalRequest != replacementRequest)
         #expect(original.pixels(for: replacementRequest) == nil)
-        let replacement = try #require(await FrameNativeSize.load(replacementRequest, read: { _ in 3480 }))
+        let replacement = try #require(await FrameNativeSize.load(replacementRequest, read: { _ in .init(width: 3480, height: 2320) }))
         #expect(replacement.pixels(for: replacementRequest) == 3480)
-        #expect(await FrameNativeSize.load(originalRequest, read: { _ in 7008 }) == nil)
+        #expect(await FrameNativeSize.load(originalRequest, read: { _ in .init(width: 7008, height: 4672) }) == nil)
     }
 
     @Test func aCancelledSlowFrameCannotOverwriteTheNextFramesDimensions() async throws {
@@ -46,7 +47,7 @@ import Testing
         }
         await read.waitUntilStarted()
         previousTask.cancel()
-        displayed = await FrameNativeSize.load(nextRequest, read: { _ in 3480 })
+        displayed = await FrameNativeSize.load(nextRequest, read: { _ in .init(width: 3480, height: 2320) })
         await read.finish(with: 7008)
         await previousTask.value
         #expect(displayed?.pixels(for: nextRequest) == 3480)
@@ -66,16 +67,16 @@ import Testing
         await read.finish(with: 7008)
         #expect(await task.value == nil)
         let replacementRequest = request(url)
-        let replacement = await FrameNativeSize.load(replacementRequest, read: { _ in 3480 })
+        let replacement = await FrameNativeSize.load(replacementRequest, read: { _ in .init(width: 3480, height: 2320) })
         #expect(replacement?.pixels(for: replacementRequest) == 3480)
     }
 
     /// Like the detached header reader, this finishes even if the task awaiting it was cancelled.
     private actor SuspendedRead {
-        private var result: CheckedContinuation<Int, Never>?
+        private var result: CheckedContinuation<ARWLayout.Size, Never>?
         private var started: CheckedContinuation<Void, Never>?
 
-        func value() async -> Int {
+        func value() async -> ARWLayout.Size {
             await withCheckedContinuation {
                 result = $0
                 started?.resume()
@@ -89,7 +90,7 @@ import Testing
         }
 
         func finish(with pixels: Int) {
-            result?.resume(returning: pixels)
+            result?.resume(returning: .init(width: pixels, height: 4672))
             result = nil
         }
     }

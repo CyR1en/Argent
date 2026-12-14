@@ -79,6 +79,7 @@ struct AdjustmentSliderSpec: Equatable, Sendable {
     var trackPartner: Int?
     /// Said after the value and its unit when VoiceOver reads it out, as whose a film setting is (`RollControlsView.ownership`).
     var spokenNote = ""
+    var isStraighten = false
 
     /// One end of a Defringe hue range, Low or High: read on the whole strip, 0 to 100, so the two knobs stand where their
     /// hues are, though Low ends at 90 and High begins at 10 (`Defringe.hueLowRange`); its row keeps each ten short of the
@@ -149,7 +150,8 @@ struct AdjustmentSliderSpec: Equatable, Sendable {
                              arrowStep: control == .straighten ? 0.1 : 1,
                              smallKeyStep: control == .straighten ? 0.1 : 5, largeKeyStep: control == .straighten ? 1 : 20,
                              fractionDigits: control == .straighten ? 2 : 0, unit: control == .straighten ? "°" : "",
-                             group: .crop, order: GeometrySettings.Control.allCases.firstIndex(of: control) ?? 0)
+                             group: .crop, order: GeometrySettings.Control.allCases.firstIndex(of: control) ?? 0,
+                             isStraighten: control == .straighten)
     }
 
     /// A mask's Warmth or Magenta: from zero either way, after the six Light rows in a mask's group.
@@ -185,8 +187,24 @@ struct AdjustmentSliderSpec: Equatable, Sendable {
 
     /// How far along the track `value` stands, 0 to 1.
     func fraction(of value: Float) -> CGFloat {
+        if isStraighten {
+            let x = asinh(Double(value / range.upperBound) * sinh(Self.angleCurve)) / Self.angleCurve
+            return (x + 1) / 2
+        }
         let span = range.upperBound - range.lowerBound
         return span > 0 ? CGFloat((value - range.lowerBound) / span) : 0.5
+    }
+
+    /// Reserve the centre of the ruler for small horizon corrections. The range and keyboard
+    /// increments stay in degrees. Pointer tracking and tick placement are inverse functions.
+    private static let angleCurve = 4.2
+
+    func value(at fraction: CGFloat) -> Float {
+        if isStraighten {
+            let x = (2 * fraction - 1) * Self.angleCurve
+            return Float(sinh(x) / sinh(Self.angleCurve)) * range.upperBound
+        }
+        return Float(Double(range.lowerBound) + Double(fraction) * (Double(range.upperBound) - Double(range.lowerBound)))
     }
 
     /// Where the track's fill starts, as a fraction of the track; it ends at the knob.
@@ -729,7 +747,8 @@ final class AdjustmentSliderControl: NSSlider {
     private func trackPointer(at x: CGFloat, in track: NSRect) {
         guard track.width > 0 else { return }
         let fraction = min(1, max(0, (x - track.minX) / track.width))
-        let snapped = Double(limited(Float(minValue + Double(fraction) * (maxValue - minValue))))
+        let value = spec.value(at: fraction)
+        let snapped = Double(limited(spec.isStraighten && abs(x - track.midX) < 1.5 ? 0 : value))
         guard snapped != doubleValue else { return }
         doubleValue = snapped
         sendAction(action, to: target)
@@ -760,7 +779,8 @@ private final class AdjustmentSliderCell: NSSliderCell {
 
     override func knobRect(flipped: Bool) -> NSRect {
         let track = barRect(flipped: flipped)
-        let fraction = maxValue > minValue ? (doubleValue - minValue) / (maxValue - minValue) : 0.5
+        let spec = (controlView as? AdjustmentSliderControl)?.spec
+        let fraction = spec?.fraction(of: floatValue) ?? 0.5
         return NSRect(x: track.minX + CGFloat(fraction) * track.width - Self.knob / 2,
                       y: track.midY - Self.knob / 2, width: Self.knob, height: Self.knob)
     }
@@ -770,6 +790,10 @@ private final class AdjustmentSliderCell: NSSliderCell {
         let alpha: CGFloat = isEnabled ? 1 : 0.4
         let control = controlView as? AdjustmentSliderControl
         let spec = control?.spec ?? .light(.contrast)
+        if spec.isStraighten {
+            drawAngleScale(spec, in: track, alpha: alpha)
+            return
+        }
         if control?.showsEVScale == true {
             drawEVScale(in: track, alpha: alpha)
             return
@@ -805,6 +829,23 @@ private final class AdjustmentSliderCell: NSSliderCell {
         if let mark = spec.markFraction {
             Graphite.inkNSColor(0.34 * alpha).setFill()
             NSRect(x: track.minX + mark * track.width - 0.5, y: track.midY - 4, width: 1, height: 8).fill()
+        }
+    }
+
+    private func drawAngleScale(_ spec: AdjustmentSliderSpec, in track: NSRect, alpha: CGFloat) {
+        let marker = knobRect(flipped: controlView?.isFlipped ?? false).midX
+        // Quarters of a degree either side of zero, then wider graduations out to the ends.
+        let ticks: [Float] = [0, 0.25, 0.5, 0.75, 1, 1.5, 2, 2.5, 3, 3.5, 4, 5, 6, 7, 8, 9,
+                              10, 12.5, 15, 17.5, 20, 25, 30, 35, 40, 45]
+        for tick in ticks {
+            let major = tick <= 4 ? tick.rounded() == tick : tick.truncatingRemainder(dividingBy: 5) == 0
+            let height: CGFloat = tick == 0 ? 19 : major ? 13 : 6
+            Graphite.inkNSColor((tick == 0 ? 0.92 : major ? 0.57 : 0.32) * alpha).setFill()
+            let offset = (spec.fraction(of: tick) - 0.5) * track.width
+            for x in tick == 0 ? [track.midX] : [track.midX - offset, track.midX + offset] {
+                guard abs(x - marker) > 2.2 else { continue }
+                NSRect(x: x.rounded() - 0.5, y: track.midY - height / 2, width: 1, height: height).fill()
+            }
         }
     }
 
@@ -844,7 +885,11 @@ private final class AdjustmentSliderCell: NSSliderCell {
     }
 
     override func drawKnob(_ knobRect: NSRect) {
-        if (controlView as? AdjustmentSliderControl)?.showsEVScale == true {
+        if (controlView as? AdjustmentSliderControl)?.spec.isStraighten == true {
+            NSColor(Graphite.selection).withAlphaComponent(isEnabled ? 1 : 0.4).setFill()
+            let mark = NSRect(x: knobRect.midX - 1, y: knobRect.midY - 11, width: 2, height: 22)
+            NSBezierPath(roundedRect: mark, xRadius: 1, yRadius: 1).fill()
+        } else if (controlView as? AdjustmentSliderControl)?.showsEVScale == true {
             // An I-beam in the text's colour: the bar, and a cap across either end of it.
             NSColor(Graphite.text).withAlphaComponent(isEnabled ? 1 : 0.4).setFill()
             let mark = NSRect(x: knobRect.midX - 1, y: knobRect.midY - Self.markerHeight / 2, width: 2, height: Self.markerHeight)

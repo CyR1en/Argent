@@ -74,6 +74,9 @@ struct FilmRequest: Equatable {
     var cropped = true
     /// Committing the preview needs a fresh visible Auto baseline even if the picture is already cached.
     var isStockPreview = false
+    /// Clearing the last crop edit can reuse the exact same uncropped preview. The new
+    /// request still has to register it as the visible automatic baseline for the next edit.
+    var hasManualCrop = false
 
     /// A merge may have a different base since the roll opened. Read any missing headers off the
     /// main actor and size the shared decode from the same frame we will look up and render.

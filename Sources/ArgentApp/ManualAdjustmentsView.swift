@@ -875,7 +875,7 @@ struct ManualAdjustmentRow<Snapshot: Equatable & Sendable>: View {
                 if isWholeRow {
                     HStack(spacing: AdjustRowMetric.nameGap) {
                         Text(spec.title)
-                            .font(isExposure ? Graphite.Typeface.label.weight(.semibold) : Graphite.Typeface.label)
+                            .font(isExposure || spec.isStraighten ? Graphite.Typeface.label.weight(.semibold) : Graphite.Typeface.label)
                             .foregroundStyle(Graphite.text)
                             .lineLimit(1)
                             .fixedSize()
@@ -907,7 +907,7 @@ struct ManualAdjustmentRow<Snapshot: Equatable & Sendable>: View {
                         .accessibilityHidden(true)
                 }
             }
-            .frame(height: isExposure ? 25 : AdjustRowMetric.line)
+            .frame(height: isExposure || spec.isStraighten ? 25 : AdjustRowMetric.line)
             AdjustmentSlider(value: Binding(get: { liveValue ?? value }, set: write), spec: spec, gesture: gesture,
                              glides: glides,
                              onEditingChanged: dragChanged, onReset: reset,
@@ -915,7 +915,7 @@ struct ManualAdjustmentRow<Snapshot: Equatable & Sendable>: View {
                              isClippingShown: model.lightClipping != nil, menu: menuEntries,
                              showsRuler: isHovered || isDragging, showsEVScale: isExposure, limits: limits,
                              onWriteQueued: onSliderWriteQueued)
-                .frame(height: isExposure ? 23 : AdjustRowMetric.track)
+                .frame(height: spec.isStraighten ? 28 : isExposure ? 23 : AdjustRowMetric.track)
                 .help(spec.sliderHelp(help))
             if isExposure {
                 HStack {
@@ -1026,19 +1026,20 @@ struct ManualAdjustmentRow<Snapshot: Equatable & Sendable>: View {
     /// A value come from elsewhere by itself is counted to (`counts`), as the knob glides there.
     private func valueField(counts: Bool) -> some View {
         let isExposure = layout == .exposure
-        let font = isExposure ? Font.system(size: 20, design: .monospaced) : Graphite.Typeface.number
+        let font = isExposure ? Font.system(size: 20, design: .monospaced)
+            : spec.isStraighten ? Font.system(size: 15, weight: .medium).monospacedDigit() : Graphite.Typeface.number
         return TextField(spec.title, text: $number)
             .modifier(AdjustValueFieldStyle(isFocused: numberFocused, isHovered: isHovered, isZero: current == spec.defaultValue,
                                             showsText: numberFocused,
-                                            width: isExposure ? 72 : layout == .row ? AdjustRowMetric.value : AdjustRowMetric.rangeValue,
-                                            font: font, height: isExposure ? 25 : AdjustRowMetric.line))
+                                            width: isExposure || spec.isStraighten ? 72 : layout == .row ? AdjustRowMetric.value : AdjustRowMetric.rangeValue,
+                                            font: font, height: isExposure || spec.isStraighten ? 25 : AdjustRowMetric.line))
             .overlay(alignment: .trailing) {
                 if !numberFocused {
                     // Counts to a value from elsewhere, as the knob glides there; the row's own steps, and a run from
                     // elsewhere, are shown at once.
                     Animated(value: CGFloat(current)) { counted in
                         // Each figure on the way is put up whole: a fade from one to the next would blur them all.
-                        Text(verbatim: spec.formatted(spec.snapped(Float(counted))))
+                        Text(verbatim: spec.formatted(spec.snapped(Float(counted))) + (spec.isStraighten ? "°" : ""))
                             .modifier(AdjustValueTextStyle(isZero: current == spec.defaultValue, font: font))
                             .transaction { $0.animation = nil }
                     }

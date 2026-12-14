@@ -47,7 +47,11 @@ enum CropHandle: Equatable, Hashable, Sendable {
 final class CropEditor {
     var gridMode: CropGridMode = .thirds
     var activeTool: CropTool = .crop
+    var isAdjustingAngle = false
     var isDragging = false
+    /// Keep a resize or pan in the coordinates where the pointer went down. Refit only on release.
+    var heldFit: CGRect?
+    var placement: FrameGeometry.CropPlacement?
     var activeHandle: CropHandle?
     var straightenAnglePill: Float?
     var levelLine: (start: CGPoint, end: CGPoint)?
@@ -62,7 +66,10 @@ final class CropEditor {
 
     func reset() {
         activeTool = .crop
+        isAdjustingAngle = false
         isDragging = false
+        heldFit = nil
+        placement = nil
         activeHandle = nil
         straightenAnglePill = nil
         levelLine = nil
@@ -78,6 +85,10 @@ enum CropInteraction {
     static let handleHitRadius: CGFloat = 14
     static let edgeHitThickness: CGFloat = 12
     static let outerRotateBand: CGFloat = 34
+
+    // Leave the centre reachable even on a 5% crop in a small window.
+    static func cornerRadius(in crop: CGRect) -> CGFloat { min(handleHitRadius, min(crop.width, crop.height) / 3) }
+    static func edgeThickness(in crop: CGRect) -> CGFloat { min(edgeHitThickness, min(crop.width, crop.height) / 4) }
 
     private static let minimumExtent = Double(GeometrySettings.CropRect.minimumExtent)
     private static let polygonTolerance = 1e-6
@@ -121,14 +132,17 @@ enum CropInteraction {
             }
         }
         let crop = cropRectInArea(settings.crop, picture: picture)
-        if near(CGPoint(x: crop.minX, y: crop.minY)) { return .topLeft }
-        if near(CGPoint(x: crop.maxX, y: crop.minY)) { return .topRight }
-        if near(CGPoint(x: crop.maxX, y: crop.maxY)) { return .bottomRight }
-        if near(CGPoint(x: crop.minX, y: crop.maxY)) { return .bottomLeft }
-        if (crop.minX...crop.maxX).contains(point.x), abs(point.y - crop.minY) <= edgeHitThickness { return .top }
-        if (crop.minY...crop.maxY).contains(point.y), abs(point.x - crop.maxX) <= edgeHitThickness { return .right }
-        if (crop.minX...crop.maxX).contains(point.x), abs(point.y - crop.maxY) <= edgeHitThickness { return .bottom }
-        if (crop.minY...crop.maxY).contains(point.y), abs(point.x - crop.minX) <= edgeHitThickness { return .left }
+        let radius = cornerRadius(in: crop)
+        let edge = edgeThickness(in: crop)
+        func corner(_ x: CGFloat, _ y: CGFloat) -> Bool { abs(point.x - x) <= radius && abs(point.y - y) <= radius }
+        if corner(crop.minX, crop.minY) { return .topLeft }
+        if corner(crop.maxX, crop.minY) { return .topRight }
+        if corner(crop.maxX, crop.maxY) { return .bottomRight }
+        if corner(crop.minX, crop.maxY) { return .bottomLeft }
+        if (crop.minX...crop.maxX).contains(point.x), abs(point.y - crop.minY) <= edge { return .top }
+        if (crop.minY...crop.maxY).contains(point.y), abs(point.x - crop.maxX) <= edge { return .right }
+        if (crop.minX...crop.maxX).contains(point.x), abs(point.y - crop.maxY) <= edge { return .bottom }
+        if (crop.minY...crop.maxY).contains(point.y), abs(point.x - crop.minX) <= edge { return .left }
         if crop.contains(point) { return .interior }
         if crop.insetBy(dx: -outerRotateBand, dy: -outerRotateBand).contains(point)
             || picture.insetBy(dx: -outerRotateBand, dy: -outerRotateBand).contains(point) { return .rotate }
@@ -198,7 +212,14 @@ enum CropInteraction {
             let minHeight = max(minimumExtent, minimumExtent / ratio)
             let upperHeight = min(maxHeight, maxWidth / ratio)
             guard upperHeight + 1e-7 >= minHeight else { return startCrop }
-            if vertical == 0 || horizontal != 0 && abs(widthDelta) >= abs(heightDelta * ratio) { height = width / ratio }
+            if vertical == 0 {
+                height = width / ratio
+            } else if horizontal != 0 {
+                // Project the pointer onto the locked diagonal in physical pixels. Switching
+                // between dominant axes jumps as soon as the two deltas oppose one another.
+                let pixelWidth = width * Double(canvasWidth), pixelHeight = height * Double(canvasHeight)
+                height = (aspectRatio * pixelWidth + pixelHeight) / ((aspectRatio * aspectRatio + 1) * Double(canvasHeight))
+            }
             height = min(max(height, minHeight), max(upperHeight, minHeight))
             width = height * ratio
         } else {
@@ -255,40 +276,6 @@ enum CropInteraction {
 
     static func guideAxis(from start: MaskPoint, to end: MaskPoint, canvasAspect: CGFloat) -> GeometrySettings.GuideLine.Axis {
         abs(Double(end.x - start.x) * Double(canvasAspect)) < abs(Double(end.y - start.y)) ? .vertical : .horizontal
-    }
-
-    static func fittedCrop(for aspectRatio: Double?, around crop: GeometrySettings.CropRect, canvasWidth: Int, canvasHeight: Int,
-                           constrainPolygon: [SIMD2<Double>]? = nil) -> GeometrySettings.CropRect {
-        let width = Double(crop.width), height = Double(crop.height)
-        guard let ratio = normalizedRatio(aspectRatio, canvasWidth: canvasWidth, canvasHeight: canvasHeight) ??
-                (aspectRatio == nil ? width / height : nil) else { return crop }
-        let minimumHeight = max(minimumExtent, minimumExtent / ratio)
-        let maximumHeight = max(minimumHeight, min(width / ratio, height))
-        let center = SIMD2(Double(crop.x) + width / 2, Double(crop.y) + height / 2)
-        func fit(height: Double, inside polygon: [SIMD2<Double>]) -> GeometrySettings.CropRect? {
-            let size = SIMD2(height * ratio, height)
-            let half = size / 2
-            let clamped = SIMD2(min(max(center.x, half.x), 1 - half.x), min(max(center.y, half.y), 1 - half.y))
-            if let proposed = makeCrop(x: clamped.x - half.x, y: clamped.y - half.y, width: size.x, height: size.y),
-               isRect(proposed, insidePolygon: polygon) { return proposed }
-            let region = centerRegion(halfSize: half, inside: polygon)
-            guard let closest = nearestBoundaryPoint(to: center, in: region) else { return nil }
-            return makeCrop(x: closest.x - half.x, y: closest.y - half.y, width: size.x, height: size.y)
-        }
-        guard let polygon = constrainPolygon, polygon.count >= 3 else { return fit(height: maximumHeight, inside: []) ?? crop }
-        if let largest = fit(height: maximumHeight, inside: polygon) { return largest }
-        guard var best = fit(height: minimumHeight, inside: polygon) else { return crop }
-        var low = minimumHeight, high = maximumHeight
-        for _ in 0..<32 {
-            let mid = (low + high) / 2
-            if let fitted = fit(height: mid, inside: polygon) {
-                best = fitted
-                low = mid
-            } else {
-                high = mid
-            }
-        }
-        return best
     }
 
     private static func normalizedRatio(_ ratio: Double?, canvasWidth: Int, canvasHeight: Int) -> Double? {
@@ -388,40 +375,5 @@ enum CropInteraction {
     private static func winding(of polygon: [SIMD2<Double>]) -> Double {
         let area = polygon.indices.reduce(0.0) { $0 + cross(polygon[$1], polygon[($1 + 1) % polygon.count]) }
         return area < 0 ? -1 : 1
-    }
-
-    private static func centerRegion(halfSize half: SIMD2<Double>, inside polygon: [SIMD2<Double>]) -> [SIMD2<Double>] {
-        // Inset each half-plane by the crop's half-extent along its normal, leaving the valid crop centers.
-        var region = [half, SIMD2(1 - half.x, half.y), 1 - half, SIMD2(half.x, 1 - half.y)]
-        let direction = winding(of: polygon)
-        for index in polygon.indices {
-            guard var previous = region.last else { break }
-            let start = polygon[index], edge = polygon[(index + 1) % polygon.count] - start
-            let inset = abs(edge.y) * half.x + abs(edge.x) * half.y
-            func margin(_ point: SIMD2<Double>) -> Double { direction * cross(edge, point - start) - inset }
-            var previousMargin = margin(previous)
-            let unclipped = region
-            region.removeAll(keepingCapacity: true)
-            for point in unclipped {
-                let currentMargin = margin(point)
-                if (currentMargin >= 0) != (previousMargin >= 0) {
-                    region.append(previous + (point - previous) * (previousMargin / (previousMargin - currentMargin)))
-                }
-                if currentMargin >= 0 { region.append(point) }
-                previous = point
-                previousMargin = currentMargin
-            }
-        }
-        return region
-    }
-
-    private static func nearestBoundaryPoint(to target: SIMD2<Double>, in polygon: [SIMD2<Double>]) -> SIMD2<Double>? {
-        let projections = polygon.indices.map { index in
-            let start = polygon[index], edge = polygon[(index + 1) % polygon.count] - start
-            let lengthSquared = simd.length_squared(edge)
-            guard lengthSquared > 0 else { return start }
-            return start + edge * min(max(simd.dot(target - start, edge) / lengthSquared, 0), 1)
-        }
-        return projections.min { simd.distance_squared($0, target) < simd.distance_squared($1, target) }
     }
 }

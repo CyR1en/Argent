@@ -4,10 +4,9 @@ import ArgentRoll
 
 enum AgentGeometryCodec {
     static func nativeSourceDimensions(for frame: Frame) -> (width: Int, height: Int)? {
-        guard let size = (try? ARWLayout.read(from: frame.baseURL))?.cropSize,
-              size.width > 0, size.height > 0 else { return nil }
-        let long = max(size.width, size.height), short = min(size.width, size.height)
-        return frame.info.isPortrait ? (short, long) : (long, short)
+        guard let native = FrameZoom.fullSize(of: frame.baseURL),
+              let size = FrameNativeSize.oriented(native, portrait: frame.info.isPortrait) else { return nil }
+        return (size.width, size.height)
     }
 
     static func validationSourceDimensions(for frame: Frame) -> (width: Int, height: Int) {
@@ -55,13 +54,8 @@ enum AgentGeometryCodec {
 
     static func outputDimensions(for frame: Frame, geometry: GeometrySettings) -> AgentValue {
         guard let (width, height) = nativeSourceDimensions(for: frame) else { return .null }
-        if geometry.isIdentity { return encodeDimensions(width: width, height: height) }
-        if let resolved = try? ResolvedGeometry(geometry, sourceWidth: width, sourceHeight: height, applyCrop: true) {
-            return encodeDimensions(width: resolved.outputWidth, height: resolved.outputHeight)
-        }
-        let (canvasWidth, canvasHeight) = geometry.orientation.swapsAxes ? (height, width) : (width, height)
-        return encodeDimensions(width: max(1, Int((Double(canvasWidth) * Double(geometry.crop.width)).rounded())),
-                                height: max(1, Int((Double(canvasHeight) * Double(geometry.crop.height)).rounded())))
+        let size = CropSizing(source: .init(width: width, height: height), settings: geometry).pixels
+        return encodeDimensions(width: size.width, height: size.height)
     }
 
     static func formatAspectLock(_ aspect: GeometrySettings.AspectRatio) -> String {
@@ -167,7 +161,18 @@ struct AgentGeometryPatch {
         }
         if let constrainToImage { next = next.settingConstrainToImage(constrainToImage) }
         if let aspectLock { next = try next.settingAspectLock(aspectLock) }
-        if let straighten { next = try next.settingStraighten(straighten) }
+        let turnsOnly = crop == nil && aspectLock == nil && perspective.isEmpty && warp == nil && straighten != nil
+        if let straighten {
+            if turnsOnly {
+                do {
+                    next = try next.straightened(to: straighten, sourceWidth: width, sourceHeight: height)
+                } catch {
+                    throw invalidGeometryRefusal()
+                }
+            } else {
+                next = try next.settingStraighten(straighten)
+            }
+        }
         if !perspective.isEmpty {
             let previous = next.perspective
             next = next.settingPerspective(try .init(vertical: perspective["vertical"] ?? previous.vertical,
@@ -191,7 +196,7 @@ struct AgentGeometryPatch {
                         next: "Keep crop inside the transformed image, omit crop to auto-constrain, or set constrain_to_image to false.")
                 }
             }
-        } else if next.constrainToImage && (transformChanged || orientationChanged) {
+        } else if !turnsOnly && next.constrainToImage && (transformChanged || orientationChanged) {
             // The crop solver keeps the previous crop when it cannot resolve a warp.
             let resolved: ResolvedGeometry
             do {
