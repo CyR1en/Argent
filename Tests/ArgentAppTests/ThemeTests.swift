@@ -25,6 +25,21 @@ import Testing
 
     private static func defaults() -> UserDefaults { ScratchDefaults() }
 
+    /// Crop's presets rest in the well. The selected shape sits on the field colour in
+    /// dark mode and the standard white segment in light mode.
+    @Test func cropPresetLabelsStayReadableInEveryPalette() {
+        for (name, version) in Self.allVersions {
+            let palette = version.palette
+            let track = palette.well
+            let selected = palette.isDark ? palette.control : Self.over(0xffffff, 0.92, track)
+            let hovered = Self.over(palette.isDark ? 0xffffff : 0, 0.06, track)
+            #expect(Self.contrast(Self.over(palette.text, palette.secondaryOpacity, track), track) >= 4.5, "\(name) preset")
+            #expect(Self.contrast(palette.text, hovered) >= 4.5, "\(name) hovered preset")
+            #expect(Self.contrast(palette.text, selected) >= 4.5, "\(name) selected preset")
+            #expect(Self.contrast(palette.selection, selected) >= 3, "\(name) selected shape")
+        }
+    }
+
     /// The Masks tab's tiles on the inspector: the theme's text on a tile at rest, hovered and pressed; and a tile that cannot be
     /// used, dimmed so it reads as such (no fill, a dashed edge, the tertiary text), whose words still read at 4.5 to 1, where a
     /// button dimmed by opacity would not. And dimmed it is: its words are fainter than a live tile's, and it has no fill.

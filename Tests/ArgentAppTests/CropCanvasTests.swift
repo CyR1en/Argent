@@ -439,6 +439,57 @@ import Testing
         }
     }
 
+    @Test func theCompactInspectorFitsBothFacesAndKeepsTheSlidersStillWhilePlacingGuides() async throws {
+        try await withRoll { model, frames, undo in
+            let frame = frames[0]
+            try withOpenCrop(model, frame: frame) {
+                model.frameNativeSize = .init(request: model.pictureSource(for: frame), size: .init(width: 7008, height: 4672))
+                let host = NSHostingView(rootView: CropTransformView(frame: frame)
+                    .environment(model)
+                    .environment(\.isCompactAdjustInspector, true)
+                    .frame(width: Graphite.Metric.adjustColumn)
+                    .fixedSize(horizontal: false, vertical: true))
+                let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: Graphite.Metric.adjustColumn, height: 400),
+                                      styleMask: [.borderless], backing: .buffered, defer: false)
+                window.isReleasedWhenClosed = false
+                defer { window.close() }
+                window.contentView?.addSubview(host)
+
+                // The 612 pt window leaves 400 pt between the page title and the fixed actions.
+                @MainActor func tracks() -> [CGRect] {
+                    host.layoutSubtreeIfNeeded()
+                    let size = host.fittingSize
+                    #expect(size.height > 0 && size.height <= 400)
+                    host.setFrameSize(size)
+                    host.layoutSubtreeIfNeeded()
+                    let controls = AdjustmentSliderControl.sliders(in: .crop, under: host)
+                    return controls.map { $0.convert($0.bounds, to: host) }
+                }
+                let crop = tracks()
+                #expect(crop.count == 1)
+                model.cropEditor.activeTool = .level
+                #expect(tracks() == crop)
+                model.cropEditor.activeTool = .crop
+                model.cropFace = .perspective
+                let initial = tracks()
+                #expect(initial.count == 6)
+                model.cropEditor.activeTool = .guided
+                #expect(tracks() == initial)
+                model.cropEditor.pendingFirstGuide = try .init(axis: .vertical, start: .init(x: 0.2, y: 0), end: .init(x: 0.3, y: 1))
+                #expect(tracks() == initial)
+                model.clearWarp(for: frame)
+                #expect(tracks() == initial)
+                #expect(!undo.canUndo)
+                undo.beginUndoGrouping()
+                CropTransformView.activateQuad(for: frame, model: model)
+                undo.endUndoGrouping()
+                #expect(tracks() == initial)
+                let enabled = AdjustmentSliderControl.sliders(in: .crop, under: host).map(\.isEnabled)
+                #expect(enabled == [false, false, true, true, true, true])
+            }
+        }
+    }
+
     @Test func theInspectorFollowsAnOutsideRotationBeforeTheMouseComesUp() async throws {
         try await withRoll { model, frames, undo in
             let frame = frames[0]

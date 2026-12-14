@@ -5,6 +5,20 @@ import Testing
 @testable import ArgentApp
 
 @Suite struct CropPresentationTests {
+    @MainActor @Test func swappedAspectShortcutsKeepTheirPlaceAndCustomRatiosNeverSelectTheWrongPreset() {
+        typealias Ratio = GeometrySettings.AspectRatio
+        let original = CropPresetStrip.choices(for: .original)
+        #expect(original == [.free, .original, .square, .fourByFive, .sixteenByNine])
+        for ratio in original {
+            let turned = CropPresetStrip.choices(for: ratio.swapped)
+            #expect(turned.firstIndex(of: ratio.swapped) == original.firstIndex(of: ratio))
+            #expect(Set(turned).count == original.count)
+        }
+        for ratio in [Ratio.threeByFour, .fiveBySeven, .custom(width: 12345, height: 23456)] {
+            #expect(!CropPresetStrip.choices(for: ratio).contains(ratio))
+        }
+    }
+
     @Test func resizeReadoutMatchesTheDevelopedLongEdgeInBothOrientations() throws {
         let resize = OutputSettings.Size.custom(try #require(.init(1920)))
         #expect(resize.applied(to: .init(width: 6066, height: 4044)) == .init(width: 1920, height: 1280))

@@ -416,6 +416,9 @@ struct AdjustmentSlider: NSViewRepresentable {
 }
 
 final class AdjustmentSliderControl: NSSlider {
+    /// Distance from the view edge to either end of the track, including on a labeled ruler.
+    static let trackInset: CGFloat = 6
+
     /// The slider's range, resolution, keyboard steps and group.
     var spec = AdjustmentSliderSpec.light(.contrast) {
         didSet {
@@ -764,7 +767,6 @@ final class AdjustmentSliderControl: NSSlider {
 /// owner, 2026-12-07). Tracking reads the same geometry (`AdjustmentSliderControl.mouseDown`).
 private final class AdjustmentSliderCell: NSSliderCell {
     private static let knob: CGFloat = 11
-    private static let inset: CGFloat = 6
     /// The fill's height, over the track's 2 points, and a tinted track's.
     private static let fill: CGFloat = 3
     private static let tinted: CGFloat = 3
@@ -774,7 +776,8 @@ private final class AdjustmentSliderCell: NSSliderCell {
 
     override func barRect(flipped: Bool) -> NSRect {
         guard let view = controlView else { return .zero }
-        return NSRect(x: Self.inset, y: view.bounds.midY - 1, width: max(0, view.bounds.width - 2 * Self.inset), height: 2)
+        let inset = AdjustmentSliderControl.trackInset
+        return NSRect(x: inset, y: view.bounds.midY - 1, width: max(0, view.bounds.width - 2 * inset), height: 2)
     }
 
     override func knobRect(flipped: Bool) -> NSRect {
@@ -835,15 +838,15 @@ private final class AdjustmentSliderCell: NSSliderCell {
     private func drawAngleScale(_ spec: AdjustmentSliderSpec, in track: NSRect, alpha: CGFloat) {
         let marker = knobRect(flipped: controlView?.isFlipped ?? false).midX
         // Quarters of a degree either side of zero, then wider graduations out to the ends.
-        let ticks: [Float] = [0, 0.25, 0.5, 0.75, 1, 1.5, 2, 2.5, 3, 3.5, 4, 5, 6, 7, 8, 9,
-                              10, 12.5, 15, 17.5, 20, 25, 30, 35, 40, 45]
+        let ticks: [Float] = [0, 0.25, 0.5, 0.75, 1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10, 12.5, 15, 20, 25, 30, 35, 40, 45]
         for tick in ticks {
-            let major = tick <= 4 ? tick.rounded() == tick : tick.truncatingRemainder(dividingBy: 5) == 0
-            let height: CGFloat = tick == 0 ? 19 : major ? 13 : 6
-            Graphite.inkNSColor((tick == 0 ? 0.92 : major ? 0.57 : 0.32) * alpha).setFill()
+            let labeled = tick == 0 || tick == 5 || tick == spec.range.upperBound
+            let major = tick < 5 ? tick.rounded() == tick : tick.truncatingRemainder(dividingBy: 10) == 0
+            let height: CGFloat = labeled ? 15 : major ? 10 : 5
+            Graphite.inkNSColor((labeled ? 0.78 : major ? 0.52 : 0.36) * alpha).setFill()
             let offset = (spec.fraction(of: tick) - 0.5) * track.width
             for x in tick == 0 ? [track.midX] : [track.midX - offset, track.midX + offset] {
-                guard abs(x - marker) > 2.2 else { continue }
+                guard abs(x - marker) > Self.markerReach else { continue }
                 NSRect(x: x.rounded() - 0.5, y: track.midY - height / 2, width: 1, height: height).fill()
             }
         }
@@ -865,7 +868,7 @@ private final class AdjustmentSliderCell: NSSliderCell {
         }
     }
 
-    /// Exposure's marker: a bar 18 points tall with a cap at either end, and the room either side of it no mark is drawn in.
+    /// The ruler marker and the clearance either side of it.
     private static let markerHeight: CGFloat = 18
     private static let markerReach: CGFloat = 3.5
 
@@ -885,14 +888,10 @@ private final class AdjustmentSliderCell: NSSliderCell {
     }
 
     override func drawKnob(_ knobRect: NSRect) {
-        if (controlView as? AdjustmentSliderControl)?.spec.isStraighten == true {
-            NSColor(Graphite.selection).withAlphaComponent(isEnabled ? 1 : 0.4).setFill()
-            let mark = NSRect(x: knobRect.midX - 1, y: knobRect.midY - 11, width: 2, height: 22)
-            NSBezierPath(roundedRect: mark, xRadius: 1, yRadius: 1).fill()
-        } else if (controlView as? AdjustmentSliderControl)?.showsEVScale == true {
-            // An I-beam in the text's colour: the bar, and a cap across either end of it.
-            NSColor(Graphite.text).withAlphaComponent(isEnabled ? 1 : 0.4).setFill()
-            let mark = NSRect(x: knobRect.midX - 1, y: knobRect.midY - Self.markerHeight / 2, width: 2, height: Self.markerHeight)
+        if let control = controlView as? AdjustmentSliderControl, control.spec.isStraighten || control.showsEVScale {
+            let height = control.spec.isStraighten ? 20 : Self.markerHeight
+            NSColor(control.spec.isStraighten ? Graphite.selection : Graphite.text).withAlphaComponent(isEnabled ? 1 : 0.4).setFill()
+            let mark = NSRect(x: knobRect.midX - 1, y: knobRect.midY - height / 2, width: 2, height: height)
             NSBezierPath(roundedRect: mark, xRadius: 1, yRadius: 1).fill()
             for y in [mark.minY, mark.maxY - 2] {
                 NSBezierPath(roundedRect: NSRect(x: knobRect.midX - 4, y: y, width: 8, height: 2), xRadius: 1, yRadius: 1).fill()

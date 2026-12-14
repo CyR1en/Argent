@@ -290,15 +290,22 @@ private struct InspectorGroupHeadStyle: ButtonStyle {
 }
 
 /// A small pop-up's face in a line of words: its value and a chevron on a light fill ("Auto ⌄" after "starting from").
-struct InspectorChipFace: View {
+struct InspectorChipFace<Icon: View>: View {
     let text: String
+    let icon: Icon
     @State private var isHovered = false
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.colorSchemeContrast) private var contrast
 
+    init(text: String, @ViewBuilder icon: () -> Icon = { EmptyView() }) {
+        self.text = text
+        self.icon = icon()
+    }
+
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: Graphite.Metric.segmentRadius, style: .continuous)
         HStack(spacing: 3) {
+            icon.accessibilityHidden(true)
             Text(verbatim: text)
                 .font(Graphite.Typeface.small)
                 .foregroundStyle(Graphite.text)

@@ -31,7 +31,7 @@ struct ManualAdjustmentsView: View {
                 head(page)
                 // One page at a time: the next comes in from the side of the spine its focus is on, and the last leaves at once.
                 ZStack {
-                    scroll(page, destination: navigation.destination)
+                    pageContent(page, destination: navigation.destination)
                         .id(page)
                         .transition(reduceMotion ? .identity : .asymmetric(insertion: .modifier(active: PageEntry(shift: CGFloat(navigation.travel) * 7, opacity: 0),
                                                                                               identity: PageEntry(shift: 0, opacity: 1)),
@@ -134,8 +134,8 @@ struct ManualAdjustmentsView: View {
 
     /// The page, scrolling under the head where it is longer than the panel: what the frame waits for or has to say, then
     /// the focus's controls or Edits. A jump from Edits brings what it was for into view.
-    private func scroll(_ page: AdjustInspectorPage, destination: InspectorDestination?) -> some View {
-        ScrollViewReader { reader in
+    @ViewBuilder private func pageContent(_ page: AdjustInspectorPage, destination: InspectorDestination?) -> some View {
+        let scroll = ScrollViewReader { reader in
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     AdjustNotices(frame: frame)
@@ -146,7 +146,7 @@ struct ManualAdjustmentsView: View {
                 }
                 .padding(.horizontal, Graphite.Metric.adjustPadding)
                 .padding(.top, isCompact ? 10 : 14)
-                .padding(.bottom, 18)
+                .padding(.bottom, page == .focus(.crop) ? Graphite.Metric.xs : 18)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .scrollIndicators(.automatic)
@@ -164,6 +164,11 @@ struct ManualAdjustmentsView: View {
                 }
             }
         }
+        if page == .focus(.crop) {
+            scroll.modifier(CropPageActions(frame: frame)).id(frame.url)
+        } else {
+            scroll
+        }
     }
 
     @ViewBuilder private func editor(for section: AdjustInspectorTab, destination: InspectorDestination?) -> some View {
@@ -174,7 +179,7 @@ struct ManualAdjustmentsView: View {
         case .masks: MasksInspector(frame: frame)
         case .lens: LensAdjustmentsView(frame: frame, file: lens?.file)
         case .remove: RemoveInspector(frame: frame, initialRemoval: destination?.removal)
-        case .crop: CropTransformView(frame: frame).id(frame.url)
+        case .crop: CropTransformView(frame: frame)
         }
     }
 }
@@ -831,6 +836,7 @@ struct ManualAdjustmentRow<Snapshot: Equatable & Sendable>: View {
     @FocusState private var numberFocused: Bool
     @FocusState private var resetFocused: Bool
     @State private var number = ""
+    @State private var angleSelection: TextSelection?
     @State private var numberEntry: (snapshot: Snapshot, wasEdited: Bool)?
     @State private var validationMessage: String?
     @State private var isDragging = false
@@ -929,6 +935,8 @@ struct ManualAdjustmentRow<Snapshot: Equatable & Sendable>: View {
                 .foregroundStyle(Graphite.secondaryText)
                 .padding(.horizontal, 5)
                 .accessibilityHidden(true)
+            } else if spec.isStraighten {
+                StraightenScaleLabels()
             }
             if let validationMessage {
                 Text(verbatim: validationMessage)
@@ -962,6 +970,11 @@ struct ManualAdjustmentRow<Snapshot: Equatable & Sendable>: View {
             if focused {
                 numberEntry = (snapshot, false)
                 number = spec.formatted(value)
+                if spec.isStraighten {
+                    // A drag or a new horizon measurement leaves the field's own text stale.
+                    // Select the refreshed value for both Tab and a click on the angle.
+                    angleSelection = TextSelection(range: number.startIndex..<number.endIndex)
+                }
                 validationMessage = nil
             } else {
                 commitNumber()
@@ -1027,11 +1040,21 @@ struct ManualAdjustmentRow<Snapshot: Equatable & Sendable>: View {
     private func valueField(counts: Bool) -> some View {
         let isExposure = layout == .exposure
         let font = isExposure ? Font.system(size: 20, design: .monospaced)
-            : spec.isStraighten ? Font.system(size: 15, weight: .medium).monospacedDigit() : Graphite.Typeface.number
-        return TextField(spec.title, text: $number)
+            : spec.isStraighten ? Font.system(size: 17, weight: .medium).monospacedDigit() : Graphite.Typeface.number
+        return Group {
+            if spec.isStraighten {
+                TextField(spec.title, text: $number, selection: $angleSelection)
+                    .onExitCommand {
+                        numberEntry = nil
+                        numberFocused = false
+                    }
+            } else {
+                TextField(spec.title, text: $number)
+            }
+        }
             .modifier(AdjustValueFieldStyle(isFocused: numberFocused, isHovered: isHovered, isZero: current == spec.defaultValue,
                                             showsText: numberFocused,
-                                            width: isExposure || spec.isStraighten ? 72 : layout == .row ? AdjustRowMetric.value : AdjustRowMetric.rangeValue,
+                                            width: spec.isStraighten ? 86 : isExposure ? 72 : layout == .row ? AdjustRowMetric.value : AdjustRowMetric.rangeValue,
                                             font: font, height: isExposure || spec.isStraighten ? 25 : AdjustRowMetric.line))
             .overlay(alignment: .trailing) {
                 if !numberFocused {

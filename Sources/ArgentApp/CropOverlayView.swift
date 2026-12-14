@@ -158,39 +158,8 @@ struct CropOverlayView: View {
     }
 
     private func drawGrid(_ mode: CropGridMode, in crop: CGRect, context: GraphicsContext) {
-        let divisions: [CGFloat]
-        switch mode {
-        case .thirds: divisions = [1.0 / 3, 2.0 / 3]
-        case .golden: divisions = [0.381966, 0.618034]
-        case .alignment: divisions = (1..<6).map { CGFloat($0) / 6 }
-        case .diagonal: divisions = []
-        case .off: return
-        }
-        var lines = Path()
-        for fraction in divisions {
-            let x = crop.minX + fraction * crop.width, y = crop.minY + fraction * crop.height
-            lines.move(to: CGPoint(x: x, y: crop.minY))
-            lines.addLine(to: CGPoint(x: x, y: crop.maxY))
-            lines.move(to: CGPoint(x: crop.minX, y: y))
-            lines.addLine(to: CGPoint(x: crop.maxX, y: y))
-        }
-        if mode == .diagonal {
-            let length = min(crop.width, crop.height)
-            lines.move(to: CGPoint(x: crop.minX, y: crop.minY))
-            lines.addLine(to: CGPoint(x: crop.maxX, y: crop.maxY))
-            lines.move(to: CGPoint(x: crop.maxX, y: crop.minY))
-            lines.addLine(to: CGPoint(x: crop.minX, y: crop.maxY))
-            if crop.width != crop.height {
-                lines.move(to: CGPoint(x: crop.minX, y: crop.minY))
-                lines.addLine(to: CGPoint(x: crop.minX + length, y: crop.minY + length))
-                lines.move(to: CGPoint(x: crop.maxX, y: crop.minY))
-                lines.addLine(to: CGPoint(x: crop.maxX - length, y: crop.minY + length))
-                lines.move(to: CGPoint(x: crop.maxX, y: crop.maxY))
-                lines.addLine(to: CGPoint(x: crop.maxX - length, y: crop.maxY - length))
-                lines.move(to: CGPoint(x: crop.minX, y: crop.maxY))
-                lines.addLine(to: CGPoint(x: crop.minX + length, y: crop.maxY - length))
-            }
-        }
+        guard mode != .off else { return }
+        let lines = mode.lines(in: crop)
         var clipped = context
         clipped.clip(to: Path(crop))
         clipped.stroke(lines, with: .color(.black.opacity(0.45)), lineWidth: 1.6)
@@ -293,5 +262,45 @@ struct CropOverlayView: View {
         }
         .frame(width: diameter, height: diameter)
         .position(x: centerX, y: centerY)
+    }
+}
+
+extension CropGridMode {
+    /// The inspector miniature and the on-canvas guide use the same proportions.
+    func lines(in crop: CGRect) -> Path {
+        let divisions: [CGFloat]
+        switch self {
+        case .thirds: divisions = [1.0 / 3, 2.0 / 3]
+        case .golden: divisions = [0.381966, 0.618034]
+        case .alignment: divisions = (1..<6).map { CGFloat($0) / 6 }
+        case .diagonal: divisions = []
+        case .off: return Path()
+        }
+        var lines = Path()
+        for fraction in divisions {
+            let x = crop.minX + fraction * crop.width, y = crop.minY + fraction * crop.height
+            lines.move(to: CGPoint(x: x, y: crop.minY))
+            lines.addLine(to: CGPoint(x: x, y: crop.maxY))
+            lines.move(to: CGPoint(x: crop.minX, y: y))
+            lines.addLine(to: CGPoint(x: crop.maxX, y: y))
+        }
+        if self == .diagonal {
+            let length = min(crop.width, crop.height)
+            lines.move(to: CGPoint(x: crop.minX, y: crop.minY))
+            lines.addLine(to: CGPoint(x: crop.maxX, y: crop.maxY))
+            lines.move(to: CGPoint(x: crop.maxX, y: crop.minY))
+            lines.addLine(to: CGPoint(x: crop.minX, y: crop.maxY))
+            if crop.width != crop.height {
+                lines.move(to: CGPoint(x: crop.minX, y: crop.minY))
+                lines.addLine(to: CGPoint(x: crop.minX + length, y: crop.minY + length))
+                lines.move(to: CGPoint(x: crop.maxX, y: crop.minY))
+                lines.addLine(to: CGPoint(x: crop.maxX - length, y: crop.minY + length))
+                lines.move(to: CGPoint(x: crop.maxX, y: crop.maxY))
+                lines.addLine(to: CGPoint(x: crop.maxX - length, y: crop.maxY - length))
+                lines.move(to: CGPoint(x: crop.minX, y: crop.maxY))
+                lines.addLine(to: CGPoint(x: crop.minX + length, y: crop.maxY - length))
+            }
+        }
+        return lines
     }
 }

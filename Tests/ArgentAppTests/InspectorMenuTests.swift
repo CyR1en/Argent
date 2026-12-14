@@ -491,6 +491,61 @@ import Testing
         }
     }
 
+    @Test func enteringStraightenAfterAnOutsideChangeSelectsTheNewAngleForReplacement() async throws {
+        try await withBench(tab: .crop) { bench in
+            let window = try await host(CropTransformView(frame: bench.frame).environment(bench.model),
+                                        width: Graphite.Metric.adjustColumn) { root in
+                Self.views(ValueScrubView.self, under: root).contains { $0.spec.isStraighten }
+            }
+            defer { window.close() }
+            let root = try #require(window.contentView)
+            let angle = try GeometrySettings.identity.straightened(to: -12.5, sourceWidth: 6000, sourceHeight: 4000)
+            bench.step { bench.model.setGeometry(angle, for: bench.frame) }
+            try await settle(window)
+            let value = try #require(Self.views(ValueScrubView.self, under: root).first { $0.spec.isStraighten })
+            value.onClick?()
+            try await settle(window)
+            let editor = try #require(window.firstResponder as? NSTextView)
+            #expect(editor.string == value.spec.formatted(angle.straighten))
+            #expect(editor.selectedRange() == NSRange(location: 0, length: editor.string.utf16.count))
+        }
+    }
+
+    @Test func doneKeepsAnInvalidAngleOpenAndCommitsTheCorrectionBeforeLeavingCrop() async throws {
+        try await withBench(tab: .crop) { bench in
+            let finish = CropPageActions.Finish()
+            let page = CropTransformView(frame: bench.frame)
+                .modifier(CropPageActions(frame: bench.frame, finish: finish))
+                .environment(bench.model)
+            let window = try await host(page) {
+                Self.views(ValueScrubView.self, under: $0).contains { $0.spec.isStraighten }
+            }
+            defer { window.close() }
+            let root = try #require(window.contentView)
+            let value = try #require(Self.views(ValueScrubView.self, under: root).first { $0.spec.isStraighten })
+            value.onClick?()
+            try await settle(window)
+            let editor = try #require(window.firstResponder as? NSTextView)
+            editor.insertText("83", replacementRange: editor.selectedRange())
+            try await settle(window)
+            finish.request()
+            try await settle(window)
+            #expect(bench.model.isCropTabShown)
+            #expect(bench.model.geometrySettings(for: bench.frame) == .identity)
+            #expect(!bench.undo.canUndo)
+            editor.insertText("2", replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+            try await settle(window)
+            bench.undo.beginUndoGrouping()
+            finish.request()
+            try await settle(window)
+            bench.undo.endUndoGrouping()
+            #expect(!bench.model.isCropTabShown)
+            #expect(bench.model.geometrySettings(for: bench.frame).straighten == 2)
+            bench.undo.undo()
+            #expect(bench.model.geometrySettings(for: bench.frame) == .identity)
+        }
+    }
+
     /// A mask's rows are the same row: Reset Amount at 100 waits; a mask's Exposure resets as one "Adjust Mask" step.
     @Test func aMasksSliderRowsResetAsTheirDoubleClickDoes() async throws {
         try await withBench(tab: .masks) { bench in
