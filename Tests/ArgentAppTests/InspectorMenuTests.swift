@@ -733,6 +733,18 @@ import Testing
     /// No table is made while the inspector is drawn, on any tab, nor while a slider moves; one is, as a menu is asked for. So a row
     /// drawn during a drag reads nothing more of the edit or the clipboard than it did.
     @Test func noTableIsMadeUntilItsMenuIsAskedFor() async throws {
+        // The count is the app's own, and a suite running beside this one that opens a menu moves it too. A pass that saw
+        // another's table is taken again, and only the last is held to: a table the inspector makes as it is drawn is made
+        // on every pass.
+        for pass in 1...3 {
+            if try await drawingMakesNoTable(heldTo: pass == 3) { return }
+        }
+    }
+
+    /// One pass of `noTableIsMadeUntilItsMenuIsAskedFor`: whether the count stood still until the menu, and moved by one for it.
+    private func drawingMakesNoTable(heldTo: Bool) async throws -> Bool {
+        final class Seen { var quiet = false }
+        let seen = Seen()
         try await withBench(tab: .light) { bench in
             let made = InspectorMenus.tablesMade
             let window = try await host(ManualAdjustmentsView(frame: bench.frame).environment(bench.model)) {
@@ -761,11 +773,15 @@ import Testing
             let amount = try #require(AdjustmentSliderControl.sliders(in: .mask, under: root).first)
             bench.step { _ = amount.accessibilityPerformDecrement() }
             try await settle(window)
-            #expect(InspectorMenus.tablesMade == made)
-
+            let drawn = InspectorMenus.tablesMade
             _ = amount.menu(for: try rightClick(at: Self.centre(of: amount), in: window))
-            #expect(InspectorMenus.tablesMade == made + 1)
+            let asked = InspectorMenus.tablesMade
+            seen.quiet = drawn == made && asked == made + 1
+            guard heldTo else { return }
+            #expect(drawn == made)
+            #expect(asked == made + 1)
         }
+        return seen.quiet
     }
 
     // MARK: The curve graph

@@ -157,7 +157,12 @@ extension RollModel {
         // A typed size counts the raw's own pixels: of the raw the size was read from, still the one on disk. Checked here,
         // at the one edit that promises a count, and not where the size is only drawn or dragged against, which ask at
         // every step and must not go to the disk for it.
-        guard nativeCropSize(for: frame) != nil, pictureSource(for: frame).isCurrent else { return }
+        guard nativeCropSize(for: frame) != nil else { return }
+        // Said, not dropped: the field keeps what was typed and Done stays, as for any size that cannot be had.
+        guard pictureSource(for: frame).isCurrent else {
+            cropEditor.validationMessage = "This photo’s file has changed. Try again once it reloads."
+            return
+        }
         editCrop(for: frame, actionName: "Resize Crop") { try $0.resized(axis, to: value) }
     }
 

@@ -751,12 +751,15 @@ import Testing
         try #require(request.isCurrent)
         model.frameNativeSize = FrameNativeSize(request: request, size: native)
         resize(to: 3000)
+        #expect(model.cropEditor.validationMessage == nil)
         let resized = model.geometrySettings(for: frame)
         #expect(CropSizing(source: native, settings: resized).pixels == .init(width: 3000, height: 2000))
         try (Data(contentsOf: frame.url) + Data([0])).write(to: frame.url, options: .atomic)
         #expect(model.pictureSource(for: frame) == request && !request.isCurrent)
         resize(to: 1500)
         #expect(model.geometrySettings(for: frame) == resized)
+        // And it is said, so the field keeps what was typed and Done does not leave as though it had been resized.
+        #expect(model.cropEditor.validationMessage == "This photo’s file has changed. Try again once it reloads.")
     }
 
     /// Straighten fits the intended crop at every step. Perspective edits keep their existing

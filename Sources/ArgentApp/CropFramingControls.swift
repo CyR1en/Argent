@@ -355,7 +355,11 @@ struct CropSizeFields: View {
             if new != nil { model.cropEditor.validationMessage = nil }
             if let old, old == entry?.axis { commit() }
         }
-        .onChange(of: model.pictureSource(for: frame)) { cancel() }
+        // Another raw at the path: what was typed, and anything said about it, was about the one before.
+        .onChange(of: model.pictureSource(for: frame)) {
+            cancel()
+            model.cropEditor.validationMessage = nil
+        }
         .onChange(of: entryCommit.requests) {
             guard let draft = entry else { return }
             commit()
