@@ -628,6 +628,8 @@ enum AdjustRowMetric {
     static let sectionSpacing: CGFloat = 16
     /// Under Exposure's card, which is a thing of its own over Light's rows.
     static let cardSpacing: CGFloat = 20
+    /// From Straighten's card's edges to its words; its dial runs edge to edge.
+    static let dialInset: CGFloat = 12
 }
 
 /// A value at the end of an inspector row: plain text until hovered or focused, then a field on a fill, with no ring round it.
@@ -769,6 +771,9 @@ extension EnvironmentValues {
 enum ManualAdjustmentRowLayout: Equatable, Sendable {
     /// Its name and its value on a line, its track under them.
     case row, exposure
+    /// Straighten, on the card Crop's page draws round it (`CropTransformView`): its name and its angle on a line, inset as
+    /// the card's own words are, and under them its dial, which runs the card's whole width so the tape fades into both edges.
+    case dial
     /// One end of a range, laid with the other over a name and a track that their row draws (`LensHueRow`): no name of its
     /// own, and on the track its knob alone. The low end's value stands before the high end's, which comes last on the line
     /// after "to".
@@ -873,15 +878,15 @@ struct ManualAdjustmentRow<Snapshot: Equatable & Sendable>: View {
     var body: some View {
         // The knob glides and the number counts to a value from elsewhere that comes by itself.
         let glides = !reduceMotion && arrivals.glides(to: current, isOwn: isOwnValue)
-        let isExposure = layout == .exposure
-        let isWholeRow = layout == .row || isExposure
+        let isExposure = layout == .exposure, isDial = layout == .dial
+        let isWholeRow = layout == .row || isExposure || isDial
         let card = RoundedRectangle(cornerRadius: 8)
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 0) {
                 if isWholeRow {
                     HStack(spacing: AdjustRowMetric.nameGap) {
                         Text(spec.title)
-                            .font(isExposure || spec.isStraighten ? Graphite.Typeface.label.weight(.semibold) : Graphite.Typeface.label)
+                            .font(isExposure || isDial ? Graphite.Typeface.label.weight(.semibold) : Graphite.Typeface.label)
                             .foregroundStyle(Graphite.text)
                             .lineLimit(1)
                             .fixedSize()
@@ -913,7 +918,8 @@ struct ManualAdjustmentRow<Snapshot: Equatable & Sendable>: View {
                         .accessibilityHidden(true)
                 }
             }
-            .frame(height: isExposure || spec.isStraighten ? 25 : AdjustRowMetric.line)
+            .frame(height: isExposure || isDial ? 25 : AdjustRowMetric.line)
+            .padding(.horizontal, isDial ? AdjustRowMetric.dialInset : 0)
             AdjustmentSlider(value: Binding(get: { liveValue ?? value }, set: write), spec: spec, gesture: gesture,
                              glides: glides,
                              onEditingChanged: dragChanged, onReset: reset,
@@ -921,8 +927,10 @@ struct ManualAdjustmentRow<Snapshot: Equatable & Sendable>: View {
                              isClippingShown: model.lightClipping != nil, menu: menuEntries,
                              showsRuler: isHovered || isDragging, showsEVScale: isExposure, limits: limits,
                              onWriteQueued: onSliderWriteQueued)
-                .frame(height: spec.isStraighten ? 28 : isExposure ? 23 : AdjustRowMetric.track)
-                .help(spec.sliderHelp(help))
+                .frame(height: isDial ? AdjustmentSliderControl.dialHeight : isExposure ? 23 : AdjustRowMetric.track)
+                .padding(.top, isDial ? 5 : 0)
+                .help(isDial ? help + " Drag the dial or swipe along it, Shift for a finer turn. Double-click to reset. Arrows step it, Shift in larger steps."
+                      : spec.sliderHelp(help))
             if isExposure {
                 HStack {
                     Text("−5")
@@ -935,14 +943,14 @@ struct ManualAdjustmentRow<Snapshot: Equatable & Sendable>: View {
                 .foregroundStyle(Graphite.secondaryText)
                 .padding(.horizontal, 5)
                 .accessibilityHidden(true)
-            } else if spec.isStraighten {
-                StraightenScaleLabels()
             }
             if let validationMessage {
                 Text(verbatim: validationMessage)
                     .font(Graphite.Typeface.caption)
                     .foregroundStyle(Graphite.secondaryText)
                     .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, isDial ? AdjustRowMetric.dialInset : 0)
+                    .padding(.bottom, isDial ? 6 : 0)
             }
         }
         .padding(isExposure ? 11 : 0)
@@ -1039,8 +1047,8 @@ struct ManualAdjustmentRow<Snapshot: Equatable & Sendable>: View {
     /// A value come from elsewhere by itself is counted to (`counts`), as the knob glides there.
     private func valueField(counts: Bool) -> some View {
         let isExposure = layout == .exposure
-        let font = isExposure ? Font.system(size: 20, design: .monospaced)
-            : spec.isStraighten ? Font.system(size: 17, weight: .medium).monospacedDigit() : Graphite.Typeface.number
+        let isDial = layout == .dial
+        let font = isExposure || isDial ? Font.system(size: 20, design: .monospaced) : Graphite.Typeface.number
         return Group {
             if spec.isStraighten {
                 TextField(spec.title, text: $number, selection: $angleSelection)
@@ -1054,8 +1062,8 @@ struct ManualAdjustmentRow<Snapshot: Equatable & Sendable>: View {
         }
             .modifier(AdjustValueFieldStyle(isFocused: numberFocused, isHovered: isHovered, isZero: current == spec.defaultValue,
                                             showsText: numberFocused,
-                                            width: spec.isStraighten ? 86 : isExposure ? 72 : layout == .row ? AdjustRowMetric.value : AdjustRowMetric.rangeValue,
-                                            font: font, height: isExposure || spec.isStraighten ? 25 : AdjustRowMetric.line))
+                                            width: isDial ? 92 : isExposure ? 72 : layout == .row ? AdjustRowMetric.value : AdjustRowMetric.rangeValue,
+                                            font: font, height: isExposure || isDial ? 25 : AdjustRowMetric.line))
             .overlay(alignment: .trailing) {
                 if !numberFocused {
                     // Counts to a value from elsewhere, as the knob glides there; the row's own steps, and a run from

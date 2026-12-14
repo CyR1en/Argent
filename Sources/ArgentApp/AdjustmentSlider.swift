@@ -187,24 +187,35 @@ struct AdjustmentSliderSpec: Equatable, Sendable {
 
     /// How far along the track `value` stands, 0 to 1.
     func fraction(of value: Float) -> CGFloat {
-        if isStraighten {
-            let x = asinh(Double(value / range.upperBound) * sinh(Self.angleCurve)) / Self.angleCurve
-            return (x + 1) / 2
-        }
         let span = range.upperBound - range.lowerBound
         return span > 0 ? CGFloat((value - range.lowerBound) / span) : 0.5
     }
 
-    /// Reserve the centre of the ruler for small horizon corrections. The range and keyboard
-    /// increments stay in degrees. Pointer tracking and tick placement are inverse functions.
-    private static let angleCurve = 4.2
-
     func value(at fraction: CGFloat) -> Float {
-        if isStraighten {
-            let x = (2 * fraction - 1) * Self.angleCurve
-            return Float(sinh(x) / sinh(Self.angleCurve)) * range.upperBound
-        }
-        return Float(Double(range.lowerBound) + Double(fraction) * (Double(range.upperBound) - Double(range.lowerBound)))
+        Float(Double(range.lowerBound) + Double(fraction) * (Double(range.upperBound) - Double(range.lowerBound)))
+    }
+
+    // MARK: Straighten's dial
+
+    /// Straighten is a dial: a tape of degrees that slides under a fixed needle, so a horizon is levelled at the same
+    /// fineness anywhere in its range, where a 90-degree track gave a point of travel half a degree. A point of drag is a
+    /// tenth of a degree, and a fiftieth with Shift held.
+    static let dialPitch: CGFloat = 10
+    static let dialFineScale = 0.2
+    /// Either side of level the tape settles on zero, so a drag back to level needs no aim. Shift's fine drag passes through.
+    static let dialDetent = 0.12
+
+    /// The angle a drag of the tape by `dx` points gives, from `angle`: the tape follows the pointer, so a drag to the
+    /// left brings the larger angles under the needle. Unsnapped, and held inside the range, so a drag past an end is
+    /// taken up again as soon as it turns back.
+    func dialed(from angle: Double, by dx: CGFloat, fine: Bool) -> Double {
+        let turned = angle - Double(dx / Self.dialPitch) * (fine ? Self.dialFineScale : 1)
+        return min(Double(range.upperBound), max(Double(range.lowerBound), turned))
+    }
+
+    /// Where the dial rests for a drag that has reached `angle`: level, within the detent of it.
+    func dialRest(_ angle: Double, fine: Bool) -> Float {
+        snapped(Float(!fine && abs(angle - Double(defaultValue)) < Self.dialDetent ? Double(defaultValue) : angle))
     }
 
     /// Where the track's fill starts, as a fraction of the track; it ends at the knob.
@@ -418,12 +429,15 @@ struct AdjustmentSlider: NSViewRepresentable {
 final class AdjustmentSliderControl: NSSlider {
     /// Distance from the view edge to either end of the track, including on a labeled ruler.
     static let trackInset: CGFloat = 6
+    /// Straighten's dial: its marks over their figures.
+    static let dialHeight: CGFloat = 40
 
     /// The slider's range, resolution, keyboard steps and group.
     var spec = AdjustmentSliderSpec.light(.contrast) {
         didSet {
             minValue = Double(spec.range.lowerBound)
             maxValue = Double(spec.range.upperBound)
+            if spec.isStraighten != oldValue.isStraighten { invalidateIntrinsicContentSize() }
         }
     }
     /// The theme the track was last drawn in, so a change of theme draws it again and nothing else does.
@@ -467,7 +481,9 @@ final class AdjustmentSliderControl: NSSlider {
     /// suites running beside it, which write the shared one, cannot change what it reads.
     var isPointerOverArmedCanvas: @MainActor () -> Bool = { MaskCanvasView.pointerOverArmedCanvas }
 
-    override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: 24) }
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: NSView.noIntrinsicMetric, height: spec.isStraighten ? Self.dialHeight : 24)
+    }
 
     // MARK: Gliding to a value
 
@@ -565,6 +581,7 @@ final class AdjustmentSliderControl: NSSlider {
     }
 
     override func mouseDown(with event: NSEvent) {
+        endSwipe()
         if let partner = isPartners(event) { partner.mouseDown(with: event); return }
         if popUpContextMenuForControlClick(event) { return }
         guard isEnabled, let window, let cell = cell as? AdjustmentSliderCell else { return }
@@ -580,6 +597,7 @@ final class AdjustmentSliderControl: NSSlider {
             endClipping(); onEditingChanged?(false); isInteracting = false
         }
         setClipping(clips(event.modifierFlags))
+        if spec.isStraighten { turnDial(from: event, in: window); return }
         let point = convert(event.locationInWindow, from: nil)
         let knob = cell.knobRect(flipped: isFlipped)
         var offset = knob.insetBy(dx: -4, dy: -7).contains(point) ? point.x - knob.midX : 0, pointer = point.x, held = gesture
@@ -600,6 +618,7 @@ final class AdjustmentSliderControl: NSSlider {
     }
 
     override func keyDown(with event: NSEvent) {
+        endSwipe()
         endGlide()
         let arrow = Double(spec.arrowStep) * (event.modifierFlags.contains(.shift) ? 10 : 1)
         switch event.specialKey {
@@ -685,6 +704,7 @@ final class AdjustmentSliderControl: NSSlider {
         if let newWindow {
             center.addObserver(self, selector: #selector(windowResignedKey(_:)), name: NSWindow.didResignKeyNotification, object: newWindow)
         } else {
+            endSwipe()
             endClipping()
             endGlide()
         }
@@ -750,12 +770,91 @@ final class AdjustmentSliderControl: NSSlider {
     private func trackPointer(at x: CGFloat, in track: NSRect) {
         guard track.width > 0 else { return }
         let fraction = min(1, max(0, (x - track.minX) / track.width))
-        let value = spec.value(at: fraction)
-        let snapped = Double(limited(spec.isStraighten && abs(x - track.midX) < 1.5 ? 0 : value))
+        let snapped = Double(limited(spec.value(at: fraction)))
         guard snapped != doubleValue else { return }
         doubleValue = snapped
         sendAction(action, to: target)
         needsDisplay = true
+    }
+
+    // MARK: Straighten's dial
+
+    /// A drag of the dial: the tape follows the pointer from where it was pressed (`AdjustmentSliderSpec.dialed`), Shift
+    /// making it fine, and a press let go without a drag changes nothing, where a track's would have jumped the knob to it.
+    private func turnDial(from event: NSEvent, in window: NSWindow) {
+        var last = convert(event.locationInWindow, from: nil).x, angle = doubleValue, held = gesture
+        NSCursor.closedHand.push()
+        defer { NSCursor.pop() }
+        while let next = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp], until: .distantFuture,
+                                          inMode: .eventTracking, dequeue: true) {
+            // A reset, a paste or an undo put the dial elsewhere: the drag goes on from there.
+            if gesture != held { held = gesture; angle = doubleValue }
+            let x = convert(next.locationInWindow, from: nil).x, fine = next.modifierFlags.contains(.shift)
+            angle = spec.dialed(from: angle, by: x - last, fine: fine)
+            last = x
+            setDial(spec.dialRest(angle, fine: fine))
+            if next.type == .leftMouseUp { break }
+        }
+    }
+
+    private func setDial(_ value: Float) {
+        let limited = Double(limited(value))
+        guard limited != doubleValue else { return }
+        doubleValue = limited
+        sendAction(action, to: target)
+        needsDisplay = true
+    }
+
+    /// The swipe under way on the dial: the angle it has reached, unsnapped, and the task that ends it once its events stop.
+    private var swipe: (angle: Double, end: Task<Void, Never>?)?
+
+    /// Two fingers swiped along the dial turn it as a drag does, one edit from the swipe's start to the end of its glide.
+    /// A swipe that is more up and down than sideways is the page's scroll, as is a wheel's, which has no start or end.
+    override func scrollWheel(with event: NSEvent) {
+        guard spec.isStraighten else { super.scrollWheel(with: event); return }
+        // Whatever the dial does not take is the page's, never a slider's own stepping: the dial has no track to step along.
+        guard isEnabled, event.hasPreciseScrollingDeltas, !isTrackingPointer || swipe != nil else {
+            nextResponder?.scrollWheel(with: event); return
+        }
+        if swipe == nil {
+            guard event.phase == .began || event.phase == .changed, abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) else {
+                nextResponder?.scrollWheel(with: event); return
+            }
+            endGlide()
+            isInteracting = true
+            isTrackingPointer = true
+            onEditingChanged?(true)
+            swipe = (doubleValue, nil)
+        }
+        guard var turn = swipe else { return }
+        turn.end?.cancel()
+        turn.angle = spec.dialed(from: turn.angle, by: event.scrollingDeltaX, fine: event.modifierFlags.contains(.shift))
+        // The fingers have lifted, or the glide after them has run out. A glide begins within a frame of the lift.
+        let over = event.phase == .cancelled || event.momentumPhase == .ended || event.momentumPhase == .cancelled
+        let wait: Duration = event.phase == .ended ? .milliseconds(60) : .milliseconds(250)
+        turn.end = over ? nil : Task { [weak self] in
+            try? await Task.sleep(for: wait)
+            guard !Task.isCancelled else { return }
+            self?.endSwipe()
+        }
+        swipe = turn
+        setDial(spec.dialRest(turn.angle, fine: event.modifierFlags.contains(.shift)))
+        if over { endSwipe() }
+    }
+
+    /// Ends the swipe's edit, writing what it has not yet written.
+    private func endSwipe() {
+        guard let turn = swipe else { return }
+        turn.end?.cancel()
+        swipe = nil
+        isTrackingPointer = false
+        onTrackingEnded?()
+        onEditingChanged?(false)
+        isInteracting = false
+    }
+
+    override func resetCursorRects() {
+        if spec.isStraighten, isEnabled { addCursorRect(bounds, cursor: .openHand) } else { super.resetCursorRects() }
     }
 }
 
@@ -777,13 +876,17 @@ private final class AdjustmentSliderCell: NSSliderCell {
     override func barRect(flipped: Bool) -> NSRect {
         guard let view = controlView else { return .zero }
         let inset = AdjustmentSliderControl.trackInset
-        return NSRect(x: inset, y: view.bounds.midY - 1, width: max(0, view.bounds.width - 2 * inset), height: 2)
+        // The dial's marks stand along its upper edge, over their figures.
+        let middle = (view as? AdjustmentSliderControl)?.spec.isStraighten == true
+            ? (flipped ? Self.dialMiddle : view.bounds.height - Self.dialMiddle) : view.bounds.midY
+        return NSRect(x: inset, y: middle - 1, width: max(0, view.bounds.width - 2 * inset), height: 2)
     }
 
     override func knobRect(flipped: Bool) -> NSRect {
         let track = barRect(flipped: flipped)
         let spec = (controlView as? AdjustmentSliderControl)?.spec
-        let fraction = spec?.fraction(of: floatValue) ?? 0.5
+        // The dial's needle stays at its middle, and the tape moves under it.
+        let fraction = spec?.isStraighten == true ? 0.5 : spec?.fraction(of: floatValue) ?? 0.5
         return NSRect(x: track.minX + CGFloat(fraction) * track.width - Self.knob / 2,
                       y: track.midY - Self.knob / 2, width: Self.knob, height: Self.knob)
     }
@@ -835,20 +938,50 @@ private final class AdjustmentSliderCell: NSSliderCell {
         }
     }
 
+    /// From the dial's upper edge to the middle of its marks, and to the middle of their figures.
+    private static let dialMiddle: CGFloat = 11
+    private static let dialFigures: CGFloat = 31
+
+    /// Straighten's tape, as it stands under the needle: a mark at each degree, taller at each five with its figure under
+    /// it, and tallest at level. The marks between level and the needle are in the selection colour, as a slider's fill
+    /// is from its mark to its knob, so which way the picture is turned and how far reads without the number. The tape
+    /// fades out toward both ends of the dial, and stops at the ends of the range.
     private func drawAngleScale(_ spec: AdjustmentSliderSpec, in track: NSRect, alpha: CGFloat) {
-        let marker = knobRect(flipped: controlView?.isFlipped ?? false).midX
-        // Quarters of a degree either side of zero, then wider graduations out to the ends.
-        let ticks: [Float] = [0, 0.25, 0.5, 0.75, 1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10, 12.5, 15, 20, 25, 30, 35, 40, 45]
-        for tick in ticks {
-            let labeled = tick == 0 || tick == 5 || tick == spec.range.upperBound
-            let major = tick < 5 ? tick.rounded() == tick : tick.truncatingRemainder(dividingBy: 10) == 0
-            let height: CGFloat = labeled ? 15 : major ? 10 : 5
-            Graphite.inkNSColor((labeled ? 0.78 : major ? 0.52 : 0.36) * alpha).setFill()
-            let offset = (spec.fraction(of: tick) - 0.5) * track.width
-            for x in tick == 0 ? [track.midX] : [track.midX - offset, track.midX + offset] {
-                guard abs(x - marker) > Self.markerReach else { continue }
-                NSRect(x: x.rounded() - 0.5, y: track.midY - height / 2, width: 1, height: height).fill()
+        guard let view = controlView else { return }
+        let flipped = view.isFlipped, bounds = view.bounds, pitch = AdjustmentSliderSpec.dialPitch
+        let angle = doubleValue, middle = bounds.midX, reach = bounds.width / 2
+        let scale = view.window?.backingScaleFactor ?? 2
+        let moved = NSColor(Graphite.selection)
+        let figures: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .regular)]
+        let first = Int((max(Double(spec.range.lowerBound), angle - Double(reach / pitch))).rounded(.up))
+        let last = Int((min(Double(spec.range.upperBound), angle + Double(reach / pitch))).rounded(.down))
+        guard first <= last else { return }
+        for degree in first...last {
+            let x = middle + CGFloat(Double(degree) - angle) * pitch
+            // Full strength over the middle half, then out to nothing a little short of the dial's ends, so no mark or
+            // figure is cut by the card's edge.
+            let away = min(1, abs(x - middle) / reach), edge = away < 0.5 ? 1 : pow(max(0, 1 - (away - 0.5) / 0.42), 1.4)
+            guard edge > 0 else { continue }
+            let level = degree == 0, labeled = degree.isMultiple(of: 5)
+            let height: CGFloat = level ? 16 : labeled ? 12 : 6
+            let isMoved = angle != 0 && degree != 0 && (angle > 0 ? degree > 0 && Double(degree) < angle : degree < 0 && Double(degree) > angle)
+            if abs(x - middle) > Self.markerReach {
+                let ink = isMoved ? moved.withAlphaComponent((labeled ? 0.95 : 0.7) * edge * alpha)
+                    : Graphite.inkNSColor((level ? 0.85 : labeled ? 0.55 : 0.3) * edge * alpha)
+                ink.setFill()
+                // On the display's own pixels, so a mark is as sharp moving as it is at rest.
+                let left = ((x - 0.5) * scale).rounded() / scale
+                NSBezierPath(roundedRect: NSRect(x: left, y: track.midY - height / 2, width: 1, height: height), xRadius: 0.5, yRadius: 0.5).fill()
             }
+            guard labeled else { continue }
+            let text = NSAttributedString(string: degree < 0 ? "\u{2212}\(-degree)" : "\(degree)", attributes: figures.merging([
+                .foregroundColor: NSColor(level || isMoved ? Graphite.text : Graphite.secondaryText).withAlphaComponent(edge * alpha),
+            ]) { $1 })
+            let size = text.size()
+            // A minus sign stands outside the figure's own centre, so the figure stays under its mark.
+            let lead = degree < 0 ? NSAttributedString(string: "\u{2212}", attributes: figures).size().width : 0
+            let y = flipped ? Self.dialFigures - size.height / 2 : bounds.height - Self.dialFigures - size.height / 2
+            text.draw(at: NSPoint(x: x - (size.width - lead) / 2 - lead, y: y))
         }
     }
 
@@ -871,6 +1004,7 @@ private final class AdjustmentSliderCell: NSSliderCell {
     /// The ruler marker and the clearance either side of it.
     private static let markerHeight: CGFloat = 18
     private static let markerReach: CGFloat = 3.5
+    private static let dialNeedle: CGFloat = 22
 
     /// A tinted track's colours, the lower end first, through a neutral at its middle, where the slider does nothing.
     private static func colors(of tint: AdjustmentSliderSpec.Tint) -> [NSColor] {
@@ -888,9 +1022,14 @@ private final class AdjustmentSliderCell: NSSliderCell {
     }
 
     override func drawKnob(_ knobRect: NSRect) {
-        if let control = controlView as? AdjustmentSliderControl, control.spec.isStraighten || control.showsEVScale {
-            let height = control.spec.isStraighten ? 20 : Self.markerHeight
-            NSColor(control.spec.isStraighten ? Graphite.selection : Graphite.text).withAlphaComponent(isEnabled ? 1 : 0.4).setFill()
+        if let control = controlView as? AdjustmentSliderControl, control.spec.isStraighten {
+            // The dial's needle: the selection colour's one line, which the tape turns under.
+            NSColor(Graphite.selection).withAlphaComponent(isEnabled ? 1 : 0.4).setFill()
+            let needle = NSRect(x: knobRect.midX - 1, y: knobRect.midY - Self.dialNeedle / 2, width: 2, height: Self.dialNeedle)
+            NSBezierPath(roundedRect: needle, xRadius: 1, yRadius: 1).fill()
+        } else if let control = controlView as? AdjustmentSliderControl, control.showsEVScale {
+            let height = Self.markerHeight
+            NSColor(Graphite.text).withAlphaComponent(isEnabled ? 1 : 0.4).setFill()
             let mark = NSRect(x: knobRect.midX - 1, y: knobRect.midY - height / 2, width: 2, height: height)
             NSBezierPath(roundedRect: mark, xRadius: 1, yRadius: 1).fill()
             for y in [mark.minY, mark.maxY - 2] {

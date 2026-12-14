@@ -84,9 +84,11 @@ import Testing
         for _ in 0..<500 where still < 3 {
             try await Task.sleep(for: .milliseconds(10))
             window.contentView?.layoutSubtreeIfNeeded()
-            let sliders = window.contentView.map { AdjustmentSliderControl.sliders(in: .light, under: $0) } ?? []
+            let sliders = window.contentView.map { AdjustmentSliderControl.sliders(in: focus == .crop ? .crop : .light, under: $0) } ?? []
             let frames = sliders.map { $0.convert($0.bounds, to: nil) }
-            let ready = sliders.map(\.spec) == focus.sliders.map { AdjustmentSliderSpec.light($0) } && sliders.allSatisfy(\.isEnabled)
+            // Crop's page opens on its crop face, whose one slider is Straighten's dial.
+            let ready = (focus == .crop ? sliders.map(\.spec) == [.geometry(.straighten)]
+                         : sliders.map(\.spec) == focus.sliders.map { AdjustmentSliderSpec.light($0) }) && sliders.allSatisfy(\.isEnabled)
             still = ready && frames == last ? still + 1 : 0
             last = frames
         }
@@ -257,6 +259,38 @@ import Testing
             #expect(saved.manual?.adjustments.presence.clarity == 40)
             #expect(saved.manual?.curveVersion == ManualRenderSettings.currentVersion)
             #expect(saved.manual?.adjustments.presence.version == Presence.currentVersion)
+        }
+    }
+
+    /// Straighten's dial is a tape under a fixed needle: a press turns nothing, the tape follows the pointer a tenth of a degree a
+    /// point, it rests on level within the detent and goes on from where the pointer really is, and the whole drag is one undo step.
+    @Test func aDragOfTheStraightenDialTurnsTheTapeUnderItsNeedleAsOneStep() async throws {
+        try await withInspector(try ManualAdjustments(exposureEV: 0.5), focus: .crop) { inspector, _ in
+            let model = inspector.model, frame = inspector.frame
+            let root = try #require(inspector.window.contentView)
+            let dial = try #require(AdjustmentSliderControl.sliders(in: .crop, under: root).first { $0.spec.isStraighten })
+            #expect(dial.bounds.height == AdjustmentSliderControl.dialHeight)
+            // The needle stays at the dial's middle wherever the tape stands.
+            let needle = try #require(dial.cell as? NSSliderCell).knobRect(flipped: dial.isFlipped).midX
+            #expect(abs(needle - dial.bounds.midX) < 0.01)
+            @MainActor func angle() -> Float { model.geometrySettings(for: frame).straighten }
+            // Off the needle: on a track, a press here would have jumped the value to it.
+            try await hold(dial, at: { _ in dial.convert(NSPoint(x: dial.bounds.midX + 40, y: dial.bounds.midY), to: nil) }) { hand in
+                #expect(dial.doubleValue == 0)
+                try await hand.move(byPoints: -25)
+                #expect(dial.doubleValue == 2.5)
+                try await hand.move(byPoints: 24.5)
+                #expect(dial.doubleValue == 0, "level holds within its detent")
+                try await hand.move(byPoints: -31)
+                #expect(Float(dial.doubleValue) == 3.15, "and the drag goes on from where the pointer is")
+                let stillNeedle = try #require(dial.cell as? NSSliderCell).knobRect(flipped: dial.isFlipped).midX
+                #expect(stillNeedle == needle)
+            }
+            #expect(angle() == 3.15)
+            #expect(model.manualUndoManager?.undoActionName == "Straighten")
+            model.manualUndoManager?.undo()
+            #expect(angle() == 0)
+            #expect(model.manualAdjustments(for: frame).exposureEV == 0.5)
         }
     }
 

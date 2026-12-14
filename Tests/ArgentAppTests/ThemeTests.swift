@@ -25,18 +25,21 @@ import Testing
 
     private static func defaults() -> UserDefaults { ScratchDefaults() }
 
-    /// Crop's presets rest in the well. The selected shape sits on the field colour in
-    /// dark mode and the standard white segment in light mode.
-    @Test func cropPresetLabelsStayReadableInEveryPalette() {
+    /// Crop's aspect tiles stand on the Adjust panel itself: their names secondary at rest, the text's colour under the
+    /// pointer and on the chosen tile's lens, whose glyph is in the selection colour. The lens is a wash of ink in a dark
+    /// version and a segmented track's white thumb in a light one.
+    @Test func cropTilesStayReadableInEveryPalette() {
         for (name, version) in Self.allVersions {
             let palette = version.palette
-            let track = palette.well
-            let selected = palette.isDark ? palette.control : Self.over(0xffffff, 0.92, track)
-            let hovered = Self.over(palette.isDark ? 0xffffff : 0, 0.06, track)
-            #expect(Self.contrast(Self.over(palette.text, palette.secondaryOpacity, track), track) >= 4.5, "\(name) preset")
-            #expect(Self.contrast(palette.text, hovered) >= 4.5, "\(name) hovered preset")
-            #expect(Self.contrast(palette.text, selected) >= 4.5, "\(name) selected preset")
-            #expect(Self.contrast(palette.selection, selected) >= 3, "\(name) selected shape")
+            let ink: UInt32 = palette.isDark ? 0xffffff : 0x000000
+            // The panel is the chrome under a wash of ink (`ManualAdjustmentsView`).
+            let panel = Self.over(ink, palette.isDark ? 0.034 : 0.014, palette.chrome)
+            let chosen = palette.isDark ? Self.over(ink, CropTileStyle.chosenInk, panel) : Self.over(0xffffff, 0.92, panel)
+            let hovered = Self.over(ink, CropTileStyle.hoverInk, panel)
+            #expect(Self.contrast(Self.over(palette.text, palette.secondaryOpacity, panel), panel) >= 4.5, "\(name) tile")
+            #expect(Self.contrast(palette.text, hovered) >= 4.5, "\(name) hovered tile")
+            #expect(Self.contrast(palette.text, chosen) >= 4.5, "\(name) chosen tile")
+            #expect(Self.contrast(palette.selection, chosen) >= 3, "\(name) chosen shape")
         }
     }
 

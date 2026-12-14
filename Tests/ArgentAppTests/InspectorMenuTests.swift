@@ -914,4 +914,72 @@ import Testing
             #expect(bench.model.manualAdjustments(for: bench.frame).curves.tone.points.count == 4)
         }
     }
+
+    // MARK: The straighten dial
+
+    /// Two fingers swiped along Straighten's dial turn it as a drag does: the tape follows them, the glide after they lift is the
+    /// same edit, and the whole swipe is one undo step. A swipe up or down, and a wheel's notch, are the page's scroll.
+    @Test func aSwipeAlongTheStraightenDialIsOneEditThroughItsGlide() async throws {
+        try await withBench(tab: .crop) { bench in
+            let window = try await host(CropTransformView(frame: bench.frame).environment(bench.model),
+                                        width: Graphite.Metric.adjustColumn) { root in
+                AdjustmentSliderControl.sliders(in: .crop, under: root).contains { $0.spec.isStraighten }
+            }
+            defer { window.close() }
+            let root = try #require(window.contentView)
+            let dial = try #require(AdjustmentSliderControl.sliders(in: .crop, under: root).first { $0.spec.isStraighten })
+            dial.dragWriteInterval = 0
+            /// A trackpad's scroll: `phase` 1 began, 2 changed, 4 ended; `momentum` 1 began, 2 goes on, 3 ended.
+            func swipe(_ dx: Double, _ dy: Double = 0, phase: Int64 = 0, momentum: Int64 = 0) throws -> NSEvent {
+                let event = try #require(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: 0, wheel2: 0, wheel3: 0))
+                event.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
+                event.setDoubleValueField(.scrollWheelEventPointDeltaAxis1, value: dy)
+                event.setDoubleValueField(.scrollWheelEventPointDeltaAxis2, value: dx)
+                event.setIntegerValueField(.scrollWheelEventScrollPhase, value: phase)
+                event.setIntegerValueField(.scrollWheelEventMomentumPhase, value: momentum)
+                return try #require(NSEvent(cgEvent: event))
+            }
+            @MainActor func angle() -> Float { bench.model.geometrySettings(for: bench.frame).straighten }
+
+            // Up and down is the page's, and so is a wheel, which has no beginning or end.
+            dial.scrollWheel(with: try swipe(-2, 14, phase: 1))
+            dial.scrollWheel(with: try swipe(-2, 14, phase: 2))
+            dial.scrollWheel(with: try swipe(0, 0, phase: 4))
+            let notch = try #require(CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 2, wheel1: 0, wheel2: -3, wheel3: 0))
+            dial.scrollWheel(with: try #require(NSEvent(cgEvent: notch)))
+            #expect(dial.doubleValue == 0 && angle() == 0 && !dial.isInteracting)
+
+            bench.undo.beginUndoGrouping()
+            dial.scrollWheel(with: try swipe(-10, 1, phase: 1))
+            #expect(dial.doubleValue == 1 && dial.isInteracting)
+            dial.scrollWheel(with: try swipe(-15, 0, phase: 2))
+            #expect(dial.doubleValue == 2.5 && angle() == 2.5)
+            // Shown as it turns, and not yet the edit's.
+            #expect(bench.model.manualAdjustments(for: bench.frame).geometry == .identity)
+            dial.scrollWheel(with: try swipe(0, 0, phase: 4))
+            // The glide comes at once after the fingers lift, and ends the edit when it runs out.
+            dial.scrollWheel(with: try swipe(-4, 0, momentum: 1))
+            dial.scrollWheel(with: try swipe(-1, 0, momentum: 2))
+            #expect(dial.doubleValue == 3 && dial.isInteracting)
+            dial.scrollWheel(with: try swipe(0, 0, momentum: 3))
+            bench.undo.endUndoGrouping()
+            #expect(!dial.isInteracting)
+            #expect(bench.model.manualAdjustments(for: bench.frame).geometry.straighten == 3)
+            #expect(bench.undo.undoActionName == "Straighten")
+
+            // Fingers lifted with no glide after them: the edit ends by itself a moment later.
+            bench.undo.beginUndoGrouping()
+            dial.scrollWheel(with: try swipe(20, 0, phase: 1))
+            dial.scrollWheel(with: try swipe(0, 0, phase: 4))
+            #expect(dial.isInteracting && dial.doubleValue == 1)
+            for _ in 0..<200 where dial.isInteracting { try await Task.sleep(for: .milliseconds(5)) }
+            bench.undo.endUndoGrouping()
+            #expect(!dial.isInteracting)
+            #expect(bench.model.manualAdjustments(for: bench.frame).geometry.straighten == 1)
+            bench.undo.undo()
+            #expect(angle() == 3)
+            bench.undo.undo()
+            #expect(angle() == 0)
+        }
+    }
 }

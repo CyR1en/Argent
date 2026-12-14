@@ -5,17 +5,22 @@ import Testing
 @testable import ArgentApp
 
 @Suite struct CropPresentationTests {
-    @MainActor @Test func swappedAspectShortcutsKeepTheirPlaceAndCustomRatiosNeverSelectTheWrongPreset() {
+    @MainActor @Test func aspectTilesStandTheWayTheCropDoesAndOnlyAnUnlistedRatioIsCustom() {
         typealias Ratio = GeometrySettings.AspectRatio
-        let original = CropPresetStrip.choices(for: .original)
-        #expect(original == [.free, .original, .square, .fourByFive, .sixteenByNine])
-        for ratio in original {
-            let turned = CropPresetStrip.choices(for: ratio.swapped)
-            #expect(turned.firstIndex(of: ratio.swapped) == original.firstIndex(of: ratio))
-            #expect(Set(turned).count == original.count)
+        let upright = CropAspectTiles.choices(portrait: true), side = CropAspectTiles.choices(portrait: false)
+        #expect(upright == [.original, .free, .square, .fourByFive, .fiveBySeven, .threeByFour, .twoByThree,
+                            .custom(width: 9, height: 16), .custom(width: 24, height: 65)])
+        // Nine shapes and Custom fill the two rows, and every shape keeps its tile when the crop is turned.
+        #expect(upright.count == 2 * CropAspectTiles.columns - 1 && Set(upright).count == upright.count)
+        #expect(side == upright.map { CropAspectTiles.oriented($0, portrait: false) })
+        #expect(side.map(\.swapped) == upright)
+        #expect(side.contains(.sixteenByNine) && side.contains(.xpan) && side.contains(.custom(width: 3, height: 2)))
+        for ratio in upright + side {
+            #expect(!CropAspectTiles.isCustom(ratio))
         }
-        for ratio in [Ratio.threeByFour, .fiveBySeven, .custom(width: 12345, height: 23456)] {
-            #expect(!CropPresetStrip.choices(for: ratio).contains(ratio))
+        for ratio in [Ratio.custom(width: 21, height: 9), .custom(width: 9, height: 21), .custom(width: 12345, height: 23456)] {
+            #expect(CropAspectTiles.isCustom(ratio))
+            #expect(!upright.contains(ratio) && !side.contains(ratio))
         }
     }
 
@@ -34,21 +39,32 @@ import Testing
         #expect(DevelopStatusText.outputSummary(output, stock: nil, includeSize: true) == summary)
     }
 
-    @Test func theStraightenRulerGivesSmallCorrectionsRoomAndRoundTripsEveryValue() {
-        let ruler = AdjustmentSliderSpec.geometry(.straighten)
-        #expect(ruler.fraction(of: 0) == 0.5)
-        #expect(ruler.fraction(of: -45) == 0 && ruler.fraction(of: 45) == 1)
-        #expect(ruler.fraction(of: 1) - 0.5 > 0.07)
-        #expect(ruler.spoken(-15.45).hasSuffix("°"))
-        #expect(ruler.arrowStep == 0.1 && ruler.step == 0.01)
-        let roundTrips = (-4500...4500).allSatisfy { n in
+    @Test func theStraightenDialTurnsATenthOfADegreeAPointAndRestsOnLevel() {
+        let dial = AdjustmentSliderSpec.geometry(.straighten)
+        #expect(dial.isStraighten && dial.spoken(-15.45).hasSuffix("°"))
+        #expect(dial.arrowStep == 0.1 && dial.step == 0.01)
+        // The tape follows the pointer: a drag to the left brings the larger angles under the needle.
+        #expect(dial.dialRest(dial.dialed(from: 0, by: -10, fine: false), fine: false) == 1)
+        #expect(dial.dialRest(dial.dialed(from: 2.65, by: 25, fine: false), fine: false) == 0.15)
+        #expect(dial.dialRest(dial.dialed(from: 2.65, by: -1, fine: false), fine: false) == 2.75)
+        // Shift makes a point a fiftieth of a degree, and passes through the detent that holds level.
+        #expect(dial.dialRest(dial.dialed(from: 2, by: -5, fine: true), fine: true) == 2.1)
+        #expect(dial.dialRest(0.1, fine: false) == 0 && dial.dialRest(-0.11, fine: false) == 0)
+        #expect(dial.dialRest(0.13, fine: false) == 0.13 && dial.dialRest(0.04, fine: true) == 0.04)
+        // A drag past either end stops there, and is taken up again as soon as it turns back.
+        let past = dial.dialed(from: 44, by: -400, fine: false)
+        #expect(past == 45 && dial.dialed(from: past, by: 10, fine: false) == 44)
+        #expect(dial.dialed(from: -44.5, by: 90, fine: false) == -45)
+        // Every hundredth of the range is a place the dial can rest, at whatever fineness it is turned to.
+        let rests = (-4500...4500).allSatisfy { n in
             let value = Float(n) / 100
-            return ruler.snapped(ruler.value(at: ruler.fraction(of: value))) == value
+            return dial.dialRest(Double(value), fine: true) == value && dial.snapped(value) == value
         }
-        #expect(roundTrips)
-        for control in GeometrySettings.Control.allCases where control != .straighten {
+        #expect(rests)
+        for control in GeometrySettings.Control.allCases {
             let spec = AdjustmentSliderSpec.geometry(control)
-            #expect(!spec.isStraighten)
+            #expect(spec.isStraighten == (control == .straighten))
+            #expect(spec.fraction(of: spec.range.lowerBound) == 0 && spec.fraction(of: spec.range.upperBound) == 1)
             #expect(spec.value(at: 0.25) == spec.range.lowerBound + 0.25 * (spec.range.upperBound - spec.range.lowerBound))
         }
     }
