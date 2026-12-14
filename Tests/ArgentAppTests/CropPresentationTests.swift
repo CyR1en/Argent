@@ -48,6 +48,22 @@ import Testing
         #expect(HorizonSample.correction(tilt: .nan, renderedAngle: 1) == nil)
     }
 
+    @Test func cameraTiltIsIndependentOfZoomAndFollowsTheOrientationOfThePicture() throws {
+        for turn in 0..<4 {
+            for mirror in [false, true] {
+                let orientation = GeometrySettings.Orientation(quarterTurns: turn, flipHorizontal: mirror)
+                let geometry = try GeometrySettings(orientation: orientation, straighten: 12)
+                #expect(HorizonSample.canUseCameraPreview(geometry: geometry, lens: .default))
+                let angle = HorizonSample.correction(tilt: 1.62, renderedAngle: 0, mirrored: orientation.isMirrored)
+                #expect(angle == (mirror ? 1.62 : -1.62))
+            }
+        }
+        let warp = try GeometrySettings(perspective: .init(vertical: 8))
+        #expect(!HorizonSample.canUseCameraPreview(geometry: warp, lens: .default))
+        let lens = LensSettings(distortion: try .init(amount: 75))
+        #expect(!HorizonSample.canUseCameraPreview(geometry: .identity, lens: lens))
+    }
+
     @Test func fitKeepsHandlesStationaryAndAllFourCornersOverThePhoto() throws {
         for (width, height) in [(7008, 4672), (4672, 7008)] {
             let area = CGSize(width: 1036, height: 766)
