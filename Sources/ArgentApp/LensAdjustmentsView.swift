@@ -94,6 +94,8 @@ enum AutoDefringeOutcome: Equatable, Sendable {
     case nothingFound
     /// The lens changed or a drag was under way meanwhile; nothing was set.
     case superseded
+    /// Another file stands where the raw, or a raw its merge was made from, stood at the press; nothing was set.
+    case photoChanged
     case failed
 
     var symbol: String { line.symbol }
@@ -106,6 +108,7 @@ enum AutoDefringeOutcome: Equatable, Sendable {
         case .found(.green): ("checkmark", "Green fringing found")
         case .nothingFound: ("circle", "No fringing found")
         case .superseded: ("arrow.clockwise", "Lens changed. Try again.")
+        case .photoChanged: ("arrow.clockwise", "Photo changed. Try again.")
         case .failed: ("exclamationmark.triangle", "Couldn’t analyze this photo")
         }
     }
@@ -114,8 +117,9 @@ enum AutoDefringeOutcome: Equatable, Sendable {
 /// Where Auto Defringe stands in the heading's slot.
 enum AutoDefringePhase: Equatable {
     case idle
-    /// The lens settings the measurement was asked with, which the frame must still have when it is done.
-    case measuring(LensSettings)
+    /// The lens settings the measurement was asked with and the frame's files as they were at the press, both of which the
+    /// frame must still have when it is done.
+    case measuring(LensSettings, FrameSourceRequest)
     case finished(AutoDefringeOutcome)
 
     /// Long enough to read the longest line, short enough that the button is soon back for another try.
@@ -134,7 +138,7 @@ private struct AutoDefringeSlot: View {
         ZStack(alignment: .trailing) {
             if phase == .idle {
                 Button {
-                    phase = .measuring(model.lensSettings(for: frame))
+                    phase = .measuring(model.lensSettings(for: frame), model.pictureSource(for: frame))
                 } label: {
                     HStack(spacing: 5) {
                         Image(systemName: "wand.and.stars")
@@ -164,8 +168,8 @@ private struct AutoDefringeSlot: View {
             switch phase {
             case .idle:
                 return
-            case .measuring(let lens):
-                guard let outcome = await model.autoDefringe(for: frame, measuredWith: lens) else {
+            case .measuring(let lens, let source):
+                guard let outcome = await model.autoDefringe(for: frame, measuredWith: lens, source: source) else {
                     phase = .idle
                     return
                 }
@@ -325,21 +329,30 @@ private struct LensHueRow: View {
 }
 
 extension RollModel {
-    /// A delayed measurement must never replace a newer lens edit or join an active drag: it sets nothing then. One the
-    /// settings already equal still says what it found, since pressing Auto again is no failure.
-    func finishAutoDefringe(_ suggestion: LensSettings.Defringe, measuredWith lens: LensSettings, for frame: Frame) -> AutoDefringeOutcome {
+    /// A delayed measurement must never be set on another photograph, replace a newer lens edit or join an active drag: it
+    /// sets nothing then. `source` is the frame's files as they were at the press, the raw and each raw a merge was made
+    /// from: a file put in the place of one since is a photograph nobody asked about (`autoStraighten`), so nothing is said
+    /// of what was measured either. `suggestion` is nil when the measurement failed. One the settings already equal still
+    /// says what it found, since pressing Auto again is no failure.
+    func finishAutoDefringe(_ suggestion: LensSettings.Defringe?, measuredWith lens: LensSettings, source: FrameSourceRequest,
+                            for frame: Frame) -> AutoDefringeOutcome {
+        guard pictureSource(for: frame) == source, source.isCurrent else { return .photoChanged }
+        guard let suggestion else { return .failed }
         guard let found = FoundFringes(suggestion) else { return .nothingFound }
         guard canAdjust(frame), manualGestures[frame.url] == nil, lensSettings(for: frame) == lens else { return .superseded }
         guard suggestion != lens.defringe else { return .found(found) }
         beginManualGesture(for: frame)
         defer { endManualGesture(for: frame, actionName: "Auto Defringe") }
-        setManualAdjustments(manualAdjustments(for: frame).settingLens(lens.settingDefringe(suggestion)), for: frame)
+        // The frame could be adjusted a moment ago, and only its raw changing on disk since can refuse the edit now.
+        guard setManualAdjustments(manualAdjustments(for: frame).settingLens(lens.settingDefringe(suggestion)), for: frame) else {
+            return .photoChanged
+        }
         return .found(found)
     }
 
     /// Measures at full size, then finishes. Nil when the wait was cancelled, the roll was reset, or another frame is shown:
     /// there is nothing to say, and nowhere to say it.
-    func autoDefringe(for frame: Frame, measuredWith lens: LensSettings) async -> AutoDefringeOutcome? {
+    func autoDefringe(for frame: Frame, measuredWith lens: LensSettings, source: FrameSourceRequest) async -> AutoDefringeOutcome? {
         guard let films else { return nil }
         let generation = manualGeneration
         let suggestion: LensSettings.Defringe?
@@ -351,8 +364,7 @@ extension RollModel {
             suggestion = nil
         }
         guard !Task.isCancelled, generation == manualGeneration, shownFrame?.url == frame.url else { return nil }
-        guard let suggestion else { return .failed }
-        return finishAutoDefringe(suggestion, measuredWith: lens, for: frame)
+        return finishAutoDefringe(suggestion, measuredWith: lens, source: source, for: frame)
     }
 
     /// The least a Defringe hue range's two ends stand apart (`LensSettings.setting(_:to:)`).

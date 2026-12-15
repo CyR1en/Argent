@@ -130,21 +130,86 @@ import Testing
             try await edit(model, frame, initial)
             model.manualUndoManager?.removeAllActions()
             let suggestion = try LensSettings.Defringe(purpleAmount: 6, purpleHue: 35...55)
-            #expect(model.finishAutoDefringe(.default, measuredWith: lens, for: frame) == .nothingFound)
-            #expect(model.finishAutoDefringe(suggestion, measuredWith: .default, for: frame) == .superseded)
+            let source = model.pictureSource(for: frame)
+            try #require(source.isCurrent)
+            #expect(model.finishAutoDefringe(.default, measuredWith: lens, source: source, for: frame) == .nothingFound)
+            #expect(model.finishAutoDefringe(nil, measuredWith: lens, source: source, for: frame) == .failed)
+            #expect(model.finishAutoDefringe(suggestion, measuredWith: .default, source: source, for: frame) == .superseded)
             #expect(model.manualAdjustments(for: frame) == initial)
             #expect(model.manualUndoManager?.canUndo == false)
-            #expect(model.finishAutoDefringe(suggestion, measuredWith: lens, for: frame) == .found(.purple))
+            #expect(model.finishAutoDefringe(suggestion, measuredWith: lens, source: source, for: frame) == .found(.purple))
             let expected = initial.settingLens(lens.settingDefringe(suggestion))
             #expect(model.manualAdjustments(for: frame) == expected)
             #expect(model.manualUndoManager?.undoActionName == "Auto Defringe")
             // Pressed again over what it set: it says what it found, and is no second step.
-            #expect(model.finishAutoDefringe(suggestion, measuredWith: expected.lens, for: frame) == .found(.purple))
+            #expect(model.finishAutoDefringe(suggestion, measuredWith: expected.lens, source: source, for: frame) == .found(.purple))
             model.manualUndoManager?.undo()
             #expect(model.manualAdjustments(for: frame) == initial)
             #expect(model.manualUndoManager?.canUndo == false)
             model.manualUndoManager?.redo()
             #expect(model.manualAdjustments(for: frame) == expected)
+        }
+    }
+
+    /// Auto is asked about the photo as its file was at the press. A measurement that comes back to another file in the
+    /// raw's place is of a photograph nobody asked about: nothing is set, and nothing is said of what was measured, whether
+    /// or not the roll has heard of the change yet.
+    @Test func autoDefringeIsOnlyForThePhotoItWasAskedAbout() async throws {
+        try await withRoll { model, frames in
+            let frame = frames[0]
+            let lens = try LensSettings(arguments: "defringe-green=3")
+            let initial = try ManualAdjustments(exposureEV: 0.5, lens: lens)
+            try await edit(model, frame, initial)
+            model.manualUndoManager?.removeAllActions()
+            let suggestion = try LensSettings.Defringe(purpleAmount: 6, purpleHue: 35...55)
+            let asked = model.pictureSource(for: frame)
+            try #require(asked.isCurrent)
+            @MainActor func nothingWasSet() -> Bool {
+                model.manualAdjustments(for: frame) == initial && model.manualUndoManager?.canUndo == false
+            }
+
+            // The roll shows another version than the press saw, or the press saw none it could check.
+            var another = asked
+            another.source = SourceStamp.of(frames[1].url)
+            var unknown = asked
+            unknown.source = nil
+            for stale in [another, unknown] {
+                #expect(model.finishAutoDefringe(suggestion, measuredWith: lens, source: stale, for: frame) == .photoChanged)
+                #expect(nothingWasSet())
+            }
+
+            // The raw replaced on disk before the roll has heard of it. A measurement that failed says the same:
+            // "Couldn’t analyze this photo" would be about a photo that is gone.
+            try (Data(contentsOf: frame.url) + Data([0])).write(to: frame.url, options: .atomic)
+            #expect(model.pictureSource(for: frame) == asked && !asked.isCurrent)
+            for measured in [suggestion, .default, nil] {
+                #expect(model.finishAutoDefringe(measured, measuredWith: lens, source: asked, for: frame) == .photoChanged)
+                #expect(nothingWasSet())
+            }
+        }
+    }
+
+    /// A merge's own file does not change when one of the raws it was made from is replaced, so its stamp alone would let
+    /// a measurement of the old photograph through.
+    @Test func autoDefringeIsNotForAMergeWhoseRawWasReplaced() async throws {
+        try await AutoDecisionStateTests.withRoll { fixture in
+            let model = fixture.model(), gate = MeasurementGate()
+            let document = try writeMergeDocument((0..<3).map(fixture.raw), base: 1)
+            try await AutoDecisionStateTests.open(fixture, in: model, through: gate)
+            defer { AutoDecisionStateTests.close(model, gate) }
+            let merged = try #require(model.roll?.frames.first { $0.isMerged })
+            let asked = model.pictureSource(for: merged), lens = model.lensSettings(for: merged)
+            try #require(asked.isCurrent && asked.members.count == 3)
+            // With every file as it was, a measurement that found nothing says so.
+            #expect(model.finishAutoDefringe(.default, measuredWith: lens, source: asked, for: merged) == .nothingFound)
+
+            try fixture.replace(2)
+            try #require(SourceStamp.of(document) == asked.source && model.pictureSource(for: merged) == asked)
+            #expect(model.finishAutoDefringe(.default, measuredWith: lens, source: asked, for: merged) == .photoChanged)
+            // And once the roll has heard of it.
+            try #require(model.forgetChangedSources())
+            #expect(model.pictureSource(for: merged) != asked)
+            #expect(model.finishAutoDefringe(.default, measuredWith: lens, source: asked, for: merged) == .photoChanged)
         }
     }
 
@@ -155,6 +220,7 @@ import Testing
             (.found(.green), "checkmark", "Green fringing found"),
             (.nothingFound, "circle", "No fringing found"),
             (.superseded, "arrow.clockwise", "Lens changed. Try again."),
+            (.photoChanged, "arrow.clockwise", "Photo changed. Try again."),
             (.failed, "exclamationmark.triangle", "Couldn’t analyze this photo"),
         ]
         for (outcome, symbol, text) in lines {
