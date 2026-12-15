@@ -24,11 +24,20 @@ public struct LensMetadata: Sendable, Equatable {
     public init() {}
 
     public var summary: String? {
+        let parts = [lensModel].compactMap { $0 } + takenAtParts
+        return parts.isEmpty ? nil : parts.joined(separator: ", ")
+    }
+
+    /// "50 mm · f/5.6": the focal length and aperture the frame was taken at, without the lens's name.
+    public var takenAt: String? {
+        takenAtParts.isEmpty ? nil : takenAtParts.joined(separator: " · ")
+    }
+
+    private var takenAtParts: [String] {
         func number(_ value: Double) -> String {
             String(format: value.rounded() == value ? "%.0f" : "%.1f", locale: Locale(identifier: "en_US_POSIX"), value)
         }
-        let parts = [lensModel, focalLength.map { number($0) + " mm" }, fNumber.map { "f/" + number($0) }].compactMap { $0 }
-        return parts.isEmpty ? nil : parts.joined(separator: ", ")
+        return [focalLength.map { number($0) + " mm" }, fNumber.map { "f/" + number($0) }].compactMap { $0 }
     }
 
     public static func read(from url: URL) throws -> LensMetadata {
