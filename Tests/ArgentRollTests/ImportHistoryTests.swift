@@ -541,6 +541,10 @@ import Testing
             return resolve($0)
         }
         #expect(initial[candidate.id]?.rollID == recorded.entry.id)
+        _ = try lookup.raw(in: added.url)
+        let combined = try index.findMatches(history: lookup.history, rolls: [recorded.entry, skipped.entry, added.entry],
+                                             resolve: resolve)
+        #expect(combined[candidate.id]?.rollID == recorded.entry.id)
         let updated = try index.findMatches(history: lookup.history, rolls: [skipped.entry, added.entry], resolve: resolve)
         #expect(updated[candidate.id]?.rollID == skipped.entry.id)
     }

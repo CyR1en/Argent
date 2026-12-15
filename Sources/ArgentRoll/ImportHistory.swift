@@ -510,7 +510,7 @@ public struct ImportedFrameIndex: Sendable {
         }
         guard !lost.isEmpty, !evidence.isEmpty else { return [] }
         for frames in evidence.values {
-            for (id, fact) in frames where fact.state == .inRoll { lost.remove(id) }
+            for (id, fact) in frames where fact.state == .inRoll && fact.importedAt != nil { lost.remove(id) }
         }
         return lost
     }
@@ -530,20 +530,20 @@ public struct ImportedFrameIndex: Sendable {
         }
 
         var foundByRoll: [UUID: [String: Evidence]] = [:]
-        var present = Set<String>()
+        var pending = Set(sources.values.joined().lazy.map { $0.candidate.id })
         var stale: [UUID: [ImportHistoryStore.Record]] = [:]
         var restored: [ImportHistoryStore.Record] = []
 
         func offer(_ state: AlreadyImportedMatch.State, for source: SourceFrame,
                    in roll: BookmarkStore.LibraryRoll, record: ImportHistoryStore.Record) {
             let id = source.candidate.id
-            if state == .inRoll { present.insert(id) }
+            if state == .inRoll { pending.remove(id) }
             foundByRoll[roll.id, default: [:]][id] = Evidence(state: state, importedAt: record.importedAt)
         }
 
         for roll in rolls {
             try Task.checkCancellation()
-            guard let rollRecords = records[roll.id] else { continue }
+            guard evidence[roll.id] == nil, let rollRecords = records[roll.id] else { continue }
             var didStartAccess = false
             var accessedFolder: URL?
             defer { accessedFolder?.stopAccessingSecurityScopedResource() }
@@ -585,13 +585,11 @@ public struct ImportedFrameIndex: Sendable {
             }
         }
 
-        var pending = sources.compactMapValues { sources in
-            let waiting = sources.filter { !present.contains($0.candidate.id) }
-            return waiting.isEmpty ? nil : waiting
-        }
-
         for roll in rolls {
             try Task.checkCancellation()
+            if let known = evidence[roll.id] {
+                for (id, fact) in known where fact.state == .inRoll { pending.remove(id) }
+            }
             if pending.isEmpty { break }
             if let count = roll.frameCount {
                 let known = records[roll.id]?.values.count(where: { $0.removedAt == nil }) ?? 0
@@ -607,18 +605,16 @@ public struct ImportedFrameIndex: Sendable {
             }) { raw, values in
                 guard let size = values.fileSize else { return }
                 let key = SizeNameKey(raw: raw, size: Int64(size))
-                guard let sources = pending[key] else { return }
+                guard let candidates = sources[key] else { return }
                 let rawPath = raw.canonicalPath
-                let others = sources.filter { $0.candidate.url.canonicalPath != rawPath }
+                let others = candidates.filter { pending.contains($0.candidate.id) && $0.candidate.url.canonicalPath != rawPath }
                 guard !others.isEmpty else { return }
                 let fingerprint = ImportedFrameFingerprint.read(from: raw, size: Int64(size))
                 for source in others where source.fingerprint.matches(fingerprint) {
                     let id = source.candidate.id
-                    present.insert(id)
+                    pending.remove(id)
                     foundByRoll[roll.id, default: [:]][id] = Evidence(state: .inRoll, importedAt: nil)
                 }
-                let waiting = sources.filter { !present.contains($0.candidate.id) }
-                pending[key] = waiting.isEmpty ? nil : waiting
             }
         }
 
