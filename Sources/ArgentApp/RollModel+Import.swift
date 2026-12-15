@@ -713,7 +713,7 @@ extension RollModel {
             var recordIssue: ImportHistoryStore.ReadIssue?
             if case .success(let cull) = result {
                 do {
-                    (alreadyImported, recordIssue) = try await lookupImportedFrames(cull, headers: frames, on: card)
+                    (alreadyImported, recordIssue) = try await lookupImportedFrames(cull.candidates)
                 } catch {
                     result = .failure(error)
                 }
@@ -723,16 +723,12 @@ extension RollModel {
         }
     }
 
-    private func lookupImportedFrames(_ cull: CardCull, headers: [Frame], on card: Card) async throws
+    private func lookupImportedFrames(_ candidates: [ImportedFrameIndex.Candidate]) async throws
         -> ([ImportFrame.ID: AlreadyImportedMatch], ImportHistoryStore.ReadIssue?) {
         // The session is already scanning, so no new move can start while this one finishes.
         await frameMoveTask?.value
         await finishRollRestorations()
         try Task.checkCancellation()
-        let byPath = Dictionary(headers.map { (ImportReview.path(of: $0.url, on: card), $0) }) { first, _ in first }
-        let candidates = cull.frames.map { input in
-            ImportedFrameIndex.Candidate(id: input.path, url: card.volume.appendingPathComponent(input.path), info: byPath[input.path]?.info)
-        }
         let history = importHistory, resolve = resolveImportRoll
         importLookupFrameCount = candidates.count
         defer {

@@ -6,6 +6,7 @@ public struct CardCull: Sendable {
     /// `frames[i]`'s fate.
     public var frames: [CullInput]
     public var verdicts: [CullVerdict]
+    package private(set) var candidates: [ImportedFrameIndex.Candidate] = []
 
     public init(frames: [CullInput], verdicts: [CullVerdict]) {
         self.frames = frames
@@ -56,11 +57,14 @@ public struct CardCull: Sendable {
                         while let index = pass.take() {
                             // Vision autoreleases each preview's buffers, and a lane is one block that
                             // would otherwise hold them all until it ends.
-                            let frame = autoreleasepool { input(files[index], path: paths[index]) }
+                            let (candidate, frame) = autoreleasepool {
+                                let candidate = ImportedFrameIndex.Candidate(id: paths[index], reading: files[index])
+                                return (candidate, input(candidate))
+                            }
                             if frame.scores == nil, !FileManager.default.fileExists(atPath: files[index].path) {
                                 pass.halt(.rawGone(files[index]))
                             } else {
-                                pass.finish(index, frame, progress)
+                                pass.finish(index, frame, candidate, progress)
                             }
                         }
                     }
@@ -70,7 +74,7 @@ public struct CardCull: Sendable {
         } onCancel: {
             pass.halt(.cancelled)
         }
-        let (frames, stop) = pass.result
+        let (frames, candidates, stop) = pass.result
         switch stop {
         case .cancelled: throw CancellationError()
         case .rawGone(let raw): throw Failure.rawGone(raw)
@@ -81,15 +85,17 @@ public struct CardCull: Sendable {
         }
         let verdicts = Cull.verdicts(frames, settings: settings)
         let byPath = Dictionary(uniqueKeysWithValues: frames.map { ($0.path, $0) })
-        return CardCull(frames: verdicts.map { byPath[$0.path]! }, verdicts: verdicts)
+        var cull = CardCull(frames: verdicts.map { byPath[$0.path]! }, verdicts: verdicts)
+        cull.candidates = candidates
+        return cull
     }
 
-    private static func input(_ url: URL, path: String) -> CullInput {
-        guard let info = try? ARWFrameInfo.read(from: url) else { return CullInput(path: path, captureDate: nil, scores: nil) }
+    private static func input(_ candidate: ImportedFrameIndex.Candidate) -> CullInput {
+        guard let info = candidate.info else { return CullInput(path: candidate.id, captureDate: nil, scores: nil) }
         let scores = info.preview
-            .flatMap { try? EmbeddedJPEG.image(at: $0, in: url, maxPixelSize: .max, orientation: .up) }
+            .flatMap { try? EmbeddedJPEG.image(at: $0, in: candidate.url, maxPixelSize: .max, orientation: .up) }
             .flatMap { try? PreviewScoring.scores(of: $0, orientation: info.orientation) }
-        return CullInput(path: path, captureDate: info.captureDate, scores: scores, info: info)
+        return CullInput(path: candidate.id, captureDate: info.captureDate, scores: scores, info: info)
     }
 }
 
@@ -99,6 +105,7 @@ private final class Pass: @unchecked Sendable {
     private let stateLock = NSLock()
     private let progressLock = NSLock()
     private var frames: [CullInput]
+    private var candidates: [ImportedFrameIndex.Candidate] = []
     private var taken = 0
     private var scored = 0
     private var stop: Stop?
@@ -113,11 +120,12 @@ private final class Pass: @unchecked Sendable {
         }
     }
 
-    func finish(_ index: Int, _ frame: CullInput, _ progress: (Int, Int) -> Void) {
+    func finish(_ index: Int, _ frame: CullInput, _ candidate: ImportedFrameIndex.Candidate, _ progress: (Int, Int) -> Void) {
         progressLock.withLock {
             let count: (scored: Int, total: Int)? = stateLock.withLock {
                 guard stop == nil else { return nil }
                 frames[index] = frame
+                candidates.append(candidate)
                 scored += 1
                 return (scored, frames.count)
             }
@@ -127,5 +135,7 @@ private final class Pass: @unchecked Sendable {
 
     func halt(_ reason: Stop) { stateLock.withLock { stop = stop ?? reason } }
 
-    var result: (frames: [CullInput], stop: Stop?) { stateLock.withLock { (frames, stop) } }
+    var result: (frames: [CullInput], candidates: [ImportedFrameIndex.Candidate], stop: Stop?) {
+        stateLock.withLock { (frames, candidates, stop) }
+    }
 }

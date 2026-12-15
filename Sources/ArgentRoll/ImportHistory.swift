@@ -25,16 +25,15 @@ public struct ImportedFrameFingerprint: Sendable, Hashable, Codable {
                   cameraModel: cameraModel)
     }
 
-    /// Reads the file's size via `stat` and pairs it with `info` (reading `ARWFrameInfo` when `info`
-    /// is not supplied). Returns `nil` when `url` is not a regular readable file.
-    public static func read(from url: URL, info: ARWFrameInfo? = nil) -> ImportedFrameFingerprint? {
-        guard let file = regularFile(at: url) else { return nil }
-        return read(from: url, size: file.st_size, info: info)
+    public static func read(from url: URL) -> Self? {
+        guard let stamp = SourceStamp.of(url) else { return nil }
+        return read(from: url, stamp: stamp)
     }
 
-    fileprivate static func read(from url: URL, size: Int64, info: ARWFrameInfo? = nil) -> Self {
-        let frameInfo = info ?? (try? ARWFrameInfo.read(from: url))
-        return Self(fileName: url.lastPathComponent, byteSize: size,
+    fileprivate static func read(from url: URL, stamp: SourceStamp, verifiedHeader: ARWFrameInfo? = nil) -> Self? {
+        let frameInfo = verifiedHeader ?? (try? ARWFrameInfo.read(from: url))
+        guard verifiedHeader != nil || SourceStamp.of(url) == stamp else { return nil }
+        return Self(fileName: url.lastPathComponent, byteSize: stamp.size,
                     captureDate: frameInfo?.captureDate, cameraModel: frameInfo?.model ?? "")
     }
 
@@ -49,13 +48,6 @@ public struct ImportedFrameFingerprint: Sendable, Hashable, Codable {
             return false
         }
         return true
-    }
-
-    fileprivate static func regularFile(at url: URL) -> stat? {
-        guard url.isFileURL else { return nil }
-        var info = stat()
-        guard stat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
-        return info
     }
 
     static func wholeMilliseconds(_ date: Date) -> Int64 {
@@ -391,11 +383,26 @@ public struct ImportedFrameIndex: Sendable {
         public let id: String
         public let url: URL
         public let info: ARWFrameInfo?
+        fileprivate let source: SourceStamp?
 
         public init(id: String, url: URL, info: ARWFrameInfo?) {
             self.id = id
             self.url = url
             self.info = info
+            source = nil
+        }
+
+        init(id: String, reading url: URL) {
+            self.id = id
+            self.url = url
+            guard let stamp = SourceStamp.of(url), let header = try? ARWFrameInfo.read(from: url),
+                  SourceStamp.of(url) == stamp else {
+                info = nil
+                source = nil
+                return
+            }
+            info = header
+            source = stamp
         }
     }
 
@@ -421,8 +428,8 @@ public struct ImportedFrameIndex: Sendable {
         let stamp: SourceStamp
         let fingerprint: ImportedFrameFingerprint
 
-        func isSameFile(as copy: stat) -> Bool {
-            stamp.device == copy.st_dev && stamp.inode == copy.st_ino
+        func isSameFile(device: Int32, inode: UInt64) -> Bool {
+            stamp.device == device && stamp.inode == inode
         }
     }
 
@@ -448,6 +455,12 @@ public struct ImportedFrameIndex: Sendable {
         var matches: [Int: Evidence] = [:]
         var inspected = IndexSet()
         var unreachableRecords = IndexSet()
+        var unavailableSources = IndexSet()
+
+        func retrying(_ candidates: IndexSet, offline: Bool) -> IndexSet {
+            let deferred = offline ? unavailableSources : unavailableSources.union(unreachableRecords)
+            return deferred.intersection(candidates)
+        }
     }
 
     private let sourcesByKey: [SizeNameKey: [Int]]
@@ -459,8 +472,10 @@ public struct ImportedFrameIndex: Sendable {
         var frames: [SourceFrame] = []
         for candidate in candidates {
             try Task.checkCancellation()
-            guard let stamp = SourceStamp.of(candidate.url) else { continue }
-            let fingerprint = ImportedFrameFingerprint.read(from: candidate.url, size: stamp.size, info: candidate.info)
+            guard let stamp = SourceStamp.of(candidate.url) ?? candidate.source else { continue }
+            let header = candidate.source == stamp ? candidate.info : nil
+            guard let fingerprint = ImportedFrameFingerprint.read(from: candidate.url, stamp: stamp,
+                                                                   verifiedHeader: header) else { continue }
             indices[SizeNameKey(fingerprint), default: []].append(frames.count)
             frames.append(SourceFrame(index: frames.count, id: candidate.id, url: candidate.url,
                                       stamp: stamp, fingerprint: fingerprint))
@@ -500,10 +515,16 @@ public struct ImportedFrameIndex: Sendable {
         }
 
         let added = library.filter { checkedRolls[$0.id] == nil }
-        let lost = forgetMissingRolls(in: library)
-        if !lost.isEmpty {
+        var retry = forgetMissingRolls(in: library)
+        var unavailable = IndexSet()
+        for roll in checkedRolls.values { unavailable.formUnion(roll.unavailableSources) }
+        for index in unavailable {
+            try Task.checkCancellation()
+            if currentSource(index) != nil { retry.insert(index) }
+        }
+        if !retry.isEmpty {
             let retained = library.filter { checkedRolls[$0.id] != nil }
-            try check(retained, candidates: lost, currentSource: currentSource,
+            try check(retained, candidates: retry, currentSource: currentSource,
                       history: history, notConnected: notConnected, resolve: resolve)
         }
         if !added.isEmpty {
@@ -568,10 +589,10 @@ public struct ImportedFrameIndex: Sendable {
 
         for roll in rolls {
             try Task.checkCancellation()
-            let retry = checkedRolls[roll.id]?.unreachableRecords.intersection(candidates)
+            let retry = checkedRolls[roll.id]?.retrying(candidates, offline: notConnected.contains(roll.id))
             var rollRecords = records[roll.id] ?? [:]
             if let retry {
-                guard !retry.isEmpty, !notConnected.contains(roll.id) else { continue }
+                guard !retry.isEmpty else { continue }
                 var deferred: [String: ImportHistoryStore.Record] = [:]
                 for index in retry {
                     let name = sources[index].fingerprint.fileName
@@ -579,6 +600,7 @@ public struct ImportedFrameIndex: Sendable {
                     updated[roll.id]?.matches[index] = nil
                 }
                 updated[roll.id]?.unreachableRecords.subtract(retry)
+                updated[roll.id]?.unavailableSources.subtract(retry)
                 updated[roll.id]?.inspected.subtract(retry)
                 rollRecords = deferred
             } else {
@@ -597,7 +619,11 @@ public struct ImportedFrameIndex: Sendable {
                 for index in indices {
                     try Task.checkCancellation()
                     if let retry, !retry.contains(index) { continue }
-                    guard let source = currentSource(index), record.fingerprint.matches(source.fingerprint) else { continue }
+                    guard let source = currentSource(index) else {
+                        updated[roll.id]?.unavailableSources.insert(index)
+                        continue
+                    }
+                    guard record.fingerprint.matches(source.fingerprint) else { continue }
                     let folder = try folder(for: roll)
                     if !didStartAccess {
                         didStartAccess = true
@@ -657,12 +683,15 @@ public struct ImportedFrameIndex: Sendable {
                 guard let size = values.fileSize else { return }
                 let key = SizeNameKey(raw: raw, size: Int64(size))
                 guard let indices = sourcesByKey[key] else { return }
-                let candidates = indices.compactMap { needed.contains($0) ? currentSource($0) : nil }
-                guard !candidates.isEmpty, let copy = ImportedFrameFingerprint.regularFile(at: raw),
-                      copy.st_size == size else { return }
-                let others = candidates.filter { !$0.isSameFile(as: copy) }
-                guard !others.isEmpty else { return }
-                let fingerprint = ImportedFrameFingerprint.read(from: raw, size: copy.st_size)
+                let candidates = indices.compactMap { index -> SourceFrame? in
+                    guard needed.contains(index) else { return nil }
+                    let source = currentSource(index)
+                    if source == nil { updated[roll.id]?.unavailableSources.insert(index) }
+                    return source
+                }
+                guard !candidates.isEmpty, let copy = SourceStamp.of(raw), copy.size == size else { return }
+                let others = candidates.filter { !$0.isSameFile(device: copy.device, inode: copy.inode) }
+                guard !others.isEmpty, let fingerprint = ImportedFrameFingerprint.read(from: raw, stamp: copy) else { return }
                 for source in others where source.fingerprint.matches(fingerprint) {
                     pending.remove(source.index)
                     needed.remove(source.index)
@@ -688,9 +717,9 @@ public struct ImportedFrameIndex: Sendable {
             return error == ENOENT || error == ENOTDIR ? .missing : .unreadable
         }
         guard copy.st_mode & S_IFMT == S_IFREG, copy.st_size == source.stamp.size else { return .missing }
-        if source.isSameFile(as: copy) { return .isSource }
+        if source.isSameFile(device: copy.st_dev, inode: copy.st_ino) { return .isSource }
         if record.removedAt != nil {
-            let fingerprint = ImportedFrameFingerprint.read(from: url, size: copy.st_size)
+            guard let fingerprint = ImportedFrameFingerprint.read(from: url) else { return .unreadable }
             guard record.fingerprint.matches(fingerprint) else { return .missing }
         }
         return .present
