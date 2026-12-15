@@ -727,35 +727,42 @@ extension RollModel {
         -> ([ImportFrame.ID: AlreadyImportedMatch], ImportHistoryStore.ReadIssue?) {
         // The session is already scanning, so no new move can start while this one finishes.
         await frameMoveTask?.value
+        await finishRollRestorations()
         try Task.checkCancellation()
         let byPath = Dictionary(headers.map { (ImportReview.path(of: $0.url, on: card), $0) }) { first, _ in first }
         let candidates = cull.frames.map { input in
             ImportedFrameIndex.Candidate(id: input.path, url: card.volume.appendingPathComponent(input.path), info: byPath[input.path]?.info)
         }
-        let history = importHistory, rolls = bookmarks.rolls, notConnected = unavailableRolls, resolve = resolveImportRoll
+        let history = importHistory, resolve = resolveImportRoll
         importLookupFrameCount = candidates.count
         defer {
             for removal in rollsForgottenDuringImportLookup.values { removal.apply() }
             rollsForgottenDuringImportLookup.removeAll()
             importLookupFrameCount = nil
         }
-        let lookup = Task.detached(priority: .userInitiated) {
-            let matches = try ImportedFrameIndex.findMatches(for: candidates, history: history, rolls: rolls,
-                                                            notConnected: notConnected, resolve: resolve)
-            return (matches, history.readIssue)
+        while true {
+            let rolls = bookmarks.rolls, notConnected = unavailableRolls
+            let lookup = Task.detached(priority: .userInitiated) {
+                let matches = try ImportedFrameIndex.findMatches(for: candidates, history: history, rolls: rolls,
+                                                                notConnected: notConnected, resolve: resolve)
+                return (matches, history.readIssue)
+            }
+            let result = await withTaskCancellationHandler {
+                await lookup.result
+            } onCancel: {
+                lookup.cancel()
+            }
+            await finishRollRestorations()
+            try Task.checkCancellation()
+            let (matches, issue) = try result.get()
+            let currentNames = Dictionary(uniqueKeysWithValues: bookmarks.rolls.map { ($0.id, $0.name) })
+            guard Set(rolls.map(\.id)).isSuperset(of: currentNames.keys) else { continue }
+            let currentMatches = matches.compactMapValues { match -> AlreadyImportedMatch? in
+                guard let name = currentNames[match.rollID] else { return nil }
+                return AlreadyImportedMatch(rollID: match.rollID, rollName: name, state: match.state)
+            }
+            return (currentMatches, issue)
         }
-        let (matches, issue) = try await withTaskCancellationHandler {
-            try await lookup.value
-        } onCancel: {
-            lookup.cancel()
-        }
-        try Task.checkCancellation()
-        let currentNames = Dictionary(uniqueKeysWithValues: bookmarks.rolls.map { ($0.id, $0.name) })
-        let currentMatches = matches.compactMapValues { match -> AlreadyImportedMatch? in
-            guard let name = currentNames[match.rollID] else { return nil }
-            return AlreadyImportedMatch(rollID: match.rollID, rollName: name, state: match.state)
-        }
-        return (currentMatches, issue)
     }
 
     private func importScanned(_ done: Int, of total: Int, run: Int) {

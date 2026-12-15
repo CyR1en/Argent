@@ -327,7 +327,7 @@ extension RollModel {
     }
 
     func removeLibraryRollWithUndo(id: UUID) -> RemovedLibraryRoll? {
-        guard let entry = bookmarks.roll(id: id) else { return nil }
+        guard !isQuitting, let entry = bookmarks.roll(id: id) else { return nil }
         let removed = RemovedLibraryRoll(entry: entry, recent: bookmarks.recents.first { $0.path == entry.path },
                                          history: importHistory.removal(of: id), savedCovers: coverStore.setAsideForUndo(id),
                                          covers: rollCovers[id] ?? [],
@@ -336,7 +336,24 @@ extension RollModel {
         return removed
     }
 
-    func restoreLibraryRoll(_ removed: RemovedLibraryRoll) async {
+    @discardableResult
+    func restoreLibraryRoll(_ removed: RemovedLibraryRoll) -> Task<Void, Never>? {
+        let id = removed.entry.id
+        guard !isQuitting else { return nil }
+        if let pending = rollRestorations[id] { return pending }
+        let restore = Task {
+            defer { rollRestorations[id] = nil }
+            await restoreRemovedRoll(removed)
+        }
+        rollRestorations[id] = restore
+        return restore
+    }
+
+    func finishRollRestorations() async {
+        while let pending = rollRestorations.values.first { await pending.value }
+    }
+
+    private func restoreRemovedRoll(_ removed: RemovedLibraryRoll) async {
         let id = removed.entry.id
         guard await bookmarks.restoreRoll(removed.entry, recent: removed.recent) else {
             message = "This folder is already in Rolls."

@@ -602,6 +602,7 @@ final class RollModel {
     @ObservationIgnored let bookmarks: BookmarkStore
     @ObservationIgnored let importHistory: ImportHistoryStore
     @ObservationIgnored var librarySearch = RollSearchIndex()
+    @ObservationIgnored var rollRestorations: [UUID: Task<Void, Never>] = [:]
     /// The Rolls page's rolls, as `bookmarks` keeps them (RollModel+Library).
     var library: [BookmarkStore.LibraryRoll] = []
     /// Each library roll's covers, by its id, once read; a roll with none has an empty list.
@@ -2199,6 +2200,7 @@ final class RollModel {
         await decisionSave?.value
         await flagSave?.value
         await merging.declinedRead?.value
+        await finishRollRestorations()
         let history = importHistory
         await Task.detached(priority: .utility) { history.flush() }.value
     }

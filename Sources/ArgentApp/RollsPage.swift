@@ -61,9 +61,9 @@ struct RollsPage: View {
                     HStack(spacing: Graphite.Metric.m) {
                         Text("Removed from Rolls").font(Graphite.Typeface.label)
                         Button("Undo") {
-                            self.removed = nil
-                            Task { await model.restoreLibraryRoll(removed) }
+                            if model.restoreLibraryRoll(removed) != nil { self.removed = nil }
                         }
+                        .disabled(model.isQuitting)
                         .buttonStyle(.graphite(.secondary, size: .small))
                         CloseButton(help: "Dismiss") { self.removed = nil }
                     }

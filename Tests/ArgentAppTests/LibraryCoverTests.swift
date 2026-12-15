@@ -117,7 +117,7 @@ import Testing
         #expect(first.coverStore.covers(for: id).isEmpty)
         first.coverStore.keep([Self.image()], for: id, generation: previous)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        await first.restoreLibraryRoll(removal)
+        await first.restoreLibraryRoll(removal)?.value
         first.coverStore.keep([Self.image()], for: id, generation: previous)
         if loaded { #expect(first.rollCovers[id]?.map(\.width) == images.map(\.width)) }
         let next = model(in: folder)
@@ -171,7 +171,7 @@ import Testing
         #expect(next.coverStore.covers(for: id).count == 1)
         let removal = try #require(next.removeLibraryRollWithUndo(id: id))
         await next.bookmarks.sweepExpiredCovers(in: next.coverStore)
-        await next.restoreLibraryRoll(removal)
+        await next.restoreLibraryRoll(removal)?.value
         #expect(next.coverStore.covers(for: id).count == 1)
     }
 

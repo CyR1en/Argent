@@ -29,8 +29,12 @@ import Testing
         try #require(library.removeRoll(id: removed.id))
         try FileManager.default.moveItem(at: original, to: moved)
         let path = moved.canonicalPath
-        let readd = { @MainActor in _ = library.addRoll(moved, origin: .inPlace) }
-        let restored = await library.restoreRoll(removed, recent: nil) { roll in
+        let resolve = library.folderPath
+        let readd = { @MainActor in
+            library.folderPath = resolve
+            _ = library.addRoll(moved, origin: .inPlace)
+        }
+        library.folderPath = { roll in
             #expect(!Thread.isMainThread)
             if roll.id == other.id {
                 let added = DispatchSemaphore(value: 0)
@@ -40,8 +44,9 @@ import Testing
                 }
                 #expect(added.wait(timeout: .now() + 5) == .success)
             }
-            return roll.id == removed.id ? path : roll.path
+            return resolve(roll)
         }
+        let restored = await library.restoreRoll(removed, recent: nil)
         let replacement = try #require(library.roll(atPath: path))
         #expect(!restored)
         #expect(library.rolls == [other, replacement])

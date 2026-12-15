@@ -98,6 +98,7 @@ public final class BookmarkStore {
     public let file: URL
     private let creation: URL.BookmarkCreationOptions
     private let resolution: URL.BookmarkResolutionOptions
+    var folderPath: @Sendable (LibraryRoll) -> String?
     private let canSave: Bool
     private var contents: Contents
     private var expiredCoverRemovals: Set<UUID> = []
@@ -108,6 +109,8 @@ public final class BookmarkStore {
         self.file = file
         creation = securityScoped ? [.withSecurityScope] : []
         resolution = securityScoped ? [.withSecurityScope] : []
+        let options = resolution.union([.withoutUI, .withoutMounting])
+        folderPath = { Self.resolve($0.bookmark, options: options)?.url.canonicalPath }
         do {
             contents = try JSONDecoder().decode(Contents.self, from: Data(contentsOf: file))
             canSave = true
@@ -216,11 +219,6 @@ public final class BookmarkStore {
         return rolls.first { $0.path == path || $0.path == key }
     }
 
-    private var folderPath: @Sendable (LibraryRoll) -> String? {
-        let options = resolution.union([.withoutUI, .withoutMounting])
-        return { Self.resolve($0.bookmark, options: options)?.url.canonicalPath }
-    }
-
     private static func indexOfFolder(at path: String, in rolls: [LibraryRoll], resolve: (LibraryRoll) -> String?) -> Int? {
         rolls.firstIndex { $0.path == path }
             ?? rolls.firstIndex { resolve($0) == path }
@@ -298,10 +296,6 @@ public final class BookmarkStore {
         if contents.pendingCoverRemovals?.isEmpty == true { contents.pendingCoverRemovals = nil }
     }
 
-    public nonisolated(nonsending) func restoreRoll(_ entry: LibraryRoll, recent: Recent?) async -> Bool {
-        await restoreRoll(entry, recent: recent, resolve: folderPath)
-    }
-
     @concurrent private static func containsFolder(_ entry: LibraryRoll, in rolls: [LibraryRoll],
                                                    resolve: @Sendable (LibraryRoll) -> String?) async -> Bool {
         let path = entry.path.canonicalPath
@@ -310,12 +304,11 @@ public final class BookmarkStore {
         return indexOfFolder(at: current, in: rolls, resolve: resolve) != nil
     }
 
-    nonisolated(nonsending) func restoreRoll(_ entry: LibraryRoll, recent: Recent?,
-                                             resolve: @Sendable (LibraryRoll) -> String?) async -> Bool {
+    public nonisolated(nonsending) func restoreRoll(_ entry: LibraryRoll, recent: Recent?) async -> Bool {
         while !rolls.isEmpty {
             let snapshot = rolls
             guard !snapshot.contains(where: { $0.id == entry.id || $0.path == entry.path }) else { return false }
-            let duplicate = await Self.containsFolder(entry, in: snapshot, resolve: resolve)
+            let duplicate = await Self.containsFolder(entry, in: snapshot, resolve: folderPath)
             guard snapshot.elementsEqual(rolls, by: {
                 $0.id == $1.id && $0.path == $1.path && $0.bookmark == $1.bookmark
             }) else { continue }
