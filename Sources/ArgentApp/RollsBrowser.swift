@@ -151,6 +151,7 @@ struct RollSearchIndex: Sendable {
                 date.formatted(style.weekday(.abbreviated).month(.abbreviated).day().year()),
                 date.formatted(style.month(.wide).year()),
                 date.formatted(style.month(.wide).day()),
+                date.formatted(style.weekday(.wide)),
                 date.formatted(style.weekday(.abbreviated).month(.abbreviated).day()),
             ].map { normalize($0, locale: locale) }
         }

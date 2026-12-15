@@ -113,7 +113,7 @@ import Testing
             let december = try #require(browser.results(in: model).months.first)
             #expect(december.title == month)
             browser.toggle(december)
-            for query in ["  MONTREAL ", abbreviated, month, "2026-12-08", day] {
+            for query in ["  MONTREAL ", abbreviated, month, "2026-12-08", day, entry.dateStamp] {
                 browser.query = query
                 let matches = browser.results(in: model)
                 #expect(matches.months == [december])
@@ -156,6 +156,9 @@ import Testing
             #expect(!finds("2026-12-08", zone: denver))
             entry.firstCapture = nearMidnight
             #expect(finds("2026-12-08", zone: denver))
+            let malayalam = Locale(identifier: "ml_IN")
+            let weekday = nearMidnight.formatted(Date.FormatStyle(locale: malayalam, timeZone: .gmt).weekday(.wide))
+            #expect(finds(weekday, locale: malayalam.identifier))
             entry.firstCapture = nearMidnight.addingTimeInterval(86400)
             #expect(!finds("2026-12-08", zone: denver))
             #expect(finds("2026-12-09", zone: denver))
