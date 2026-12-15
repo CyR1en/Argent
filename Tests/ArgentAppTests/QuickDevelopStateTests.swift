@@ -219,7 +219,7 @@ import Testing
             }
             let card = Card(volume: URL(fileURLWithPath: "/Volumes/Untitled"), name: "Untitled", rawCount: 0)
             model.showWorkspacePage(.roll)
-            model.importSession = .reviewing(ImportReview(card: card, frames: [], headers: [], settings: CullSettings()))
+            model.importSession = .reviewing(ImportReview(card: card, frames: [], settings: CullSettings()))
             defer { model.importSession = .idle }
             #expect(model.workspacePage == .importReview && !model.developAsksSettings)
             model.developSelection()
@@ -243,7 +243,7 @@ import Testing
     @Test func theDialogStaysThroughACopyBehindTheRollAndGoesWithAReview() async throws {
         try await Self.withModel { model, frames, fixture in
             let card = Card(volume: URL(fileURLWithPath: "/Volumes/Untitled"), name: "Untitled", rawCount: 2)
-            let review = ImportReview(card: card, frames: [], headers: [], settings: CullSettings())
+            let review = ImportReview(card: card, frames: [], settings: CullSettings())
             let folder = fixture.folder.appendingPathComponent("Imported")
             defer { model.importSession = .idle }
             model.askToDevelop([frames[0]])

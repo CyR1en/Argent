@@ -77,6 +77,7 @@ public final class BookmarkStore {
         /// The library, in the order the rolls were added; `nil` in a file written before it, whose recents
         /// then become its first rolls.
         var rolls: [LibraryRoll]?
+        var pendingCoverRemovals: Set<UUID>?
     }
 
     private struct Destination: Codable {
@@ -97,8 +98,10 @@ public final class BookmarkStore {
     public let file: URL
     private let creation: URL.BookmarkCreationOptions
     private let resolution: URL.BookmarkResolutionOptions
+    var folderPath: @Sendable (LibraryRoll) -> String?
     private let canSave: Bool
     private var contents: Contents
+    private var expiredCoverRemovals: Set<UUID> = []
 
     /// `securityScoped` is false only for tests run outside the sandbox.
     /// If the saved library cannot be loaded, changes stay in memory for the session so the file can be recovered.
@@ -106,6 +109,8 @@ public final class BookmarkStore {
         self.file = file
         creation = securityScoped ? [.withSecurityScope] : []
         resolution = securityScoped ? [.withSecurityScope] : []
+        let options = resolution.union([.withoutUI, .withoutMounting])
+        folderPath = { Self.resolve($0.bookmark, options: options)?.url.canonicalPath }
         do {
             contents = try JSONDecoder().decode(Contents.self, from: Data(contentsOf: file))
             canSave = true
@@ -125,6 +130,9 @@ public final class BookmarkStore {
                             firstCapture: nil, frameCount: nil)
             }
             save()
+        }
+        if let pending = contents.pendingCoverRemovals {
+            expiredCoverRemovals = pending.subtracting(rolls.lazy.map(\.id))
         }
         // Older subfolder choices used the roll's path. Its library ID follows it when Finder moves it.
         for index in contents.destinations.indices {
@@ -211,6 +219,11 @@ public final class BookmarkStore {
         return rolls.first { $0.path == path || $0.path == key }
     }
 
+    private static func indexOfFolder(at path: String, in rolls: [LibraryRoll], resolve: (LibraryRoll) -> String?) -> Int? {
+        rolls.firstIndex { $0.path == path }
+            ?? rolls.firstIndex { resolve($0) == path }
+    }
+
     /// Adds `folder` to the library, or finds it there already: a roll added again keeps its id, its name and its
     /// covers, takes a fresh bookmark, and becomes `imported` when Import has copied into it. Call it while the app can
     /// reach the folder. Returns the roll, or `nil` when no bookmark could be made.
@@ -222,8 +235,7 @@ public final class BookmarkStore {
         let path = folder.canonicalPath
         var rolls = contents.rolls ?? []
         // A folder opened directly after a Finder move still belongs to the same library roll.
-        if let index = rolls.firstIndex(where: { $0.path == path })
-            ?? rolls.firstIndex(where: { resolve($0.bookmark, options: .withoutMounting)?.url.canonicalPath == path }) {
+        if let index = Self.indexOfFolder(at: path, in: rolls, resolve: folderPath) {
             rolls[index].path = path
             rolls[index].volume = Self.volumeName(ofPath: path)
             rolls[index].bookmark = bookmark
@@ -258,10 +270,61 @@ public final class BookmarkStore {
 
     /// Forgets the roll `id`; its folder and its files are not touched. Returns whether it was there.
     @discardableResult
-    public func removeRoll(id: UUID) -> Bool {
+    public func removeRoll(id: UUID, deferringCoverRemoval: Bool = false) -> Bool {
         guard var rolls = contents.rolls, let index = rolls.firstIndex(where: { $0.id == id }) else { return false }
         rolls.remove(at: index)
         contents.rolls = rolls
+        if deferringCoverRemoval {
+            if contents.pendingCoverRemovals == nil { contents.pendingCoverRemovals = [] }
+            contents.pendingCoverRemovals?.insert(id)
+        }
+        save()
+        return true
+    }
+
+    public nonisolated(nonsending) func sweepExpiredCovers(in store: RollCoverStore) async {
+        guard !expiredCoverRemovals.isEmpty else { return }
+        let cleared = await store.removeExpired(expiredCoverRemovals)
+        guard !cleared.isEmpty else { return }
+        clearPendingCoverRemovals(cleared)
+        save()
+    }
+
+    private func clearPendingCoverRemovals(_ ids: Set<UUID>) {
+        expiredCoverRemovals.subtract(ids)
+        contents.pendingCoverRemovals?.subtract(ids)
+        if contents.pendingCoverRemovals?.isEmpty == true { contents.pendingCoverRemovals = nil }
+    }
+
+    @concurrent private static func containsFolder(_ entry: LibraryRoll, in rolls: [LibraryRoll],
+                                                   resolve: @Sendable (LibraryRoll) -> String?) async -> Bool {
+        let path = entry.path.canonicalPath
+        if rolls.contains(where: { $0.path == path }) { return true }
+        guard let current = resolve(entry) else { return false }
+        return indexOfFolder(at: current, in: rolls, resolve: resolve) != nil
+    }
+
+    public nonisolated(nonsending) func restoreRoll(_ entry: LibraryRoll, recent: Recent?) async -> Bool {
+        while !rolls.isEmpty {
+            let snapshot = rolls
+            guard !snapshot.contains(where: { $0.id == entry.id || $0.path == entry.path }) else { return false }
+            let duplicate = await Self.containsFolder(entry, in: snapshot, resolve: folderPath)
+            guard snapshot.elementsEqual(rolls, by: {
+                $0.id == $1.id && $0.path == $1.path && $0.bookmark == $1.bookmark
+            }) else { continue }
+            if duplicate { return false }
+            break
+        }
+        var restored = rolls
+        let slot = restored.firstIndex { $0.added > entry.added } ?? restored.endIndex
+        restored.insert(entry, at: slot)
+        contents.rolls = restored
+        clearPendingCoverRemovals([entry.id])
+        if let recent, recent.path == entry.path, !recents.contains(where: { $0.path == recent.path }) {
+            let index = recents.firstIndex { $0.opened < recent.opened } ?? recents.endIndex
+            contents.recents.insert(recent, at: index)
+            if recents.count > Self.keptRecents { contents.recents.removeLast() }
+        }
         save()
         return true
     }
@@ -294,7 +357,7 @@ public final class BookmarkStore {
     private static func readableFolder(_ bookmark: Data, options: URL.BookmarkResolutionOptions) -> URL? {
         var stale = false
         guard let folder = try? URL(resolvingBookmarkData: bookmark, options: options,
-                                    relativeTo: nil, bookmarkDataIsStale: &stale) else { return nil }
+                                    relativeTo: nil, bookmarkDataIsStale: &stale), folder.isFileURL else { return nil }
         let accessing = folder.startAccessingSecurityScopedResource()
         defer { if accessing { folder.stopAccessingSecurityScopedResource() } }
         var isDirectory: ObjCBool = false
@@ -415,9 +478,13 @@ public final class BookmarkStore {
 
     // MARK: Storage
 
-    private func resolve(_ bookmark: Data, options: URL.BookmarkResolutionOptions = []) -> (url: URL, isStale: Bool)? {
+    private func resolve(_ bookmark: Data) -> (url: URL, isStale: Bool)? {
+        Self.resolve(bookmark, options: resolution.union(.withoutUI))
+    }
+
+    private static func resolve(_ bookmark: Data, options: URL.BookmarkResolutionOptions) -> (url: URL, isStale: Bool)? {
         var stale = false
-        guard let url = try? URL(resolvingBookmarkData: bookmark, options: resolution.union(.withoutUI).union(options),
+        guard let url = try? URL(resolvingBookmarkData: bookmark, options: options,
                                  relativeTo: nil, bookmarkDataIsStale: &stale)
         else { return nil }
         return (url, stale)

@@ -120,6 +120,139 @@ import Testing
         }
     }
 
+    @Test func undoRemovingARollRestoresBothImportedAndRemovedFrameMatches() async throws {
+        try await Self.withCard { fixture in
+            let model = fixture.model
+            let roll = try await fixture.importCard()
+            let frames = try await fixture.open(roll)
+            model.removeFromRoll([frames[0]])
+            await model.frameMoveTask?.value
+            let removal = try #require(model.removeLibraryRollWithUndo(id: roll.id))
+            #expect(model.importHistory.records(in: roll.id).isEmpty)
+            await model.restoreLibraryRoll(removal)?.value
+            let review = try await fixture.scan()
+            #expect(review.match(frames[0]) == AlreadyImportedMatch(rollID: roll.id, rollName: roll.name, state: .removed))
+            #expect(review.match(frames[1]) == AlreadyImportedMatch(rollID: roll.id, rollName: roll.name, state: .inRoll))
+        }
+    }
+
+    @Test func removalAndImmediateUndoDoNotWaitForAPendingHistoryWrite() async throws {
+        let gate = WorkGate()
+        try await Self.withCard(history: { file in
+            ImportHistoryStore(file: file, saveDelay: .seconds(60)) { data, file in
+                gate.hold()
+                try data.write(to: file, options: .atomic)
+            }
+        }) { fixture in
+            let model = fixture.model
+            let roll = try fixture.emptyRoll("Kyoto")
+            let first = ImportedFrameFingerprint(fileName: "A.ARW", byteSize: 10, captureDateMs: 100, cameraModel: "")
+            let next = ImportedFrameFingerprint(fileName: "B.ARW", byteSize: 20, captureDateMs: 200, cameraModel: "")
+            let history = model.importHistory
+            history.record([.init(fingerprint: first, sha256: nil, rollID: roll.id)])
+            let writing = Task.detached { history.flush() }
+            defer { gate.release() }
+            try await gate.waitUntilHeld()
+            history.record([.init(fingerprint: next, sha256: nil, rollID: roll.id)])
+            let removal = try #require(model.removeLibraryRollWithUndo(id: roll.id))
+            #expect(model.library.isEmpty)
+            await model.restoreLibraryRoll(removal)?.value
+            #expect(model.library == [roll])
+            gate.release()
+            await writing.value
+            #expect(Set(history.records(in: roll.id).map(\.fingerprint)) == [first, next])
+        }
+    }
+
+    @Test func undoAfterLookupDoesNotResurrectAnImportRecordTheLookupDiscarded() async throws {
+        try await Self.withCard { fixture in
+            let model = fixture.model
+            let roll = try await fixture.importCard()
+            let folder = URL(fileURLWithPath: roll.path, isDirectory: true)
+            let gone = try #require(RollScanner.rawFiles(in: folder).first)
+            try FileManager.default.removeItem(at: gone)
+            let gate = WorkGate()
+            defer { gate.release() }
+            model.resolveImportRoll = { _ in gate.hold(); return folder }
+            model.startImport(fixture.card)
+            try await gate.waitUntilHeld()
+            let removal = try #require(model.removeLibraryRollWithUndo(id: roll.id))
+            gate.release()
+            await model.importTask?.value
+            #expect(model.importHistory.records(in: roll.id).isEmpty)
+            await model.restoreLibraryRoll(removal)?.value
+            let restored = model.importHistory.records(in: roll.id)
+            #expect(restored.count == 2)
+            #expect(!restored.contains { $0.fingerprint.fileName == gone.lastPathComponent.lowercased() })
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func aReplacementDuringLookupUsesItsOwnPreviewAndCullDate(originalHadPreview: Bool) async throws {
+        try await Self.withCard { fixture in
+            let model = fixture.model
+            let path = "DCIM/100MSDCF/DSC00001.ARW"
+            let raw = fixture.card.volume.appendingPathComponent(path)
+            if originalHadPreview {
+                try Data(ImportSessionTests.previewARW(captured: "2026:11:11 10:00:00", shade: 0.5)).write(to: raw)
+            }
+            let roll = try await fixture.importCard()
+            let gate = WorkGate()
+            defer { gate.release() }
+            let folder = URL(fileURLWithPath: roll.path, isDirectory: true)
+            model.resolveImportRoll = { _ in gate.hold(); return folder }
+            model.startImport(fixture.card)
+            try await gate.waitUntilHeld()
+            if originalHadPreview {
+                try writeSequenceHeader(raw, captured: "2026:11:12 10:00:00", tail: Data("X".utf8))
+            } else {
+                try Data(ImportSessionTests.previewARW(captured: "2026:11:12 10:00:00", shade: 0.5))
+                    .write(to: raw, options: .atomic)
+            }
+            let replacement = try #require(ImportedFrameFingerprint.read(from: raw))
+            gate.release()
+            await model.importTask?.value
+
+            var review = try #require(model.currentImportReview)
+            #expect(review.alreadyImported.count == 2)
+            #expect(review.alreadyImported[path] == nil && review.isKept(path))
+            #expect(review.defaultName == "2026-11-12")
+            let frame = try #require(review.frames.first { $0.id == path }?.frame)
+            #expect(frame.info.captureDate.map(ImportedFrameFingerprint.wholeMilliseconds) == replacement.captureDateMs)
+            #expect(review.frames.last?.id == path)
+            #expect((frame.info.preview == nil) == originalHadPreview)
+            review.judge(with: .init(failedBelow: 2))
+            #expect(review.verdicts[path]?.keep == originalHadPreview)
+        }
+    }
+
+    @Test func repeatedReplacementsStopTheScanInsteadOfPublishingStaleScores() async throws {
+        try await Self.withCard { fixture in
+            let model = fixture.model
+            let other = try fixture.emptyRoll("Other")
+            let raw = fixture.card.volume.appendingPathComponent("DCIM/100MSDCF/DSC00001.ARW")
+            let data = try Data(contentsOf: raw)
+            let calls = Mutex(0)
+            model.resolveImportRoll = { _ in
+                let pass = calls.withLock { $0 += 1; return $0 }
+                if pass <= 2 {
+                    do { try data.write(to: raw, options: .atomic) }
+                    catch { Issue.record(error) }
+                }
+                return URL(fileURLWithPath: other.path)
+            }
+            model.startImport(fixture.card)
+            await model.importTask?.value
+            #expect(calls.withLock { $0 } == 2)
+            guard case .failed(_, let message, _) = model.importSession else {
+                Issue.record("A changing file reached the review")
+                return
+            }
+            #expect(message.contains(raw.lastPathComponent))
+            #expect(model.importLookupFrameCount == nil)
+        }
+    }
+
     @Test func aRenameDuringLookupSuppliesTheCurrentRollName() async throws {
         try await Self.withCard { fixture in
             let model = fixture.model
@@ -136,6 +269,104 @@ import Testing
             let review = try #require(model.currentImportReview)
             #expect(review.alreadyImported.count == fixture.card.rawCount)
             #expect(review.alreadyImported.values.allSatisfy { $0.rollID == roll.id && $0.rollName == "Kyoto" })
+        }
+    }
+
+    @Test func undoingRemovalDuringLookupKeepsTheRollInTheImportReview() async throws {
+        try await Self.withCard { fixture in
+            let model = fixture.model
+            let roll = try await fixture.importCard()
+            let gate = WorkGate()
+            defer { gate.release() }
+            model.resolveImportRoll = { _ in gate.hold(); return nil }
+            model.startImport(fixture.card)
+            try await gate.waitUntilHeld()
+            let removal = try #require(model.removeLibraryRollWithUndo(id: roll.id))
+            await model.restoreLibraryRoll(removal)?.value
+            gate.release()
+            await model.importTask?.value
+
+            let review = try #require(model.currentImportReview)
+            #expect(review.alreadyImported.count == fixture.card.rawCount)
+            #expect(review.alreadyImported.values.allSatisfy { $0.rollID == roll.id })
+            #expect(model.importHistory.records(in: roll.id).count == fixture.card.rawCount)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func reviewWaitsForUndoEvenWhenTheRollWasAbsentFromTheLookup(removedBeforeLookup: Bool) async throws {
+        try await Self.withCard { fixture in
+            let model = fixture.model
+            let roll = try await fixture.importCard()
+            let other = try fixture.emptyRoll("Other")
+            let first = removedBeforeLookup ? model.removeLibraryRollWithUndo(id: roll.id) : nil
+            let lookup = WorkGate(), restoring = WorkGate()
+            defer { lookup.release(); restoring.release() }
+            let resolved = Mutex<[UUID: Int]>([:])
+            // The imported roll's drive is away. Other answers, so restoring the roll must not ask it again.
+            let otherID = other.id, otherFolder = URL(fileURLWithPath: other.path, isDirectory: true)
+            model.resolveImportRoll = { entry in
+                resolved.withLock { $0[entry.id, default: 0] += 1 }
+                lookup.hold()
+                return entry.id == otherID ? otherFolder : nil
+            }
+            model.startImport(fixture.card)
+            try await lookup.waitUntilHeld()
+            let removal = try #require(first ?? model.removeLibraryRollWithUndo(id: roll.id))
+            let resolve = model.bookmarks.folderPath
+            model.bookmarks.folderPath = { roll in restoring.hold(); return resolve(roll) }
+            let undo = try #require(model.restoreLibraryRoll(removal))
+            try await restoring.waitUntilHeld()
+            lookup.release()
+            try await Task.sleep(for: .milliseconds(100))
+            #expect(model.currentImportReview == nil)
+            restoring.release()
+            await undo.value
+            await model.importTask?.value
+            let review = try #require(model.currentImportReview)
+            #expect(review.alreadyImported.count == fixture.card.rawCount)
+            #expect(review.alreadyImported.values.allSatisfy { $0.rollID == roll.id })
+            #expect(model.importHistory.records(in: roll.id).count == fixture.card.rawCount)
+            #expect(resolved.withLock { $0 } == [roll.id: 1, other.id: 1])
+        }
+    }
+
+    /// The roll's drive does not answer the first lookup. Undo restores another roll meanwhile, so the lookup runs
+    /// again, and the roll's folder, back by then, has the last word on its frames.
+    @Test(arguments: [false, true])
+    func aRollThatDidNotAnswerIsAskedAgainWhenUndoRepeatsTheLookup(framesKept: Bool) async throws {
+        try await Self.withCard { fixture in
+            let model = fixture.model
+            let roll = try await fixture.importCard()
+            let other = try fixture.emptyRoll("Other")
+            let removal = try #require(model.removeLibraryRollWithUndo(id: other.id))
+            if !framesKept {
+                for raw in RollScanner.rawFiles(in: URL(fileURLWithPath: roll.path)) { try FileManager.default.removeItem(at: raw) }
+            }
+            let gate = WorkGate()
+            defer { gate.release() }
+            let rollID = roll.id, folder = model.resolveImportRoll
+            let asked = Mutex(0)
+            model.resolveImportRoll = { entry in
+                guard entry.id == rollID, asked.withLock({ $0 += 1; return $0 }) == 1 else { return folder(entry) }
+                gate.hold()
+                return nil
+            }
+            model.startImport(fixture.card)
+            try await gate.waitUntilHeld()
+            await model.restoreLibraryRoll(removal)?.value
+            gate.release()
+            await model.importTask?.value
+
+            let review = try #require(model.currentImportReview)
+            #expect(asked.withLock { $0 } == 2)
+            if framesKept {
+                #expect(review.alreadyImported.count == fixture.card.rawCount)
+                #expect(review.alreadyImported.values.allSatisfy { $0.rollID == rollID && $0.state == .inRoll })
+            } else {
+                #expect(review.alreadyImported.isEmpty)
+            }
+            #expect(model.importHistory.records(in: rollID).count == (framesKept ? fixture.card.rawCount : 0))
         }
     }
 
@@ -234,6 +465,24 @@ import Testing
             #expect(records.map(\.fingerprint.fileName) == [review.frames[0].frame?.url.lastPathComponent.lowercased()])
             #expect(records.first?.sha256 != nil)
             #expect(RollScanner.rawFiles(in: folder).count == 2)
+        }
+    }
+
+    @Test func aVerifiedCopyWithoutAReadableHeaderIsRecordedButNeverMarksAnotherPhotoImported() async throws {
+        try await Self.withCard { fixture in
+            let raw = try #require(RollScanner.rawFiles(in: fixture.card.volume).first)
+            let photo = try Data(contentsOf: raw)
+            try Data(repeating: 0, count: photo.count).write(to: raw)
+            let roll = try await fixture.importCard()
+            let records = fixture.model.importHistory.records(in: roll.id)
+            let landed = try #require(records.first { $0.fingerprint.fileName == raw.lastPathComponent.lowercased() })
+            #expect(landed.sha256 != nil)
+            #expect(landed.fingerprint.captureDateMs == nil)
+            try photo.write(to: raw)
+            let review = try await fixture.scan()
+            let replacement = try #require(review.frames.first { $0.name == raw.deletingPathExtension().lastPathComponent })
+            #expect(review.alreadyImported[replacement.id] == nil)
+            #expect(review.alreadyImported.count + 1 == fixture.card.rawCount)
         }
     }
 
@@ -594,6 +843,40 @@ import Testing
         }
     }
 
+    @Test(arguments: [false, true])
+    func quitWaitsForUndoToRestoreBothTheBookmarkAndTheSavedHistory(duringLookup: Bool) async throws {
+        try await Self.withCard { fixture in
+            let model = fixture.model
+            let roll = try await fixture.importCard()
+            _ = try fixture.emptyRoll("Other")
+            let lookup = WorkGate(), restoring = WorkGate()
+            defer { lookup.release(); restoring.release() }
+            if duringLookup {
+                model.resolveImportRoll = { _ in lookup.hold(); return nil }
+                model.startImport(fixture.card)
+                try await lookup.waitUntilHeld()
+            }
+            let removal = try #require(model.removeLibraryRollWithUndo(id: roll.id))
+            let resolve = model.bookmarks.folderPath
+            model.bookmarks.folderPath = { roll in restoring.hold(); return resolve(roll) }
+            let undo = try #require(model.restoreLibraryRoll(removal))
+            model.isQuitting = true
+            let release = Task {
+                try await restoring.waitUntilHeld()
+                lookup.release()
+                try? await Task.sleep(for: .milliseconds(100))
+                restoring.release()
+            }
+            await model.finishWritesForQuit()
+            let library = BookmarkStore(file: model.bookmarks.file, securityScoped: false)
+            let saved = ImportHistoryStore(file: fixture.recordFile).records(in: roll.id)
+            #expect(library.roll(id: roll.id) == roll)
+            #expect(saved.count == fixture.card.rawCount)
+            try await release.value
+            await undo.value
+        }
+    }
+
     @Test func quitWaitsForMovedRecordsToBeSavedUnderTheirNewRoll() async throws {
         try await Self.withCard { fixture in
             let model = fixture.model
@@ -660,6 +943,7 @@ import Testing
     }
 
     private static func withCard(prepareRecord: (URL, URL) throws -> Void = { _, _ in },
+                                 history: (URL) -> ImportHistoryStore = { ImportHistoryStore(file: $0) },
                                  _ body: (Fixture) async throws -> Void) async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("argent-import-record-\(UUID().uuidString)")
         let volume = root.appendingPathComponent("Untitled")
@@ -676,7 +960,7 @@ import Testing
         let recordFile = root.appendingPathComponent("ImportHistory.json")
         try prepareRecord(recordFile, raws[0])
         let model = RollModel(bookmarks: BookmarkStore(file: root.appendingPathComponent("bookmarks.json"), securityScoped: false),
-                              importHistory: ImportHistoryStore(file: recordFile), stocksDirectory: rolls,
+                              importHistory: history(recordFile), stocksDirectory: rolls,
                               decisions: AutoDecisionStore(library: rolls), flagStore: FlagStore(library: rolls),
                               recipeLibrary: rolls, previewCache: root.appendingPathComponent("Linear Previews"), digestsFile: nil,
                               presetStore: PresetStore(folder: root.appendingPathComponent("Presets", isDirectory: true)))

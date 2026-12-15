@@ -536,7 +536,7 @@ private struct RailSettingsPod: View {
 }
 
 /// The icon, background progress ring, and attention dot shared by room buttons and Settings.
-private struct RailGlyph: View {
+struct RailGlyph: View {
     let symbol: String
     let size: CGFloat
     let iconSize: CGFloat

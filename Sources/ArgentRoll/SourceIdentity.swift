@@ -43,7 +43,11 @@ public struct SourceStamp: Sendable, Hashable, Codable {
         let path = url.path
         var info = stat()
         guard stat(path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
-        return SourceStamp(info, keepsChangeTime: ChangeTimes.shared.kept(on: info.st_dev) { statfs(path, &$0) })
+        return SourceStamp(info, path: path)
+    }
+
+    init?(_ info: stat, path: String) {
+        self.init(info, keepsChangeTime: ChangeTimes.shared.kept(on: info.st_dev) { statfs(path, &$0) })
     }
 
     static func of(descriptor: Int32) -> SourceStamp? {

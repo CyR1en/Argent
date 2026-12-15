@@ -66,12 +66,8 @@ struct ImportNotice: Equatable {
 extension RollModel {
     private static let libraryLog = Logger(subsystem: "camera.argent.Argent", category: "library")
 
-    /// The library's rolls, newest first by their date (the first frame's, or when they were added), named as
-    /// `filter` asks, case and diacritics aside; all of them for an empty filter.
     func libraryRolls(matching filter: String = "", oldestFirst: Bool = false) -> [BookmarkStore.LibraryRoll] {
-        let needle = filter.trimmingCharacters(in: .whitespaces)
-        let matched = needle.isEmpty ? library
-            : library.filter { $0.name.range(of: needle, options: [.caseInsensitive, .diacriticInsensitive]) != nil }
+        let matched = librarySearch.filter(library, matching: filter)
         // Rolls of one date, as a card imported twice in a day, list the one added last first.
         return matched.sorted { $0.date == $1.date ? $0.added > $1.added : oldestFirst ? $0.date < $1.date : $0.date > $1.date }
     }
@@ -89,15 +85,20 @@ extension RollModel {
 
     /// A click on a roll of the page: back to it when it is the roll open now, otherwise it opens. One that cannot be
     /// reached says so, and the page marks it.
-    func openLibraryRoll(id: UUID) {
+    func openLibraryRoll(id: UUID, onUnavailable: (() -> Void)? = nil) {
         guard let entry = bookmarks.roll(id: id) else { return }
         if entry.path == roll?.folder.canonicalPath {
             showRoll()
             return
         }
         guard let folder = bookmarks.resolve(entry) else {
-            message = Self.unavailableText(entry)
             unavailableRolls.insert(id)
+            if let onUnavailable {
+                if message == Self.unavailableText(entry) { message = nil }
+                onUnavailable()
+            } else {
+                message = Self.unavailableText(entry)
+            }
             return
         }
         unavailableRolls.remove(id)
@@ -316,19 +317,84 @@ extension RollModel {
         }
     }
 
+    struct RemovedLibraryRoll {
+        let entry: BookmarkStore.LibraryRoll
+        let recent: BookmarkStore.Recent?
+        let history: ImportHistoryStore.RollRemoval
+        let savedCovers: RollCoverStore.RemovedCovers
+        let covers: [CGImage]
+        let wasOffline: Bool
+    }
+
+    func removeLibraryRollWithUndo(id: UUID) -> RemovedLibraryRoll? {
+        guard !isQuitting, let entry = bookmarks.roll(id: id) else { return nil }
+        let removed = RemovedLibraryRoll(entry: entry, recent: bookmarks.recents.first { $0.path == entry.path },
+                                         history: importHistory.removal(of: id), savedCovers: coverStore.setAsideForUndo(id),
+                                         covers: rollCovers[id] ?? [],
+                                         wasOffline: unavailableRolls.contains(id))
+        forgetLibraryRoll(entry, undo: removed)
+        return removed
+    }
+
+    @discardableResult
+    func restoreLibraryRoll(_ removed: RemovedLibraryRoll) -> Task<Void, Never>? {
+        let id = removed.entry.id
+        guard !isQuitting else { return nil }
+        if let pending = rollRestorations[id] { return pending }
+        let restore = Task {
+            defer { rollRestorations[id] = nil }
+            await restoreRemovedRoll(removed)
+        }
+        rollRestorations[id] = restore
+        return restore
+    }
+
+    func finishRollRestorations() async {
+        while let pending = rollRestorations.values.first { await pending.value }
+    }
+
+    private func restoreRemovedRoll(_ removed: RemovedLibraryRoll) async {
+        let id = removed.entry.id
+        guard await bookmarks.restoreRoll(removed.entry, recent: removed.recent) else {
+            message = "This folder is already in Rolls."
+            return
+        }
+        if rollsForgottenDuringImportLookup.removeValue(forKey: id) == nil {
+            removed.history.undo()
+        }
+        if removed.wasOffline { unavailableRolls.insert(id) }
+        removed.savedCovers.restore()
+        let covers = removed.covers
+        if !covers.isEmpty {
+            rollCovers[id] = covers
+            let store = coverStore, generation = store.beginRead(for: id)
+            Task.detached(priority: .utility) { store.keep(covers, for: id, generation: generation, replacing: false) }
+        }
+        library = bookmarks.rolls
+        recents = bookmarks.recents
+        if covers.isEmpty { loadLibraryCovers() }
+    }
+
     /// Remove from Rolls: Argent forgets the roll, here and in File > Open Recent. Its folder and files stay where they
     /// are, and it comes back when the folder is opened or imported into again. The roll open now stays open.
     func removeLibraryRoll(id: UUID) {
         guard let entry = bookmarks.roll(id: id) else { return }
-        bookmarks.removeRoll(id: id)
+        forgetLibraryRoll(entry, undo: nil)
+    }
+
+    private func forgetLibraryRoll(_ entry: BookmarkStore.LibraryRoll, undo: RemovedLibraryRoll?) {
+        let id = entry.id
+        let removal = undo?.history ?? importHistory.removal(of: id)
+        bookmarks.removeRoll(id: id, deferringCoverRemoval: undo != nil)
         bookmarks.removeRecent(path: entry.path)
         // Finish reconciling the lookup's snapshot before forgetting the roll's records.
         if importLookupFrameCount != nil {
-            rollsForgottenDuringImportLookup.insert(id)
+            rollsForgottenDuringImportLookup[id] = removal
         } else {
-            importHistory.removeRoll(id: id)
+            removal.apply()
         }
-        invalidateLibraryCovers(id)
+        if undo == nil { coverStore.remove(id) }
+        forgetLoadedCovers(id)
         unavailableRolls.remove(id)
         library = bookmarks.rolls
         recents = bookmarks.recents
@@ -337,6 +403,10 @@ extension RollModel {
 
     func invalidateLibraryCovers(_ id: UUID) {
         coverStore.remove(id)
+        forgetLoadedCovers(id)
+    }
+
+    private func forgetLoadedCovers(_ id: UUID) {
         coverReads.remove(id)
         rollCovers[id] = nil
     }

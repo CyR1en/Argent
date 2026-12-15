@@ -4,12 +4,12 @@ import SwiftUI
 /// The strip across the window's top, one centre line: the window's buttons with "Argent" pinned
 /// beside them, what the workspace shows set into the centre as a window's title is
 /// (`ContextTitle`), and at the trailing end the view's actions, ending on the workspace's content
-/// edge as the docks below do; over the inspector the actions keep to the window's end. Without a
-/// roll in the workspace (Open roll, Settings) it holds "Argent" alone. Its empty room moves the
-/// window. A card under review has its own (`ImportTopBar`).
+/// edge as the docks below do. Its empty room moves the window.
 struct TitleStrip: View {
     /// The stock being made, while the Stock Builder has the workspace: the strip then says so, and holds no action.
     var stockBuilder: StockBuilderSession?
+    let browser: RollsBrowser
+    let rollsNavigation: RollsNavigation?
     @Environment(RollModel.self) private var model
     @Environment(AgentState.self) private var agents: AgentState?
 
@@ -24,6 +24,8 @@ struct TitleStrip: View {
                                  subtitle: [stockBuilder.shownName, stockBuilder.frame?.name].compactMap { $0 }.joined(separator: " · "))
                     if AgentTitleButton.isVisible(in: agents) { AgentTitleButton(compact: false) }
                 }
+            } else if let rollsNavigation {
+                RollsTopBar(browser: browser, navigation: rollsNavigation)
             } else if model.workspacePage == .roll || model.workspacePage == .develop, model.roll != nil {
                 WorkspaceTopBar()
             } else if model.workspacePage == .importReview {
