@@ -146,6 +146,22 @@ import Testing
         }
     }
 
+    @Test func takenAtIsTheFocalLengthAndApertureWithoutTheLens() {
+        var lens = LensMetadata()
+        lens.lensModel = "FE 50mm F2.5 G"
+        #expect(lens.takenAt == nil)
+        lens.focalLength = 50
+        #expect(lens.takenAt == "50 mm")
+        lens.fNumber = 5.6
+        #expect(lens.takenAt == "50 mm · f/5.6")
+        #expect(lens.summary == "FE 50mm F2.5 G, 50 mm, f/5.6")
+        lens.focalLength = nil
+        #expect(lens.takenAt == "f/5.6")
+        lens.focalLength = 18.5
+        lens.fNumber = 4
+        #expect(lens.takenAt == "18.5 mm · f/4")
+    }
+
     @Test func malformedLensSpecificationIsAbsent() throws {
         let exif = Self.shot.filter { $0.0 != 0xA432 } + [(0xA432, .rational([(28, 1), (75, 1)]))]
         let url = try write(fixture(exif: exif))

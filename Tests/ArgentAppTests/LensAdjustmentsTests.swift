@@ -130,20 +130,140 @@ import Testing
             try await edit(model, frame, initial)
             model.manualUndoManager?.removeAllActions()
             let suggestion = try LensSettings.Defringe(purpleAmount: 6, purpleHue: 35...55)
-            #expect(!model.applyAutoDefringe(.default, measuredWith: lens, for: frame))
-            #expect(!model.applyAutoDefringe(suggestion, measuredWith: .default, for: frame))
+            let source = model.pictureSource(for: frame)
+            try #require(await RollModel.isOnDisk(source))
+            #expect(model.finishAutoDefringe(.default, measuredWith: lens, source: source, onDisk: true, for: frame) == .nothingFound)
+            #expect(model.finishAutoDefringe(nil, measuredWith: lens, source: source, onDisk: true, for: frame) == .failed)
+            #expect(model.finishAutoDefringe(suggestion, measuredWith: .default, source: source, onDisk: true, for: frame) == .superseded)
             #expect(model.manualAdjustments(for: frame) == initial)
             #expect(model.manualUndoManager?.canUndo == false)
-            #expect(model.applyAutoDefringe(suggestion, measuredWith: lens, for: frame))
+            #expect(model.finishAutoDefringe(suggestion, measuredWith: lens, source: source, onDisk: true, for: frame) == .found(.purple))
             let expected = initial.settingLens(lens.settingDefringe(suggestion))
             #expect(model.manualAdjustments(for: frame) == expected)
-            #expect(model.applyAutoDefringe(suggestion, measuredWith: expected.lens, for: frame))
+            #expect(model.manualUndoManager?.undoActionName == "Auto Defringe")
+            // Pressed again over what it set: it says what it found, and is no second step.
+            #expect(model.finishAutoDefringe(suggestion, measuredWith: expected.lens, source: source, onDisk: true, for: frame)
+                == .found(.purple))
             model.manualUndoManager?.undo()
             #expect(model.manualAdjustments(for: frame) == initial)
             #expect(model.manualUndoManager?.canUndo == false)
             model.manualUndoManager?.redo()
             #expect(model.manualAdjustments(for: frame) == expected)
         }
+    }
+
+    /// Auto is asked about the photo as its file was at the press. A measurement that comes back to another file in the
+    /// raw's place is of a photograph nobody asked about: nothing is set, and nothing is said of what was measured, whether
+    /// or not the roll has heard of the change yet.
+    @Test func autoDefringeIsOnlyForThePhotoItWasAskedAbout() async throws {
+        try await withRoll { model, frames in
+            let frame = frames[0]
+            let lens = try LensSettings(arguments: "defringe-green=3")
+            let initial = try ManualAdjustments(exposureEV: 0.5, lens: lens)
+            try await edit(model, frame, initial)
+            model.manualUndoManager?.removeAllActions()
+            let suggestion = try LensSettings.Defringe(purpleAmount: 6, purpleHue: 35...55)
+            let asked = model.pictureSource(for: frame)
+            try #require(await RollModel.isOnDisk(asked))
+            @MainActor func nothingWasSet() -> Bool {
+                model.manualAdjustments(for: frame) == initial && model.manualUndoManager?.canUndo == false
+            }
+
+            // The roll shows another version than the press saw, or the press saw none it could check.
+            var another = asked
+            another.source = SourceStamp.of(frames[1].url)
+            var unknown = asked
+            unknown.source = nil
+            for stale in [another, unknown] {
+                #expect(model.finishAutoDefringe(suggestion, measuredWith: lens, source: stale, onDisk: true, for: frame) == .photoChanged)
+                #expect(nothingWasSet())
+            }
+
+            // The raw replaced on disk before the roll has heard of it. A measurement that failed says the same:
+            // "Couldn’t analyze this photo" would be about a photo that is gone.
+            // Nothing is waited for from here to the last of these: the roll's own watch of its files, which would take the
+            // frame's edit from it, has no turn before then.
+            try (Data(contentsOf: frame.url) + Data([0])).write(to: frame.url, options: .atomic)
+            try #require(model.pictureSource(for: frame) == asked)
+            let onDisk = asked.isCurrent
+            #expect(!onDisk)
+            for measured in [suggestion, .default, nil] {
+                #expect(model.finishAutoDefringe(measured, measuredWith: lens, source: asked, onDisk: onDisk, for: frame) == .photoChanged)
+                #expect(nothingWasSet())
+            }
+            #expect(await RollModel.isOnDisk(asked) == false)
+        }
+    }
+
+    /// The whole run, on a raw this roll's decoder cannot read: with its file as it was at the press the failed measurement
+    /// is what is said, and with another in its place, which only the disk shows yet, that the photo changed.
+    @Test func aRunThatComesBackToAnotherFileSaysThePhotoChanged() async throws {
+        try await withRoll { model, frames in
+            let frame = frames[0]
+            model.selection = frame.id
+            model.openFrame()
+            try #require(model.shownFrame?.url == frame.url && model.films != nil)
+            let lens = model.lensSettings(for: frame), asked = model.pictureSource(for: frame)
+            try #require(await RollModel.isOnDisk(asked))
+            #expect(await model.autoDefringe(for: frame, measuredWith: lens, source: asked) == .failed)
+            try (Data(contentsOf: frame.url) + Data([0])).write(to: frame.url, options: .atomic)
+            #expect(await model.autoDefringe(for: frame, measuredWith: lens, source: asked) == .photoChanged)
+        }
+    }
+
+    /// A merge's own file does not change when one of the raws it was made from is replaced, so its stamp alone would let
+    /// a measurement of the old photograph through.
+    @Test func autoDefringeIsNotForAMergeWhoseRawWasReplaced() async throws {
+        try await AutoDecisionStateTests.withRoll { fixture in
+            let model = fixture.model(), gate = MeasurementGate()
+            let document = try writeMergeDocument((0..<3).map(fixture.raw), base: 1)
+            try await AutoDecisionStateTests.open(fixture, in: model, through: gate)
+            defer { AutoDecisionStateTests.close(model, gate) }
+            let merged = try #require(model.roll?.frames.first { $0.isMerged })
+            let asked = model.pictureSource(for: merged), lens = model.lensSettings(for: merged)
+            try #require(asked.members.count == 3)
+            // With every file as it was, a measurement that found nothing says so.
+            let whole = await RollModel.isOnDisk(asked)
+            #expect(whole && model.finishAutoDefringe(.default, measuredWith: lens, source: asked, onDisk: whole, for: merged) == .nothingFound)
+
+            // Nothing is waited for from here to the last of these: the roll's own watch of its files, which would hear of
+            // the change itself, has no turn before the roll is told of it below.
+            try fixture.replace(2)
+            try #require(SourceStamp.of(document) == asked.source && model.pictureSource(for: merged) == asked)
+            let onDisk = asked.isCurrent
+            #expect(!onDisk && model.finishAutoDefringe(.default, measuredWith: lens, source: asked, onDisk: onDisk, for: merged) == .photoChanged)
+            // And once the roll has heard of it, whatever the disk said when the measurement came back.
+            try #require(model.forgetChangedSources())
+            #expect(model.pictureSource(for: merged) != asked)
+            #expect(model.finishAutoDefringe(.default, measuredWith: lens, source: asked, onDisk: true, for: merged) == .photoChanged)
+            #expect(await RollModel.isOnDisk(asked) == false)
+        }
+    }
+
+    @Test func eachAutoDefringeOutcomeSaysItsLine() {
+        let lines: [(AutoDefringeOutcome, String, String)] = [
+            (.found(.both), "checkmark", "Purple and green found"),
+            (.found(.purple), "checkmark", "Purple fringing found"),
+            (.found(.green), "checkmark", "Green fringing found"),
+            (.nothingFound, "circle", "No fringing found"),
+            (.superseded, "arrow.clockwise", "Lens changed. Try again."),
+            (.photoChanged, "arrow.clockwise", "Photo changed. Try again."),
+            (.failed, "exclamationmark.triangle", "Couldn’t analyze this photo"),
+        ]
+        for (outcome, symbol, text) in lines {
+            #expect(outcome.symbol == symbol && outcome.text == text, "\(outcome)")
+            // The line stands beside the heading's name in the page's column: a longer one would be cut short there.
+            let heading = InspectorSectionHeader(title: "Defringe") { StatusLabel(symbol: symbol, text: text, isCompact: true) }
+            let width = NSHostingView(rootView: heading.fixedSize()).fittingSize.width
+            #expect(width > 0 && width <= Graphite.Metric.adjustColumn, "\(text) needs \(width) pt of \(Graphite.Metric.adjustColumn)")
+        }
+    }
+
+    @Test func aMeasurementFoundTheFringesWhoseAmountIsAboveZero() throws {
+        #expect(FoundFringes(try LensSettings.Defringe(purpleAmount: 6, purpleHue: 35...55)) == .purple)
+        #expect(FoundFringes(try LensSettings.Defringe(greenAmount: 3, greenHue: 45...65)) == .green)
+        #expect(FoundFringes(try LensSettings.Defringe(purpleAmount: 6, greenAmount: 3)) == .both)
+        #expect(FoundFringes(.default) == nil)
     }
 
     @Test func aDragAndASwitchFlipAreEachOneUndoStep() async throws {
@@ -262,7 +382,8 @@ extension LensAdjustmentsTests {
                 if AdjustmentSliderControl.sliders(in: .lens, under: root).first?.isEnabled == true { break }
                 try await Task.sleep(for: .milliseconds(10))
             }
-            #expect(LensAdjustmentsView.lensLine(loaded) == "FE 50mm F2.5 G, 50 mm, f/5.6")
+            let lens = LensAdjustmentsView.lensLines(loaded)
+            #expect(lens.name == "FE 50mm F2.5 G" && lens.takenAt == "50 mm · f/5.6")
             #expect(LensAdjustmentsView.distortionLine(loaded, settings: model.lensSettings(for: frame)) == "Distortion, from the file")
             let amount = try #require(AdjustmentSliderControl.sliders(in: .lens, under: root).first)
             #expect(amount.isEnabled && amount.doubleValue == 100)

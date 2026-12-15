@@ -2,16 +2,19 @@ import ArgentCore
 import ArgentRoll
 import SwiftUI
 
-/// The Adjust inspector's Lens page: the lens the file names and where Distortion comes from, on one plate; then Distortion,
-/// its switch on its heading and its Amount under it; Defringe, each colour's Amount over the range of hues it takes, one
-/// track with two handles; and Vignetting. Each under its heading and none folded: the page is the lens's alone. Its Reset
-/// is the foot's (`InspectorMenus.resetMenu`).
+/// The Adjust inspector's Lens page: the lens the file names, what it was taken at and where Distortion comes from, on one
+/// plate; then Distortion, its switch on its heading and its Amount under it; Defringe, each colour's Amount over the range
+/// of hues it takes, one track with two handles; and Vignetting. Each under its heading and none folded: the page is the
+/// lens's alone. Its Reset is the foot's (`InspectorMenus.resetMenu`).
 struct LensAdjustmentsView: View {
     let frame: Frame
     @Environment(RollModel.self) private var model
     var file: LensFile? = nil
 
-    static func lensLine(_ file: LensFile) -> String { file.metadata?.summary ?? "No lens named in the file" }
+    /// The lens's name and what the frame was taken at, each a line of its own: the two together wrap in the column.
+    static func lensLines(_ file: LensFile) -> (name: String, takenAt: String?) {
+        (file.metadata?.lensModel ?? "No lens named in the file", file.metadata?.takenAt)
+    }
 
     static func distortionLine(_ file: LensFile, settings: LensSettings) -> String {
         let availability = LensResolver.availability(file)
@@ -23,12 +26,14 @@ struct LensAdjustmentsView: View {
     }
 
     var body: some View {
-        // Until the file's record is read the plate's two lines stay blank: they state nothing they do not know.
+        // Until the file's record is read the plate's lines stay blank: they state nothing they do not know, and the plate
+        // keeps the height it will have when they do.
         let settings = model.lensSettings(for: frame)
         let availability = file.map(LensResolver.availability)
         let hasCurve = if case .file = availability?.distortion { true } else { false }
+        let lens = file.map(Self.lensLines) ?? (name: " ", takenAt: " ")
         VStack(alignment: .leading, spacing: 0) {
-            LensPlate(lens: file.map(Self.lensLine) ?? " ", distortion: file.map { Self.distortionLine($0, settings: settings) } ?? " ")
+            LensPlate(name: lens.name, takenAt: lens.takenAt, distortion: file.map { Self.distortionLine($0, settings: settings) } ?? " ")
             InspectorSectionHeader(title: "Distortion") {
                 InspectorSwitch(title: "Distortion", isOn: settings.distortion.isOn, help: "Correct distortion using the curve from this file.") {
                     model.setDistortion(!model.lensSettings(for: frame).distortion.isOn, for: frame)
@@ -42,7 +47,7 @@ struct LensAdjustmentsView: View {
             LensAmountRow(frame: frame, control: .distortion, offersDistortionSwitch: true)
                 .disabled(!settings.distortion.isOn || !hasCurve)
             InspectorSectionHeader(title: "Defringe") {
-                AutoDefringeButton(frame: frame).id(frame.url)
+                AutoDefringeSlot(frame: frame).id(frame.url)
             }
             .padding(.top, AdjustRowMetric.sectionSpacing)
             .padding(.bottom, AdjustRowMetric.rowSpacing)
@@ -67,61 +72,124 @@ struct LensAdjustmentsView: View {
     }
 }
 
-private struct AutoDefringeButton: View {
+/// Which fringes a measurement found. Never neither: a suggestion with both amounts at 0 found nothing.
+enum FoundFringes: Equatable, Sendable {
+    case purple, green, both
+
+    init?(_ suggestion: LensSettings.Defringe) {
+        switch (suggestion.purpleAmount > 0, suggestion.greenAmount > 0) {
+        case (true, true): self = .both
+        case (true, false): self = .purple
+        case (false, true): self = .green
+        case (false, false): return nil
+        }
+    }
+}
+
+/// What an Auto Defringe run came to, as the heading says it.
+enum AutoDefringeOutcome: Equatable, Sendable {
+    /// Measured and set, one undo step; or the settings were already exactly this.
+    case found(FoundFringes)
+    /// The settings are kept.
+    case nothingFound
+    /// The lens changed or a drag was under way meanwhile; nothing was set.
+    case superseded
+    /// Another file stands where the raw, or a raw its merge was made from, stood at the press; nothing was set.
+    case photoChanged
+    case failed
+
+    var symbol: String { line.symbol }
+    var text: String { line.text }
+
+    private var line: (symbol: String, text: String) {
+        switch self {
+        case .found(.both): ("checkmark", "Purple and green found")
+        case .found(.purple): ("checkmark", "Purple fringing found")
+        case .found(.green): ("checkmark", "Green fringing found")
+        case .nothingFound: ("circle", "No fringing found")
+        case .superseded: ("arrow.clockwise", "Lens changed. Try again.")
+        case .photoChanged: ("arrow.clockwise", "Photo changed. Try again.")
+        case .failed: ("exclamationmark.triangle", "Couldn’t analyze this photo")
+        }
+    }
+}
+
+/// Where Auto Defringe stands in the heading's slot.
+enum AutoDefringePhase: Equatable {
+    case idle
+    /// The lens settings the measurement was asked with and the frame's files as they were at the press, both of which the
+    /// frame must still have when it is done.
+    case measuring(LensSettings, FrameSourceRequest)
+    case finished(AutoDefringeOutcome)
+
+    /// Long enough to read the longest line, short enough that the button is soon back for another try.
+    static let resultDuration: Duration = .seconds(3.5)
+}
+
+/// Auto Defringe, on the Defringe heading: one slot that is the button, then the wait, then what the run came to, each in
+/// the place of the last, so nothing under the heading moves. What it came to goes by itself, so VoiceOver is told it too.
+private struct AutoDefringeSlot: View {
     let frame: Frame
     @Environment(RollModel.self) private var model
-    @State private var request: LensSettings?
-    @State private var message: String?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var phase = AutoDefringePhase.idle
 
     var body: some View {
-        if let message {
-            Text(verbatim: message)
-                .font(Graphite.Typeface.caption)
-                .foregroundStyle(Graphite.secondaryText)
-                .lineLimit(1)
-        }
-        Button {
-            message = nil
-            request = model.lensSettings(for: frame)
-        } label: {
-            Text(request == nil ? "Auto" : "Analyzing…")
-                .font(Graphite.Typeface.caption)
-                .padding(.horizontal, 5)
-                .frame(height: 18)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(InspectorQuietStyle())
-        .accessibilityLabel(request == nil ? "Auto Defringe" : "Analyzing fringes")
-        .help("Measure purple and green fringes at full size and set both amounts and hue ranges. If none are detected, keep the current settings.")
-        .disabled(request != nil || model.films == nil)
-        .onChange(of: model.lensSettings(for: frame)) { message = nil }
-        .task(id: request) {
-            guard let request, let films = model.films else { return }
-            let generation = model.manualGeneration
-            defer { self.request = nil }
-            do {
-                let suggestion = try await films.automaticDefringe(frame, settings: request)
-                guard !Task.isCancelled, generation == model.manualGeneration, model.shownFrame?.url == frame.url else { return }
-                if suggestion.isDefault {
-                    message = "No fringe found"
-                } else if !model.applyAutoDefringe(suggestion, measuredWith: request, for: frame) {
-                    message = "Settings changed"
-                } else if suggestion == request.defringe {
-                    message = "Already applied"
+        ZStack(alignment: .trailing) {
+            if phase == .idle {
+                Button {
+                    phase = .measuring(model.lensSettings(for: frame), model.pictureSource(for: frame))
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "wand.and.stars")
+                            .font(.system(size: 10.5, weight: .regular))
+                            .foregroundStyle(Graphite.secondaryText)
+                            .accessibilityHidden(true)
+                        Text("Auto")
+                    }
                 }
-            } catch is CancellationError {
+                .buttonStyle(InspectorButtonStyle(kind: .small))
+                .accessibilityLabel("Auto Defringe")
+                .help("Measure purple and green fringes at full size and set both amounts and hue ranges. If none are detected, keep the current settings.")
+                .disabled(model.films == nil)
+                .transition(.opacity)
+            } else {
+                // One label for the wait and what it came to, so its spinner gives way to the symbol in place.
+                let outcome: AutoDefringeOutcome? = if case .finished(let said) = phase { said } else { nil }
+                StatusLabel(symbol: outcome?.symbol ?? "checkmark", text: outcome?.text ?? "Analyzing…",
+                            isBusy: outcome == nil, isCompact: true)
+                    .transition(.opacity)
+            }
+        }
+        // The button is taller than the heading it stands on, as the custom ratio's Apply is on Crop's.
+        .frame(height: InspectorSectionHeader<EmptyView>.height, alignment: .trailing)
+        .animation(reduceMotion ? nil : Graphite.Motion.quick, value: phase == .idle)
+        .task(id: phase) {
+            switch phase {
+            case .idle:
                 return
-            } catch {
-                message = "Analysis failed"
+            case .measuring(let lens, let source):
+                guard let outcome = await model.autoDefringe(for: frame, measuredWith: lens, source: source) else {
+                    phase = .idle
+                    return
+                }
+                model.announce(outcome.text)
+                phase = .finished(outcome)
+            case .finished:
+                try? await Task.sleep(for: AutoDefringePhase.resultDuration)
+                if !Task.isCancelled { phase = .idle }
             }
         }
     }
 }
 
-/// What the file says of its lens, once: the lens it names, and under it where Distortion's curve comes from or why there is
-/// none. On a ground of its own, since it is what the tab's controls act on and not one of them.
+/// What the file says of its lens, once: the lens it names, what the frame was taken at, and under them where Distortion's
+/// curve comes from or why there is none. On a ground of its own, since it is what the tab's controls act on and not one
+/// of them.
 private struct LensPlate: View {
-    let lens: String
+    let name: String
+    /// Nil when the file gives neither a focal length nor an aperture, and the line is left out.
+    let takenAt: String?
     let distortion: String
 
     var body: some View {
@@ -133,9 +201,14 @@ private struct LensPlate: View {
                 .frame(width: 24)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                Text(verbatim: lens)
+                Text(verbatim: name)
                     .font(Graphite.Typeface.label)
                     .foregroundStyle(Graphite.text)
+                if let takenAt {
+                    Text(verbatim: takenAt)
+                        .font(Graphite.Typeface.caption)
+                        .foregroundStyle(Graphite.secondaryText)
+                }
                 Text(verbatim: distortion)
                     .font(Graphite.Typeface.caption)
                     .foregroundStyle(Graphite.secondaryText)
@@ -196,7 +269,8 @@ private struct LensHueRow: View {
 
     var body: some View {
         // What the print has, so the strip's bracket follows a handle as it is dragged.
-        let range = Self.range(low, in: model.lensSettings(for: frame))
+        let settings = model.lensSettings(for: frame)
+        let range = Self.range(low, in: settings)
         let isChanged = range.lowerBound != low.defaultValue || range.upperBound != high.defaultValue
         ZStack(alignment: .topLeading) {
             HStack(spacing: AdjustRowMetric.nameGap) {
@@ -223,7 +297,8 @@ private struct LensHueRow: View {
             }
             .frame(height: AdjustRowMetric.line)
             HueStrip(colors: low == .purpleHueLow ? HueStrip.purple : HueStrip.green,
-                     low: CGFloat(range.lowerBound) / 100, high: CGFloat(range.upperBound) / 100)
+                     low: CGFloat(range.lowerBound) / 100, high: CGFloat(range.upperBound) / 100,
+                     isActive: settings.value(for: low == .purpleHueLow ? .purpleAmount : .greenAmount) > 0)
                 .frame(height: AdjustRowMetric.track)
                 .padding(.top, AdjustRowMetric.line)
             end(low, layout: .rangeLow, limits: 0...(range.upperBound - RollModel.lensHueGap))
@@ -254,15 +329,49 @@ private struct LensHueRow: View {
 }
 
 extension RollModel {
-    /// A delayed measurement must never replace a newer lens edit or join an active drag.
-    func applyAutoDefringe(_ suggestion: LensSettings.Defringe, measuredWith lens: LensSettings, for frame: Frame) -> Bool {
-        guard !suggestion.isDefault, canAdjust(frame), manualGestures[frame.url] == nil,
-              lensSettings(for: frame) == lens else { return false }
-        guard suggestion != lens.defringe else { return true }
+    /// A delayed measurement must never be set on another photograph, replace a newer lens edit or join an active drag: it
+    /// sets nothing then. `source` is the frame's files as they were at the press, the raw and each raw a merge was made
+    /// from: a file put in the place of one since is a photograph nobody asked about (`autoStraighten`), so nothing is said
+    /// of what was measured either. `onDisk` is whether each was still the file on disk when the measurement came back
+    /// (`isOnDisk`); what the roll has heard of since is asked here. `suggestion` is nil when the measurement failed. One
+    /// the settings already equal still says what it found, since pressing Auto again is no failure.
+    func finishAutoDefringe(_ suggestion: LensSettings.Defringe?, measuredWith lens: LensSettings, source: FrameSourceRequest,
+                            onDisk: Bool, for frame: Frame) -> AutoDefringeOutcome {
+        guard onDisk, pictureSource(for: frame) == source else { return .photoChanged }
+        guard let suggestion else { return .failed }
+        guard let found = FoundFringes(suggestion) else { return .nothingFound }
+        guard canAdjust(frame), manualGestures[frame.url] == nil, lensSettings(for: frame) == lens else { return .superseded }
+        guard suggestion != lens.defringe else { return .found(found) }
         beginManualGesture(for: frame)
         defer { endManualGesture(for: frame, actionName: "Auto Defringe") }
-        return setManualAdjustments(manualAdjustments(for: frame).settingLens(lens.settingDefringe(suggestion)), for: frame)
+        // The frame could be adjusted a moment ago, and only its raw changing on disk since can refuse the edit now.
+        guard setManualAdjustments(manualAdjustments(for: frame).settingLens(lens.settingDefringe(suggestion)), for: frame) else {
+            return .photoChanged
+        }
+        return .found(found)
     }
+
+    /// Measures at full size, then finishes. Nil when the wait was cancelled, the roll was reset, or another frame is shown:
+    /// there is nothing to say, and nowhere to say it.
+    func autoDefringe(for frame: Frame, measuredWith lens: LensSettings, source: FrameSourceRequest) async -> AutoDefringeOutcome? {
+        guard let films else { return nil }
+        let generation = manualGeneration
+        let suggestion: LensSettings.Defringe?
+        do {
+            suggestion = try await films.automaticDefringe(frame, settings: lens)
+        } catch is CancellationError {
+            return nil
+        } catch {
+            suggestion = nil
+        }
+        let onDisk = await Self.isOnDisk(source)
+        guard !Task.isCancelled, generation == manualGeneration, shownFrame?.url == frame.url else { return nil }
+        return finishAutoDefringe(suggestion, measuredWith: lens, source: source, onDisk: onDisk, for: frame)
+    }
+
+    /// Whether each of `source`'s files is still the one on disk. A merge has a file for each raw it was made from and a
+    /// share can be slow to answer for each, so none is asked on the main actor.
+    @concurrent nonisolated static func isOnDisk(_ source: FrameSourceRequest) async -> Bool { source.isCurrent }
 
     /// The least a Defringe hue range's two ends stand apart (`LensSettings.setting(_:to:)`).
     static let lensHueGap: Float = 10
@@ -283,13 +392,17 @@ extension RollModel {
 }
 
 /// A Defringe range's track: the hues it can take, the part between the two handles at full strength and the rest stepped
-/// back, so the range reads as a window on the strip, as the mock draws it. Its ends are where the handles' centres travel
-/// (`AdjustmentSliderCell.barRect`).
+/// back, so the range reads as a window on the strip, as the mock draws it. While its colour's Amount is 0 the range does
+/// nothing, so its window rests at half strength and lights when the Amount is set. Its ends are where the handles' centres
+/// travel (`AdjustmentSliderCell.barRect`).
 private struct HueStrip: View {
     let colors: [Color]
     let low: CGFloat
     let high: CGFloat
+    /// Its colour's Amount is above 0.
+    let isActive: Bool
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     static let purple: [Color] = [Color(.sRGB, red: 0.24, green: 0.39, blue: 0.88), Color(.sRGB, red: 0.42, green: 0.32, blue: 0.88),
                                   Color(.sRGB, red: 0.60, green: 0.31, blue: 0.85), Color(.sRGB, red: 0.78, green: 0.27, blue: 0.75),
@@ -303,21 +416,27 @@ private struct HueStrip: View {
     private static let inset: CGFloat = 6
 
     var body: some View {
-        Canvas { context, size in
-            let strip = CGRect(x: 0, y: (size.height - Self.height) / 2, width: size.width, height: Self.height)
-            let travel = size.width - 2 * Self.inset
-            let start = Self.inset + low * travel, end = Self.inset + high * travel
-            let shape = Path(roundedRect: strip, cornerRadius: Self.height / 2)
-            let gradient = GraphicsContext.Shading.linearGradient(Gradient(colors: colors), startPoint: CGPoint(x: strip.minX, y: 0),
-                                                                  endPoint: CGPoint(x: strip.maxX, y: 0))
-            var dimmed = context
-            dimmed.opacity = isEnabled ? 0.28 : 0.14
-            dimmed.fill(shape, with: gradient)
-            var window = context
-            window.opacity = isEnabled ? 1 : 0.4
-            window.clip(to: Path(CGRect(x: start, y: 0, width: max(0, end - start), height: size.height)))
-            window.fill(shape, with: gradient)
+        // The window is a layer of its own so that its strength can change gradually: what a Canvas draws does not animate.
+        ZStack {
+            Canvas { context, size in
+                context.opacity = isEnabled ? 0.28 : 0.14
+                fill(context, size: size)
+            }
+            Canvas { context, size in
+                let travel = size.width - 2 * Self.inset
+                let start = Self.inset + low * travel, end = Self.inset + high * travel
+                context.clip(to: Path(CGRect(x: start, y: 0, width: max(0, end - start), height: size.height)))
+                fill(context, size: size)
+            }
+            .opacity(!isEnabled ? 0.4 : isActive ? 1 : 0.5)
+            .animation(reduceMotion ? nil : Graphite.Motion.quick, value: isActive)
         }
         .accessibilityHidden(true)
+    }
+
+    private func fill(_ context: GraphicsContext, size: CGSize) {
+        let strip = CGRect(x: 0, y: (size.height - Self.height) / 2, width: size.width, height: Self.height)
+        context.fill(Path(roundedRect: strip, cornerRadius: Self.height / 2),
+                     with: .linearGradient(Gradient(colors: colors), startPoint: CGPoint(x: strip.minX, y: 0), endPoint: CGPoint(x: strip.maxX, y: 0)))
     }
 }
