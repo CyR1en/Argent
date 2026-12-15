@@ -120,6 +120,22 @@ import Testing
         }
     }
 
+    @Test func undoRemovingARollRestoresBothImportedAndRemovedFrameMatches() async throws {
+        try await Self.withCard { fixture in
+            let model = fixture.model
+            let roll = try await fixture.importCard()
+            let frames = try await fixture.open(roll)
+            model.removeFromRoll([frames[0]])
+            await model.frameMoveTask?.value
+            let removal = try #require(model.removeLibraryRollWithUndo(id: roll.id))
+            #expect(model.importHistory.records(in: roll.id).isEmpty)
+            model.restoreLibraryRoll(removal)
+            let review = try await fixture.scan()
+            #expect(review.match(frames[0]) == AlreadyImportedMatch(rollID: roll.id, rollName: roll.name, state: .removed))
+            #expect(review.match(frames[1]) == AlreadyImportedMatch(rollID: roll.id, rollName: roll.name, state: .inRoll))
+        }
+    }
+
     @Test func aRenameDuringLookupSuppliesTheCurrentRollName() async throws {
         try await Self.withCard { fixture in
             let model = fixture.model
@@ -136,6 +152,27 @@ import Testing
             let review = try #require(model.currentImportReview)
             #expect(review.alreadyImported.count == fixture.card.rawCount)
             #expect(review.alreadyImported.values.allSatisfy { $0.rollID == roll.id && $0.rollName == "Kyoto" })
+        }
+    }
+
+    @Test func undoingRemovalDuringLookupKeepsTheRollInTheImportReview() async throws {
+        try await Self.withCard { fixture in
+            let model = fixture.model
+            let roll = try await fixture.importCard()
+            let gate = WorkGate()
+            defer { gate.release() }
+            model.resolveImportRoll = { _ in gate.hold(); return nil }
+            model.startImport(fixture.card)
+            try await gate.waitUntilHeld()
+            let removal = try #require(model.removeLibraryRollWithUndo(id: roll.id))
+            model.restoreLibraryRoll(removal)
+            gate.release()
+            await model.importTask?.value
+
+            let review = try #require(model.currentImportReview)
+            #expect(review.alreadyImported.count == fixture.card.rawCount)
+            #expect(review.alreadyImported.values.allSatisfy { $0.rollID == roll.id })
+            #expect(model.importHistory.records(in: roll.id).count == fixture.card.rawCount)
         }
     }
 

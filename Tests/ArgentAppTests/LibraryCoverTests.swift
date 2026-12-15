@@ -90,6 +90,37 @@ import Testing
         #expect(!FileManager.default.fileExists(atPath: model.coverStore.folder.appendingPathComponent(id.uuidString).path))
     }
 
+    @Test func undoPreservesEveryCachedJPEGAfterRelaunchEvenWhenTheDriveIsOffline() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("argent-undo-covers-\(UUID())")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let drive = folder.appendingPathComponent("Drive")
+        try FileManager.default.createDirectory(at: drive, withIntermediateDirectories: true)
+        let first = model(in: folder)
+        let id = try #require(first.bookmarks.addRoll(drive, origin: .inPlace)?.id)
+        first.library = first.bookmarks.rolls
+        let images = (1...RollCoverStore.count).map { Self.image(width: 8 + $0) }
+        first.coverStore.keep(images, for: id)
+        let directory = first.coverStore.folder.appendingPathComponent(id.uuidString)
+        func files() throws -> [Data] {
+            try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+                .sorted { $0.lastPathComponent < $1.lastPathComponent }.map { try Data(contentsOf: $0) }
+        }
+        let before = try files()
+        try #require(before.count == images.count)
+        try FileManager.default.removeItem(at: drive)
+        first.unavailableRolls.insert(id)
+        await first.loadLibraryCovers().value
+        let removal = try #require(first.removeLibraryRollWithUndo(id: id))
+        #expect(first.coverStore.covers(for: id).isEmpty)
+        first.restoreLibraryRoll(removal)
+        let next = model(in: folder)
+        next.unavailableRolls.insert(id)
+        await next.loadLibraryCovers().value
+        #expect(next.rollCovers[id]?.map(\.width) == images.map(\.width))
+        #expect(try files() == before)
+    }
+
     @Test(arguments: [false, true])
     func refreshedCoversWinOverStaleProduction(staleFinishesFirst: Bool) async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("argent-covers-\(UUID())")

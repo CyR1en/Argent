@@ -174,11 +174,10 @@ public final class ImportHistoryStore: @unchecked Sendable {
         queue.sync { byRoll[rollID].map { Array($0.values) } ?? [] }
     }
 
-    /// Keeps one record per roll and frame name, clearing any mark from Remove from Roll.
-    public func record(_ frames: [Record]) {
+    public func record(_ frames: [Record], preservingRemovalDates: Bool = false) {
         queue.async {
             for var frame in frames {
-                frame.removedAt = nil
+                if !preservingRemovalDates { frame.removedAt = nil }
                 frame.fingerprint.fileName = frame.fingerprint.fileName.lowercased()
                 self.byRoll[frame.rollID, default: [:]][frame.fingerprint.fileName] = frame
             }

@@ -266,6 +266,21 @@ public final class BookmarkStore {
         return true
     }
 
+    public func restoreRoll(_ entry: LibraryRoll, recent: Recent?) -> Bool {
+        guard roll(id: entry.id) == nil, roll(atPath: entry.path) == nil else { return false }
+        var restored = rolls
+        let slot = restored.firstIndex { $0.added > entry.added } ?? restored.endIndex
+        restored.insert(entry, at: slot)
+        contents.rolls = restored
+        if let recent, recent.path == entry.path, !recents.contains(where: { $0.path == recent.path }) {
+            let index = recents.firstIndex { $0.opened < recent.opened } ?? recents.endIndex
+            contents.recents.insert(recent, at: index)
+            if recents.count > Self.keptRecents { contents.recents.removeLast() }
+        }
+        save()
+        return true
+    }
+
     /// Resolves a roll away from the main actor without prompting, mounting its volume or changing its bookmark.
     /// The caller starts and stops access to the returned folder.
     public var folderResolver: @Sendable (LibraryRoll) -> URL? {

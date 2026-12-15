@@ -88,6 +88,42 @@ public final class RollCoverStore: @unchecked Sendable {
         }
     }
 
+    public final class RemovedCovers: Sendable {
+        fileprivate let original: URL
+        fileprivate let temporary: URL
+
+        fileprivate init?(original: URL) {
+            let temporary = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            do {
+                try FileManager.default.moveItem(at: original, to: temporary)
+            } catch {
+                return nil
+            }
+            self.original = original
+            self.temporary = temporary
+        }
+
+        deinit { try? FileManager.default.removeItem(at: temporary) }
+    }
+
+    public func setAsideForUndo(_ id: UUID) -> RemovedCovers? {
+        lock.withLock {
+            reads[id] = nil
+            return RemovedCovers(original: folder.appendingPathComponent(id.uuidString, isDirectory: true))
+        }
+    }
+
+    public func restore(_ removed: RemovedCovers) -> Bool {
+        lock.withLock {
+            do {
+                try FileManager.default.moveItem(at: removed.temporary, to: removed.original)
+                return true
+            } catch {
+                return false
+            }
+        }
+    }
+
     /// Reads the roll in `rollFolder`, whose access the caller holds: how many raws it has, when its first frame was
     /// taken, and `count` covers spread across it. Reads every raw's header, a few small reads each, so the covers
     /// follow capture order, as the roll's frames do, and the first capture is the earliest of them all; it reads the

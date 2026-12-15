@@ -316,6 +316,45 @@ extension RollModel {
         }
     }
 
+    struct RemovedLibraryRoll {
+        let entry: BookmarkStore.LibraryRoll
+        let recent: BookmarkStore.Recent?
+        let records: [ImportHistoryStore.Record]
+        let savedCovers: RollCoverStore.RemovedCovers?
+        let covers: [CGImage]
+        let wasOffline: Bool
+    }
+
+    func removeLibraryRollWithUndo(id: UUID) -> RemovedLibraryRoll? {
+        guard let entry = bookmarks.roll(id: id) else { return nil }
+        let removed = RemovedLibraryRoll(entry: entry, recent: bookmarks.recents.first { $0.path == entry.path },
+                                         records: importHistory.records(in: id), savedCovers: coverStore.setAsideForUndo(id),
+                                         covers: rollCovers[id] ?? [],
+                                         wasOffline: unavailableRolls.contains(id))
+        removeLibraryRoll(id: id)
+        return removed
+    }
+
+    func restoreLibraryRoll(_ removed: RemovedLibraryRoll) {
+        let id = removed.entry.id
+        guard bookmarks.restoreRoll(removed.entry, recent: removed.recent) else {
+            message = "This folder is already in Rolls."
+            return
+        }
+        if rollsForgottenDuringImportLookup.remove(id) == nil {
+            importHistory.record(removed.records, preservingRemovalDates: true)
+        }
+        if removed.wasOffline { unavailableRolls.insert(id) }
+        let restored = removed.savedCovers.map(coverStore.restore) ?? false
+        if !restored, !removed.covers.isEmpty {
+            rollCovers[id] = removed.covers
+            readCovers(for: id) { [covers = removed.covers] in covers }
+        }
+        library = bookmarks.rolls
+        recents = bookmarks.recents
+        if restored { loadLibraryCovers() }
+    }
+
     /// Remove from Rolls: Argent forgets the roll, here and in File > Open Recent. Its folder and files stay where they
     /// are, and it comes back when the folder is opened or imported into again. The roll open now stays open.
     func removeLibraryRoll(id: UUID) {
