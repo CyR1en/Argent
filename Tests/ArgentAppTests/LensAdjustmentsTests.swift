@@ -130,20 +130,47 @@ import Testing
             try await edit(model, frame, initial)
             model.manualUndoManager?.removeAllActions()
             let suggestion = try LensSettings.Defringe(purpleAmount: 6, purpleHue: 35...55)
-            #expect(!model.applyAutoDefringe(.default, measuredWith: lens, for: frame))
-            #expect(!model.applyAutoDefringe(suggestion, measuredWith: .default, for: frame))
+            #expect(model.finishAutoDefringe(.default, measuredWith: lens, for: frame) == .nothingFound)
+            #expect(model.finishAutoDefringe(suggestion, measuredWith: .default, for: frame) == .superseded)
             #expect(model.manualAdjustments(for: frame) == initial)
             #expect(model.manualUndoManager?.canUndo == false)
-            #expect(model.applyAutoDefringe(suggestion, measuredWith: lens, for: frame))
+            #expect(model.finishAutoDefringe(suggestion, measuredWith: lens, for: frame) == .found(.purple))
             let expected = initial.settingLens(lens.settingDefringe(suggestion))
             #expect(model.manualAdjustments(for: frame) == expected)
-            #expect(model.applyAutoDefringe(suggestion, measuredWith: expected.lens, for: frame))
+            #expect(model.manualUndoManager?.undoActionName == "Auto Defringe")
+            // Pressed again over what it set: it says what it found, and is no second step.
+            #expect(model.finishAutoDefringe(suggestion, measuredWith: expected.lens, for: frame) == .found(.purple))
             model.manualUndoManager?.undo()
             #expect(model.manualAdjustments(for: frame) == initial)
             #expect(model.manualUndoManager?.canUndo == false)
             model.manualUndoManager?.redo()
             #expect(model.manualAdjustments(for: frame) == expected)
         }
+    }
+
+    @Test func eachAutoDefringeOutcomeSaysItsLine() {
+        let lines: [(AutoDefringeOutcome, String, String)] = [
+            (.found(.both), "checkmark", "Purple and green found"),
+            (.found(.purple), "checkmark", "Purple fringing found"),
+            (.found(.green), "checkmark", "Green fringing found"),
+            (.nothingFound, "circle", "No fringing found"),
+            (.superseded, "arrow.clockwise", "Lens changed. Try again."),
+            (.failed, "exclamationmark.triangle", "Couldn’t analyze this photo"),
+        ]
+        for (outcome, symbol, text) in lines {
+            #expect(outcome.symbol == symbol && outcome.text == text, "\(outcome)")
+            // The line stands beside the heading's name in the page's column: a longer one would be cut short there.
+            let heading = InspectorSectionHeader(title: "Defringe") { StatusLabel(symbol: symbol, text: text, isCompact: true) }
+            let width = NSHostingView(rootView: heading.fixedSize()).fittingSize.width
+            #expect(width > 0 && width <= Graphite.Metric.adjustColumn, "\(text) needs \(width) pt of \(Graphite.Metric.adjustColumn)")
+        }
+    }
+
+    @Test func aMeasurementFoundTheFringesWhoseAmountIsAboveZero() throws {
+        #expect(FoundFringes(try LensSettings.Defringe(purpleAmount: 6, purpleHue: 35...55)) == .purple)
+        #expect(FoundFringes(try LensSettings.Defringe(greenAmount: 3, greenHue: 45...65)) == .green)
+        #expect(FoundFringes(try LensSettings.Defringe(purpleAmount: 6, greenAmount: 3)) == .both)
+        #expect(FoundFringes(.default) == nil)
     }
 
     @Test func aDragAndASwitchFlipAreEachOneUndoStep() async throws {
@@ -262,7 +289,8 @@ extension LensAdjustmentsTests {
                 if AdjustmentSliderControl.sliders(in: .lens, under: root).first?.isEnabled == true { break }
                 try await Task.sleep(for: .milliseconds(10))
             }
-            #expect(LensAdjustmentsView.lensLine(loaded) == "FE 50mm F2.5 G, 50 mm, f/5.6")
+            let lens = LensAdjustmentsView.lensLines(loaded)
+            #expect(lens.name == "FE 50mm F2.5 G" && lens.takenAt == "50 mm · f/5.6")
             #expect(LensAdjustmentsView.distortionLine(loaded, settings: model.lensSettings(for: frame)) == "Distortion, from the file")
             let amount = try #require(AdjustmentSliderControl.sliders(in: .lens, under: root).first)
             #expect(amount.isEnabled && amount.doubleValue == 100)
