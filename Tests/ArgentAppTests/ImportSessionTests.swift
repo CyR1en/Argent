@@ -204,6 +204,7 @@ import Testing
         try await Self.withCard(frames: 2) { model, card in
             let saved = model.importSettings
             defer { model.importSettings = saved }
+            model.importSettings.isCulling = true
             model.importSettings.cull.failedBelow = -2
             model.startImport(card)
             model.importSettings.cull.failedBelow = 2
