@@ -138,13 +138,16 @@ import Testing
             func finds(_ query: String, locale: String = "en_US", zone: TimeZone = .gmt) -> Bool {
                 index.filter([entry], matching: query, locale: Locale(identifier: locale), localTimeZone: zone) == [entry]
             }
-            #expect(finds("montreal"))
-            #expect(finds("WINTER"))
-            #expect(finds("Tue, Dec 8"))
+            let malayalam = Locale(identifier: "ml_IN")
+            let weekday = nearMidnight.formatted(Date.FormatStyle(locale: malayalam, timeZone: .gmt).weekday(.wide))
+            #expect(finds(weekday, locale: malayalam.identifier))
             #expect(finds("8 December", locale: "en_GB"))
             #expect(!finds("December 8", locale: "en_GB"))
             #expect(finds("8 décembre", locale: "fr_FR"))
             #expect(!finds("December", locale: "fr_FR"))
+            #expect(finds("Tue, Dec 8"))
+            #expect(finds("montreal"))
+            #expect(finds("WINTER"))
             entry.name = "Market"
             #expect(!finds("Winter"))
             #expect(finds("Market"))
@@ -156,9 +159,6 @@ import Testing
             #expect(!finds("2026-12-08", zone: denver))
             entry.firstCapture = nearMidnight
             #expect(finds("2026-12-08", zone: denver))
-            let malayalam = Locale(identifier: "ml_IN")
-            let weekday = nearMidnight.formatted(Date.FormatStyle(locale: malayalam, timeZone: .gmt).weekday(.wide))
-            #expect(finds(weekday, locale: malayalam.identifier))
             entry.firstCapture = nearMidnight.addingTimeInterval(86400)
             #expect(!finds("2026-12-08", zone: denver))
             #expect(finds("2026-12-09", zone: denver))
