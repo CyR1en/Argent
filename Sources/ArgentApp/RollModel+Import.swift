@@ -1101,7 +1101,7 @@ extension RollModel {
             let read = readFolder(folder)
             let copies = outcomes.compactMap { raw, outcome -> (URL, ImportedFrameFingerprint, String?)? in
                 guard outcome.isInFolder,
-                      let fingerprint = ImportedFrameFingerprint.read(from: folder.appendingPathComponent(raw.lastPathComponent))
+                      let fingerprint = ImportedFrameFingerprint.forVerifiedCopy(at: folder.appendingPathComponent(raw.lastPathComponent))
                 else { return nil }
                 return (raw, fingerprint, outcome.sha256)
             }

@@ -427,6 +427,24 @@ import Testing
         }
     }
 
+    @Test func aVerifiedCopyWithoutAReadableHeaderIsRecordedButNeverMarksAnotherPhotoImported() async throws {
+        try await Self.withCard { fixture in
+            let raw = try #require(RollScanner.rawFiles(in: fixture.card.volume).first)
+            let photo = try Data(contentsOf: raw)
+            try Data(repeating: 0, count: photo.count).write(to: raw)
+            let roll = try await fixture.importCard()
+            let records = fixture.model.importHistory.records(in: roll.id)
+            let landed = try #require(records.first { $0.fingerprint.fileName == raw.lastPathComponent.lowercased() })
+            #expect(landed.sha256 != nil)
+            #expect(landed.fingerprint.captureDateMs == nil)
+            try photo.write(to: raw)
+            let review = try await fixture.scan()
+            let replacement = try #require(review.frames.first { $0.name == raw.deletingPathExtension().lastPathComponent })
+            #expect(review.alreadyImported[replacement.id] == nil)
+            #expect(review.alreadyImported.count + 1 == fixture.card.rawCount)
+        }
+    }
+
     @Test func aCompletedCopyWhoseFolderDisappearsInvalidatesTheExistingRollCount() async throws {
         try await Self.withCard { fixture in
             let model = fixture.model

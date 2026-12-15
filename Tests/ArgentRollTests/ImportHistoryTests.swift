@@ -599,6 +599,118 @@ import Testing
         #expect(repeated == updated)
     }
 
+    @Test(arguments: [false, true], [false, true])
+    func aReplacementReopensOnlyTheMissesThatDependedOnIt(removed: Bool, sameSize: Bool) throws {
+        let lookup = try Lookup()
+        defer { lookup.close() }
+        var roll = try lookup.roll(named: "First")
+        let last = try lookup.roll(named: "Last")
+        let original = try lookup.raw(in: lookup.source)
+        let other = try lookup.raw(named: "DSC00002.ARW", in: lookup.source)
+        let copy = roll.url.appendingPathComponent(original.lastPathComponent)
+        let wrong = Self.minimalARW(captured: "2026:11:15 10:00:00", padding: sameSize ? 0 : 10)
+        try wrong.write(to: copy)
+        try Self.minimalARW(captured: "2026:11:15 10:00:00").write(to: roll.url.appendingPathComponent(other.lastPathComponent))
+        _ = try lookup.raw(in: last.url)
+        let record = try lookup.record(for: original, in: roll.entry.id)
+        if removed {
+            lookup.history.record([record])
+            lookup.history.markRemoved(named: [original.lastPathComponent], in: roll.entry.id)
+            roll.entry.frameCount = 0
+        }
+        let reads = Mutex<[String]>([])
+        var index = try ImportedFrameIndex(candidates: [lookup.candidate(original), lookup.candidate(other)]) { url in
+            reads.withLock { $0.append(url.canonicalPath) }
+            return try ARWFrameInfo.read(from: url)
+        }
+        let resolve = lookup.bookmarks.folderResolver
+        let rolls = [roll.entry, last.entry]
+        let initial = try index.findMatches(history: lookup.history, rolls: rolls, resolve: resolve)
+        try #require(initial[original.path]?.rollID == last.entry.id && initial[other.path] == nil)
+        reads.withLock { $0.removeAll() }
+        let unchanged = try index.findMatches(history: lookup.history, rolls: rolls) { _ in
+            Issue.record("Unchanged misses should reuse their inspection")
+            return nil
+        }
+        #expect(unchanged == initial)
+        #expect(reads.withLock { $0 }.isEmpty)
+        try Data(contentsOf: original).write(to: copy, options: .atomic)
+        let updated = try index.findMatches(history: lookup.history, rolls: [roll.entry], resolve: resolve)
+        #expect(updated == [original.path: .init(rollID: roll.entry.id, rollName: "First")])
+        #expect(reads.withLock { $0 } == [copy.canonicalPath])
+        #expect(lookup.history.records(in: roll.entry.id) == (removed ? [record] : []))
+    }
+
+    @Test func anInPlaceRewriteOfEitherSameNamedCopyCanTurnAMissIntoAMatch() throws {
+        let lookup = try Lookup()
+        defer { lookup.close() }
+        let roll = try lookup.roll(named: "Roll")
+        let original = try lookup.raw(in: lookup.source)
+        let different = Self.minimalARW(captured: "2026:11:15 10:00:00")
+        let copies = try ["100MSDCF", "101MSDCF"].map { name in
+            let folder = roll.url.appendingPathComponent(name)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let copy = folder.appendingPathComponent(original.lastPathComponent)
+            try different.write(to: copy)
+            return copy
+        }
+        var index = try ImportedFrameIndex(candidates: [lookup.candidate(original)])
+        func matches() throws -> [String: AlreadyImportedMatch] {
+            try index.findMatches(history: lookup.history, rolls: [roll.entry], resolve: lookup.bookmarks.folderResolver)
+        }
+        try #require(try matches().isEmpty)
+        for copy in copies {
+            try Data(contentsOf: original).write(to: copy)
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 42)], ofItemAtPath: copy.path)
+            #expect(try matches()[original.path]?.rollID == roll.entry.id)
+            try different.write(to: copy, options: .atomic)
+            #expect(try matches().isEmpty)
+        }
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func anInterruptedHeaderReadPreservesHistoryAndRetries(recorded: Bool, changedDuringRead: Bool) throws {
+        let lookup = try Lookup()
+        defer { lookup.close() }
+        var roll = try lookup.roll(named: "Roll")
+        let original = try lookup.raw(in: lookup.source)
+        let copy = try lookup.raw(in: roll.url)
+        let record = try lookup.record(for: original, in: roll.entry.id)
+        if changedDuringRead { roll.entry.frameCount = 1 }
+        if recorded { lookup.history.record([record]) }
+        let attempts = Mutex(0)
+        let firstVersion = try #require(SourceStamp.of(copy))
+        var index = try ImportedFrameIndex(candidates: [lookup.candidate(original)]) { url in
+            guard url.canonicalPath == copy.canonicalPath, SourceStamp.of(url) != firstVersion else {
+                return try ARWFrameInfo.read(from: url)
+            }
+            let attempt = attempts.withLock { count in
+                count += 1
+                return count
+            }
+            guard attempt == 1 else { return try ARWFrameInfo.read(from: url) }
+            guard changedDuringRead else { throw CocoaError(.fileReadUnknown) }
+            let obsolete = try ARWFrameInfo.read(from: url)
+            try Data(contentsOf: original).write(to: url, options: .atomic)
+            return obsolete
+        }
+        let resolve = lookup.bookmarks.folderResolver
+        let initial = try index.findMatches(history: lookup.history, rolls: [roll.entry], resolve: resolve)
+        try #require(initial[original.path]?.state == .inRoll)
+        let bytes = try changedDuringRead ? Self.minimalARW(captured: "2026:11:15 10:00:00") : Data(contentsOf: original)
+        try bytes.write(to: copy, options: .atomic)
+        let failed = try index.findMatches(history: lookup.history, rolls: [roll.entry], resolve: resolve)
+        #expect(failed.isEmpty)
+        #expect(attempts.withLock { $0 } == 1)
+        lookup.history.flush()
+        let saved = ImportHistoryStore(file: lookup.history.file)
+        #expect(saved.records(in: roll.entry.id) == (recorded ? [record] : []))
+        let recovered = try index.findMatches(history: lookup.history, rolls: [roll.entry], resolve: resolve)
+        #expect(recovered == initial)
+        #expect(attempts.withLock { $0 } == 2)
+        #expect(lookup.history.records(in: roll.entry.id) == (recorded ? [record] : []))
+    }
+
     @Test(arguments: [false, true])
     func aCachedCopyFollowsItsRollOfflineAndBack(recorded: Bool) throws {
         let lookup = try Lookup()
