@@ -124,7 +124,8 @@ struct QuickDevelopSheet: View {
             }
                 .padding(.vertical, 16)
             SectionDivider()
-            DevelopOutputRows(output: output, ownGrain: model.quickDevelopGrain(for: frames))
+            DevelopOutputRows(output: output, frame: frames.count == 1 ? frames[0] : nil,
+                              ownGrain: model.quickDevelopGrain(for: frames))
                 .padding(.vertical, 18)
         }
     }

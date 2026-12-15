@@ -25,6 +25,24 @@ import Testing
 
     private static func defaults() -> UserDefaults { ScratchDefaults() }
 
+    /// Crop's aspect tiles stand on the Adjust panel itself: their names secondary at rest, the text's colour under the
+    /// pointer and on the chosen tile's lens, whose glyph is in the selection colour. The lens is a wash of ink in a dark
+    /// version and a segmented track's white thumb in a light one.
+    @Test func cropTilesStayReadableInEveryPalette() {
+        for (name, version) in Self.allVersions {
+            let palette = version.palette
+            let ink: UInt32 = palette.isDark ? 0xffffff : 0x000000
+            // The panel is the chrome under a wash of ink (`ManualAdjustmentsView`).
+            let panel = Self.over(ink, palette.isDark ? 0.034 : 0.014, palette.chrome)
+            let chosen = palette.isDark ? Self.over(ink, CropTileStyle.chosenInk, panel) : Self.over(0xffffff, 0.92, panel)
+            let hovered = Self.over(ink, CropTileStyle.hoverInk, panel)
+            #expect(Self.contrast(Self.over(palette.text, palette.secondaryOpacity, panel), panel) >= 4.5, "\(name) tile")
+            #expect(Self.contrast(palette.text, hovered) >= 4.5, "\(name) hovered tile")
+            #expect(Self.contrast(palette.text, chosen) >= 4.5, "\(name) chosen tile")
+            #expect(Self.contrast(palette.selection, chosen) >= 3, "\(name) chosen shape")
+        }
+    }
+
     /// The Masks tab's tiles on the inspector: the theme's text on a tile at rest, hovered and pressed; and a tile that cannot be
     /// used, dimmed so it reads as such (no fill, a dashed edge, the tertiary text), whose words still read at 4.5 to 1, where a
     /// button dimmed by opacity would not. And dimmed it is: its words are fainter than a live tile's, and it has no fill.

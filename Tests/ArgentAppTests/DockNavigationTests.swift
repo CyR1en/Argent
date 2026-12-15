@@ -198,12 +198,17 @@ import Testing
             model.showFrame()
 
             @MainActor func checkVisible() async throws {
-                try await settle(host)
-                let scroll = try #require(horizontalScrollView(in: host))
-                let visible = scroll.documentVisibleRect
                 let leading = CGFloat(selected) * FilmstripWindow.pitch
                 let trailing = leading + FilmstripWindow.thumbnail + 2 * FilmstripWindow.inset
-                #expect(visible.minX <= leading && trailing <= visible.maxX)
+                @MainActor func shown() throws -> Bool {
+                    let visible = try #require(horizontalScrollView(in: host)).documentVisibleRect
+                    return visible.minX <= leading && trailing <= visible.maxX
+                }
+                try await settle(host)
+                // Waited for, not timed: the strip scrolls to the frame in a turn after the layout a settle waits for, and
+                // later than one settle when other suites share the main actor.
+                for _ in 0..<40 where try !shown() { try await settle(host) }
+                #expect(try shown())
             }
 
             try await checkVisible()

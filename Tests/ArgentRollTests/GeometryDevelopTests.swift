@@ -197,6 +197,72 @@ struct GeometryDevelopTests {
         #expect(persisted.develops.last?.render.manual?.adjustments.geometry == changed)
     }
 
+    @Test(arguments: formats)
+    func customSizeResumesSeparatelyAndKeepsTheLargerFile(format: OutputSettings.Format) async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let developer = try fixture.developer()
+        let geometry = try GeometrySettings(crop: halfCrop(), orientation: .init(quarterTurns: 1))
+        let job = try await fixture.job(geometry: geometry)
+        let all = OutputSettings(format: format, grain: .off)
+        let destination = fixture.directory.appendingPathComponent("export")
+        let full = try writtenFile(await developer.develop([job], to: destination, output: all))
+        let original = try Data(contentsOf: full)
+        for edge in [100, 2048] {
+            let limit = try #require(OutputSettings.Size.LongEdge(edge))
+            let output = OutputSettings(format: format, size: .custom(limit), grain: .off)
+            let file = try writtenFile(await developer.develop([job], to: destination, output: output))
+            #expect(file != full && file.deletingPathExtension().lastPathComponent.hasSuffix("-\(edge)px"))
+            let source = try #require(CGImageSourceCreateWithURL(file as CFURL, nil))
+            let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+            #expect(image.width == min(edge, 160) * 7 / 10 && image.height == min(edge, 160))
+            let props = try #require(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
+            let exif = try #require(props[kCGImagePropertyExifDictionary] as? [CFString: Any])
+            #expect(exif[kCGImagePropertyExifPixelXDimension] as? Int == image.width)
+            #expect(exif[kCGImagePropertyExifPixelYDimension] as? Int == image.height)
+            let persisted = try #require(try await fixture.writer.load(for: fixture.frame, library: fixture.library))
+            #expect(persisted.version == 28 && persisted.requiredVersion == 28)
+            let bytes = try persisted.encoded()
+            #expect(throws: Recipe.ReadFailure.unsupportedVersion(28)) {
+                try Recipe.decodeStrict(bytes, readerVersion: 27)
+            }
+            var mislabelled = persisted
+            mislabelled.version = 27
+            #expect(throws: Recipe.ReadFailure.invalid("a custom export size requires recipe version 28")) {
+                try mislabelled.validate()
+            }
+            let receipt = try #require(persisted.develops.last)
+            #expect(receipt.width == image.width && receipt.height == image.height && receipt.output == output)
+            #expect(await developer.develop([job], to: destination, output: output) == [.alreadyDeveloped(file)])
+        }
+        #expect(try Data(contentsOf: full) == original)
+        // Only the latest receipt is skipped. Changing back to full must reuse its own path.
+        #expect(await developer.develop([job], to: destination, output: all) == [.developed(full)])
+        #expect(await developer.develop([job], to: destination, output: all) == [.alreadyDeveloped(full)])
+    }
+
+    @Test func customSizePreservesPresetBytesAndValidatesTheLongEdge() throws {
+        typealias Size = OutputSettings.Size
+        for (size, raw) in [(Size.full, 0), (.instagramFeed, 1080), (.instagramPortrait, 1350),
+                            (.longEdge2048, 2048), (.longEdge4096, 4096)] {
+            let bytes = Data(String(raw).utf8)
+            #expect(try JSONDecoder().decode(Size.self, from: bytes) == size)
+            #expect(try JSONEncoder().encode(size) == bytes)
+        }
+        for n in [1, 1000, 1350, 2048, 4096, Size.LongEdge.range.upperBound] {
+            let size = Size.custom(try #require(Size.LongEdge(n)))
+            let value = OutputSettings(size: size)
+            #expect(size.longEdge == n && size.fileSuffix == "-\(n)px")
+            let data = try JSONEncoder().encode(value)
+            #expect(try JSONDecoder().decode(OutputSettings.self, from: data) == value)
+        }
+        for n in [0, -1, Size.LongEdge.range.upperBound + 1, Int.max] {
+            #expect(Size.LongEdge(n) == nil)
+            let bad = Data("{\"longEdge\":\(n)}".utf8)
+            #expect(throws: DecodingError.self) { try JSONDecoder().decode(Size.self, from: bad) }
+        }
+    }
+
     @Test func longEdgeResizeUsesTheRotatedAndCroppedTexture() throws {
         let fixture = try Fixture()
         defer { fixture.remove() }

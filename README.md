@@ -66,6 +66,26 @@ Settings (⌘,) saves changes automatically, including appearance (the window sh
 surround and Rolls backdrop) and the memory limit while developing. Develop output settings are
 kept per roll.
 
+### Crop and straighten
+
+With a photo open, press **R**. Drag a corner or edge to resize the crop and drag inside to
+move it. Hold **Option** to resize from the center or **Shift** to hold the current proportions
+in Free mode. Choose a ratio or enter a width and height in source pixels. The padlock links
+the two dimensions. **Tab** moves between them. **X** swaps portrait and landscape, and **O**
+cycles composition guides. For a custom shape, you can enter either 16 and 9 or 1920 and 1080.
+
+Use **Auto** to find the horizon on your Mac, or choose **Draw Line** and trace a horizon or
+vertical edge. You can also drag outside the crop, scrub the angle, or enter it directly.
+With **Constrain to Image** on, Argent fits the photo as you turn it. Moving back toward zero
+restores the room lost to rotation. Your next manual trim sets the new framing.
+
+Press **Return** or double-click inside the crop to finish. **Escape** cancels a drag first.
+To make a smaller file with the same framing, use **Develop › Size › Custom…** and enter the
+longest side in pixels. Argent keeps the aspect ratio and leaves smaller photos at native size.
+For example, a 1920 px export of `River.ARW` gets a name like `River-1920px.jpg`. Saving a
+custom-size export in the photo’s recipe requires recipe version 28. Earlier builds leave
+those recipes untouched.
+
 ## Agents
 
 Argent includes a local stdio Model Context Protocol (MCP) server, off by default. Open

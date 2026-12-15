@@ -106,9 +106,7 @@ public struct ResolvedGeometry: Sendable, Equatable {
 
         if applyCrop {
             let crop = settings.crop
-            let minW = min(16, canvasWidth), minH = min(16, canvasHeight)
-            outputWidth = min(canvasWidth, max(minW, Int((Wo * Double(crop.width)).rounded())))
-            outputHeight = min(canvasHeight, max(minH, Int((Ho * Double(crop.height)).rounded())))
+            (outputWidth, outputHeight) = crop.pixelSize(canvasWidth: canvasWidth, canvasHeight: canvasHeight)
             cropOriginX = min(max(Int((Wo * Double(crop.x)).rounded()), 0), max(0, canvasWidth - outputWidth))
             cropOriginY = min(max(Int((Ho * Double(crop.y)).rounded()), 0), max(0, canvasHeight - outputHeight))
         } else {
@@ -183,9 +181,7 @@ public struct ResolvedGeometry: Sendable, Equatable {
     /// Geometric and rounded-pixel sampling coverage for `crop`.
     public func cropCoverage(_ crop: GeometrySettings.CropRect) -> CropCoverage {
         let Wo = Double(canvasWidth), Ho = Double(canvasHeight)
-        let minW = min(16, canvasWidth), minH = min(16, canvasHeight)
-        let outW = min(canvasWidth, max(minW, Int((Wo * Double(crop.width)).rounded())))
-        let outH = min(canvasHeight, max(minH, Int((Ho * Double(crop.height)).rounded())))
+        let (outW, outH) = crop.pixelSize(canvasWidth: canvasWidth, canvasHeight: canvasHeight)
         let ox = min(max(Int((Wo * Double(crop.x)).rounded()), 0), max(0, canvasWidth - outW))
         let oy = min(max(Int((Ho * Double(crop.y)).rounded()), 0), max(0, canvasHeight - outH))
         let geometric = Self.geometricOverflow(crop, sourceWidth: sourceWidth, sourceHeight: sourceHeight,

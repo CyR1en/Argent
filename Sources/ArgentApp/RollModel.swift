@@ -551,6 +551,8 @@ final class RollModel {
     /// Where the frame view puts its frame, while it is open; the stock panel takes its
     /// pictures of that frame from the frame view's decode, so the two share one.
     @ObservationIgnored var frameLayout: FrameLayout?
+    /// Zoom and Crop share one source-checked header read, including the decoder's short edge.
+    var frameNativeSize: FrameNativeSize?
     /// How far the frame view is zoomed into its frame, and where (View > Zoom In, pinch).
     var frameZoom = FrameZoom()
     /// What the frame view's zoom works within, while it is open.

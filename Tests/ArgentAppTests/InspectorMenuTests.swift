@@ -491,6 +491,61 @@ import Testing
         }
     }
 
+    @Test func enteringStraightenAfterAnOutsideChangeSelectsTheNewAngleForReplacement() async throws {
+        try await withBench(tab: .crop) { bench in
+            let window = try await host(CropTransformView(frame: bench.frame).environment(bench.model),
+                                        width: Graphite.Metric.adjustColumn) { root in
+                Self.views(ValueScrubView.self, under: root).contains { $0.spec.isStraighten }
+            }
+            defer { window.close() }
+            let root = try #require(window.contentView)
+            let angle = try GeometrySettings.identity.straightened(to: -12.5, sourceWidth: 6000, sourceHeight: 4000)
+            bench.step { bench.model.setGeometry(angle, for: bench.frame) }
+            try await settle(window)
+            let value = try #require(Self.views(ValueScrubView.self, under: root).first { $0.spec.isStraighten })
+            value.onClick?()
+            try await settle(window)
+            let editor = try #require(window.firstResponder as? NSTextView)
+            #expect(editor.string == value.spec.formatted(angle.straighten))
+            #expect(editor.selectedRange() == NSRange(location: 0, length: editor.string.utf16.count))
+        }
+    }
+
+    @Test func doneKeepsAnInvalidAngleOpenAndCommitsTheCorrectionBeforeLeavingCrop() async throws {
+        try await withBench(tab: .crop) { bench in
+            let finish = CropPageActions.Finish()
+            let page = CropTransformView(frame: bench.frame)
+                .modifier(CropPageActions(frame: bench.frame, finish: finish))
+                .environment(bench.model)
+            let window = try await host(page) {
+                Self.views(ValueScrubView.self, under: $0).contains { $0.spec.isStraighten }
+            }
+            defer { window.close() }
+            let root = try #require(window.contentView)
+            let value = try #require(Self.views(ValueScrubView.self, under: root).first { $0.spec.isStraighten })
+            value.onClick?()
+            try await settle(window)
+            let editor = try #require(window.firstResponder as? NSTextView)
+            editor.insertText("83", replacementRange: editor.selectedRange())
+            try await settle(window)
+            finish.request()
+            try await settle(window)
+            #expect(bench.model.isCropTabShown)
+            #expect(bench.model.geometrySettings(for: bench.frame) == .identity)
+            #expect(!bench.undo.canUndo)
+            editor.insertText("2", replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+            try await settle(window)
+            bench.undo.beginUndoGrouping()
+            finish.request()
+            try await settle(window)
+            bench.undo.endUndoGrouping()
+            #expect(!bench.model.isCropTabShown)
+            #expect(bench.model.geometrySettings(for: bench.frame).straighten == 2)
+            bench.undo.undo()
+            #expect(bench.model.geometrySettings(for: bench.frame) == .identity)
+        }
+    }
+
     /// A mask's rows are the same row: Reset Amount at 100 waits; a mask's Exposure resets as one "Adjust Mask" step.
     @Test func aMasksSliderRowsResetAsTheirDoubleClickDoes() async throws {
         try await withBench(tab: .masks) { bench in
@@ -678,6 +733,19 @@ import Testing
     /// No table is made while the inspector is drawn, on any tab, nor while a slider moves; one is, as a menu is asked for. So a row
     /// drawn during a drag reads nothing more of the edit or the clipboard than it did.
     @Test func noTableIsMadeUntilItsMenuIsAskedFor() async throws {
+        // The count is the app's own, and a suite running beside this one that opens a menu moves it too. A pass that saw
+        // another's table is taken again, and only the last is held to: a table the inspector makes as it is drawn is made
+        // on every pass.
+        for pass in 1...3 {
+            if try await drawingMakesNoTable(heldTo: pass == 3) { return }
+        }
+    }
+
+    /// One pass of `noTableIsMadeUntilItsMenuIsAskedFor`: whether the count stood still until the menu. That the menu then moved
+    /// it by one is checked on every pass.
+    private func drawingMakesNoTable(heldTo: Bool) async throws -> Bool {
+        final class Seen { var quiet = false }
+        let seen = Seen()
         try await withBench(tab: .light) { bench in
             let made = InspectorMenus.tablesMade
             let window = try await host(ManualAdjustmentsView(frame: bench.frame).environment(bench.model)) {
@@ -706,11 +774,16 @@ import Testing
             let amount = try #require(AdjustmentSliderControl.sliders(in: .mask, under: root).first)
             bench.step { _ = amount.accessibilityPerformDecrement() }
             try await settle(window)
-            #expect(InspectorMenus.tablesMade == made)
-
+            let drawn = InspectorMenus.tablesMade
             _ = amount.menu(for: try rightClick(at: Self.centre(of: amount), in: window))
-            #expect(InspectorMenus.tablesMade == made + 1)
+            let asked = InspectorMenus.tablesMade
+            // Nothing else runs between those two readings, so this one holds on every pass: the menu makes its one table.
+            #expect(asked == drawn + 1)
+            seen.quiet = drawn == made
+            guard heldTo else { return }
+            #expect(drawn == made)
         }
+        return seen.quiet
     }
 
     // MARK: The curve graph
@@ -857,6 +930,90 @@ import Testing
             #expect(bench.model.manualAdjustments(for: bench.frame).curves.isIdentity && bench.undo.undoActionName == "Adjust Frame")
             bench.undo.undo()
             #expect(bench.model.manualAdjustments(for: bench.frame).curves.tone.points.count == 4)
+        }
+    }
+
+    // MARK: The straighten dial
+
+    /// Two fingers swiped along Straighten's dial turn it as a drag does: the tape follows them, the glide after they lift is the
+    /// same edit, and the whole swipe is one undo step. A swipe up or down, and a wheel's notch, are the page's scroll.
+    @Test func aSwipeAlongTheStraightenDialIsOneEditThroughItsGlide() async throws {
+        try await withBench(tab: .crop) { bench in
+            let window = try await host(CropTransformView(frame: bench.frame).environment(bench.model),
+                                        width: Graphite.Metric.adjustColumn) { root in
+                AdjustmentSliderControl.sliders(in: .crop, under: root).contains { $0.spec.isStraighten }
+            }
+            defer { window.close() }
+            let root = try #require(window.contentView)
+            let dial = try #require(AdjustmentSliderControl.sliders(in: .crop, under: root).first { $0.spec.isStraighten })
+            dial.dragWriteInterval = 0
+            /// A trackpad's scroll: `phase` 1 began, 2 changed, 4 ended; `momentum` 1 began, 2 goes on, 3 ended.
+            func swipe(_ dx: Double, _ dy: Double = 0, phase: Int64 = 0, momentum: Int64 = 0) throws -> NSEvent {
+                let event = try #require(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: 0, wheel2: 0, wheel3: 0))
+                event.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
+                event.setDoubleValueField(.scrollWheelEventPointDeltaAxis1, value: dy)
+                event.setDoubleValueField(.scrollWheelEventPointDeltaAxis2, value: dx)
+                event.setIntegerValueField(.scrollWheelEventScrollPhase, value: phase)
+                event.setIntegerValueField(.scrollWheelEventMomentumPhase, value: momentum)
+                return try #require(NSEvent(cgEvent: event))
+            }
+            @MainActor func angle() -> Float { bench.model.geometrySettings(for: bench.frame).straighten }
+
+            // Up and down is the page's, and so is a wheel, which has no beginning or end.
+            dial.scrollWheel(with: try swipe(-2, 14, phase: 1))
+            dial.scrollWheel(with: try swipe(-2, 14, phase: 2))
+            dial.scrollWheel(with: try swipe(0, 0, phase: 4))
+            let notch = try #require(CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 2, wheel1: 0, wheel2: -3, wheel3: 0))
+            dial.scrollWheel(with: try #require(NSEvent(cgEvent: notch)))
+            #expect(dial.doubleValue == 0 && angle() == 0 && !dial.isInteracting)
+
+            bench.undo.beginUndoGrouping()
+            dial.scrollWheel(with: try swipe(-10, 1, phase: 1))
+            #expect(dial.doubleValue == 1 && dial.isInteracting)
+            dial.scrollWheel(with: try swipe(-15, 0, phase: 2))
+            #expect(dial.doubleValue == 2.5 && angle() == 2.5)
+            // Shown as it turns, and not yet the edit's.
+            #expect(bench.model.manualAdjustments(for: bench.frame).geometry == .identity)
+            dial.scrollWheel(with: try swipe(0, 0, phase: 4))
+            // The glide comes at once after the fingers lift, and ends the edit when it runs out.
+            dial.scrollWheel(with: try swipe(-4, 0, momentum: 1))
+            dial.scrollWheel(with: try swipe(-1, 0, momentum: 2))
+            #expect(dial.doubleValue == 3 && dial.isInteracting)
+            dial.scrollWheel(with: try swipe(0, 0, momentum: 3))
+            bench.undo.endUndoGrouping()
+            #expect(!dial.isInteracting)
+            #expect(bench.model.manualAdjustments(for: bench.frame).geometry.straighten == 3)
+            #expect(bench.undo.undoActionName == "Straighten")
+
+            // Fingers lifted with no glide after them: the edit ends by itself a moment later.
+            bench.undo.beginUndoGrouping()
+            dial.scrollWheel(with: try swipe(20, 0, phase: 1))
+            dial.scrollWheel(with: try swipe(0, 0, phase: 4))
+            #expect(dial.isInteracting && dial.doubleValue == 1)
+            for _ in 0..<200 where dial.isInteracting { try await Task.sleep(for: .milliseconds(5)) }
+            bench.undo.endUndoGrouping()
+            #expect(!dial.isInteracting)
+            #expect(bench.model.manualAdjustments(for: bench.frame).geometry.straighten == 1)
+            bench.undo.undo()
+            #expect(angle() == 3)
+            bench.undo.undo()
+            #expect(angle() == 0)
+
+            // An undo, a reset or a paste under a glide puts the dial elsewhere, and the glide goes on from there: it does
+            // not bring back the angle the swipe had reached.
+            // Where the dial is going, not where its glide has got to: a window another suite's covers does not animate.
+            for _ in 0..<400 where dial.settledValue != 0 { try await Task.sleep(for: .milliseconds(5)) }
+            try #require(dial.settledValue == 0)
+            dial.scrollWheel(with: try swipe(-20, 0, phase: 1))
+            dial.scrollWheel(with: try swipe(0, 0, phase: 4))
+            dial.scrollWheel(with: try swipe(-10, 0, momentum: 1))
+            #expect(dial.doubleValue == 3)
+            dial.gesture += 1
+            dial.doubleValue = 0
+            dial.scrollWheel(with: try swipe(-5, 0, momentum: 2))
+            #expect(dial.doubleValue == 0.5)
+            dial.scrollWheel(with: try swipe(0, 0, momentum: 3))
+            #expect(!dial.isInteracting)
         }
     }
 }

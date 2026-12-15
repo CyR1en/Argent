@@ -40,36 +40,89 @@ public struct OutputSettings: Sendable, Equatable, Hashable, Codable {
         }
     }
 
-    /// The developed file's longer side. Full size keeps the camera's full resolution; the
-    /// Instagram presets write sRGB-ready social dimensions (1080 px feed / 1350 px 4:5 portrait).
-    /// Legacy 4096 and 2048 cases stay decodable so older recipes still open.
-    public enum Size: Int, Sendable, Codable, CaseIterable {
-        case full = 0
-        case longEdge4096 = 4096
-        case longEdge2048 = 2048
-        case instagramPortrait = 1350
-        case instagramFeed = 1080
+    /// An export limit applies after cropping. Old receipts used a single integer. A named
+    /// long edge distinguishes a custom 2048 or 4096 from legacy files with no suffix.
+    public enum Size: Sendable, Hashable, Codable {
+        case full, longEdge4096, longEdge2048, instagramPortrait, instagramFeed
+        case custom(LongEdge)
 
-        /// The sizes offered in the Develop panel's Size menu.
+        public struct LongEdge: Sendable, Hashable {
+            public let pixels: Int
+            public static let range = 1...16384
+
+            public init?(_ pixels: Int) {
+                guard Self.range.contains(pixels) else { return nil }
+                self.pixels = pixels
+            }
+        }
+
         public static let pickerOptions: [Size] = [.full, .instagramFeed, .instagramPortrait]
 
-        public var longEdge: Int? { self == .full ? nil : rawValue }
+        public var longEdge: Int? {
+            switch self {
+            case .full: nil
+            case .longEdge4096: 4096
+            case .longEdge2048: 2048
+            case .instagramPortrait: 1350
+            case .instagramFeed: 1080
+            case .custom(let edge): edge.pixels
+            }
+        }
 
-        /// Filename suffix appended to social-sized exports so they never overwrite full-size files.
+        public var isCustom: Bool {
+            if case .custom = self { return true }
+            return false
+        }
+
         public var fileSuffix: String {
             switch self {
-            case .instagramFeed: return "-1080px"
-            case .instagramPortrait: return "-1350px"
-            case .full, .longEdge4096, .longEdge2048: return ""
+            case .custom(let edge): "-\(edge.pixels)px"
+            case .instagramFeed: "-1080px"
+            case .instagramPortrait: "-1350px"
+            case .full, .longEdge4096, .longEdge2048: ""
             }
         }
 
         public var title: String {
             switch self {
-            case .full: return "Full size"
-            case .instagramFeed: return "Instagram (1080 px)"
-            case .instagramPortrait: return "Instagram Vertical (1350 px)"
-            case .longEdge4096, .longEdge2048: return "\(rawValue) px long edge"
+            case .full: "Full size"
+            case .instagramFeed: "Instagram (1080 px)"
+            case .instagramPortrait: "Instagram Vertical (1350 px)"
+            case .longEdge4096: "4096 px long edge"
+            case .longEdge2048: "2048 px long edge"
+            case .custom(let edge): "\(edge.pixels) px long edge"
+            }
+        }
+
+        private enum CodingKeys: CodingKey { case longEdge }
+
+        public init(from decoder: Decoder) throws {
+            if let keyed = try? decoder.container(keyedBy: CodingKeys.self) {
+                let pixels = try keyed.decode(Int.self, forKey: .longEdge)
+                guard let edge = LongEdge(pixels) else {
+                    throw DecodingError.dataCorruptedError(forKey: .longEdge, in: keyed, debugDescription: "Invalid long edge.")
+                }
+                self = .custom(edge)
+                return
+            }
+            let value = try decoder.singleValueContainer()
+            switch try value.decode(Int.self) {
+            case 0: self = .full
+            case 1080: self = .instagramFeed
+            case 1350: self = .instagramPortrait
+            case 2048: self = .longEdge2048
+            case 4096: self = .longEdge4096
+            default: throw DecodingError.dataCorruptedError(in: value, debugDescription: "Unrecognized output size.")
+            }
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            if case .custom(let edge) = self {
+                var container = encoder.container(keyedBy: CodingKeys.self)
+                try container.encode(edge.pixels, forKey: .longEdge)
+            } else {
+                var container = encoder.singleValueContainer()
+                try container.encode(longEdge ?? 0)
             }
         }
     }
@@ -192,7 +245,8 @@ public struct Recipe: Sendable, Equatable, Codable {
     /// (`requiredVersion`), never this one for its own sake: a v22 sidecar opens and saves as v22 until it chooses
     /// Crop and Transform (v23), a schema 3 film look (v24), emulsion optics or glare (v25), or a capture light (v26),
     /// or is made for a frame new to the app, which records its output gamut mapping (v27).
-    public static let currentVersion = 27
+    /// A receipt for an export at a custom long edge requires v28.
+    public static let currentVersion = 28
     /// Develops kept in the record, newest last.
     public static let keptDevelops = 20
 
@@ -837,7 +891,8 @@ public struct Recipe: Sendable, Equatable, Codable {
                 : "monochrome controls require recipe version 15"
             let version21Reason = hasNonNeutralBalance ? "Balance requires recipe version 21"
                 : "indoor balance requires recipe version 21"
-            throw ReadFailure.invalid(needed == 27 ? "an output gamut mapping requires recipe version 27"
+            throw ReadFailure.invalid(needed == 28 ? "a custom export size requires recipe version 28"
+                                      : needed == 27 ? "an output gamut mapping requires recipe version 27"
                                       : needed == 26 ? "a capture light requires recipe version 26"
                                       : needed == 25 ? "emulsion optics require recipe version 25"
                                       : needed == 24 ? "a schema 3 film look requires recipe version 24"
@@ -973,6 +1028,7 @@ public struct Recipe: Sendable, Equatable, Codable {
     }
 
     public var requiredVersion: Int {
+        if develops.contains(where: { $0.output.size.isCustom }) { return 28 }
         if outputGamutVersion == 27 { return 27 }
         let fl = filmLookVersion
         if fl >= 24 { return fl }

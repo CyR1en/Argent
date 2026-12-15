@@ -31,7 +31,7 @@ struct ManualAdjustmentsView: View {
                 head(page)
                 // One page at a time: the next comes in from the side of the spine its focus is on, and the last leaves at once.
                 ZStack {
-                    scroll(page, destination: navigation.destination)
+                    pageContent(page, destination: navigation.destination)
                         .id(page)
                         .transition(reduceMotion ? .identity : .asymmetric(insertion: .modifier(active: PageEntry(shift: CGFloat(navigation.travel) * 7, opacity: 0),
                                                                                               identity: PageEntry(shift: 0, opacity: 1)),
@@ -134,8 +134,8 @@ struct ManualAdjustmentsView: View {
 
     /// The page, scrolling under the head where it is longer than the panel: what the frame waits for or has to say, then
     /// the focus's controls or Edits. A jump from Edits brings what it was for into view.
-    private func scroll(_ page: AdjustInspectorPage, destination: InspectorDestination?) -> some View {
-        ScrollViewReader { reader in
+    @ViewBuilder private func pageContent(_ page: AdjustInspectorPage, destination: InspectorDestination?) -> some View {
+        let scroll = ScrollViewReader { reader in
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     AdjustNotices(frame: frame)
@@ -146,7 +146,7 @@ struct ManualAdjustmentsView: View {
                 }
                 .padding(.horizontal, Graphite.Metric.adjustPadding)
                 .padding(.top, isCompact ? 10 : 14)
-                .padding(.bottom, 18)
+                .padding(.bottom, page == .focus(.crop) ? Graphite.Metric.xs : 18)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .scrollIndicators(.automatic)
@@ -164,6 +164,11 @@ struct ManualAdjustmentsView: View {
                 }
             }
         }
+        if page == .focus(.crop) {
+            scroll.modifier(CropPageActions(frame: frame)).id(frame.url)
+        } else {
+            scroll
+        }
     }
 
     @ViewBuilder private func editor(for section: AdjustInspectorTab, destination: InspectorDestination?) -> some View {
@@ -174,7 +179,7 @@ struct ManualAdjustmentsView: View {
         case .masks: MasksInspector(frame: frame)
         case .lens: LensAdjustmentsView(frame: frame, file: lens?.file)
         case .remove: RemoveInspector(frame: frame, initialRemoval: destination?.removal)
-        case .crop: CropTransformView(frame: frame).id(frame.url)
+        case .crop: CropTransformView(frame: frame)
         }
     }
 }
@@ -623,6 +628,8 @@ enum AdjustRowMetric {
     static let sectionSpacing: CGFloat = 16
     /// Under Exposure's card, which is a thing of its own over Light's rows.
     static let cardSpacing: CGFloat = 20
+    /// From Straighten's card's edges to its words; its dial runs edge to edge.
+    static let dialInset: CGFloat = 12
 }
 
 /// A value at the end of an inspector row: plain text until hovered or focused, then a field on a fill, with no ring round it.
@@ -764,6 +771,9 @@ extension EnvironmentValues {
 enum ManualAdjustmentRowLayout: Equatable, Sendable {
     /// Its name and its value on a line, its track under them.
     case row, exposure
+    /// Straighten, on the card Crop's page draws round it (`CropTransformView`): its name and its angle on a line, inset as
+    /// the card's own words are, and under them its dial, which runs the card's whole width so the tape fades into both edges.
+    case dial
     /// One end of a range, laid with the other over a name and a track that their row draws (`LensHueRow`): no name of its
     /// own, and on the track its knob alone. The low end's value stands before the high end's, which comes last on the line
     /// after "to".
@@ -831,6 +841,7 @@ struct ManualAdjustmentRow<Snapshot: Equatable & Sendable>: View {
     @FocusState private var numberFocused: Bool
     @FocusState private var resetFocused: Bool
     @State private var number = ""
+    @State private var angleSelection: TextSelection?
     @State private var numberEntry: (snapshot: Snapshot, wasEdited: Bool)?
     @State private var validationMessage: String?
     @State private var isDragging = false
@@ -867,15 +878,15 @@ struct ManualAdjustmentRow<Snapshot: Equatable & Sendable>: View {
     var body: some View {
         // The knob glides and the number counts to a value from elsewhere that comes by itself.
         let glides = !reduceMotion && arrivals.glides(to: current, isOwn: isOwnValue)
-        let isExposure = layout == .exposure
-        let isWholeRow = layout == .row || isExposure
+        let isExposure = layout == .exposure, isDial = layout == .dial
+        let isWholeRow = layout == .row || isExposure || isDial
         let card = RoundedRectangle(cornerRadius: 8)
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 0) {
                 if isWholeRow {
                     HStack(spacing: AdjustRowMetric.nameGap) {
                         Text(spec.title)
-                            .font(isExposure ? Graphite.Typeface.label.weight(.semibold) : Graphite.Typeface.label)
+                            .font(isExposure || isDial ? Graphite.Typeface.label.weight(.semibold) : Graphite.Typeface.label)
                             .foregroundStyle(Graphite.text)
                             .lineLimit(1)
                             .fixedSize()
@@ -907,7 +918,8 @@ struct ManualAdjustmentRow<Snapshot: Equatable & Sendable>: View {
                         .accessibilityHidden(true)
                 }
             }
-            .frame(height: isExposure ? 25 : AdjustRowMetric.line)
+            .frame(height: isExposure || isDial ? 25 : AdjustRowMetric.line)
+            .padding(.horizontal, isDial ? AdjustRowMetric.dialInset : 0)
             AdjustmentSlider(value: Binding(get: { liveValue ?? value }, set: write), spec: spec, gesture: gesture,
                              glides: glides,
                              onEditingChanged: dragChanged, onReset: reset,
@@ -915,8 +927,10 @@ struct ManualAdjustmentRow<Snapshot: Equatable & Sendable>: View {
                              isClippingShown: model.lightClipping != nil, menu: menuEntries,
                              showsRuler: isHovered || isDragging, showsEVScale: isExposure, limits: limits,
                              onWriteQueued: onSliderWriteQueued)
-                .frame(height: isExposure ? 23 : AdjustRowMetric.track)
-                .help(spec.sliderHelp(help))
+                .frame(height: isDial ? AdjustmentSliderControl.dialHeight : isExposure ? 23 : AdjustRowMetric.track)
+                .padding(.top, isDial ? 5 : 0)
+                .help(isDial ? help + " Drag the dial or swipe along it, Shift for a finer turn. Double-click to reset. Arrows step it, Shift in larger steps."
+                      : spec.sliderHelp(help))
             if isExposure {
                 HStack {
                     Text("−5")
@@ -935,6 +949,8 @@ struct ManualAdjustmentRow<Snapshot: Equatable & Sendable>: View {
                     .font(Graphite.Typeface.caption)
                     .foregroundStyle(Graphite.secondaryText)
                     .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, isDial ? AdjustRowMetric.dialInset : 0)
+                    .padding(.bottom, isDial ? 6 : 0)
             }
         }
         .padding(isExposure ? 11 : 0)
@@ -962,6 +978,11 @@ struct ManualAdjustmentRow<Snapshot: Equatable & Sendable>: View {
             if focused {
                 numberEntry = (snapshot, false)
                 number = spec.formatted(value)
+                if spec.isStraighten {
+                    // A drag or a new horizon measurement leaves the field's own text stale.
+                    // Select the refreshed value for both Tab and a click on the angle.
+                    angleSelection = TextSelection(range: number.startIndex..<number.endIndex)
+                }
                 validationMessage = nil
             } else {
                 commitNumber()
@@ -1026,19 +1047,30 @@ struct ManualAdjustmentRow<Snapshot: Equatable & Sendable>: View {
     /// A value come from elsewhere by itself is counted to (`counts`), as the knob glides there.
     private func valueField(counts: Bool) -> some View {
         let isExposure = layout == .exposure
-        let font = isExposure ? Font.system(size: 20, design: .monospaced) : Graphite.Typeface.number
-        return TextField(spec.title, text: $number)
+        let isDial = layout == .dial
+        let font = isExposure || isDial ? Font.system(size: 20, design: .monospaced) : Graphite.Typeface.number
+        return Group {
+            if spec.isStraighten {
+                TextField(spec.title, text: $number, selection: $angleSelection)
+                    .onExitCommand {
+                        numberEntry = nil
+                        numberFocused = false
+                    }
+            } else {
+                TextField(spec.title, text: $number)
+            }
+        }
             .modifier(AdjustValueFieldStyle(isFocused: numberFocused, isHovered: isHovered, isZero: current == spec.defaultValue,
                                             showsText: numberFocused,
-                                            width: isExposure ? 72 : layout == .row ? AdjustRowMetric.value : AdjustRowMetric.rangeValue,
-                                            font: font, height: isExposure ? 25 : AdjustRowMetric.line))
+                                            width: isDial ? 92 : isExposure ? 72 : layout == .row ? AdjustRowMetric.value : AdjustRowMetric.rangeValue,
+                                            font: font, height: isExposure || isDial ? 25 : AdjustRowMetric.line))
             .overlay(alignment: .trailing) {
                 if !numberFocused {
                     // Counts to a value from elsewhere, as the knob glides there; the row's own steps, and a run from
                     // elsewhere, are shown at once.
                     Animated(value: CGFloat(current)) { counted in
                         // Each figure on the way is put up whole: a fade from one to the next would blur them all.
-                        Text(verbatim: spec.formatted(spec.snapped(Float(counted))))
+                        Text(verbatim: spec.formatted(spec.snapped(Float(counted))) + (spec.isStraighten ? "°" : ""))
                             .modifier(AdjustValueTextStyle(isZero: current == spec.defaultValue, font: font))
                             .transaction { $0.animation = nil }
                     }

@@ -66,7 +66,14 @@ private extension ManualEdit {
                 warpMode: live.warpMode != old.warpMode ? live.warpMode : restored.warpMode,
                 constrainToImage: live.constrainToImage != old.constrainToImage ? live.constrainToImage : restored.constrainToImage
             ) {
-                values = values.settingGeometry(merged)
+                // Keep a live turn's original framing when the unrelated edit being undone
+                // leaves its pixels intact. A different warp or crop starts its own fit.
+                if merged.ignoringInactiveState == live.ignoringInactiveState,
+                   merged.constrainToImage == live.constrainToImage {
+                    values = values.settingGeometry((try? live.settingAspectLock(merged.aspectLock)) ?? merged)
+                } else {
+                    values = values.settingGeometry(merged)
+                }
             }
         }
         if adjustments.presence.version != before.presence.version {
@@ -539,6 +546,7 @@ extension RollModel {
 
     func resetGeometry(for frame: Frame) {
         reset(.geometry, for: frame, actionName: "Reset Crop & Transform")
+        cropEditor.placement = nil
         cropEditor.pendingFirstGuide = nil
         cropEditor.validationMessage = nil
         cropEditor.activeTool = .crop
@@ -1400,10 +1408,13 @@ extension RollModel {
 
     func moveGeometrySlider(_ control: GeometrySettings.Control, to value: Float, for frame: Frame, nativeLongSide: Int? = nil) {
         if cropEditor.activeTool == .quad { cropEditor.activeTool = .crop }
-        let (width, height) = FrameAspect.sourceDimensions(for: frame, nativeLongSide: nativeLongSide)
+        let size = cropSourceSize(for: frame, nativeLongSide: nativeLongSide)
+        let (width, height) = (size.width, size.height)
         do {
-            var next = try geometrySettings(for: frame).setting(control, to: value)
-            if next.constrainToImage { next = next.constrained(sourceWidth: width, sourceHeight: height) }
+            let settings = geometrySettings(for: frame)
+            let next = try control == .straighten
+                ? settings.straightened(to: value, sourceWidth: width, sourceHeight: height)
+                : settings.setting(control, to: value).constrained(sourceWidth: width, sourceHeight: height)
             _ = try ResolvedGeometry(next, sourceWidth: width, sourceHeight: height, applyCrop: false)
             cropEditor.validationMessage = nil
             moveGeometry(next, for: frame)
@@ -1446,7 +1457,8 @@ extension RollModel {
 
     private func setOrientedGeometry(_ orientation: GeometrySettings.Orientation, for frame: Frame, actionName: String) {
         let current = geometrySettings(for: frame)
-        let (width, height) = FrameAspect.sourceDimensions(for: frame)
+        let size = cropSourceSize(for: frame)
+        let (width, height) = (size.width, size.height)
         var next = current.settingOrientation(orientation)
         do {
             let uncropped = try ResolvedGeometry(next, sourceWidth: width, sourceHeight: height, applyCrop: false)
@@ -1461,52 +1473,17 @@ extension RollModel {
         }
     }
 
-    func setCropAspectLock(_ ratio: GeometrySettings.AspectRatio, for frame: Frame, nativeLongSide: Int? = nil) {
-        if cropEditor.activeTool == .quad { cropEditor.activeTool = .crop }
-        guard var next = try? geometrySettings(for: frame).settingAspectLock(ratio) else { return }
-        let (width, height) = FrameAspect.sourceDimensions(for: frame, nativeLongSide: nativeLongSide)
-        let (canvasWidth, canvasHeight) = next.orientation.swapsAxes ? (height, width) : (width, height)
-        if let target = ratio.ratio(canvasWidth: canvasWidth, canvasHeight: canvasHeight) {
-            let crop = CropInteraction.fittedCrop(for: target, around: next.crop, canvasWidth: canvasWidth, canvasHeight: canvasHeight)
-            next = next.settingCrop(crop).constrained(sourceWidth: width, sourceHeight: height)
-        }
-        setGeometry(next, for: frame, actionName: "Aspect Ratio")
-    }
-
-    func swapCropOrientation(for frame: Frame, nativeLongSide: Int? = nil) {
-        if cropEditor.activeTool == .quad { cropEditor.activeTool = .crop }
-        let current = geometrySettings(for: frame)
-        let (width, height) = FrameAspect.sourceDimensions(for: frame, nativeLongSide: nativeLongSide)
-        let (canvasWidth, canvasHeight) = current.orientation.swapsAxes ? (height, width) : (width, height)
-        let physicalWidth = Double(current.crop.width) * Double(canvasWidth)
-        let physicalHeight = Double(current.crop.height) * Double(canvasHeight)
-        let swappedLock: GeometrySettings.AspectRatio
-        switch current.aspectLock {
-        case .original:
-            let g = Self.gcd(canvasWidth, canvasHeight)
-            swappedLock = .custom(width: max(1, canvasHeight / g), height: max(1, canvasWidth / g))
-        case .free, .custom:
-            swappedLock = current.aspectLock.swapped
-        }
-        let crop = CropInteraction.fittedCrop(for: physicalHeight / physicalWidth, around: current.crop,
-                                               canvasWidth: canvasWidth, canvasHeight: canvasHeight)
-        guard let next = try? current.settingCrop(crop).settingAspectLock(swappedLock)
-            .constrained(sourceWidth: width, sourceHeight: height) else { return }
-        setGeometry(next, for: frame, actionName: "Swap Crop Orientation")
-    }
-
-    private static func gcd(_ a: Int, _ b: Int) -> Int {
-        var x = abs(a), y = abs(b)
-        while y != 0 { (x, y) = (y, x % y) }
-        return max(1, x)
-    }
-
     func setConstrainToImage(_ constrain: Bool, for frame: Frame, nativeLongSide: Int? = nil) {
         if cropEditor.activeTool == .quad { cropEditor.activeTool = .crop }
         var next = geometrySettings(for: frame).settingConstrainToImage(constrain)
         if constrain {
-            let (width, height) = FrameAspect.sourceDimensions(for: frame, nativeLongSide: nativeLongSide)
-            next = next.constrained(sourceWidth: width, sourceHeight: height)
+            let size = cropSourceSize(for: frame, nativeLongSide: nativeLongSide)
+            do {
+                next = try next.straightened(to: next.straighten, sourceWidth: size.width, sourceHeight: size.height)
+            } catch {
+                cropEditor.validationMessage = error.localizedDescription
+                return
+            }
         }
         setGeometry(next, for: frame, actionName: "Constrain to Image")
     }

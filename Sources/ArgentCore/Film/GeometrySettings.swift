@@ -16,6 +16,7 @@ public struct GeometrySettings: Sendable, Equatable, Hashable, Codable {
         public static let full = try! CropRect(x: 0, y: 0, width: 1, height: 1)
         /// The narrowest crop, as a share of the canvas side.
         public static let minimumExtent: Float = 0.05
+        public static let minimumPixels = 16
         /// How far past an edge float rounding may leave a crop before it is refused; within it the crop is clamped to the edge.
         static let tolerance: Float = 1e-5
 
@@ -44,6 +45,21 @@ public struct GeometrySettings: Sendable, Equatable, Hashable, Codable {
         public var isFull: Bool { self == Self.full }
         public var midX: Float { x + width / 2 }
         public var midY: Float { y + height / 2 }
+
+        /// The exact output size in the oriented canvas. The sampler needs at least 16
+        /// pixels on each side, or the whole side when the source itself is smaller.
+        public func pixelSize(canvasWidth: Int, canvasHeight: Int) -> (width: Int, height: Int) {
+            func side(_ extent: Float, _ length: Int) -> Int {
+                min(length, max(Self.minimumPixels, Int((Double(length) * Double(extent)).rounded())))
+            }
+            return (side(width, canvasWidth), side(height, canvasHeight))
+        }
+
+        /// A fitted turn can move and shrink a frame, while preserving its proportions.
+        fileprivate func isFittedTurn(of reference: Self) -> Bool {
+            let sx = width / reference.width, sy = height / reference.height
+            return max(sx, sy) <= 1 + Self.tolerance && abs(sx - sy) < Self.tolerance
+        }
 
         private enum CodingKeys: String, CodingKey { case x, y, width, height }
         public init(from decoder: any Decoder) throws {
@@ -401,6 +417,11 @@ public struct GeometrySettings: Sendable, Equatable, Hashable, Codable {
     public static let straightenRange: ClosedRange<Float> = -45...45
 
     public private(set) var crop: CropRect
+    /// The framing before Straighten borrowed room at the edges. Only kept while the fit differs from it, which under a
+    /// warp it can at level too.
+    /// A manual trim can land on exactly the same rectangle as an automatic fit, so the rectangle alone
+    /// cannot tell us what to restore when the angle comes back.
+    public private(set) var straightenReference: CropRect?
     public private(set) var aspectLock: AspectRatio
     public private(set) var orientation: Orientation
     /// Degrees, clockwise as seen.
@@ -449,6 +470,7 @@ public struct GeometrySettings: Sendable, Equatable, Hashable, Codable {
     /// identity keys on, as `LensSettings.ignoringInactiveHue` is.
     public var ignoringInactiveState: GeometrySettings {
         var copy = self
+        copy.straightenReference = nil
         copy.aspectLock = .original
         copy.constrainToImage = true
         return copy
@@ -493,6 +515,7 @@ public struct GeometrySettings: Sendable, Equatable, Hashable, Codable {
 
     public func settingCrop(_ crop: CropRect) -> GeometrySettings {
         var copy = self
+        if crop != self.crop { copy.straightenReference = nil }
         copy.crop = crop
         return copy
     }
@@ -511,12 +534,43 @@ public struct GeometrySettings: Sendable, Equatable, Hashable, Codable {
             throw ManualDevelopmentError.invalidGeometry("Straighten is -45° to 45°.")
         }
         var copy = self
+        if degrees != straighten { copy.straightenReference = nil }
         copy.straighten = degrees + 0
         return copy
     }
 
+    /// An interactive turn fits the requested framing afresh at every angle, including across gestures
+    /// and saved edits. A covered rectangle stays pixel-for-pixel unchanged. A new crop or warp becomes
+    /// the starting point of the next turn.
+    public func straightened(to degrees: Float, sourceWidth: Int, sourceHeight: Int) throws -> GeometrySettings {
+        var next = try settingStraighten(degrees)
+        guard constrainToImage else { return next }
+        let requested = straightenReference ?? crop
+        next.crop = requested
+        next.straightenReference = nil
+        let canvas = try ResolvedGeometry(next, sourceWidth: sourceWidth, sourceHeight: sourceHeight, applyCrop: false)
+        guard !canvas.containsCrop(requested) else { return next }
+        // The actual framing is authoritative, including a free crop or an older edit whose lock
+        // describes the next resize and differs from the current rectangle.
+        var fit = next
+        fit.aspectLock = .free
+        next.crop = try GeometrySolver.constrainedCrop(fit, sourceWidth: sourceWidth, sourceHeight: sourceHeight)
+        // At the minimum extent the general solver can clamp one axis independently.
+        // A turn must never silently replace the requested proportions.
+        guard next.crop.isFittedTurn(of: requested) else {
+            throw ManualDevelopmentError.invalidGeometry("This shape won’t fit at that angle. Use a smaller angle or a wider crop.")
+        }
+        guard canvas.containsCrop(next.crop) else {
+            throw ManualDevelopmentError.invalidGeometry("No crop fits at this angle. Reduce the angle or the perspective correction.")
+        }
+        // Kept at level too: a warp can leave the request uncovered there, and the next turn fits the request, not this fit.
+        next.straightenReference = requested
+        return next
+    }
+
     public func settingPerspective(_ perspective: Perspective) -> GeometrySettings {
         var copy = self
+        if perspective != self.perspective { copy.straightenReference = nil }
         copy.perspective = perspective
         return copy
     }
@@ -526,12 +580,14 @@ public struct GeometrySettings: Sendable, Equatable, Hashable, Codable {
             throw ManualDevelopmentError.invalidGeometry("Guided Upright takes 2 to 4 guides.")
         }
         var copy = self
+        if warpMode != self.warpMode { copy.straightenReference = nil }
         copy.warpMode = warpMode
         return copy
     }
 
     public func settingConstrainToImage(_ constrain: Bool) -> GeometrySettings {
         var copy = self
+        if !constrain { copy.straightenReference = nil }
         copy.constrainToImage = constrain
         return copy
     }
@@ -550,12 +606,14 @@ public struct GeometrySettings: Sendable, Equatable, Hashable, Codable {
                              y: Float(Double(delta.yx) * x + Double(delta.yy) * y + 0.5) + 0)
         }
         let swaps = delta.xy != 0
-        let newWidth = swaps ? crop.height : crop.width
-        let newHeight = swaps ? crop.width : crop.height
-        let corners = [MaskPoint(x: crop.x, y: crop.y), MaskPoint(x: crop.x + crop.width, y: crop.y + crop.height)].map(map)
-        let x0 = min(corners[0].x, corners[1].x), y0 = min(corners[0].y, corners[1].y)
-        copy.crop = (try? CropRect(x: min(max(x0, 0), 1 - newWidth), y: min(max(y0, 0), 1 - newHeight),
-                                   width: newWidth, height: newHeight)) ?? crop
+        func turned(_ rect: CropRect) -> CropRect {
+            let width = swaps ? rect.height : rect.width, height = swaps ? rect.width : rect.height
+            let a = map(MaskPoint(x: rect.x, y: rect.y)), b = map(MaskPoint(x: rect.x + rect.width, y: rect.y + rect.height))
+            return (try? CropRect(x: min(max(min(a.x, b.x), 0), 1 - width), y: min(max(min(a.y, b.y), 0), 1 - height),
+                                  width: width, height: height)) ?? rect
+        }
+        copy.crop = turned(crop)
+        copy.straightenReference = straightenReference.map(turned)
         if swaps { copy.aspectLock = aspectLock.swapped }
         let mirrored = delta.xx * delta.yy - delta.xy * delta.yx < 0
         if mirrored { copy.straighten = -straighten + 0 }
@@ -606,7 +664,9 @@ public struct GeometrySettings: Sendable, Equatable, Hashable, Codable {
 
     // MARK: Coding
 
-    private enum CodingKeys: String, CodingKey { case crop, aspectLock, orientation, straighten, perspective, warpMode, constrainToImage }
+    private enum CodingKeys: String, CodingKey {
+        case crop, aspectLock, orientation, straighten, perspective, warpMode, constrainToImage, straightenReference
+    }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -617,11 +677,18 @@ public struct GeometrySettings: Sendable, Equatable, Hashable, Codable {
                       perspective: c.decodeIfPresent(Perspective.self, forKey: .perspective) ?? .identity,
                       warpMode: c.decodeIfPresent(WarpMode.self, forKey: .warpMode) ?? .sliders,
                       constrainToImage: c.decodeIfPresent(Bool.self, forKey: .constrainToImage) ?? true)
+        if constrainToImage, let reference = try c.decodeIfPresent(CropRect.self, forKey: .straightenReference) {
+            guard crop.isFittedTurn(of: reference) else {
+                throw ManualDevelopmentError.invalidGeometry("The saved straighten frame doesn’t match the crop.")
+            }
+            if reference != crop { straightenReference = reference }
+        }
     }
 
     public func encode(to encoder: any Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         if crop != .full { try c.encode(crop, forKey: .crop) }
+        try c.encodeIfPresent(straightenReference, forKey: .straightenReference)
         if aspectLock != .original { try c.encode(aspectLock, forKey: .aspectLock) }
         if orientation != .identity { try c.encode(orientation, forKey: .orientation) }
         if straighten != 0 { try c.encode(straighten, forKey: .straighten) }

@@ -115,7 +115,7 @@ import UserNotifications
 ///                                shows the clipping view
 ///     hit X Y                    the views a click at AX's global point X Y lands on, innermost first, each with its
 ///                                frame in the window's points from the top left
-///     mouse click X Y [N] [cmd|shift] | drag X Y DX [opt] [hold S] [shot]  mouse events for the main window at AX's global
+///     mouse click X Y [N] [cmd|shift] | drag X Y DX [DY] [opt] [hold S] [shot]  mouse events for the main window at AX's global
 ///                                points (from the first screen's top), posted as the window server's are: N clicks, with
 ///                                Command or Shift held if cmd or shift, or a
 ///                                press, ten moves DX to the right with Option held if opt, the release S seconds (1) later;
@@ -128,7 +128,7 @@ import UserNotifications
 ///                                mask's CONTROL (exposure, or contrast..., amount, warmth, magenta) instead, or mask 0's with none selected
 ///     compare-latency [N]        Compare to Auto turned on N times in a display frame, counting those
 ///                                the next refresh carries
-///     develop-measure FOLDER [jpeg|heic|tiff16] [quality:N] [p3] [grain-off] [refining:N] [boosted] [timeline] [agent:JOB_ID]  develops the
+///     develop-measure FOLDER [jpeg|heic|tiff16] [quality:N] [edge:N] [p3] [grain-off] [refining:N] [boosted] [timeline] [agent:JOB_ID]  develops the
 ///                                roll into FOLDER at full size, sRGB unless p3, timed, with the kernel's peak footprint
 ///                                against the memory target, the refinements started meanwhile, and the window's occlusion
 ///                                and the app's nap state as it starts and ends; with refining:N, posted once frame N,
@@ -831,7 +831,7 @@ enum Automation {
             let values = argument.split(separator: " ").map(String.init)
             guard values.count >= 3, let window = mainWindow(), let x = Double(values[1]), let y = Double(values[2]),
                   let first = NSScreen.screens.first else {
-                reply("error", "mouse click X Y [N] [cmd|shift] | drag X Y DX [opt] [hold S]"); return
+                reply("error", "mouse click X Y [N] [cmd|shift] | drag X Y DX [DY] [opt] [hold S]"); return
             }
             // AX's global points, from the top of the first screen, into the window's.
             let point = window.convertPoint(fromScreen: NSPoint(x: x, y: first.frame.maxY - y))
@@ -851,22 +851,23 @@ enum Automation {
                     reply("mouse", "clicked \(count)x at \(point) | \(focus(model))")
                 }
             } else if values[0] == "drag", values.count >= 4, let dx = Double(values[3]) {
+                let dy = values.count >= 5 ? Double(values[4]) ?? 0 : 0
                 let flags: NSEvent.ModifierFlags = values.contains("opt") ? .option : []
                 let hold = values.firstIndex(of: "hold").flatMap { values.count > $0 + 1 ? Double(values[$0 + 1]) : nil } ?? 1
                 postMouse(.leftMouseDown, at: point, in: window, flags: flags)
                 for step in 1...10 {
-                    postMouse(.leftMouseDragged, at: NSPoint(x: point.x + dx * Double(step) / 10, y: point.y), in: window, flags: flags)
+                    postMouse(.leftMouseDragged, at: NSPoint(x: point.x + dx * Double(step) / 10, y: point.y - dy * Double(step) / 10), in: window, flags: flags)
                 }
                 // The slider tracks the drag in its own event loop; the main queue still runs meanwhile.
                 DispatchQueue.main.asyncAfter(deadline: .now() + hold) {
                     let during = shown(model, name: values.contains("shot") ? "drag" : "")
-                    postMouse(.leftMouseUp, at: NSPoint(x: point.x + dx, y: point.y), in: window, flags: flags)
+                    postMouse(.leftMouseUp, at: NSPoint(x: point.x + dx, y: point.y - dy), in: window, flags: flags)
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
                         reply("mouse", "during: \(during) || after: \(shown(model, name: "")) || \(focus(model))")
                     }
                 }
             } else {
-                reply("error", "mouse click X Y [N] | drag X Y DX [opt] [hold S]")
+                reply("error", "mouse click X Y [N] | drag X Y DX [DY] [opt] [hold S]")
             }
         case "masks-measure":
             guard let frame = model.shownFrame, let films = model.films else { reply("error", "open a frame before masks-measure"); return }
@@ -874,7 +875,7 @@ enum Automation {
         case "develop-measure":
             let values = argument.split(separator: " ").map(String.init)
             guard let folder = values.first.map({ URL(fileURLWithPath: $0, isDirectory: true) }), let roll = model.roll else {
-                reply("error", "develop-measure FOLDER [jpeg|heic|tiff16] [quality:N] [p3] [grain-off] [refining:N] [boosted] [timeline] [agent:JOB_ID]"); return
+                reply("error", "develop-measure FOLDER [jpeg|heic|tiff16] [quality:N] [edge:N] [p3] [grain-off] [refining:N] [boosted] [timeline] [agent:JOB_ID]"); return
             }
             let options = Set(values.dropFirst())
             let measure: @MainActor @Sendable () -> Void = {
@@ -3189,6 +3190,12 @@ enum Automation {
         defer { if approval == nil { model.output = saved } }
         var output = saved
         output.size = .full
+        if let edge = options.first(where: { $0.hasPrefix("edge:") }) {
+            guard let pixels = Int(edge.dropFirst("edge:".count)), let limit = OutputSettings.Size.LongEdge(pixels) else {
+                return "invalid long edge"
+            }
+            output.size = .custom(limit)
+        }
         output.format = options.contains("tiff16") ? .tiff16 : options.contains("heic") ? .heic : .jpeg
         output.space = options.contains("p3") ? .displayP3 : .sRGB
         output.grain = options.contains("grain-off") ? .off : .natural
@@ -3571,7 +3578,9 @@ enum Automation {
             "left": (123, "\u{f702}"), "right": (124, "\u{f703}"), "down": (125, "\u{f701}"), "up": (126, "\u{f700}"),
             "home": (115, "\u{f729}"), "end": (119, "\u{f72b}"),
         ]
-        let typed: [Character: UInt16] = ["0": 29, "1": 18, "2": 19, "3": 20, "4": 21, "5": 23, "6": 22, "=": 24, "z": 6, "a": 0, "f": 3, "h": 4]
+        let typed: [Character: UInt16] = ["0": 29, "1": 18, "2": 19, "3": 20, "4": 21, "5": 23, "6": 22,
+                                          "7": 26, "8": 28, "9": 25, ".": 47, "=": 24, "z": 6, "a": 0, "f": 3, "h": 4,
+                                          "r": 15, "x": 7, "o": 31]
         var code: UInt16, text: String
         if let entry = named[key] { (code, text) = entry }
         else if key.count == 1, let character = key.first, let entry = typed[character] { (code, text) = (entry, key) }

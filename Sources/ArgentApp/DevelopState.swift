@@ -209,7 +209,7 @@ enum DevelopStatusText {
         switch state {
         case .stopped(let report):
             guard let output = report.capturedOutput else { return "Resume continues with the remaining frames" }
-            return "Resume uses \(outputSummary(output, stock: nil)) · \(output.size.title) in \(folder(report.destination))."
+            return "Resume uses \(outputSummary(output, stock: nil, includeSize: true)) in \(folder(report.destination))."
         case .failed(let report):
             if let shared = report.sharedReason { return shared }
             if report.failures.count == 1, let reason = report.failures.first?.reason { return reason }
@@ -224,8 +224,11 @@ enum DevelopStatusText {
     }
 
     /// The output a develop writes and through what: "JPEG · Display P3 · Portra 400".
-    static func outputSummary(_ output: OutputSettings, stock: String?) -> String {
-        ([output.format.title, output.space.title] + (stock.map { [$0] } ?? [])).joined(separator: " · ")
+    static func outputSummary(_ output: OutputSettings, stock: String?, includeSize: Bool = false) -> String {
+        var parts = [output.format.title, output.space.title]
+        if includeSize || output.size.isCustom { parts.append(output.size.title) }
+        if let stock { parts.append(stock) }
+        return parts.joined(separator: " · ")
     }
 
     /// A folder as its parent and its own name, "Argent / Sample roll", the way the Develop page

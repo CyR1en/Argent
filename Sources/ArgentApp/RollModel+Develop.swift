@@ -144,7 +144,7 @@ extension RollModel {
     static func savedOutput() -> OutputSettings {
         var output = UserDefaults.standard.data(forKey: outputKey).flatMap { try? JSONDecoder().decode(OutputSettings.self, from: $0) }
             ?? OutputSettings()
-        if !OutputSettings.Size.pickerOptions.contains(output.size) {
+        if !output.size.isCustom && !OutputSettings.Size.pickerOptions.contains(output.size) {
             output.size = .full
         }
         return output

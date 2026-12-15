@@ -2,26 +2,27 @@ import ArgentCore
 import ArgentRoll
 import SwiftUI
 
-/// The Adjust inspector's Crop page, in two faces behind one switch (`CropFace`). Crop is the frame's shape: its aspect and
-/// Constrain to Image, the quarter turns and flips, and Straighten with Level. Perspective is what is under the crop: Guided
-/// Upright and 4-Corner, then the Transform sliders in their pairs. Until 2026-12-07 the second was two groups folded under
-/// the first. The crop's own handles are on the photograph under either face.
+/// Crop and Perspective share the same on-canvas framing controls.
 struct CropTransformView: View {
     let frame: Frame
     @Environment(RollModel.self) private var model
+    @Environment(\.isCompactAdjustInspector) private var compact
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.valueEntryCommit) private var entryCommit
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// The picture Auto was asked about, while it looks: the frame's file as it was on screen at the press.
+    @State private var leveling: FrameSourceRequest?
+    private var isLeveling: Bool { leveling != nil }
     @State private var isEditingAspect = false
     @State private var aspectWidth = ""
     @State private var aspectHeight = ""
-    @FocusState private var aspectField: AspectField?
+    @FocusState private var aspectField: CropSizing.Axis?
 
-    private enum AspectField: Hashable { case width, height }
-
-    private static let aspectRatios: [GeometrySettings.AspectRatio] = [.original, .free] + GeometrySettings.AspectRatio.presets
     private static let perspectiveControls: [GeometrySettings.Control] = [.vertical, .horizontal, .aspect, .scale, .offsetX, .offsetY]
 
     var body: some View {
         let settings = model.geometrySettings(for: frame)
-        VStack(alignment: .leading, spacing: AdjustRowMetric.sectionSpacing) {
+        VStack(alignment: .leading, spacing: compact ? 10 : AdjustRowMetric.sectionSpacing) {
             GraphiteSegmented(selection: Binding(get: { model.cropFace }, set: { model.cropFace = $0 }), segments: [
                 .init(value: CropFace.crop, title: "Crop", help: "The frame's shape: aspect, rotation, flips and Straighten."),
                 .init(value: CropFace.perspective, title: "Perspective", help: "Guided Upright, 4-Corner and the Transform sliders."),
@@ -30,95 +31,292 @@ struct CropTransformView: View {
             switch model.cropFace {
             case .crop:
                 cropSection(settings)
-                rotationSection
+                if let message = model.cropEditor.validationMessage, model.cropEditor.activeTool != .level {
+                    Label(message, systemImage: "info.circle")
+                        .font(Graphite.Typeface.caption)
+                        .foregroundStyle(Graphite.secondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .transition(.opacity)
+                }
+                straightenSection
+                VStack(spacing: compact ? 6 : 10) {
+                    rotationRow
+                    options(settings)
+                }
             case .perspective:
                 warpSection(settings)
                 transformSection(settings)
             }
         }
+        .animation(reduceMotion ? nil : Graphite.Motion.quick, value: model.cropEditor.validationMessage)
         .disabled(!model.canAdjust(frame))
+        .onChange(of: settings) {
+            model.cropEditor.validationMessage = nil
+            if settings == .identity { isEditingAspect = false }
+        }
+        .onChange(of: frame.url) {
+            isEditingAspect = false
+            leveling = nil
+        }
+        .onChange(of: model.cropFace) {
+            model.cropEditor.validationMessage = nil
+            leveling = nil
+            isEditingAspect = false
+        }
         // A tool taken in hand elsewhere, by a key or the photograph's menu, brings the face that has its button.
         .onChange(of: model.cropEditor.activeTool, initial: true) { _, tool in
             if let face = tool.face, face != model.cropFace { model.cropFace = face }
         }
     }
 
-    private func cropSection(_ settings: GeometrySettings) -> some View {
-        VStack(alignment: .leading, spacing: AdjustRowMetric.rowSpacing) {
-            InspectorSectionHeader(title: "Aspect") {
-                Menu {
-                    ForEach(Self.aspectRatios, id: \.self) { ratio in
-                        Button {
-                            isEditingAspect = false
-                            model.setCropAspectLock(ratio, for: frame)
-                        } label: {
-                            if ratio == settings.aspectLock {
-                                Label(ratio.inspectorTitle, systemImage: "checkmark")
-                            } else {
-                                Text(verbatim: ratio.inspectorTitle)
-                            }
+    /// The crop's shape and its size: the tiles choose the one, and the line under them says the other in the photo's own
+    /// pixels, where it can be typed.
+    @ViewBuilder private func cropSection(_ settings: GeometrySettings) -> some View {
+        let selected = settings.aspectLock
+        let sizing = CropSizing(source: model.cropSourceSize(for: frame), settings: settings)
+        let pixels = sizing.pixels
+        // A square stands the way its photo does.
+        let isPortrait = pixels.width == pixels.height ? sizing.canvas.height > sizing.canvas.width : pixels.height > pixels.width
+        VStack(alignment: .leading, spacing: compact ? AdjustRowMetric.rowSpacing : Graphite.Metric.s) {
+            if isEditingAspect {
+                customAspectBar(sizing)
+            } else {
+                InspectorSectionHeader(title: "Aspect") {
+                    CropOrientationPair(isPortrait: isPortrait) { model.swapCropOrientation(for: frame) }
+                        .disabled(pixels.width == pixels.height)
+                }
+                .revealsEdit(.crop)
+                CropAspectTiles(selected: selected, canvas: sizing.canvas, isPortrait: isPortrait,
+                                select: chooseAspect, custom: { editAspect(selected) })
+            }
+            CropSizeFields(frame: frame, settings: settings)
+        }
+    }
+
+    private func chooseAspect(_ ratio: GeometrySettings.AspectRatio) {
+        isEditingAspect = false
+        model.setCropAspectLock(ratio, for: frame)
+    }
+
+    @ViewBuilder private func options(_ settings: GeometrySettings) -> some View {
+        let editor = model.cropEditor
+        let fitHelp = settings.constrainToImage
+            ? "The crop adjusts as you straighten to avoid empty corners."
+            : "The crop stays fixed as you straighten. Empty corners may show."
+        let toggleFit = { model.setConstrainToImage(!model.geometrySettings(for: frame).constrainToImage, for: frame) }
+        optionRow("Overlay") {
+            Menu {
+                ForEach(CropGridMode.allCases, id: \.self) { grid in
+                    Button { editor.gridMode = grid } label: {
+                        if editor.gridMode == grid {
+                            Label(grid.title, systemImage: "checkmark")
+                        } else {
+                            Text(grid.title)
                         }
                     }
-                    Divider()
-                    Button("Custom…") { editAspect(settings.aspectLock) }
-                } label: {
-                    InspectorChipFace(text: settings.aspectLock.inspectorTitle)
                 }
-                .graphiteMenu()
-                .accessibilityLabel("Crop aspect ratio")
-                .accessibilityValue(settings.aspectLock.inspectorTitle)
-                iconButton("rectangle.portrait.rotate", help: "Swap crop orientation (X)") {
-                    model.swapCropOrientation(for: frame)
+            } label: {
+                InspectorChipFace(text: editor.gridMode.title) {
+                    CropGridPreview(mode: editor.gridMode)
                 }
             }
-            .revealsEdit(.crop)
-            if isEditingAspect { customAspectBar }
-            HStack {
-                Text("Constrain to Image")
+            .graphiteMenu()
+            .accessibilityRepresentation {
+                Picker("Crop overlay", selection: Binding(get: { editor.gridMode }, set: { editor.gridMode = $0 })) {
+                    ForEach(CropGridMode.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.menu)
+                .accessibilityLabel("Crop overlay")
+            }
+            .help("Choose a composition guide. Press O to cycle.")
+        }
+        HStack {
+            Button(action: toggleFit) {
+                Text("Constrain to image")
                     .font(Graphite.Typeface.label)
                     .foregroundStyle(Graphite.text)
-                    .accessibilityHidden(true)
-                Spacer(minLength: 0)
-                InspectorSwitch(title: "Constrain to Image", isOn: settings.constrainToImage,
-                                help: "Keep the crop inside the image bounds when rotating or correcting perspective.") {
-                    model.setConstrainToImage(!model.geometrySettings(for: frame).constrainToImage, for: frame)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(MaskPressStyle())
+            .focusable(false)
+            .accessibilityHidden(true)
+            .help(fitHelp)
+            InspectorSwitch(title: "Constrain to Image", isOn: settings.constrainToImage, help: fitHelp, action: toggleFit)
+        }
+        .frame(height: Self.optionRowHeight)
+        .revealsEdit(.constrainToImage)
+    }
+
+    /// A line of Crop's foot: its name, and what it sets at the column's trailing edge.
+    private static let optionRowHeight: CGFloat = 24
+
+    private func optionRow(_ title: String, @ViewBuilder control: () -> some View) -> some View {
+        HStack(spacing: Graphite.Metric.s) {
+            Text(verbatim: title)
+                .font(Graphite.Typeface.label)
+                .foregroundStyle(Graphite.text)
+                .accessibilityHidden(true)
+            Spacer(minLength: 0)
+            control()
+        }
+        .frame(height: Self.optionRowHeight)
+    }
+
+    /// The page's instrument, on a card as Light's Exposure is: the angle over its dial, and at the card's foot the two ways
+    /// to find level without turning it by hand. While a line is being drawn the foot says so in their place, so nothing
+    /// under the dial moves.
+    private var straightenSection: some View {
+        let editor = model.cropEditor
+        let lining = editor.activeTool == .level
+        let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
+        let foot: CGFloat = compact ? 28 : 30
+        return VStack(spacing: 0) {
+            GeometryAdjustmentRow(frame: frame, control: .straighten)
+                .padding(.top, compact ? 6 : 9)
+                .padding(.bottom, compact ? 2 : 4)
+            Graphite.hairline.frame(height: 1).accessibilityHidden(true)
+            Group {
+                if lining {
+                    HStack(spacing: Graphite.Metric.s) {
+                        Image(systemName: "level")
+                            .font(.system(size: 13, weight: .light))
+                            .foregroundStyle(Graphite.selection)
+                            .accessibilityHidden(true)
+                        // What to do stays on the foot's one line; why Auto came here instead may take a second.
+                        Group {
+                            if let message = editor.validationMessage {
+                                Text(verbatim: message).fixedSize(horizontal: false, vertical: true)
+                            } else {
+                                Text("Drag along a horizon or edge.").lineLimit(1).minimumScaleFactor(0.85)
+                            }
+                        }
+                        .font(Graphite.Typeface.caption)
+                        .foregroundStyle(Graphite.text)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        Button { toggleTool(.level) } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 10, weight: .medium))
+                                .frame(width: 22, height: 20)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(InspectorQuietStyle())
+                        .accessibilityLabel("Stop drawing a line")
+                        .help("Stop drawing a reference line (Esc)")
+                    }
+                    .padding(.leading, AdjustRowMetric.dialInset)
+                    .padding(.trailing, 6)
+                    .padding(.vertical, editor.validationMessage == nil ? 0 : 6)
+                    .frame(minHeight: foot)
+                    .background(Graphite.selection.opacity(Graphite.isDark ? 0.1 : 0.09))
+                    .transition(.opacity)
+                } else {
+                    HStack(spacing: 0) {
+                        Button { leveling = model.pictureSource(for: frame) } label: {
+                            HStack(spacing: 6) {
+                                if isLeveling {
+                                    ProgressView().controlSize(.mini)
+                                } else {
+                                    Image(systemName: "wand.and.stars").accessibilityHidden(true)
+                                }
+                                Text(isLeveling ? "Finding…" : "Auto")
+                            }
+                        }
+                        .buttonStyle(CardActionStyle(height: foot))
+                        .disabled(isLeveling || editor.isDragging)
+                        .accessibilityLabel("Auto straighten")
+                        .help("Detect the horizon in this photo and level it automatically.")
+                        .task(id: leveling) {
+                            guard let asked = leveling else { return }
+                            await model.autoStraighten(for: frame, source: asked)
+                            if !Task.isCancelled { leveling = nil }
+                        }
+                        Graphite.hairline.frame(width: 1, height: foot).accessibilityHidden(true)
+                        Button {
+                            leveling = nil
+                            editor.validationMessage = nil
+                            toggleTool(.level)
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "level").accessibilityHidden(true)
+                                Text("Draw line")
+                            }
+                        }
+                        .buttonStyle(CardActionStyle(height: foot))
+                        .accessibilityLabel("Draw line")
+                        .help("Drag along a horizon or an upright edge to straighten the photo.")
+                    }
+                    .transition(.opacity)
                 }
             }
-            .revealsEdit(.constrainToImage)
         }
+        .background(Graphite.ink(0.045), in: shape)
+        .clipShape(shape)
+        .overlay { shape.strokeBorder(contrast == .increased ? Graphite.strongBorder : Graphite.border, lineWidth: 1) }
+        .animation(reduceMotion ? nil : Graphite.Motion.quick, value: lining)
     }
 
-    private var customAspectBar: some View {
-        HStack(spacing: Graphite.Metric.s) {
-            aspectInput("Crop width", prompt: "W", value: $aspectWidth, field: .width)
-            Text(":")
-                .font(Graphite.Typeface.small)
-                .foregroundStyle(Graphite.secondaryText)
-                .accessibilityHidden(true)
-            aspectInput("Crop height", prompt: "H", value: $aspectHeight, field: .height)
-            Spacer(minLength: 0)
-            quietButton("Apply", action: applyCustomAspect)
-                .disabled(customAspect == nil)
-            quietButton("Cancel") { isEditingAspect = false }
+    /// Show the simplified ratio and the source pixels it would retain, using exactly the
+    /// framing Apply will use. Typing never edits the photo or adds an undo step.
+    private func customAspectBar(_ sizing: CropSizing) -> some View {
+        let ratio = CropSizing.customRatio(width: aspectWidth, height: aspectHeight)
+        let preview = ratio.flatMap { try? sizing.selecting($0) }
+        let apply = {
+            guard let ratio, preview != nil else { return }
+            chooseAspect(ratio)
         }
-        .onSubmit(applyCustomAspect)
-        .onExitCommand { isEditingAspect = false }
-    }
-
-    private func aspectInput(_ title: String, prompt: String, value: Binding<String>, field: AspectField) -> some View {
-        TextField(title, text: value, prompt: Text(verbatim: prompt))
-            .modifier(AdjustValueFieldStyle(isFocused: aspectField == field, isHovered: true, isZero: false, width: 36, height: 22))
-            .focused($aspectField, equals: field)
-            .help("Enter a whole number from 1 to 999.")
-    }
-
-    private var customAspect: GeometrySettings.AspectRatio? {
-        guard let width = Int(aspectWidth), let height = Int(aspectHeight),
-              (1...999).contains(width), (1...999).contains(height) else { return nil }
-        return .custom(width: width, height: height)
+        return Group {
+            InspectorSectionHeader(title: "Custom ratio") {
+                quietButton("Cancel") { isEditingAspect = false }
+                Button("Apply", action: apply)
+                    .buttonStyle(InspectorButtonStyle(kind: .small))
+                    .disabled(preview == nil)
+            }
+            // Its buttons are taller than Aspect's heading, which this one stands in for.
+            .frame(height: InspectorSectionHeader<EmptyView>.height)
+            // The two fields and what they give stand where the tiles did, so the page under them stays put.
+            VStack(alignment: .leading, spacing: compact ? AdjustRowMetric.rowSpacing : Graphite.Metric.s) {
+            HStack(spacing: Graphite.Metric.xs) {
+                CropNumberField(axis: .width, isRatio: true, text: $aspectWidth, focus: $aspectField)
+                Text(":")
+                    .font(Graphite.Typeface.label)
+                    .foregroundStyle(Graphite.secondaryText)
+                    .frame(width: 16)
+                    .accessibilityHidden(true)
+                CropNumberField(axis: .height, isRatio: true, text: $aspectHeight, focus: $aspectField)
+            }
+            .onSubmit(apply)
+            .onExitCommand { isEditingAspect = false }
+            Group {
+                if let preview, let ratio {
+                    let result = CropSizing(source: sizing.source, settings: preview)
+                    HStack(spacing: Graphite.Metric.s) {
+                        CropRatioSymbol(ratio: ratio, canvas: sizing.canvas, chosen: true)
+                        Text(verbatim: ratio.inspectorTitle)
+                        Spacer(minLength: 0)
+                        if model.nativeCropSize(for: frame) != nil {
+                            Text(verbatim: "\(result.pixels.width) × \(result.pixels.height) px")
+                        }
+                    }
+                    .font(Graphite.Typeface.small.monospacedDigit())
+                } else {
+                    Text(ratio == nil ? "Use whole numbers from 1 to 99,999." : "This ratio won’t fit the photo. Try a less extreme shape.")
+                        .font(Graphite.Typeface.caption)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .foregroundStyle(Graphite.secondaryText)
+            .frame(minHeight: 20)
+            }
+            .frame(height: CropAspectTiles.height(compact: compact), alignment: .top)
+        }
+        .onChange(of: entryCommit.requests) {
+            if preview != nil { apply() } else { entryCommit.rejected?() }
+        }
     }
 
     private func editAspect(_ current: GeometrySettings.AspectRatio) {
+        model.cropEditor.validationMessage = nil
         if case .custom(let width, let height) = current {
             aspectWidth = String(width)
             aspectHeight = String(height)
@@ -130,115 +328,121 @@ struct CropTransformView: View {
         aspectField = .width
     }
 
-    private func applyCustomAspect() {
-        guard let customAspect else { return }
-        model.setCropAspectLock(customAspect, for: frame)
-        isEditingAspect = false
-    }
-
-    private var rotationSection: some View {
-        VStack(alignment: .leading, spacing: AdjustRowMetric.rowSpacing) {
-            InspectorSectionHeader(title: "Rotate & Flip")
-            HStack(spacing: 0) {
-                // The mock's four: a quarter turn each way as an open arrow round, and each flip as a pair of mirrored
-                // triangles across a dashed axis, a figure SF Symbols does not have without arrows over it.
-                iconButton("arrow.counterclockwise", help: "Rotate 90° left (⌘[)", expands: true) {
-                    model.rotateCropCounterClockwise(for: frame)
+    /// The quarter turns and the two flips on one line, as plain as the lines under it.
+    private var rotationRow: some View {
+        optionRow("Rotate & flip") {
+            HStack(spacing: 2) {
+                iconButton(help: "Rotate 90° left (⌘[)") { model.rotateCropCounterClockwise(for: frame) } label: {
+                    Image(systemName: "rotate.left")
                 }
-                iconButton("arrow.clockwise", help: "Rotate 90° right (⌘])", expands: true) {
-                    model.rotateCropClockwise(for: frame)
+                iconButton(help: "Rotate 90° right (⌘])") { model.rotateCropClockwise(for: frame) } label: {
+                    Image(systemName: "rotate.right")
                 }
-                iconButton(help: "Flip horizontally", expands: true) {
-                    model.flipCropHorizontal(for: frame)
-                } label: {
+                Graphite.border.frame(width: 1, height: 14).padding(.horizontal, 5).accessibilityHidden(true)
+                iconButton(help: "Flip horizontally") { model.flipCropHorizontal(for: frame) } label: {
                     FlipGlyph(axis: .vertical)
                 }
-                iconButton(help: "Flip vertically", expands: true) {
-                    model.flipCropVertical(for: frame)
-                } label: {
+                iconButton(help: "Flip vertically") { model.flipCropVertical(for: frame) } label: {
                     FlipGlyph(axis: .horizontal)
                 }
             }
-            // The four in one track, as a segmented control's, with a fine edge (the mock's Rotate & Flip).
-            .padding(2)
-            .background(Graphite.ink(0.055), in: RoundedRectangle(cornerRadius: Graphite.Metric.actionRadius, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: Graphite.Metric.actionRadius, style: .continuous)
-                    .strokeBorder(Graphite.hairline, lineWidth: 1)
-            }
-            .revealsEdit(.orientation)
-            HStack(alignment: .bottom, spacing: Graphite.Metric.m) {
-                GeometryAdjustmentRow(frame: frame, control: .straighten)
-                toolButton(isActive: model.cropEditor.activeTool == .level, action: { toggleTool(.level) }) {
-                    HStack(spacing: 5) {
-                        Image(systemName: "level")
-                            .font(.system(size: 11, weight: .light))
-                            .accessibilityHidden(true)
-                        Text("Level")
-                    }
-                    .fixedSize()
-                }
-                .padding(.bottom, 2)
-                .help("Drag along a horizon or vertical edge on the photograph to level it.")
-            }
-            .padding(.top, AdjustRowMetric.rowSpacing)
+            .font(.system(size: 15, weight: .light))
+            // The last glyph, not its box, ends where the column does.
+            .padding(.trailing, -5)
         }
+        .revealsEdit(.orientation)
     }
 
-    /// The Transform sliders, in the pairs they are read in: the two tilts, Aspect with Scale, and the two offsets.
+    /// The first pair belongs to a placed correction until Clear restores manual tilt.
     private func transformSection(_ settings: GeometrySettings) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let pairSpacing = compact ? 10 : AdjustRowMetric.pairSpacing
+        return VStack(alignment: .leading, spacing: 0) {
+            if !compact {
+                InspectorSectionHeader(title: "Transform") {
+                    if settings.warpMode != .sliders {
+                        Label("Clear to unlock tilt", systemImage: "lock.fill")
+                            .font(Graphite.Typeface.caption)
+                            .foregroundStyle(Graphite.secondaryText)
+                            .help("Clear the correction to adjust Vertical and Horizontal with the sliders.")
+                    }
+                }
+                .padding(.bottom, AdjustRowMetric.rowSpacing)
+            }
             ForEach(Array(Self.perspectiveControls.enumerated()), id: \.element) { index, control in
                 GeometryAdjustmentRow(frame: frame, control: control)
-                    .padding(.top, index == 0 ? 0 : index.isMultiple(of: 2) ? AdjustRowMetric.pairSpacing : AdjustRowMetric.rowSpacing)
-                if control == .horizontal, let mode = settings.warpMode.inspectorTitle {
-                    Text("Controlled by \(mode)")
-                        .font(Graphite.Typeface.caption)
-                        .foregroundStyle(Graphite.secondaryText)
-                        .padding(.top, Graphite.Metric.xs)
-                }
+                    .padding(.top, index == 0 ? 0 : index.isMultiple(of: 2) ? pairSpacing : AdjustRowMetric.rowSpacing)
             }
         }
     }
 
-    /// Guided Upright and 4-Corner, each a tool on the photograph, with what the one in hand asks for under them and Clear.
+    /// The two corrections made on the photograph, on a card as Straighten's is: the tools on its face, the one in hand
+    /// held down, and at its foot what to do next, which changes in place so the sliders under it stay still.
     private func warpSection(_ settings: GeometrySettings) -> some View {
         let editor = model.cropEditor
-        return VStack(alignment: .leading, spacing: AdjustRowMetric.rowSpacing) {
-            HStack(spacing: Graphite.Metric.s) {
-                toolButton(isActive: editor.activeTool == .guided, action: { toggleTool(.guided) }) {
-                    Text("Guided Upright").frame(maxWidth: .infinity)
+        let count = guideCount(in: settings.warpMode)
+        let guided = editor.activeTool == .guided, corners = editor.activeTool == .quad
+        let tiltLocked = settings.warpMode != .sliders
+        let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
+        let cell: CGFloat = compact ? 48 : 58
+        return VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                Button { toggleTool(.guided) } label: {
+                    PerspectiveToolLabel(title: "Guided Upright", corners: false, active: guided)
                 }
-                toolButton(isActive: editor.activeTool == .quad, action: { Self.activateQuad(for: frame, model: model) }) {
-                    Text("4-Corner").frame(maxWidth: .infinity)
+                .buttonStyle(CardActionStyle(height: cell, isOn: guided))
+                .accessibilityAddTraits(guided ? .isSelected : [])
+                .help("Draw guides along edges that should be horizontal or vertical.")
+                Graphite.hairline.frame(width: 1, height: cell).accessibilityHidden(true)
+                Button { Self.activateQuad(for: frame, model: model) } label: {
+                    PerspectiveToolLabel(title: "4-Corner", corners: true, active: corners)
                 }
+                .buttonStyle(CardActionStyle(height: cell, isOn: corners))
+                .accessibilityAddTraits(corners ? .isSelected : [])
+                .help("Place four handles around a rectangular subject.")
             }
             .revealsEdit(.warp)
-            // The line keeps its height with nothing to say, so taking a tool in hand moves nothing under it.
-            HStack(alignment: .top, spacing: Graphite.Metric.s) {
-                VStack(alignment: .leading, spacing: 2) {
-                    if editor.activeTool == .guided {
-                        Text("\(guideCount(in: settings.warpMode)) of \(GeometrySettings.WarpMode.guideCount.upperBound) guides")
-                            .monospacedDigit()
-                        Text("Draw 2 to 4 vertical or horizontal lines on the image")
-                    } else if editor.activeTool == .quad {
-                        Text("Drag the four corner handles on the photograph")
+            Graphite.hairline.frame(height: 1).accessibilityHidden(true)
+            HStack(alignment: .top, spacing: Graphite.Metric.xs) {
+                // Two lines, whatever it says.
+                Group {
+                    if let message = editor.validationMessage {
+                        Text(verbatim: message)
+                    } else if guided {
+                        Text(guideInstruction(count))
+                    } else if corners {
+                        Text("Drag each handle to a corner of a rectangular subject.")
+                    } else if let mode = settings.warpMode.inspectorTitle {
+                        Text("Choose \(mode) to refine it, or clear it to tilt by hand.")
+                    } else {
+                        Text("Draw guides along straight edges, or set four corners of a rectangle.")
                     }
                 }
                 .font(Graphite.Typeface.caption)
                 .foregroundStyle(Graphite.secondaryText)
                 .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
-                quietButton("Clear") { model.clearWarp(for: frame) }
-                    .disabled(settings.warpMode == .sliders && editor.pendingFirstGuide == nil)
+                .frame(maxWidth: .infinity, minHeight: 28, alignment: .topLeading)
+                if tiltLocked || editor.pendingFirstGuide != nil {
+                    quietButton("Clear") { model.clearWarp(for: frame) }
+                        .padding(.top, -3)
+                        .padding(.trailing, -5)
+                        .accessibilityLabel("Clear perspective correction")
+                        .help("Clear guides and corners and restore manual tilt.")
+                }
             }
-            .frame(minHeight: 22, alignment: .top)
-            if let message = editor.validationMessage {
-                Label(message, systemImage: "exclamationmark.triangle")
-                    .font(Graphite.Typeface.caption)
-                    .foregroundStyle(Graphite.secondaryText)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            .padding(.horizontal, AdjustRowMetric.dialInset)
+            .padding(.vertical, compact ? 6 : 8)
+        }
+        .background(Graphite.ink(0.045), in: shape)
+        .clipShape(shape)
+        .overlay { shape.strokeBorder(contrast == .increased ? Graphite.strongBorder : Graphite.border, lineWidth: 1) }
+    }
+
+    private func guideInstruction(_ count: Int) -> String {
+        switch count {
+        case 0: "Draw along two edges that should be vertical or horizontal."
+        case 1: "Draw a second guide to apply the correction."
+        case GeometrySettings.WarpMode.guideCount.upperBound: "Drag the endpoints to refine the four guides."
+        default: "Drag the endpoints to refine the guides, or draw another."
         }
     }
 
@@ -266,18 +470,11 @@ struct CropTransformView: View {
         model.cropEditor.activeTool = .quad
     }
 
-    private func iconButton(_ symbol: String, help: String, expands: Bool = false, action: @escaping () -> Void) -> some View {
-        iconButton(help: help, expands: expands, action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 13, weight: .light))
-        }
-    }
-
-    private func iconButton(help: String, expands: Bool = false, action: @escaping () -> Void,
+    private func iconButton(help: String, action: @escaping () -> Void,
                             @ViewBuilder label: () -> some View) -> some View {
         Button(action: action) {
             label()
-                .frame(minWidth: 24, maxWidth: expands ? .infinity : nil, minHeight: expands ? 26 : 22)
+                .frame(width: 28, height: 24)
                 .contentShape(Rectangle())
         }
         .buttonStyle(InspectorQuietStyle(radius: Graphite.Metric.segmentRadius))
@@ -295,13 +492,103 @@ struct CropTransformView: View {
         }
         .buttonStyle(InspectorQuietStyle())
     }
+}
 
-    /// A tool's button, the mock's small one: held down while its tool is in hand.
-    private func toolButton<Content: View>(isActive: Bool, action: @escaping () -> Void,
-                                           @ViewBuilder label: () -> Content) -> some View {
-        Button(action: action) { label() }
-            .buttonStyle(InspectorButtonStyle(kind: .small, isOn: isActive))
-            .accessibilityAddTraits(isActive ? .isSelected : [])
+/// A tool on a card's face or an action at its foot: its words on the card itself, lit under the pointer, and held down
+/// while its tool is in hand. The card's edge is its edge, so two of them side by side are parted by a hairline alone.
+struct CardActionStyle: ButtonStyle {
+    var height: CGFloat
+    var isOn = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        Face(configuration: configuration, height: height, isOn: isOn)
+    }
+
+    private struct Face: View {
+        let configuration: ButtonStyle.Configuration
+        let height: CGFloat
+        let isOn: Bool
+        @State private var isHovered = false
+        @Environment(\.isEnabled) private var isEnabled
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+        var body: some View {
+            configuration.label
+                .font(Graphite.Typeface.small)
+                .lineLimit(1)
+                .foregroundStyle(isEnabled ? Graphite.text : Graphite.tertiaryText)
+                .frame(maxWidth: .infinity)
+                .frame(height: height)
+                .background(Graphite.ink(configuration.isPressed ? 0.13 : isOn ? 0.1 : isHovered && isEnabled ? 0.06 : 0))
+                .contentShape(Rectangle())
+                .onHover { isHovered = $0 }
+                .animation(reduceMotion ? nil : Graphite.Motion.quick, value: isHovered)
+                .animation(reduceMotion ? nil : Graphite.Motion.quick, value: isOn)
+        }
+    }
+}
+
+/// Both faces finish here, in reach even while a validation message makes the editor scroll.
+/// Done asks the fields for pending edits before leaving the page, just as Stock Builder's Save does.
+struct CropPageActions: ViewModifier {
+    let frame: Frame
+    @Environment(RollModel.self) private var model
+    @Environment(\.isCompactAdjustInspector) private var compact
+    @State var finish = Finish()
+
+    /// The fields and the task that leaves the page must read the same answer within
+    /// one view update. A second SwiftUI state update would arrive too late.
+    @MainActor @Observable final class Finish {
+        private(set) var requests = 0
+        fileprivate var rejected = false
+
+        func request() {
+            rejected = false
+            requests += 1
+        }
+    }
+
+    func body(content: Content) -> some View {
+        VStack(spacing: 0) {
+            content
+                .environment(\.valueEntryCommit, ValueEntryCommit(requests: finish.requests, rejected: { [finish] in finish.rejected = true }))
+            actions
+                .padding(.horizontal, Graphite.Metric.adjustPadding)
+                .padding(.top, compact ? Graphite.Metric.s : Graphite.Metric.m)
+                .padding(.bottom, compact ? Graphite.Metric.m : AdjustRowMetric.sectionSpacing)
+        }
+        .task(id: finish.requests) {
+            guard finish.requests > 0 else { return }
+            // SwiftUI can start a view task synchronously. Let the field change
+            // handlers for this update finish before reading their answer.
+            await Task.yield()
+            guard !Task.isCancelled, !finish.rejected, model.isCropTabShown, model.shownFrame?.url == frame.url else { return }
+            model.exitCropTab(for: frame)
+        }
+    }
+
+    private var actions: some View {
+        let settings = model.geometrySettings(for: frame)
+        return HStack(spacing: Graphite.Metric.s) {
+            Button { model.resetGeometry(for: frame) } label: {
+                Text("Reset")
+                    .frame(minWidth: 44, minHeight: Graphite.Metric.actionHeight)
+            }
+            .buttonStyle(InspectorButtonStyle())
+            .accessibilityLabel("Reset crop")
+            .disabled(settings == .identity && model.cropEditor.pendingFirstGuide == nil)
+            .help("Reset crop, rotation, flips and perspective.")
+            Button(action: finish.request) {
+                HStack(spacing: 7) {
+                    Text("Done")
+                    Image(systemName: "return").font(.system(size: 11, weight: .semibold)).accessibilityHidden(true)
+                }
+                .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(InspectorButtonStyle(kind: .primary))
+            .help("Finish cropping (Return)")
+        }
+        .disabled(!model.canAdjust(frame))
     }
 }
 
@@ -316,7 +603,8 @@ private struct GeometryAdjustmentRow: View {
         let isControlledByWarp = (control == .vertical || control == .horizontal)
             && model.geometrySettings(for: frame).warpMode != .sliders
         let value = Binding(
-            get: { model.manualAdjustments(for: frame).value(for: slider) },
+            // Canvas gestures update the displayed geometry before committing the undo step.
+            get: { model.geometrySettings(for: frame).value(for: control) },
             set: { value in
                 guard !isControlledByWarp, model.lightGestureGeneration == gesture else { return }
                 model.moveGeometrySlider(control, to: value, for: frame)
@@ -324,11 +612,19 @@ private struct GeometryAdjustmentRow: View {
         )
         ManualAdjustmentRow(spec: .geometry(control), help: slider.adjustmentHelp, value: value,
                             snapshot: model.manualAdjustments(for: frame), gesture: gesture,
-                            beginGesture: { model.beginCropAdjusting(for: frame) },
-                            endGesture: { model.endCropAdjusting(for: frame) },
+                            beginGesture: {
+                                if control == .straighten { model.cropEditor.isAdjustingAngle = true }
+                                model.beginCropAdjusting(for: frame)
+                            },
+                            endGesture: {
+                                if control == .straighten { model.cropEditor.isAdjustingAngle = false }
+                                model.endCropAdjusting(for: frame, actionName: control == .straighten ? "Straighten" : "Crop & Transform")
+                            },
                             groupReset: { InspectorMenus.resetGeometry(frame, model: model) },
+                            layout: control == .straighten ? .dial : .row,
                             onSliderWriteQueued: { model.queuedLightSliderWrite = (frame.url, gesture, $0) })
             .disabled(isControlledByWarp)
+            .opacity(isControlledByWarp ? 0.55 : 1)
             .revealsEdit(.slider(slider))
     }
 }
@@ -346,7 +642,7 @@ private struct FlipGlyph: View {
             Figure(part: .axis).stroke(style: StrokeStyle(lineWidth: 1.1, lineCap: .round, dash: [1.25, 1.65]))
             Figure(part: .triangles).stroke(style: StrokeStyle(lineWidth: 1.1, lineJoin: .round))
         }
-        .frame(width: 15, height: 15)
+        .frame(width: 20, height: 20)
         .rotationEffect(axis == .vertical ? .zero : .degrees(90))
         .accessibilityHidden(true)
     }

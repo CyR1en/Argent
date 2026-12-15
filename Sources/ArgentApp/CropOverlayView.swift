@@ -15,11 +15,15 @@ struct CropOverlayView: View {
         let editor = model.cropEditor
         let crop = CropInteraction.cropRectInArea(settings.crop, picture: geometry.picture)
         let visibleCrop = crop.intersection(CGRect(origin: .zero, size: geometry.area))
-        let grid: CropGridMode = editor.gridMode == .off && editor.isDragging ? .thirds : editor.gridMode
+        let handle = editor.activeHandle
+        let aligning = editor.isAdjustingAngle || handle == .rotate || editor.levelLine != nil
+        let grid = editor.gridMode
         let tool = editor.activeTool, levelLine = editor.levelLine, selectedGuide = editor.selectedGuide
         let pendingGuide = editor.pendingFirstGuide, draftGuide = editor.draftGuide
-        let (sourceWidth, sourceHeight) = FrameAspect.sourceDimensions(for: frame, nativeLongSide: nativeLongSide)
-        let resolved = try? ResolvedGeometry(settings, sourceWidth: sourceWidth, sourceHeight: sourceHeight, applyCrop: false)
+        let source = model.cropSourceSize(for: frame, nativeLongSide: nativeLongSide)
+        let resolved = try? ResolvedGeometry(settings, sourceWidth: source.width, sourceHeight: source.height, applyCrop: false)
+        let pixels = model.nativeCropSize(for: frame).map { CropSizing(source: $0, settings: settings).pixels }
+        let readout = measurement(editor: editor, settings: settings, pixels: pixels, aligning: aligning)
         let quadActive = CropInteraction.isQuadToolActive(tool: tool, settings: settings)
         ZStack {
             Canvas { context, size in
@@ -30,12 +34,16 @@ struct CropOverlayView: View {
                 var scrim = Path(CGRect(origin: .zero, size: size))
                 scrim.addRect(crop)
                 context.fill(scrim, with: .color(.black.opacity(0.55)), style: FillStyle(eoFill: true))
-                drawGrid(grid, in: crop, context: context)
-                drawCropFrame(crop, context: context)
+                if aligning && grid != .off {
+                    drawAlignmentGrid(in: crop, context: context)
+                } else {
+                    drawGrid(grid, in: crop, context: context)
+                }
+                drawCropFrame(crop, active: handle, context: context)
 
                 if let line = levelLine {
-                    drawLine(from: geometry.point(forNormalized: line.start), to: geometry.point(forNormalized: line.end),
-                             color: .white, handleSize: 6, context: context)
+                    let start = geometry.point(forNormalized: line.start), end = geometry.point(forNormalized: line.end)
+                    drawLevel(from: start, to: end, context: context)
                 }
                 if case .guided(let guides) = settings.warpMode {
                     for (index, guide) in guides.enumerated() {
@@ -49,14 +57,16 @@ struct CropOverlayView: View {
                              handleSize: 9, context: context)
                 }
             }
-            if !quadActive, let angle = editor.straightenAnglePill, !visibleCrop.isNull {
-                Text(String(format: "%+.2f°", Double(angle)))
-                    .font(Graphite.Typeface.number)
+            if !quadActive, let readout, !visibleCrop.isNull {
+                Text(verbatim: readout)
+                    .font(.system(size: 13, weight: .medium).monospacedDigit())
                     .foregroundStyle(.white)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 4)
-                    .background(.black.opacity(0.76), in: Capsule())
-                    .position(x: visibleCrop.midX, y: max(14, min(crop.minY + 18, geometry.area.height - 14)))
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 6)
+                    .background(.black.opacity(0.78), in: Capsule())
+                    .overlay { Capsule().strokeBorder(.white.opacity(0.22)) }
+                    .position(x: max(84, min(visibleCrop.midX, geometry.area.width - 84)),
+                              y: visibleCrop.minY > 38 ? visibleCrop.minY - 21 : min(visibleCrop.minY + 24, geometry.area.height - 16))
             }
             if tool == .guided, let point = editor.loupePoint, let image {
                 loupe(image, at: point)
@@ -68,70 +78,88 @@ struct CropOverlayView: View {
         .accessibilityHidden(true)
     }
 
-    private func drawCropFrame(_ crop: CGRect, context: GraphicsContext) {
+    private func measurement(editor: CropEditor, settings: GeometrySettings, pixels: CropSizing.Size?, aligning: Bool) -> String? {
+        if aligning {
+            let angle = editor.straightenAnglePill ?? settings.straighten
+            return AdjustmentSliderSpec.geometry(.straighten).spoken(angle)
+        }
+        guard let pixels, editor.isDragging else { return nil }
+        switch editor.activeHandle {
+        case .topLeft, .topRight, .bottomLeft, .bottomRight, .top, .bottom, .left, .right:
+            return "\(pixels.width) × \(pixels.height) px"
+        default: return nil
+        }
+    }
+
+    private func drawLevel(from start: CGPoint, to end: CGPoint, context: GraphicsContext) {
+        let horizontal = abs(end.x - start.x) >= abs(end.y - start.y)
+        let target = horizontal ? CGPoint(x: end.x, y: start.y) : CGPoint(x: start.x, y: end.y)
+        var guide = Path()
+        guide.move(to: start)
+        guide.addLine(to: target)
+        guide.addLine(to: end)
+        context.stroke(guide, with: .color(.black.opacity(0.6)), style: StrokeStyle(lineWidth: 2, dash: [4, 3]))
+        context.stroke(guide, with: .color(.white), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+        drawLine(from: start, to: end, color: Graphite.selection, handleSize: 8, context: context)
+    }
+
+    private func drawAlignmentGrid(in crop: CGRect, context: GraphicsContext) {
+        let step = max(36, min(crop.width, crop.height) / 12)
+        var guides = Path(), axes = Path()
+        for i in 0...Int(crop.width / (2 * step)) {
+            for x in i == 0 ? [crop.midX] : [crop.midX - CGFloat(i) * step, crop.midX + CGFloat(i) * step] {
+                let ends = [CGPoint(x: x, y: crop.minY), CGPoint(x: x, y: crop.maxY)]
+                if i == 0 { axes.addLines(ends) } else { guides.addLines(ends) }
+            }
+        }
+        for i in 0...Int(crop.height / (2 * step)) {
+            for y in i == 0 ? [crop.midY] : [crop.midY - CGFloat(i) * step, crop.midY + CGFloat(i) * step] {
+                let ends = [CGPoint(x: crop.minX, y: y), CGPoint(x: crop.maxX, y: y)]
+                if i == 0 { axes.addLines(ends) } else { guides.addLines(ends) }
+            }
+        }
+        context.stroke(guides, with: .color(.black.opacity(0.38)), lineWidth: 1.5)
+        context.stroke(guides, with: .color(.white.opacity(0.66)), lineWidth: 0.65)
+        context.stroke(axes, with: .color(.black.opacity(0.48)), lineWidth: 2)
+        context.stroke(axes, with: .color(.white.opacity(0.88)), lineWidth: 1)
+    }
+
+    private func drawCropFrame(_ crop: CGRect, active: CropHandle?, context: GraphicsContext) {
         let outline = Path(crop)
         context.stroke(outline, with: .color(.black.opacity(0.8)), lineWidth: 2.5)
         context.stroke(outline, with: .color(.white), lineWidth: 1)
 
-        var handles = Path()
-        let bracket = min(18, min(crop.width, crop.height) / 2)
-        for (corner, dx, dy) in [
-            (CGPoint(x: crop.minX, y: crop.minY), bracket, bracket),
-            (CGPoint(x: crop.maxX, y: crop.minY), -bracket, bracket),
-            (CGPoint(x: crop.maxX, y: crop.maxY), -bracket, -bracket),
-            (CGPoint(x: crop.minX, y: crop.maxY), bracket, -bracket),
+        var handles = Path(), selected = Path()
+        let bracket = min(18, min(crop.width, crop.height) / 5)
+        for (handle, corner, dx, dy) in [
+            (CropHandle.topLeft, CGPoint(x: crop.minX, y: crop.minY), bracket, bracket),
+            (.topRight, CGPoint(x: crop.maxX, y: crop.minY), -bracket, bracket),
+            (.bottomRight, CGPoint(x: crop.maxX, y: crop.maxY), -bracket, -bracket),
+            (.bottomLeft, CGPoint(x: crop.minX, y: crop.maxY), bracket, -bracket),
         ] {
-            handles.move(to: CGPoint(x: corner.x, y: corner.y + dy))
-            handles.addLine(to: corner)
-            handles.addLine(to: CGPoint(x: corner.x + dx, y: corner.y))
+            let points = [CGPoint(x: corner.x, y: corner.y + dy), corner, CGPoint(x: corner.x + dx, y: corner.y)]
+            handles.addLines(points)
+            if active == handle { selected.addLines(points) }
         }
-        let barX = min(10, crop.width / 2), barY = min(10, crop.height / 2)
-        for y in [crop.minY, crop.maxY] {
-            handles.move(to: CGPoint(x: crop.midX - barX, y: y))
-            handles.addLine(to: CGPoint(x: crop.midX + barX, y: y))
+        let barX = min(10, crop.width / 8), barY = min(10, crop.height / 8)
+        for (handle, y) in [(CropHandle.top, crop.minY), (.bottom, crop.maxY)] {
+            let points = [CGPoint(x: crop.midX - barX, y: y), CGPoint(x: crop.midX + barX, y: y)]
+            handles.addLines(points)
+            if active == handle { selected.addLines(points) }
         }
-        for x in [crop.minX, crop.maxX] {
-            handles.move(to: CGPoint(x: x, y: crop.midY - barY))
-            handles.addLine(to: CGPoint(x: x, y: crop.midY + barY))
+        for (handle, x) in [(CropHandle.left, crop.minX), (.right, crop.maxX)] {
+            let points = [CGPoint(x: x, y: crop.midY - barY), CGPoint(x: x, y: crop.midY + barY)]
+            handles.addLines(points)
+            if active == handle { selected.addLines(points) }
         }
         context.stroke(handles, with: .color(.black.opacity(0.8)), lineWidth: 4.5)
         context.stroke(handles, with: .color(.white), lineWidth: 3)
+        context.stroke(selected, with: .color(Graphite.selection), lineWidth: 4)
     }
 
     private func drawGrid(_ mode: CropGridMode, in crop: CGRect, context: GraphicsContext) {
-        let divisions: [CGFloat]
-        switch mode {
-        case .thirds: divisions = [1.0 / 3, 2.0 / 3]
-        case .golden: divisions = [0.381966, 0.618034]
-        case .alignment: divisions = (1..<6).map { CGFloat($0) / 6 }
-        case .diagonal: divisions = []
-        case .off: return
-        }
-        var lines = Path()
-        for fraction in divisions {
-            let x = crop.minX + fraction * crop.width, y = crop.minY + fraction * crop.height
-            lines.move(to: CGPoint(x: x, y: crop.minY))
-            lines.addLine(to: CGPoint(x: x, y: crop.maxY))
-            lines.move(to: CGPoint(x: crop.minX, y: y))
-            lines.addLine(to: CGPoint(x: crop.maxX, y: y))
-        }
-        if mode == .diagonal {
-            let length = min(crop.width, crop.height)
-            lines.move(to: CGPoint(x: crop.minX, y: crop.minY))
-            lines.addLine(to: CGPoint(x: crop.maxX, y: crop.maxY))
-            lines.move(to: CGPoint(x: crop.maxX, y: crop.minY))
-            lines.addLine(to: CGPoint(x: crop.minX, y: crop.maxY))
-            if crop.width != crop.height {
-                lines.move(to: CGPoint(x: crop.minX, y: crop.minY))
-                lines.addLine(to: CGPoint(x: crop.minX + length, y: crop.minY + length))
-                lines.move(to: CGPoint(x: crop.maxX, y: crop.minY))
-                lines.addLine(to: CGPoint(x: crop.maxX - length, y: crop.minY + length))
-                lines.move(to: CGPoint(x: crop.maxX, y: crop.maxY))
-                lines.addLine(to: CGPoint(x: crop.maxX - length, y: crop.maxY - length))
-                lines.move(to: CGPoint(x: crop.minX, y: crop.maxY))
-                lines.addLine(to: CGPoint(x: crop.minX + length, y: crop.maxY - length))
-            }
-        }
+        guard mode != .off else { return }
+        let lines = mode.lines(in: crop)
         var clipped = context
         clipped.clip(to: Path(crop))
         clipped.stroke(lines, with: .color(.black.opacity(0.45)), lineWidth: 1.6)
@@ -234,5 +262,45 @@ struct CropOverlayView: View {
         }
         .frame(width: diameter, height: diameter)
         .position(x: centerX, y: centerY)
+    }
+}
+
+extension CropGridMode {
+    /// The inspector miniature and the on-canvas guide use the same proportions.
+    func lines(in crop: CGRect) -> Path {
+        let divisions: [CGFloat]
+        switch self {
+        case .thirds: divisions = [1.0 / 3, 2.0 / 3]
+        case .golden: divisions = [0.381966, 0.618034]
+        case .alignment: divisions = (1..<6).map { CGFloat($0) / 6 }
+        case .diagonal: divisions = []
+        case .off: return Path()
+        }
+        var lines = Path()
+        for fraction in divisions {
+            let x = crop.minX + fraction * crop.width, y = crop.minY + fraction * crop.height
+            lines.move(to: CGPoint(x: x, y: crop.minY))
+            lines.addLine(to: CGPoint(x: x, y: crop.maxY))
+            lines.move(to: CGPoint(x: crop.minX, y: y))
+            lines.addLine(to: CGPoint(x: crop.maxX, y: y))
+        }
+        if self == .diagonal {
+            let length = min(crop.width, crop.height)
+            lines.move(to: CGPoint(x: crop.minX, y: crop.minY))
+            lines.addLine(to: CGPoint(x: crop.maxX, y: crop.maxY))
+            lines.move(to: CGPoint(x: crop.maxX, y: crop.minY))
+            lines.addLine(to: CGPoint(x: crop.minX, y: crop.maxY))
+            if crop.width != crop.height {
+                lines.move(to: CGPoint(x: crop.minX, y: crop.minY))
+                lines.addLine(to: CGPoint(x: crop.minX + length, y: crop.minY + length))
+                lines.move(to: CGPoint(x: crop.maxX, y: crop.minY))
+                lines.addLine(to: CGPoint(x: crop.maxX - length, y: crop.minY + length))
+                lines.move(to: CGPoint(x: crop.maxX, y: crop.maxY))
+                lines.addLine(to: CGPoint(x: crop.maxX - length, y: crop.maxY - length))
+                lines.move(to: CGPoint(x: crop.minX, y: crop.maxY))
+                lines.addLine(to: CGPoint(x: crop.minX + length, y: crop.maxY - length))
+            }
+        }
+        return lines
     }
 }
