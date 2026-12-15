@@ -66,12 +66,9 @@ struct ImportNotice: Equatable {
 extension RollModel {
     private static let libraryLog = Logger(subsystem: "camera.argent.Argent", category: "library")
 
-    /// The library's rolls, newest first by their date (the first frame's, or when they were added), named as
-    /// `filter` asks, case and diacritics aside; all of them for an empty filter.
     func libraryRolls(matching filter: String = "", oldestFirst: Bool = false) -> [BookmarkStore.LibraryRoll] {
-        let needle = filter.trimmingCharacters(in: .whitespaces)
-        let matched = needle.isEmpty ? library
-            : library.filter { $0.name.range(of: needle, options: [.caseInsensitive, .diacriticInsensitive]) != nil }
+        let needle = filter.replacingOccurrences(of: ",", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let matched = needle.isEmpty ? library : library.filter { $0.matchesLibrarySearch(needle) }
         // Rolls of one date, as a card imported twice in a day, list the one added last first.
         return matched.sorted { $0.date == $1.date ? $0.added > $1.added : oldestFirst ? $0.date < $1.date : $0.date > $1.date }
     }
@@ -89,15 +86,20 @@ extension RollModel {
 
     /// A click on a roll of the page: back to it when it is the roll open now, otherwise it opens. One that cannot be
     /// reached says so, and the page marks it.
-    func openLibraryRoll(id: UUID) {
+    func openLibraryRoll(id: UUID, onUnavailable: (() -> Void)? = nil) {
         guard let entry = bookmarks.roll(id: id) else { return }
         if entry.path == roll?.folder.canonicalPath {
             showRoll()
             return
         }
         guard let folder = bookmarks.resolve(entry) else {
-            message = Self.unavailableText(entry)
             unavailableRolls.insert(id)
+            if let onUnavailable {
+                if message == Self.unavailableText(entry) { message = nil }
+                onUnavailable()
+            } else {
+                message = Self.unavailableText(entry)
+            }
             return
         }
         unavailableRolls.remove(id)

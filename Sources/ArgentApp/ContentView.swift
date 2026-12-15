@@ -22,23 +22,32 @@ struct ContentView: View {
     @Environment(\.undoManager) private var undoManager
     /// The row under the title strip, in the window: the rail, the workspace and the panel beside it.
     @State private var row = CGRect.zero
+    @State private var browser = RollsBrowser()
 
     var body: some View {
         @Bindable var model = model
         // The stock being made, while the Stock Builder has the workspace and the panel's column.
         let stockBuilder = model.stockBuilderSession
+        let navigation = rollsNavigation
+        let rollsBlocked = navigation != nil && (model.isSheetShown || model.isImportSourceShown
+            || browser.presentation != nil || model.renamingRoll != nil)
+        let inset = navigation == .top ? 0 : Graphite.Metric.workspaceInset
         VStack(spacing: 0) {
-            TitleStrip(stockBuilder: stockBuilder)
+            TitleStrip(stockBuilder: stockBuilder, browser: browser, rollsNavigation: navigation)
+                .disabled(rollsBlocked)
                 // First for clicks: a scroll view beside it, the inspector's, runs up under the window's
                 // title bar, its clip hiding that part but not stopping it from taking them.
                 .zIndex(1)
             HStack(spacing: 0) {
-                AppRail()
-                    // Over the workspace's drop shadow, as the title strip is, so its lenses stay crisp on the chrome.
-                    .zIndex(1)
-                workspace
-                    .padding(.bottom, Graphite.Metric.workspaceInset)
-                    .padding(.trailing, stockBuilder != nil || showsInspector || showsDevelopPanel || showsImportPanel ? 0 : Graphite.Metric.workspaceInset)
+                if navigation != .top {
+                    AppRail()
+                        .disabled(rollsBlocked)
+                        // Over the workspace's drop shadow, as the title strip is, so its lenses stay crisp on the chrome.
+                        .zIndex(1)
+                }
+                workspace(rollsNavigation: navigation)
+                    .padding(.bottom, inset)
+                    .padding(.trailing, stockBuilder != nil || showsInspector || showsDevelopPanel || showsImportPanel ? 0 : inset)
                 if let stockBuilder {
                     // The Stock Builder's controls, in the inspector's column whatever page it opened over.
                     StockBuilderPanel(session: stockBuilder)
@@ -85,6 +94,7 @@ struct ContentView: View {
         .animation(reduceMotion ? nil : Graphite.Motion.surface, value: stockBuilder?.id)
         .background {
             WindowShellBackground(space: model.output.space)
+            if navigation != nil { Graphite.chrome }
         }
         .ignoresSafeArea()
         .foregroundStyle(Graphite.text)
@@ -164,17 +174,23 @@ struct ContentView: View {
                height: max(0, row.height - Graphite.Metric.workspaceInset))
     }
 
-    private var workspace: some View {
-        let shape = RoundedRectangle(cornerRadius: Graphite.Metric.workspaceRadius, style: .continuous)
+    private var rollsNavigation: RollsNavigation? {
+        guard model.workspacePage == .rolls, !model.onboarding.isPresented, model.stockBuilderSession == nil else { return nil }
+        return AppearanceSettings.shared.rollsUseSideRail ? .side : .top
+    }
+
+    private func workspace(rollsNavigation: RollsNavigation?) -> some View {
+        let shape = RoundedRectangle(cornerRadius: rollsNavigation == .top ? 0 : Graphite.Metric.workspaceRadius, style: .continuous)
         let stockBuilder = model.stockBuilderSession
+        let ground = rollsNavigation == nil ? Graphite.workspace : RollsStyle.ground
         return ZStack {
-            Graphite.workspace
+            ground
             Group {
                 switch model.workspacePage {
                 case .settings:
                     SettingsPage()
                 case .rolls:
-                    RollsPage()
+                    RollsPage(browser: browser)
                 case .importReview:
                     ImportReviewPage()
                 case .roll:
@@ -237,7 +253,9 @@ struct ContentView: View {
         // drag and taps) but would still let it take clicks over the title strip and the rail.
         .contentShape(shape)
         .background {
-            WorkspaceShadow(isDark: Graphite.isDark, fill: Graphite.workspace)
+            if rollsNavigation != .top {
+                WorkspaceShadow(isDark: Graphite.isDark, fill: ground)
+            }
         }
         .overlay {
             if model.isDropTargeted {

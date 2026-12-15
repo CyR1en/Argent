@@ -292,6 +292,8 @@ struct GraphiteColors {
                        backdropKey = "appearanceOpenRollBackdrop"
     private static let transparencyKey = "appearanceShellTransparency", saturationKey = "appearanceShellTintSaturation"
     private static let inactiveTransparencyKey = "appearanceShellKeepsTransparencyWhenInactive"
+    private static let rollsLayoutKey = "rollsLayout", sideRailKey = "rollsUseSideRail",
+                       filmEdgesKey = "rollsShowFilmEdges", sourcesKey = "rollsShowSources"
     private static let ambientSurroundKey = "appearanceAmbientSurround",
                        ambientIntensityKey = "appearanceAmbientSurroundIntensity",
                        ambientShadowKey = "appearanceAmbientSurroundShadow"
@@ -314,6 +316,18 @@ struct GraphiteColors {
     private(set) var colors: GraphiteColors
     /// The Open roll page shows its backdrop, the Latent image. Not part of the palette.
     private(set) var showsOpenRollBackdrop: Bool
+    var rollsLayout: RollsLayout {
+        didSet { defaults.set(rollsLayout.rawValue, forKey: Self.rollsLayoutKey) }
+    }
+    var rollsUseSideRail: Bool {
+        didSet { defaults.set(rollsUseSideRail, forKey: Self.sideRailKey) }
+    }
+    var showsFilmEdges: Bool {
+        didSet { defaults.set(showsFilmEdges, forKey: Self.filmEdgesKey) }
+    }
+    var showsRollSources: Bool {
+        didSet { defaults.set(showsRollSources, forKey: Self.sourcesKey) }
+    }
     /// The frame view picks up diffused edge colours from the open photograph instead of a flat surround.
     private(set) var showsAmbientSurround: Bool
     /// How strongly the ambient surround tints the neutral base, 0 to 1.
@@ -366,6 +380,10 @@ struct GraphiteColors {
             return number.boolValue
         }
         showsOpenRollBackdrop = savedBool(Self.backdropKey, fallback: true)
+        rollsLayout = RollsLayout(rawValue: defaults.string(forKey: Self.rollsLayoutKey) ?? "") ?? .filmstrips
+        rollsUseSideRail = savedBool(Self.sideRailKey, fallback: false)
+        showsFilmEdges = savedBool(Self.filmEdgesKey, fallback: true)
+        showsRollSources = savedBool(Self.sourcesKey, fallback: true)
         keepsTransparencyWhenInactive = savedBool(Self.inactiveTransparencyKey, fallback: Self.defaultKeepsTransparencyWhenInactive)
         showsAmbientSurround = savedBool(Self.ambientSurroundKey, fallback: Self.defaultShowsAmbientSurround)
         showsAmbientSurroundShadow = savedBool(Self.ambientShadowKey, fallback: Self.defaultShowsAmbientSurroundShadow)

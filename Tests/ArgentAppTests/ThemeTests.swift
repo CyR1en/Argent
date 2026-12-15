@@ -392,6 +392,25 @@ import Testing
         #expect(settings.palette.workspace == 0x1e1e2e)
     }
 
+    @Test func rollsLayoutAndPresentationPreferencesSurviveRelaunch() {
+        let defaults = Self.defaults()
+        let first = AppearanceSettings(defaults: defaults, systemIsDark: true)
+        #expect(first.rollsLayout == .filmstrips)
+        #expect(!first.rollsUseSideRail && first.showsFilmEdges && first.showsRollSources)
+        first.rollsLayout = .covers
+        first.rollsUseSideRail = true
+        first.showsFilmEdges = false
+        first.showsRollSources = false
+        let second = AppearanceSettings(defaults: defaults, systemIsDark: false)
+        #expect(second.rollsLayout == .covers)
+        #expect(second.rollsUseSideRail && !second.showsFilmEdges && !second.showsRollSources)
+        defaults.set("unknown", forKey: "rollsLayout")
+        defaults.set("wrong", forKey: "rollsShowFilmEdges")
+        let recovered = AppearanceSettings(defaults: defaults, systemIsDark: true)
+        #expect(recovered.rollsLayout == .filmstrips)
+        #expect(recovered.showsFilmEdges)
+    }
+
     @Test func theOpenRollBackdropIsOnUntilTurnedOffAndStaysAsChosen() {
         let defaults = Self.defaults()
         let first = AppearanceSettings(defaults: defaults, systemIsDark: true)
