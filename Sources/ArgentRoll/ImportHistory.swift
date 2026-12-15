@@ -138,6 +138,7 @@ public final class ImportHistoryStore: @unchecked Sendable {
 
     // The queue owns the record and puts loads, changes, and saves in order.
     private var byRoll: [UUID: [String: Record]] = [:]
+    private var undoRecords: [UUID: [String: Record]] = [:]
     private var issue: ReadIssue?
     private var canSave = true
     private var isDirty = false
@@ -174,10 +175,10 @@ public final class ImportHistoryStore: @unchecked Sendable {
         queue.sync { byRoll[rollID].map { Array($0.values) } ?? [] }
     }
 
-    public func record(_ frames: [Record], preservingRemovalDates: Bool = false) {
+    public func record(_ frames: [Record]) {
         queue.async {
             for var frame in frames {
-                if !preservingRemovalDates { frame.removedAt = nil }
+                frame.removedAt = nil
                 frame.fingerprint.fileName = frame.fingerprint.fileName.lowercased()
                 self.byRoll[frame.rollID, default: [:]][frame.fingerprint.fileName] = frame
             }
@@ -185,12 +186,48 @@ public final class ImportHistoryStore: @unchecked Sendable {
         }
     }
 
-    /// Forgets all records of a roll removed from Rolls.
-    public func removeRoll(id rollID: UUID) {
-        queue.async {
-            let removed = self.byRoll.removeValue(forKey: rollID)
-            self.scheduleSave(changed: removed != nil)
+    public final class RollRemoval: Sendable {
+        private let history: ImportHistoryStore
+        private let rollID: UUID
+        private let token = UUID()
+
+        fileprivate init(_ history: ImportHistoryStore, id: UUID) {
+            self.history = history
+            rollID = id
         }
+
+        public func apply() {
+            history.queue.async { [self] in
+                guard let records = history.byRoll.removeValue(forKey: rollID) else { return }
+                history.undoRecords[token] = records
+                history.scheduleSave(changed: true)
+            }
+        }
+
+        public func undo() {
+            history.queue.async { [self] in
+                guard let records = history.undoRecords.removeValue(forKey: token) else { return }
+                if history.byRoll[rollID] == nil {
+                    history.byRoll[rollID] = records
+                } else {
+                    history.byRoll[rollID]?.merge(records) { current, _ in current }
+                }
+                history.scheduleSave(changed: true)
+            }
+        }
+
+        deinit {
+            history.queue.async { [history, token] in history.undoRecords[token] = nil }
+        }
+    }
+
+    public func removal(of id: UUID) -> RollRemoval {
+        RollRemoval(self, id: id)
+    }
+
+    /// Forgets all records of a roll removed from Rolls.
+    public func removeRoll(id: UUID) {
+        removal(of: id).apply()
     }
 
     /// Takes the records of the named frames before they leave the roll. Waits for the change.

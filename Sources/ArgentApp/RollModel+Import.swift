@@ -735,7 +735,7 @@ extension RollModel {
         let history = importHistory, rolls = bookmarks.rolls, notConnected = unavailableRolls, resolve = resolveImportRoll
         importLookupFrameCount = candidates.count
         defer {
-            for id in rollsForgottenDuringImportLookup { history.removeRoll(id: id) }
+            for removal in rollsForgottenDuringImportLookup.values { removal.apply() }
             rollsForgottenDuringImportLookup.removeAll()
             importLookupFrameCount = nil
         }

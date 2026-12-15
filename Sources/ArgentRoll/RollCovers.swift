@@ -32,7 +32,11 @@ public final class RollCoverStore: @unchecked Sendable {
 
     public let folder: URL
     private let lock = NSLock()
-    private var reads: [UUID: UUID] = [:]
+    private enum State: Equatable {
+        case reading(UUID)
+        case pendingRemoval(UUID)
+    }
+    private var states: [UUID: State] = [:]
 
     /// `folder` holds a folder of covers for each roll; tests give a temporary one.
     public init(folder: URL) {
@@ -43,19 +47,23 @@ public final class RollCoverStore: @unchecked Sendable {
     public func beginRead(for id: UUID) -> UUID {
         lock.withLock {
             let generation = UUID()
-            reads[id] = generation
+            if case .pendingRemoval = states[id] { return generation }
+            states[id] = .reading(generation)
             return generation
         }
     }
 
     public func isCurrent(_ generation: UUID, for id: UUID) -> Bool {
-        lock.withLock { reads[id] == generation }
+        lock.withLock { states[id] == .reading(generation) }
     }
 
     /// The covers kept for the roll `id`, in roll order; none when none are kept.
     public func covers(for id: UUID) -> [CGImage] {
         let directory = folder.appendingPathComponent(id.uuidString, isDirectory: true)
-        let names = lock.withLock { (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? [] }
+        let names = lock.withLock { () -> [String] in
+            if case .pendingRemoval = states[id] { return [] }
+            return (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+        }
         return names.filter { $0.hasSuffix(".jpg") }.sorted().compactMap { name in
             let url = directory.appendingPathComponent(name)
             guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
@@ -64,11 +72,16 @@ public final class RollCoverStore: @unchecked Sendable {
     }
 
     /// Keeps `covers` as the roll `id`'s, in place of any kept before.
-    public func keep(_ covers: [CGImage], for id: UUID, generation: UUID? = nil) {
+    public func keep(_ covers: [CGImage], for id: UUID, generation: UUID? = nil, replacing: Bool = true) {
         let directory = folder.appendingPathComponent(id.uuidString, isDirectory: true)
         lock.withLock {
-            if let generation, reads[id] != generation { return }
-            try? FileManager.default.removeItem(at: directory)
+            if case .pendingRemoval = states[id] { return }
+            if let generation, states[id] != .reading(generation) { return }
+            if replacing {
+                try? FileManager.default.removeItem(at: directory)
+            } else if FileManager.default.fileExists(atPath: directory.path) {
+                return
+            }
             try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             for (index, image) in covers.enumerated() {
                 let url = directory.appendingPathComponent(String(format: "%02d.jpg", index))
@@ -83,45 +96,41 @@ public final class RollCoverStore: @unchecked Sendable {
     /// Lets go of the roll `id`'s covers, as when it leaves the library.
     public func remove(_ id: UUID) {
         lock.withLock {
-            reads[id] = nil
+            states[id] = nil
             _ = try? FileManager.default.removeItem(at: folder.appendingPathComponent(id.uuidString, isDirectory: true))
         }
     }
 
     public final class RemovedCovers: Sendable {
-        fileprivate let original: URL
-        fileprivate let temporary: URL
+        private let store: RollCoverStore
+        private let id: UUID
+        fileprivate let token = UUID()
 
-        fileprivate init?(original: URL) {
-            let temporary = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-            do {
-                try FileManager.default.moveItem(at: original, to: temporary)
-            } catch {
-                return nil
-            }
-            self.original = original
-            self.temporary = temporary
+        fileprivate init(store: RollCoverStore, id: UUID) {
+            self.store = store
+            self.id = id
         }
 
-        deinit { try? FileManager.default.removeItem(at: temporary) }
-    }
-
-    public func setAsideForUndo(_ id: UUID) -> RemovedCovers? {
-        lock.withLock {
-            reads[id] = nil
-            return RemovedCovers(original: folder.appendingPathComponent(id.uuidString, isDirectory: true))
-        }
-    }
-
-    public func restore(_ removed: RemovedCovers) -> Bool {
-        lock.withLock {
-            do {
-                try FileManager.default.moveItem(at: removed.temporary, to: removed.original)
-                return true
-            } catch {
-                return false
+        public func restore() {
+            store.lock.withLock {
+                guard store.states[id] == .pendingRemoval(token) else { return }
+                store.states[id] = nil
             }
         }
+
+        deinit {
+            store.lock.withLock {
+                guard store.states[id] == .pendingRemoval(token) else { return }
+                store.states[id] = nil
+                try? FileManager.default.removeItem(at: store.folder.appendingPathComponent(id.uuidString))
+            }
+        }
+    }
+
+    public func setAsideForUndo(_ id: UUID) -> RemovedCovers {
+        let removed = RemovedCovers(store: self, id: id)
+        lock.withLock { states[id] = .pendingRemoval(removed.token) }
+        return removed
     }
 
     /// Reads the roll in `rollFolder`, whose access the caller holds: how many raws it has, when its first frame was

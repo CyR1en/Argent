@@ -211,6 +211,11 @@ public final class BookmarkStore {
         return rolls.first { $0.path == path || $0.path == key }
     }
 
+    private func indexOfFolder(at path: String) -> Int? {
+        rolls.firstIndex { $0.path == path }
+            ?? rolls.firstIndex { resolve($0.bookmark, options: .withoutMounting)?.url.canonicalPath == path }
+    }
+
     /// Adds `folder` to the library, or finds it there already: a roll added again keeps its id, its name and its
     /// covers, takes a fresh bookmark, and becomes `imported` when Import has copied into it. Call it while the app can
     /// reach the folder. Returns the roll, or `nil` when no bookmark could be made.
@@ -222,8 +227,7 @@ public final class BookmarkStore {
         let path = folder.canonicalPath
         var rolls = contents.rolls ?? []
         // A folder opened directly after a Finder move still belongs to the same library roll.
-        if let index = rolls.firstIndex(where: { $0.path == path })
-            ?? rolls.firstIndex(where: { resolve($0.bookmark, options: .withoutMounting)?.url.canonicalPath == path }) {
+        if let index = indexOfFolder(at: path) {
             rolls[index].path = path
             rolls[index].volume = Self.volumeName(ofPath: path)
             rolls[index].bookmark = bookmark
@@ -268,6 +272,8 @@ public final class BookmarkStore {
 
     public func restoreRoll(_ entry: LibraryRoll, recent: Recent?) -> Bool {
         guard roll(id: entry.id) == nil, roll(atPath: entry.path) == nil else { return false }
+        if let current = resolve(entry.bookmark, options: .withoutMounting)?.url.canonicalPath,
+           indexOfFolder(at: current) != nil { return false }
         var restored = rolls
         let slot = restored.firstIndex { $0.added > entry.added } ?? restored.endIndex
         restored.insert(entry, at: slot)

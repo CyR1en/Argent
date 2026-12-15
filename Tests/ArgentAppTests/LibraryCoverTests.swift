@@ -90,7 +90,8 @@ import Testing
         #expect(!FileManager.default.fileExists(atPath: model.coverStore.folder.appendingPathComponent(id.uuidString).path))
     }
 
-    @Test func undoPreservesEveryCachedJPEGAfterRelaunchEvenWhenTheDriveIsOffline() async throws {
+    @Test(arguments: [false, true])
+    func undoPreservesEveryCachedJPEGAfterRelaunchEvenWhenTheDriveIsOffline(loaded: Bool) async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("argent-undo-covers-\(UUID())")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -110,15 +111,38 @@ import Testing
         try #require(before.count == images.count)
         try FileManager.default.removeItem(at: drive)
         first.unavailableRolls.insert(id)
-        await first.loadLibraryCovers().value
+        if loaded { await first.loadLibraryCovers().value }
+        let previous = first.coverStore.beginRead(for: id)
         let removal = try #require(first.removeLibraryRollWithUndo(id: id))
         #expect(first.coverStore.covers(for: id).isEmpty)
+        first.coverStore.keep([Self.image()], for: id, generation: previous)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         first.restoreLibraryRoll(removal)
+        first.coverStore.keep([Self.image()], for: id, generation: previous)
+        if loaded { #expect(first.rollCovers[id]?.map(\.width) == images.map(\.width)) }
         let next = model(in: folder)
         next.unavailableRolls.insert(id)
         await next.loadLibraryCovers().value
         #expect(next.rollCovers[id]?.map(\.width) == images.map(\.width))
         #expect(try files() == before)
+    }
+
+    @Test func expiringUndoDeletesOnlyTheForgottenRollsPreviews() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("argent-expire-\(UUID())")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let model = model(in: folder)
+        let id = try #require(model.bookmarks.addRoll(folder, origin: .inPlace)?.id)
+        let other = UUID()
+        model.coverStore.keep([Self.image()], for: id)
+        model.coverStore.keep([Self.image(width: 16)], for: other)
+        let directory = model.coverStore.folder.appendingPathComponent(id.uuidString)
+        withExtendedLifetime(try #require(model.removeLibraryRollWithUndo(id: id))) {
+            #expect(model.coverStore.covers(for: id).isEmpty)
+            #expect(FileManager.default.fileExists(atPath: directory.appendingPathComponent("00.jpg").path))
+        }
+        #expect(!FileManager.default.fileExists(atPath: directory.path))
+        #expect(model.coverStore.covers(for: other).first?.width == 16)
     }
 
     @Test(arguments: [false, true])

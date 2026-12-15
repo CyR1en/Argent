@@ -321,8 +321,8 @@ extension RollModel {
     struct RemovedLibraryRoll {
         let entry: BookmarkStore.LibraryRoll
         let recent: BookmarkStore.Recent?
-        let records: [ImportHistoryStore.Record]
-        let savedCovers: RollCoverStore.RemovedCovers?
+        let history: ImportHistoryStore.RollRemoval
+        let savedCovers: RollCoverStore.RemovedCovers
         let covers: [CGImage]
         let wasOffline: Bool
     }
@@ -330,10 +330,10 @@ extension RollModel {
     func removeLibraryRollWithUndo(id: UUID) -> RemovedLibraryRoll? {
         guard let entry = bookmarks.roll(id: id) else { return nil }
         let removed = RemovedLibraryRoll(entry: entry, recent: bookmarks.recents.first { $0.path == entry.path },
-                                         records: importHistory.records(in: id), savedCovers: coverStore.setAsideForUndo(id),
+                                         history: importHistory.removal(of: id), savedCovers: coverStore.setAsideForUndo(id),
                                          covers: rollCovers[id] ?? [],
                                          wasOffline: unavailableRolls.contains(id))
-        removeLibraryRoll(id: id)
+        forgetLibraryRoll(entry, undo: removed)
         return removed
     }
 
@@ -343,33 +343,42 @@ extension RollModel {
             message = "This folder is already in Rolls."
             return
         }
-        if rollsForgottenDuringImportLookup.remove(id) == nil {
-            importHistory.record(removed.records, preservingRemovalDates: true)
+        if rollsForgottenDuringImportLookup.removeValue(forKey: id) == nil {
+            removed.history.undo()
         }
         if removed.wasOffline { unavailableRolls.insert(id) }
-        let restored = removed.savedCovers.map(coverStore.restore) ?? false
-        if !restored, !removed.covers.isEmpty {
-            rollCovers[id] = removed.covers
-            readCovers(for: id) { [covers = removed.covers] in covers }
+        removed.savedCovers.restore()
+        let covers = removed.covers
+        if !covers.isEmpty {
+            rollCovers[id] = covers
+            let store = coverStore, generation = store.beginRead(for: id)
+            Task.detached(priority: .utility) { store.keep(covers, for: id, generation: generation, replacing: false) }
         }
         library = bookmarks.rolls
         recents = bookmarks.recents
-        if restored { loadLibraryCovers() }
+        if covers.isEmpty { loadLibraryCovers() }
     }
 
     /// Remove from Rolls: Argent forgets the roll, here and in File > Open Recent. Its folder and files stay where they
     /// are, and it comes back when the folder is opened or imported into again. The roll open now stays open.
     func removeLibraryRoll(id: UUID) {
         guard let entry = bookmarks.roll(id: id) else { return }
+        forgetLibraryRoll(entry, undo: nil)
+    }
+
+    private func forgetLibraryRoll(_ entry: BookmarkStore.LibraryRoll, undo: RemovedLibraryRoll?) {
+        let id = entry.id
+        let removal = undo?.history ?? importHistory.removal(of: id)
         bookmarks.removeRoll(id: id)
         bookmarks.removeRecent(path: entry.path)
         // Finish reconciling the lookup's snapshot before forgetting the roll's records.
         if importLookupFrameCount != nil {
-            rollsForgottenDuringImportLookup.insert(id)
+            rollsForgottenDuringImportLookup[id] = removal
         } else {
-            importHistory.removeRoll(id: id)
+            removal.apply()
         }
-        invalidateLibraryCovers(id)
+        if undo == nil { coverStore.remove(id) }
+        forgetLoadedCovers(id)
         unavailableRolls.remove(id)
         library = bookmarks.rolls
         recents = bookmarks.recents
@@ -378,6 +387,10 @@ extension RollModel {
 
     func invalidateLibraryCovers(_ id: UUID) {
         coverStore.remove(id)
+        forgetLoadedCovers(id)
+    }
+
+    private func forgetLoadedCovers(_ id: UUID) {
         coverReads.remove(id)
         rollCovers[id] = nil
     }

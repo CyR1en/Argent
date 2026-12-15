@@ -460,7 +460,7 @@ final class RollModel {
     @ObservationIgnored var importTask: Task<Void, Never>?
     @ObservationIgnored var importRun = 0
     @ObservationIgnored var resolveImportRoll: @Sendable (BookmarkStore.LibraryRoll) -> URL?
-    @ObservationIgnored var rollsForgottenDuringImportLookup: Set<UUID> = []
+    @ObservationIgnored var rollsForgottenDuringImportLookup: [UUID: ImportHistoryStore.RollRemoval] = [:]
     @ObservationIgnored var importEjectTarget: ImportEjectTarget?
     @ObservationIgnored var importSourceVolume: (URL) -> URL? = { RollModel.ejectableVolume(of: $0) }
     @ObservationIgnored var importVolumeID: @Sendable (URL) -> String? = {

@@ -217,16 +217,20 @@ import Testing
         }
     }
 
-    @Test func undoRespectsAFolderAlreadyAddedBackToRolls() async throws {
+    @Test(arguments: [false, true])
+    func undoRespectsAFolderAlreadyAddedBackToRolls(moved: Bool) async throws {
         try await Self.withModel { model, roll, _ in
             await model.open(roll)
             let original = try #require(model.openLibraryRoll)
             let removed = try #require(model.removeLibraryRollWithUndo(id: original.id))
-            let added = try #require(model.bookmarks.addRoll(roll, name: "New name", origin: .inPlace))
+            let destination = moved ? roll.deletingLastPathComponent().appendingPathComponent("Relocated") : roll
+            if moved { try FileManager.default.moveItem(at: roll, to: destination) }
+            let added = try #require(model.bookmarks.addRoll(destination, name: "New name", origin: .inPlace))
             model.library = model.bookmarks.rolls
             model.restoreLibraryRoll(removed)
             #expect(model.library == [added])
             #expect(model.bookmarks.rolls == [added])
+            #expect(model.bookmarks.recents.isEmpty)
             #expect(model.message == "This folder is already in Rolls.")
         }
     }

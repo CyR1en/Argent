@@ -136,6 +136,57 @@ import Testing
         }
     }
 
+    @Test func removalAndImmediateUndoDoNotWaitForAPendingHistoryWrite() async throws {
+        let gate = WorkGate()
+        try await Self.withCard(history: { file in
+            ImportHistoryStore(file: file, saveDelay: .seconds(60)) { data, file in
+                gate.hold()
+                try data.write(to: file, options: .atomic)
+            }
+        }) { fixture in
+            let model = fixture.model
+            let roll = try fixture.emptyRoll("Kyoto")
+            let first = ImportedFrameFingerprint(fileName: "A.ARW", byteSize: 10, captureDateMs: 100, cameraModel: "")
+            let next = ImportedFrameFingerprint(fileName: "B.ARW", byteSize: 20, captureDateMs: 200, cameraModel: "")
+            let history = model.importHistory
+            history.record([.init(fingerprint: first, sha256: nil, rollID: roll.id)])
+            let writing = Task.detached { history.flush() }
+            defer { gate.release() }
+            try await gate.waitUntilHeld()
+            history.record([.init(fingerprint: next, sha256: nil, rollID: roll.id)])
+            let removal = try #require(model.removeLibraryRollWithUndo(id: roll.id))
+            #expect(model.library.isEmpty)
+            model.restoreLibraryRoll(removal)
+            #expect(model.library == [roll])
+            gate.release()
+            await writing.value
+            #expect(Set(history.records(in: roll.id).map(\.fingerprint)) == [first, next])
+        }
+    }
+
+    @Test func undoAfterLookupDoesNotResurrectAnImportRecordTheLookupDiscarded() async throws {
+        try await Self.withCard { fixture in
+            let model = fixture.model
+            let roll = try await fixture.importCard()
+            let folder = URL(fileURLWithPath: roll.path, isDirectory: true)
+            let gone = try #require(RollScanner.rawFiles(in: folder).first)
+            try FileManager.default.removeItem(at: gone)
+            let gate = WorkGate()
+            defer { gate.release() }
+            model.resolveImportRoll = { _ in gate.hold(); return folder }
+            model.startImport(fixture.card)
+            try await gate.waitUntilHeld()
+            let removal = try #require(model.removeLibraryRollWithUndo(id: roll.id))
+            gate.release()
+            await model.importTask?.value
+            #expect(model.importHistory.records(in: roll.id).isEmpty)
+            model.restoreLibraryRoll(removal)
+            let restored = model.importHistory.records(in: roll.id)
+            #expect(restored.count == 2)
+            #expect(!restored.contains { $0.fingerprint.fileName == gone.lastPathComponent.lowercased() })
+        }
+    }
+
     @Test func aRenameDuringLookupSuppliesTheCurrentRollName() async throws {
         try await Self.withCard { fixture in
             let model = fixture.model
@@ -697,6 +748,7 @@ import Testing
     }
 
     private static func withCard(prepareRecord: (URL, URL) throws -> Void = { _, _ in },
+                                 history: (URL) -> ImportHistoryStore = { ImportHistoryStore(file: $0) },
                                  _ body: (Fixture) async throws -> Void) async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("argent-import-record-\(UUID().uuidString)")
         let volume = root.appendingPathComponent("Untitled")
@@ -713,7 +765,7 @@ import Testing
         let recordFile = root.appendingPathComponent("ImportHistory.json")
         try prepareRecord(recordFile, raws[0])
         let model = RollModel(bookmarks: BookmarkStore(file: root.appendingPathComponent("bookmarks.json"), securityScoped: false),
-                              importHistory: ImportHistoryStore(file: recordFile), stocksDirectory: rolls,
+                              importHistory: history(recordFile), stocksDirectory: rolls,
                               decisions: AutoDecisionStore(library: rolls), flagStore: FlagStore(library: rolls),
                               recipeLibrary: rolls, previewCache: root.appendingPathComponent("Linear Previews"), digestsFile: nil,
                               presetStore: PresetStore(folder: root.appendingPathComponent("Presets", isDirectory: true)))

@@ -101,6 +101,28 @@ import Testing
         #expect(afterRemove.records(in: rollB).allSatisfy { reloaded.records(in: rollB).contains($0) })
     }
 
+    @Test func undoRestoresMissingHistoryAndKeepsNewerRecordsWithTheSameName() throws {
+        let dir = try Self.tempDir("undo")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("ImportHistory.json")
+        let store = ImportHistoryStore(file: file)
+        let id = UUID()
+        let original = Self.record(named: "a.arw", in: id)
+        let other = Self.record(named: "b.arw", in: id)
+        store.record([original, other])
+        let removal = store.removal(of: id)
+        removal.apply()
+        var replacement = original
+        replacement.sha256 = "new"
+        store.record([replacement])
+        removal.undo()
+        store.flush()
+        let restored = ImportHistoryStore(file: file).records(in: id)
+        #expect(restored.count == 2)
+        #expect(restored.contains(replacement))
+        #expect(restored.contains(other))
+    }
+
     @Test func laterVersionIsRecognizedWithoutDecodingItsRecordsAndNeverSavedOver() throws {
         let dir = try Self.tempDir("future")
         defer { try? FileManager.default.removeItem(at: dir) }
