@@ -357,7 +357,7 @@ public final class BookmarkStore {
     private static func readableFolder(_ bookmark: Data, options: URL.BookmarkResolutionOptions) -> URL? {
         var stale = false
         guard let folder = try? URL(resolvingBookmarkData: bookmark, options: options,
-                                    relativeTo: nil, bookmarkDataIsStale: &stale) else { return nil }
+                                    relativeTo: nil, bookmarkDataIsStale: &stale), folder.isFileURL else { return nil }
         let accessing = folder.startAccessingSecurityScopedResource()
         defer { if accessing { folder.stopAccessingSecurityScopedResource() } }
         var isDirectory: ObjCBool = false

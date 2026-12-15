@@ -417,6 +417,38 @@ import Testing
         #expect(matches["DCIM/100MSDCF/DSC00003.ARW"] == nil)
     }
 
+    @Test func aNonFileSourceCannotBorrowTheFingerprintOfALocalFile() throws {
+        let lookup = try Lookup()
+        defer { lookup.close() }
+        let local = try lookup.raw(in: lookup.source)
+        let remote = try #require(URL(string: "test://card\(local.path)"))
+        let info = try ARWFrameInfo.read(from: local)
+        #expect(remote.path == local.path)
+        #expect(ImportedFrameFingerprint.read(from: remote, info: info) == nil)
+        let candidate = ImportedFrameIndex.Candidate(id: "remote", url: remote, info: info)
+        let roll = try lookup.roll(named: "Local")
+        _ = try lookup.raw(in: roll.url)
+        #expect(try lookup.match(candidate, in: [roll.entry]) == nil)
+    }
+
+    @Test(arguments: [false, true])
+    func aNonFileRollCannotUseALocalFolderAtTheSamePath(recorded: Bool) throws {
+        let lookup = try Lookup()
+        defer { lookup.close() }
+        let roll = try lookup.roll(named: "Local")
+        let original = try lookup.raw(in: lookup.source)
+        _ = try lookup.raw(in: roll.url)
+        let record = try lookup.record(for: original, in: roll.entry.id)
+        if recorded { lookup.history.record([record]) }
+        let remote = try #require(URL(string: "test://roll\(roll.url.path)"))
+        #expect(remote.path == roll.url.path)
+        #expect(throws: URLError(.unsupportedURL)) {
+            try ImportedFrameIndex.findMatches(for: [lookup.candidate(original)], history: lookup.history,
+                                               rolls: [roll.entry]) { _ in remote }
+        }
+        #expect(lookup.history.records(in: roll.entry.id) == (recorded ? [record] : []))
+    }
+
     @Test func aReachableRecordNeedsAFrameOfTheRightSizeAndIsDroppedIfMissing() throws {
         let lookup = try Lookup()
         defer { lookup.close() }
@@ -521,6 +553,52 @@ import Testing
         #expect(updated[first.path] == initial[first.path])
         #expect(updated[second.path]?.rollID == added.entry.id)
         #expect(resolved == [existing.entry.id, added.entry.id])
+    }
+
+    @Test func removingTheOnlyMatchInTheLastFolderDoesNotRepeatEarlierMisses() throws {
+        let lookup = try Lookup()
+        defer { lookup.close() }
+        let first = try lookup.roll(named: "First")
+        let last = try lookup.roll(named: "Last")
+        let source = try lookup.raw(in: lookup.source)
+        _ = try lookup.raw(in: last.url)
+        var index = try ImportedFrameIndex(candidates: [lookup.candidate(source)])
+        let initial = try index.findMatches(history: lookup.history, rolls: [first.entry, last.entry],
+                                            resolve: lookup.bookmarks.folderResolver)
+        #expect(initial[source.path]?.rollID == last.entry.id)
+        let updated = try index.findMatches(history: lookup.history, rolls: [first.entry]) { _ in
+            Issue.record("The first folder was already checked for this frame")
+            return first.url
+        }
+        #expect(updated.isEmpty)
+    }
+
+    @Test func losingTwoMatchesChecksOnlyTheFolderThatSkippedAFrame() throws {
+        let lookup = try Lookup()
+        defer { lookup.close() }
+        let empty = try lookup.roll(named: "Empty")
+        let first = try lookup.roll(named: "First")
+        let middle = try lookup.roll(named: "Middle")
+        let last = try lookup.roll(named: "Last")
+        let a = try lookup.raw(in: lookup.source)
+        let b = try lookup.raw(named: "DSC00002.ARW", in: lookup.source)
+        _ = try lookup.raw(in: first.url)
+        _ = try lookup.raw(in: middle.url)
+        _ = try lookup.raw(named: b.lastPathComponent, in: last.url)
+        var index = try ImportedFrameIndex(candidates: [lookup.candidate(a), lookup.candidate(b)])
+        let resolve = lookup.bookmarks.folderResolver
+        let initial = try index.findMatches(history: lookup.history, rolls: [empty.entry, first.entry, middle.entry, last.entry],
+                                            resolve: resolve)
+        #expect(initial[a.path]?.rollID == first.entry.id)
+        #expect(initial[b.path]?.rollID == last.entry.id)
+        var visited: [UUID] = []
+        let updated = try index.findMatches(history: lookup.history, rolls: [empty.entry, middle.entry]) {
+            visited.append($0.id)
+            return resolve($0)
+        }
+        #expect(visited == [middle.entry.id])
+        #expect(updated[a.path]?.rollID == middle.entry.id)
+        #expect(updated[b.path] == nil)
     }
 
     @Test func removingTheWinningRollLetsAnEarlierSkippedFolderMatch() throws {
