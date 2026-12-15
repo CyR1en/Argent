@@ -385,7 +385,7 @@ public final class ImportHistoryStore: @unchecked Sendable {
 
 /// Matches candidate import frames against `ImportHistoryStore` and reachable library rolls without
 /// reading full raw files or mounting offline volumes.
-public enum ImportedFrameIndex {
+public struct ImportedFrameIndex: Sendable {
     public struct Candidate: Sendable {
         public let id: String
         public let url: URL
@@ -398,7 +398,7 @@ public enum ImportedFrameIndex {
         }
     }
 
-    private struct SizeNameKey: Hashable {
+    private struct SizeNameKey: Hashable, Sendable {
         let fileName: String
         let byteSize: Int64
 
@@ -413,7 +413,7 @@ public enum ImportedFrameIndex {
         }
     }
 
-    private struct SourceFrame {
+    private struct SourceFrame: Sendable {
         let candidate: Candidate
         let file: stat
         let fingerprint: ImportedFrameFingerprint
@@ -421,6 +421,35 @@ public enum ImportedFrameIndex {
 
     private enum RecordedCopy {
         case present, isSource, missing, unreachable, unreadable
+    }
+
+    private struct Evidence: Sendable {
+        let state: AlreadyImportedMatch.State
+        let importedAt: Date?
+
+        func supersedes(_ previous: Evidence) -> Bool {
+            if state != previous.state {
+                return state == .inRoll || (state == .notConnected && previous.state == .removed)
+            }
+            guard let importedAt else { return false }
+            guard let earlier = previous.importedAt else { return true }
+            return importedAt >= earlier
+        }
+    }
+
+    private let sourcesByKey: [SizeNameKey: [SourceFrame]]
+    private var evidence: [UUID: [String: Evidence]] = [:]
+
+    package init(candidates: [Candidate]) throws {
+        var frames: [SizeNameKey: [SourceFrame]] = [:]
+        for candidate in candidates {
+            try Task.checkCancellation()
+            guard let file = ImportedFrameFingerprint.regularFile(at: candidate.url) else { continue }
+            let fingerprint = ImportedFrameFingerprint.read(from: candidate.url, size: file.st_size, info: candidate.info)
+            let source = SourceFrame(candidate: candidate, file: file, fingerprint: fingerprint)
+            frames[SizeNameKey(fingerprint), default: []].append(source)
+        }
+        sourcesByKey = frames
     }
 
     /// Checks reachable records first, then scans for frames still unmatched. The record answers
@@ -433,17 +462,63 @@ public enum ImportedFrameIndex {
         notConnected: Set<UUID> = [],
         resolve: (BookmarkStore.LibraryRoll) -> URL?
     ) throws -> [String: AlreadyImportedMatch] {
+        var index = try Self(candidates: candidates)
+        return try index.findMatches(history: history, rolls: rolls, notConnected: notConnected, resolve: resolve)
+    }
+
+    package mutating func findMatches(
+        history: ImportHistoryStore,
+        rolls library: [BookmarkStore.LibraryRoll],
+        notConnected: Set<UUID> = [],
+        resolve: (BookmarkStore.LibraryRoll) -> URL?
+    ) throws -> [String: AlreadyImportedMatch] {
         try Task.checkCancellation()
-        guard !candidates.isEmpty else { return [:] }
-        let records = history.snapshot()
-        var pending: [SizeNameKey: [SourceFrame]] = [:]
-        for candidate in candidates {
-            try Task.checkCancellation()
-            guard let file = ImportedFrameFingerprint.regularFile(at: candidate.url) else { continue }
-            let fingerprint = ImportedFrameFingerprint.read(from: candidate.url, size: file.st_size, info: candidate.info)
-            let source = SourceFrame(candidate: candidate, file: file, fingerprint: fingerprint)
-            pending[SizeNameKey(fingerprint), default: []].append(source)
+        guard !sourcesByKey.isEmpty else { return [:] }
+        let added = library.filter { evidence[$0.id] == nil }
+        let lost = forgetMissingRolls(in: library)
+        if !lost.isEmpty {
+            let retained = library.filter { evidence[$0.id] != nil }
+            let skipped = sourcesByKey.compactMapValues { sources in
+                let frames = sources.filter { lost.contains($0.candidate.id) }
+                return frames.isEmpty ? nil : frames
+            }
+            try check(retained, sources: skipped, history: history, notConnected: notConnected, resolve: resolve)
         }
+        if !added.isEmpty {
+            try check(added, sources: sourcesByKey, history: history, notConnected: notConnected, resolve: resolve)
+        }
+        var matches: [String: AlreadyImportedMatch] = [:]
+        for roll in library {
+            try Task.checkCancellation()
+            guard let frames = evidence[roll.id] else { continue }
+            for (id, fact) in frames {
+                if let winner = matches[id], let previous = evidence[winner.rollID]?[id],
+                   !fact.supersedes(previous) { continue }
+                matches[id] = AlreadyImportedMatch(rollID: roll.id, rollName: roll.name, state: fact.state)
+            }
+        }
+        return matches
+    }
+
+    private mutating func forgetMissingRolls(in library: [BookmarkStore.LibraryRoll]) -> Set<String> {
+        guard !evidence.isEmpty else { return [] }
+        let removed = Set(evidence.keys).subtracting(library.lazy.map(\.id))
+        var lost = Set<String>()
+        for rollID in removed {
+            guard let frames = evidence.removeValue(forKey: rollID) else { continue }
+            for (id, fact) in frames where fact.state == .inRoll { lost.insert(id) }
+        }
+        guard !lost.isEmpty, !evidence.isEmpty else { return [] }
+        for frames in evidence.values {
+            for (id, fact) in frames where fact.state == .inRoll { lost.remove(id) }
+        }
+        return lost
+    }
+
+    private mutating func check(_ rolls: [BookmarkStore.LibraryRoll], sources: [SizeNameKey: [SourceFrame]],
+                                history: ImportHistoryStore,
+                                notConnected: Set<UUID>, resolve: (BookmarkStore.LibraryRoll) -> URL?) throws {
+        let records = history.snapshot()
 
         var resolved: [UUID: URL?] = [:]
         func folder(for roll: BookmarkStore.LibraryRoll) -> URL? {
@@ -454,21 +529,16 @@ public enum ImportedFrameIndex {
             return folder
         }
 
-        var recorded: [String: (match: AlreadyImportedMatch, date: Date)] = [:]
+        var foundByRoll: [UUID: [String: Evidence]] = [:]
+        var present = Set<String>()
         var stale: [UUID: [ImportHistoryStore.Record]] = [:]
         var restored: [ImportHistoryStore.Record] = []
 
         func offer(_ state: AlreadyImportedMatch.State, for source: SourceFrame,
                    in roll: BookmarkStore.LibraryRoll, record: ImportHistoryStore.Record) {
-            if let previous = recorded[source.candidate.id] {
-                if previous.match.state == state {
-                    guard record.importedAt >= previous.date else { return }
-                } else {
-                    guard state == .inRoll || (state == .notConnected && previous.match.state == .removed) else { return }
-                }
-            }
-            let match = AlreadyImportedMatch(rollID: roll.id, rollName: roll.name, state: state)
-            recorded[source.candidate.id] = (match, record.importedAt)
+            let id = source.candidate.id
+            if state == .inRoll { present.insert(id) }
+            foundByRoll[roll.id, default: [:]][id] = Evidence(state: state, importedAt: record.importedAt)
         }
 
         for roll in rolls {
@@ -479,18 +549,18 @@ public enum ImportedFrameIndex {
             defer { accessedFolder?.stopAccessingSecurityScopedResource() }
             for record in rollRecords.values {
                 try Task.checkCancellation()
-                guard let sources = pending[SizeNameKey(record.fingerprint)] else { continue }
+                guard let candidates = sources[SizeNameKey(record.fingerprint)] else { continue }
                 var allMissing = true
                 var checked = false
                 var found = false
-                for source in sources where record.fingerprint.matches(source.fingerprint) {
+                for source in candidates where record.fingerprint.matches(source.fingerprint) {
                     try Task.checkCancellation()
                     let folder = folder(for: roll)
                     if !didStartAccess {
                         didStartAccess = true
                         if let folder, folder.startAccessingSecurityScopedResource() { accessedFolder = folder }
                     }
-                    let copy = recordedCopy(in: folder, of: source, record: record)
+                    let copy = Self.recordedCopy(in: folder, of: source, record: record)
                     checked = true
                     allMissing = allMissing && copy == .missing
                     switch copy {
@@ -515,9 +585,8 @@ public enum ImportedFrameIndex {
             }
         }
 
-        var matches = recorded.compactMapValues { $0.match.state == .inRoll ? $0.match : nil }
-        pending = pending.compactMapValues { sources in
-            let waiting = sources.filter { matches[$0.candidate.id] == nil }
+        var pending = sources.compactMapValues { sources in
+            let waiting = sources.filter { !present.contains($0.candidate.id) }
             return waiting.isEmpty ? nil : waiting
         }
 
@@ -544,20 +613,22 @@ public enum ImportedFrameIndex {
                 guard !others.isEmpty else { return }
                 let fingerprint = ImportedFrameFingerprint.read(from: raw, size: Int64(size))
                 for source in others where source.fingerprint.matches(fingerprint) {
-                    matches[source.candidate.id] = AlreadyImportedMatch(rollID: roll.id, rollName: roll.name)
+                    let id = source.candidate.id
+                    present.insert(id)
+                    foundByRoll[roll.id, default: [:]][id] = Evidence(state: .inRoll, importedAt: nil)
                 }
-                let waiting = sources.filter { matches[$0.candidate.id] == nil }
+                let waiting = sources.filter { !present.contains($0.candidate.id) }
                 pending[key] = waiting.isEmpty ? nil : waiting
             }
         }
 
-        for (id, answer) in recorded where matches[id] == nil {
-            matches[id] = answer.match
-        }
-
         try Task.checkCancellation()
+        for roll in rolls {
+            let found = foundByRoll[roll.id] ?? [:]
+            if evidence[roll.id] == nil { evidence[roll.id] = found }
+            else { evidence[roll.id]?.merge(found) { _, updated in updated } }
+        }
         history.reconcile(stale: stale.values.flatMap { $0 }, restored: restored)
-        return matches
     }
 
     private static func recordedCopy(in folder: URL?, of source: SourceFrame, record: ImportHistoryStore.Record) -> RecordedCopy {

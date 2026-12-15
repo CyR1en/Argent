@@ -494,6 +494,95 @@ import Testing
         #expect(lookup.history.records(in: removed.entry.id).first?.removedAt != nil)
     }
 
+    @Test func anAddedRollCanMatchThePreparedCardWithoutReadingItOrOtherRollsAgain() throws {
+        let lookup = try Lookup()
+        defer { lookup.close() }
+        let existing = try lookup.roll(named: "Existing")
+        let added = try lookup.roll(named: "Added")
+        let first = try lookup.raw(in: lookup.source)
+        let second = try lookup.raw(named: "DSC00002.ARW", in: lookup.source)
+        _ = try lookup.raw(in: existing.url)
+        _ = try lookup.raw(named: second.lastPathComponent, in: added.url)
+        let candidates = [lookup.candidate(first), lookup.candidate(second)]
+        var index = try ImportedFrameIndex(candidates: candidates)
+        var resolved: [UUID] = []
+        let resolve = lookup.bookmarks.folderResolver
+        func matches(_ rolls: [BookmarkStore.LibraryRoll]) throws -> [String: AlreadyImportedMatch] {
+            try index.findMatches(history: lookup.history, rolls: rolls) {
+                resolved.append($0.id)
+                return resolve($0)
+            }
+        }
+        let initial = try matches([existing.entry])
+        #expect(initial[first.path]?.rollID == existing.entry.id)
+        #expect(initial[second.path] == nil)
+        try FileManager.default.removeItem(at: lookup.source)
+        let updated = try matches([existing.entry, added.entry])
+        #expect(updated[first.path] == initial[first.path])
+        #expect(updated[second.path]?.rollID == added.entry.id)
+        #expect(resolved == [existing.entry.id, added.entry.id])
+    }
+
+    @Test func removingTheWinningRollLetsAnEarlierSkippedFolderMatch() throws {
+        let lookup = try Lookup()
+        defer { lookup.close() }
+        let original = try lookup.raw(in: lookup.source)
+        let recorded = try lookup.roll(named: "Recorded")
+        let skipped = try lookup.roll(named: "Skipped")
+        let added = try lookup.roll(named: "Added")
+        _ = try lookup.raw(in: recorded.url)
+        _ = try lookup.raw(in: skipped.url)
+        lookup.history.record([try lookup.record(for: original, in: recorded.entry.id)])
+        let candidate = lookup.candidate(original)
+        var index = try ImportedFrameIndex(candidates: [candidate])
+        let resolve = lookup.bookmarks.folderResolver
+        let initial = try index.findMatches(history: lookup.history, rolls: [recorded.entry, skipped.entry]) {
+            #expect($0.id == recorded.entry.id)
+            return resolve($0)
+        }
+        #expect(initial[candidate.id]?.rollID == recorded.entry.id)
+        let updated = try index.findMatches(history: lookup.history, rolls: [skipped.entry, added.entry], resolve: resolve)
+        #expect(updated[candidate.id]?.rollID == skipped.entry.id)
+    }
+
+    @Test(arguments: [false, true])
+    func addingRollsUsesTheSamePrecedenceAsCheckingTheWholeLibrary(insertFirst: Bool) throws {
+        let lookup = try Lookup()
+        defer { lookup.close() }
+        let removed = try lookup.roll(named: "Removed")
+        let offline = try lookup.roll(named: "Offline")
+        let firstScan = try lookup.roll(named: "First scan")
+        let lastScan = try lookup.roll(named: "Last scan")
+        let older = try lookup.roll(named: "Older import")
+        let newer = try lookup.roll(named: "Newer import")
+        let tied = try lookup.roll(named: "Same date")
+        let original = try lookup.raw(in: lookup.source)
+        for roll in [firstScan, lastScan, older, newer, tied] { _ = try lookup.raw(in: roll.url) }
+        let candidate = lookup.candidate(original)
+        let fingerprint = try #require(ImportedFrameFingerprint.read(from: original))
+        func record(_ roll: BookmarkStore.LibraryRoll, _ seconds: TimeInterval) -> ImportHistoryStore.Record {
+            .init(fingerprint: fingerprint, sha256: nil, rollID: roll.id, importedAt: Date(timeIntervalSince1970: seconds))
+        }
+        lookup.history.record([record(removed.entry, 40), record(offline.entry, 30),
+                               record(older.entry, 10), record(newer.entry, 20), record(tied.entry, 20)])
+        lookup.history.markRemoved(named: [original.lastPathComponent], in: removed.entry.id)
+        try FileManager.default.removeItem(at: offline.url)
+        var index = try ImportedFrameIndex(candidates: [candidate])
+        var library: [BookmarkStore.LibraryRoll] = []
+        let additions = [removed, offline, lastScan, firstScan, older, newer, tied]
+        let expected = [removed, offline, lastScan, insertFirst ? firstScan : lastScan, older, newer, insertFirst ? newer : tied]
+        for (roll, winner) in zip(additions, expected) {
+            library.insert(roll.entry, at: insertFirst ? 0 : library.endIndex)
+            let matches = try index.findMatches(history: lookup.history, rolls: library, resolve: lookup.bookmarks.folderResolver)
+            let fresh = try lookup.match(candidate, in: library)
+            #expect(matches[candidate.id] == fresh)
+            #expect(matches[candidate.id]?.rollID == winner.entry.id)
+        }
+        library.removeAll { $0.id == newer.entry.id }
+        let matches = try index.findMatches(history: lookup.history, rolls: library, resolve: lookup.bookmarks.folderResolver)
+        #expect(matches[candidate.id]?.rollID == tied.entry.id)
+    }
+
     @Test func puttingBackARemovedFrameClearsTheMark() throws {
         let lookup = try Lookup()
         defer { lookup.close() }

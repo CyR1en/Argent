@@ -232,11 +232,16 @@ import Testing
         try await Self.withCard { fixture in
             let model = fixture.model
             let roll = try await fixture.importCard()
-            _ = try fixture.emptyRoll("Other")
+            let other = try fixture.emptyRoll("Other")
             let first = removedBeforeLookup ? model.removeLibraryRollWithUndo(id: roll.id) : nil
             let lookup = WorkGate(), restoring = WorkGate()
             defer { lookup.release(); restoring.release() }
-            model.resolveImportRoll = { _ in lookup.hold(); return nil }
+            let resolved = Mutex<[UUID: Int]>([:])
+            model.resolveImportRoll = { entry in
+                resolved.withLock { $0[entry.id, default: 0] += 1 }
+                lookup.hold()
+                return nil
+            }
             model.startImport(fixture.card)
             try await lookup.waitUntilHeld()
             let removal = try #require(first ?? model.removeLibraryRollWithUndo(id: roll.id))
@@ -254,6 +259,7 @@ import Testing
             #expect(review.alreadyImported.count == fixture.card.rawCount)
             #expect(review.alreadyImported.values.allSatisfy { $0.rollID == roll.id })
             #expect(model.importHistory.records(in: roll.id).count == fixture.card.rawCount)
+            #expect(resolved.withLock { $0 } == [roll.id: 1, other.id: 1])
         }
     }
 

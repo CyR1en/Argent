@@ -740,12 +740,14 @@ extension RollModel {
             rollsForgottenDuringImportLookup.removeAll()
             importLookupFrameCount = nil
         }
+        var index: ImportedFrameIndex?
         while true {
             let rolls = bookmarks.rolls, notConnected = unavailableRolls
-            let lookup = Task.detached(priority: .userInitiated) {
-                let matches = try ImportedFrameIndex.findMatches(for: candidates, history: history, rolls: rolls,
-                                                                notConnected: notConnected, resolve: resolve)
-                return (matches, history.readIssue)
+            let lookup = Task.detached(priority: .userInitiated) { [index] in
+                var updated = try index ?? ImportedFrameIndex(candidates: candidates)
+                let matches = try updated.findMatches(history: history, rolls: rolls,
+                                                      notConnected: notConnected, resolve: resolve)
+                return (updated, matches, history.readIssue)
             }
             let result = await withTaskCancellationHandler {
                 await lookup.result
@@ -754,14 +756,11 @@ extension RollModel {
             }
             await finishRollRestorations()
             try Task.checkCancellation()
-            let (matches, issue) = try result.get()
-            let currentNames = Dictionary(uniqueKeysWithValues: bookmarks.rolls.map { ($0.id, $0.name) })
-            guard Set(rolls.map(\.id)).isSuperset(of: currentNames.keys) else { continue }
-            let currentMatches = matches.compactMapValues { match -> AlreadyImportedMatch? in
-                guard let name = currentNames[match.rollID] else { return nil }
-                return AlreadyImportedMatch(rollID: match.rollID, rollName: name, state: match.state)
+            let (updated, matches, issue) = try result.get()
+            if rolls.elementsEqual(bookmarks.rolls, by: { $0.id == $1.id && $0.name == $1.name }) {
+                return (matches, issue)
             }
-            return (currentMatches, issue)
+            index = updated
         }
     }
 
