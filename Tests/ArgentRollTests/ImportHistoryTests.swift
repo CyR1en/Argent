@@ -526,7 +526,7 @@ import Testing
         #expect(lookup.history.records(in: removed.entry.id).first?.removedAt != nil)
     }
 
-    @Test func anAddedRollCanMatchThePreparedCardWithoutReadingItOrOtherRollsAgain() throws {
+    @Test func anAddedRollUsesPreparedHeadersWithoutRevisitingOtherRolls() throws {
         let lookup = try Lookup()
         defer { lookup.close() }
         let existing = try lookup.roll(named: "Existing")
@@ -536,6 +536,7 @@ import Testing
         _ = try lookup.raw(in: existing.url)
         _ = try lookup.raw(named: second.lastPathComponent, in: added.url)
         let candidates = [lookup.candidate(first), lookup.candidate(second)]
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: second.path)
         var index = try ImportedFrameIndex(candidates: candidates)
         var resolved: [UUID] = []
         let resolve = lookup.bookmarks.folderResolver
@@ -548,11 +549,107 @@ import Testing
         let initial = try matches([existing.entry])
         #expect(initial[first.path]?.rollID == existing.entry.id)
         #expect(initial[second.path] == nil)
-        try FileManager.default.removeItem(at: lookup.source)
         let updated = try matches([existing.entry, added.entry])
         #expect(updated[first.path] == initial[first.path])
         #expect(updated[second.path]?.rollID == added.entry.id)
         #expect(resolved == [existing.entry.id, added.entry.id])
+    }
+
+    @Test(arguments: [false, true])
+    func aChangedSourceCannotMatchAnAddedRollOrKeepAnEarlierMatch(recorded: Bool) throws {
+        let lookup = try Lookup()
+        defer { lookup.close() }
+        let first = try lookup.roll(named: "First")
+        let added = try lookup.roll(named: "Added")
+        let deleted = try lookup.raw(in: lookup.source)
+        let replaced = try lookup.raw(named: "DSC00002.ARW", in: lookup.source)
+        let rewritten = try lookup.raw(named: "DSC00003.ARW", in: lookup.source)
+        let unchanged = try lookup.raw(named: "DSC00004.ARW", in: lookup.source)
+        let sources = [deleted, replaced, rewritten, unchanged]
+        _ = try lookup.raw(in: first.url)
+        for source in sources where !recorded || source != deleted {
+            _ = try lookup.raw(named: source.lastPathComponent, in: added.url)
+        }
+        let records = try sources.map { try lookup.record(for: $0, in: added.entry.id) }
+        if recorded { lookup.history.record(records) }
+        var index = try ImportedFrameIndex(candidates: sources.map(lookup.candidate))
+        let resolve = lookup.bookmarks.folderResolver
+        let initial = try index.findMatches(history: lookup.history, rolls: [first.entry], resolve: resolve)
+        #expect(initial[deleted.path]?.rollID == first.entry.id)
+        let different = Self.minimalARW(captured: "2026:11:15 10:00:00")
+        try FileManager.default.removeItem(at: deleted)
+        try different.write(to: replaced, options: .atomic)
+        try different.write(to: rewritten)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 42)], ofItemAtPath: rewritten.path)
+        let updated = try index.findMatches(history: lookup.history, rolls: [first.entry, added.entry], resolve: resolve)
+        #expect(updated == [unchanged.path: .init(rollID: added.entry.id, rollName: "Added")])
+        #expect(lookup.history.records(in: added.entry.id).count == (recorded ? records.count : 0))
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func losingAMatchRechecksARollThatCouldNotBeReached(recorded: Bool, knownOffline: Bool) throws {
+        let lookup = try Lookup()
+        defer { lookup.close() }
+        var offline = try lookup.roll(named: "Offline")
+        let last = try lookup.roll(named: "Last")
+        let source = try lookup.raw(in: lookup.source)
+        _ = try lookup.raw(in: offline.url)
+        _ = try lookup.raw(in: last.url)
+        offline.entry.frameCount = 1
+        if recorded { lookup.history.record([try lookup.record(for: source, in: offline.entry.id)]) }
+        var index = try ImportedFrameIndex(candidates: [lookup.candidate(source)])
+        let initial = try index.findMatches(history: lookup.history, rolls: [offline.entry, last.entry],
+                                            notConnected: knownOffline ? [offline.entry.id] : []) { roll in
+            if knownOffline { #expect(roll.id == last.entry.id) }
+            return roll.id == last.entry.id ? last.url : nil
+        }
+        #expect(initial[source.path]?.rollID == last.entry.id)
+        let updated = try index.findMatches(history: lookup.history, rolls: [offline.entry],
+                                            resolve: lookup.bookmarks.folderResolver)
+        #expect(updated[source.path] == .init(rollID: offline.entry.id, rollName: "Offline"))
+    }
+
+    @Test func aFolderThatDisappearsAfterResolutionIsNotRememberedAsEmpty() throws {
+        let lookup = try Lookup()
+        defer { lookup.close() }
+        let first = try lookup.roll(named: "First")
+        let last = try lookup.roll(named: "Last")
+        let source = try lookup.raw(in: lookup.source)
+        _ = try lookup.raw(in: last.url)
+        var index = try ImportedFrameIndex(candidates: [lookup.candidate(source)])
+        try FileManager.default.removeItem(at: first.url)
+        let initial = try index.findMatches(history: lookup.history, rolls: [first.entry, last.entry]) {
+            $0.id == first.entry.id ? first.url : last.url
+        }
+        #expect(initial[source.path]?.rollID == last.entry.id)
+        try FileManager.default.createDirectory(at: first.url, withIntermediateDirectories: false)
+        _ = try lookup.raw(in: first.url)
+        let updated = try index.findMatches(history: lookup.history, rolls: [first.entry]) { _ in first.url }
+        #expect(updated[source.path]?.rollID == first.entry.id)
+    }
+
+    @Test func losingAMatchDoesNotRecheckAnUnrelatedOfflineRecord() throws {
+        let lookup = try Lookup()
+        defer { lookup.close() }
+        var offline = try lookup.roll(named: "Offline")
+        let last = try lookup.roll(named: "Last")
+        let a = try lookup.raw(in: lookup.source)
+        let b = try lookup.raw(named: "DSC00002.ARW", in: lookup.source)
+        _ = try lookup.raw(in: last.url)
+        offline.entry.frameCount = 1
+        lookup.history.record([try lookup.record(for: b, in: offline.entry.id)])
+        var index = try ImportedFrameIndex(candidates: [lookup.candidate(a), lookup.candidate(b)])
+        let initial = try index.findMatches(history: lookup.history, rolls: [offline.entry, last.entry]) {
+            $0.id == last.entry.id ? last.url : nil
+        }
+        #expect(initial[a.path]?.rollID == last.entry.id)
+        #expect(initial[b.path]?.state == .notConnected)
+        let updated = try index.findMatches(history: lookup.history, rolls: [offline.entry]) { _ in
+            Issue.record("Only the unrelated frame was recorded here")
+            return nil
+        }
+        #expect(updated[a.path] == nil)
+        #expect(updated[b.path] == initial[b.path])
     }
 
     @Test func removingTheOnlyMatchInTheLastFolderDoesNotRepeatEarlierMisses() throws {
@@ -690,13 +787,19 @@ import Testing
         #expect(lookup.history.records(in: roll.entry.id) == [record])
     }
 
-    @Test func aFrameAtItsOwnPathNeverMatchesThroughTheRecordOrTheScan() throws {
+    @Test(arguments: [false, true])
+    func aFrameAtItsOwnPathNeverMatchesThroughTheRecordOrTheScan(hardLink: Bool) throws {
         let lookup = try Lookup()
         defer { lookup.close() }
         let roll = try lookup.roll(named: "Source")
         let original = try lookup.raw(in: roll.url)
-        let alias = lookup.root.appendingPathComponent("Alias")
-        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: roll.url)
+        let alias = lookup.root.appendingPathComponent("Alias", isDirectory: true)
+        if hardLink {
+            try FileManager.default.createDirectory(at: alias, withIntermediateDirectories: false)
+            try FileManager.default.linkItem(at: original, to: alias.appendingPathComponent(original.lastPathComponent))
+        } else {
+            try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: roll.url)
+        }
         let candidate = lookup.candidate(alias.appendingPathComponent(original.lastPathComponent))
         #expect(try lookup.match(candidate, in: [roll.entry]) == nil)
 

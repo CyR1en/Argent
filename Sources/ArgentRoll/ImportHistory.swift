@@ -416,9 +416,14 @@ public struct ImportedFrameIndex: Sendable {
 
     private struct SourceFrame: Sendable {
         let index: Int
+        let id: String
         let url: URL
-        let file: stat
+        let stamp: SourceStamp
         let fingerprint: ImportedFrameFingerprint
+
+        func isSameFile(as copy: stat) -> Bool {
+            stamp.device == copy.st_dev && stamp.inode == copy.st_ino
+        }
     }
 
     private enum RecordedCopy {
@@ -442,25 +447,26 @@ public struct ImportedFrameIndex: Sendable {
     private struct CheckedRoll: Sendable {
         var matches: [Int: Evidence] = [:]
         var inspected = IndexSet()
+        var unreachableRecords = IndexSet()
     }
 
-    private let sourcesByKey: [SizeNameKey: [SourceFrame]]
-    private let candidateIDs: [String]
+    private let sourcesByKey: [SizeNameKey: [Int]]
+    private let sources: [SourceFrame]
     private var checkedRolls: [UUID: CheckedRoll] = [:]
 
     package init(candidates: [Candidate]) throws {
-        var frames: [SizeNameKey: [SourceFrame]] = [:]
-        var ids: [String] = []
+        var indices: [SizeNameKey: [Int]] = [:]
+        var frames: [SourceFrame] = []
         for candidate in candidates {
             try Task.checkCancellation()
-            guard let file = ImportedFrameFingerprint.regularFile(at: candidate.url) else { continue }
-            let fingerprint = ImportedFrameFingerprint.read(from: candidate.url, size: file.st_size, info: candidate.info)
-            let source = SourceFrame(index: ids.count, url: candidate.url, file: file, fingerprint: fingerprint)
-            ids.append(candidate.id)
-            frames[SizeNameKey(fingerprint), default: []].append(source)
+            guard let stamp = SourceStamp.of(candidate.url) else { continue }
+            let fingerprint = ImportedFrameFingerprint.read(from: candidate.url, size: stamp.size, info: candidate.info)
+            indices[SizeNameKey(fingerprint), default: []].append(frames.count)
+            frames.append(SourceFrame(index: frames.count, id: candidate.id, url: candidate.url,
+                                      stamp: stamp, fingerprint: fingerprint))
         }
-        sourcesByKey = frames
-        candidateIDs = ids
+        sourcesByKey = indices
+        sources = frames
     }
 
     /// Checks reachable records first, then scans for frames still unmatched. The record answers
@@ -484,15 +490,24 @@ public struct ImportedFrameIndex: Sendable {
         resolve: (BookmarkStore.LibraryRoll) -> URL?
     ) throws -> [String: AlreadyImportedMatch] {
         try Task.checkCancellation()
-        guard !sourcesByKey.isEmpty else { return [:] }
+        guard !sources.isEmpty else { return [:] }
+        let frames = sources
+        var current = [Bool?](repeating: nil, count: frames.count)
+        func currentSource(_ index: Int) -> SourceFrame? {
+            let frame = frames[index]
+            if current[index] == nil { current[index] = SourceStamp.of(frame.url) == frame.stamp }
+            return current[index] == true ? frame : nil
+        }
+
         let added = library.filter { checkedRolls[$0.id] == nil }
         let lost = forgetMissingRolls(in: library)
         if !lost.isEmpty {
             let retained = library.filter { checkedRolls[$0.id] != nil }
-            try check(retained, candidates: lost, history: history, notConnected: notConnected, resolve: resolve)
+            try check(retained, candidates: lost, currentSource: currentSource,
+                      history: history, notConnected: notConnected, resolve: resolve)
         }
         if !added.isEmpty {
-            try check(added, candidates: IndexSet(integersIn: candidateIDs.indices),
+            try check(added, candidates: IndexSet(integersIn: sources.indices), currentSource: currentSource,
                       history: history, notConnected: notConnected, resolve: resolve)
         }
         var matches: [String: AlreadyImportedMatch] = [:]
@@ -500,7 +515,8 @@ public struct ImportedFrameIndex: Sendable {
             try Task.checkCancellation()
             guard let checked = checkedRolls[roll.id] else { continue }
             for (index, fact) in checked.matches {
-                let id = candidateIDs[index]
+                try Task.checkCancellation()
+                guard let id = currentSource(index)?.id else { continue }
                 if let winner = matches[id], let previous = checkedRolls[winner.rollID]?.matches[index],
                    !fact.supersedes(previous) { continue }
                 matches[id] = AlreadyImportedMatch(rollID: roll.id, rollName: roll.name, state: fact.state)
@@ -524,7 +540,8 @@ public struct ImportedFrameIndex: Sendable {
         return lost
     }
 
-    private mutating func check(_ rolls: [BookmarkStore.LibraryRoll], candidates: IndexSet, history: ImportHistoryStore,
+    private mutating func check(_ rolls: [BookmarkStore.LibraryRoll], candidates: IndexSet,
+                                currentSource: (Int) -> SourceFrame?, history: ImportHistoryStore,
                                 notConnected: Set<UUID>, resolve: (BookmarkStore.LibraryRoll) -> URL?) throws {
         let records = history.snapshot()
 
@@ -551,20 +568,36 @@ public struct ImportedFrameIndex: Sendable {
 
         for roll in rolls {
             try Task.checkCancellation()
-            guard checkedRolls[roll.id] == nil else { continue }
-            updated[roll.id] = CheckedRoll()
-            guard let rollRecords = records[roll.id] else { continue }
+            let retry = checkedRolls[roll.id]?.unreachableRecords.intersection(candidates)
+            var rollRecords = records[roll.id] ?? [:]
+            if let retry {
+                guard !retry.isEmpty, !notConnected.contains(roll.id) else { continue }
+                var deferred: [String: ImportHistoryStore.Record] = [:]
+                for index in retry {
+                    let name = sources[index].fingerprint.fileName
+                    deferred[name] = rollRecords[name]
+                    updated[roll.id]?.matches[index] = nil
+                }
+                updated[roll.id]?.unreachableRecords.subtract(retry)
+                updated[roll.id]?.inspected.subtract(retry)
+                rollRecords = deferred
+            } else {
+                updated[roll.id] = CheckedRoll()
+            }
+            guard !rollRecords.isEmpty else { continue }
             var didStartAccess = false
             var accessedFolder: URL?
             defer { accessedFolder?.stopAccessingSecurityScopedResource() }
             for record in rollRecords.values {
                 try Task.checkCancellation()
-                guard let candidates = sourcesByKey[SizeNameKey(record.fingerprint)] else { continue }
+                guard let indices = sourcesByKey[SizeNameKey(record.fingerprint)] else { continue }
                 var allMissing = true
                 var checked = false
                 var found = false
-                for source in candidates where record.fingerprint.matches(source.fingerprint) {
+                for index in indices {
                     try Task.checkCancellation()
+                    if let retry, !retry.contains(index) { continue }
+                    guard let source = currentSource(index), record.fingerprint.matches(source.fingerprint) else { continue }
                     let folder = try folder(for: roll)
                     if !didStartAccess {
                         didStartAccess = true
@@ -580,6 +613,7 @@ public struct ImportedFrameIndex: Sendable {
                     case .isSource:
                         break
                     case .missing, .unreachable, .unreadable:
+                        if copy == .unreachable { updated[roll.id]?.unreachableRecords.insert(index) }
                         if record.removedAt != nil {
                             offer(.removed, for: source, in: roll, record: record)
                         } else if copy == .unreachable {
@@ -602,34 +636,40 @@ public struct ImportedFrameIndex: Sendable {
             }
             if pending.isEmpty { break }
             var needed = pending
-            if let known = checkedRolls[roll.id] { needed.subtract(known.inspected) }
+            if let known = updated[roll.id] { needed.subtract(known.inspected) }
             if needed.isEmpty { continue }
-            updated[roll.id]?.inspected.formUnion(needed)
             if let count = roll.frameCount {
                 let known = records[roll.id]?.values.count(where: { $0.removedAt == nil }) ?? 0
-                if count == known - (stale[roll.id]?.count ?? 0) { continue }
+                if count == known - (stale[roll.id]?.count ?? 0) {
+                    updated[roll.id]?.inspected.formUnion(needed)
+                    continue
+                }
             }
             guard let folder = try folder(for: roll) else { continue }
             let accessing = folder.startAccessingSecurityScopedResource()
             defer { if accessing { folder.stopAccessingSecurityScopedResource() } }
 
-            try RollScanner.visitRawFiles(in: folder, including: [.fileSizeKey], while: {
+            let inspecting = needed
+            let complete = try RollScanner.visitRawFiles(in: folder, including: [.fileSizeKey], while: {
                 try Task.checkCancellation()
                 return !needed.isEmpty
             }) { raw, values in
                 guard let size = values.fileSize else { return }
                 let key = SizeNameKey(raw: raw, size: Int64(size))
-                guard let candidates = sourcesByKey[key] else { return }
-                let rawPath = raw.canonicalPath
-                let others = candidates.filter { needed.contains($0.index) && $0.url.canonicalPath != rawPath }
+                guard let indices = sourcesByKey[key] else { return }
+                let candidates = indices.compactMap { needed.contains($0) ? currentSource($0) : nil }
+                guard !candidates.isEmpty, let copy = ImportedFrameFingerprint.regularFile(at: raw),
+                      copy.st_size == size else { return }
+                let others = candidates.filter { !$0.isSameFile(as: copy) }
                 guard !others.isEmpty else { return }
-                let fingerprint = ImportedFrameFingerprint.read(from: raw, size: Int64(size))
+                let fingerprint = ImportedFrameFingerprint.read(from: raw, size: copy.st_size)
                 for source in others where source.fingerprint.matches(fingerprint) {
                     pending.remove(source.index)
                     needed.remove(source.index)
                     updated[roll.id]?.matches[source.index] = Evidence(state: .inRoll, importedAt: nil)
                 }
             }
+            if complete { updated[roll.id]?.inspected.formUnion(inspecting) }
         }
 
         try Task.checkCancellation()
@@ -647,8 +687,8 @@ public struct ImportedFrameIndex: Sendable {
             guard access(folder.path, R_OK | X_OK) == 0 else { return .unreachable }
             return error == ENOENT || error == ENOTDIR ? .missing : .unreadable
         }
-        guard copy.st_mode & S_IFMT == S_IFREG, copy.st_size == source.file.st_size else { return .missing }
-        if copy.st_dev == source.file.st_dev, copy.st_ino == source.file.st_ino { return .isSource }
+        guard copy.st_mode & S_IFMT == S_IFREG, copy.st_size == source.stamp.size else { return .missing }
+        if source.isSameFile(as: copy) { return .isSource }
         if record.removedAt != nil {
             let fingerprint = ImportedFrameFingerprint.read(from: url, size: copy.st_size)
             guard record.fingerprint.matches(fingerprint) else { return .missing }

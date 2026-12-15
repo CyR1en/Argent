@@ -167,32 +167,43 @@ public enum RollScanner {
     }
 
     /// Shares the roll's depth and file rules with callers that also need prefetched metadata.
+    @discardableResult
     static func visitRawFiles(in folder: URL, including properties: Set<URLResourceKey> = [],
                               while shouldContinue: () throws -> Bool,
-                              _ visit: (URL, URLResourceValues) -> Void) rethrows {
+                              _ visit: (URL, URLResourceValues) -> Void) rethrows -> Bool {
         try visitFiles(in: folder, including: properties, extensions: ["arw"], while: shouldContinue, visit)
     }
 
     /// The regular files under `folder` whose extension, in lower case, is one of `extensions`, by the roll's rules.
+    @discardableResult
     private static func visitFiles(in folder: URL, including properties: Set<URLResourceKey> = [], extensions: Set<String>,
                                    while shouldContinue: () throws -> Bool,
-                                   _ visit: (URL, URLResourceValues) -> Void) rethrows {
+                                   _ visit: (URL, URLResourceValues) -> Void) rethrows -> Bool {
         let keys = properties.union([.isRegularFileKey])
+        var complete = true
         guard let enumerator = FileManager.default.enumerator(
             at: folder.resolvingSymlinksInPath(), includingPropertiesForKeys: Array(keys),
-            options: [.skipsHiddenFiles, .skipsPackageDescendants])
-        else { return }
+            options: [.skipsHiddenFiles, .skipsPackageDescendants],
+            errorHandler: { _, _ in
+                complete = false
+                return true
+            })
+        else { return false }
         for case let url as URL in enumerator {
             guard try shouldContinue() else { break }
             if enumerator.level > maximumDepth {
                 enumerator.skipDescendants()
                 continue
             }
-            guard extensions.contains(url.pathExtension.lowercased()), !url.lastPathComponent.hasPrefix("._"),
-                  let values = try? url.resourceValues(forKeys: keys), values.isRegularFile == true
-            else { continue }
+            guard extensions.contains(url.pathExtension.lowercased()), !url.lastPathComponent.hasPrefix("._") else { continue }
+            guard let values = try? url.resourceValues(forKeys: keys), let regular = values.isRegularFile else {
+                complete = false
+                continue
+            }
+            guard regular else { continue }
             visit(url, values)
         }
+        return complete
     }
 
     /// Reads every raw file's header under `folder` and orders the frames by capture time,
