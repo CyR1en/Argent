@@ -60,6 +60,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // (`MaskModelPack.sweepStaging`) and what a download of Remove's model left (`RemoveModelPack.sweepStaging`), the
         // smart masks' seeds no edit names any more (`MaskRasterStore.sweep`), and the removals' patches likewise.
         Task {
+            await model.bookmarks.sweepExpiredCovers(in: model.coverStore)
             await model.sweepMaskModelStaging()
             await model.sweepRemoveModelStaging()
             await model.sweepMaskSeeds()

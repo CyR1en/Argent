@@ -117,14 +117,62 @@ import Testing
         #expect(first.coverStore.covers(for: id).isEmpty)
         first.coverStore.keep([Self.image()], for: id, generation: previous)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        first.restoreLibraryRoll(removal)
+        await first.restoreLibraryRoll(removal)
         first.coverStore.keep([Self.image()], for: id, generation: previous)
         if loaded { #expect(first.rollCovers[id]?.map(\.width) == images.map(\.width)) }
         let next = model(in: folder)
+        await next.bookmarks.sweepExpiredCovers(in: next.coverStore)
         next.unavailableRolls.insert(id)
         await next.loadLibraryCovers().value
         #expect(next.rollCovers[id]?.map(\.width) == images.map(\.width))
         #expect(try files() == before)
+    }
+
+    @Test func relaunchDuringUndoClearsOnlyPreviewsOfPersistedRemovals() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("argent-pending-covers-\(UUID())")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let first = model(in: folder)
+        let removed = try #require(first.bookmarks.addRoll(folder, origin: .inPlace))
+        let keptFolder = folder.appendingPathComponent("Kept")
+        try FileManager.default.createDirectory(at: keptFolder, withIntermediateDirectories: true)
+        let kept = try #require(first.bookmarks.addRoll(keptFolder, origin: .inPlace))
+        let unrelated = UUID()
+        for id in [removed.id, kept.id, unrelated] { first.coverStore.keep([Self.image()], for: id) }
+        let receipt = try #require(first.removeLibraryRollWithUndo(id: removed.id))
+        defer { withExtendedLifetime(receipt) {} }
+        let next = model(in: folder)
+        #expect(next.coverStore.covers(for: removed.id).count == 1)
+        await next.bookmarks.sweepExpiredCovers(in: next.coverStore)
+        #expect(next.coverStore.covers(for: removed.id).isEmpty)
+        #expect(next.coverStore.covers(for: kept.id).count == 1)
+        #expect(next.coverStore.covers(for: unrelated).count == 1)
+        #expect(next.library == [kept])
+
+        next.coverStore.keep([Self.image(width: 19)], for: removed.id)
+        let later = model(in: folder)
+        await later.bookmarks.sweepExpiredCovers(in: later.coverStore)
+        #expect(later.coverStore.covers(for: removed.id).first?.width == 19)
+    }
+
+    @Test func launchCleanupRespectsSavedRollsAndNewUndoWindows() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("argent-kept-covers-\(UUID())")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let first = model(in: folder)
+        let id = try #require(first.bookmarks.addRoll(folder, origin: .inPlace)?.id)
+        first.coverStore.keep([Self.image()], for: id)
+        let file = first.bookmarks.file
+        var saved = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        saved["pendingCoverRemovals"] = [id.uuidString]
+        try JSONSerialization.data(withJSONObject: saved).write(to: file, options: .atomic)
+        let next = model(in: folder)
+        await next.bookmarks.sweepExpiredCovers(in: next.coverStore)
+        #expect(next.coverStore.covers(for: id).count == 1)
+        let removal = try #require(next.removeLibraryRollWithUndo(id: id))
+        await next.bookmarks.sweepExpiredCovers(in: next.coverStore)
+        await next.restoreLibraryRoll(removal)
+        #expect(next.coverStore.covers(for: id).count == 1)
     }
 
     @Test func expiringUndoDeletesOnlyTheForgottenRollsPreviews() throws {

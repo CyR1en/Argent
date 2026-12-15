@@ -97,7 +97,24 @@ public final class RollCoverStore: @unchecked Sendable {
     public func remove(_ id: UUID) {
         lock.withLock {
             states[id] = nil
-            _ = try? FileManager.default.removeItem(at: folder.appendingPathComponent(id.uuidString, isDirectory: true))
+            _ = deleteDirectory(for: id)
+        }
+    }
+
+    private func deleteDirectory(for id: UUID) -> Bool {
+        do {
+            try FileManager.default.removeItem(at: folder.appendingPathComponent(id.uuidString, isDirectory: true))
+            return true
+        } catch CocoaError.fileNoSuchFile {
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    @concurrent func removeExpired(_ ids: Set<UUID>) async -> Set<UUID> {
+        ids.filter { id in
+            lock.withLock { states[id] == nil && deleteDirectory(for: id) }
         }
     }
 
@@ -122,7 +139,7 @@ public final class RollCoverStore: @unchecked Sendable {
             store.lock.withLock {
                 guard store.states[id] == .pendingRemoval(token) else { return }
                 store.states[id] = nil
-                try? FileManager.default.removeItem(at: store.folder.appendingPathComponent(id.uuidString))
+                _ = store.deleteDirectory(for: id)
             }
         }
     }

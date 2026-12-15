@@ -336,9 +336,9 @@ extension RollModel {
         return removed
     }
 
-    func restoreLibraryRoll(_ removed: RemovedLibraryRoll) {
+    func restoreLibraryRoll(_ removed: RemovedLibraryRoll) async {
         let id = removed.entry.id
-        guard bookmarks.restoreRoll(removed.entry, recent: removed.recent) else {
+        guard await bookmarks.restoreRoll(removed.entry, recent: removed.recent) else {
             message = "This folder is already in Rolls."
             return
         }
@@ -368,7 +368,7 @@ extension RollModel {
     private func forgetLibraryRoll(_ entry: BookmarkStore.LibraryRoll, undo: RemovedLibraryRoll?) {
         let id = entry.id
         let removal = undo?.history ?? importHistory.removal(of: id)
-        bookmarks.removeRoll(id: id)
+        bookmarks.removeRoll(id: id, deferringCoverRemoval: undo != nil)
         bookmarks.removeRecent(path: entry.path)
         // Finish reconciling the lookup's snapshot before forgetting the roll's records.
         if importLookupFrameCount != nil {

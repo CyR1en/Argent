@@ -250,7 +250,7 @@ import Testing
             #expect(model.library.map(\.name) == ["Saturday market"] && model.unavailableRolls.isEmpty)
             #expect(model.recents.map(\.name) == ["Other"])
             #expect(BookmarkStore(file: model.bookmarks.file, securityScoped: false).rolls.map(\.name) == ["Saturday market"])
-            model.restoreLibraryRoll(removal)
+            await model.restoreLibraryRoll(removal)
             #expect(model.library.contains(gone))
             #expect(model.recents == recents)
             #expect(model.unavailableRolls == [gone.id])
@@ -270,7 +270,7 @@ import Testing
             if moved { try FileManager.default.moveItem(at: roll, to: destination) }
             let added = try #require(model.bookmarks.addRoll(destination, name: "New name", origin: .inPlace))
             model.library = model.bookmarks.rolls
-            model.restoreLibraryRoll(removed)
+            await model.restoreLibraryRoll(removed)
             #expect(model.library == [added])
             #expect(model.bookmarks.rolls == [added])
             #expect(model.bookmarks.recents.isEmpty)

@@ -17,6 +17,37 @@ import Testing
         BookmarkStore(file: folder.appendingPathComponent("Bookmarks.json"), securityScoped: false)
     }
 
+    @MainActor @Test func undoRechecksAFolderAddedWhileResolvingTheOtherBookmarks() async throws {
+        let base = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let library = store(in: base)
+        let original = base.appendingPathComponent("Original")
+        let moved = base.appendingPathComponent("Moved")
+        try FileManager.default.createDirectory(at: original, withIntermediateDirectories: true)
+        let other = try #require(library.addRoll(base, origin: .inPlace))
+        let removed = try #require(library.addRoll(original, origin: .inPlace))
+        try #require(library.removeRoll(id: removed.id))
+        try FileManager.default.moveItem(at: original, to: moved)
+        let path = moved.canonicalPath
+        let readd = { @MainActor in _ = library.addRoll(moved, origin: .inPlace) }
+        let restored = await library.restoreRoll(removed, recent: nil) { roll in
+            #expect(!Thread.isMainThread)
+            if roll.id == other.id {
+                let added = DispatchSemaphore(value: 0)
+                Task { @MainActor in
+                    readd()
+                    added.signal()
+                }
+                #expect(added.wait(timeout: .now() + 5) == .success)
+            }
+            return roll.id == removed.id ? path : roll.path
+        }
+        let replacement = try #require(library.roll(atPath: path))
+        #expect(!restored)
+        #expect(library.rolls == [other, replacement])
+        #expect(store(in: base).rolls == library.rolls)
+    }
+
     @Test func aRollAddedAgainKeepsItsIdAndNameAndBecomesImported() throws {
         let base = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: base) }

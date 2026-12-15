@@ -129,7 +129,7 @@ import Testing
             await model.frameMoveTask?.value
             let removal = try #require(model.removeLibraryRollWithUndo(id: roll.id))
             #expect(model.importHistory.records(in: roll.id).isEmpty)
-            model.restoreLibraryRoll(removal)
+            await model.restoreLibraryRoll(removal)
             let review = try await fixture.scan()
             #expect(review.match(frames[0]) == AlreadyImportedMatch(rollID: roll.id, rollName: roll.name, state: .removed))
             #expect(review.match(frames[1]) == AlreadyImportedMatch(rollID: roll.id, rollName: roll.name, state: .inRoll))
@@ -156,7 +156,7 @@ import Testing
             history.record([.init(fingerprint: next, sha256: nil, rollID: roll.id)])
             let removal = try #require(model.removeLibraryRollWithUndo(id: roll.id))
             #expect(model.library.isEmpty)
-            model.restoreLibraryRoll(removal)
+            await model.restoreLibraryRoll(removal)
             #expect(model.library == [roll])
             gate.release()
             await writing.value
@@ -180,7 +180,7 @@ import Testing
             gate.release()
             await model.importTask?.value
             #expect(model.importHistory.records(in: roll.id).isEmpty)
-            model.restoreLibraryRoll(removal)
+            await model.restoreLibraryRoll(removal)
             let restored = model.importHistory.records(in: roll.id)
             #expect(restored.count == 2)
             #expect(!restored.contains { $0.fingerprint.fileName == gone.lastPathComponent.lowercased() })
@@ -216,7 +216,7 @@ import Testing
             model.startImport(fixture.card)
             try await gate.waitUntilHeld()
             let removal = try #require(model.removeLibraryRollWithUndo(id: roll.id))
-            model.restoreLibraryRoll(removal)
+            await model.restoreLibraryRoll(removal)
             gate.release()
             await model.importTask?.value
 
