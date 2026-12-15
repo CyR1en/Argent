@@ -17,17 +17,27 @@ public struct CardCull: Sendable {
         case noFolder(URL)
         case unreadable(URL)
         case rawGone(URL)
+        case rawChanged(URL)
 
         public var description: String {
             switch self {
             case .noFolder(let folder): return "no folder at \(folder.path)"
             case .unreadable(let folder): return "cannot read \(folder.path)"
             case .rawGone(let raw): return "\(raw.path) went away during the cull"
+            case .rawChanged(let raw): return "\(raw.path) changed during the cull"
             }
         }
     }
 
     static let lanes = ProcessInfo.processInfo.activeProcessorCount
+
+    @concurrent package func verifySources() async throws {
+        for candidate in candidates {
+            try Task.checkCancellation()
+            guard let stamp = SourceStamp.of(candidate.url) else { throw Failure.rawGone(candidate.url) }
+            guard stamp == candidate.source else { throw Failure.rawChanged(candidate.url) }
+        }
+    }
 
     /// Scores every raw in `folder` from its IFD0 preview, `lanes` at once, and decides each one's
     /// fate with `settings`. The folder is only read. A raw whose header or preview cannot be read

@@ -30,8 +30,9 @@ public struct ImportedFrameFingerprint: Sendable, Hashable, Codable {
         return read(from: url, stamp: stamp)
     }
 
-    fileprivate static func read(from url: URL, stamp: SourceStamp, verifiedHeader: ARWFrameInfo? = nil) -> Self? {
-        let frameInfo = verifiedHeader ?? (try? ARWFrameInfo.read(from: url))
+    fileprivate static func read(from url: URL, stamp: SourceStamp, verifiedHeader: ARWFrameInfo? = nil,
+                                 readHeader: (URL) throws -> ARWFrameInfo = ARWFrameInfo.read(from:)) -> Self? {
+        let frameInfo = verifiedHeader ?? (try? readHeader(url))
         guard verifiedHeader != nil || SourceStamp.of(url) == stamp else { return nil }
         return Self(fileName: url.lastPathComponent, byteSize: stamp.size,
                     captureDate: frameInfo?.captureDate, cameraModel: frameInfo?.model ?? "")
@@ -383,7 +384,7 @@ public struct ImportedFrameIndex: Sendable {
         public let id: String
         public let url: URL
         public let info: ARWFrameInfo?
-        fileprivate let source: SourceStamp?
+        let source: SourceStamp?
 
         public init(id: String, url: URL, info: ARWFrameInfo?) {
             self.id = id
@@ -395,8 +396,9 @@ public struct ImportedFrameIndex: Sendable {
         init(id: String, reading url: URL) {
             self.id = id
             self.url = url
-            guard let stamp = SourceStamp.of(url), let header = try? ARWFrameInfo.read(from: url),
-                  SourceStamp.of(url) == stamp else {
+            let stamp = SourceStamp.of(url)
+            let header = stamp.flatMap { _ in try? ARWFrameInfo.read(from: url) }
+            guard let stamp, SourceStamp.of(url) == stamp else {
                 info = nil
                 source = nil
                 return
@@ -433,13 +435,34 @@ public struct ImportedFrameIndex: Sendable {
         }
     }
 
-    private enum RecordedCopy {
-        case present, isSource, missing, unreachable, unreadable
+    private struct RollCopy: Sendable, Hashable {
+        let url: URL
+        let stamp: SourceStamp
     }
 
-    private struct Evidence: Sendable {
-        let state: AlreadyImportedMatch.State
-        let importedAt: Date?
+    private enum RecordedCopy: Equatable {
+        case present(RollCopy), isSource, missing, unreachable, unreadable
+    }
+
+    private enum Evidence: Sendable {
+        case inRoll(RollCopy, importedAt: Date?)
+        case notConnected(Date)
+        case removed(Date)
+
+        var state: AlreadyImportedMatch.State {
+            switch self {
+            case .inRoll: .inRoll
+            case .notConnected: .notConnected
+            case .removed: .removed
+            }
+        }
+
+        var importedAt: Date? {
+            switch self {
+            case .inRoll(_, let date): date
+            case .notConnected(let date), .removed(let date): date
+            }
+        }
 
         func supersedes(_ previous: Evidence) -> Bool {
             if state != previous.state {
@@ -452,22 +475,42 @@ public struct ImportedFrameIndex: Sendable {
     }
 
     private struct CheckedRoll: Sendable {
+        let offline: Bool
+        var folder: URL?
         var matches: [Int: Evidence] = [:]
         var inspected = IndexSet()
         var unreachableRecords = IndexSet()
         var unavailableSources = IndexSet()
 
-        func retrying(_ candidates: IndexSet, offline: Bool) -> IndexSet {
+        func changedCopies() throws -> IndexSet {
+            guard !offline, let folder else { return [] }
+            let accessing = folder.startAccessingSecurityScopedResource()
+            defer { if accessing { folder.stopAccessingSecurityScopedResource() } }
+            var changed = IndexSet()
+            var current: [RollCopy: Bool] = [:]
+            for (index, evidence) in matches {
+                try Task.checkCancellation()
+                guard case .inRoll(let copy, _) = evidence else { continue }
+                if current[copy] == nil { current[copy] = SourceStamp.of(copy.url) == copy.stamp }
+                if current[copy] == false { changed.insert(index) }
+            }
+            return changed
+        }
+
+        func retrying(_ candidates: IndexSet, changed: IndexSet) -> IndexSet {
             let deferred = offline ? unavailableSources : unavailableSources.union(unreachableRecords)
-            return deferred.intersection(candidates)
+            return deferred.intersection(candidates).union(changed)
         }
     }
 
     private let sourcesByKey: [SizeNameKey: [Int]]
     private let sources: [SourceFrame]
+    private let readHeader: @Sendable (URL) throws -> ARWFrameInfo
     private var checkedRolls: [UUID: CheckedRoll] = [:]
 
-    package init(candidates: [Candidate]) throws {
+    package init(candidates: [Candidate],
+                 readHeader: @escaping @Sendable (URL) throws -> ARWFrameInfo = ARWFrameInfo.read(from:)) throws {
+        self.readHeader = readHeader
         var indices: [SizeNameKey: [Int]] = [:]
         var frames: [SourceFrame] = []
         for candidate in candidates {
@@ -475,7 +518,7 @@ public struct ImportedFrameIndex: Sendable {
             guard let stamp = SourceStamp.of(candidate.url) ?? candidate.source else { continue }
             let header = candidate.source == stamp ? candidate.info : nil
             guard let fingerprint = ImportedFrameFingerprint.read(from: candidate.url, stamp: stamp,
-                                                                   verifiedHeader: header) else { continue }
+                                                                   verifiedHeader: header, readHeader: readHeader) else { continue }
             indices[SizeNameKey(fingerprint), default: []].append(frames.count)
             frames.append(SourceFrame(index: frames.count, id: candidate.id, url: candidate.url,
                                       stamp: stamp, fingerprint: fingerprint))
@@ -514,17 +557,26 @@ public struct ImportedFrameIndex: Sendable {
             return current[index] == true ? frame : nil
         }
 
+        var retry = discardChangedRolls(in: library, notConnected: notConnected)
         let added = library.filter { checkedRolls[$0.id] == nil }
-        var retry = forgetMissingRolls(in: library)
+        var changed: [UUID: IndexSet] = [:]
         var unavailable = IndexSet()
-        for roll in checkedRolls.values { unavailable.formUnion(roll.unavailableSources) }
+        for (id, roll) in checkedRolls {
+            try Task.checkCancellation()
+            let indices = try roll.changedCopies()
+            if !indices.isEmpty {
+                changed[id] = indices
+                retry.formUnion(indices)
+            }
+            unavailable.formUnion(roll.unavailableSources)
+        }
         for index in unavailable {
             try Task.checkCancellation()
             if currentSource(index) != nil { retry.insert(index) }
         }
         if !retry.isEmpty {
             let retained = library.filter { checkedRolls[$0.id] != nil }
-            try check(retained, candidates: retry, currentSource: currentSource,
+            try check(retained, candidates: retry, changed: changed, currentSource: currentSource,
                       history: history, notConnected: notConnected, resolve: resolve)
         }
         if !added.isEmpty {
@@ -546,9 +598,12 @@ public struct ImportedFrameIndex: Sendable {
         return matches
     }
 
-    private mutating func forgetMissingRolls(in library: [BookmarkStore.LibraryRoll]) -> IndexSet {
+    private mutating func discardChangedRolls(in library: [BookmarkStore.LibraryRoll], notConnected: Set<UUID>) -> IndexSet {
         guard !checkedRolls.isEmpty else { return [] }
-        let removed = Set(checkedRolls.keys).subtracting(library.lazy.map(\.id))
+        let present = Set(library.lazy.map(\.id))
+        let removed = checkedRolls.compactMap { id, roll in
+            !present.contains(id) || roll.offline != notConnected.contains(id) ? id : nil
+        }
         var lost = IndexSet()
         for rollID in removed {
             guard let roll = checkedRolls.removeValue(forKey: rollID) else { continue }
@@ -562,6 +617,7 @@ public struct ImportedFrameIndex: Sendable {
     }
 
     private mutating func check(_ rolls: [BookmarkStore.LibraryRoll], candidates: IndexSet,
+                                changed: [UUID: IndexSet] = [:],
                                 currentSource: (Int) -> SourceFrame?, history: ImportHistoryStore,
                                 notConnected: Set<UUID>, resolve: (BookmarkStore.LibraryRoll) -> URL?) throws {
         let records = history.snapshot()
@@ -581,17 +637,16 @@ public struct ImportedFrameIndex: Sendable {
         var stale: [UUID: [ImportHistoryStore.Record]] = [:]
         var restored: [ImportHistoryStore.Record] = []
 
-        func offer(_ state: AlreadyImportedMatch.State, for source: SourceFrame,
-                   in roll: BookmarkStore.LibraryRoll, record: ImportHistoryStore.Record) {
-            if state == .inRoll { pending.remove(source.index) }
-            updated[roll.id]?.matches[source.index] = Evidence(state: state, importedAt: record.importedAt)
-        }
-
         for roll in rolls {
             try Task.checkCancellation()
-            let retry = checkedRolls[roll.id]?.retrying(candidates, offline: notConnected.contains(roll.id))
+            let previous = checkedRolls[roll.id]
+            let retry = previous?.retrying(candidates, changed: changed[roll.id] ?? [])
             var rollRecords = records[roll.id] ?? [:]
-            if let retry {
+            if let previous, let retry {
+                for (index, fact) in previous.matches
+                    where fact.state == .inRoll && fact.importedAt != nil && !retry.contains(index) {
+                    pending.remove(index)
+                }
                 guard !retry.isEmpty else { continue }
                 var deferred: [String: ImportHistoryStore.Record] = [:]
                 for index in retry {
@@ -604,7 +659,7 @@ public struct ImportedFrameIndex: Sendable {
                 updated[roll.id]?.inspected.subtract(retry)
                 rollRecords = deferred
             } else {
-                updated[roll.id] = CheckedRoll()
+                updated[roll.id] = CheckedRoll(offline: notConnected.contains(roll.id))
             }
             guard !rollRecords.isEmpty else { continue }
             var didStartAccess = false
@@ -629,21 +684,23 @@ public struct ImportedFrameIndex: Sendable {
                         didStartAccess = true
                         if let folder, folder.startAccessingSecurityScopedResource() { accessedFolder = folder }
                     }
-                    let copy = Self.recordedCopy(in: folder, of: source, record: record)
+                    let copy = recordedCopy(in: folder, of: source, record: record, verifyHeader: retry != nil)
                     checked = true
                     allMissing = allMissing && copy == .missing
                     switch copy {
-                    case .present:
+                    case .present(let file):
                         found = true
-                        offer(.inRoll, for: source, in: roll, record: record)
+                        pending.remove(index)
+                        updated[roll.id]?.folder = folder
+                        updated[roll.id]?.matches[index] = .inRoll(file, importedAt: record.importedAt)
                     case .isSource:
                         break
                     case .missing, .unreachable, .unreadable:
                         if copy == .unreachable { updated[roll.id]?.unreachableRecords.insert(index) }
                         if record.removedAt != nil {
-                            offer(.removed, for: source, in: roll, record: record)
+                            updated[roll.id]?.matches[index] = .removed(record.importedAt)
                         } else if copy == .unreachable {
-                            offer(.notConnected, for: source, in: roll, record: record)
+                            updated[roll.id]?.matches[index] = .notConnected(record.importedAt)
                         }
                     }
                 }
@@ -657,7 +714,7 @@ public struct ImportedFrameIndex: Sendable {
 
         for roll in rolls {
             try Task.checkCancellation()
-            if let known = checkedRolls[roll.id] {
+            if let known = updated[roll.id] {
                 for (index, fact) in known.matches where fact.state == .inRoll { pending.remove(index) }
             }
             if pending.isEmpty { break }
@@ -691,11 +748,13 @@ public struct ImportedFrameIndex: Sendable {
                 }
                 guard !candidates.isEmpty, let copy = SourceStamp.of(raw), copy.size == size else { return }
                 let others = candidates.filter { !$0.isSameFile(device: copy.device, inode: copy.inode) }
-                guard !others.isEmpty, let fingerprint = ImportedFrameFingerprint.read(from: raw, stamp: copy) else { return }
+                guard !others.isEmpty, let fingerprint = ImportedFrameFingerprint.read(from: raw, stamp: copy,
+                                                                                        readHeader: readHeader) else { return }
                 for source in others where source.fingerprint.matches(fingerprint) {
                     pending.remove(source.index)
                     needed.remove(source.index)
-                    updated[roll.id]?.matches[source.index] = Evidence(state: .inRoll, importedAt: nil)
+                    updated[roll.id]?.folder = folder
+                    updated[roll.id]?.matches[source.index] = .inRoll(RollCopy(url: raw, stamp: copy), importedAt: nil)
                 }
             }
             if complete { updated[roll.id]?.inspected.formUnion(inspecting) }
@@ -706,7 +765,8 @@ public struct ImportedFrameIndex: Sendable {
         history.reconcile(stale: stale.values.flatMap { $0 }, restored: restored)
     }
 
-    private static func recordedCopy(in folder: URL?, of source: SourceFrame, record: ImportHistoryStore.Record) -> RecordedCopy {
+    private func recordedCopy(in folder: URL?, of source: SourceFrame, record: ImportHistoryStore.Record,
+                              verifyHeader: Bool) -> RecordedCopy {
         guard let folder else { return .unreachable }
         let url = folder.appendingPathComponent(source.url.lastPathComponent, isDirectory: false)
         var copy = stat()
@@ -718,10 +778,12 @@ public struct ImportedFrameIndex: Sendable {
         }
         guard copy.st_mode & S_IFMT == S_IFREG, copy.st_size == source.stamp.size else { return .missing }
         if source.isSameFile(device: copy.st_dev, inode: copy.st_ino) { return .isSource }
-        if record.removedAt != nil {
-            guard let fingerprint = ImportedFrameFingerprint.read(from: url) else { return .unreadable }
+        guard let stamp = SourceStamp(copy, path: url.path) else { return .unreadable }
+        if record.removedAt != nil || verifyHeader {
+            guard let fingerprint = ImportedFrameFingerprint.read(from: url, stamp: stamp,
+                                                                   readHeader: readHeader) else { return .unreadable }
             guard record.fingerprint.matches(fingerprint) else { return .missing }
         }
-        return .present
+        return .present(RollCopy(url: url, stamp: stamp))
     }
 }

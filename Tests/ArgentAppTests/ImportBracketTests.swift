@@ -38,7 +38,7 @@ import Testing
 
     static func review(settings: CullSettings = CullSettings(), culling: Bool = true,
                        alreadyImported: [ImportFrame.ID: AlreadyImportedMatch] = [:]) -> ImportReview {
-        ImportReview(card: card, frames: inputs(), headers: [], settings: settings, culling: culling, alreadyImported: alreadyImported)
+        ImportReview(card: card, frames: inputs(), settings: settings, culling: culling, alreadyImported: alreadyImported)
     }
 
     @Test func eachFrameOfABracketSaysSoAndIsImported() {
@@ -59,7 +59,7 @@ import Testing
         let off = Self.review(settings: CullSettings(keepsBracketsWhole: false))
         var stripped = Self.inputs()
         for index in stripped.indices { stripped[index].info = nil }
-        let before = ImportReview(card: Self.card, frames: stripped, headers: [], settings: CullSettings())
+        let before = ImportReview(card: Self.card, frames: stripped, settings: CullSettings())
         for frame in before.frames {
             #expect(off.badge(frame.id) == before.badge(frame.id), "\(frame.id)")
             #expect(off.isKept(frame.id) == before.isKept(frame.id), "\(frame.id)")

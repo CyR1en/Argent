@@ -945,7 +945,7 @@ import Testing
                       scores: PreviewScores(faceQuality: 0.5, aesthetics: 0.5, featurePrint: index == 0 ? [1, 0] : [0, 1]))
         }
         let card = Card(volume: URL(fileURLWithPath: "/Volumes/Untitled"), name: "Untitled", rawCount: 2)
-        var review = ImportReview(card: card, frames: inputs, headers: [], settings: CullSettings())
+        var review = ImportReview(card: card, frames: inputs, settings: CullSettings())
         #expect(review.importCount == 2)
         #expect(review.clash == "DSC00001")
         #expect(!review.canCopy)
@@ -1312,7 +1312,7 @@ import Testing
                       scores: PreviewScores(faceQuality: 0.5, aesthetics: 0.5, featurePrint: [0, 0, 1])),
         ]
         let card = Card(volume: URL(fileURLWithPath: "/Volumes/Untitled"), name: "Untitled", rawCount: inputs.count)
-        let review = ImportReview(card: card, frames: inputs, headers: [], settings: CullSettings(), culling: false)
+        let review = ImportReview(card: card, frames: inputs, settings: CullSettings(), culling: false)
 
         // In one-roll mode, two DSC00001.ARW files from different folders clash.
         #expect(review.clash(organization: .oneRoll) == "DSC00001")
@@ -1335,7 +1335,7 @@ import Testing
             CullInput(path: "DCIM/100MSDCF/DSC00001.ARW", captureDate: day2Early, scores: nil),
             CullInput(path: "DCIM/101MSDCF/DSC00001.ARW", captureDate: day2Later, scores: nil),
         ]
-        let clashingReview = ImportReview(card: card, frames: sameDayClash, headers: [], settings: CullSettings(), culling: false)
+        let clashingReview = ImportReview(card: card, frames: sameDayClash, settings: CullSettings(), culling: false)
         #expect(clashingReview.clash(organization: .byDay) == "DSC00001")
         #expect(!clashingReview.canCopy(organization: .byDay))
 
@@ -1344,7 +1344,7 @@ import Testing
             CullInput(path: "DCIM/100MSDCF/DSC00001.ARW", captureDate: day1Late, scores: nil),
             CullInput(path: "DCIM/100MSDCF/DSC00002.ARW", captureDate: nil, scores: nil),
         ]
-        let undatedReview = ImportReview(card: card, frames: undated, headers: [], settings: CullSettings(), culling: false)
+        let undatedReview = ImportReview(card: card, frames: undated, settings: CullSettings(), culling: false)
         let today = ImportReview.dayName(for: nil)
         let undatedBatches = undatedReview.batches(organization: .byDay)
         #expect(undatedBatches.map(\.folderName) == ["2026-12-02", today].sorted())
@@ -1610,7 +1610,7 @@ import Testing
             input(6, seconds: 40, face: nil, print: [1, 1, 0, 0]),
         ]
         let card = Card(volume: URL(fileURLWithPath: "/Volumes/Untitled"), name: "Untitled", rawCount: inputs.count)
-        return ImportReview(card: card, frames: inputs, headers: [], settings: CullSettings(), isFolder: isFolder)
+        return ImportReview(card: card, frames: inputs, settings: CullSettings(), isFolder: isFolder)
     }
 
     private static func cellText(_ id: ImportFrame.ID, in review: ImportReview) -> String? {
@@ -1627,7 +1627,7 @@ import Testing
             CullInput(path: "DSC\(index).ARW", captureDate: date, scores: PreviewScores(faceQuality: 0.5, aesthetics: 0.5, featurePrint: [1]))
         }
         let card = card ?? Card(volume: URL(fileURLWithPath: "/Volumes/Untitled"), name: "Untitled", rawCount: inputs.count)
-        return ImportReview(card: card, frames: inputs, headers: [], settings: CullSettings(), isFolder: isFolder,
+        return ImportReview(card: card, frames: inputs, settings: CullSettings(), isFolder: isFolder,
                             alreadyImported: alreadyImported, recordIssue: recordIssue)
     }
 
@@ -1680,7 +1680,7 @@ import Testing
         await model.flagSave?.value
     }
 
-    private static func previewARW(captured: String, shade: Double) -> [UInt8] {
+    static func previewARW(captured: String, shade: Double) -> [UInt8] {
         let width = 160, height = 120
         let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
                                 space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!

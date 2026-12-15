@@ -346,12 +346,14 @@ struct ImportReview: Equatable {
         set { typedName = newValue }
     }
 
-    init(card: Card, frames inputs: [CullInput], headers: [Frame], settings: CullSettings, culling: Bool = true,
+    init(card: Card, frames inputs: [CullInput], settings: CullSettings, culling: Bool = true,
          isFolder: Bool = false, alreadyImported: [ImportFrame.ID: AlreadyImportedMatch] = [:],
          recordIssue: ImportHistoryStore.ReadIssue? = nil) {
-        let byPath = Dictionary(headers.map { (Self.path(of: $0.url, on: card), $0) }) { first, _ in first }
         self.card = card
-        frames = inputs.map { ImportFrame(id: $0.path, frame: byPath[$0.path]) }
+        frames = inputs.enumerated().map { index, input in
+            let frame = input.info.map { Frame(id: index, url: card.volume.appendingPathComponent(input.path), info: $0) }
+            return ImportFrame(id: input.path, frame: frame)
+        }
         self.inputs = inputs
         self.isFolder = isFolder
         self.alreadyImported = alreadyImported
@@ -399,11 +401,6 @@ struct ImportReview: Equatable {
 
     /// Where frames not imported stay: "on the card", or "in the folder".
     var leftPlace: String { isFolder ? "in the folder" : "on the card" }
-
-    static func path(of url: URL, on card: Card) -> String {
-        let root = URL(fileURLWithPath: card.volume.canonicalPath).pathComponents.count
-        return URL(fileURLWithPath: url.canonicalPath).pathComponents.dropFirst(root).joined(separator: "/")
-    }
 
     private func defaultKept(_ id: ImportFrame.ID) -> Bool {
         if leavesAlreadyInRoll, alreadyImported[id] != nil { return false }
@@ -693,43 +690,52 @@ extension RollModel {
         importRun += 1
         let run = importRun
         importSession = .scanning(card: card, done: 0, of: card.rawCount ?? 0)
-        let (counts, counter) = AsyncStream.makeStream(of: (done: Int, total: Int).self, bufferingPolicy: .bufferingNewest(1))
         let previousImport = importTask
         importTask = Task { [weak self] in
-            let shown = Task { for await count in counts { self?.importScanned(count.done, of: count.total, run: run) } }
-            async let headers = RollScanner.scan(card.volume)
-            var result: Result<CardCull, Error>
-            do {
-                result = .success(try await CardCull.run(folder: card.volume) { counter.yield(($0, $1)) })
-            } catch {
-                result = .failure(error)
-            }
-            counter.finish()
-            await shown.value
-            let frames = await headers.frames
             await previousImport?.value
             guard let self, run == importRun else { return }
-            var alreadyImported: [ImportFrame.ID: AlreadyImportedMatch] = [:]
-            var recordIssue: ImportHistoryStore.ReadIssue?
-            if case .success(let cull) = result {
+            var retried = false
+            while true {
+                let result = await scoreImport(card, run: run)
+                guard run == importRun else { return }
                 do {
-                    (alreadyImported, recordIssue) = try await lookupImportedFrames(cull.candidates)
+                    try Task.checkCancellation()
+                    let cull = try result.get()
+                    let (matches, issue) = try await lookupImportedFrames(cull)
+                    try Task.checkCancellation()
+                    importScanEnded(.success(cull), alreadyImported: matches, recordIssue: issue, run: run)
+                } catch CardCull.Failure.rawChanged where !retried && !Task.isCancelled && run == importRun {
+                    retried = true
+                    continue
                 } catch {
-                    result = .failure(error)
+                    importScanEnded(.failure(error), alreadyImported: [:], recordIssue: nil, run: run)
                 }
+                return
             }
-            if Task.isCancelled { result = .failure(CancellationError()) }
-            importScanEnded(result, headers: frames, alreadyImported: alreadyImported, recordIssue: recordIssue, run: run)
         }
     }
 
-    private func lookupImportedFrames(_ candidates: [ImportedFrameIndex.Candidate]) async throws
+    private func scoreImport(_ card: Card, run: Int) async -> Result<CardCull, Error> {
+        let (counts, counter) = AsyncStream.makeStream(of: (done: Int, total: Int).self, bufferingPolicy: .bufferingNewest(1))
+        let shown = Task { for await count in counts { importScanned(count.done, of: count.total, run: run) } }
+        let result: Result<CardCull, Error>
+        do {
+            result = .success(try await CardCull.run(folder: card.volume) { counter.yield(($0, $1)) })
+        } catch {
+            result = .failure(error)
+        }
+        counter.finish()
+        await shown.value
+        return result
+    }
+
+    private func lookupImportedFrames(_ cull: CardCull) async throws
         -> ([ImportFrame.ID: AlreadyImportedMatch], ImportHistoryStore.ReadIssue?) {
         // The session is already scanning, so no new move can start while this one finishes.
         await frameMoveTask?.value
         await finishRollRestorations()
         try Task.checkCancellation()
-        let history = importHistory, resolve = resolveImportRoll
+        let history = importHistory, resolve = resolveImportRoll, candidates = cull.candidates
         importLookupFrameCount = candidates.count
         defer {
             for removal in rollsForgottenDuringImportLookup.values { removal.apply() }
@@ -739,6 +745,9 @@ extension RollModel {
         var index: ImportedFrameIndex?
         while true {
             let rolls = bookmarks.rolls, notConnected = unavailableRolls
+            func libraryIsCurrent() -> Bool {
+                notConnected == unavailableRolls && rolls.elementsEqual(bookmarks.rolls, by: { $0.id == $1.id && $0.name == $1.name })
+            }
             let lookup = Task.detached(priority: .userInitiated) { [index] in
                 var updated = try index ?? ImportedFrameIndex(candidates: candidates)
                 let matches = try updated.findMatches(history: history, rolls: rolls,
@@ -753,8 +762,11 @@ extension RollModel {
             await finishRollRestorations()
             try Task.checkCancellation()
             let (updated, matches, issue) = try result.get()
-            if rolls.elementsEqual(bookmarks.rolls, by: { $0.id == $1.id && $0.name == $1.name }) {
-                return (matches, issue)
+            if libraryIsCurrent() {
+                try await cull.verifySources()
+                if rollRestorations.isEmpty && libraryIsCurrent() { return (matches, issue) }
+                await finishRollRestorations()
+                try Task.checkCancellation()
             }
             index = updated
         }
@@ -765,7 +777,7 @@ extension RollModel {
         importSession = .scanning(card: card, done: done, of: total)
     }
 
-    private func importScanEnded(_ result: Result<CardCull, Error>, headers: [Frame],
+    private func importScanEnded(_ result: Result<CardCull, Error>,
                                  alreadyImported: [ImportFrame.ID: AlreadyImportedMatch],
                                  recordIssue: ImportHistoryStore.ReadIssue?, run: Int) {
         guard run == importRun, case .scanning(let card, _, _) = importSession else { return }
@@ -779,7 +791,7 @@ extension RollModel {
                 message = RollIssues.noFramesLine(folderName: card.name, unreadable: [])
                 return
             }
-            importSession = .reviewing(ImportReview(card: card, frames: cull.frames, headers: headers, settings: importSettings.cull,
+            importSession = .reviewing(ImportReview(card: card, frames: cull.frames, settings: importSettings.cull,
                                                     culling: importSettings.isCulling, isFolder: importsFolder,
                                                     alreadyImported: alreadyImported, recordIssue: recordIssue))
         case .failure(let error) where error is CancellationError:
@@ -791,6 +803,9 @@ extension RollModel {
 
     private func failureText(_ error: Error, card: Card) -> String {
         if !FileManager.default.fileExists(atPath: card.volume.path) { return Self.removedText(card, isFolder: importsFolder) }
+        if case .rawChanged(let raw)? = error as? CardCull.Failure {
+            return "\(raw.lastPathComponent) kept changing on \(card.name). Import again when it’s finished."
+        }
         if importsFolder {
             if case .unreadable? = error as? CardCull.Failure { return "Argent may not read \(card.name)" }
             return "Argent could not read \(card.name)"

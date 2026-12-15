@@ -187,6 +187,72 @@ import Testing
         }
     }
 
+    @Test(arguments: [false, true])
+    func aReplacementDuringLookupUsesItsOwnPreviewAndCullDate(originalHadPreview: Bool) async throws {
+        try await Self.withCard { fixture in
+            let model = fixture.model
+            let path = "DCIM/100MSDCF/DSC00001.ARW"
+            let raw = fixture.card.volume.appendingPathComponent(path)
+            if originalHadPreview {
+                try Data(ImportSessionTests.previewARW(captured: "2026:11:11 10:00:00", shade: 0.5)).write(to: raw)
+            }
+            let roll = try await fixture.importCard()
+            let gate = WorkGate()
+            defer { gate.release() }
+            let folder = URL(fileURLWithPath: roll.path, isDirectory: true)
+            model.resolveImportRoll = { _ in gate.hold(); return folder }
+            model.startImport(fixture.card)
+            try await gate.waitUntilHeld()
+            if originalHadPreview {
+                try writeSequenceHeader(raw, captured: "2026:11:12 10:00:00", tail: Data("X".utf8))
+            } else {
+                try Data(ImportSessionTests.previewARW(captured: "2026:11:12 10:00:00", shade: 0.5))
+                    .write(to: raw, options: .atomic)
+            }
+            let replacement = try #require(ImportedFrameFingerprint.read(from: raw))
+            gate.release()
+            await model.importTask?.value
+
+            var review = try #require(model.currentImportReview)
+            #expect(review.alreadyImported.count == 2)
+            #expect(review.alreadyImported[path] == nil && review.isKept(path))
+            #expect(review.defaultName == "2026-11-12")
+            let frame = try #require(review.frames.first { $0.id == path }?.frame)
+            #expect(frame.info.captureDate.map(ImportedFrameFingerprint.wholeMilliseconds) == replacement.captureDateMs)
+            #expect(review.frames.last?.id == path)
+            #expect((frame.info.preview == nil) == originalHadPreview)
+            review.judge(with: .init(failedBelow: 2))
+            #expect(review.verdicts[path]?.keep == originalHadPreview)
+        }
+    }
+
+    @Test func repeatedReplacementsStopTheScanInsteadOfPublishingStaleScores() async throws {
+        try await Self.withCard { fixture in
+            let model = fixture.model
+            let other = try fixture.emptyRoll("Other")
+            let raw = fixture.card.volume.appendingPathComponent("DCIM/100MSDCF/DSC00001.ARW")
+            let data = try Data(contentsOf: raw)
+            let calls = Mutex(0)
+            model.resolveImportRoll = { _ in
+                let pass = calls.withLock { $0 += 1; return $0 }
+                if pass <= 2 {
+                    do { try data.write(to: raw, options: .atomic) }
+                    catch { Issue.record(error) }
+                }
+                return URL(fileURLWithPath: other.path)
+            }
+            model.startImport(fixture.card)
+            await model.importTask?.value
+            #expect(calls.withLock { $0 } == 2)
+            guard case .failed(_, let message, _) = model.importSession else {
+                Issue.record("A changing file reached the review")
+                return
+            }
+            #expect(message.contains(raw.lastPathComponent))
+            #expect(model.importLookupFrameCount == nil)
+        }
+    }
+
     @Test func aRenameDuringLookupSuppliesTheCurrentRollName() async throws {
         try await Self.withCard { fixture in
             let model = fixture.model

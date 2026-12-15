@@ -159,7 +159,7 @@ extension AgentConsentTests {
         defer { try? fixture.remove() }
         let model = agentFixtureModel(fixture)
         let card = Card(volume: fixture.roll, name: "Fixture card", rawCount: 0)
-        let review = ImportReview(card: card, frames: [], headers: [], settings: CullSettings())
+        let review = ImportReview(card: card, frames: [], settings: CullSettings())
         #expect(AgentsPopover.canShowFrame(in: model))
 
         model.importSession = .reviewing(review)

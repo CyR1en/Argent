@@ -533,10 +533,15 @@ import Testing
         let added = try lookup.roll(named: "Added")
         let first = try lookup.raw(in: lookup.source)
         let second = try lookup.raw(named: "DSC00002.ARW", in: lookup.source)
-        _ = try lookup.raw(in: existing.url)
-        _ = try lookup.raw(named: second.lastPathComponent, in: added.url)
+        let firstCopy = try lookup.raw(in: existing.url)
+        let secondCopy = try lookup.raw(named: second.lastPathComponent, in: added.url)
         let candidates = try await CardCull.run(folder: lookup.source).candidates
-        var index = try ImportedFrameIndex(candidates: candidates)
+        let reads = Mutex<[String]>([])
+        var index = try ImportedFrameIndex(candidates: candidates) { url in
+            reads.withLock { $0.append(url.canonicalPath) }
+            return try ARWFrameInfo.read(from: url)
+        }
+        #expect(reads.withLock { $0 }.isEmpty)
         var resolved: [UUID] = []
         let resolve = lookup.bookmarks.folderResolver
         func matches(_ rolls: [BookmarkStore.LibraryRoll]) throws -> [String: AlreadyImportedMatch] {
@@ -546,12 +551,97 @@ import Testing
             }
         }
         let initial = try matches([existing.entry])
+        #expect(reads.withLock { $0 } == [firstCopy.canonicalPath])
         #expect(initial[first.lastPathComponent]?.rollID == existing.entry.id)
         #expect(initial[second.lastPathComponent] == nil)
         let updated = try matches([existing.entry, added.entry])
+        #expect(reads.withLock { $0 } == [firstCopy.canonicalPath, secondCopy.canonicalPath])
         #expect(updated[first.lastPathComponent] == initial[first.lastPathComponent])
         #expect(updated[second.lastPathComponent]?.rollID == added.entry.id)
         #expect(resolved == [existing.entry.id, added.entry.id])
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func aLostRollCopyReopensOnlyTheAffectedLookups(recorded: Bool, replaced: Bool) throws {
+        let lookup = try Lookup()
+        defer { lookup.close() }
+        let winning = try lookup.roll(named: "Winning")
+        let other = try lookup.roll(named: "Other")
+        let added = try lookup.roll(named: "Added")
+        let first = try lookup.raw(in: lookup.source)
+        let second = try lookup.raw(named: "DSC00002.ARW", in: lookup.source)
+        let copies = try [first, second].map { try lookup.raw(named: $0.lastPathComponent, in: winning.url) }
+        _ = try lookup.raw(in: other.url)
+        if recorded {
+            lookup.history.record(try copies.map { try lookup.record(for: $0, in: winning.entry.id) })
+        }
+        var index = try ImportedFrameIndex(candidates: [lookup.candidate(first), lookup.candidate(second)])
+        let resolve = lookup.bookmarks.folderResolver
+        let rolls = [winning.entry, other.entry]
+        let initial = try index.findMatches(history: lookup.history, rolls: rolls, resolve: resolve)
+        try #require(initial.count == 2 && initial.values.allSatisfy { $0.rollID == winning.entry.id })
+        for copy in copies {
+            if replaced {
+                let different = Self.minimalARW(captured: "2026:11:15 10:00:00")
+                try #require(SourceStamp.of(copy)?.size == Int64(different.count))
+                try different.write(to: copy, options: .atomic)
+            } else {
+                try FileManager.default.removeItem(at: copy)
+            }
+        }
+        let updated = try index.findMatches(history: lookup.history, rolls: rolls + [added.entry], resolve: resolve)
+        #expect(updated == [first.path: .init(rollID: other.entry.id, rollName: "Other")])
+        #expect(lookup.history.records(in: winning.entry.id).isEmpty)
+        let repeated = try index.findMatches(history: lookup.history, rolls: rolls + [added.entry]) { _ in
+            Issue.record("The replacement and missing copies were already checked")
+            return nil
+        }
+        #expect(repeated == updated)
+    }
+
+    @Test(arguments: [false, true])
+    func aCachedCopyFollowsItsRollOfflineAndBack(recorded: Bool) throws {
+        let lookup = try Lookup()
+        defer { lookup.close() }
+        let roll = try lookup.roll(named: "Roll")
+        let raw = try lookup.raw(in: lookup.source)
+        _ = try lookup.raw(in: roll.url)
+        if recorded { lookup.history.record([try lookup.record(for: raw, in: roll.entry.id)]) }
+        var index = try ImportedFrameIndex(candidates: [lookup.candidate(raw)])
+        let resolve = lookup.bookmarks.folderResolver
+        let initial = try index.findMatches(history: lookup.history, rolls: [roll.entry], resolve: resolve)
+        try #require(initial[raw.path]?.state == .inRoll)
+        let offline = try index.findMatches(history: lookup.history, rolls: [roll.entry], notConnected: [roll.entry.id]) { _ in
+            Issue.record("The disconnected roll was asked for its folder")
+            return nil
+        }
+        #expect(offline[raw.path]?.state == (recorded ? .notConnected : nil))
+        let connected = try index.findMatches(history: lookup.history, rolls: [roll.entry], resolve: resolve)
+        #expect(connected == initial)
+    }
+
+    @Test func aCopyMovedWithinARollIsVerifiedAtItsNewPath() throws {
+        let lookup = try Lookup()
+        defer { lookup.close() }
+        var roll = try lookup.roll(named: "Roll")
+        let raw = try lookup.raw(in: lookup.source)
+        let copy = try lookup.raw(in: roll.url)
+        roll.entry.frameCount = 1
+        lookup.history.record([try lookup.record(for: raw, in: roll.entry.id)])
+        var index = try ImportedFrameIndex(candidates: [lookup.candidate(raw)])
+        let resolve = lookup.bookmarks.folderResolver
+        let initial = try index.findMatches(history: lookup.history, rolls: [roll.entry], resolve: resolve)
+        try #require(initial[raw.path]?.state == .inRoll)
+        let subfolder = roll.url.appendingPathComponent("DCIM")
+        try FileManager.default.createDirectory(at: subfolder, withIntermediateDirectories: false)
+        let moved = subfolder.appendingPathComponent(copy.lastPathComponent)
+        try FileManager.default.moveItem(at: copy, to: moved)
+        let updated = try index.findMatches(history: lookup.history, rolls: [roll.entry], resolve: resolve)
+        #expect(updated == initial)
+        #expect(lookup.history.records(in: roll.entry.id).isEmpty)
+        try FileManager.default.removeItem(at: moved)
+        let gone = try index.findMatches(history: lookup.history, rolls: [roll.entry], resolve: resolve)
+        #expect(gone.isEmpty)
     }
 
     @Test(arguments: [false, true], [false, true])

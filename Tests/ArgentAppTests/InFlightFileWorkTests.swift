@@ -11,7 +11,7 @@ import Testing
             let second = try writeRaw("DSC02.ARW", in: source)
             let card = Card(volume: source, name: "Card", rawCount: 2)
             let inputs = [first, second].map { CullInput(path: $0.lastPathComponent, captureDate: nil, scores: nil) }
-            var review = ImportReview(card: card, frames: inputs, headers: [], settings: CullSettings(), culling: false)
+            var review = ImportReview(card: card, frames: inputs, settings: CullSettings(), culling: false)
             review.name = "Imported Roll"
             let saved = UserDefaults.standard.data(forKey: ImportSettings.key)
             model.importSettings.destination = .folder(destination)
