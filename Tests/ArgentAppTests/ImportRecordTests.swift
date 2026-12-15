@@ -303,10 +303,12 @@ import Testing
             let lookup = WorkGate(), restoring = WorkGate()
             defer { lookup.release(); restoring.release() }
             let resolved = Mutex<[UUID: Int]>([:])
+            // The imported roll's drive is away. Other answers, so restoring the roll must not ask it again.
+            let otherID = other.id, otherFolder = URL(fileURLWithPath: other.path, isDirectory: true)
             model.resolveImportRoll = { entry in
                 resolved.withLock { $0[entry.id, default: 0] += 1 }
                 lookup.hold()
-                return nil
+                return entry.id == otherID ? otherFolder : nil
             }
             model.startImport(fixture.card)
             try await lookup.waitUntilHeld()
@@ -326,6 +328,45 @@ import Testing
             #expect(review.alreadyImported.values.allSatisfy { $0.rollID == roll.id })
             #expect(model.importHistory.records(in: roll.id).count == fixture.card.rawCount)
             #expect(resolved.withLock { $0 } == [roll.id: 1, other.id: 1])
+        }
+    }
+
+    /// The roll's drive does not answer the first lookup. Undo restores another roll meanwhile, so the lookup runs
+    /// again, and the roll's folder, back by then, has the last word on its frames.
+    @Test(arguments: [false, true])
+    func aRollThatDidNotAnswerIsAskedAgainWhenUndoRepeatsTheLookup(framesKept: Bool) async throws {
+        try await Self.withCard { fixture in
+            let model = fixture.model
+            let roll = try await fixture.importCard()
+            let other = try fixture.emptyRoll("Other")
+            let removal = try #require(model.removeLibraryRollWithUndo(id: other.id))
+            if !framesKept {
+                for raw in RollScanner.rawFiles(in: URL(fileURLWithPath: roll.path)) { try FileManager.default.removeItem(at: raw) }
+            }
+            let gate = WorkGate()
+            defer { gate.release() }
+            let rollID = roll.id, folder = model.resolveImportRoll
+            let asked = Mutex(0)
+            model.resolveImportRoll = { entry in
+                guard entry.id == rollID, asked.withLock({ $0 += 1; return $0 }) == 1 else { return folder(entry) }
+                gate.hold()
+                return nil
+            }
+            model.startImport(fixture.card)
+            try await gate.waitUntilHeld()
+            await model.restoreLibraryRoll(removal)?.value
+            gate.release()
+            await model.importTask?.value
+
+            let review = try #require(model.currentImportReview)
+            #expect(asked.withLock { $0 } == 2)
+            if framesKept {
+                #expect(review.alreadyImported.count == fixture.card.rawCount)
+                #expect(review.alreadyImported.values.allSatisfy { $0.rollID == rollID && $0.state == .inRoll })
+            } else {
+                #expect(review.alreadyImported.isEmpty)
+            }
+            #expect(model.importHistory.records(in: rollID).count == (framesKept ? fixture.card.rawCount : 0))
         }
     }
 

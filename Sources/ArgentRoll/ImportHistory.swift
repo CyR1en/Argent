@@ -476,14 +476,18 @@ public struct ImportedFrameIndex: Sendable {
         var inspected = IndexSet()
         var dependents: [ObservedFile: IndexSet] = [:]
         var unreadable = IndexSet()
-        var unreachableRecords = IndexSet()
+        /// The candidates a record or a scan asked of this roll's folder while it could not be reached or listed in
+        /// full. No file stands for that answer, so only asking the folder again can say it is back.
+        var unreached = IndexSet()
         var unavailableSources = IndexSet()
 
+        /// The candidates to check in this roll again. A roll the app believes is away is not asked.
         func changedCopies() throws -> IndexSet {
-            guard !offline, let folder, !dependents.isEmpty else { return unreadable }
+            guard !offline else { return unreadable }
+            var changed = unreadable.union(unreached)
+            guard let folder, !dependents.isEmpty else { return changed }
             let accessing = folder.startAccessingSecurityScopedResource()
             defer { if accessing { folder.stopAccessingSecurityScopedResource() } }
-            var changed = unreadable
             for (file, indices) in dependents {
                 try Task.checkCancellation()
                 if !file.isCurrent { changed.formUnion(indices) }
@@ -498,14 +502,13 @@ public struct ImportedFrameIndex: Sendable {
                 dependents[file] = remaining.isEmpty ? nil : remaining
             }
             unreadable.subtract(indices)
-            unreachableRecords.subtract(indices)
+            unreached.subtract(indices)
             unavailableSources.subtract(indices)
             inspected.subtract(indices)
         }
 
         func retrying(_ candidates: IndexSet, changed: IndexSet) -> IndexSet {
-            let deferred = offline ? unavailableSources : unavailableSources.union(unreachableRecords)
-            return deferred.intersection(candidates).union(changed)
+            unavailableSources.intersection(candidates).union(changed)
         }
     }
 
@@ -714,7 +717,7 @@ public struct ImportedFrameIndex: Sendable {
                     case .isSource:
                         break
                     case .missing, .unreachable, .unreadable:
-                        if copy == .unreachable { inspection.unreachableRecords.insert(index) }
+                        if copy == .unreachable { inspection.unreached.insert(index) }
                         if copy == .unreadable { inspection.unreadable.insert(index) }
                         if record.removedAt != nil {
                             inspection.matches[index] = .removed(record.importedAt)
@@ -747,7 +750,10 @@ public struct ImportedFrameIndex: Sendable {
                     continue
                 }
             }
-            guard let folder = try folder(for: roll) else { continue }
+            guard let folder = try folder(for: roll) else {
+                updated[roll.id]?.unreached.formUnion(needed)
+                continue
+            }
             let accessing = folder.startAccessingSecurityScopedResource()
             defer { if accessing { folder.stopAccessingSecurityScopedResource() } }
 
@@ -788,7 +794,11 @@ public struct ImportedFrameIndex: Sendable {
                     inspection.matches[source.index] = .inRoll(importedAt: nil)
                 }
             }
-            if complete { inspection.inspected.formUnion(inspecting) }
+            if complete {
+                inspection.inspected.formUnion(inspecting)
+            } else {
+                inspection.unreached.formUnion(needed)
+            }
             updated[roll.id] = inspection
         }
 

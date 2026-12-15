@@ -916,7 +916,97 @@ import Testing
         #expect(updated[source.path]?.rollID == first.entry.id)
     }
 
-    @Test func losingAMatchDoesNotRecheckAnUnrelatedOfflineRecord() throws {
+    /// The library is the same from one lookup to the next, so only the roll's own folder can say it is back. A
+    /// bookmark may fail to resolve, or resolve to a folder whose drive has just gone.
+    @Test(arguments: [false, true], [false, true])
+    func aRollThatCouldNotBeReachedIsAskedAgainUntilItAnswers(recorded: Bool, resolved: Bool) throws {
+        let lookup = try Lookup()
+        defer { lookup.close() }
+        let roll = try lookup.roll(named: "Roll")
+        let raw = try lookup.raw(in: lookup.source)
+        _ = try lookup.raw(in: roll.url)
+        if recorded { lookup.history.record([try lookup.record(for: raw, in: roll.entry.id)]) }
+        let candidate = lookup.candidate(raw)
+        var index = try ImportedFrameIndex(candidates: [candidate])
+        let away = lookup.root.appendingPathComponent("Away")
+        try FileManager.default.moveItem(at: roll.url, to: away)
+        var asked = 0
+        func unreached(_: BookmarkStore.LibraryRoll) -> URL? {
+            asked += 1
+            return resolved ? roll.url : nil
+        }
+        let first = try index.findMatches(history: lookup.history, rolls: [roll.entry], resolve: unreached)
+        #expect(first[raw.path]?.state == (recorded ? .notConnected : nil))
+        let stillAway = try index.findMatches(history: lookup.history, rolls: [roll.entry], resolve: unreached)
+        #expect(stillAway == first)
+        #expect(asked == 2)
+        #expect(lookup.history.records(in: roll.entry.id).count == (recorded ? 1 : 0))
+        try FileManager.default.moveItem(at: away, to: roll.url)
+        let reached = try index.findMatches(history: lookup.history, rolls: [roll.entry]) { _ in roll.url }
+        #expect(reached == [raw.path: .init(rollID: roll.entry.id, rollName: "Roll")])
+        let fresh = try ImportedFrameIndex.findMatches(for: [candidate], history: lookup.history, rolls: [roll.entry]) { _ in roll.url }
+        #expect(reached == fresh)
+        #expect(lookup.history.records(in: roll.entry.id).count == (recorded ? 1 : 0))
+    }
+
+    @Test(arguments: [false, true])
+    func aRecordStopsAnsweringOnceItsRollIsReachedWithoutTheFrame(resolved: Bool) throws {
+        let lookup = try Lookup()
+        defer { lookup.close() }
+        let roll = try lookup.roll(named: "Roll")
+        let raw = try lookup.raw(in: lookup.source)
+        lookup.history.record([try lookup.record(for: raw, in: roll.entry.id)])
+        var index = try ImportedFrameIndex(candidates: [lookup.candidate(raw)])
+        let away = lookup.root.appendingPathComponent("Away")
+        try FileManager.default.moveItem(at: roll.url, to: away)
+        let unreached = try index.findMatches(history: lookup.history, rolls: [roll.entry]) { _ in resolved ? roll.url : nil }
+        #expect(unreached[raw.path]?.state == .notConnected)
+        try FileManager.default.moveItem(at: away, to: roll.url)
+        let reached = try index.findMatches(history: lookup.history, rolls: [roll.entry]) { _ in roll.url }
+        #expect(reached.isEmpty)
+        #expect(lookup.history.records(in: roll.entry.id).isEmpty)
+    }
+
+    @Test(arguments: [false, true])
+    func aRollReachedAgainIsScannedInItsPlaceBeforeLaterFolders(resolved: Bool) throws {
+        let lookup = try Lookup()
+        defer { lookup.close() }
+        let first = try lookup.roll(named: "First")
+        let last = try lookup.roll(named: "Last")
+        let inBoth = try lookup.raw(in: lookup.source)
+        let inFirst = try lookup.raw(named: "DSC00002.ARW", in: lookup.source)
+        let inNeither = try lookup.raw(named: "DSC00003.ARW", in: lookup.source)
+        _ = try lookup.raw(in: first.url)
+        _ = try lookup.raw(named: "DSC00002.ARW", in: first.url)
+        _ = try lookup.raw(in: last.url)
+        let candidates = [inBoth, inFirst, inNeither].map(lookup.candidate)
+        let rolls = [first.entry, last.entry]
+        var index = try ImportedFrameIndex(candidates: candidates)
+        let away = lookup.root.appendingPathComponent("Away")
+        try FileManager.default.moveItem(at: first.url, to: away)
+        let unreached = try index.findMatches(history: lookup.history, rolls: rolls) {
+            $0.id == last.entry.id ? last.url : resolved ? first.url : nil
+        }
+        #expect(unreached == [inBoth.path: .init(rollID: last.entry.id, rollName: "Last")])
+        try FileManager.default.moveItem(at: away, to: first.url)
+        var visited: [UUID] = []
+        let reached = try index.findMatches(history: lookup.history, rolls: rolls) {
+            visited.append($0.id)
+            return $0.id == first.entry.id ? first.url : last.url
+        }
+        #expect(visited == [first.entry.id])
+        #expect(reached == [inBoth.path: .init(rollID: first.entry.id, rollName: "First"),
+                            inFirst.path: .init(rollID: first.entry.id, rollName: "First")])
+        let fresh = try ImportedFrameIndex.findMatches(for: candidates, history: lookup.history, rolls: rolls) {
+            $0.id == first.entry.id ? first.url : last.url
+        }
+        #expect(reached == fresh)
+    }
+
+    /// A roll the app believes is away is not asked. One that only failed to answer is asked again about its own
+    /// record, once, and the frame that lost its match elsewhere is not looked for in it.
+    @Test(arguments: [false, true])
+    func losingAMatchAddsNoWorkForAnUnrelatedRecordInARollThatIsAway(knownOffline: Bool) throws {
         let lookup = try Lookup()
         defer { lookup.close() }
         var offline = try lookup.roll(named: "Offline")
@@ -927,15 +1017,20 @@ import Testing
         offline.entry.frameCount = 1
         lookup.history.record([try lookup.record(for: b, in: offline.entry.id)])
         var index = try ImportedFrameIndex(candidates: [lookup.candidate(a), lookup.candidate(b)])
-        let initial = try index.findMatches(history: lookup.history, rolls: [offline.entry, last.entry]) {
-            $0.id == last.entry.id ? last.url : nil
+        let notConnected: Set<UUID> = knownOffline ? [offline.entry.id] : []
+        var asked: [UUID] = []
+        func resolve(_ roll: BookmarkStore.LibraryRoll) -> URL? {
+            asked.append(roll.id)
+            return roll.id == last.entry.id ? last.url : nil
         }
+        let initial = try index.findMatches(history: lookup.history, rolls: [offline.entry, last.entry],
+                                            notConnected: notConnected, resolve: resolve)
         #expect(initial[a.path]?.rollID == last.entry.id)
         #expect(initial[b.path]?.state == .notConnected)
-        let updated = try index.findMatches(history: lookup.history, rolls: [offline.entry]) { _ in
-            Issue.record("Only the unrelated frame was recorded here")
-            return nil
-        }
+        asked = []
+        let updated = try index.findMatches(history: lookup.history, rolls: [offline.entry],
+                                            notConnected: notConnected, resolve: resolve)
+        #expect(asked == (knownOffline ? [] : [offline.entry.id]))
         #expect(updated[a.path] == nil)
         #expect(updated[b.path] == initial[b.path])
     }
