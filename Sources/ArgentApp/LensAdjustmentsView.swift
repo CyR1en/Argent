@@ -332,11 +332,12 @@ extension RollModel {
     /// A delayed measurement must never be set on another photograph, replace a newer lens edit or join an active drag: it
     /// sets nothing then. `source` is the frame's files as they were at the press, the raw and each raw a merge was made
     /// from: a file put in the place of one since is a photograph nobody asked about (`autoStraighten`), so nothing is said
-    /// of what was measured either. `suggestion` is nil when the measurement failed. One the settings already equal still
-    /// says what it found, since pressing Auto again is no failure.
+    /// of what was measured either. `onDisk` is whether each was still the file on disk when the measurement came back
+    /// (`isOnDisk`); what the roll has heard of since is asked here. `suggestion` is nil when the measurement failed. One
+    /// the settings already equal still says what it found, since pressing Auto again is no failure.
     func finishAutoDefringe(_ suggestion: LensSettings.Defringe?, measuredWith lens: LensSettings, source: FrameSourceRequest,
-                            for frame: Frame) -> AutoDefringeOutcome {
-        guard pictureSource(for: frame) == source, source.isCurrent else { return .photoChanged }
+                            onDisk: Bool, for frame: Frame) -> AutoDefringeOutcome {
+        guard onDisk, pictureSource(for: frame) == source else { return .photoChanged }
         guard let suggestion else { return .failed }
         guard let found = FoundFringes(suggestion) else { return .nothingFound }
         guard canAdjust(frame), manualGestures[frame.url] == nil, lensSettings(for: frame) == lens else { return .superseded }
@@ -363,9 +364,14 @@ extension RollModel {
         } catch {
             suggestion = nil
         }
+        let onDisk = await Self.isOnDisk(source)
         guard !Task.isCancelled, generation == manualGeneration, shownFrame?.url == frame.url else { return nil }
-        return finishAutoDefringe(suggestion, measuredWith: lens, source: source, for: frame)
+        return finishAutoDefringe(suggestion, measuredWith: lens, source: source, onDisk: onDisk, for: frame)
     }
+
+    /// Whether each of `source`'s files is still the one on disk. A merge has a file for each raw it was made from and a
+    /// share can be slow to answer for each, so none is asked on the main actor.
+    @concurrent nonisolated static func isOnDisk(_ source: FrameSourceRequest) async -> Bool { source.isCurrent }
 
     /// The least a Defringe hue range's two ends stand apart (`LensSettings.setting(_:to:)`).
     static let lensHueGap: Float = 10
