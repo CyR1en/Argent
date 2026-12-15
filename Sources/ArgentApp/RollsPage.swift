@@ -110,6 +110,12 @@ struct RollsPage: View {
             #endif
         }
         .onChange(of: model.library) { model.loadLibraryCovers(oldestFirst: browser.oldestFirst) }
+        .task(id: model.library.isEmpty, priority: .utility) {
+            guard !model.library.isEmpty, model.librarySearch.isEmpty else { return }
+            let index = await RollSearchIndex.prepared(for: model.library)
+            guard !Task.isCancelled, model.librarySearch.isEmpty else { return }
+            model.librarySearch = index
+        }
         .sheet(item: $browser.presentation) { panel in
             RollsDialog(presentation: panel) { id in
                 browser.presentation = .preview(id, index: 0)

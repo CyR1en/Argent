@@ -67,8 +67,7 @@ extension RollModel {
     private static let libraryLog = Logger(subsystem: "camera.argent.Argent", category: "library")
 
     func libraryRolls(matching filter: String = "", oldestFirst: Bool = false) -> [BookmarkStore.LibraryRoll] {
-        let needle = filter.replacingOccurrences(of: ",", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let matched = needle.isEmpty ? library : library.filter { $0.matchesLibrarySearch(needle) }
+        let matched = librarySearch.filter(library, matching: filter)
         // Rolls of one date, as a card imported twice in a day, list the one added last first.
         return matched.sorted { $0.date == $1.date ? $0.added > $1.added : oldestFirst ? $0.date < $1.date : $0.date > $1.date }
     }

@@ -84,7 +84,10 @@ import Testing
             #expect(model.libraryRolls(matching: "oth").map(\.name) == ["Other"])
             #expect(model.libraryRolls(matching: "  ").count == 2)
             #expect(model.libraryRolls(matching: "nothing").isEmpty)
-            #expect(RollMonth.grouping(model.libraryRolls()).map(\.title) == ["May 2033", "September 2001"])
+            let sections = RollMonth.grouping(model.libraryRolls())
+            #expect(sections.map(\.id) == ["2033-5", "2001-9"])
+            let style = Date.FormatStyle(calendar: Calendar(identifier: .gregorian), timeZone: .gmt).month(.wide).year()
+            #expect(sections.map(\.title) == model.libraryRolls().map { $0.date.formatted(style) })
         }
     }
 
@@ -100,13 +103,17 @@ import Testing
             let earlier = try #require(model.bookmarks.addRoll(other, name: "Weekend", origin: .inPlace,
                                                               at: capture.addingTimeInterval(-30 * 86400)))
             model.library = model.bookmarks.rolls
-            #expect(entry.displayName == "December 8" && entry.dateStamp == "Tuesday")
+            let style = Date.FormatStyle(calendar: Calendar(identifier: .gregorian), timeZone: .gmt)
+            let day = capture.formatted(style.month(.wide).day())
+            let abbreviated = capture.formatted(style.weekday(.abbreviated).month(.abbreviated).day())
+            let month = capture.formatted(style.month(.wide).year())
+            #expect(entry.displayName == day && entry.dateStamp == capture.formatted(style.weekday(.wide)))
             #expect(entry.name == "2026-12-08")
             let browser = RollsBrowser()
             let december = try #require(browser.results(in: model).months.first)
-            #expect(december.title == "December 2026")
+            #expect(december.title == month)
             browser.toggle(december)
-            for query in ["  MONTREAL ", "Tue, Dec 8", "December 2026", "2026-12-08", "December 8"] {
+            for query in ["  MONTREAL ", abbreviated, month, "2026-12-08", day] {
                 browser.query = query
                 let matches = browser.results(in: model)
                 #expect(matches.months == [december])
@@ -119,6 +126,39 @@ import Testing
             #expect(browser.isCollapsed(december))
             #expect(browser.results(in: model).months.flatMap(\.rolls) == [earlier, entry])
             #expect(RollsBrowser().results(in: model).months.first == december)
+        }
+    }
+
+    @Test func repeatedSearchTracksChangesToTheSameRollAndItsDateFormat() async throws {
+        try await Self.withModel { model, roll, _ in
+            let nearMidnight = try Date("2026-12-08T00:20:00Z", strategy: .iso8601)
+            var entry = try #require(model.bookmarks.addRoll(roll, name: "Winter", origin: .imported,
+                                                             source: "Montréal", at: nearMidnight))
+            var index = await RollSearchIndex.prepared(for: [entry])
+            func finds(_ query: String, locale: String = "en_US", zone: TimeZone = .gmt) -> Bool {
+                index.filter([entry], matching: query, locale: Locale(identifier: locale), localTimeZone: zone) == [entry]
+            }
+            #expect(finds("montreal"))
+            #expect(finds("WINTER"))
+            #expect(finds("Tue, Dec 8"))
+            #expect(finds("8 December", locale: "en_GB"))
+            #expect(!finds("December 8", locale: "en_GB"))
+            #expect(finds("8 décembre", locale: "fr_FR"))
+            #expect(!finds("December", locale: "fr_FR"))
+            entry.name = "Market"
+            #expect(!finds("Winter"))
+            #expect(finds("Market"))
+            entry.source = "Québec"
+            #expect(!finds("montreal"))
+            #expect(finds("quebec"))
+            let denver = try #require(TimeZone(identifier: "America/Denver"))
+            #expect(finds("2026-12-07", zone: denver))
+            #expect(!finds("2026-12-08", zone: denver))
+            entry.firstCapture = nearMidnight
+            #expect(finds("2026-12-08", zone: denver))
+            entry.firstCapture = nearMidnight.addingTimeInterval(86400)
+            #expect(!finds("2026-12-08", zone: denver))
+            #expect(finds("2026-12-09", zone: denver))
         }
     }
 

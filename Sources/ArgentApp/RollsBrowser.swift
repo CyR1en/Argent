@@ -131,23 +131,81 @@ extension BookmarkStore.LibraryRoll {
         case .inPlace: volume.map { "Added in place on \($0)" } ?? "Added in place"
         }
     }
+}
 
-    func matchesLibrarySearch(_ needle: String) -> Bool {
-        func matches(_ text: String) -> Bool {
-            text.replacingOccurrences(of: ",", with: "").range(of: needle, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+struct RollSearchIndex: Sendable {
+    private struct Fields: Equatable {
+        let name: String
+        let source: String
+        let date: Date
+        let zone: TimeZone
+        let locale: Locale
+
+        func terms() -> [String] {
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = zone
+            let style = Date.FormatStyle(locale: locale, calendar: calendar, timeZone: zone)
+            return [
+                name, source, RollDates.iso(date, calendar: calendar),
+                date.formatted(style.weekday(.wide).month(.wide).day().year()),
+                date.formatted(style.weekday(.abbreviated).month(.abbreviated).day().year()),
+                date.formatted(style.month(.wide).year()),
+                date.formatted(style.month(.wide).day()),
+                date.formatted(style.weekday(.abbreviated).month(.abbreviated).day()),
+            ].map { normalize($0, locale: locale) }
         }
-        if matches(name) || matches(sourceLabel) || matches(RollDates.iso(self)) { return true }
-        let style = RollDates.style(self)
-        return matches(date.formatted(style.weekday(.wide).month(.wide).day().year()))
-            || matches(date.formatted(style.weekday(.abbreviated).month(.abbreviated).day().year()))
-            || matches(date.formatted(style.month(.wide).year()))
+    }
+
+    private var entries: [UUID: (fields: Fields, terms: [String])] = [:]
+    var isEmpty: Bool { entries.isEmpty }
+
+    @concurrent static func prepared(for rolls: [BookmarkStore.LibraryRoll]) async -> Self {
+        var index = Self()
+        let locale = Locale.current, zone = TimeZone.current
+        for roll in rolls {
+            guard !Task.isCancelled else { break }
+            _ = index.terms(for: roll, locale: locale, localTimeZone: zone)
+        }
+        return index
+    }
+
+    private mutating func terms(for roll: BookmarkStore.LibraryRoll, locale: Locale, localTimeZone: TimeZone) -> [String] {
+        let fields = Fields(name: roll.name, source: roll.sourceLabel, date: roll.date,
+                            zone: RollDates.timeZone(for: roll, localTimeZone: localTimeZone), locale: locale)
+        if let cached = entries[roll.id], cached.fields == fields { return cached.terms }
+        let terms = fields.terms()
+        entries[roll.id] = (fields, terms)
+        return terms
+    }
+
+    private static func normalize(_ text: String, locale: Locale) -> String {
+        text.replacingOccurrences(of: ",", with: "").folding(options: [.caseInsensitive, .diacriticInsensitive], locale: locale)
+    }
+
+    mutating func filter(_ rolls: [BookmarkStore.LibraryRoll], matching query: String,
+                         locale: Locale = .current, localTimeZone: TimeZone = .current) -> [BookmarkStore.LibraryRoll] {
+        guard !query.isEmpty else { return rolls }
+        let needle = Self.normalize(query, locale: locale).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !needle.isEmpty else { return rolls }
+        let matches = rolls.filter { roll in
+            terms(for: roll, locale: locale, localTimeZone: localTimeZone).contains { $0.contains(needle) }
+        }
+        if entries.count > rolls.count {
+            let ids = Set(rolls.map(\.id))
+            entries = entries.filter { ids.contains($0.key) }
+        }
+        return matches
     }
 }
 
 enum RollDates {
+    static func timeZone(for roll: BookmarkStore.LibraryRoll, localTimeZone: TimeZone) -> TimeZone {
+        roll.firstCapture == nil ? localTimeZone : .gmt
+    }
+
     static func calendar(for roll: BookmarkStore.LibraryRoll, localTimeZone: TimeZone = .current) -> Calendar {
         var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = roll.firstCapture == nil ? localTimeZone : TimeZone(secondsFromGMT: 0)!
+        calendar.timeZone = timeZone(for: roll, localTimeZone: localTimeZone)
         return calendar
     }
 
@@ -157,7 +215,11 @@ enum RollDates {
     }
 
     static func iso(_ roll: BookmarkStore.LibraryRoll) -> String {
-        let parts = calendar(for: roll).dateComponents([.year, .month, .day], from: roll.date)
+        iso(roll.date, calendar: calendar(for: roll))
+    }
+
+    static func iso(_ date: Date, calendar: Calendar) -> String {
+        let parts = calendar.dateComponents([.year, .month, .day], from: date)
         return String(format: "%04d-%02d-%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0)
     }
 }
@@ -182,7 +244,7 @@ struct RollMonth: Identifiable, Equatable {
             let id = "\(parts.year ?? 0)-\(parts.month ?? 0)"
             let first = rolls[0]
             let calendar = RollDates.calendar(for: first, localTimeZone: localTimeZone)
-            let title = first.date.formatted(Date.FormatStyle(timeZone: calendar.timeZone).month(.wide).year())
+            let title = first.date.formatted(Date.FormatStyle(calendar: calendar, timeZone: calendar.timeZone).month(.wide).year())
             return RollMonth(id: id, title: title, rolls: rolls)
         }
     }
