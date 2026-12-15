@@ -741,7 +741,8 @@ import Testing
         }
     }
 
-    /// One pass of `noTableIsMadeUntilItsMenuIsAskedFor`: whether the count stood still until the menu, and moved by one for it.
+    /// One pass of `noTableIsMadeUntilItsMenuIsAskedFor`: whether the count stood still until the menu. That the menu then moved
+    /// it by one is checked on every pass.
     private func drawingMakesNoTable(heldTo: Bool) async throws -> Bool {
         final class Seen { var quiet = false }
         let seen = Seen()
@@ -776,10 +777,11 @@ import Testing
             let drawn = InspectorMenus.tablesMade
             _ = amount.menu(for: try rightClick(at: Self.centre(of: amount), in: window))
             let asked = InspectorMenus.tablesMade
-            seen.quiet = drawn == made && asked == made + 1
+            // Nothing else runs between those two readings, so this one holds on every pass: the menu makes its one table.
+            #expect(asked == drawn + 1)
+            seen.quiet = drawn == made
             guard heldTo else { return }
             #expect(drawn == made)
-            #expect(asked == made + 1)
         }
         return seen.quiet
     }
