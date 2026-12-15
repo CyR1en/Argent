@@ -181,14 +181,17 @@ import Testing
 
             // The raw replaced on disk before the roll has heard of it. A measurement that failed says the same:
             // "Couldn’t analyze this photo" would be about a photo that is gone.
+            // Nothing is waited for from here to the last of these: the roll's own watch of its files, which would take the
+            // frame's edit from it, has no turn before then.
             try (Data(contentsOf: frame.url) + Data([0])).write(to: frame.url, options: .atomic)
             try #require(model.pictureSource(for: frame) == asked)
-            let onDisk = await RollModel.isOnDisk(asked)
+            let onDisk = asked.isCurrent
             #expect(!onDisk)
             for measured in [suggestion, .default, nil] {
                 #expect(model.finishAutoDefringe(measured, measuredWith: lens, source: asked, onDisk: onDisk, for: frame) == .photoChanged)
                 #expect(nothingWasSet())
             }
+            #expect(await RollModel.isOnDisk(asked) == false)
         }
     }
 
@@ -223,14 +226,17 @@ import Testing
             let whole = await RollModel.isOnDisk(asked)
             #expect(whole && model.finishAutoDefringe(.default, measuredWith: lens, source: asked, onDisk: whole, for: merged) == .nothingFound)
 
+            // Nothing is waited for from here to the last of these: the roll's own watch of its files, which would hear of
+            // the change itself, has no turn before the roll is told of it below.
             try fixture.replace(2)
             try #require(SourceStamp.of(document) == asked.source && model.pictureSource(for: merged) == asked)
-            let onDisk = await RollModel.isOnDisk(asked)
+            let onDisk = asked.isCurrent
             #expect(!onDisk && model.finishAutoDefringe(.default, measuredWith: lens, source: asked, onDisk: onDisk, for: merged) == .photoChanged)
             // And once the roll has heard of it, whatever the disk said when the measurement came back.
             try #require(model.forgetChangedSources())
             #expect(model.pictureSource(for: merged) != asked)
             #expect(model.finishAutoDefringe(.default, measuredWith: lens, source: asked, onDisk: true, for: merged) == .photoChanged)
+            #expect(await RollModel.isOnDisk(asked) == false)
         }
     }
 
