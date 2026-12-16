@@ -165,4 +165,16 @@ import Testing
             #expect(effect.state == expected)
         }
     }
+
+    @Test func wordmarkRendersTheEmblemBesideArgent() throws {
+        let renderer = ImageRenderer(content: Wordmark().padding(4))
+        renderer.scale = 2
+        let rep = NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
+        // The emblem's leading outer strip sits at x = 4..10pt (8..20px at 2x) and is warm orange.
+        let sample = try #require(rep.colorAt(x: 11, y: rep.pixelsHigh / 2)?.usingColorSpace(.sRGB))
+        #expect(sample.alphaComponent > 0.9)
+        #expect(sample.redComponent > 0.7)
+        #expect(sample.redComponent > sample.greenComponent)
+        #expect(sample.greenComponent > sample.blueComponent)
+    }
 }

@@ -473,4 +473,53 @@ import Testing
             try await waitFor { !model.maskModels.isRunning }
         }
     }
+
+    @Test func rollsWorkspaceFloatsOverTransparentChromeWithUniformInsets() async throws {
+        try await Self.withRoll { model in
+            let wasSideRail = AppearanceSettings.shared.rollsUseSideRail
+            defer { AppearanceSettings.shared.rollsUseSideRail = wasSideRail }
+            AppearanceSettings.shared.rollsUseSideRail = false
+            model.showWorkspacePage(.rolls)
+            #expect(RollsStyle.ground == Graphite.workspace)
+
+            _ = NSApplication.shared
+            let size = NSSize(width: 1280, height: 860)
+            let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled, .fullSizeContentView],
+                                  backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            defer { window.close() }
+            window.contentView = NSHostingView(rootView: ContentView().environment(model))
+
+            @MainActor func scrollViews(in view: NSView) -> [NSScrollView] {
+                (view as? NSScrollView).map { [$0] } ?? view.subviews.flatMap(scrollViews)
+            }
+            let root = try #require(window.contentView?.superview)
+            let inset = Graphite.Metric.workspaceInset
+
+            @MainActor func waitForScroll(minX expectedMinX: CGFloat) async throws -> NSRect {
+                for _ in 0..<200 {
+                    root.layoutSubtreeIfNeeded()
+                    if let scroller = scrollViews(in: root).first {
+                        let rect = scroller.convert(scroller.bounds, to: nil)
+                        if abs(rect.minX - expectedMinX) < 1 { return rect }
+                    }
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+                let scroller = try #require(scrollViews(in: root).first, "no scroll view on Rolls")
+                return scroller.convert(scroller.bounds, to: nil)
+            }
+
+            let topNavRect = try await waitForScroll(minX: inset)
+            #expect(abs(topNavRect.minX - inset) < 1)
+            #expect(abs(topNavRect.maxX - (size.width - inset)) < 1)
+            #expect(abs(topNavRect.minY - inset) < 1)
+            #expect(topNavRect.maxY <= size.height - Graphite.Metric.titleStripHeight)
+
+            AppearanceSettings.shared.rollsUseSideRail = true
+            let sideRailRect = try await waitForScroll(minX: Graphite.Metric.railWidth)
+            #expect(abs(sideRailRect.minX - Graphite.Metric.railWidth) < 1)
+            #expect(abs(sideRailRect.maxX - (size.width - inset)) < 1)
+            #expect(abs(sideRailRect.minY - inset) < 1)
+        }
+    }
 }

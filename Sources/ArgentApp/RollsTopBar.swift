@@ -11,29 +11,20 @@ struct RollsTopBar: View {
     @Environment(RollModel.self) private var model
     @Environment(AgentState.self) private var agents: AgentState?
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            strip(compact: false)
-            strip(compact: true)
-        }
-        .overlay(alignment: .bottom) {
-            if navigation == .top {
-                (contrast == .increased ? Graphite.strongBorder : Graphite.hairline)
-                    .frame(height: 1)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
+        GlassEffectContainer(spacing: Graphite.Metric.s) {
+            ViewThatFits(in: .horizontal) {
+                strip(compact: false)
+                strip(compact: true)
             }
         }
     }
 
     private func strip(compact: Bool) -> some View {
-        TitleStripLayout(trailing: Graphite.Metric.edge) {
-            HStack(spacing: Graphite.Metric.s) {
-                mark
-                Wordmark().tracking(-0.6)
-            }
-            .allowsHitTesting(false)
+        TitleStripLayout {
+            Wordmark()
             if navigation == .top {
                 tabs
             } else {
@@ -49,28 +40,11 @@ struct RollsTopBar: View {
         }
     }
 
-    private var mark: some View {
-        HStack(spacing: 0.5) {
-            Color(red: 201 / 255, green: 117 / 255, blue: 64 / 255)
-            Graphite.text
-        }
-        .frame(width: 20, height: 20)
-        .clipShape(.rect(cornerRadius: 4))
-        .overlay {
-            HStack(spacing: 0.5) {
-                Color(red: 1, green: 202 / 255, blue: 145 / 255)
-                Graphite.chrome
-            }
-            .frame(width: 11.5, height: 11.5)
-            .clipShape(Circle())
-        }
-        .accessibilityHidden(true)
-    }
-
     private var tabs: some View {
         let name = model.openLibraryRoll?.displayName ?? model.roll?.name
         let status = RailTooltip.content(for: .develop, model: model).status
-        return HStack(spacing: 3) {
+        let shape = RoundedRectangle(cornerRadius: Graphite.Metric.segmentRadius + 2, style: .continuous)
+        return HStack(spacing: 2) {
             RollsTab(title: "Library", symbol: "film", isCurrent: true) {
                 browser.scrollToTop()
             }
@@ -88,6 +62,21 @@ struct RollsTopBar: View {
             .help(status ?? name.map { "Develop · \($0) (⌘D)" } ?? "Open a roll first")
             .accessibilityValue(status ?? "")
         }
+        .padding(2)
+        .hoverGlide(axis: .horizontal, ink: 0.08, depth: 0.94)
+        .environment(\.isOnGlass, true)
+        .background {
+            if reduceTransparency {
+                shape.fill(Graphite.floatingOpaque)
+            }
+        }
+        .overlay {
+            if contrast == .increased {
+                shape.strokeBorder(Graphite.strongBorder, lineWidth: 1)
+                    .allowsHitTesting(false)
+            }
+        }
+        .glassEffect(reduceTransparency ? .identity : .regular, in: shape)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Workspace")
     }
@@ -103,48 +92,54 @@ private struct RollsTab: View {
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.hoverGlide) private var hoverGlide
     @State private var hovered = false
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: Graphite.Metric.actionRadius, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: Graphite.Metric.segmentRadius, style: .continuous)
         let highlighted = isCurrent || (hovered && isEnabled)
         let ink = highlighted || contrast == .increased ? Graphite.text : Graphite.secondaryText
+        let glides = !isCurrent && hoverGlide != nil
         Button(action: action) {
-            HStack(spacing: Graphite.Metric.s) {
+            HStack(spacing: 6) {
                 Group {
                     if progress != nil || wantsAttention {
-                        RailGlyph(symbol: symbol, size: 28, iconSize: 14, isActive: highlighted,
+                        RailGlyph(symbol: symbol, size: 22, iconSize: 13.5, isActive: highlighted,
                                   progress: progress, wantsAttention: wantsAttention)
                     } else {
                         Image(systemName: symbol)
-                            .font(.system(size: 14))
+                            .font(.system(size: 13.5, weight: .medium))
                             .foregroundStyle(isCurrent ? RollsStyle.accent : ink)
+                            .frame(width: 16)
                     }
                 }
-                .frame(width: 16)
                 .accessibilityHidden(true)
                 Text(verbatim: title)
-                    .font(DisplayFace.font(size: 13.5, face: "Medium"))
+                    .font(DisplayFace.font(size: 13, face: "Medium"))
                     .foregroundStyle(ink)
                     .lineLimit(1)
             }
-            .padding(.horizontal, 15)
-            .frame(height: Graphite.Metric.actionHeight)
+            .padding(.horizontal, 13)
+            .frame(height: Graphite.Metric.controlHeight)
             .background {
-                if highlighted {
-                    shape.fill(Graphite.ink(0.09))
+                if isCurrent {
+                    shape.fill(Graphite.segmentThumb)
                         .overlay {
-                            if isCurrent {
-                                shape.strokeBorder(contrast == .increased ? Graphite.strongBorder : Graphite.ink(0.055), lineWidth: 1)
+                            if contrast == .increased {
+                                shape.strokeBorder(Graphite.strongBorder, lineWidth: 1)
                             }
                         }
+                        .shadow(color: Color.black.opacity(0.22), radius: 1.5, y: 0.5)
+                } else if hovered && isEnabled && !glides {
+                    shape.fill(Graphite.hoverFill)
                 }
             }
             .contentShape(shape)
         }
         .buttonStyle(.plain)
-        .opacity(isEnabled ? 1 : 0.78)
+        .opacity(isEnabled ? 1 : 0.42)
         .onHover { hovered = $0 }
+        .joinsHoverGlide(radius: Graphite.Metric.segmentRadius, isJoined: !isCurrent)
         .animation(reduceMotion ? nil : Graphite.Motion.quick, value: hovered)
         .accessibilityLabel(title)
         .accessibilityAddTraits(isCurrent ? .isSelected : [])
