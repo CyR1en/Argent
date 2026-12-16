@@ -58,15 +58,43 @@ struct TitleStrip: View {
     }
 }
 
+/// The split negative-and-print emblem beside "Argent" in the title strip.
+struct ArgentMark: View {
+    var text: Color?
+    var chrome: Color?
+
+    var body: some View {
+        HStack(spacing: 0.5) {
+            Color(red: 201 / 255, green: 117 / 255, blue: 64 / 255)
+            text ?? Graphite.text
+        }
+        .frame(width: 20, height: 20)
+        .clipShape(.rect(cornerRadius: 4))
+        .overlay {
+            HStack(spacing: 0.5) {
+                Color(red: 1, green: 202 / 255, blue: 145 / 255)
+                chrome ?? Graphite.chrome
+            }
+            .frame(width: 11.5, height: 11.5)
+            .clipShape(Circle())
+        }
+        .accessibilityHidden(true)
+    }
+}
+
 /// "Argent", beside the window's buttons on every page.
 struct Wordmark: View {
     var body: some View {
-        Text("Argent")
-            .font(Graphite.Typeface.wordmark)
-            .foregroundStyle(Graphite.shellText)
-            .accessibilityAddTraits(.isHeader)
-            .fixedSize()
-            .allowsHitTesting(false)
+        HStack(spacing: Graphite.Metric.s) {
+            ArgentMark()
+            Text("Argent")
+                .font(Graphite.Typeface.wordmark)
+                .tracking(-0.6)
+                .foregroundStyle(Graphite.shellText)
+                .accessibilityAddTraits(.isHeader)
+        }
+        .fixedSize()
+        .allowsHitTesting(false)
     }
 }
 

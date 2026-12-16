@@ -57,10 +57,14 @@ struct DevelopProof: View {
             .padding(.leading, 20)
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            Text("Argent")
-                .font(Graphite.Typeface.wordmark)
-                .padding(.leading, Graphite.Metric.titleStripLeading)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: Graphite.Metric.s) {
+                ArgentMark(text: colors.text, chrome: colors.chrome)
+                Text("Argent")
+                    .font(Graphite.Typeface.wordmark)
+                    .tracking(-0.6)
+            }
+            .padding(.leading, Graphite.Metric.titleStripLeading)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .foregroundStyle(colors.ink)
         .frame(height: Graphite.Metric.titleStripHeight)

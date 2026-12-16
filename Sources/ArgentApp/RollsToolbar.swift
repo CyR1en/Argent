@@ -2,7 +2,7 @@ import SwiftUI
 
 @MainActor enum RollsStyle {
     private static var graphite: Bool { AppearanceSettings.shared.themeID == "graphite" && Graphite.isDark }
-    static var ground: Color { graphite ? Graphite.well : Graphite.workspace }
+    static var ground: Color { Graphite.workspace }
     static var accent: Color { graphite ? Color(red: 0.94, green: 0.69, blue: 0.44) : Graphite.selection }
     static var primary: Color { graphite ? Color(red: 0.97, green: 0.90, blue: 0.80) : Graphite.primaryTop }
     static var field: Color { Graphite.isDark ? .black.opacity(0.22) : .white.opacity(0.52) }
@@ -45,10 +45,15 @@ struct RollsMetrics {
 struct RollsOptionsMenu: View {
     let browser: RollsBrowser
     @Environment(RollModel.self) private var model
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var contrast
     @State private var hovered = false
 
     var body: some View {
         @Bindable var settings = AppearanceSettings.shared
+        let active = hovered && isEnabled
         Menu {
             Toggle("Use side rail", isOn: $settings.rollsUseSideRail)
             Section("Filmstrip appearance") {
@@ -60,13 +65,27 @@ struct RollsOptionsMenu: View {
             Button("Keyboard shortcuts") { browser.presentation = .shortcuts }
             Button("Settings…") { model.toggleSettingsPage() }
         } label: {
-            RailGlyph(symbol: "gearshape", size: 32, iconSize: 17, isActive: hovered,
+            RailGlyph(symbol: "gearshape", size: Graphite.Metric.actionHeight, iconSize: 16, isActive: active,
                       progress: model.modelPacksFraction, wantsAttention: model.modelPacksWantAttention)
-                .background(hovered ? Graphite.hoverFill : .clear, in: .rect(cornerRadius: 8))
-                .contentShape(Rectangle())
+                .background {
+                    if reduceTransparency {
+                        Circle().fill(Graphite.floatingOpaque)
+                    }
+                    Circle().fill(Graphite.ink(active ? 0.06 : 0))
+                }
+                .overlay {
+                    if contrast == .increased {
+                        Circle().strokeBorder(Graphite.strongBorder, lineWidth: 1)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .glassEffect(reduceTransparency ? .identity : Graphite.controlGlass(isEnabled: isEnabled), in: Circle())
+                .contentShape(Circle())
         }
         .graphiteMenu()
+        .opacity(isEnabled ? 1 : 0.42)
         .onHover { hovered = $0 }
+        .animation(reduceMotion ? nil : Graphite.Motion.quick, value: active)
         .accessibilityLabel("Library options and settings")
         .help("Library options and settings")
     }
