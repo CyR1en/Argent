@@ -108,8 +108,297 @@ public struct PrintTone: Sendable, Equatable, Hashable {
     }
 
     package struct NegativeTable: Sendable {
-        let values: [SIMD3<Float>]
-        let gray: SIMD3<Float>?
+        package let values: [SIMD3<Float>]
+        package let gray: SIMD3<Float>?
+    }
+
+    package struct BatchWriter: Sendable {
+        let burn: Float
+        let dodge: Float
+        let rated: Float
+        let ratedGain: Float
+        let map: PrintExposureMap
+        let uniformStop: SIMD3<Float>
+        let encoding: LogEncoding
+        let shape: Shape
+        let burnColour: Float
+        let whiteHold: WhiteHold?
+        let usesNeutralOffset: Bool
+        let isMonochrome: Bool
+        let isLayerLog: Bool
+        let solveColour: Bool
+        package let gray: SIMD3<Float>?
+        let layerExposure: LayerExposureFast?
+
+        @inline(__always)
+        package func writeTable(referenceStops: Float, labBalance: SIMD3<Float>, printExposure: Float,
+                                white: SIMD3<Float>,
+                                negSampler: LUT3D.Sampler, printSampler: LUT3D.Sampler,
+                                negValues: UnsafePointer<SIMD3<Float>>?,
+                                neededMask: (UInt64, UInt64),
+                                into destPtr: UnsafeMutablePointer<SIMD4<Float>>) throws {
+            guard referenceStops.isFinite else { throw PrintToneError.invalidValues }
+            let luma = SIMD3<Float>(0.2627, 0.6780, 0.0593)
+            let offset: SIMD3<Float>
+            if usesNeutralOffset {
+                let paperStops = labBalance + SIMD3<Float>(repeating: printExposure)
+                let neutralStops = SIMD3<Float>(repeating: dot(paperStops, luma))
+                let chroma = paperStops - neutralStops
+                let spread = chroma.max() - chroma.min()
+                let t = min(max((spread - 0.20) / (0.60 - 0.20), 0), 1)
+                let keep = 1 - t * t * (3 - 2 * t)
+                offset = map.offset(along: keep == 1 && !map.isDiagonal ? paperStops : neutralStops + chroma * keep)
+            } else {
+                offset = map.offset(stops: SIMD3<Float>(repeating: printExposure) + labBalance)
+            }
+            let logMidGray = log2(Float(0.18))
+            let entries = PrintToneTableInfo.entries
+            let h: Float = 0.004
+            let twoH: Float = 2 * h
+            let dx = SIMD3<Float>(h, 0, 0)
+            let dy = SIMD3<Float>(0, h, 0)
+            let dz = SIMD3<Float>(0, 0, h)
+
+            @inline(__always)
+            func printed(_ amounts: SIMD3<Float>) -> SIMD3<Float> {
+                printSampler.sample(encoded: LUT3D.clamp(amounts, .zero, SIMD3(repeating: 1)))
+            }
+
+            @inline(__always)
+            func solveEntry(_ index: Int)
+                -> (value: SIMD4<Float>, held: Bool, answered: (value: SIMD3<Float>, plain: SIMD3<Float>)?,
+                    needsPrevious: Bool, plain: SIMD3<Float>, lowBound: SIMD3<Float>, highBound: SIMD3<Float>, colourShare: Float) {
+                let scene = PrintToneTableInfo.firstStops + Float(index) * PrintToneTableInfo.stepStops
+                let stopsHere = PrintTone.stops(baseLog2: logMidGray + scene, ratedStops: rated, burn: burn, dodge: dodge,
+                                                referenceStops: referenceStops, shape: shape)
+                guard stopsHere != 0 else { return (.zero, false, nil, false, .zero, .zero, .zero, 0) }
+                let colourShare = !isMonochrome ? min(max(-stopsHere, 0) * burnColour, 1) : 0
+                let plain = stopsHere * uniformStop
+                guard solveColour else { return (SIMD4(plain, colourShare), false, nil, false, plain, plain, plain, colourShare) }
+                let negative: SIMD3<Float>
+                if let negValues {
+                    negative = negValues[index]
+                } else if let layerExposure {
+                    let level = encoding.midGray * exp2(scene)
+                    let exposed = GamutCompression.compress(gray.map { $0 * level } ?? SIMD3(repeating: level)) * ratedGain
+                    negative = negSampler.storedSample(layerExposure.address(exposed: exposed))
+                } else {
+                    negative = negSampler.sample(encoded: SIMD3<Float>(repeating: encoding.encode(encoding.midGray * exp2(scene + rated))))
+                }
+                let film = negative + offset
+                let unmoved = printed(film)
+                let s0 = printSampler.sampleWithJacobian(unitEncoded: film + plain)
+                let movedPlain = s0.value
+                let wanted = dot(movedPlain, luma)
+                let base = dot(unmoved, luma)
+                guard base > 1e-5, wanted > 1e-6 else {
+                    return (SIMD4(plain, colourShare), false, nil, false, plain, plain, plain, colourShare)
+                }
+                let target = unmoved * (wanted / base)
+                var delta = plain
+                let limit = abs(plain) + SIMD3(repeating: 0.002)
+                let lowBound = plain - limit
+                let highBound = plain + limit
+
+                @inline(__always)
+                func columnAt(_ d: SIMD3<Float>, _ axis: SIMD3<Float>) -> SIMD3<Float> {
+                    ((printed(film + (d + axis)) - target) - (printed(film + (d - axis)) - target)) / twoH
+                }
+
+                var cachedCol0: SIMD3<Float>?
+                var cachedCol1: SIMD3<Float>?
+                var cachedCol2: SIMD3<Float>?
+
+                if let whiteHold {
+                    let here = movedPlain
+                    let nearX = here.x >= white.x - whiteHold.margin
+                    let nearY = here.y >= white.y - whiteHold.margin
+                    let nearZ = here.z >= white.z - whiteHold.margin
+                    var atWhite = false
+                    if nearX || nearY || nearZ {
+                        if map.isDiagonal {
+                            if nearX {
+                                let c0 = columnAt(delta, dx); cachedCol0 = c0
+                                if c0.x * map.units.x <= whiteHold.slope { atWhite = true }
+                            }
+                            if !atWhite && nearY {
+                                let c1 = columnAt(delta, dy); cachedCol1 = c1
+                                if c1.y * map.units.y <= whiteHold.slope { atWhite = true }
+                            }
+                            if !atWhite && nearZ {
+                                let c2 = columnAt(delta, dz); cachedCol2 = c2
+                                if c2.z * map.units.z <= whiteHold.slope { atWhite = true }
+                            }
+                        } else {
+                            let c0 = columnAt(delta, dx)
+                            let c1 = columnAt(delta, dy)
+                            let c2 = columnAt(delta, dz)
+                            cachedCol0 = c0; cachedCol1 = c1; cachedCol2 = c2
+                            if let ops = map.offsetPerStop {
+                                if nearX {
+                                    let s = ops[0]
+                                    if c0.x * s.x + c1.x * s.y + c2.x * s.z <= whiteHold.slope { atWhite = true }
+                                }
+                                if !atWhite && nearY {
+                                    let s = ops[1]
+                                    if c0.y * s.x + c1.y * s.y + c2.y * s.z <= whiteHold.slope { atWhite = true }
+                                }
+                                if !atWhite && nearZ {
+                                    let s = ops[2]
+                                    if c0.z * s.x + c1.z * s.y + c2.z * s.z <= whiteHold.slope { atWhite = true }
+                                }
+                            } else {
+                                if nearX && c0.x * map.units.x <= whiteHold.slope { atWhite = true }
+                                else if nearY && c1.y * map.units.y <= whiteHold.slope { atWhite = true }
+                                else if nearZ && c2.z * map.units.z <= whiteHold.slope { atWhite = true }
+                            }
+                        }
+                    }
+                    if atWhite {
+                        return (.zero, true, nil, true, plain, lowBound, highBound, colourShare)
+                    }
+                }
+
+                var curError = movedPlain - target
+                var best = delta
+                var bestErrSq = simd_length_squared(curError)
+                var c0 = s0.dx, c1 = s0.dy, c2 = s0.dz
+                for _ in 0..<8 {
+                    if bestErrSq <= 1e-14 { break }
+                    let r0 = simd_cross(c1, c2)
+                    let det = simd_dot(c0, r0)
+                    guard abs(det) > 1e-9 else { break }
+                    let invDet = 1.0 / det
+                    let r1 = simd_cross(c2, c0)
+                    let r2 = simd_cross(c0, c1)
+                    let step = SIMD3<Float>(
+                        simd_dot(r0, curError),
+                        simd_dot(r1, curError),
+                        simd_dot(r2, curError)
+                    ) * invDet
+                    guard step.x.isFinite, step.y.isFinite, step.z.isFinite else { break }
+                    let nextDelta = LUT3D.clamp(delta - step, lowBound, highBound)
+                    if nextDelta == delta { break }
+                    delta = nextDelta
+                    let sample = printSampler.sampleWithJacobian(unitEncoded: film + delta)
+                    c0 = sample.dx; c1 = sample.dy; c2 = sample.dz
+                    curError = sample.value - target
+                    let errSq = simd_length_squared(curError)
+                    if errSq < bestErrSq { best = delta; bestErrSq = errSq }
+                }
+                if bestErrSq > 1e-12 {
+                    delta = plain
+                    curError = movedPlain - target
+                    best = plain
+                    var bestError = simd_length(curError)
+                    for iter in 0..<8 {
+                        if curError == .zero { break }
+                        let fc0 = iter == 0 ? (cachedCol0 ?? columnAt(delta, dx)) : columnAt(delta, dx)
+                        let fc1 = iter == 0 ? (cachedCol1 ?? columnAt(delta, dy)) : columnAt(delta, dy)
+                        let fc2 = iter == 0 ? (cachedCol2 ?? columnAt(delta, dz)) : columnAt(delta, dz)
+                        let jacobian = simd_float3x3(fc0, fc1, fc2)
+                        guard abs(jacobian.determinant) > 1e-9 else { break }
+                        let step = jacobian.inverse * curError
+                        guard step.x.isFinite, step.y.isFinite, step.z.isFinite else { break }
+                        let nextDelta = LUT3D.clamp(delta - step, lowBound, highBound)
+                        if nextDelta == delta { break }
+                        delta = nextDelta
+                        curError = printed(film + delta) - target
+                        let size = simd_length(curError)
+                        if size < bestError { best = delta; bestError = size }
+                    }
+                }
+                return (SIMD4(best, colourShare), false, (best, plain), false, plain, lowBound, highBound, colourShare)
+            }
+
+            var compLo: UInt64 = 0, compHi: UInt64 = 0
+            var heldLo: UInt64 = 0, heldHi: UInt64 = 0
+            var hasAnsLo: UInt64 = 0, hasAnsHi: UInt64 = 0
+            @inline(__always) func testBit(_ lo: UInt64, _ hi: UInt64, _ i: Int) -> Bool {
+                i < 64 ? ((lo & (UInt64(1) << UInt64(i))) != 0) : ((hi & (UInt64(1) << UInt64(i - 64))) != 0)
+            }
+            @inline(__always) func setBit(_ lo: inout UInt64, _ hi: inout UInt64, _ i: Int) {
+                if i < 64 { lo |= UInt64(1) << UInt64(i) } else { hi |= UInt64(1) << UInt64(i - 64) }
+            }
+            withUnsafeTemporaryAllocation(of: (SIMD3<Float>, SIMD3<Float>).self, capacity: entries) { ansBuf in
+                let ansPtr = ansBuf.baseAddress!
+                @inline(__always) func store(_ index: Int, _ value: SIMD4<Float>, _ held: Bool,
+                                             _ answered: (value: SIMD3<Float>, plain: SIMD3<Float>)?) {
+                    destPtr[index] = value
+                    if held { setBit(&heldLo, &heldHi, index) }
+                    if let answered {
+                        ansPtr[index] = (answered.value, answered.plain)
+                        setBit(&hasAnsLo, &hasAnsHi, index)
+                    }
+                    setBit(&compLo, &compHi, index)
+                }
+                func ensure(_ index: Int) {
+                    if testBit(compLo, compHi, index) { return }
+                    let res = solveEntry(index)
+                    if !res.needsPrevious {
+                        store(index, res.value, res.held, res.answered)
+                        return
+                    }
+                    var prev: (value: SIMD3<Float>, plain: SIMD3<Float>)? = nil
+                    var j = index - 1
+                    while j >= 0 {
+                        if testBit(compLo, compHi, j) {
+                            if !testBit(heldLo, heldHi, j) {
+                                if testBit(hasAnsLo, hasAnsHi, j) {
+                                    let a = ansPtr[j]
+                                    prev = (a.0, a.1)
+                                }
+                                break
+                            }
+                        } else {
+                            let r = solveEntry(j)
+                            if !r.needsPrevious {
+                                store(j, r.value, r.held, r.answered)
+                                prev = r.answered
+                                break
+                            }
+                            setBit(&heldLo, &heldHi, j)
+                            setBit(&compLo, &compHi, j)
+                        }
+                        j -= 1
+                    }
+                    let kept = prev.map { res.plain * $0.value / $0.plain } ?? res.plain
+                    store(index, SIMD4(LUT3D.clamp(kept, res.lowBound, res.highBound), res.colourShare), true, prev)
+                }
+                var lo = neededMask.0
+                while lo != 0 {
+                    let bit = lo.trailingZeroBitCount
+                    lo &= lo &- 1
+                    if bit < entries { ensure(bit) }
+                }
+                var hi = neededMask.1
+                while hi != 0 {
+                    let bit = 64 + hi.trailingZeroBitCount
+                    hi &= hi &- 1
+                    if bit < entries { ensure(bit) }
+                }
+            }
+        }
+    }
+
+    package func makeBatchWriter(resolvedStock stock: Stock, settings: DevelopSettings,
+                                 hasPrecomputedNegatives: Bool) throws -> BatchWriter {
+        guard burn.isFinite, dodge.isFinite, burn >= 0, dodge >= 0 else { throw PrintToneError.invalidValues }
+        let shape = try self.shape()
+        let wh = try whiteHold()
+        let rated = settings.exposureStops(boxSpeed: stock.boxSpeed)
+        let map = stock.printExposureMap
+        let isMonochrome = stock.monochrome != nil
+        let isLayerLog = stock.negativeCoordinateSpace == .layerLog
+        let gray = stockGray(stock: stock, settings: settings)
+        let layerExposure = (!hasPrecomputedNegatives && isLayerLog)
+            ? LayerExposureFast(stock: stock, illuminantID: settings.captureIlluminantID) : nil
+        return BatchWriter(burn: burn, dodge: dodge, rated: rated, ratedGain: exp2(rated),
+                           map: map, uniformStop: map.uniformStop, encoding: stock.negative.encoding,
+                           shape: shape, burnColour: shape.burnColour, whiteHold: wh,
+                           usesNeutralOffset: usesNeutralOffset, isMonochrome: isMonochrome,
+                           isLayerLog: isLayerLog, solveColour: holdsColour && !isMonochrome,
+                           gray: gray, layerExposure: layerExposure)
     }
 
     package static func negativeTable(resolvedStock stock: Stock, settings: DevelopSettings) -> NegativeTable {

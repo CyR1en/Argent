@@ -221,16 +221,40 @@ extension SequenceAims {
             let illuminantID: String?
             let toneVersion: String
         }
-        var resolvedCache: [ResolvedKey: Stock] = [:]
-        var negCache: [NegKey: PrintTone.NegativeTable] = [:]
+        var resolvedCache: [ResolvedKey: (stock: Stock, index: Int)] = [:]
+        var uniqueResolved: [Stock] = []
+        var negCache: [NegKey: (offset: Int, gray: SIMD3<Float>?)] = [:]
+        var negSlab: [SIMD3<Float>] = []
 
-        let batchSize = 64
+        let batchSize = 256
         let grid = Response.levels
         let entries = PrintPatchBatch.toneTableEntries
         var prints = [FramePrint?](repeating: nil, count: frameCount)
         var failedPrints = [Bool](repeating: false, count: frameCount)
         var output: [RenderedLink] = []
         output.reserveCapacity(links.count)
+
+        struct StockSamplerPair: Sendable {
+            let negative: LUT3D.Sampler
+            let print: LUT3D.Sampler
+            let white: SIMD3<Float>
+        }
+        func withStockSamplers(_ stocks: [Stock], index: Int = 0,
+                               acc: inout [StockSamplerPair],
+                               _ body: (UnsafeBufferPointer<StockSamplerPair>) -> Void) {
+            if index == stocks.count {
+                acc.withUnsafeBufferPointer(body)
+                return
+            }
+            let s = stocks[index]
+            s.negative.withSampler { neg in
+                s.print.withSampler { pr in
+                    let white = pr.sample(encoded: SIMD3(repeating: 1))
+                    acc.append(StockSamplerPair(negative: neg, print: pr, white: white))
+                    withStockSamplers(stocks, index: index + 1, acc: &acc, body)
+                }
+            }
+        }
 
         for batchStart in stride(from: 0, to: links.count, by: batchSize) {
             if Task.isCancelled { return [] }
@@ -246,20 +270,33 @@ extension SequenceAims {
             if !missing.isEmpty {
                 struct FrameSetup: Sendable {
                     let frameIndex: Int
-                    let stock: Stock
                     let resolved: Stock
-                    let controls: RollControls
-                    let aim: PrintAim
                     let baseSettings: DevelopSettings
-                    let negTable: PrintTone.NegativeTable?
-                    let mask: (UInt64, UInt64)
+                    let burn: Float
                     let first: Int
                     let count: Int
                     let workOffset: Int
                     let toneOffset: Int
                 }
+                struct FrameWorkPlan: Sendable {
+                    let levelPlan: RollControls.LevelPlan
+                    let toneWriter: PrintTone.BatchWriter?
+                    let stockIndex: Int
+                    let negOffset: Int
+                    let mask: (UInt64, UInt64)
+                    let first: Int
+                    let workOffset: Int
+                    let toneOffset: Int
+                }
+                struct ChunkJob: Sendable {
+                    let planIndex: Int
+                    let loStart: Int
+                    let loEnd: Int
+                }
                 var setups: [FrameSetup] = []
+                var plans: [FrameWorkPlan] = []
                 setups.reserveCapacity(missing.count)
+                plans.reserveCapacity(missing.count)
                 var totalWork = 0
                 var totalToneLevels = 0
                 for index in missing {
@@ -282,74 +319,144 @@ extension SequenceAims {
                     let baseSettings = controls.settings(for: stock, aim: firstAim)
                     let rKey = ResolvedKey(stockID: stock.id, processID: baseSettings.processID, printMediumID: baseSettings.printMediumID)
                     let resolved: Stock
+                    let stockIndex: Int
                     if let cached = resolvedCache[rKey] {
-                        resolved = cached
+                        resolved = cached.stock
+                        stockIndex = cached.index
                     } else {
                         let r = (try? stock.resolved(processID: baseSettings.processID, printMediumID: baseSettings.printMediumID)) ?? stock
-                        resolvedCache[rKey] = r
+                        let idx = uniqueResolved.count
+                        uniqueResolved.append(r)
+                        resolvedCache[rKey] = (r, idx)
                         resolved = r
+                        stockIndex = idx
                     }
-                    let negTable: PrintTone.NegativeTable?
+                    var negOffset = -1
+                    var negGray: SIMD3<Float>? = nil
                     if baseSettings.tone.isActive && resolved.monochrome == nil {
                         let nKey = NegKey(stockID: resolved.id, processID: baseSettings.processID, printMediumID: baseSettings.printMediumID,
                                           ratedBits: baseSettings.exposureStops(boxSpeed: resolved.boxSpeed).bitPattern,
                                           illuminantID: baseSettings.captureIlluminantID, toneVersion: baseSettings.tone.version)
                         if let cached = negCache[nKey] {
-                            negTable = cached
+                            negOffset = cached.offset
+                            negGray = cached.gray
                         } else {
                             let built = PrintTone.negativeTable(resolvedStock: resolved, settings: baseSettings)
-                            negCache[nKey] = built
-                            negTable = built
+                            let off = negSlab.count
+                            negSlab.append(contentsOf: built.values)
+                            negCache[nKey] = (off, built.gray)
+                            negOffset = off
+                            negGray = built.gray
+                        }
+                    }
+                    let writer: PrintTone.BatchWriter?
+                    if baseSettings.tone.isActive {
+                        do {
+                            let w = try baseSettings.tone.makeBatchWriter(resolvedStock: resolved, settings: baseSettings,
+                                                                          hasPrecomputedNegatives: negOffset >= 0)
+                            if negOffset >= 0 && negGray != w.gray { negOffset = -1 }
+                            writer = w
+                        } catch {
+                            failedPrints[index] = true
+                            continue
                         }
                     } else {
-                        negTable = nil
+                        writer = nil
                     }
-                    let toneOffset = baseSettings.tone.isActive ? totalToneLevels : -1
-                    if baseSettings.tone.isActive { totalToneLevels += count }
-                    setups.append(FrameSetup(frameIndex: index, stock: stock, resolved: resolved, controls: controls, aim: aim,
-                                             baseSettings: baseSettings, negTable: negTable, mask: frameMasks[index],
-                                             first: first, count: count, workOffset: totalWork, toneOffset: toneOffset))
+                    let levelPlan = controls.levelPlan(for: stock, resolved: resolved, aim: aim)
+                    let toneOffset = writer != nil ? totalToneLevels : -1
+                    if writer != nil { totalToneLevels += count }
+                    setups.append(FrameSetup(frameIndex: index, resolved: resolved, baseSettings: baseSettings,
+                                             burn: aim.burn, first: first, count: count,
+                                             workOffset: totalWork, toneOffset: toneOffset))
+                    plans.append(FrameWorkPlan(levelPlan: levelPlan, toneWriter: writer, stockIndex: stockIndex,
+                                               negOffset: negOffset, mask: frameMasks[index], first: first,
+                                               workOffset: totalWork, toneOffset: toneOffset))
                     totalWork += count
                 }
                 if Task.isCancelled { return [] }
                 if !setups.isEmpty {
-                    var workMap = [(setupIndex: Int, levelOffset: Int)]()
-                    workMap.reserveCapacity(totalWork)
-                    for (si, s) in setups.enumerated() {
-                        for lo in 0..<s.count { workMap.append((si, lo)) }
+                    let chunkSize = 16
+                    var chunks: [ChunkJob] = []
+                    chunks.reserveCapacity((totalWork + chunkSize - 1) / chunkSize + setups.count)
+                    for (pi, s) in setups.enumerated() {
+                        var lo = 0
+                        while lo < s.count {
+                            let hi = min(s.count, lo + chunkSize)
+                            chunks.append(ChunkJob(planIndex: pi, loStart: lo, loEnd: hi))
+                            lo = hi
+                        }
                     }
                     var workOffsets = [SIMD3<Float>](repeating: .zero, count: totalWork)
                     var workTones = [SIMD4<Float>](repeating: .zero, count: totalToneLevels * entries)
-                    var workFailed = [Bool](repeating: false, count: totalWork)
-                    let readSetups = ParallelRead(value: setups)
-                    let readMap = ParallelRead(value: workMap)
-                    workOffsets.withUnsafeMutableBufferPointer { offBuf in
-                        workTones.withUnsafeMutableBufferPointer { toneBuf in
-                            workFailed.withUnsafeMutableBufferPointer { failBuf in
-                                let outOff = ParallelOutput(storage: offBuf)
-                                let outTone = ParallelOutput(storage: toneBuf)
-                                let outFail = ParallelOutput(storage: failBuf)
-                                DispatchQueue.concurrentPerform(iterations: totalWork) { w in
-                                    guard !Task.isCancelled else { return }
-                                    let job = readMap.value[w]
-                                    let s = readSetups.value[job.setupIndex]
-                                    let settings: DevelopSettings
-                                    if job.levelOffset == 0 {
-                                        settings = s.baseSettings
-                                    } else {
-                                        let aim = PrintAim(level: grid[s.first + job.levelOffset], cast: s.aim.cast,
-                                                           burn: s.aim.burn, dodge: s.aim.dodge, indoorBalance: s.aim.indoorBalance)
-                                        settings = s.controls.settings(for: s.stock, aim: aim)
-                                    }
-                                    outOff.write(settings.printOffset(for: s.resolved), at: w)
-                                    if s.toneOffset >= 0 {
-                                        let destStart = (s.toneOffset + job.levelOffset) * entries
-                                        let slice = UnsafeMutableBufferPointer(start: outTone.storage.baseAddress! + destStart, count: entries)
-                                        do {
-                                            try settings.tone.writeTable(resolvedStock: s.resolved, settings: settings,
-                                                                         precomputedNegatives: s.negTable, neededMask: s.mask, into: slice)
-                                        } catch {
-                                            outFail.write(true, at: w)
+                    var workFailed = [Bool](repeating: false, count: setups.count)
+                    var samplerAcc: [StockSamplerPair] = []
+                    samplerAcc.reserveCapacity(uniqueResolved.count)
+                    withStockSamplers(uniqueResolved, acc: &samplerAcc) { samplersBuf in
+                        negSlab.withUnsafeBufferPointer { negSlabBuf in
+                            grid.withUnsafeBufferPointer { gridBuf in
+                                plans.withUnsafeBufferPointer { plansBuf in
+                                    chunks.withUnsafeBufferPointer { chunksBuf in
+                                        workOffsets.withUnsafeMutableBufferPointer { offBuf in
+                                            workTones.withUnsafeMutableBufferPointer { toneBuf in
+                                                workFailed.withUnsafeMutableBufferPointer { failBuf in
+                                                    struct ParallelCtx: @unchecked Sendable {
+                                                        let samplers: UnsafePointer<StockSamplerPair>
+                                                        let negSlab: UnsafePointer<SIMD3<Float>>?
+                                                        let grid: UnsafePointer<Float>
+                                                        let plans: UnsafePointer<FrameWorkPlan>
+                                                        let chunks: UnsafePointer<ChunkJob>
+                                                        let outOff: UnsafeMutablePointer<SIMD3<Float>>
+                                                        let outTone: UnsafeMutablePointer<SIMD4<Float>>?
+                                                        let outFail: UnsafeMutablePointer<Bool>
+                                                    }
+                                                    let ctx = ParallelCtx(
+                                                        samplers: samplersBuf.baseAddress!,
+                                                        negSlab: negSlabBuf.baseAddress,
+                                                        grid: gridBuf.baseAddress!,
+                                                        plans: plansBuf.baseAddress!,
+                                                        chunks: chunksBuf.baseAddress!,
+                                                        outOff: offBuf.baseAddress!,
+                                                        outTone: toneBuf.baseAddress,
+                                                        outFail: failBuf.baseAddress!
+                                                    )
+                                                    let chunkCount = chunksBuf.count
+                                                    DispatchQueue.concurrentPerform(iterations: chunkCount) { ci in
+                                                        let job = ctx.chunks[ci]
+                                                        let plan = ctx.plans[job.planIndex]
+                                                        let sp = ctx.samplers[plan.stockIndex]
+                                                        let negPtr: UnsafePointer<SIMD3<Float>>? = (plan.negOffset >= 0 && ctx.negSlab != nil)
+                                                            ? (ctx.negSlab! + plan.negOffset) : nil
+                                                        let levelPlan = plan.levelPlan
+                                                        let writer = plan.toneWriter
+                                                        let mask = plan.mask
+                                                        let first = plan.first
+                                                        let workBase = plan.workOffset
+                                                        let toneBase = plan.toneOffset
+                                                        for lo in job.loStart..<job.loEnd {
+                                                            let level = ctx.grid[first &+ lo]
+                                                            let resolvedLevel = levelPlan.resolve(level: level, negative: sp.negative, print: sp.print)
+                                                            ctx.outOff[workBase &+ lo] = resolvedLevel.printOffset
+                                                            if let writer, let toneOutBase = ctx.outTone {
+                                                                let dest = toneOutBase + (toneBase &+ lo) &* entries
+                                                                do {
+                                                                    try writer.writeTable(referenceStops: level,
+                                                                                          labBalance: resolvedLevel.labBalance,
+                                                                                          printExposure: 0,
+                                                                                          white: sp.white,
+                                                                                          negSampler: sp.negative,
+                                                                                          printSampler: sp.print,
+                                                                                          negValues: negPtr,
+                                                                                          neededMask: mask,
+                                                                                          into: dest)
+                                                                } catch {
+                                                                    ctx.outFail[job.planIndex] = true
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -357,15 +464,13 @@ extension SequenceAims {
                         }
                     }
                     if Task.isCancelled { return [] }
-                    for s in setups {
-                        let start = s.workOffset
-                        let end = start + s.count
-                        var failed = false
-                        for w in start..<end where workFailed[w] { failed = true; break }
-                        if failed {
+                    for (si, s) in setups.enumerated() {
+                        if workFailed[si] {
                             failedPrints[s.frameIndex] = true
                             continue
                         }
+                        let start = s.workOffset
+                        let end = start + s.count
                         let offs = Array(workOffsets[start..<end])
                         let flatTones: [SIMD4<Float>]
                         if s.toneOffset >= 0 {
@@ -375,7 +480,7 @@ extension SequenceAims {
                             flatTones = []
                         }
                         prints[s.frameIndex] = FramePrint(resolved: s.resolved, baseSettings: s.baseSettings,
-                                                          burn: s.aim.burn, first: s.first, offsets: offs,
+                                                          burn: s.burn, first: s.first, offsets: offs,
                                                           toneTables: flatTones)
                     }
                 }
