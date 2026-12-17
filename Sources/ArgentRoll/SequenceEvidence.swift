@@ -2283,9 +2283,35 @@ extension SequenceEvidence {
         }
         let preliminary = seed ?? similarity(pairs)
         let tightB = preliminary.flatMap { coverage($0, a: sizeA, b: sizeB)?.tightB } ?? true
-        func region(_ pair: Correspondence) -> Int { tile(tightB ? pair.b : pair.a, size: tightB ? sizeB : sizeA) }
-        let tiles = Set(pairs.map(region)).sorted(), holdout = Set(tiles.enumerated().compactMap { $0.offset % 3 == 0 ? $0.element : nil })
-        let train = pairs.filter { !holdout.contains(region($0)) }, valid = pairs.filter { holdout.contains(region($0)) }
+        let regionSize = tightB ? sizeB : sizeA
+        let nPairs = pairs.count
+        var train: [Correspondence] = []
+        var valid: [Correspondence] = []
+        train.reserveCapacity(nPairs)
+        valid.reserveCapacity(nPairs / 2 + 4)
+        withUnsafeTemporaryAllocation(of: UInt8.self, capacity: nPairs) { regBuf in
+            let regs = regBuf.baseAddress!
+            var tileMask: UInt16 = 0
+            for idx in 0..<nPairs {
+                let pt = tightB ? pairs[idx].b : pairs[idx].a
+                let r = tile(pt, size: regionSize)
+                regs[idx] = UInt8(r)
+                tileMask |= UInt16(1) &<< UInt16(r)
+            }
+            var holdoutMask: UInt16 = 0
+            var seen = 0
+            for t in 0..<16 where (tileMask & (UInt16(1) &<< UInt16(t))) != 0 {
+                if seen % 3 == 0 { holdoutMask |= UInt16(1) &<< UInt16(t) }
+                seen &+= 1
+            }
+            for idx in 0..<nPairs {
+                if (holdoutMask & (UInt16(1) &<< UInt16(regs[idx]))) != 0 {
+                    valid.append(pairs[idx])
+                } else {
+                    train.append(pairs[idx])
+                }
+            }
+        }
         guard train.count >= 4, valid.count >= 3 else { return nil }
         let trainCount = train.count
         let (bestCount, bestModel): (Int, Warp?) = train.withUnsafeBufferPointer { trainBuf in
@@ -2431,10 +2457,18 @@ extension SequenceEvidence {
         guard ids.count >= 12, ratio >= 0.55 else { return nil }
         let sorted = ids.map { error[$0] }.sorted()
         guard sorted[sorted.count / 2] <= 1.25, sorted[Int(ceil(0.9 * Double(sorted.count))) - 1] <= 2.5 else { return nil }
-        let points = ids.map { footprint.tightB ? pairs[$0].b : pairs[$0].a }, size = footprint.tightB ? sizeB : sizeA
-        let projectedHull = hull(ids.map { pairs[$0].b })
-        guard Set(points.map { tile($0, size: size) }).count >= 4,
-              area(projectedHull) >= 0.18 * footprint.tightArea else { return nil }
+        let size = footprint.tightB ? sizeB : sizeA
+        var coverMask: UInt16 = 0
+        var bPts: [XY] = []
+        bPts.reserveCapacity(ids.count)
+        for idx in ids {
+            let pt = footprint.tightB ? pairs[idx].b : pairs[idx].a
+            coverMask |= UInt16(1) &<< UInt16(tile(pt, size: size))
+            bPts.append(pairs[idx].b)
+        }
+        guard coverMask.nonzeroBitCount >= 4 else { return nil }
+        let projectedHull = hull(bPts)
+        guard area(projectedHull) >= 0.18 * footprint.tightArea else { return nil }
         return Registration(warp: refit, overlap: Float(footprint.overlap), confidence: ratio, tightB: footprint.tightB)
     }
 }
@@ -2498,55 +2532,139 @@ extension SequenceEvidence {
 
     static func denseFeatures(_ level: Pyramid.Level, level l: Int, turns: Int, scale: Float, onTarget: Bool) -> Pyramid.DenseFeatures {
         let pts = level.corners
-        guard !pts.isEmpty else { return Pyramid.DenseFeatures(points: [], descriptors: []) }
+        let nPts = pts.count
+        guard nPts > 0 else { return Pyramid.DenseFeatures(points: [], descriptors: []) }
         var outPoints: [SIMD2<Float>] = []
-        var outDesc: [Float] = []
-        outPoints.reserveCapacity(pts.count)
-        outDesc.reserveCapacity(pts.count * 25)
+        outPoints.reserveCapacity(nPts)
         let unit = Float(1 << l), invUnit = 1 / unit
         let w = level.width, h = level.height, checksValid = level.hasInvalid
-        withUnsafeTemporaryAllocation(of: SIMD2<Float>.self, capacity: 25) { offBuf in
-            var idx = 0
-            for y in -2...2 {
-                for x in -2...2 {
-                    let delta = SIMD2<Float>(Float(x), Float(y))
-                    offBuf[idx] = onTarget ? Alignment.turned(delta, turns: turns, size: .zero) * scale : delta
-                    idx &+= 1
-                }
-            }
-            let offs = offBuf.baseAddress!
-            withUnsafeTemporaryAllocation(of: Float.self, capacity: 25) { sampleBuf in
-                let sample = sampleBuf.baseAddress!
-                level.log.withUnsafeBufferPointer { logBuf in
-                    let lg = logBuf.baseAddress!
-                    for p in pts {
-                        var sum: Float = 0
-                        var ok = true
-                        for k in 0..<25 {
-                            let q = p + offs[k]
-                            let tx = Tap(q.x * invUnit - 0.5, count: w)
-                            let ty = Tap(q.y * invUnit - 0.5, count: h)
-                            guard tx.valid, ty.valid,
-                                  let v = read(lg, width: w, x: tx, y: ty, checksValid: checksValid)
-                            else { ok = false; break }
-                            sample[k] = v
-                            sum += v
+        let step = onTarget ? scale : 1
+        let isAxisAligned = (!onTarget) || (turns & 3 == 0)
+
+        let outDesc = [Float](unsafeUninitializedCapacity: nPts &* 25) { descBuf, initCount in
+            let dOut = descBuf.baseAddress!
+            var outCount = 0
+            level.log.withUnsafeBufferPointer { logBuf in
+                let lg = logBuf.baseAddress!
+                if isAxisAligned {
+                    let sInv = step * invUnit
+                    let d0 = -2 * sInv, d1 = -sInv, d2: Float = 0, d3 = sInv, d4 = 2 * sInv
+                    withUnsafeTemporaryAllocation(of: Float.self, capacity: 28) { sampleBuf in
+                        let sample = sampleBuf.baseAddress!
+                        for p in pts {
+                            let cx = p.x * invUnit - 0.5
+                            let cy = p.y * invUnit - 0.5
+                            let tx0 = Tap(cx + d0, count: w), tx4 = Tap(cx + d4, count: w)
+                            let ty0 = Tap(cy + d0, count: h), ty4 = Tap(cy + d4, count: h)
+                            guard tx0.valid, tx4.valid, ty0.valid, ty4.valid else { continue }
+                            let tx1 = Tap(cx + d1, count: w), tx2 = Tap(cx + d2, count: w), tx3 = Tap(cx + d3, count: w)
+                            let ty1 = Tap(cy + d1, count: h), ty2 = Tap(cy + d2, count: h), ty3 = Tap(cy + d3, count: h)
+                            guard tx1.valid, tx2.valid, tx3.valid, ty1.valid, ty2.valid, ty3.valid else { continue }
+                            let xTaps = (tx0, tx1, tx2, tx3, tx4)
+                            let yTaps = (ty0, ty1, ty2, ty3, ty4)
+                            var sum: Float = 0
+                            var ok = true
+                            @inline(__always) func evalRow(_ yt: Tap, _ rowIdx: Int) -> Bool {
+                                let r0 = yt.low &* w, r1 = yt.high &* w
+                                let wy = yt.weight, wy0 = 1 - wy
+                                @inline(__always) func evalCol(_ xt: Tap, _ k: Int) -> Bool {
+                                    let wx = xt.weight, wx0 = 1 - wx
+                                    let val: Float
+                                    if !checksValid {
+                                        let v0 = wx0 * lg[r0 &+ xt.low] + wx * lg[r0 &+ xt.high]
+                                        let v1 = wx0 * lg[r1 &+ xt.low] + wx * lg[r1 &+ xt.high]
+                                        val = wy0 * v0 + wy * v1
+                                    } else {
+                                        let w00 = wx0 * wy0, w10 = wx * wy0, w01 = wx0 * wy, w11 = wx * wy
+                                        var acc: Float = 0
+                                        if w00 > 0 { let v = lg[r0 &+ xt.low]; if v.isNaN { return false }; acc += w00 * v }
+                                        if w10 > 0 { let v = lg[r0 &+ xt.high]; if v.isNaN { return false }; acc += w10 * v }
+                                        if w01 > 0 { let v = lg[r1 &+ xt.low]; if v.isNaN { return false }; acc += w01 * v }
+                                        if w11 > 0 { let v = lg[r1 &+ xt.high]; if v.isNaN { return false }; acc += w11 * v }
+                                        val = acc
+                                    }
+                                    sample[k] = val
+                                    sum += val
+                                    return true
+                                }
+                                let base = rowIdx &* 5
+                                return evalCol(xTaps.0, base) && evalCol(xTaps.1, base &+ 1) && evalCol(xTaps.2, base &+ 2)
+                                    && evalCol(xTaps.3, base &+ 3) && evalCol(xTaps.4, base &+ 4)
+                            }
+                            ok = evalRow(yTaps.0, 0) && evalRow(yTaps.1, 1) && evalRow(yTaps.2, 2)
+                                && evalRow(yTaps.3, 3) && evalRow(yTaps.4, 4)
+                            guard ok else { continue }
+                            let mean = sum * (1.0 / 25.0)
+                            let vMean = SIMD4<Float>(repeating: mean)
+                            let v0 = UnsafeRawPointer(sample).loadUnaligned(as: SIMD4<Float>.self) - vMean
+                            let v1 = UnsafeRawPointer(sample + 4).loadUnaligned(as: SIMD4<Float>.self) - vMean
+                            let v2 = UnsafeRawPointer(sample + 8).loadUnaligned(as: SIMD4<Float>.self) - vMean
+                            let v3 = UnsafeRawPointer(sample + 12).loadUnaligned(as: SIMD4<Float>.self) - vMean
+                            let v4 = UnsafeRawPointer(sample + 16).loadUnaligned(as: SIMD4<Float>.self) - vMean
+                            let v5 = UnsafeRawPointer(sample + 20).loadUnaligned(as: SIMD4<Float>.self) - vMean
+                            let s24 = sample[24] - mean
+                            let sq = (v0 * v0 + v1 * v1 + v2 * v2 + v3 * v3 + v4 * v4 + v5 * v5).sum() + s24 * s24
+                            let norm = sqrt(sq)
+                            guard norm > 0.15 else { continue }
+                            outPoints.append(p)
+                            let vInv = SIMD4<Float>(repeating: 1.0 / norm)
+                            let dst = dOut + outCount &* 25
+                            UnsafeMutableRawPointer(dst).storeBytes(of: v0 * vInv, as: SIMD4<Float>.self)
+                            UnsafeMutableRawPointer(dst + 4).storeBytes(of: v1 * vInv, as: SIMD4<Float>.self)
+                            UnsafeMutableRawPointer(dst + 8).storeBytes(of: v2 * vInv, as: SIMD4<Float>.self)
+                            UnsafeMutableRawPointer(dst + 12).storeBytes(of: v3 * vInv, as: SIMD4<Float>.self)
+                            UnsafeMutableRawPointer(dst + 16).storeBytes(of: v4 * vInv, as: SIMD4<Float>.self)
+                            UnsafeMutableRawPointer(dst + 20).storeBytes(of: v5 * vInv, as: SIMD4<Float>.self)
+                            dst[24] = s24 / norm
+                            outCount &+= 1
                         }
-                        guard ok else { continue }
-                        let mean = sum / 25
-                        var sq: Float = 0
-                        for k in 0..<25 {
-                            let d = sample[k] - mean
-                            sample[k] = d
-                            sq += d * d
+                    }
+                } else {
+                    withUnsafeTemporaryAllocation(of: SIMD2<Float>.self, capacity: 25) { offBuf in
+                        var idx = 0
+                        for y in -2...2 {
+                            for x in -2...2 {
+                                let delta = SIMD2<Float>(Float(x), Float(y))
+                                offBuf[idx] = Alignment.turned(delta, turns: turns, size: .zero) * scale
+                                idx &+= 1
+                            }
                         }
-                        let norm = sqrt(sq)
-                        guard norm > 0.15 else { continue }
-                        outPoints.append(p)
-                        for k in 0..<25 { outDesc.append(sample[k] / norm) }
+                        let offs = offBuf.baseAddress!
+                        withUnsafeTemporaryAllocation(of: Float.self, capacity: 28) { sampleBuf in
+                            let sample = sampleBuf.baseAddress!
+                            for p in pts {
+                                var sum: Float = 0
+                                var ok = true
+                                for k in 0..<25 {
+                                    let q = p + offs[k]
+                                    let tx = Tap(q.x * invUnit - 0.5, count: w)
+                                    let ty = Tap(q.y * invUnit - 0.5, count: h)
+                                    guard tx.valid, ty.valid,
+                                          let v = read(lg, width: w, x: tx, y: ty, checksValid: checksValid)
+                                    else { ok = false; break }
+                                    sample[k] = v
+                                    sum += v
+                                }
+                                guard ok else { continue }
+                                let mean = sum / 25
+                                var sq: Float = 0
+                                for k in 0..<25 {
+                                    let d = sample[k] - mean
+                                    sample[k] = d
+                                    sq += d * d
+                                }
+                                let norm = sqrt(sq)
+                                guard norm > 0.15 else { continue }
+                                outPoints.append(p)
+                                let dst = dOut + outCount &* 25
+                                for k in 0..<25 { dst[k] = sample[k] / norm }
+                                outCount &+= 1
+                            }
+                        }
                     }
                 }
             }
+            initCount = outCount &* 25
         }
         return Pyramid.DenseFeatures(points: outPoints, descriptors: outDesc)
     }
@@ -2570,24 +2688,53 @@ extension SequenceEvidence {
             }
             var distinct: Bool { best >= 0 && distance < 0.15 && distance < 0.75 * runnerUp }
         }
-        var forward = [Choice](repeating: Choice(), count: nFirst)
-        var backward = [Choice](repeating: Choice(), count: nSecond)
         let radius = 4 * alignment.scale, r2 = radius * radius
         let sW = s.width, sH = s.height
-        first.points.withUnsafeBufferPointer { fPts in
-            first.descriptors.withUnsafeBufferPointer { fDesc in
-                second.points.withUnsafeBufferPointer { sPts in
-                    second.descriptors.withUnsafeBufferPointer { sDesc in
-                        forward.withUnsafeMutableBufferPointer { fwd in
-                            backward.withUnsafeMutableBufferPointer { bwd in
+        let tH = target.height, tInvUnit = 1.0 / Float(1 << match.targetLevel)
+        var pairs: [Correspondence] = []
+        withUnsafeTemporaryAllocation(of: Choice.self, capacity: nFirst &+ nSecond) { choiceBuf in
+            withUnsafeTemporaryAllocation(of: Int32.self, capacity: tH &+ 1) { rowBuf in
+                let fb = choiceBuf.baseAddress!
+                let bb = fb + nFirst
+                for i in 0..<(nFirst &+ nSecond) { (fb + i).initialize(to: Choice()) }
+                let rowStart = rowBuf.baseAddress!
+                first.points.withUnsafeBufferPointer { fPts in
+                    first.descriptors.withUnsafeBufferPointer { fDesc in
+                        second.points.withUnsafeBufferPointer { sPts in
+                            second.descriptors.withUnsafeBufferPointer { sDesc in
                                 let fp = fPts.baseAddress!, fd = fDesc.baseAddress!
                                 let sp = sPts.baseAddress!, sd = sDesc.baseAddress!
-                                let fb = fwd.baseAddress!, bb = bwd.baseAddress!
+                                // second.points are ordered by strictly non-decreasing row = Int(y / unit)
+                                var curRow = 0
+                                rowStart[0] = 0
+                                for j in 0..<nSecond {
+                                    let r = min(tH &- 1, max(0, Int(sp[j].y * tInvUnit)))
+                                    while curRow < r {
+                                        curRow &+= 1
+                                        rowStart[curRow] = Int32(j)
+                                    }
+                                }
+                                while curRow < tH {
+                                    curRow &+= 1
+                                    rowStart[curRow] = Int32(nSecond)
+                                }
                                 for i in 0..<nFirst {
                                     let at = alignment.map(fp[i], width: sW, height: sH)
                                     let atX = at.x, atY = at.y
+                                    let rLo = max(0, Int(floor((atY - radius) * tInvUnit)))
+                                    let rHi = min(tH &- 1, Int(floor((atY + radius) * tInvUnit)))
+                                    guard rLo <= rHi else { continue }
+                                    let jStart = Int(rowStart[rLo]), jEnd = Int(rowStart[rHi &+ 1])
+                                    guard jStart < jEnd else { continue }
                                     let fdRow = fd + i &* 25
-                                    for j in 0..<nSecond {
+                                    let f0 = UnsafeRawPointer(fdRow).loadUnaligned(as: SIMD4<Float>.self)
+                                    let f1 = UnsafeRawPointer(fdRow + 4).loadUnaligned(as: SIMD4<Float>.self)
+                                    let f2 = UnsafeRawPointer(fdRow + 8).loadUnaligned(as: SIMD4<Float>.self)
+                                    let f3 = UnsafeRawPointer(fdRow + 12).loadUnaligned(as: SIMD4<Float>.self)
+                                    let f4 = UnsafeRawPointer(fdRow + 16).loadUnaligned(as: SIMD4<Float>.self)
+                                    let f5 = UnsafeRawPointer(fdRow + 20).loadUnaligned(as: SIMD4<Float>.self)
+                                    let f24 = fdRow[24]
+                                    for j in jStart..<jEnd {
                                         let g = sp[j]
                                         let dx = atX - g.x
                                         let dx2 = dx * dx
@@ -2595,8 +2742,13 @@ extension SequenceEvidence {
                                             let dy = atY - g.y
                                             if dx2 + dy * dy < r2 {
                                                 let sdRow = sd + j &* 25
-                                                var dot: Float = 0
-                                                for k in 0..<25 { dot += fdRow[k] * sdRow[k] }
+                                                var acc = f0 * UnsafeRawPointer(sdRow).loadUnaligned(as: SIMD4<Float>.self)
+                                                acc += f1 * UnsafeRawPointer(sdRow + 4).loadUnaligned(as: SIMD4<Float>.self)
+                                                acc += f2 * UnsafeRawPointer(sdRow + 8).loadUnaligned(as: SIMD4<Float>.self)
+                                                acc += f3 * UnsafeRawPointer(sdRow + 12).loadUnaligned(as: SIMD4<Float>.self)
+                                                acc += f4 * UnsafeRawPointer(sdRow + 16).loadUnaligned(as: SIMD4<Float>.self)
+                                                acc += f5 * UnsafeRawPointer(sdRow + 20).loadUnaligned(as: SIMD4<Float>.self)
+                                                let dot = acc.sum() + f24 * sdRow[24]
                                                 let distance = max(0, 1 - dot)
                                                 fb[i].offer(j, distance)
                                                 bb[j].offer(i, distance)
@@ -2604,18 +2756,17 @@ extension SequenceEvidence {
                                         }
                                     }
                                 }
+                                for i in 0..<nFirst {
+                                    let choice = fb[i], j = choice.best
+                                    guard choice.distinct, bb[j].distinct, bb[j].best == i else { continue }
+                                    let p = XY(fp[i]) * sScale - 0.5, q = XY(sp[j]) * tScale - 0.5
+                                    pairs.append(match.earlierIsSource ? (p, q) : (q, p))
+                                }
                             }
                         }
                     }
                 }
             }
-        }
-        var pairs: [Correspondence] = []
-        for i in 0..<nFirst {
-            let choice = forward[i], j = choice.best
-            guard choice.distinct, backward[j].distinct, backward[j].best == i else { continue }
-            let p = XY(first.points[i]) * sScale - 0.5, q = XY(second.points[j]) * tScale - 0.5
-            pairs.append(match.earlierIsSource ? (p, q) : (q, p))
         }
         return registration(pairs, sizeA: rasterSize(a), sizeB: rasterSize(b), seed: warp(match, a: a, b: b))
     }
