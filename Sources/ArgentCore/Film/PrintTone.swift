@@ -162,6 +162,7 @@ public struct PrintTone: Sendable, Equatable, Hashable {
                             into destination: UnsafeMutableBufferPointer<SIMD4<Float>>) throws {
         try solveInto(stock: stock, settings: settings, isResolved: true,
                       precomputedNegatives: precomputedNegatives, neededMask: neededMask,
+                      analyticalJacobian: true,
                       destination: destination)
     }
 
@@ -175,6 +176,7 @@ public struct PrintTone: Sendable, Equatable, Hashable {
             try heldAtWhite.withUnsafeMutableBufferPointer { heldBuf in
                 try solveInto(stock: stock, settings: settings, isResolved: isResolved,
                               precomputedNegatives: precomputedNegatives, neededMask: neededMask,
+                              analyticalJacobian: false,
                               destination: valBuf, heldAtWhite: heldBuf)
             }
         }
@@ -184,6 +186,7 @@ public struct PrintTone: Sendable, Equatable, Hashable {
     private func solveInto(stock: Stock, settings: DevelopSettings, isResolved: Bool,
                            precomputedNegatives: NegativeTable?,
                            neededMask: (UInt64, UInt64)?,
+                           analyticalJacobian: Bool,
                            destination: UnsafeMutableBufferPointer<SIMD4<Float>>,
                            heldAtWhite: UnsafeMutableBufferPointer<Bool>? = nil) throws {
         guard burn.isFinite, dodge.isFinite, referenceStops.isFinite, burn >= 0, dodge >= 0 else { throw PrintToneError.invalidValues }
@@ -257,7 +260,19 @@ public struct PrintTone: Sendable, Equatable, Hashable {
                     }
                     let film = negative + offset
                     let unmoved = printed(film)
-                    let movedPlain = printed(film + plain)
+                    let movedPlain: SIMD3<Float>
+                    var initC0 = SIMD3<Float>.zero
+                    var initC1 = SIMD3<Float>.zero
+                    var initC2 = SIMD3<Float>.zero
+                    if analyticalJacobian {
+                        let s0 = printSampler.sampleWithJacobian(unitEncoded: film + plain)
+                        movedPlain = s0.value
+                        initC0 = s0.dx
+                        initC1 = s0.dy
+                        initC2 = s0.dz
+                    } else {
+                        movedPlain = printed(film + plain)
+                    }
                     let wanted = dot(movedPlain, luma)
                     let base = dot(unmoved, luma)
                     guard base > 1e-5, wanted > 1e-6 else { return (SIMD4(plain, colourShare), false, nil, false) }
@@ -329,31 +344,67 @@ public struct PrintTone: Sendable, Equatable, Hashable {
 
                     var curError = movedPlain - target
                     var best = delta
-                    var bestError = simd_length(curError)
-                    for iter in 0..<8 {
-                        if curError == .zero { break }
-                        let c0: SIMD3<Float>
-                        let c1: SIMD3<Float>
-                        let c2: SIMD3<Float>
-                        if iter == 0 {
-                            c0 = cachedCol0 ?? columnAt(delta, dx)
-                            c1 = cachedCol1 ?? columnAt(delta, dy)
-                            c2 = cachedCol2 ?? columnAt(delta, dz)
-                        } else {
-                            c0 = columnAt(delta, dx)
-                            c1 = columnAt(delta, dy)
-                            c2 = columnAt(delta, dz)
+                    var runFiniteDifference = !analyticalJacobian
+                    if analyticalJacobian {
+                        var bestErrSq = simd_length_squared(curError)
+                        var c0 = initC0, c1 = initC1, c2 = initC2
+                        for _ in 0..<8 {
+                            if bestErrSq <= 1e-14 { break }
+                            let r0 = simd_cross(c1, c2)
+                            let det = simd_dot(c0, r0)
+                            guard abs(det) > 1e-9 else { break }
+                            let invDet = 1.0 / det
+                            let r1 = simd_cross(c2, c0)
+                            let r2 = simd_cross(c0, c1)
+                            let step = SIMD3<Float>(
+                                simd_dot(r0, curError),
+                                simd_dot(r1, curError),
+                                simd_dot(r2, curError)
+                            ) * invDet
+                            guard step.x.isFinite, step.y.isFinite, step.z.isFinite else { break }
+                            let nextDelta = LUT3D.clamp(delta - step, lowBound, highBound)
+                            if nextDelta == delta { break }
+                            delta = nextDelta
+                            let sample = printSampler.sampleWithJacobian(unitEncoded: film + delta)
+                            c0 = sample.dx; c1 = sample.dy; c2 = sample.dz
+                            curError = sample.value - target
+                            let errSq = simd_length_squared(curError)
+                            if errSq < bestErrSq { best = delta; bestErrSq = errSq }
                         }
-                        let jacobian = simd_float3x3(c0, c1, c2)
-                        guard abs(jacobian.determinant) > 1e-9 else { break }
-                        let step = jacobian.inverse * curError
-                        guard step.x.isFinite, step.y.isFinite, step.z.isFinite else { break }
-                        let nextDelta = LUT3D.clamp(delta - step, lowBound, highBound)
-                        if nextDelta == delta { break }
-                        delta = nextDelta
-                        curError = printed(film + delta) - target
-                        let size = simd_length(curError)
-                        if size < bestError { best = delta; bestError = size }
+                        if bestErrSq > 1e-12 {
+                            delta = plain
+                            curError = movedPlain - target
+                            best = plain
+                            runFiniteDifference = true
+                        }
+                    }
+                    if runFiniteDifference {
+                        var bestError = simd_length(curError)
+                        for iter in 0..<8 {
+                            if curError == .zero { break }
+                            let c0: SIMD3<Float>
+                            let c1: SIMD3<Float>
+                            let c2: SIMD3<Float>
+                            if iter == 0 {
+                                c0 = cachedCol0 ?? columnAt(delta, dx)
+                                c1 = cachedCol1 ?? columnAt(delta, dy)
+                                c2 = cachedCol2 ?? columnAt(delta, dz)
+                            } else {
+                                c0 = columnAt(delta, dx)
+                                c1 = columnAt(delta, dy)
+                                c2 = columnAt(delta, dz)
+                            }
+                            let jacobian = simd_float3x3(c0, c1, c2)
+                            guard abs(jacobian.determinant) > 1e-9 else { break }
+                            let step = jacobian.inverse * curError
+                            guard step.x.isFinite, step.y.isFinite, step.z.isFinite else { break }
+                            let nextDelta = LUT3D.clamp(delta - step, lowBound, highBound)
+                            if nextDelta == delta { break }
+                            delta = nextDelta
+                            curError = printed(film + delta) - target
+                            let size = simd_length(curError)
+                            if size < bestError { best = delta; bestError = size }
+                        }
                     }
                     return (SIMD4(best, colourShare), false, (best, plain), false)
                 }

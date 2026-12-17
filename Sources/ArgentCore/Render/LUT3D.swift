@@ -748,6 +748,67 @@ public struct LUT3D: Sendable {
         }
 
         @inline(__always)
+        package func sampleWithJacobian(unitEncoded: SIMD3<Float>)
+            -> (value: SIMD3<Float>, dx: SIMD3<Float>, dy: SIMD3<Float>, dz: SIMD3<Float>) {
+            let unit = LUT3D.clamp(unitEncoded, .zero, SIMD3(repeating: 1))
+            let input = isUnitDomain ? unit : LUT3D.clamp(unit, domainMin, domainMax)
+            let p = isUnitDomain ? (input * maxIndexFloat) : (((input - domainMin) / domainSpan) * maxIndexFloat)
+            let cell = simd_clamp(simd_int(p), SIMD3<Int32>.zero, SIMD3<Int32>(repeating: last))
+            let f = p - simd_float(cell)
+            let base = (Int(cell.z) &* strideZ) &+ (Int(cell.y) &* strideY) &+ (Int(cell.x) &* 3)
+            let raw = UnsafeRawPointer(ptr)
+            @inline(__always) func node(_ o: Int) -> SIMD4<Float> {
+                raw.loadUnaligned(fromByteOffset: o &* 4, as: SIMD4<Float>.self)
+            }
+            let c000 = node(base)
+            let far = raw.loadUnaligned(fromByteOffset: (base &+ 2 &+ strideY &+ strideZ) &* 4, as: SIMD4<Float>.self)
+            let c111 = SIMD4<Float>(far.y, far.z, far.w, 0)
+            let gx: SIMD4<Float>, gy: SIMD4<Float>, gz: SIMD4<Float>
+            if f.x > f.y {
+                if f.y > f.z {
+                    let c1 = node(base &+ 3)
+                    let c2 = node(base &+ 3 &+ strideY)
+                    gx = c1 - c000; gy = c2 - c1; gz = c111 - c2
+                } else if f.x > f.z {
+                    let c1 = node(base &+ 3)
+                    let c2 = node(base &+ 3 &+ strideZ)
+                    gx = c1 - c000; gz = c2 - c1; gy = c111 - c2
+                } else {
+                    let c1 = node(base &+ strideZ)
+                    let c2 = node(base &+ 3 &+ strideZ)
+                    gz = c1 - c000; gx = c2 - c1; gy = c111 - c2
+                }
+            } else {
+                if f.z > f.y {
+                    let c1 = node(base &+ strideZ)
+                    let c2 = node(base &+ strideY &+ strideZ)
+                    gz = c1 - c000; gy = c2 - c1; gx = c111 - c2
+                } else if f.z > f.x {
+                    let c1 = node(base &+ strideY)
+                    let c2 = node(base &+ strideY &+ strideZ)
+                    gy = c1 - c000; gz = c2 - c1; gx = c111 - c2
+                } else {
+                    let c1 = node(base &+ strideY)
+                    let c2 = node(base &+ 3 &+ strideY)
+                    gy = c1 - c000; gx = c2 - c1; gz = c111 - c2
+                }
+            }
+            let r = c000 + f.x * gx + f.y * gy + f.z * gz
+            let lo = isUnitDomain ? SIMD3<Float>.zero : max(.zero, domainMin)
+            let hi = isUnitDomain ? SIMD3<Float>(repeating: 1) : min(SIMD3(repeating: 1), domainMax)
+            let scale = isUnitDomain ? SIMD3<Float>(repeating: maxIndexFloat) : (SIMD3<Float>(repeating: maxIndexFloat) / domainSpan)
+            let sx = (unitEncoded.x > lo.x && unitEncoded.x < hi.x) ? scale.x : 0
+            let sy = (unitEncoded.y > lo.y && unitEncoded.y < hi.y) ? scale.y : 0
+            let sz = (unitEncoded.z > lo.z && unitEncoded.z < hi.z) ? scale.z : 0
+            return (
+                SIMD3<Float>(r.x, r.y, r.z),
+                SIMD3<Float>(gx.x, gx.y, gx.z) * sx,
+                SIMD3<Float>(gy.x, gy.y, gy.z) * sy,
+                SIMD3<Float>(gz.x, gz.y, gz.z) * sz
+            )
+        }
+
+        @inline(__always)
         func sampleTrilinear(encoded: SIMD3<Float>) -> SIMD3<Float> {
             let input = LUT3D.clamp(encoded, domainMin, domainMax)
             let p = isUnitDomain ? (input * maxIndexFloat) : (((input - domainMin) / domainSpan) * maxIndexFloat)
