@@ -123,6 +123,30 @@ package struct PrintPatchResponse: Sendable {
     private let offset: SIMD3<Float>
     private let tone: [SIMD4<Float>]
 
+    package init(stock: Stock, settings: DevelopSettings, neededBaseStops: [Float]) throws {
+        let resolved = (try? stock.resolved(processID: settings.processID, printMediumID: settings.printMediumID)) ?? stock
+        negative = resolved.negative
+        print = resolved.print
+        transform = PatchTransform(stock: resolved, settings: settings)
+        silverPaper = resolved.silverPaper.map { PatchSilverPaper($0, range: resolved.densityRange, grade: settings.paperGrade) }
+        offset = settings.printOffset(for: resolved)
+        if settings.tone.isActive {
+            var lo: UInt64 = 0, hi: UInt64 = 0
+            @inline(__always) func mark(_ i: Int) {
+                if i < 64 { lo |= UInt64(1) << UInt64(i) } else { hi |= UInt64(1) << UInt64(i - 64) }
+            }
+            for base in neededBaseStops {
+                let pos = PatchTonePosition(base)
+                mark(pos.low)
+                mark(pos.low &+ 1)
+            }
+            tone = try settings.tone.table(resolvedStock: resolved, settings: settings, neededMask: (lo, hi))
+        } else {
+            tone = []
+        }
+        precondition(tone.isEmpty || tone.count == PrintToneTableInfo.entries)
+    }
+
     package init(stock: Stock, settings: DevelopSettings) throws {
         let resolved = (try? stock.resolved(processID: settings.processID, printMediumID: settings.printMediumID)) ?? stock
         try self.init(resolvedStock: resolved, settings: settings, precomputedNegatives: nil)

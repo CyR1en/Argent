@@ -142,8 +142,14 @@ public struct PrintTone: Sendable, Equatable, Hashable {
         try solved(stock: stock, settings: settings, isResolved: true, precomputedNegatives: precomputedNegatives).values
     }
 
+    package func table(resolvedStock stock: Stock, settings: DevelopSettings,
+                       neededMask: (UInt64, UInt64)) throws -> [SIMD4<Float>] {
+        try solved(stock: stock, settings: settings, isResolved: true, precomputedNegatives: nil, neededMask: neededMask).values
+    }
+
     func solved(stock: Stock, settings: DevelopSettings, isResolved: Bool = false,
-                precomputedNegatives: [SIMD3<Float>]? = nil) throws -> (values: [SIMD4<Float>], heldAtWhite: [Bool]) {
+                precomputedNegatives: [SIMD3<Float>]? = nil,
+                neededMask: (UInt64, UInt64)? = nil) throws -> (values: [SIMD4<Float>], heldAtWhite: [Bool]) {
         guard burn.isFinite, dodge.isFinite, referenceStops.isFinite, burn >= 0, dodge >= 0 else { throw PrintToneError.invalidValues }
         let stock = isResolved ? stock : ((try? stock.resolved(processID: settings.processID, printMediumID: settings.printMediumID)) ?? stock)
         let rated = settings.exposureStops(boxSpeed: stock.boxSpeed)
@@ -177,8 +183,8 @@ public struct PrintTone: Sendable, Equatable, Hashable {
         let ratedGain = exp2(rated)
 
         let entries = PrintToneTableInfo.entries
-        var values = [SIMD4<Float>]()
-        values.reserveCapacity(entries)
+        var values = neededMask == nil ? [SIMD4<Float>]() : [SIMD4<Float>](repeating: .zero, count: entries)
+        if neededMask == nil { values.reserveCapacity(entries) }
         var heldAtWhite = [Bool](repeating: false, count: entries)
 
         stock.negative.withSampler { negSampler in
@@ -188,21 +194,22 @@ public struct PrintTone: Sendable, Equatable, Hashable {
                     printSampler.sample(encoded: LUT3D.clamp(amounts, .zero, SIMD3(repeating: 1)))
                 }
                 let white = solveColour && whiteHold != nil ? printed(SIMD3(repeating: 1)) : .zero
-                var answered: (value: SIMD3<Float>, plain: SIMD3<Float>)?
                 let h: Float = 0.004
                 let twoH: Float = 2 * h
                 let dx = SIMD3<Float>(h, 0, 0)
                 let dy = SIMD3<Float>(0, h, 0)
                 let dz = SIMD3<Float>(0, 0, h)
 
-                for index in 0..<entries {
+                @inline(__always)
+                func solveEntry(_ index: Int, previousAnswered: (value: SIMD3<Float>, plain: SIMD3<Float>)?)
+                    -> (value: SIMD4<Float>, held: Bool, answered: (value: SIMD3<Float>, plain: SIMD3<Float>)?, needsPrevious: Bool) {
                     let scene = PrintToneTableInfo.firstStops + Float(index) * PrintToneTableInfo.stepStops
                     let stopsHere = Self.stops(baseLog2: logMidGray + scene, ratedStops: rated, burn: burn, dodge: dodge,
                                                referenceStops: referenceStops, shape: shape)
-                    guard stopsHere != 0 else { values.append(.zero); answered = nil; continue }
+                    guard stopsHere != 0 else { return (.zero, false, nil, false) }
                     let colourShare = !isMonochrome ? min(max(-stopsHere, 0) * burnColour, 1) : 0
                     let plain = stopsHere * uniformStop
-                    guard solveColour else { values.append(SIMD4(plain, colourShare)); continue }
+                    guard solveColour else { return (SIMD4(plain, colourShare), false, previousAnswered, false) }
                     let negative: SIMD3<Float>
                     if let precomputedNegatives {
                         negative = precomputedNegatives[index]
@@ -218,7 +225,7 @@ public struct PrintTone: Sendable, Equatable, Hashable {
                     let movedPlain = printed(film + plain)
                     let wanted = dot(movedPlain, luma)
                     let base = dot(unmoved, luma)
-                    guard base > 1e-5, wanted > 1e-6 else { values.append(SIMD4(plain, colourShare)); answered = nil; continue }
+                    guard base > 1e-5, wanted > 1e-6 else { return (SIMD4(plain, colourShare), false, nil, false) }
                     let target = unmoved * (wanted / base)
                     var delta = plain
                     let limit = abs(plain) + SIMD3(repeating: 0.002)
@@ -280,10 +287,8 @@ public struct PrintTone: Sendable, Equatable, Hashable {
                             }
                         }
                         if atWhite {
-                            let kept = answered.map { plain * $0.value / $0.plain } ?? plain
-                            values.append(SIMD4(LUT3D.clamp(kept, lowBound, highBound), colourShare))
-                            heldAtWhite[index] = true
-                            continue
+                            let kept = previousAnswered.map { plain * $0.value / $0.plain } ?? plain
+                            return (SIMD4(LUT3D.clamp(kept, lowBound, highBound), colourShare), true, previousAnswered, true)
                         }
                     }
 
@@ -315,8 +320,66 @@ public struct PrintTone: Sendable, Equatable, Hashable {
                         let size = simd_length(curError)
                         if size < bestError { best = delta; bestError = size }
                     }
-                    values.append(SIMD4(best, colourShare))
-                    answered = (best, plain)
+                    return (SIMD4(best, colourShare), false, (best, plain), false)
+                }
+
+                if let mask = neededMask {
+                    var computed = [Bool](repeating: false, count: entries)
+                    var answeredAt = [(value: SIMD3<Float>, plain: SIMD3<Float>)?](repeating: nil, count: entries)
+                    func ensure(_ index: Int) {
+                        if computed[index] { return }
+                        let res = solveEntry(index, previousAnswered: nil)
+                        if !res.needsPrevious {
+                            values[index] = res.value
+                            heldAtWhite[index] = res.held
+                            answeredAt[index] = res.answered
+                            computed[index] = true
+                            return
+                        }
+                        var prev: (value: SIMD3<Float>, plain: SIMD3<Float>)? = nil
+                        var j = index - 1
+                        while j >= 0 {
+                            if computed[j] {
+                                if !heldAtWhite[j] { prev = answeredAt[j]; break }
+                            } else {
+                                let r = solveEntry(j, previousAnswered: nil)
+                                if !r.needsPrevious {
+                                    values[j] = r.value
+                                    heldAtWhite[j] = r.held
+                                    answeredAt[j] = r.answered
+                                    computed[j] = true
+                                    prev = r.answered
+                                    break
+                                }
+                            }
+                            j -= 1
+                        }
+                        let resolved = solveEntry(index, previousAnswered: prev)
+                        values[index] = resolved.value
+                        heldAtWhite[index] = resolved.held
+                        answeredAt[index] = prev
+                        computed[index] = true
+                    }
+                    var lo = mask.0
+                    while lo != 0 {
+                        let bit = lo.trailingZeroBitCount
+                        lo &= lo &- 1
+                        if bit < entries { ensure(bit) }
+                    }
+                    var hi = mask.1
+                    while hi != 0 {
+                        let bit = 64 + hi.trailingZeroBitCount
+                        hi &= hi &- 1
+                        if bit < entries { ensure(bit) }
+                    }
+                } else {
+                    var answered: (value: SIMD3<Float>, plain: SIMD3<Float>)?
+                    for index in 0..<entries {
+                        let res = solveEntry(index, previousAnswered: answered)
+                        values.append(res.value)
+                        if res.held { heldAtWhite[index] = true }
+                        answered = res.answered
+                    }
                 }
             }
         }

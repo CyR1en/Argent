@@ -247,20 +247,52 @@ extension SequenceAims {
             }
             let ca = AutoBalance.axes(pa.cast), cb = AutoBalance.axes(pb.cast)
             let center = (SIMD2(ca.redBlue, ca.greenMagenta) + SIMD2(cb.redBlue, cb.greenMagenta)) / 2
-            var tiles: [Int: [SIMD2<Float>]] = [:]
-            for k in link.weights.indices where link.weights[k] > 0 && link.weights[k].isFinite
-                && k < link.earlierSamples.count && k < link.laterSamples.count {
-                guard let x = axes(link.earlierSamples[k]), let y = axes(link.laterSamples[k]) else { continue }
+            var tileX = [[Float]](repeating: [], count: 16)
+            var tileY = [[Float]](repeating: [], count: 16)
+            var tileMask: UInt16 = 0
+            var quadMask: UInt8 = 0
+            let weights = link.weights, earlierSamples = link.earlierSamples, laterSamples = link.laterSamples, regions = link.regions
+            let count = min(weights.count, min(earlierSamples.count, laterSamples.count))
+            for k in 0..<count {
+                let w = weights[k]
+                guard w > 0 && w.isFinite else { continue }
+                guard let x = axes(earlierSamples[k]), let y = axes(laterSamples[k]) else { continue }
                 let surface = (x + y) / 2, distance = surface - center
                 if abs(distance.x) <= 0.45, abs(distance.y) <= 0.30 {
-                    tiles[link.regions[k], default: []].append(surface)
+                    let r = regions[k]
+                    if r >= 0 && r < 16 {
+                        tileX[r].append(surface.x)
+                        tileY[r].append(surface.y)
+                        tileMask |= 1 << r
+                        quadMask |= 1 << ((r / 8) * 2 + (r % 4) / 2)
+                    }
                 }
             }
-            let quadrants = Set(tiles.keys.map { ($0 / 8) * 2 + ($0 % 4) / 2 })
-            guard tiles.count >= 4, quadrants.count >= 3 else { continue }
-            let anchors = tiles.values.map { SIMD2(SequenceEvidence.median($0.map(\.x)), SequenceEvidence.median($0.map(\.y))) }
-            let cast = SIMD2(SequenceEvidence.median(anchors.map(\.x)), SequenceEvidence.median(anchors.map(\.y)))
-            guard anchors.allSatisfy({ abs($0.x - cast.x) <= 0.12 && abs($0.y - cast.y) <= 0.10 }) else { continue }
+            let tileCount = tileMask.nonzeroBitCount
+            guard tileCount >= 4, quadMask.nonzeroBitCount >= 3 else { continue }
+            var anchorX = [Float](repeating: 0, count: tileCount)
+            var anchorY = [Float](repeating: 0, count: tileCount)
+            var aIdx = 0
+            var bits = tileMask
+            while bits != 0 {
+                let r = bits.trailingZeroBitCount
+                bits &= bits &- 1
+                anchorX[aIdx] = tileX[r].withUnsafeMutableBufferPointer { SequenceEvidence.median(of: $0) }
+                anchorY[aIdx] = tileY[r].withUnsafeMutableBufferPointer { SequenceEvidence.median(of: $0) }
+                aIdx += 1
+            }
+            var castXBuf = anchorX
+            var castYBuf = anchorY
+            let cast = SIMD2(castXBuf.withUnsafeMutableBufferPointer { SequenceEvidence.median(of: $0) },
+                             castYBuf.withUnsafeMutableBufferPointer { SequenceEvidence.median(of: $0) })
+            var consistent = true
+            for k in 0..<tileCount {
+                if abs(anchorX[k] - cast.x) > 0.12 || abs(anchorY[k] - cast.y) > 0.10 {
+                    consistent = false
+                    break
+                }
+            }
+            guard consistent else { continue }
             func holdsSkin(_ analysis: ExposureAnalysis, _ previous: (redBlue: Float, greenMagenta: Float)) -> Bool {
                 !analysis.faces.contains { $0.skin != nil && ($0.skinArea ?? 0) > 0 }
                     || (abs(cast.x - previous.redBlue) <= 0.12 && abs(cast.y - previous.greenMagenta) <= 0.10)
@@ -273,7 +305,7 @@ extension SequenceAims {
                 return AutoBalance.indoorWeight(anchored, sceneEV100: frame.info.sceneEV100.map(Float.init))
             }
             let sharedIndoor = (indoor(aa, input.frames[link.earlier]) + indoor(ab, input.frames[link.later])) / 2
-            let vote = (cast, sharedIndoor, Float(tiles.count) * link.confidence)
+            let vote = (cast, sharedIndoor, Float(tileCount) * link.confidence)
             accepted.append((link,vote))
             incident[link.earlier, default: []].append(cast)
             incident[link.later, default: []].append(cast)
@@ -335,12 +367,22 @@ extension SequenceAims {
                 var candidate = baseline
                 candidate.cast = cast
                 candidate.indoorBalance = indoor
+                let bases = skin.map { log2(simd_dot($0, Rec2020.luma) / 0.18) }
                 let stock = input.frameStocks[url] ?? input.stock, controls = input.controls(for: url)
-                guard let before = try? PrintPatchResponse(stock: stock, settings: controls.settings(for: stock, aim: baseline)),
-                      let after = try? PrintPatchResponse(stock: stock, settings: controls.settings(for: stock, aim: candidate))
+                let unchanged = candidate.cast == baseline.cast && candidate.indoorBalance == baseline.indoorBalance
+                guard let before = try? PrintPatchResponse(stock: stock, settings: controls.settings(for: stock, aim: baseline),
+                                                           neededBaseStops: bases)
                 else { return false }
-                return skin.allSatisfy { rgb in
-                    let base = log2(simd_dot(rgb, Rec2020.luma) / 0.18)
+                if unchanged {
+                    return zip(skin, bases).allSatisfy { rgb, base in
+                        let x = before.sample(rgb, baseStops: base)
+                        return simd_dot(x.rgb, Rec2020.luma) > 0
+                    }
+                }
+                guard let after = try? PrintPatchResponse(stock: stock, settings: controls.settings(for: stock, aim: candidate),
+                                                          neededBaseStops: bases)
+                else { return false }
+                return zip(skin, bases).allSatisfy { rgb, base in
                     let x = before.sample(rgb, baseStops: base), y = after.sample(rgb, baseStops: base)
                     let lx = simd_dot(x.rgb, Rec2020.luma), ly = simd_dot(y.rgb, Rec2020.luma)
                     guard lx > 0, ly > 0, !y.clamped || x.clamped else { return false }
