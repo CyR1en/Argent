@@ -152,7 +152,7 @@ package struct PrintPatchResponse: Sendable {
         try self.init(resolvedStock: resolved, settings: settings, precomputedNegatives: nil)
     }
 
-    package init(resolvedStock stock: Stock, settings: DevelopSettings, precomputedNegatives: [SIMD3<Float>]? = nil) throws {
+    package init(resolvedStock stock: Stock, settings: DevelopSettings, precomputedNegatives: PrintTone.NegativeTable? = nil) throws {
         negative = stock.negative
         print = stock.print
         transform = PatchTransform(stock: stock, settings: settings)
@@ -229,6 +229,14 @@ package struct PrintPatchBatch: Sendable {
     }
 
     package static var toneTableEntries: Int { PrintToneTableInfo.entries }
+
+    @inline(__always)
+    package static func markToneMask(_ baseStops: Float, into mask: inout (UInt64, UInt64)) {
+        let low = PatchTonePosition(baseStops).low
+        if low < 64 { mask.0 |= UInt64(1) << UInt64(low) } else { mask.1 |= UInt64(1) << UInt64(low &- 64) }
+        let next = low &+ 1
+        if next < 64 { mask.0 |= UInt64(1) << UInt64(next) } else { mask.1 |= UInt64(1) << UInt64(next &- 64) }
+    }
 
     package func evaluate(samples: [SIMD3<Float>], weights: [Float], bases: [Float]) -> (sumL: [Float], sumC: [Float]) {
         let levels = levelCount

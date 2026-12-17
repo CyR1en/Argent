@@ -107,19 +107,26 @@ public struct PrintTone: Sendable, Equatable, Hashable {
         return dodge * dodging - burn * burning
     }
 
-    package static func negativeTable(resolvedStock stock: Stock, settings: DevelopSettings) -> [SIMD3<Float>] {
+    package struct NegativeTable: Sendable {
+        let values: [SIMD3<Float>]
+        let gray: SIMD3<Float>?
+    }
+
+    package static func negativeTable(resolvedStock stock: Stock, settings: DevelopSettings) -> NegativeTable {
         let rated = settings.exposureStops(boxSpeed: stock.boxSpeed)
         let encoding = stock.negative.encoding
         let isLayerLog = stock.negativeCoordinateSpace == .layerLog
+        let gray = settings.tone.stockGray(stock: stock, settings: settings)
         let entries = PrintToneTableInfo.entries
-        return [SIMD3<Float>](unsafeUninitializedCapacity: entries) { buf, initialized in
+        let values = [SIMD3<Float>](unsafeUninitializedCapacity: entries) { buf, initialized in
             stock.negative.withSampler { negSampler in
                 if isLayerLog {
                     let layer = LayerExposureFast(stock: stock, illuminantID: settings.captureIlluminantID)
                     let gain = exp2(rated)
                     for index in 0..<entries {
                         let scene = PrintToneTableInfo.firstStops + Float(index) * PrintToneTableInfo.stepStops
-                        let exposed = GamutCompression.compress(SIMD3<Float>(repeating: encoding.midGray * exp2(scene))) * gain
+                        let level = encoding.midGray * exp2(scene)
+                        let exposed = GamutCompression.compress(gray.map { $0 * level } ?? SIMD3(repeating: level)) * gain
                         buf[index] = negSampler.storedSample(layer.address(exposed: exposed))
                     }
                 } else {
@@ -131,6 +138,7 @@ public struct PrintTone: Sendable, Equatable, Hashable {
             }
             initialized = entries
         }
+        return NegativeTable(values: values, gray: gray)
     }
 
     func table(stock: Stock, settings: DevelopSettings) throws -> [SIMD4<Float>] {
@@ -138,18 +146,46 @@ public struct PrintTone: Sendable, Equatable, Hashable {
     }
 
     package func table(resolvedStock stock: Stock, settings: DevelopSettings,
-                       precomputedNegatives: [SIMD3<Float>]? = nil) throws -> [SIMD4<Float>] {
+                       precomputedNegatives: NegativeTable? = nil) throws -> [SIMD4<Float>] {
         try solved(stock: stock, settings: settings, isResolved: true, precomputedNegatives: precomputedNegatives).values
     }
 
     package func table(resolvedStock stock: Stock, settings: DevelopSettings,
+                       precomputedNegatives: NegativeTable? = nil,
                        neededMask: (UInt64, UInt64)) throws -> [SIMD4<Float>] {
-        try solved(stock: stock, settings: settings, isResolved: true, precomputedNegatives: nil, neededMask: neededMask).values
+        try solved(stock: stock, settings: settings, isResolved: true, precomputedNegatives: precomputedNegatives, neededMask: neededMask).values
+    }
+
+    package func writeTable(resolvedStock stock: Stock, settings: DevelopSettings,
+                            precomputedNegatives: NegativeTable? = nil,
+                            neededMask: (UInt64, UInt64),
+                            into destination: UnsafeMutableBufferPointer<SIMD4<Float>>) throws {
+        try solveInto(stock: stock, settings: settings, isResolved: true,
+                      precomputedNegatives: precomputedNegatives, neededMask: neededMask,
+                      destination: destination)
     }
 
     func solved(stock: Stock, settings: DevelopSettings, isResolved: Bool = false,
-                precomputedNegatives: [SIMD3<Float>]? = nil,
+                precomputedNegatives: NegativeTable? = nil,
                 neededMask: (UInt64, UInt64)? = nil) throws -> (values: [SIMD4<Float>], heldAtWhite: [Bool]) {
+        let entries = PrintToneTableInfo.entries
+        var values = [SIMD4<Float>](repeating: .zero, count: entries)
+        var heldAtWhite = [Bool](repeating: false, count: entries)
+        try values.withUnsafeMutableBufferPointer { valBuf in
+            try heldAtWhite.withUnsafeMutableBufferPointer { heldBuf in
+                try solveInto(stock: stock, settings: settings, isResolved: isResolved,
+                              precomputedNegatives: precomputedNegatives, neededMask: neededMask,
+                              destination: valBuf, heldAtWhite: heldBuf)
+            }
+        }
+        return (values, heldAtWhite)
+    }
+
+    private func solveInto(stock: Stock, settings: DevelopSettings, isResolved: Bool,
+                           precomputedNegatives: NegativeTable?,
+                           neededMask: (UInt64, UInt64)?,
+                           destination: UnsafeMutableBufferPointer<SIMD4<Float>>,
+                           heldAtWhite: UnsafeMutableBufferPointer<Bool>? = nil) throws {
         guard burn.isFinite, dodge.isFinite, referenceStops.isFinite, burn >= 0, dodge >= 0 else { throw PrintToneError.invalidValues }
         let stock = isResolved ? stock : ((try? stock.resolved(processID: settings.processID, printMediumID: settings.printMediumID)) ?? stock)
         let rated = settings.exposureStops(boxSpeed: stock.boxSpeed)
@@ -177,15 +213,14 @@ public struct PrintTone: Sendable, Equatable, Hashable {
         let uniformStop = map.uniformStop
         let logMidGray = log2(Float(0.18))
         let gray = stockGray(stock: stock, settings: settings)
-        let precomputedNegatives = gray == nil ? precomputedNegatives : nil
-        let layerExposure = (precomputedNegatives == nil && isLayerLog)
+        let negValues = precomputedNegatives.flatMap { $0.gray == gray ? $0.values : nil }
+        let layerExposure = (negValues == nil && isLayerLog)
             ? LayerExposureFast(stock: stock, illuminantID: settings.captureIlluminantID) : nil
         let ratedGain = exp2(rated)
 
         let entries = PrintToneTableInfo.entries
-        var values = neededMask == nil ? [SIMD4<Float>]() : [SIMD4<Float>](repeating: .zero, count: entries)
-        if neededMask == nil { values.reserveCapacity(entries) }
-        var heldAtWhite = [Bool](repeating: false, count: entries)
+        let destPtr = destination.baseAddress!
+        let heldPtr = heldAtWhite?.baseAddress
 
         stock.negative.withSampler { negSampler in
             stock.print.withSampler { printSampler in
@@ -211,8 +246,8 @@ public struct PrintTone: Sendable, Equatable, Hashable {
                     let plain = stopsHere * uniformStop
                     guard solveColour else { return (SIMD4(plain, colourShare), false, previousAnswered, false) }
                     let negative: SIMD3<Float>
-                    if let precomputedNegatives {
-                        negative = precomputedNegatives[index]
+                    if let negValues {
+                        negative = negValues[index]
                     } else if let layerExposure {
                         let level = encoding.midGray * exp2(scene)
                         let exposed = GamutCompression.compress(gray.map { $0 * level } ?? SIMD3(repeating: level)) * ratedGain
@@ -324,66 +359,85 @@ public struct PrintTone: Sendable, Equatable, Hashable {
                 }
 
                 if let mask = neededMask {
-                    var computed = [Bool](repeating: false, count: entries)
-                    var answeredAt = [(value: SIMD3<Float>, plain: SIMD3<Float>)?](repeating: nil, count: entries)
-                    func ensure(_ index: Int) {
-                        if computed[index] { return }
-                        let res = solveEntry(index, previousAnswered: nil)
-                        if !res.needsPrevious {
-                            values[index] = res.value
-                            heldAtWhite[index] = res.held
-                            answeredAt[index] = res.answered
-                            computed[index] = true
-                            return
-                        }
-                        var prev: (value: SIMD3<Float>, plain: SIMD3<Float>)? = nil
-                        var j = index - 1
-                        while j >= 0 {
-                            if computed[j] {
-                                if !heldAtWhite[j] { prev = answeredAt[j]; break }
-                            } else {
-                                let r = solveEntry(j, previousAnswered: nil)
-                                if !r.needsPrevious {
-                                    values[j] = r.value
-                                    heldAtWhite[j] = r.held
-                                    answeredAt[j] = r.answered
-                                    computed[j] = true
-                                    prev = r.answered
-                                    break
-                                }
+                    var compLo: UInt64 = 0, compHi: UInt64 = 0
+                    var heldLo: UInt64 = 0, heldHi: UInt64 = 0
+                    var hasAnsLo: UInt64 = 0, hasAnsHi: UInt64 = 0
+                    @inline(__always) func testBit(_ lo: UInt64, _ hi: UInt64, _ i: Int) -> Bool {
+                        i < 64 ? ((lo & (UInt64(1) << UInt64(i))) != 0) : ((hi & (UInt64(1) << UInt64(i - 64))) != 0)
+                    }
+                    @inline(__always) func setBit(_ lo: inout UInt64, _ hi: inout UInt64, _ i: Int) {
+                        if i < 64 { lo |= UInt64(1) << UInt64(i) } else { hi |= UInt64(1) << UInt64(i - 64) }
+                    }
+                    withUnsafeTemporaryAllocation(of: (SIMD3<Float>, SIMD3<Float>).self, capacity: entries) { ansBuf in
+                        let ansPtr = ansBuf.baseAddress!
+                        @inline(__always) func store(_ index: Int, _ value: SIMD4<Float>, _ held: Bool,
+                                                     _ answered: (value: SIMD3<Float>, plain: SIMD3<Float>)?) {
+                            destPtr[index] = value
+                            if held {
+                                setBit(&heldLo, &heldHi, index)
+                                heldPtr?[index] = true
                             }
-                            j -= 1
+                            if let answered {
+                                ansPtr[index] = (answered.value, answered.plain)
+                                setBit(&hasAnsLo, &hasAnsHi, index)
+                            }
+                            setBit(&compLo, &compHi, index)
                         }
-                        let resolved = solveEntry(index, previousAnswered: prev)
-                        values[index] = resolved.value
-                        heldAtWhite[index] = resolved.held
-                        answeredAt[index] = prev
-                        computed[index] = true
-                    }
-                    var lo = mask.0
-                    while lo != 0 {
-                        let bit = lo.trailingZeroBitCount
-                        lo &= lo &- 1
-                        if bit < entries { ensure(bit) }
-                    }
-                    var hi = mask.1
-                    while hi != 0 {
-                        let bit = 64 + hi.trailingZeroBitCount
-                        hi &= hi &- 1
-                        if bit < entries { ensure(bit) }
+                        func ensure(_ index: Int) {
+                            if testBit(compLo, compHi, index) { return }
+                            let res = solveEntry(index, previousAnswered: nil)
+                            if !res.needsPrevious {
+                                store(index, res.value, res.held, res.answered)
+                                return
+                            }
+                            var prev: (value: SIMD3<Float>, plain: SIMD3<Float>)? = nil
+                            var j = index - 1
+                            while j >= 0 {
+                                if testBit(compLo, compHi, j) {
+                                    if !testBit(heldLo, heldHi, j) {
+                                        if testBit(hasAnsLo, hasAnsHi, j) {
+                                            let a = ansPtr[j]
+                                            prev = (a.0, a.1)
+                                        }
+                                        break
+                                    }
+                                } else {
+                                    let r = solveEntry(j, previousAnswered: nil)
+                                    if !r.needsPrevious {
+                                        store(j, r.value, r.held, r.answered)
+                                        prev = r.answered
+                                        break
+                                    }
+                                }
+                                j -= 1
+                            }
+                            let resolved = solveEntry(index, previousAnswered: prev)
+                            store(index, resolved.value, resolved.held, prev)
+                        }
+                        var lo = mask.0
+                        while lo != 0 {
+                            let bit = lo.trailingZeroBitCount
+                            lo &= lo &- 1
+                            if bit < entries { ensure(bit) }
+                        }
+                        var hi = mask.1
+                        while hi != 0 {
+                            let bit = 64 + hi.trailingZeroBitCount
+                            hi &= hi &- 1
+                            if bit < entries { ensure(bit) }
+                        }
                     }
                 } else {
                     var answered: (value: SIMD3<Float>, plain: SIMD3<Float>)?
                     for index in 0..<entries {
                         let res = solveEntry(index, previousAnswered: answered)
-                        values.append(res.value)
-                        if res.held { heldAtWhite[index] = true }
+                        destPtr[index] = res.value
+                        if res.held { heldPtr?[index] = true }
                         answered = res.answered
                     }
                 }
             }
         }
-        return (values, heldAtWhite)
     }
 }
 
